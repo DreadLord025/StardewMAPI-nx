@@ -16,7 +16,7 @@
 </div>
 
 > [!IMPORTANT]
-> **早期预览——主机端工具已实现，运行时启动仍在进行中。** 解决方案构建 0 警告，**255 项测试全部通过**：`Core`（98）、`Analyzer`（11）、`Packaging`（29）、`SwitchAssets`（61）、`Patcher` 原型（19）与 `stardewmapi-nx` CLI（37）。主机端命令（`doctor`、`game inspect`、`mods inspect`、`mods validate`、`analyze`、`plugin list|probe`、`plan`、`build` 脚手架、`version`）均可运行。**Mono AOT hello-world NRO**（`native/hello`）已构建，并已在 NeXium 中以 `MONO_AOT_MODE_FULL` 验证启动。MonoGame DesktopVK / NVK 渲染器、Stardew AOT 构建与实际 Stardew NRO 生成**尚未完成**：`build` 目前只生成构建计划和阶段脚本骨架，尚不能生成可玩的 NRO。
+> **早期预览——主机端工具已实现，运行时启动仍在进行中。** 解决方案构建 0 警告，**255 项测试全部通过**：`Core`（98）、`Analyzer`（11）、`Packaging`（29）、`SwitchAssets`（61）、`Patcher` 原型（19）与 `stardewmapi-nx` CLI（37）。主机端命令（`doctor`、`game inspect`、`mods inspect`、`mods validate`、`analyze`、`plugin list|probe`、`plan`、`build` 脚手架、`version`）均可运行。**Mono AOT hello-world NRO**（`native/hello`）已构建，并已在 NeXium 以及真实 Switch V2（Mariko，HOS 23.6.0，UltraNX 3.1 R4）上以 `MONO_AOT_MODE_FULL` 验证启动。MonoGame DesktopVK / NVK 渲染器、Stardew AOT 构建与实际 Stardew NRO 生成**尚未完成**：`build` 目前只生成构建计划和阶段脚本骨架，尚不能生成可玩的 NRO。
 
 ---
 
@@ -65,11 +65,11 @@
 | --- | --- | --- |
 | **0 —— 脚手架** | 仓库设置、`external/Switch-Smapi` 子模块、设计/计划、文档、CI | **完成** |
 | **1 —— Host builder MVP** | 游戏验证、Mod 依赖图、分析器、离线 Harmony 修补器原型、插件主机、CLI、打包、Switch 资源差异、测试 | **已实现**（CLI 覆盖 `game inspect`、`mods inspect`、`mods validate`、`analyze`、`plan`、`build` 脚手架；运行时阶段接入进行中） |
-| **2 —— 运行时启动** | Mono AOT hello-world NRO、DesktopVK + NVK 渲染器、原版游戏启动 | **进行中**（libnx smoke NRO 与 Mono AOT hello-world NRO 已在 NeXium 中启动；DesktopVK/NVK 与游戏启动待完成） |
+| **2 —— 运行时启动** | Mono AOT hello-world NRO、DesktopVK + NVK 渲染器、原版游戏启动 | **进行中**（libnx smoke NRO 与 Mono AOT hello-world NRO 已在 NeXium 中启动；Mono AOT hello-world 已在真实 Switch V2 硬件上验证；DesktopVK/NVK 与游戏启动待完成） |
 | **3 —— 离线 SMAPI 烘焙** | 无 JIT 的 SMAPI 层、离线 Harmony 补丁应用、测试 Mod | 计划中 / 已有原型 |
 | **4 —— 资源与打磨** | 可选 Switch 按键图标覆盖、输入映射、打包、CI、真机验证 | 计划中 |
 
-**当前已有：** .NET 11 解决方案，包含 `StardewMAPI.Nx.Core`（98 项测试）、`Analyzer`（11）、`Packaging`（29）、`SwitchAssets`（61）、`Patcher` 原型（19）、插件与 37 项测试的 `stardewmapi-nx` CLI（`doctor`、`game inspect`、`mods inspect`、`mods validate`、`analyze`、`plugin list|probe`、`plan`、`build` 脚手架、`version`）、可构建的 libnx smoke NRO、已在 NeXium 中验证启动的 Mono AOT hello-world NRO（`native/hello`，61.5 MB，无 JIT/解释器）、`docs/research/` 调研报告、CI 与 `Switch-Smapi` 子模块。**尚未完成：** 可用的 Mono AOT/LLVM + MonoGame DesktopVK/NVK Stardew 管线与可启动的 Stardew NRO。参见[初始计划](docs/plans/2026-12-19-initial-plan.md)。
+**当前已有：** .NET 11 解决方案，包含 `StardewMAPI.Nx.Core`（98 项测试）、`Analyzer`（11）、`Packaging`（29）、`SwitchAssets`（61）、`Patcher` 原型（19）、插件与 37 项测试的 `stardewmapi-nx` CLI（`doctor`、`game inspect`、`mods inspect`、`mods validate`、`analyze`、`plugin list|probe`、`plan`、`build` 脚手架、`version`）、可构建的 libnx smoke NRO、已在 NeXium 和真实 Switch V2（Mariko，HOS 23.6.0，UltraNX 3.1 R4）上验证启动的 Mono AOT hello-world NRO（`native/hello`，61.5 MB，无 JIT/解释器）、`docs/research/` 调研报告、CI 与 `Switch-Smapi` 子模块。**尚未完成：** 可用的 Mono AOT/LLVM + MonoGame DesktopVK/NVK Stardew 管线与可启动的 Stardew NRO。参见[初始计划](docs/plans/2026-12-19-initial-plan.md)。
 
 ---
 
@@ -247,7 +247,7 @@ bash native/smoke/build.sh
 "C:\Users\DreadLord\Downloads\nexium-windows-x86_64\nexium.exe" native/smoke/out/stardewmapi-smoke.nro
 ```
 
-`native/hello` 中的 Mono AOT hello-world NRO 在固定工具链镜像中构建，并已在 NeXium 中启动验证（见 `docs/research/hello-aot-nro.md`）：
+`native/hello` 中的 Mono AOT hello-world NRO 在固定工具链镜像中构建，已在 NeXium 和真实 Switch V2 上启动验证（见 `docs/research/hello-aot-nro.md`）：
 
 ```bash
 bash native/hello/build.sh

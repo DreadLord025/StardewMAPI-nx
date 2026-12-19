@@ -16,7 +16,7 @@
 </div>
 
 > [!IMPORTANT]
-> **Ранняя предварительная версия — хостовые инструменты реализованы, bring-up рантайма в процессе.** Solution собирается без предупреждений, **255 проходящих тестов** в `Core` (98), `Analyzer` (11), `Packaging` (29), `SwitchAssets` (61), прототипе `Patcher` (19) и CLI `stardewmapi-nx` (37). Хостовые команды (`doctor`, `game inspect`, `mods inspect`, `mods validate`, `analyze`, `plugin list|probe`, `plan`, `build`-каркас, `version`) работают. **Mono AOT hello-world NRO** (`native/hello`) собран и проверен запуском в NeXium в режиме `MONO_AOT_MODE_FULL`. Рендерер MonoGame DesktopVK / NVK, AOT-сборка Stardew и генерация реального Stardew-NRO **ещё не завершены**: команда `build` пока создаёт план сборки и заготовки stage-скриптов, а не играбельный NRO.
+> **Ранняя предварительная версия — хостовые инструменты реализованы, bring-up рантайма в процессе.** Solution собирается без предупреждений, **255 проходящих тестов** в `Core` (98), `Analyzer` (11), `Packaging` (29), `SwitchAssets` (61), прототипе `Patcher` (19) и CLI `stardewmapi-nx` (37). Хостовые команды (`doctor`, `game inspect`, `mods inspect`, `mods validate`, `analyze`, `plugin list|probe`, `plan`, `build`-каркас, `version`) работают. **Mono AOT hello-world NRO** (`native/hello`) собран и проверен запуском в NeXium в режиме `MONO_AOT_MODE_FULL` и на реальной Switch V2 (Mariko, HOS 23.6.0, UltraNX 3.1 R4). Рендерер MonoGame DesktopVK / NVK, AOT-сборка Stardew и генерация реального Stardew-NRO **ещё не завершены**: команда `build` пока создаёт план сборки и заготовки stage-скриптов, а не играбельный NRO.
 
 ---
 
@@ -65,11 +65,11 @@
 | --- | --- | --- |
 | **0 — Каркас** | Настройка репозитория, submodule `external/Switch-Smapi`, дизайн/план, документация, CI | **Готово** |
 | **1 — Host builder MVP** | Валидация игры, граф модов, анализатор, прототип оффлайн-Harmony-патчера, плагины, CLI, упаковка, diff Switch-ассетов, тесты | **Реализовано** (CLI покрывает `game inspect`, `mods inspect`, `mods validate`, `analyze`, `plan`, `build`-каркас; связка stage-скриптов в процессе) |
-| **2 — Bring-up рантайма** | Mono AOT hello-world NRO, рендерер DesktopVK + NVK, запуск vanilla-игры | **В процессе** (libnx smoke NRO и Mono AOT hello-world NRO загружаются в NeXium; DesktopVK/NVK и запуск игры впереди) |
+| **2 — Bring-up рантайма** | Mono AOT hello-world NRO, рендерер DesktopVK + NVK, запуск vanilla-игры | **В процессе** (libnx smoke NRO и Mono AOT hello-world NRO загружаются в NeXium; Mono AOT hello-world проверен на реальной Switch V2; DesktopVK/NVK и запуск игры впереди) |
 | **3 — Оффлайн-запекание SMAPI** | SMAPI без JIT, оффлайн-применение Harmony-патчей, тестовые моды | Запланировано / есть прототипы |
 | **4 — Ассеты и полировка** | Опциональный overlay Switch-глифов, маппинг ввода, упаковка, CI, проверка на железе | Запланировано |
 
-**Что уже есть:** решение .NET 11 с `StardewMAPI.Nx.Core` (98 тестов), `Analyzer` (11), `Packaging` (29), `SwitchAssets` (61), прототипом `Patcher` (19), плагинами и CLI `stardewmapi-nx` с 37 тестами (`doctor`, `game inspect`, `mods inspect`, `mods validate`, `analyze`, `plugin list|probe`, `plan`, `build`-каркас, `version`), собираемый libnx smoke NRO, Mono AOT hello-world NRO (проверен запуск в NeXium, `native/hello`, 61.5 МБ, без JIT/интерпретатора), исследования в `docs/research/`, CI и submodule `Switch-Smapi`. **Чего ещё нет:** рабочего конвейера Mono AOT/LLVM + MonoGame DesktopVK/NVK для Stardew и загружаемого Stardew-NRO. См. [начальный план](docs/plans/2026-12-19-initial-plan.md).
+**Что уже есть:** решение .NET 11 с `StardewMAPI.Nx.Core` (98 тестов), `Analyzer` (11), `Packaging` (29), `SwitchAssets` (61), прототипом `Patcher` (19), плагинами и CLI `stardewmapi-nx` с 37 тестами (`doctor`, `game inspect`, `mods inspect`, `mods validate`, `analyze`, `plugin list|probe`, `plan`, `build`-каркас, `version`), собираемый libnx smoke NRO, Mono AOT hello-world NRO (проверен запуск в NeXium и на реальной Switch V2 — Mariko, HOS 23.6.0, UltraNX 3.1 R4; `native/hello`, 61.5 МБ, без JIT/интерпретатора), исследования в `docs/research/`, CI и submodule `Switch-Smapi`. **Чего ещё нет:** рабочего конвейера Mono AOT/LLVM + MonoGame DesktopVK/NVK для Stardew и загружаемого Stardew-NRO. См. [начальный план](docs/plans/2026-12-19-initial-plan.md).
 
 ---
 
@@ -247,7 +247,7 @@ bash native/smoke/build.sh
 "C:\Users\DreadLord\Downloads\nexium-windows-x86_64\nexium.exe" native/smoke/out/stardewmapi-smoke.nro
 ```
 
-Mono AOT hello-world NRO в `native/hello` собирается в закреплённом образе тулчейна и загружается в NeXium (проверено; см. `docs/research/hello-aot-nro.md`):
+Mono AOT hello-world NRO в `native/hello` собирается в закреплённом образе тулчейна и загружается в NeXium и на реальной Switch V2 (проверено; см. `docs/research/hello-aot-nro.md`):
 
 ```bash
 bash native/hello/build.sh

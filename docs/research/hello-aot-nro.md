@@ -1,7 +1,7 @@
 # Hello-world Mono AOT NRO — build and NeXium boot (Phase 2, item 1)
 
 **Date:** 2026-12-19  
-**status: verified booted in NeXium** — the Mono AOT hello-world NRO builds
+**status: verified booted in NeXium and on a real Switch V2 (Mariko, HOS 23.6.0, UltraNX 3.1 R4)** — the Mono AOT hello-world NRO builds
 reproducibly from `native/hello/`, boots in NeXium 0.1.0 under
 `MONO_AOT_MODE_FULL`, prints its managed output via `svcOutputDebugString`, and
 terminates cleanly (`Process exited` / `Emulation complete: 257000000 cycles,
@@ -237,6 +237,60 @@ validated: `NEXIUM_DATA_ROOT` isolation, debug-level log capture,
 
 ---
 
+### 4.3 Real hardware verification (Switch V2 Mariko, HOS 23.6.0, UltraNX 3.1 R4)
+
+**status: verified on hardware** — the rebuilt hardware configuration
+(61,465,060 B) was copied to the SD card via MTP to
+`/switch/StardewMAPI-nx/hello-hw.nro` and launched from hbmenu. It ran to
+completion twice with **no error dialog** and returned cleanly to hbmenu.
+
+Hardware changes vs the first NeXium-only build (`native/hello/aot_config.ini`,
+`native/hello/main.c`):
+
+- `file_io_redirect = sdmc:/switch/StardewMAPI-nx/hello-log.txt` (with a
+  `mkdir()` of that folder before `application_initialize`) instead of
+  `svc_io_redirect = true`, so the log is readable from the SD card over MTP.
+- `exit_process_on_end = true`: `application_terminate()` ->
+  `application_force_exit()` -> libnx applet exit + `svcExitProcess`. The first
+  build called `svcExitProcess()` directly after `application_terminate()`,
+  which on hardware shows the system dialog "The software was closed because an
+  error occurred".
+- `main.c` only calls `svcExitProcess()` itself when `exit_process_on_end` is
+  false (NeXium bring-up mode).
+
+Log read back from the SD card (`/switch/StardewMAPI-nx/hello-log.txt`, two
+runs appended):
+
+```text
+--- starting log ---
+libnx heap: 0x40d2c97000-0x4135800000 (1579 MB)
+mono heap: 0x4135800000-0x4198200000 (1578 MB)
+ICU initialized successfully. Default converter: UTF-8
+
+CLDR version: 47.0.0.0
+
+hello-aot: registering AOT modules
+hello-aot: mono_jit_init
+hello-aot: Loading assembly /hello.dll
+hello-aot: mono_jit_exec
+Hello from StardewMAPI-nx Mono AOT!
+HELLO_AOT_NX_MARKER
+Are we on switch? True
+Runtime: 9.0.3
+Sum of squares 1..10 = 385
+hello-aot: managed Main returned
+Terminating application
+```
+
+The second appended run is identical with heap addresses `0x1062097000...` /
+`0x10c4c00000...`. Heap split: ~3158 MB total (1579 MB libnx + 1578 MB mono),
+consistent with title-override application mode on HOS 23.6.0.
+
+The same hardware-configured NRO was also booted in NeXium 0.1.0 with an
+isolated data root: the log file under `sdmc/switch/StardewMAPI-nx/` matched the
+hardware output, and NeXium did not terminate the guest after the applet exit
+(as expected — kill the emulator after the log completes).
+
 ## 5. NeXium 0.1.0 behaviours discovered (important for the test loop)
 
 ### 5.1 `%APPDATA%\NeXium\NRO` migration + stale-RomFS trap
@@ -398,4 +452,5 @@ must run it before the SVC).
 | Build log | `native/hello/build/illink.log`, `native/hello/build/aot/mono_aot.log`, `native/hello/build/hello.map`, temp copy `...\aot-hello\repo-build.log` |
 | Temp workspace (scratch) | `C:\Users\DreadLord\AppData\Local\Temp\opencode\aot-hello\` (`work\` prototype, `run-nexium.ps1` harness script, `hid-plus.txt`) |
 | NeXium logs (isolated) | `...\aot-hello\nexium-data\logs\nexium-20261219-202852.log` (final hello run); `...\aot-hello\nexium-data-smoke\logs\nexium-20261219-201531.log` (smoke run); earlier iterations `nexium-20261219-200446.log`, `-201243.log`, `-201803.log`, `-202227.log`, `-202504.log` |
+| Hardware log (SD via MTP) | `/switch/StardewMAPI-nx/hello-log.txt` on the user's SD card (2 runs, read over MTP; test NROs and log removed after verification) |
 | `%APPDATA%\NeXium` | pre-run: `app.json`, `logs\nexium-20261219-180014.log`, empty `firmware\`, `NRO\`, `sdmc\`; post-run identical (migrated `hello.nro` / `stardewmapi-smoke.nro` copies removed) |

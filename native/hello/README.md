@@ -40,7 +40,43 @@ The script mounts `native/hello` at `/work` in the toolchain image and runs:
 6. Launcher compile + static link with `libmonosgen-2.0.a`, component stubs, ICU, System.Native, zlib, libnx
 7. `nacptool` + `elf2nro` → `out/hello.nro` (~61.5 MB, mostly the 32 MB ICU data + 31.8 MB CoreLib AOT object)
 
-## Run in NeXium
+## Run on Switch hardware
+
+Copy `out/hello.nro` to `/switch/StardewMAPI-nx/` on the SD card and launch it
+from **hbmenu** — preferably in full application mode via title takeover (hold
+**R** while launching a game) for the larger heap. The app runs in
+`MONO_AOT_MODE_FULL`, writes its stdout and launcher markers to
+`sdmc:/switch/StardewMAPI-nx/hello-log.txt`, and exits through libnx's applet-exit
+path (`exit_process_on_end = true`), returning cleanly to hbmenu.
+
+Verified on **Nintendo Switch V2 (Mariko), HOS 23.6.0, UltraNX 3.1 R4** — see
+`docs/research/hello-aot-nro.md` §4.3. Expected log:
+
+```text
+--- starting log ---
+libnx heap: ... (1579 MB)
+mono heap: ... (1578 MB)
+ICU initialized successfully. Default converter: UTF-8
+hello-aot: registering AOT modules
+hello-aot: mono_jit_init
+hello-aot: Loading assembly /hello.dll
+hello-aot: mono_jit_exec
+Hello from StardewMAPI-nx Mono AOT!
+HELLO_AOT_NX_MARKER
+Are we on switch? True
+Runtime: 9.0.3
+Sum of squares 1..10 = 385
+hello-aot: managed Main returned
+Terminating application
+```
+
+`aot_config.ini` uses `file_io_redirect` + `exit_process_on_end = true`
+(hardware build). Calling `svcExitProcess()` directly after
+`application_terminate()` shows "The software was closed because an error
+occurred" on hardware, so the applet-exit path is required; `main.c` only calls
+`svcExitProcess()` itself when `exit_process_on_end` is false.
+
+## Run in NeXium (emulator bring-up)
 
 ```powershell
 $env:NEXIUM_DATA_ROOT = 'C:\Users\DreadLord\AppData\Local\Temp\opencode\aot-hello\nexium-data'
@@ -50,17 +86,24 @@ Start-Process 'C:\Users\DreadLord\Downloads\nexium-windows-x86_64\nexium.exe' `
   -ArgumentList 'C:\Users\DreadLord\Downloads\Nintendo\StardewMAPI-nx\native\hello\out\hello.nro'
 ```
 
-See `docs/research/hello-aot-nro.md` for the two NeXium 0.1.0 traps that affect
+With `file_io_redirect`, the managed output lands in
+`<NEXIUM_DATA_ROOT>\sdmc\switch\StardewMAPI-nx\hello-log.txt` (create
+`<root>\sdmc\switch\StardewMAPI-nx` beforehand). NeXium 0.1.0 acknowledges the
+applet-exit IPC but never terminates the guest after `exit_process_on_end =
+true` (the process sleeps in `_appletInfiniteSleepLoop`), so kill the emulator
+process once the log file is complete. For an explicit SVC-7 exit in NeXium,
+temporarily set `exit_process_on_end = false` and `svc_io_redirect = true`
+(`OutputDebugString` lines in the NeXium debug log, `Process exited`).
+
+See `docs/research/hello-aot-nro.md` for the NeXium 0.1.0 traps that affect
 repeat runs:
 
 - NeXium copies sibling `*.nro` files into the **real** `%APPDATA%\NeXium\NRO`
   on every boot, and serves `romfsMountSelf` (`/switch/<app>/<name>.nro`) from
   that copy — a stale copy there shadows the RomFS of a rebuilt NRO. Remove
   `%APPDATA%\NeXium\NRO\hello.nro` before booting a rebuilt `out/hello.nro`.
-- libnx's `exit()` path only calls `svcExitProcess` when no applet session is
-  open; otherwise it sleeps forever waiting for the OS to kill the process,
-  which NeXium does not do. `main.c` therefore calls `svcExitProcess()` (SVC 7)
-  explicitly after `application_terminate()`.
+
+---
 
 ## Attribution
 

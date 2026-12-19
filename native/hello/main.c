@@ -3,6 +3,7 @@
 // Derived from exelix11/mono-nx native/aot/source/main.c (MIT, Copyright (c) 2025 exelix)
 // with extra io_debugf markers for emulator bring-up.
 #include "core.h"
+#include <sys/stat.h>
 #include <unistd.h>
 
 #define STATIC_MONO_SYM(x) do { \
@@ -17,6 +18,10 @@ int main(int argc, char *argv[])
 
     // Needed when using minimal ICU data to reduce the size of the binary.
     //setenv("DOTNET_SYSTEM_GLOBALIZATION_INVARIANT", "1", 1);
+
+    // file_io_redirect in aot_config.ini writes hello-log.txt here; make sure
+    // the folder exists on the SD card (ignore EEXIST).
+    mkdir("sdmc:/switch/StardewMAPI-nx", 0777);
 
     romfsInit();
 
@@ -66,14 +71,17 @@ int main(int argc, char *argv[])
 
     application_terminate();
 
-    io_debugf("hello-aot: application_terminate returned, calling svcExitProcess");
-
-    // libnx's exit() path (_appletExitProcess) only calls svcExitProcess when no
-    // applet session is active; with an applet session open (application_initialize
-    // calls appletGetAppletType) it requests applet exit and then sleeps forever,
-    // expecting the OS to terminate the process. NeXium 0.1.0 acknowledges the
-    // request but never terminates the guest, so terminate explicitly with SVC 7.
-    svcExitProcess();
+    // With exit_process_on_end = true (aot_config.ini), application_terminate()
+    // calls application_force_exit() -> exit(0) and never returns: libnx sends
+    // the applet-exit IPC and calls svcExitProcess, which exits cleanly on
+    // hardware (a bare svcExitProcess() shows an application error instead).
+    // If the option is disabled (NeXium bring-up config), terminate explicitly
+    // with SVC 7, since NeXium never finishes the applet-exit path.
+    if (!g_config.exit_process_on_end)
+    {
+        io_debugf("hello-aot: application_terminate returned, calling svcExitProcess");
+        svcExitProcess();
+    }
 
     return 0;
 }
