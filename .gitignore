@@ -1,0 +1,52 @@
+# Build outputs
+**/bin/
+**/obj/
+dist/
+build/
+out/
+artifacts/
+*.nro
+*.nso
+*.elf
+*.pfs0
+*.nsp
+*.xci
+
+# IDE
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+
+# Python / scripts
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Logs / local analysis
+*.log
+logs/
+workspace/
+.cache/
+stardewmapi-workspace/
+
+# Game dumps and keys must never be committed
+*.nca
+*.ncz
+*.xcz
+*.dkp
+*.dnsp
+*.dxci
+game_dump/
+stardew_dump/
+switch_dump/
+keys.prod
+prod.keys
+title.keys
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini

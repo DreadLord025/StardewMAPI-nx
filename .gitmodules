@@ -1,0 +1,3 @@
+[submodule "external/Switch-Smapi"]
+	path = external/Switch-Smapi
+	url = https://github.com/DreadLord025/Switch-Smapi.git

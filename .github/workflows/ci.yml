@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build-and-test:
+    name: .NET 11 build & test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Setup .NET 11
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "11.0.x"
+
+      - name: Restore
+        run: dotnet restore StardewMAPI-nx.sln
+
+      - name: Build
+        run: dotnet build StardewMAPI-nx.sln --configuration Release --no-restore
+
+      - name: Test
+        run: dotnet test StardewMAPI-nx.sln --configuration Release --no-build --verbosity normal
+
+      - name: Shell script syntax
+        run: |
+          for f in scripts/*.sh tools/*.sh native/smoke/build.sh; do
+            [ -f "$f" ] && bash -n "$f"
+          done
+
+  submodule-check:
+    name: Verify Switch-Smapi submodule
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Check submodule files
+        run: |
+          test -f external/Switch-Smapi/src/compat/StardewModdingAPI/StardewModdingAPI.csproj
+          test -f external/Switch-Smapi/upstream/SMAPI/src/SMAPI/IModHelper.cs

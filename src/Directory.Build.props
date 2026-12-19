@@ -1,0 +1,16 @@
+<Project>
+
+  <!-- Common build settings for StardewMAPI-nx projects only (not the
+       external/Switch-Smapi submodule, which keeps its own settings). -->
+  <PropertyGroup>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Deterministic>true</Deterministic>
+    <ContinuousIntegrationBuild Condition="'$(CI)' == 'true'">true</ContinuousIntegrationBuild>
+    <Product>StardewMAPI-nx</Product>
+    <Company>StardewMAPI-nx contributors</Company>
+    <Version>0.1.0</Version>
+  </PropertyGroup>
+
+</Project>
