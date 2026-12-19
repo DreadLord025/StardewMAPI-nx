@@ -791,9 +791,21 @@ internal sealed record BuildStageDto
 {
     public string Name { get; init; } = string.Empty;
 
+    public int Order { get; init; }
+
     public string ScriptPath { get; init; } = string.Empty;
 
-    public bool Placeholder { get; init; } = true;
+    public string CanonicalScript { get; init; } = string.Empty;
+
+    public string? CanonicalScriptPath { get; init; }
+
+    public string Command { get; init; } = string.Empty;
+
+    public string[] Arguments { get; init; } = [];
+
+    public bool Placeholder { get; init; }
+
+    public string[] Notes { get; init; } = [];
 
     public string[] ContributionIds { get; init; } = [];
 
@@ -813,6 +825,22 @@ internal sealed record BuildPlanDto
     public bool DryRun { get; init; }
 
     public string OutputDir { get; init; } = string.Empty;
+
+    public string? RepoRoot { get; init; }
+
+    public string Workdir { get; init; } = string.Empty;
+
+    public string Version { get; init; } = CliInfo.Version;
+
+    public string StageScripts { get; init; } = "scripts/stage_*.sh";
+
+    public string? OverlayDir { get; init; }
+
+    public bool AllowMissingOverlay { get; init; }
+
+    public bool Zip { get; init; }
+
+    public string? PatcherDll { get; init; }
 
     public string Renderer { get; init; } = "vulkan";
 

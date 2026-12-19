@@ -136,11 +136,19 @@ internal static class PlanCommands
         ui.KeyValues(
         [
             ("Output directory", plan.OutputDir),
+            ("Work directory", plan.Workdir),
+            ("Version", plan.Version),
+            ("Stage scripts", $"{plan.StageScripts} (canonical repository scripts)"),
+            ("Repository root", plan.RepoRoot),
             ("Renderer", plan.Renderer),
             ("Game path", plan.GamePath),
             ("Mods roots", plan.ModsRoots.Length == 0 ? null : string.Join(", ", plan.ModsRoots)),
             ("Switch-Smapi root", plan.SwitchSmapiRoot),
             ("Switch-Smapi bin", plan.SwitchSmapiBinDir),
+            ("Overlay directory", plan.OverlayDir),
+            ("Allow missing overlay", plan.AllowMissingOverlay ? "yes" : "no"),
+            ("Zip package", plan.Zip ? "yes" : "no"),
+            ("Patcher DLL", plan.PatcherDll),
             ("Dry run", plan.DryRun ? "yes" : "no"),
         ]);
 
@@ -262,16 +270,19 @@ internal static class PlanCommands
         }
 
         ui.Section("Stages");
+        ui.Line($"  Wrappers invoke the canonical repository scripts ({plan.StageScripts}); see Stages[].Command in the plan JSON.");
         var stageRows = plan.Stages
             .Select(static stage => new[]
             {
+                stage.Order.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 stage.Name,
                 stage.ScriptPath,
+                stage.CanonicalScript,
                 stage.ContributionIds.Length.ToString(System.Globalization.CultureInfo.InvariantCulture),
-                stage.Placeholder ? "placeholder" : "implemented",
+                stage.Placeholder ? "placeholder" : "canonical wrapper",
             })
             .ToList();
-        ui.Table(["STAGE", "SCRIPT", "CONTRIBUTIONS", "STATUS"], stageRows, [10, 24, 14, 12]);
+        ui.Table(["#", "STAGE", "WRAPPER", "CANONICAL SCRIPT", "CONTRIBUTIONS", "STATUS"], stageRows, [2, 10, 18, 25, 14, 17]);
 
         if (plan.Warnings.Length > 0)
         {
@@ -379,7 +390,7 @@ internal static class PlanCommands
         ui.Blank();
         if (report.Success)
         {
-            ui.Success($"Build scaffold written to {report.OutputDir} ({report.WrittenFiles.Length} file(s), {report.SkippedFiles.Length} skipped).");
+            ui.Success($"Build scaffold written to {report.OutputDir} ({report.WrittenFiles.Length} file(s), {report.SkippedFiles.Length} skipped). Stage wrappers invoke {plan.StageScripts}.");
         }
         else
         {

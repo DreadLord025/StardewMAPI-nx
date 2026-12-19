@@ -20,6 +20,16 @@ internal sealed record CommandOptions
 
     public string? SwitchSmapiBinDir { get; init; }
 
+    public string? Workdir { get; init; }
+
+    public string? OverlayDir { get; init; }
+
+    public bool AllowMissingOverlay { get; init; }
+
+    public bool Zip { get; init; }
+
+    public string? EmulatorPath { get; init; }
+
     public bool DryRun { get; init; }
 
     public bool Json { get; init; }
@@ -67,6 +77,7 @@ internal static class ArgumentParser
             ["mods-dir"] = "mods",
             ["switch-smapi-root"] = "switch-smapi-root",
             ["switch-smapi-bin"] = "switch-smapi-bin",
+            ["emulator"] = "emulator",
         },
         OutputFlags);
 
@@ -157,12 +168,16 @@ internal static class ArgumentParser
             ["renderer"] = "renderer",
             ["switch-smapi-root"] = "switch-smapi-root",
             ["switch-smapi-bin"] = "switch-smapi-bin",
+            ["workdir"] = "workdir",
+            ["overlay"] = "overlay",
         },
         new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
             ["no-color"] = "no-color",
             ["verbose"] = "verbose",
             ["dry-run"] = "dry-run",
+            ["zip"] = "zip",
+            ["allow-missing-overlay"] = "allow-missing-overlay",
         },
         new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
@@ -598,7 +613,10 @@ internal static class ArgumentParser
             !TryGetSingle(raw, "output", out var output, out error) ||
             !TryGetSingle(raw, "renderer", out var rendererText, out error) ||
             !TryGetSingle(raw, "switch-smapi-root", out var switchSmapiRoot, out error) ||
-            !TryGetSingle(raw, "switch-smapi-bin", out var switchSmapiBin, out error))
+            !TryGetSingle(raw, "switch-smapi-bin", out var switchSmapiBin, out error) ||
+            !TryGetSingle(raw, "workdir", out var workdir, out error) ||
+            !TryGetSingle(raw, "overlay", out var overlay, out error) ||
+            !TryGetSingle(raw, "emulator", out var emulator, out error))
         {
             return Result<CommandOptions>.Fail(error!);
         }
@@ -629,6 +647,21 @@ internal static class ArgumentParser
             return Result<CommandOptions>.Fail("Option '--switch-smapi-bin' requires a non-empty value.");
         }
 
+        if (workdir is not null && string.IsNullOrWhiteSpace(workdir))
+        {
+            return Result<CommandOptions>.Fail("Option '--workdir' requires a non-empty value.");
+        }
+
+        if (overlay is not null && string.IsNullOrWhiteSpace(overlay))
+        {
+            return Result<CommandOptions>.Fail("Option '--overlay' requires a non-empty value.");
+        }
+
+        if (emulator is not null && string.IsNullOrWhiteSpace(emulator))
+        {
+            return Result<CommandOptions>.Fail("Option '--emulator' requires a non-empty value.");
+        }
+
         if (includePlugin && pluginId is not null && string.IsNullOrWhiteSpace(pluginId))
         {
             return Result<CommandOptions>.Fail("Option '--plugin' requires a non-empty value.");
@@ -655,6 +688,11 @@ internal static class ArgumentParser
             Renderer = rendererResult.GetValueOrThrow(),
             SwitchSmapiRoot = switchSmapiRoot,
             SwitchSmapiBinDir = switchSmapiBin,
+            Workdir = workdir,
+            OverlayDir = overlay,
+            AllowMissingOverlay = raw.Flags.Contains("allow-missing-overlay"),
+            Zip = raw.Flags.Contains("zip"),
+            EmulatorPath = emulator,
             DryRun = raw.Flags.Contains("dry-run"),
             Json = HasJson(raw),
             JsonOutputPath = GetJsonOutputPath(raw),

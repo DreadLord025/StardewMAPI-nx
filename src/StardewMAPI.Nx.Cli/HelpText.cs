@@ -12,7 +12,7 @@ internal static class HelpText
           {CliInfo.Name} --version
 
         Commands:
-          doctor                     Check .NET, Docker, WSL, the Switch-Smapi submodule and an optional game path
+          doctor                     Check .NET, Docker, WSL, the Switch-Smapi submodule, NeXium/scripts/NROs and an optional game path
           game inspect               Validate a Stardew Valley install and scan mod manifests
           inspect                    Alias for 'game inspect'
           mods inspect               Scan mod directories for manifest.json files and counts
@@ -21,7 +21,7 @@ internal static class HelpText
           plugin list                List built-in build plugins (alias: plugins list)
           plugin probe [id]          Probe plugin readiness, versions and required artifacts (alias: plugins probe)
           plan                       Build a read-only build plan from plugin contributions, mods and analysis
-          build                      Generate build-plan.json, stage script placeholders and the output skeleton
+          build                      Generate build-plan.json, stage script wrappers (scripts/stage_*.sh) and the output skeleton
           version                    Show CLI, runtime, Core/Analyzer and plugin versions
           help [command]             Show general or command help
 
@@ -30,6 +30,11 @@ internal static class HelpText
           --mods <dir>                 Mod root directory (repeatable; alias: --mods-dir)
           --assembly <path>            Direct mod DLL path for 'analyze' (repeatable)
           --output <dir>, -o <dir>     Workspace/output directory (default: stardewmapi-workspace)
+          --workdir <dir>              Build work/cache directory for stage scripts (default: ~/.cache/stardewmapi-nx)
+          --overlay <dir>              Switch assets overlay passed to scripts/stage_prepare.sh
+          --allow-missing-overlay      Continue prepare without an overlay (forwarded to scripts/stage_prepare.sh)
+          --zip                        Also build the SD-card zip in scripts/stage_package.sh
+          --emulator <path>            NeXium emulator executable checked by 'doctor'
           --renderer <vulkan|gl>       Renderer backend (default: vulkan)
           --switch-smapi-root <dir>    Override external/Switch-Smapi location
           --switch-smapi-bin <dir>     Directory with prebuilt Switch-SMAPI assemblies
@@ -43,7 +48,10 @@ internal static class HelpText
 
         Environment:
           STARDEWMAPI_NX_ROOT            Override repository root discovery
+          STARDEWMAPI_NX_WORKDIR         Default build work directory (default: ~/.cache/stardewmapi-nx)
+          STARDEWMAPI_NX_REPO_ROOT       Repository root used by generated stages/*.sh wrappers
           STARDEWMAPI_SWITCH_SMAPI_ROOT  Override Switch-Smapi root discovery
+          NEXIUM_PATH                    NeXium emulator executable checked by 'doctor'
           NO_COLOR                       Disable ANSI colors
 
         Examples:
@@ -53,7 +61,7 @@ internal static class HelpText
           {CliInfo.Name} analyze --mods ./Mods --verbose
           {CliInfo.Name} plugin probe switch-smapi --switch-smapi-bin ./sdk
           {CliInfo.Name} plan --game ./StardewValley --mods ./Mods --renderer vulkan --json
-          {CliInfo.Name} build --game ./StardewValley --mods ./Mods --output ./stardewmapi-workspace --dry-run
+          {CliInfo.Name} build --game ./StardewValley --mods ./Mods --output ./stardewmapi-workspace --workdir ./work --dry-run
         """;
 
     public static string ForTopic(string? topic)
@@ -104,12 +112,18 @@ internal static class HelpText
 
         Checks the host toolchain and workspace. Prints a PASS/WARN/FAIL table; WARN
         entries are optional tooling, FAIL entries require attention (exit code 1).
+        Read-only informational checks (ok/warn/skipped, never fatal): NeXium emulator
+        (--emulator, NEXIUM_PATH or default path), repo scripts/stage_*.sh present,
+        native/hello/out/hello.nro and native/vk-smoke/out/vk-smoke.nro, tools/mtp-tool,
+        and Docker image presence for stardewmapi-nx-toolchain:20260219-rel3 and
+        devkitpro/devkita64:latest (only when docker is on PATH, 5 s timeout each).
 
         Options:
           --game <dir>, --path <dir>    Optional Stardew Valley directory to validate
           --mods <dir>                  Optional mod root to scan (repeatable)
           --switch-smapi-root <dir>     Override external/Switch-Smapi location
           --switch-smapi-bin <dir>      Also check prebuilt assemblies in this directory
+          --emulator <path>             NeXium emulator executable (default: NEXIUM_PATH or built-in path)
           --json                        Emit JSON instead of the table
           --no-color                    Disable ANSI colors
           --verbose                     Show plugin logs
@@ -256,6 +270,10 @@ internal static class HelpText
           --game <dir>, --path <dir>    Stardew Valley directory to validate
           --mods <dir>                  Mod root directory (repeatable)
           --output <dir>, -o <dir>      Target workspace directory used in the plan (default: stardewmapi-workspace)
+          --workdir <dir>               Build work/cache directory for stage scripts (default: ~/.cache/stardewmapi-nx)
+          --overlay <dir>               Switch assets overlay forwarded to scripts/stage_prepare.sh
+          --allow-missing-overlay       Continue prepare without an overlay (forwarded to scripts/stage_prepare.sh)
+          --zip                         Forward --zip to scripts/stage_package.sh in the plan
           --renderer <vulkan|gl>        Renderer backend (default: vulkan)
           --switch-smapi-root <dir>     Override external/Switch-Smapi location
           --switch-smapi-bin <dir>      Directory with prebuilt Switch-SMAPI assemblies
@@ -271,17 +289,22 @@ internal static class HelpText
 
         Probes plugins, collects build contributions, runs Core game/mod validation and
         Analyzer reports, and writes:
-          - <output>/build-plan.json (includes mods.resolved/counts/dependencyErrors and analysis.summary)
-          - <output>/stages/<prepare|patch|aot|link|package>.sh placeholders
+          - <output>/build-plan.json (stages, canonical scripts/commands, mods/analysis summaries)
+          - <output>/stages/<prepare|patch|aot|link|package>.sh thin wrappers that invoke the
+            canonical repository scripts/stage_*.sh with the resolved arguments
           - <output>/switch-smapi/* copied/generated compat assets and embedded config
         With --dry-run nothing is written; the plan and planned writes are printed.
-        External tools/MSBuild invocations are recorded in the plan and stage scripts,
-        not executed yet.
+        Stage wrappers resolve the repo via STARDEWMAPI_NX_REPO_ROOT (default embedded);
+        external tools/MSBuild invocations are recorded in the plan, not executed yet.
 
         Options:
           --game <dir>, --path <dir>    Stardew Valley directory to validate
           --mods <dir>                  Mod root directory (repeatable)
           --output <dir>, -o <dir>      Workspace/output directory (default: stardewmapi-workspace)
+          --workdir <dir>               Build work/cache directory for stage scripts (default: ~/.cache/stardewmapi-nx)
+          --overlay <dir>               Switch assets overlay forwarded to scripts/stage_prepare.sh
+          --allow-missing-overlay       Continue prepare without an overlay (forwarded to scripts/stage_prepare.sh)
+          --zip                         Forward --zip to scripts/stage_package.sh
           --renderer <vulkan|gl>        Renderer backend (default: vulkan)
           --switch-smapi-root <dir>     Override external/Switch-Smapi location
           --switch-smapi-bin <dir>      Directory with prebuilt Switch-SMAPI assemblies

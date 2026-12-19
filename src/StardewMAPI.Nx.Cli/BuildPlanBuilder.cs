@@ -81,15 +81,6 @@ internal static class PathSafety
 
 internal static class BuildPlanBuilder
 {
-    private static readonly BuildStage[] StageOrder =
-    [
-        BuildStage.Prepare,
-        BuildStage.Patch,
-        BuildStage.Aot,
-        BuildStage.Link,
-        BuildStage.Package,
-    ];
-
     public static BuildPlanDto Build(
         CommandOptions options,
         CommandPaths paths,
@@ -230,28 +221,44 @@ internal static class BuildPlanBuilder
             }
         }
 
-        var stageDtos = new List<BuildStageDto>(StageOrder.Length);
-        foreach (var stage in StageOrder)
-        {
-            var stageName = DtoMapper.ToStageName(stage);
-            var stageContributions = contributionDtos
-                .Where(contribution => string.Equals(contribution.Stage, stageName, StringComparison.OrdinalIgnoreCase))
-                .ToArray();
-            var plannedActions = new List<string>();
-            foreach (var contribution in stageContributions)
-            {
-                plannedActions.AddRange(SummarizeContribution(contribution));
-            }
+        var workdir = paths.Workdir;
+        var version = CliInfo.Version;
+        var overlayDir = CommandSupport.ResolveOptionalPath(options.OverlayDir);
+        var patcherDll = StageScripts.FindPatcherDll(paths.RepositoryRoot);
 
-            stageDtos.Add(new BuildStageDto
-            {
-                Name = stageName,
-                ScriptPath = $"stages/{stageName}.sh",
-                Placeholder = true,
-                ContributionIds = [.. stageContributions.Select(static contribution => contribution.Id)],
-                PlannedActions = [.. plannedActions],
-            });
+        if (overlayDir is not null && !Directory.Exists(overlayDir) && !options.AllowMissingOverlay)
+        {
+            AddWarning(
+                "OVERLAY_NOT_FOUND",
+                $"Switch assets overlay not found at '{overlayDir}'; stages/prepare.sh exits 1 unless --overlay <dir> exists or --allow-missing-overlay is passed.",
+                overlayDir);
         }
+        else if (overlayDir is null && !options.AllowMissingOverlay && paths.RepositoryRoot is not null)
+        {
+            var defaultOverlay = Path.Combine(paths.RepositoryRoot, "assets", "switch");
+            if (!Directory.Exists(defaultOverlay))
+            {
+                AddWarning(
+                    "OVERLAY_NOT_FOUND",
+                    $"Default Switch assets overlay not found at '{defaultOverlay}'; stage_prepare.sh exits 1 unless --overlay <dir> is supplied or --allow-missing-overlay is passed.",
+                    defaultOverlay);
+            }
+        }
+
+        var stageScriptsPattern = StageScripts.CanonicalScriptsPattern;
+        var stageDtos = StageScripts.BuildStages(
+            new StageScriptInputs(
+                paths.RepositoryRoot,
+                paths.Game?.ResolvedPath ?? options.GamePath,
+                paths.ModsRoots,
+                workdir,
+                version,
+                overlayDir,
+                options.AllowMissingOverlay,
+                options.Zip,
+                patcherDll),
+            contributionDtos,
+            AddWarning);
 
         var switchSmapiPlugin = manager.Find(SwitchSmapiPlugin.PluginId) as SwitchSmapiPlugin;
         var embeddedPluginMode = switchSmapiPlugin is not null
@@ -281,6 +288,14 @@ internal static class BuildPlanBuilder
             Command = command,
             DryRun = options.DryRun,
             OutputDir = outputDir,
+            RepoRoot = paths.RepositoryRoot,
+            Workdir = workdir,
+            Version = version,
+            StageScripts = stageScriptsPattern,
+            OverlayDir = overlayDir,
+            AllowMissingOverlay = options.AllowMissingOverlay,
+            Zip = options.Zip,
+            PatcherDll = patcherDll,
             Renderer = ArgumentParser.ToRendererName(options.Renderer),
             GamePath = paths.Game?.ResolvedPath ?? options.GamePath,
             ModsRoots = [.. paths.ModsRoots],
@@ -296,7 +311,7 @@ internal static class BuildPlanBuilder
             Plugins = [.. probes.Select(probe => DtoMapper.ToDto(probe, manager.Find(probe.PluginId)))],
             EmbeddedPluginMode = embeddedPluginMode,
             Contributions = [.. contributionDtos],
-            Stages = [.. stageDtos],
+            Stages = stageDtos,
             Warnings = [.. warnings],
             Errors = [.. errors],
         };
@@ -349,39 +364,6 @@ internal static class BuildPlanBuilder
             {
                 addError("CONTRIBUTION_INVALID_MSBUILD", $"Contribution '{contribution.Id}' has an MSBuild invocation without a project path.", null);
             }
-        }
-    }
-
-    private static IEnumerable<string> SummarizeContribution(BuildContributionDto contribution)
-    {
-        yield return $"{contribution.PluginId}/{contribution.Id}: {contribution.Title}";
-        foreach (var file in contribution.Files)
-        {
-            if (file.Kind == "generate")
-            {
-                yield return $"  generate {file.TargetPath}";
-            }
-            else
-            {
-                var source = file.Available && !string.IsNullOrWhiteSpace(file.SourcePath) ? file.SourcePath : "<source missing>";
-                yield return $"  copy {file.TargetPath} <- {source}";
-            }
-        }
-
-        foreach (var tool in contribution.Tools)
-        {
-            var arguments = tool.Arguments.Length == 0 ? string.Empty : " " + string.Join(' ', tool.Arguments);
-            yield return $"  tool {tool.Executable}{arguments}";
-        }
-
-        foreach (var invocation in contribution.MsBuildInvocations)
-        {
-            yield return $"  msbuild {invocation.ProjectPath} -t:{invocation.Target} -p:Configuration={invocation.Configuration}";
-        }
-
-        foreach (var pair in contribution.EnvironmentVariables)
-        {
-            yield return $"  env {pair.Key}={pair.Value}";
         }
     }
 }

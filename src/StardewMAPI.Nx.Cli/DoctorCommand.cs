@@ -20,6 +20,31 @@ internal sealed record DoctorCheck
 
 internal static class DoctorCommand
 {
+    public const string EmulatorEnvironmentVariable = "NEXIUM_PATH";
+
+    public const string DefaultEmulatorPath = @"C:\Users\DreadLord\Downloads\nexium-windows-x86_64\nexium.exe";
+
+    private static readonly string[] CanonicalStageScripts =
+    [
+        "stage_prepare.sh",
+        "stage_patch.sh",
+        "stage_aot.sh",
+        "stage_link.sh",
+        "stage_package.sh",
+    ];
+
+    private static readonly (string RelativePath, string Label)[] NativeTestNros =
+    [
+        ("native/hello/out/hello.nro", "hello.nro"),
+        ("native/vk-smoke/out/vk-smoke.nro", "vk-smoke.nro"),
+    ];
+
+    private static readonly string[] ToolchainImages =
+    [
+        "stardewmapi-nx-toolchain:20260219-rel3",
+        "devkitpro/devkita64:latest",
+    ];
+
     private static readonly string[] SourceFiles =
     [
         "README.md",
@@ -44,13 +69,15 @@ internal static class DoctorCommand
         var probeContext = CommandSupport.CreateProbeContext(options, paths, paths.OutputDir, logs);
 
         var dotnetTask = CheckDotNetSdkAsync(ct);
-        var dockerTask = CheckDockerAsync(ct);
+        var dockerVersionTask = ProcessRunner.RunAsync("docker", ["--version"], TimeSpan.FromSeconds(4), ct);
+        var dockerTask = CheckDockerAsync(dockerVersionTask);
+        var dockerImagesTask = CheckDockerImagesAsync(dockerVersionTask, ct);
         var wslTask = CheckWslAsync(ct);
         var submoduleTask = CheckSubmoduleAsync(repositoryRoot, switchRoot, ct);
         var sourceFilesTask = Task.FromResult(CheckSourceFiles(switchRoot));
         var probeTask = manager.ProbeAllAsync(probeContext, ct);
 
-        await Task.WhenAll(dotnetTask, dockerTask, wslTask, submoduleTask, sourceFilesTask, probeTask).ConfigureAwait(false);
+        await Task.WhenAll(dotnetTask, dockerTask, dockerImagesTask, wslTask, submoduleTask, sourceFilesTask, probeTask).ConfigureAwait(false);
 
         var checks = new List<DoctorCheck>
         {
@@ -58,9 +85,14 @@ internal static class DoctorCommand
             CheckDotNetRuntime(),
             await dotnetTask.ConfigureAwait(false),
             await dockerTask.ConfigureAwait(false),
+            await dockerImagesTask.ConfigureAwait(false),
             await wslTask.ConfigureAwait(false),
             await submoduleTask.ConfigureAwait(false),
             await sourceFilesTask.ConfigureAwait(false),
+            CheckNexiumEmulator(options),
+            CheckStageScripts(repositoryRoot),
+            CheckNativeTestNros(repositoryRoot),
+            CheckMtpTool(repositoryRoot),
         };
 
         var probes = await probeTask.ConfigureAwait(false);
@@ -198,9 +230,9 @@ internal static class DoctorCommand
             : Make("dotnet-sdk", ".NET SDK", "warn", $"SDK {version} found", "global.json pins .NET SDK 11.0.101.");
     }
 
-    private static async Task<DoctorCheck> CheckDockerAsync(CancellationToken ct)
+    private static async Task<DoctorCheck> CheckDockerAsync(Task<ProcessResult> dockerVersionTask)
     {
-        var result = await ProcessRunner.RunAsync("docker", ["--version"], TimeSpan.FromSeconds(4), ct).ConfigureAwait(false);
+        var result = await dockerVersionTask.ConfigureAwait(false);
         if (!result.Started)
         {
             return Make(
@@ -223,6 +255,213 @@ internal static class DoctorCommand
         }
 
         return Make("docker", "Docker", "ok", ProcessRunner.FirstMeaningfulLine(result.StandardOutput));
+    }
+
+    private static async Task<DoctorCheck> CheckDockerImagesAsync(Task<ProcessResult> dockerVersionTask, CancellationToken ct)
+    {
+        const string Title = "Docker toolchain images";
+        var docker = await dockerVersionTask.ConfigureAwait(false);
+        if (!docker.Started)
+        {
+            return Make("docker-images", Title, "skipped", "Docker CLI not found; image presence was not checked.");
+        }
+
+        if (docker.TimedOut || docker.ExitCode != 0)
+        {
+            return Make("docker-images", Title, "skipped", "Docker is not ready; image presence was not checked.");
+        }
+
+        var inspectTasks = ToolchainImages
+            .Select(image => ProcessRunner.RunAsync(
+                "docker",
+                ["image", "inspect", "--format", "{{.Id}}", image],
+                TimeSpan.FromSeconds(5),
+                ct))
+            .ToArray();
+        var results = await Task.WhenAll(inspectTasks).ConfigureAwait(false);
+
+        var details = new List<string>(ToolchainImages.Length);
+        var present = 0;
+        var unavailable = 0;
+        for (var index = 0; index < ToolchainImages.Length; index++)
+        {
+            var image = ToolchainImages[index];
+            var result = results[index];
+            if (result.Success)
+            {
+                present++;
+                var id = ProcessRunner.FirstMeaningfulLine(result.StandardOutput, 80);
+                details.Add($"{image} present ({(id.Length == 0 ? "?" : Shorten(id, 24))})");
+                continue;
+            }
+
+            if (result.TimedOut || !result.Started || !IsImageMissing(result))
+            {
+                unavailable++;
+                details.Add($"{image} inspect unavailable");
+                continue;
+            }
+
+            details.Add($"{image} not found");
+        }
+
+        var summary = string.Join("; ", details);
+        if (present == ToolchainImages.Length)
+        {
+            return Make("docker-images", Title, "ok", summary);
+        }
+
+        if (present == 0 && unavailable == ToolchainImages.Length)
+        {
+            return Make("docker-images", Title, "skipped", summary, "Docker daemon is not reachable; image presence was not checked.");
+        }
+
+        return Make(
+            "docker-images",
+            Title,
+            "warn",
+            summary,
+            "docker build --platform linux/amd64 -f scripts/docker/Containerfile.toolchain -t stardewmapi-nx-toolchain:20260219-rel3 scripts/docker");
+    }
+
+    private static bool IsImageMissing(ProcessResult result)
+    {
+        if (result.ExitCode != 0)
+        {
+            var error = result.StandardError ?? string.Empty;
+            if (error.Contains("No such image", StringComparison.OrdinalIgnoreCase) ||
+                error.Contains("not found", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>Checks the configured NeXium emulator path (read-only; missing is a warning).</summary>
+    internal static DoctorCheck CheckNexiumEmulator(CommandOptions options)
+    {
+        var configured = !string.IsNullOrWhiteSpace(options.EmulatorPath);
+        var environmentValue = Environment.GetEnvironmentVariable(EmulatorEnvironmentVariable);
+        var hasEnvironment = !string.IsNullOrWhiteSpace(environmentValue);
+        var rawPath = configured
+            ? options.EmulatorPath!.Trim()
+            : hasEnvironment ? environmentValue!.Trim() : DefaultEmulatorPath;
+        var source = configured ? "--emulator" : hasEnvironment ? EmulatorEnvironmentVariable : "default path";
+        var resolved = RepoLocator.TryGetFullPath(rawPath);
+        if (resolved is not null && File.Exists(resolved))
+        {
+            long? size = null;
+            try
+            {
+                size = new FileInfo(resolved).Length;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Size is informational only.
+            }
+
+            var sizeText = size is null ? string.Empty : $" ({ConsoleUi.FormatBytes(size)})";
+            return Make("nexium", "NeXium emulator", "ok", $"{resolved}{sizeText} [{source}]");
+        }
+
+        return Make(
+            "nexium",
+            "NeXium emulator",
+            "warn",
+            $"{rawPath} not found [{source}].",
+            "Pass --emulator <path> or set NEXIUM_PATH to the NeXium executable (optional; used for runtime smoke tests).");
+    }
+
+    /// <summary>Reports whether the canonical <c>scripts/stage_*.sh</c> pipeline scripts exist in the repository.</summary>
+    internal static DoctorCheck CheckStageScripts(string? repositoryRoot)
+    {
+        const string Title = "Canonical stage scripts";
+        if (repositoryRoot is null)
+        {
+            return Make(
+                "stage-scripts",
+                Title,
+                "warn",
+                "Repository root not found; cannot locate scripts/stage_*.sh.",
+                $"Set {RepoLocator.RepoRootEnvironmentVariable} or run from inside the StardewMAPI-nx checkout.");
+        }
+
+        var scriptsDir = Path.Combine(repositoryRoot, "scripts");
+        var missing = CanonicalStageScripts.Where(name => !File.Exists(Path.Combine(scriptsDir, name))).ToArray();
+        if (missing.Length == 0)
+        {
+            return Make("stage-scripts", Title, "ok", $"{CanonicalStageScripts.Length}/{CanonicalStageScripts.Length} present in {scriptsDir}");
+        }
+
+        return Make(
+            "stage-scripts",
+            Title,
+            "warn",
+            $"{CanonicalStageScripts.Length - missing.Length}/{CanonicalStageScripts.Length} present in {scriptsDir}; missing: {string.Join(", ", missing)}",
+            "Generated stage wrappers invoke scripts/stage_*.sh; restore the canonical scripts before running the build stages.");
+    }
+
+    /// <summary>Informational check for the native test NROs; skipped when absent.</summary>
+    internal static DoctorCheck CheckNativeTestNros(string? repositoryRoot)
+    {
+        const string Title = "Native test NROs";
+        if (repositoryRoot is null)
+        {
+            return Make("native-test-nros", Title, "skipped", "Repository root not found; native test NROs were not checked.");
+        }
+
+        var present = new List<string>();
+        var missing = new List<string>();
+        foreach (var (relativePath, label) in NativeTestNros)
+        {
+            var fullPath = Path.Combine(repositoryRoot, relativePath.Replace('/', Path.DirectorySeparatorChar));
+            if (File.Exists(fullPath))
+            {
+                present.Add(label);
+            }
+            else
+            {
+                missing.Add(label);
+            }
+        }
+
+        if (present.Count == 0)
+        {
+            return Make("native-test-nros", Title, "skipped", $"Not built: {string.Join(", ", missing)} (informational).");
+        }
+
+        var suffix = missing.Count == 0 ? string.Empty : $"; missing: {string.Join(", ", missing)} (informational)";
+        return Make("native-test-nros", Title, "ok", $"{present.Count}/{NativeTestNros.Length} present: {string.Join(", ", present)}{suffix}");
+    }
+
+    /// <summary>Informational check for the built prompt-free MTP transfer tool.</summary>
+    internal static DoctorCheck CheckMtpTool(string? repositoryRoot)
+    {
+        const string Title = "mtp-tool";
+        if (repositoryRoot is null)
+        {
+            return Make("mtp-tool", Title, "skipped", "Repository root not found; tools/mtp-tool was not checked.");
+        }
+
+        string[] candidates =
+        [
+            Path.Combine(repositoryRoot, "tools", "mtp-tool", "bin", "Release", "net11.0", "mtp-tool.exe"),
+            Path.Combine(repositoryRoot, "tools", "mtp-tool", "bin", "Debug", "net11.0", "mtp-tool.exe"),
+        ];
+        var found = candidates.FirstOrDefault(File.Exists);
+        if (found is not null)
+        {
+            return Make("mtp-tool", Title, "ok", found);
+        }
+
+        return Make(
+            "mtp-tool",
+            Title,
+            "skipped",
+            "Built mtp-tool.exe not found (informational).",
+            "dotnet build tools/mtp-tool/mtp-tool.csproj -c Release");
     }
 
     private static async Task<DoctorCheck> CheckWslAsync(CancellationToken ct)

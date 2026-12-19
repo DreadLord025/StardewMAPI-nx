@@ -11,22 +11,64 @@ internal static class BuiltInPlugins
 internal sealed record CommandPaths(
     string? RepositoryRoot,
     string OutputDir,
+    string Workdir,
     IReadOnlyList<string> ModsRoots,
     GameInspection? Game);
 
 internal static class CommandSupport
 {
     public const string DefaultOutputDirectory = "stardewmapi-workspace";
+    public const string DefaultWorkdirName = "stardewmapi-nx";
+    public const string WorkdirEnvironmentVariable = "STARDEWMAPI_NX_WORKDIR";
 
     public static CommandPaths ResolvePaths(CommandOptions options, bool inspectGame)
     {
         var repositoryRoot = RepoLocator.FindRepositoryRoot();
         var outputDir = ResolveOutputDir(options.OutputDir);
+        var workdir = ResolveWorkdir(options.Workdir);
         var game = inspectGame || options.GamePath is not null
             ? GameInspector.Inspect(options.GamePath)
             : null;
         var modsRoots = ResolveModsRoots(options.ModsPaths, game);
-        return new CommandPaths(repositoryRoot, outputDir, modsRoots, game);
+        return new CommandPaths(repositoryRoot, outputDir, workdir, modsRoots, game);
+    }
+
+    public static string ResolveWorkdir(string? workdir)
+    {
+        if (!string.IsNullOrWhiteSpace(workdir))
+        {
+            return RepoLocator.TryGetFullPath(workdir) ?? workdir.Trim();
+        }
+
+        var environmentWorkdir = Environment.GetEnvironmentVariable(WorkdirEnvironmentVariable);
+        if (!string.IsNullOrWhiteSpace(environmentWorkdir))
+        {
+            return RepoLocator.TryGetFullPath(environmentWorkdir) ?? environmentWorkdir.Trim();
+        }
+
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (string.IsNullOrWhiteSpace(home))
+        {
+            home = Environment.GetEnvironmentVariable("HOME");
+        }
+
+        if (string.IsNullOrWhiteSpace(home))
+        {
+            home = Environment.CurrentDirectory;
+        }
+
+        var defaultPath = Path.Combine(home, ".cache", DefaultWorkdirName);
+        return RepoLocator.TryGetFullPath(defaultPath) ?? defaultPath;
+    }
+
+    public static string? ResolveOptionalPath(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return null;
+        }
+
+        return RepoLocator.TryGetFullPath(path) ?? path.Trim();
     }
 
     public static string ResolveOutputDir(string? outputDir)

@@ -44,6 +44,68 @@ public sealed class CliMiscTests
         Assert.Contains("--skip-analyze", result.StdOut);
         Assert.Contains("--assembly", result.StdOut);
         Assert.Contains("--json [<file>]", result.StdOut);
+        Assert.Contains("--workdir", result.StdOut);
+        Assert.Contains("--overlay", result.StdOut);
+        Assert.Contains("--zip", result.StdOut);
+        Assert.Contains("--emulator", result.StdOut);
+        Assert.Contains("scripts/stage_*.sh", result.StdOut);
+    }
+
+    [Fact]
+    public void ArgumentParser_BuildWorkdirOverlayZipFlags_AreParsed()
+    {
+        var result = ArgumentParser.Parse(
+        [
+            "build",
+            "--output",
+            "out",
+            "--workdir",
+            "work",
+            "--overlay",
+            "overlay-dir",
+            "--zip",
+            "--allow-missing-overlay",
+        ]);
+
+        Assert.True(result.IsSuccess);
+        var options = result.GetValueOrThrow();
+        Assert.Equal("build", options.Command);
+        Assert.Equal("out", options.OutputDir);
+        Assert.Equal("work", options.Workdir);
+        Assert.Equal("overlay-dir", options.OverlayDir);
+        Assert.True(options.Zip);
+        Assert.True(options.AllowMissingOverlay);
+    }
+
+    [Fact]
+    public void ArgumentParser_PlanWorkdirOption_IsParsedAndValidated()
+    {
+        var result = ArgumentParser.Parse(["plan", "--workdir", "work", "--json"]);
+        Assert.True(result.IsSuccess);
+        var options = result.GetValueOrThrow();
+        Assert.Equal("plan", options.Command);
+        Assert.Equal("work", options.Workdir);
+        Assert.True(options.Json);
+
+        var empty = ArgumentParser.Parse(["build", "--workdir", " "]);
+        Assert.False(empty.IsSuccess);
+        Assert.Contains("--workdir", empty.Error);
+
+        var emptyOverlay = ArgumentParser.Parse(["build", "--overlay="]);
+        Assert.False(emptyOverlay.IsSuccess);
+        Assert.Contains("--overlay", emptyOverlay.Error);
+    }
+
+    [Fact]
+    public void ArgumentParser_DoctorEmulatorOption_IsParsed()
+    {
+        var result = ArgumentParser.Parse(["doctor", "--emulator", @"C:\tools\nexium.exe", "--json"]);
+
+        Assert.True(result.IsSuccess);
+        var options = result.GetValueOrThrow();
+        Assert.Equal("doctor", options.Command);
+        Assert.Equal(@"C:\tools\nexium.exe", options.EmulatorPath);
+        Assert.True(options.Json);
     }
 
     [Fact]
