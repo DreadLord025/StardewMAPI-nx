@@ -1,0 +1,103 @@
+--- a/native/monogame/vulkan/MGG_Vulkan.cpp
++++ b/native/monogame/vulkan/MGG_Vulkan.cpp
+@@ -21,6 +21,12 @@
+ 
+ #if defined(__APPLE__)
+ #include <MoltenVK/mvk_vulkan.h>
++#elif defined(__SWITCH__)
++/* The loaderless NVK libvulkan.a exports every entry point as a strong symbol.
++ * Call them directly (no prototypes): volk's global function pointers would
++ * collide with libvulkan.a's vulkan-dispatch.o at static link time and volk's
++ * loader path needs dlopen(), which Horizon does not have. */
++#include <vulkan/vulkan.h>
+ #else
+ #define VK_NO_PROTOTYPES
+ #include <vulkan/vulkan.h>
+@@ -33,7 +39,7 @@
+ #endif
+ #endif
+ 
+-#ifndef __APPLE__
++#if !defined(__APPLE__) && !defined(__SWITCH__)
+ #define VOLK_IMPLEMENTATION
+ #include <volk.h>
+ #endif
+@@ -780,7 +786,7 @@
+ 
+ MGG_GraphicsSystem* MGG_GraphicsSystem_Create()
+ {
+-#ifndef __APPLE__
++#if !defined(__APPLE__) && !defined(__SWITCH__)
+ 	printf("Initializing volk.\n");
+ 	auto err = volkInitialize();
+ 	if (err != VK_SUCCESS)
+@@ -933,7 +939,7 @@
+ 		return nullptr;
+ 	}
+ 
+-#ifndef __APPLE__
++#if !defined(__APPLE__) && !defined(__SWITCH__)
+ 	volkLoadInstance(instance);
+ #endif
+ 
+--- a/native/monogame/common/MG_Storage.cpp
++++ b/native/monogame/common/MG_Storage.cpp
+@@ -15,12 +15,15 @@
+ #else
+ #include <sys/stat.h>
+ #include <sys/types.h>
+-#include <sys/statvfs.h>
+ #include <dirent.h>
+ #include <unistd.h>
+ #include <errno.h>
++#ifndef __SWITCH__
++/* Newlib/libnx has no <fts.h>/<ftw.h>; MG_Storage only uses opendir/readdir. */
++#include <sys/statvfs.h>
+ #include <fts.h>
+ #include <ftw.h>
++#endif
+ #define FILE_PERMISSIONS 0755
+ #endif
+ 
+@@ -391,6 +394,10 @@
+         info.SectorsPerAllocationUnit);
+ 
+     return total;
++#elif defined(__SWITCH__)
++    /* Horizon homebrew has no statvfs(); report 0 (unknown). */
++    (void)device;
++    return 0;
+ #else
+ 
+     struct statvfs s;
+@@ -420,6 +427,10 @@
+         info.SectorsPerAllocationUnit);
+ 
+     return free;
++#elif defined(__SWITCH__)
++    /* Horizon homebrew has no statvfs(); report 0 (unknown). */
++    (void)device;
++    return 0;
+ #else
+     struct statvfs s;
+     int ok = statvfs(device->root.c_str(), &s);
+--- a/native/monogame/sdl/MGP_sdl.cpp
++++ b/native/monogame/sdl/MGP_sdl.cpp
+@@ -245,6 +245,17 @@
+ 	delete platform;
+ }
+ 
++void MGP_Platform_StartRunLoop(MGP_Platform* platform)
++{
++	// Declared in api_MGP.h and P/Invoked by GamePlatform.StartRunLoop() for the
++	// asynchronous run behavior, but MGP_Platform_Create() always forces
++	// MGGameRunBehavior::Synchronous (the managed Game.Run() then drives the
++	// loop through Platform.RunLoop()). The function was not implemented in
++	// v3.8.6.1; define it as a no-op so direct-pinvoke AOT links.
++	assert(platform != nullptr);
++	(void)platform;
++}
++
+ void* MGP_Platform_MakePath(const char* location, const char* path)
+ {
+     assert(location != nullptr);

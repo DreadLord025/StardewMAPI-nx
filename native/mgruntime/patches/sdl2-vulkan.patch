@@ -1,0 +1,404 @@
+--- a/configure.ac
++++ b/configure.ac
+@@ -4675,6 +4675,11 @@
+         EXTRA_CFLAGS="$EXTRA_CFLAGS -fPIC"
+         EXTRA_CFLAGS="$EXTRA_CFLAGS $SDL_CFLAGS -g -O3"
+         EXTRA_CFLAGS="$EXTRA_CFLAGS -DSDL_VIDEO_STATIC_ANGLE"
++        dnl Switch SDL2 build for the Vulkan (NVK) port: no EGL/GLES link
++        dnl dependency, so SDL_switchvideo.c and the core SDL archive do not
++        dnl reference the Mesa 20.1 libEGL.a symbols (which collide with the
++        dnl Mesa 26.2 libvulkan.a util/softfloat symbols).
++        EXTRA_CFLAGS="$EXTRA_CFLAGS -DSDL_SWITCH_VULKAN_ONLY"
+         EXTRA_LDFLAGS="-fPIE -L${DEVKITPRO}/libnx/lib -lEGL -lstdc++ -lglapi -ldrm_nouveau -lnx"
+ 
+         CheckDeclarationAfterStatement
+@@ -4697,11 +4702,12 @@
+         if test x$enable_video = xyes; then
+             SOURCES="$SOURCES $srcdir/src/video/switch/*.c"
+             AC_DEFINE(SDL_VIDEO_DRIVER_SWITCH, 1, [ ])
++            AC_DEFINE(SDL_VIDEO_VULKAN, 1, [ ])
+             AC_DEFINE(SDL_VIDEO_OPENGL_EGL, 1, [ ])
+             AC_DEFINE(SDL_VIDEO_OPENGL, 1, [ ])
+             AC_DEFINE(SDL_VIDEO_OPENGL_ES2, 1, [ ])
+             AC_DEFINE(SDL_VIDEO_RENDER_OGL_ES2, 1, [ ])
+-            SUMMARY_video="${SUMMARY_video} switch_opengles2"
++            SUMMARY_video="${SUMMARY_video} switch_opengles2 switch_vulkan"
+             have_video=yes
+         fi
+         # Set up files for the audio library
+--- a/configure
++++ b/configure
+@@ -27529,6 +27529,7 @@
+         EXTRA_CFLAGS="$EXTRA_CFLAGS -fPIC"
+         EXTRA_CFLAGS="$EXTRA_CFLAGS $SDL_CFLAGS -g -O3"
+         EXTRA_CFLAGS="$EXTRA_CFLAGS -DSDL_VIDEO_STATIC_ANGLE"
++        EXTRA_CFLAGS="$EXTRA_CFLAGS -DSDL_SWITCH_VULKAN_ONLY"
+         EXTRA_LDFLAGS="-fPIE -L${DEVKITPRO}/libnx/lib -lEGL -lstdc++ -lglapi -ldrm_nouveau -lnx"
+ 
+         CheckDeclarationAfterStatement
+@@ -27558,6 +27559,9 @@
+ $as_echo "#define SDL_VIDEO_DRIVER_SWITCH 1" >>confdefs.h
+ 
+ 
++$as_echo "#define SDL_VIDEO_VULKAN 1" >>confdefs.h
++
++
+ $as_echo "#define SDL_VIDEO_OPENGL_EGL 1" >>confdefs.h
+ 
+ 
+@@ -27569,7 +27573,7 @@
+ 
+ $as_echo "#define SDL_VIDEO_RENDER_OGL_ES2 1" >>confdefs.h
+ 
+-            SUMMARY_video="${SUMMARY_video} switch_opengles2"
++            SUMMARY_video="${SUMMARY_video} switch_opengles2 switch_vulkan"
+             have_video=yes
+         fi
+         # Set up files for the audio library
+--- a/src/video/SDL_vulkan_internal.h
++++ b/src/video/SDL_vulkan_internal.h
+@@ -26,8 +26,12 @@
+ #include "SDL_stdinc.h"
+ 
+ #if SDL_VIDEO_VULKAN
+-#if SDL_LOADSO_DISABLED || SDL_LOADSO_DUMMY
++#if (SDL_LOADSO_DISABLED || SDL_LOADSO_DUMMY) && !SDL_VIDEO_DRIVER_SWITCH
+ #error You should not be here.
++#endif
++
++#if SDL_VIDEO_DRIVER_SWITCH
++#define VK_USE_PLATFORM_VI_NN
+ #endif
+ 
+ #if SDL_VIDEO_DRIVER_ANDROID
+--- a/src/video/switch/SDL_switchvideo.c
++++ b/src/video/switch/SDL_switchvideo.c
+@@ -31,6 +31,7 @@
+ 
+ #include "SDL_switchvideo.h"
+ #include "SDL_switchopengles.h"
++#include "SDL_switchvulkan.h"
+ #include "SDL_switchtouch.h"
+ #include "SDL_switchkeyboard.h"
+ #include "SDL_switchmouse_c.h"
+@@ -90,6 +91,7 @@
+     //device->SetWindowKeyboardGrab = SWITCH_SetWindowGrab; // SDL 2.0.16
+     device->DestroyWindow = SWITCH_DestroyWindow;
+ 
++#ifndef SDL_SWITCH_VULKAN_ONLY
+     device->GL_LoadLibrary = SWITCH_GLES_LoadLibrary;
+     device->GL_GetProcAddress = SWITCH_GLES_GetProcAddress;
+     device->GL_UnloadLibrary = SWITCH_GLES_UnloadLibrary;
+@@ -100,6 +102,14 @@
+     device->GL_SwapWindow = SWITCH_GLES_SwapWindow;
+     device->GL_DeleteContext = SWITCH_GLES_DeleteContext;
+     device->GL_DefaultProfileConfig = SWITCH_GLES_DefaultProfileConfig;
++#endif
++
++#if SDL_VIDEO_VULKAN
++    device->Vulkan_LoadLibrary = SWITCH_Vulkan_LoadLibrary;
++    device->Vulkan_UnloadLibrary = SWITCH_Vulkan_UnloadLibrary;
++    device->Vulkan_GetInstanceExtensions = SWITCH_Vulkan_GetInstanceExtensions;
++    device->Vulkan_CreateSurface = SWITCH_Vulkan_CreateSurface;
++#endif
+ 
+     device->StartTextInput = SWITCH_StartTextInput;
+     device->StopTextInput = SWITCH_StopTextInput;
+@@ -156,12 +166,16 @@
+ void
+ SWITCH_VideoQuit(_THIS)
+ {
++#ifndef SDL_SWITCH_VULKAN_ONLY
+     // this should not be needed if user code is right (SDL_GL_LoadLibrary/SDL_GL_UnloadLibrary calls match)
+     // this (user) error doesn't have the same effect on switch thought, as the driver needs to be unloaded (crash)
+     if(_this->gl_config.driver_loaded > 0) {
+         SWITCH_GLES_UnloadLibrary(_this);
+         _this->gl_config.driver_loaded = 0;
+     }
++#else
++    (void)_this;
++#endif
+ 
+     // exit touch
+     SWITCH_QuitTouch();
+@@ -196,6 +210,8 @@
+ SWITCH_SetDisplayMode(_THIS, SDL_VideoDisplay *display, SDL_DisplayMode *mode)
+ {
+     SDL_WindowData *data = (SDL_WindowData *) SDL_GetFocusWindow()->driverdata;
++
++#ifndef SDL_SWITCH_VULKAN_ONLY
+     SDL_GLContext ctx = SDL_GL_GetCurrentContext();
+     NWindow *nWindow = nwindowGetDefault();
+ 
+@@ -206,6 +222,12 @@
+         data->egl_surface = SDL_EGL_CreateSurface(_this, nWindow);
+         SDL_EGL_MakeCurrent(_this, data->egl_surface, ctx);
+     }
++#else
++    (void)_this;
++    (void)display;
++    (void)mode;
++    (void)data;
++#endif
+ 
+     return 0;
+ }
+@@ -216,31 +238,48 @@
+     Result rc;
+     SDL_WindowData *window_data = NULL;
+     NWindow *nWindow = NULL;
++    const SDL_bool is_vulkan = (window->flags & SDL_WINDOW_VULKAN) != 0;
+ 
+     if (switch_window != NULL) {
+         return SDL_SetError("Switch only supports one window");
+     }
+ 
+-    if (!_this->egl_data) {
++    /* A Vulkan window does not need EGL; the surface is created by the
++     * loaderless NVK WSI on the default NWindow (see SDL_switchvulkan.c). */
++#ifndef SDL_SWITCH_VULKAN_ONLY
++    if (!is_vulkan && !_this->egl_data) {
+         return SDL_SetError("EGL not initialized");
+     }
++#else
++    (void)_this;
++    if (!is_vulkan) {
++        return SDL_SetError("This SDL build only supports Vulkan windows on Switch");
++    }
++#endif
+ 
+     window_data = (SDL_WindowData *) SDL_calloc(1, sizeof(SDL_WindowData));
+     if (window_data == NULL) {
+         return SDL_OutOfMemory();
+     }
++    window_data->egl_surface = EGL_NO_SURFACE;
+ 
+     nWindow = nwindowGetDefault();
+ 
+     rc = nwindowSetDimensions(nWindow, window->w, window->h);
+     if (R_FAILED(rc)) {
++        SDL_free(window_data);
+         return SDL_SetError("Could not set NWindow dimensions: 0x%x", rc);
+     }
+ 
+-    window_data->egl_surface = SDL_EGL_CreateSurface(_this, nWindow);
+-    if (window_data->egl_surface == EGL_NO_SURFACE) {
+-        return SDL_SetError("Could not create GLES window surface");
+-    }
++#ifndef SDL_SWITCH_VULKAN_ONLY
++    if (!is_vulkan) {
++        window_data->egl_surface = SDL_EGL_CreateSurface(_this, nWindow);
++        if (window_data->egl_surface == EGL_NO_SURFACE) {
++            SDL_free(window_data);
++            return SDL_SetError("Could not create GLES window surface");
++        }
++    }
++#endif
+ 
+     /* Setup driver data for this window */
+     window->driverdata = window_data;
+@@ -261,13 +300,18 @@
+ SWITCH_DestroyWindow(_THIS, SDL_Window *window)
+ {
+     SDL_WindowData *data = (SDL_WindowData *) window->driverdata;
++#ifdef SDL_SWITCH_VULKAN_ONLY
++    (void)_this;
++#endif
+ 
+     if (window == switch_window) {
+         if (data != NULL) {
++#ifndef SDL_SWITCH_VULKAN_ONLY
+             if (data->egl_surface != EGL_NO_SURFACE) {
+                 SDL_EGL_MakeCurrent(_this, NULL, NULL);
+                 SDL_EGL_DestroySurface(_this, data->egl_surface);
+             }
++#endif
+             if(window->driverdata != NULL) {
+                 SDL_free(window->driverdata);
+                 window->driverdata = NULL;
+@@ -297,6 +341,7 @@
+ void
+ SWITCH_SetWindowSize(_THIS, SDL_Window *window)
+ {
++#ifndef SDL_SWITCH_VULKAN_ONLY
+     u32 w = 0, h = 0;
+     SDL_WindowData *data = (SDL_WindowData *) window->driverdata;
+     SDL_GLContext ctx = SDL_GL_GetCurrentContext();
+@@ -311,6 +356,10 @@
+             SDL_EGL_MakeCurrent(_this, data->egl_surface, ctx);
+         }
+     }
++#else
++    (void)_this;
++    (void)window;
++#endif
+ }
+ void
+ SWITCH_ShowWindow(_THIS, SDL_Window *window)
+--- /dev/null
++++ b/src/video/switch/SDL_switchvulkan.c
+@@ -0,0 +1,121 @@
++/*
++  Simple DirectMedia Layer
++  Copyright (C) 1997-2024 Sam Lantinga <slouken@libsdl.org>
++
++  This software is provided 'as-is', without any express or implied
++  warranty.  In no event will the authors be held liable for any damages
++  arising from the use of this software.
++
++  Permission is granted to anyone to use this software for any purpose,
++  including commercial applications, and to alter it and redistribute it
++  freely, subject to the following restrictions:
++
++  1. The origin of this software must not be misrepresented; you must not
++     claim that you wrote the original software. If you use this software
++     in a product, an acknowledgment in the product documentation would be
++     appreciated but is not required.
++  2. Altered source versions must be plainly marked as such, and must not be
++     misrepresented as being the original software.
++  3. This notice may not be removed or altered from any source distribution.
++*/
++
++#include "../../SDL_internal.h"
++
++#if SDL_VIDEO_DRIVER_SWITCH && SDL_VIDEO_VULKAN
++
++#include "SDL_video.h"
++#include "SDL_switchvideo.h"
++#include "SDL_switchvulkan.h"
++
++#include "../SDL_vulkan_internal.h"
++
++#include <switch.h>
++
++/*
++ * Nintendo Switch Vulkan WSI for the loaderless NVK libvulkan.a
++ * (turbo-switch-vulkan / mesa-switch).  There is no Vulkan loader and no
++ * dlopen() on Horizon, so the entry points are resolved as direct strong
++ * symbols at link time and surfaces are created with VK_NN_vi_surface on the
++ * default NWindow (nwindowGetDefault()).
++ */
++extern VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkGetInstanceProcAddr(VkInstance instance,
++                                                                      const char *pName);
++extern VKAPI_ATTR VkResult VKAPI_CALL vkCreateViSurfaceNN(
++    VkInstance instance,
++    const VkViSurfaceCreateInfoNN *pCreateInfo,
++    const VkAllocationCallbacks *pAllocator,
++    VkSurfaceKHR *pSurface);
++
++int
++SWITCH_Vulkan_LoadLibrary(_THIS, const char *path)
++{
++    if (path != NULL) {
++        return SDL_SetError("Vulkan is statically linked on Switch; a loader path is not supported");
++    }
++
++    if (!_this->vulkan_config.loader_loaded) {
++        _this->vulkan_config.vkGetInstanceProcAddr = vkGetInstanceProcAddr;
++        _this->vulkan_config.vkEnumerateInstanceExtensionProperties =
++            (PFN_vkEnumerateInstanceExtensionProperties)
++                vkGetInstanceProcAddr(VK_NULL_HANDLE, "vkEnumerateInstanceExtensionProperties");
++        if (_this->vulkan_config.vkEnumerateInstanceExtensionProperties == NULL) {
++            return SDL_SetError("vkGetInstanceProcAddr could not resolve vkEnumerateInstanceExtensionProperties");
++        }
++        SDL_strlcpy(_this->vulkan_config.loader_path, "libvulkan.a",
++                    sizeof(_this->vulkan_config.loader_path));
++        _this->vulkan_config.loader_loaded = 1;
++    }
++
++    return 0;
++}
++
++void
++SWITCH_Vulkan_UnloadLibrary(_THIS)
++{
++    if (_this->vulkan_config.loader_loaded > 0) {
++        _this->vulkan_config.loader_loaded = 0;
++        _this->vulkan_config.vkGetInstanceProcAddr = NULL;
++        _this->vulkan_config.vkEnumerateInstanceExtensionProperties = NULL;
++        _this->vulkan_config.loader_path[0] = '\0';
++    }
++}
++
++SDL_bool
++SWITCH_Vulkan_GetInstanceExtensions(_THIS, SDL_Window *window, unsigned *count, const char **names)
++{
++    static const char *const extensions[] = {
++        VK_KHR_SURFACE_EXTENSION_NAME,
++        VK_NN_VI_SURFACE_EXTENSION_NAME
++    };
++
++    (void)_this;
++    (void)window;
++    return SDL_Vulkan_GetInstanceExtensions_Helper(count, names,
++                                                    SDL_arraysize(extensions), extensions);
++}
++
++SDL_bool
++SWITCH_Vulkan_CreateSurface(_THIS, SDL_Window *window, VkInstance instance, VkSurfaceKHR *surface)
++{
++    VkViSurfaceCreateInfoNN createInfo;
++    VkResult result;
++
++    (void)_this;
++    (void)window;
++
++    SDL_zero(createInfo);
++    createInfo.sType = VK_STRUCTURE_TYPE_VI_SURFACE_CREATE_INFO_NN;
++    createInfo.window = nwindowGetDefault();
++
++    result = vkCreateViSurfaceNN(instance, &createInfo, NULL, surface);
++    if (result != VK_SUCCESS) {
++        SDL_SetError("vkCreateViSurfaceNN failed: %s", SDL_Vulkan_GetResultString(result));
++        return SDL_FALSE;
++    }
++
++    return SDL_TRUE;
++}
++
++#endif /* SDL_VIDEO_DRIVER_SWITCH && SDL_VIDEO_VULKAN */
++
++/* vi: set ts=4 sw=4 expandtab: */
+--- /dev/null
++++ b/src/video/switch/SDL_switchvulkan.h
+@@ -0,0 +1,40 @@
++/*
++  Simple DirectMedia Layer
++  Copyright (C) 1997-2024 Sam Lantinga <slouken@libsdl.org>
++
++  This software is provided 'as-is', without any express or implied
++  warranty.  In no event will the authors be held liable for any damages
++  arising from the use of this software.
++
++  Permission is granted to anyone to use this software for any purpose,
++  including commercial applications, and to alter it and redistribute it
++  freely, subject to the following restrictions:
++
++  1. The origin of this software must not be misrepresented; you must not
++     claim that you wrote the original software. If you use this software
++     in a product, an acknowledgment in the product documentation would be
++     appreciated but is not required.
++  2. Altered source versions must be plainly marked as such, and must not be
++     misrepresented as being the original software.
++  3. This notice may not be removed or altered from any source distribution.
++*/
++
++#ifndef __SDL_SWITCHVULKAN_H__
++#define __SDL_SWITCHVULKAN_H__
++
++#if SDL_VIDEO_DRIVER_SWITCH && SDL_VIDEO_VULKAN
++
++#include "../../SDL_internal.h"
++#include "../SDL_sysvideo.h"
++
++int SWITCH_Vulkan_LoadLibrary(_THIS, const char *path);
++void SWITCH_Vulkan_UnloadLibrary(_THIS);
++SDL_bool SWITCH_Vulkan_GetInstanceExtensions(_THIS, SDL_Window *window,
++                                             unsigned *count, const char **names);
++SDL_bool SWITCH_Vulkan_CreateSurface(_THIS, SDL_Window *window, VkInstance instance,
++                                     VkSurfaceKHR *surface);
++
++#endif /* SDL_VIDEO_DRIVER_SWITCH && SDL_VIDEO_VULKAN */
++#endif /* __SDL_SWITCHVULKAN_H__ */
++
++/* vi: set ts=4 sw=4 expandtab: */
