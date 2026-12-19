@@ -16,7 +16,7 @@
 </div>
 
 > [!IMPORTANT]
-> **Ранняя предварительная версия — хостовые инструменты реализованы, bring-up рантайма в процессе.** Solution собирается, а библиотеки/CLI (`Core`, `Analyzer`, `Packaging`, `SwitchAssets`, прототип `Patcher`, плагины, `stardewmapi-nx`) реализованы и покрыты 217 проходящими тестами. Конвейер Mono AOT / MonoGame DesktopVK / NVK и генерация реального NRO **ещё не завершены**: команда `build` пока создаёт план сборки и заготовки stage-скриптов, а не играбельный NRO.
+> **Ранняя предварительная версия — хостовые инструменты реализованы, bring-up рантайма в процессе.** Solution собирается без предупреждений, **255 проходящих тестов** в `Core` (98), `Analyzer` (11), `Packaging` (29), `SwitchAssets` (61), прототипе `Patcher` (19) и CLI `stardewmapi-nx` (37). Хостовые команды (`doctor`, `game inspect`, `mods inspect`, `mods validate`, `analyze`, `plugin list|probe`, `plan`, `build`-каркас, `version`) работают. **Mono AOT hello-world NRO** (`native/hello`) собран и проверен запуском в NeXium в режиме `MONO_AOT_MODE_FULL`. Рендерер MonoGame DesktopVK / NVK, AOT-сборка Stardew и генерация реального Stardew-NRO **ещё не завершены**: команда `build` пока создаёт план сборки и заготовки stage-скриптов, а не играбельный NRO.
 
 ---
 
@@ -64,16 +64,15 @@
 | Фаза | Содержание | Статус |
 | --- | --- | --- |
 | **0 — Каркас** | Настройка репозитория, submodule `external/Switch-Smapi`, дизайн/план, документация, CI | **Готово** |
-| **1 — Host builder MVP** | Валидация игры, граф модов, анализатор, прототип оффлайн-Harmony-патчера, плагины, CLI, упаковка, diff Switch-ассетов, тесты | **Реализовано** (интеграция Core/Analyzer в CLI и полная связка конвейера в процессе) |
+| **1 — Host builder MVP** | Валидация игры, граф модов, анализатор, прототип оффлайн-Harmony-патчера, плагины, CLI, упаковка, diff Switch-ассетов, тесты | **Реализовано** (CLI покрывает `game inspect`, `mods inspect`, `mods validate`, `analyze`, `plan`, `build`-каркас; связка stage-скриптов в процессе) |
 | **2 — Bring-up рантайма** | Mono AOT hello-world NRO, рендерер DesktopVK + NVK, запуск vanilla-игры | **В процессе** (libnx smoke NRO и Mono AOT hello-world NRO загружаются в NeXium; DesktopVK/NVK и запуск игры впереди) |
 | **3 — Оффлайн-запекание SMAPI** | SMAPI без JIT, оффлайн-применение Harmony-патчей, тестовые моды | Запланировано / есть прототипы |
 | **4 — Ассеты и полировка** | Опциональный overlay Switch-глифов, маппинг ввода, упаковка, CI, проверка на железе | Запланировано |
 
-**Что уже есть:** решение .NET 11 с `StardewMAPI.Nx.Core` (98 тестов), `Analyzer` (11), `Packaging` (28), `SwitchAssets` (61), прототипом `Patcher` (19), плагинами и CLI `stardewmapi-nx` (`doctor`, `game inspect`, `mods inspect`, `plugin list|probe`, `plan`, `build`-каркас, `version`), собираемый libnx smoke NRO, Mono AOT hello-world NRO (проверен запуск в NeXium, `native/hello`), исследования в `docs/research/`, CI и submodule `Switch-Smapi`. **Чего ещё нет:** рабочего конвейера Mono AOT/LLVM + MonoGame DesktopVK/NVK и загружаемого Stardew-NRO. См. [начальный план](docs/plans/2026-12-19-initial-plan.md).
+**Что уже есть:** решение .NET 11 с `StardewMAPI.Nx.Core` (98 тестов), `Analyzer` (11), `Packaging` (29), `SwitchAssets` (61), прототипом `Patcher` (19), плагинами и CLI `stardewmapi-nx` с 37 тестами (`doctor`, `game inspect`, `mods inspect`, `mods validate`, `analyze`, `plugin list|probe`, `plan`, `build`-каркас, `version`), собираемый libnx smoke NRO, Mono AOT hello-world NRO (проверен запуск в NeXium, `native/hello`, 61.5 МБ, без JIT/интерпретатора), исследования в `docs/research/`, CI и submodule `Switch-Smapi`. **Чего ещё нет:** рабочего конвейера Mono AOT/LLVM + MonoGame DesktopVK/NVK для Stardew и загружаемого Stardew-NRO. См. [начальный план](docs/plans/2026-12-19-initial-plan.md).
 
 ---
 
-<a id="how-it-works"></a>
 <a id="how-it-works"></a>
 
 ## Как это работает
@@ -161,58 +160,64 @@ CLI `stardewmapi-nx` реализован в `src/StardewMAPI.Nx.Cli` и раб�
 stardewmapi-nx doctor
 stardewmapi-nx game inspect --path "<путь-к-Stardew-Valley>" --mods "<путь-к-модам>" --json
 stardewmapi-nx mods inspect --mods "<путь-к-модам>"
+stardewmapi-nx mods validate --mods "<путь-к-модам>" [--game "<путь-к-Stardew-Valley>"] [--json]
+stardewmapi-nx analyze --mods "<путь-к-модам>" [--assembly <mod.dll>] [--json]
 stardewmapi-nx plugin list
 stardewmapi-nx plugin probe switch-smapi --switch-smapi-bin "<папка-с-DLL-совместимости>"
-stardewmapi-nx plan --game "<путь-к-Stardew-Valley>" --mods "<путь-к-модам>" --renderer vulkan
+stardewmapi-nx plan --game "<путь-к-Stardew-Valley>" --mods "<путь-к-модам>" --renderer vulkan [--json]
 stardewmapi-nx build --game "<путь-к-Stardew-Valley>" --mods "<путь-к-модам>" --output ./stardewmapi-workspace --renderer vulkan [--dry-run]
 ```
 
 | Команда | Назначение | Статус |
 | --- | --- | --- |
 | `doctor` | Проверка .NET, Docker/WSL2, submodule, опционального пути к игре | Реализовано |
-| `game inspect` / `inspect` | Валидация десктопной папки игры, версии и файлов; скан манифестов модов | Реализовано (ядро валидации в `StardewMAPI.Nx.Core`) |
-| `mods inspect` | Скан корней модов на `manifest.json`, подсчёт модов/контент-паков | Реализовано (полное разрешение зависимостей — в `Core`) |
+| `game inspect` / `inspect` | Валидация десктопной папки игры, версии и файлов; скан манифестов модов (Core `StardewNxInspector`) | Реализовано |
+| `mods inspect` | Скан корней модов на `manifest.json`, подсчёт модов/контент-паков (Core `ModDiscovery`) | Реализовано |
+| `mods validate` | Разрешение графа зависимостей модов: отсутствующие обязательные зависимости, несовпадения версий, циклы, предупреждения; опциональный анализ | Реализовано |
+| `analyze` | Статический Cecil-анализ DLL модов: Harmony, динамический код, P/Invoke, неподдерживаемые десктопные API, уровень совместимости (JSON-отчёт) | Реализовано |
 | `plugin list` / `plugin probe` | Просмотр и проба встроенного embedded-плагина `Switch-Smapi` | Реализовано |
-| `plan` | Read-only план сборки из вкладов плагинов | Реализовано |
-| `build` | Генерация `build-plan.json`, stage-скриптов (`prepare/patch/aot/link/package`) и каркаса output; полные AOT/link-стадии подключаются через скрипты в `scripts/` | Каркас реализован; стадии AOT/link в процессе |
-| `version`, `help` | Версия и справка | Реализовано |
+| `plan` | Read-only план сборки с разрешением зависимостей (Core) и сводкой анализа (Analyzer) (`--json`) | Реализовано |
+| `build` | Генерация `build-plan.json` (со сводкой модов/анализа), stage-скриптов (`prepare/patch/aot/link/package`) и каркаса output; полные AOT/link-стадии подключаются через скрипты в `scripts/` | Каркас реализован; стадии AOT/link в процессе |
+| `version`, `help` | Версия и справка (включая версии библиотек Core/Analyzer) | Реализовано |
 
 Моды вшиваются на этапе сборки: изменение набора модов всегда означает сборку нового NRO.
 
 ---
 
 <a id="layout"></a>
-<a id="layout"></a>
 
 ## Структура репозитория
 
-Целевая структура; каталоги пока служат каркасом, а проекты и скрипты появятся по мере выполнения этапов:
+Текущая структура (подробности — в [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)):
 
 ```text
 StardewMAPI-nx/
 ├── README.md · README.ru.md · README.uk.md · README.zh.md
 ├── LICENSE                              # MIT
 ├── THIRD_PARTY_NOTICES.md
-├── global.json                          # фиксация версии .NET 11 SDK
+├── global.json                          # фиксация .NET 11 SDK
+├── StardewMAPI-nx.sln
 ├── src/
 │   ├── Directory.Build.props
-│   ├── StardewMAPI.Nx.Cli/              # хост CLI (планируется)
-│   ├── StardewMAPI.Nx.Core/             # поиск игры, валидация, разрешение модов (планируется)
-│   ├── StardewMAPI.Nx.Analyzer/         # статический анализ совместимости IL (планируется)
-│   └── StardewMAPI.Nx.Plugins.*/        # хост плагинов + адаптер SwitchSmapi (планируется)
-├── tests/                               # модульные и интеграционные тесты (планируется)
+│   ├── StardewMAPI.Nx.Cli/              # хост CLI (stardewmapi-nx)
+│   ├── StardewMAPI.Nx.Core/             # поиск и валидация игры, разрешение модов
+│   ├── StardewMAPI.Nx.Analyzer/         # статический анализ совместимости IL (+ Analyzer.Cli)
+│   ├── StardewMAPI.Nx.Packaging/        # упаковка SD-payload / NRO (+ Cli)
+│   ├── StardewMAPI.Nx.SwitchAssets/     # diff Switch-ассетов и планирование overlay (+ Cli)
+│   ├── StardewMAPI.Nx.Patcher/          # прототип оффлайн Harmony-сканера/патчера (+ Cli)
+│   └── StardewMAPI.Nx.Plugins.*/        # хост плагинов + адаптер SwitchSmapi
+├── tests/                               # тестовые проекты xUnit / NUnit
 ├── docs/
 │   ├── ARCHITECTURE.md                  # подробная архитектура
-│   ├── research/                        # исследования тулчейна и среды выполнения (планируется)
+│   ├── research/                        # исследования тулчейна и рантайма
 │   ├── plans/
 │   └── superpowers/specs/
-├── scripts/                             # скрипты-обёртки хоста и сборки (планируется)
-├── tools/                               # вспомогательные утилиты тулчейна и упаковки (планируется)
+├── scripts/                             # stage-скрипты (prepare/patch/aot/link/package) + контейнер тулчейна
+├── tools/                               # обёртки запуска CLI (bash/PowerShell)
+├── native/                              # исходники Switch homebrew (smoke NRO, Mono AOT hello NRO, будущий launcher)
 └── external/
-    └── Switch-Smapi/                    # git-сабмодуль — встроенный плагин
+    └── Switch-Smapi/                    # git-submodule — встраиваемый плагин
 ```
-
-Подробности о зонах ответственности, потоках данных и ограничениях — в [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
 ---
 

@@ -10,6 +10,8 @@ internal sealed record CommandOptions
 
     public IReadOnlyList<string> ModsPaths { get; init; } = [];
 
+    public IReadOnlyList<string> AssemblyPaths { get; init; } = [];
+
     public string? OutputDir { get; init; }
 
     public Renderer Renderer { get; init; } = Renderer.Vulkan;
@@ -26,6 +28,10 @@ internal sealed record CommandOptions
 
     public bool Verbose { get; init; }
 
+    public bool SkipAnalyze { get; init; }
+
+    public string? JsonOutputPath { get; init; }
+
     public string? PluginId { get; init; }
 
     public string? HelpTopic { get; init; }
@@ -33,7 +39,8 @@ internal sealed record CommandOptions
 
 internal sealed record OptionSet(
     IReadOnlyDictionary<string, string> ValueOptions,
-    IReadOnlyDictionary<string, string> FlagOptions);
+    IReadOnlyDictionary<string, string> FlagOptions,
+    IReadOnlyDictionary<string, string>? OptionalValueOptions = null);
 
 internal static class ArgumentParser
 {
@@ -82,6 +89,41 @@ internal static class ArgumentParser
         },
         OutputFlags);
 
+    private static readonly OptionSet ModsValidateOptions = new(
+        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["mods"] = "mods",
+            ["mods-dir"] = "mods",
+            ["game"] = "game",
+        },
+        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["no-color"] = "no-color",
+            ["verbose"] = "verbose",
+            ["skip-analyze"] = "skip-analyze",
+        },
+        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["json"] = "json",
+        });
+
+    private static readonly OptionSet AnalyzeOptions = new(
+        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["mods"] = "mods",
+            ["mods-dir"] = "mods",
+            ["assembly"] = "assembly",
+        },
+        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["no-color"] = "no-color",
+            ["verbose"] = "verbose",
+        },
+        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["json"] = "json",
+        });
+
     private static readonly OptionSet PluginListOptions = new(
         new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase),
         OutputFlags);
@@ -118,10 +160,13 @@ internal static class ArgumentParser
         },
         new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
-            ["json"] = "json",
             ["no-color"] = "no-color",
             ["verbose"] = "verbose",
             ["dry-run"] = "dry-run",
+        },
+        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["json"] = "json",
         });
 
     public static Result<CommandOptions> Parse(string[] args)
@@ -159,6 +204,7 @@ internal static class ArgumentParser
             "inspect" => ParseGameInspect(rest),
             "game" => ParseGame(rest),
             "mods" => ParseMods(rest),
+            "analyze" => ParseAnalyze(rest),
             "plugin" or "plugins" => ParsePlugin(rest),
             "plan" => ParsePlanOrBuild(rest, "plan"),
             "build" => ParsePlanOrBuild(rest, "build"),
@@ -277,17 +323,29 @@ internal static class ArgumentParser
     private static Result<CommandOptions> ParseMods(IReadOnlyList<string> tokens)
     {
         var offset = 0;
+        var validate = false;
         if (tokens.Count > 0 && !tokens[0].StartsWith("-", StringComparison.Ordinal))
         {
             var subcommand = tokens[0].ToLowerInvariant();
-            if (subcommand is "inspect" or "scan" or "validate" or "list")
+            if (subcommand is "inspect" or "scan" or "list")
             {
                 offset = 1;
             }
+            else if (subcommand == "validate")
+            {
+                offset = 1;
+                validate = true;
+            }
             else
             {
-                return Result<CommandOptions>.Fail($"Unknown mods subcommand '{tokens[0]}'. Use 'mods inspect --path <dir>'.");
+                return Result<CommandOptions>.Fail(
+                    $"Unknown mods subcommand '{tokens[0]}'. Use 'mods inspect --path <dir>' or 'mods validate --mods <dir>'.");
             }
+        }
+
+        if (validate)
+        {
+            return ParseModsValidate(Slice(tokens, offset));
         }
 
         var parsed = ParseTokens(Slice(tokens, offset), ModsInspectOptions, allowPositionals: true);
@@ -331,6 +389,118 @@ internal static class ArgumentParser
             Command = "mods.inspect",
             ModsPaths = mods,
             Json = raw.Flags.Contains("json"),
+            NoColor = raw.Flags.Contains("no-color"),
+            Verbose = raw.Flags.Contains("verbose"),
+        });
+    }
+
+    private static Result<CommandOptions> ParseModsValidate(IReadOnlyList<string> tokens)
+    {
+        var parsed = ParseTokens(tokens, ModsValidateOptions, allowPositionals: true);
+        if (!parsed.IsSuccess)
+        {
+            return Result<CommandOptions>.Fail(parsed.Error!);
+        }
+
+        var raw = parsed.GetValueOrThrow();
+        if (!TryGetSingle(raw, "game", out var game, out var error))
+        {
+            return Result<CommandOptions>.Fail(error!);
+        }
+
+        if (game is not null && string.IsNullOrWhiteSpace(game))
+        {
+            return Result<CommandOptions>.Fail("Option '--game' requires a non-empty value.");
+        }
+
+        var modsResult = GetModsValues(raw);
+        if (!modsResult.IsSuccess)
+        {
+            return Result<CommandOptions>.Fail(modsResult.Error!);
+        }
+
+        var mods = new List<string>(modsResult.GetValueOrThrow());
+        foreach (var positional in raw.Positionals)
+        {
+            if (string.IsNullOrWhiteSpace(positional))
+            {
+                return Result<CommandOptions>.Fail("Mods directory must not be empty.");
+            }
+
+            mods.Add(positional);
+        }
+
+        if (mods.Count == 0)
+        {
+            return Result<CommandOptions>.Fail("Provide at least one mod directory with --mods <dir>.");
+        }
+
+        return Result<CommandOptions>.Ok(new CommandOptions
+        {
+            Command = "mods.validate",
+            GamePath = game,
+            ModsPaths = mods,
+            SkipAnalyze = raw.Flags.Contains("skip-analyze"),
+            Json = HasJson(raw),
+            JsonOutputPath = GetJsonOutputPath(raw),
+            NoColor = raw.Flags.Contains("no-color"),
+            Verbose = raw.Flags.Contains("verbose"),
+        });
+    }
+
+    private static Result<CommandOptions> ParseAnalyze(IReadOnlyList<string> tokens)
+    {
+        var parsed = ParseTokens(tokens, AnalyzeOptions, allowPositionals: true);
+        if (!parsed.IsSuccess)
+        {
+            return Result<CommandOptions>.Fail(parsed.Error!);
+        }
+
+        var raw = parsed.GetValueOrThrow();
+        var modsResult = GetModsValues(raw);
+        if (!modsResult.IsSuccess)
+        {
+            return Result<CommandOptions>.Fail(modsResult.Error!);
+        }
+
+        var assemblies = new List<string>();
+        if (raw.Values.TryGetValue("assembly", out var values))
+        {
+            foreach (var value in values)
+            {
+                if (string.IsNullOrWhiteSpace(value))
+                {
+                    return Result<CommandOptions>.Fail("Option '--assembly' requires a non-empty path.");
+                }
+
+                assemblies.Add(value);
+            }
+        }
+
+        foreach (var positional in raw.Positionals)
+        {
+            if (string.IsNullOrWhiteSpace(positional))
+            {
+                return Result<CommandOptions>.Fail("Assembly path must not be empty.");
+            }
+
+            assemblies.Add(positional);
+        }
+
+        var mods = modsResult.GetValueOrThrow();
+        if (mods.Count == 0 && assemblies.Count == 0)
+        {
+            return Result<CommandOptions>.Fail(
+                "Provide at least one mod directory (--mods <dir>) or assembly (--assembly <path> or -- <path.dll>).");
+        }
+
+        return Result<CommandOptions>.Ok(new CommandOptions
+        {
+            Command = "analyze",
+            ModsPaths = mods,
+            AssemblyPaths = assemblies,
+            Json = HasJson(raw),
+            JsonOutputPath = GetJsonOutputPath(raw),
             NoColor = raw.Flags.Contains("no-color"),
             Verbose = raw.Flags.Contains("verbose"),
         });
@@ -486,12 +656,19 @@ internal static class ArgumentParser
             SwitchSmapiRoot = switchSmapiRoot,
             SwitchSmapiBinDir = switchSmapiBin,
             DryRun = raw.Flags.Contains("dry-run"),
-            Json = raw.Flags.Contains("json"),
+            Json = HasJson(raw),
+            JsonOutputPath = GetJsonOutputPath(raw),
             NoColor = raw.Flags.Contains("no-color"),
             Verbose = raw.Flags.Contains("verbose"),
             PluginId = pluginId,
         });
     }
+
+    private static bool HasJson(ParsedTokens raw) =>
+        raw.Flags.Contains("json") || raw.Values.ContainsKey("json");
+
+    private static string? GetJsonOutputPath(ParsedTokens raw) =>
+        raw.Values.TryGetValue("json", out var values) && values.Count > 0 ? values[^1] : null;
 
     private static Result<IReadOnlyList<string>> GetModsValues(ParsedTokens raw)
     {
@@ -565,6 +742,49 @@ internal static class ArgumentParser
                     }
 
                     flags.Add(canonicalFlag);
+                    continue;
+                }
+
+                if (set.OptionalValueOptions is not null &&
+                    set.OptionalValueOptions.TryGetValue(name, out var canonicalOptional))
+                {
+                    string? optionalValue;
+                    if (inlineValue is not null)
+                    {
+                        if (string.IsNullOrWhiteSpace(inlineValue))
+                        {
+                            return Result<ParsedTokens>.Fail($"Option '--{name}' requires a non-empty value when '=' is used.");
+                        }
+
+                        optionalValue = inlineValue;
+                    }
+                    else if (index + 1 < tokens.Count &&
+                             (tokens[index + 1] == "-" ||
+                              !(tokens[index + 1].Length > 1 && tokens[index + 1][0] == '-')))
+                    {
+                        index++;
+                        optionalValue = tokens[index];
+                    }
+                    else
+                    {
+                        optionalValue = null;
+                    }
+
+                    if (string.IsNullOrEmpty(optionalValue) || optionalValue == "-")
+                    {
+                        flags.Add(canonicalOptional);
+                    }
+                    else
+                    {
+                        if (!values.TryGetValue(canonicalOptional, out var optionalList))
+                        {
+                            optionalList = [];
+                            values[canonicalOptional] = optionalList;
+                        }
+
+                        optionalList.Add(optionalValue);
+                    }
+
                     continue;
                 }
 
@@ -660,7 +880,8 @@ internal static class ArgumentParser
                 ("game", "inspect") => "game-inspect",
                 ("plugin", "list") or ("plugins", "list") => "plugin-list",
                 ("plugin", "probe") or ("plugins", "probe") => "plugin-probe",
-                ("mods", "inspect") or ("mods", "scan") or ("mods", "validate") or ("mods", "list") => "mods-inspect",
+                ("mods", "validate") => "mods-validate",
+                ("mods", "inspect") or ("mods", "scan") or ("mods", "list") => "mods-inspect",
                 _ => command,
             };
         }

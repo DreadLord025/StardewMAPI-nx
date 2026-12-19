@@ -1,4 +1,4 @@
-using System.Text.Json;
+using StardewMAPI.Nx.Core;
 
 namespace StardewMAPI.Nx.Cli;
 
@@ -69,68 +69,154 @@ internal sealed record ModsScanResult
     public IReadOnlyList<string> Errors { get; init; } = [];
 }
 
+/// <summary>
+/// Mod scanning adapter over the Core <see cref="StardewNxInspector"/> / <see cref="ModDiscovery"/> and
+/// <see cref="ModManifestParser"/>. Keeps the CLI's legacy scan result shape and warning conventions.
+/// </summary>
 internal static class ModsScanner
 {
-    private const long MaxManifestBytes = 1024 * 1024;
     private static readonly StringComparer PathComparer = OperatingSystem.IsWindows()
         ? StringComparer.OrdinalIgnoreCase
         : StringComparer.Ordinal;
 
+    public static ModDiscoveryResult DiscoverRoots(IReadOnlyList<string> roots)
+    {
+        var filtered = roots.Where(static root => !string.IsNullOrWhiteSpace(root)).ToArray();
+        return StardewNxInspector.Create().WithModRoots(filtered).DiscoverMods();
+    }
+
     public static ModsScanResult Scan(IReadOnlyList<string> roots, CancellationToken ct = default)
     {
-        var normalizedRoots = new List<string>();
-        var seenRoots = new HashSet<string>(PathComparer);
-        var entries = new List<ModEntry>();
+        ct.ThrowIfCancellationRequested();
+        var discovery = DiscoverRoots(roots);
+        ct.ThrowIfCancellationRequested();
+        return FromDiscovery(roots, discovery);
+    }
+
+    public static ModsScanResult FromDiscovery(IReadOnlyList<string> roots, ModDiscoveryResult discovery)
+    {
+        ArgumentNullException.ThrowIfNull(discovery);
+
+        var normalizedRoots = NormalizeDisplayRoots(roots);
         var warnings = new List<string>();
+        var warningKeys = new HashSet<string>(StringComparer.Ordinal);
         var errors = new List<string>();
 
-        foreach (var rawRoot in roots)
+        void AddWarning(string warning)
         {
-            ct.ThrowIfCancellationRequested();
-            if (string.IsNullOrWhiteSpace(rawRoot))
+            if (warningKeys.Add(warning))
             {
-                continue;
+                warnings.Add(warning);
             }
-
-            string rootFull;
-            try
-            {
-                rootFull = Path.GetFullPath(rawRoot.Trim().Trim('"'));
-            }
-            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException or IOException)
-            {
-                errors.Add($"Invalid mods root '{rawRoot}'.");
-                continue;
-            }
-
-            if (!seenRoots.Add(rootFull))
-            {
-                continue;
-            }
-
-            normalizedRoots.Add(rootFull);
-            if (!Directory.Exists(rootFull))
-            {
-                warnings.Add($"Mods root not found: {rootFull}");
-                continue;
-            }
-
-            ScanRoot(rootFull, entries, warnings, ct);
         }
 
-        var manifestCount = entries.Count(static entry => entry.HasManifest);
-        var missingManifestCount = entries.Count(static entry => !entry.HasManifest);
-        var invalidManifestCount = entries.Count(static entry => entry.HasManifest && !entry.ManifestValid);
-        var contentPackCount = entries.Count(static entry => !string.IsNullOrEmpty(entry.ContentPackFor));
-        var entryDllMissingCount = entries.Count(static entry => entry.EntryDllPresent == false);
-
-        foreach (var duplicate in entries
-                     .Where(static entry => !string.IsNullOrWhiteSpace(entry.UniqueId))
-                     .GroupBy(static entry => entry.UniqueId!, StringComparer.OrdinalIgnoreCase)
-                     .Where(static group => group.Count() > 1))
+        foreach (var error in discovery.Errors)
         {
-            var directories = string.Join(", ", duplicate.Select(static entry => entry.DirectoryName));
-            warnings.Add($"Duplicate mod UniqueID '{duplicate.Key}' found in: {directories}");
+            if (TryExtractQuotedPath(error, "Mod root directory was not found:", out var missingRoot))
+            {
+                AddWarning($"Mods root not found: {missingRoot}");
+            }
+            else if (TryExtractQuotedPath(error, "Mod root path is invalid:", out var invalidRoot))
+            {
+                errors.Add($"Invalid mods root '{invalidRoot}'.");
+            }
+            else if (TryExtractQuotedPath(error, "Mod root is not a directory:", out var fileRoot))
+            {
+                errors.Add($"Mods root is not a directory: {fileRoot}");
+            }
+            else
+            {
+                errors.Add(error);
+            }
+        }
+
+        foreach (var warning in discovery.Warnings)
+        {
+            AddWarning(warning);
+        }
+
+        var entries = new List<ModEntry>(discovery.Candidates.Count);
+        foreach (var candidate in discovery.Candidates)
+        {
+            var manifest = candidate.Manifest;
+            var directoryName = Path.GetFileName(candidate.Directory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+            if (string.IsNullOrEmpty(directoryName))
+            {
+                directoryName = candidate.Directory;
+            }
+
+            var hasManifest = !string.IsNullOrWhiteSpace(candidate.ManifestPath);
+            var manifestValid = manifest is not null;
+            var parseError = manifest is null
+                ? candidate.Errors.Count > 0 ? string.Join("; ", candidate.Errors) : "The manifest could not be loaded."
+                : null;
+
+            foreach (var warning in candidate.Warnings)
+            {
+                AddWarning(warning);
+            }
+
+            if (manifest is null)
+            {
+                AddWarning($"Manifest in '{directoryName}' is invalid: {parseError}");
+                entries.Add(new ModEntry
+                {
+                    Root = normalizedRoots.FirstOrDefault(root => IsUnderRoot(root, candidate.Directory)) ?? normalizedRoots.FirstOrDefault() ?? string.Empty,
+                    Directory = candidate.Directory,
+                    DirectoryName = directoryName,
+                    ManifestPath = candidate.ManifestPath,
+                    HasManifest = hasManifest,
+                    ManifestValid = false,
+                    ParseError = parseError,
+                });
+                continue;
+            }
+
+            bool? entryDllPresent = null;
+            if (!string.IsNullOrWhiteSpace(manifest.EntryDll))
+            {
+                entryDllPresent = candidate.DllPath is not null && File.Exists(candidate.DllPath);
+                if (entryDllPresent == false)
+                {
+                    AddWarning($"Mod '{manifest.Name}' declares EntryDll '{manifest.EntryDll}' but the file is missing.");
+                }
+            }
+
+            if (candidate.Errors.Count > 0 && entryDllPresent != false)
+            {
+                foreach (var error in candidate.Errors)
+                {
+                    AddWarning($"Mod '{manifest.Name}': {error}");
+                }
+            }
+
+            entries.Add(new ModEntry
+            {
+                Root = normalizedRoots.FirstOrDefault(root => IsUnderRoot(root, candidate.Directory)) ?? normalizedRoots.FirstOrDefault() ?? string.Empty,
+                Directory = candidate.Directory,
+                DirectoryName = directoryName,
+                ManifestPath = candidate.ManifestPath,
+                HasManifest = hasManifest,
+                ManifestValid = manifestValid,
+                ParseError = parseError,
+                Name = manifest.Name,
+                Author = manifest.Author,
+                Version = manifest.Version,
+                UniqueId = manifest.UniqueID,
+                EntryDll = manifest.EntryDll,
+                EntryDllPresent = entryDllPresent,
+                MinimumApiVersion = manifest.MinimumApiVersion,
+                ContentPackFor = manifest.ContentPackFor?.UniqueID,
+                Dependencies =
+                [
+                    .. manifest.Dependencies.Select(static dependency => new ModDependency
+                    {
+                        UniqueId = dependency.UniqueID,
+                        MinimumVersion = dependency.MinimumVersion,
+                        IsRequired = dependency.IsRequired,
+                    }),
+                ],
+            });
         }
 
         return new ModsScanResult
@@ -138,301 +224,71 @@ internal static class ModsScanner
             Roots = normalizedRoots,
             Mods = entries,
             TotalEntries = entries.Count,
-            ManifestCount = manifestCount,
-            MissingManifestCount = missingManifestCount,
-            InvalidManifestCount = invalidManifestCount,
-            ContentPackCount = contentPackCount,
-            EntryDllMissingCount = entryDllMissingCount,
+            ManifestCount = entries.Count(static entry => entry.HasManifest),
+            MissingManifestCount = entries.Count(static entry => !entry.HasManifest),
+            InvalidManifestCount = entries.Count(static entry => entry.HasManifest && !entry.ManifestValid),
+            ContentPackCount = entries.Count(static entry => !string.IsNullOrEmpty(entry.ContentPackFor)),
+            EntryDllMissingCount = entries.Count(static entry => entry.EntryDllPresent == false),
             Warnings = warnings,
             Errors = errors,
         };
     }
 
-    private static void ScanRoot(string root, List<ModEntry> entries, List<string> warnings, CancellationToken ct)
+    private static IReadOnlyList<string> NormalizeDisplayRoots(IReadOnlyList<string> roots)
     {
-        if (File.Exists(Path.Combine(root, "manifest.json")))
+        var result = new List<string>();
+        var seen = new HashSet<string>(PathComparer);
+        foreach (var raw in roots)
         {
-            entries.Add(InspectDirectory(root, root, warnings));
-            return;
-        }
-
-        string[] directories;
-        try
-        {
-            directories = Directory.EnumerateDirectories(root)
-                .Where(static directory => !ShouldSkipDirectory(Path.GetFileName(directory)))
-                .OrderBy(static directory => directory, StringComparer.OrdinalIgnoreCase)
-                .ToArray();
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            warnings.Add($"Could not enumerate mods root '{root}': {ex.Message}");
-            return;
-        }
-
-        if (directories.Length == 0)
-        {
-            warnings.Add($"Mods root contains no mod folders or manifest.json: {root}");
-            return;
-        }
-
-        foreach (var directory in directories)
-        {
-            ct.ThrowIfCancellationRequested();
-            entries.Add(InspectDirectory(root, directory, warnings));
-        }
-    }
-
-    private static bool ShouldSkipDirectory(string? name) =>
-        string.IsNullOrEmpty(name) ||
-        name.StartsWith('.') ||
-        string.Equals(name, "__MACOSX", StringComparison.OrdinalIgnoreCase);
-
-    private static ModEntry InspectDirectory(string root, string directory, List<string> warnings)
-    {
-        var directoryName = Path.GetFileName(directory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
-        if (string.IsNullOrEmpty(directoryName))
-        {
-            directoryName = directory;
-        }
-
-        var manifestPath = Path.Combine(directory, "manifest.json");
-        if (!File.Exists(manifestPath))
-        {
-            warnings.Add($"Mod folder has no manifest.json: {directory}");
-            return new ModEntry
-            {
-                Root = root,
-                Directory = directory,
-                DirectoryName = directoryName,
-                HasManifest = false,
-            };
-        }
-
-        try
-        {
-            var fileInfo = new FileInfo(manifestPath);
-            if (fileInfo.Length > MaxManifestBytes)
-            {
-                var message = $"manifest.json exceeds {MaxManifestBytes} bytes.";
-                warnings.Add($"Manifest in '{directoryName}' was skipped: {message}");
-                return CreateInvalid(root, directory, directoryName, manifestPath, message);
-            }
-
-            var text = File.ReadAllText(manifestPath);
-            using var document = JsonDocument.Parse(text, new JsonDocumentOptions
-            {
-                AllowTrailingCommas = true,
-                CommentHandling = JsonCommentHandling.Skip,
-            });
-
-            if (document.RootElement.ValueKind != JsonValueKind.Object)
-            {
-                const string message = "manifest.json root must be a JSON object.";
-                warnings.Add($"Manifest in '{directoryName}' is invalid: {message}");
-                return CreateInvalid(root, directory, directoryName, manifestPath, message);
-            }
-
-            var rootElement = document.RootElement;
-            var name = GetString(rootElement, "Name");
-            var author = GetString(rootElement, "Author");
-            var version = GetString(rootElement, "Version");
-            var uniqueId = GetString(rootElement, "UniqueID");
-            var entryDll = GetString(rootElement, "EntryDll");
-            var minimumApiVersion = GetString(rootElement, "MinimumApiVersion");
-            var contentPackFor = GetContentPackFor(rootElement);
-            var dependencies = GetDependencies(rootElement);
-
-            var missingFields = new List<string>();
-            if (string.IsNullOrWhiteSpace(name))
-            {
-                missingFields.Add("Name");
-            }
-
-            if (string.IsNullOrWhiteSpace(version))
-            {
-                missingFields.Add("Version");
-            }
-
-            if (string.IsNullOrWhiteSpace(uniqueId))
-            {
-                missingFields.Add("UniqueID");
-            }
-
-            if (missingFields.Count > 0)
-            {
-                warnings.Add($"Manifest in '{directoryName}' is missing required field(s): {string.Join(", ", missingFields)}.");
-            }
-
-            bool? entryDllPresent = null;
-            if (!string.IsNullOrWhiteSpace(entryDll))
-            {
-                entryDllPresent = IsEntryDllPresent(directory, entryDll);
-                if (entryDllPresent == false)
-                {
-                    warnings.Add($"Mod '{name ?? directoryName}' declares EntryDll '{entryDll}' but the file is missing.");
-                }
-            }
-            else if (string.IsNullOrWhiteSpace(contentPackFor))
-            {
-                warnings.Add($"Mod '{name ?? directoryName}' has no EntryDll and is not a content pack (no ContentPackFor).");
-            }
-
-            return new ModEntry
-            {
-                Root = root,
-                Directory = directory,
-                DirectoryName = directoryName,
-                ManifestPath = manifestPath,
-                HasManifest = true,
-                ManifestValid = true,
-                Name = name,
-                Author = author,
-                Version = version,
-                UniqueId = uniqueId,
-                EntryDll = entryDll,
-                EntryDllPresent = entryDllPresent,
-                MinimumApiVersion = minimumApiVersion,
-                ContentPackFor = contentPackFor,
-                Dependencies = dependencies,
-            };
-        }
-        catch (JsonException ex)
-        {
-            warnings.Add($"Invalid manifest.json in '{directoryName}': {ex.Message}");
-            return CreateInvalid(root, directory, directoryName, manifestPath, ex.Message);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            warnings.Add($"Could not read manifest.json in '{directoryName}': {ex.Message}");
-            return CreateInvalid(root, directory, directoryName, manifestPath, ex.Message);
-        }
-    }
-
-    private static ModEntry CreateInvalid(
-        string root,
-        string directory,
-        string directoryName,
-        string manifestPath,
-        string error) =>
-        new()
-        {
-            Root = root,
-            Directory = directory,
-            DirectoryName = directoryName,
-            ManifestPath = manifestPath,
-            HasManifest = true,
-            ManifestValid = false,
-            ParseError = error,
-        };
-
-    private static bool IsEntryDllPresent(string directory, string entryDll)
-    {
-        try
-        {
-            var directoryFull = Path.GetFullPath(directory);
-            var separator = Path.DirectorySeparatorChar;
-            var prefix = directoryFull.EndsWith(separator) ? directoryFull : directoryFull + separator;
-            var candidate = Path.GetFullPath(Path.Combine(directoryFull, entryDll));
-            var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-            if (!candidate.StartsWith(prefix, comparison))
-            {
-                return false;
-            }
-
-            return File.Exists(candidate);
-        }
-        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException or IOException or UnauthorizedAccessException)
-        {
-            return false;
-        }
-    }
-
-    private static string? GetContentPackFor(JsonElement root)
-    {
-        if (!TryGetProperty(root, "ContentPackFor", out var contentPackFor) || contentPackFor.ValueKind != JsonValueKind.Object)
-        {
-            return null;
-        }
-
-        var uniqueId = GetString(contentPackFor, "UniqueID");
-        return string.IsNullOrWhiteSpace(uniqueId) ? null : uniqueId;
-    }
-
-    private static IReadOnlyList<ModDependency> GetDependencies(JsonElement root)
-    {
-        if (!TryGetProperty(root, "Dependencies", out var dependenciesElement) ||
-            dependenciesElement.ValueKind != JsonValueKind.Array)
-        {
-            return [];
-        }
-
-        var dependencies = new List<ModDependency>();
-        foreach (var item in dependenciesElement.EnumerateArray())
-        {
-            if (item.ValueKind != JsonValueKind.Object)
+            if (string.IsNullOrWhiteSpace(raw))
             {
                 continue;
             }
 
-            var uniqueId = GetString(item, "UniqueID");
-            if (string.IsNullOrWhiteSpace(uniqueId))
+            var full = RepoLocator.TryGetFullPath(raw);
+            if (full is not null && seen.Add(full))
             {
-                continue;
+                result.Add(full);
             }
-
-            var minimumVersion = GetString(item, "MinimumVersion");
-            var isRequired = true;
-            if (TryGetProperty(item, "IsRequired", out var requiredElement))
-            {
-                if (requiredElement.ValueKind == JsonValueKind.False)
-                {
-                    isRequired = false;
-                }
-                else if (requiredElement.ValueKind == JsonValueKind.True)
-                {
-                    isRequired = true;
-                }
-            }
-
-            dependencies.Add(new ModDependency
-            {
-                UniqueId = uniqueId,
-                MinimumVersion = minimumVersion,
-                IsRequired = isRequired,
-            });
         }
 
-        return dependencies;
+        return result;
     }
 
-    private static string? GetString(JsonElement element, string name)
+    private static bool IsUnderRoot(string root, string directory)
     {
-        if (!TryGetProperty(element, name, out var value) || value.ValueKind != JsonValueKind.String)
-        {
-            return null;
-        }
-
-        return value.GetString();
-    }
-
-    private static bool TryGetProperty(JsonElement element, string name, out JsonElement value)
-    {
-        if (element.TryGetProperty(name, out value))
+        if (string.Equals(root, directory, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
         {
             return true;
         }
 
-        foreach (var property in element.EnumerateObject())
+        var prefix = root.EndsWith(Path.DirectorySeparatorChar) ? root : root + Path.DirectorySeparatorChar;
+        return directory.StartsWith(prefix, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+    }
+
+    private static bool TryExtractQuotedPath(string message, string prefix, out string path)
+    {
+        path = string.Empty;
+        var trimmed = message.Trim();
+        if (!trimmed.StartsWith(prefix, StringComparison.Ordinal))
         {
-            if (string.Equals(property.Name, name, StringComparison.OrdinalIgnoreCase))
-            {
-                value = property.Value;
-                return true;
-            }
+            return false;
         }
 
-        value = default;
-        return false;
+        var remainder = trimmed[prefix.Length..].Trim();
+        var start = remainder.IndexOf('\'');
+        if (start < 0)
+        {
+            return false;
+        }
+
+        var end = remainder.IndexOf('\'', start + 1);
+        if (end < 0)
+        {
+            return false;
+        }
+
+        path = remainder[(start + 1)..end];
+        return path.Length > 0;
     }
 }

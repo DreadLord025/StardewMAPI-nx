@@ -269,17 +269,21 @@ The official Switch build uses NVN through a proprietary console backend, which 
 
 ---
 
-## 7. Planned CLI surface
+## 7. CLI surface
 
-All commands below are **planned and not implemented**. Options are provisional.
+Implemented in `src/StardewMAPI.Nx.Cli` (AssemblyName `stardewmapi-nx`, .NET 11):
 
-| Command | Role | Expected boundary |
+| Command | Role | Status |
 | --- | --- | --- |
-| `stardewmapi-nx doctor` | Check .NET SDK, Docker/WSL2, toolchain image, submodule, and optional inputs | Read-only host/toolchain probing |
-| `stardewmapi-nx game inspect --game <path>` | Validate a local desktop game directory; report version and assembly layout | Read-only; no license/DRM check |
-| `stardewmapi-nx mods validate --mods <path>` | Validate manifests, dependencies, versions, and load order | Read-only; emits diagnostics/report |
-| `stardewmapi-nx build --game <path> --mods <path> --output <dir> --renderer vulkan` | Run prepare → patch → aot → link → package | Writes only to workspace/output directory |
-| `stardewmapi-nx plugin probe` | Inspect the embedded Switch-Smapi plugin, its assets, and inactive Atmosphere pieces | Read-only inspection |
+| `stardewmapi-nx doctor` | Check .NET SDK, Docker/WSL2, submodule, plugin readiness and optional game path | Implemented (read-only host probing) |
+| `stardewmapi-nx game inspect --path <dir> [--mods <dir>] [--json]` | Validate a desktop game directory via Core; report version, file checks and mod manifests | Implemented (read-only; no license/DRM check) |
+| `stardewmapi-nx mods inspect --mods <dir> [--json]` | Scan mod roots for manifests and counts via Core `ModDiscovery` | Implemented |
+| `stardewmapi-nx mods validate --mods <dir> [--game <dir>] [--skip-analyze] [--json]` | Resolve the dependency graph (missing/version/cycles/warnings) and analyze mod DLLs | Implemented (exit 1 on dependency errors) |
+| `stardewmapi-nx analyze --mods <dir> [--assembly <dll>] [--verbose] [--json]` | Static Cecil compatibility analysis of mod assemblies | Implemented (exit 0 on completion, 1 on I/O errors, 2 usage) |
+| `stardewmapi-nx plugin list` / `plugin probe switch-smapi` | Inspect and probe the embedded Switch-Smapi plugin, its artifacts and inactive Atmosphere pieces | Implemented (read-only) |
+| `stardewmapi-nx plan --game <dir> --mods <dir> [--renderer vulkan] [--json]` | Read-only build plan with plugin contributions, Core resolution and Analyzer summary | Implemented |
+| `stardewmapi-nx build --game <dir> --mods <dir> --output <dir> --renderer vulkan [--dry-run]` | Write `build-plan.json` (incl. mods/analysis summary), Switch-Smapi config, patch plan and stage scripts | Implemented scaffold; AOT/link stage wiring through `scripts/stage_*.sh` in progress |
+| `stardewmapi-nx version` / `help [command]` | Version (incl. library versions) and usage | Implemented |
 
 ---
 
@@ -320,7 +324,7 @@ Each gate is checked with concrete commands/output before being marked complete.
 | Milestone | Exit criteria | Status |
 | --- | --- | --- |
 | **Phase 0 — Scaffolding** | Repository, submodule, design/plan, documentation, and notices in place. | **Done** — CI green on `main`. |
-| **Phase 1 — Host builder MVP** | CLI validates a real Steam game folder and real SMAPI mods; reports dependency order and compatibility analysis; emits a deterministic build plan and `modlist.json`; unit/integration tests cover core flows. | **Host libraries done** — Core (98 tests), Analyzer (11), Packaging (28), SwitchAssets (61), Patcher (19); CLI commands `doctor`, `game inspect`, `mods inspect`, `plugin list/probe`, `plan`, `build` scaffold; Core/Analyzer integration + `mods validate` + `analyze` in progress. |
+| **Phase 1 — Host builder MVP** | CLI validates a real Steam game folder and real SMAPI mods; reports dependency order and compatibility analysis; emits a deterministic build plan and `modlist.json`; unit/integration tests cover core flows. | **Done** — Core (98 tests), Analyzer (11), Packaging (29), SwitchAssets (61), Patcher prototype (19), CLI with 37 tests; `game inspect` validated on the real Steam install (`1.6.15.24356`); `mods inspect`/`mods validate`/`analyze`/`plan`/`build` scaffold wired to Core + Analyzer; deterministic `build-plan.json` with mod/analysis summary. Full stage-script wiring of `build` remains Phase 2/3. |
 | **Phase 2 — Runtime bring-up** | A minimal Mono AOT hello-world NRO boots; a DesktopVK/NVK smoke NRO clears the screen, draws a sprite, reads input, and plays audio; vanilla desktop Stardew reaches the title screen under Mono AOT. | **In progress** — libnx smoke NRO booted in NeXium (`native/smoke`, `StardewMAPI-nx smoke OK`); **Mono AOT hello-world NRO builds and boots in NeXium** (`native/hello`, 61.5 MB, `MONO_AOT_MODE_FULL`, managed output via `svcOutputDebugString`, clean `svcExitProcess`; see [`hello-aot-nro.md`](research/hello-aot-nro.md)); toolchain image built and `aot` baseline smoke-tested; DesktopVK/NVK smoke NRO and Stardew bring-up pending. |
 | **Phase 3 — Offline SMAPI baking** | A no-JIT SMAPI layer and offline Harmony pipeline build a trivial C# test mod, which loads, logs through SMAPI, and runs without an interpreter; then validate a curated set of real mods. | **Planned** — Patcher prototype exists (static prefix/postfix); SMAPI no-JIT design in [`smapi-aot.md`](research/smapi-aot.md). |
 | **Phase 4 — Assets and polish** | Optional user-supplied Switch glyph overlay works; Joy-Con input mapping (and rumble if supported) is validated; packaging, release docs, and CI are in place. | **Planned** — `SwitchAssets` diff/overlay tool implemented; input/SDL mapping and rumble research in [`switch-assets-input.md`](research/switch-assets-input.md). |

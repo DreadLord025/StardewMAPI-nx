@@ -51,6 +51,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "FixtureTarget", "tests\Star
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "FixtureMod", "tests\StardewMAPI.Nx.Patcher.Tests\Fixtures\FixtureMod\FixtureMod.csproj", "{D8F7AB5B-89F5-4CA0-868F-647BFD254619}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "StardewMAPI.Nx.Cli.Tests", "tests\StardewMAPI.Nx.Cli.Tests\StardewMAPI.Nx.Cli.Tests.csproj", "{DCA42CEB-B96F-4752-A21D-A22966704A4E}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -349,6 +351,18 @@ Global
 		{D8F7AB5B-89F5-4CA0-868F-647BFD254619}.Release|x64.Build.0 = Release|Any CPU
 		{D8F7AB5B-89F5-4CA0-868F-647BFD254619}.Release|x86.ActiveCfg = Release|Any CPU
 		{D8F7AB5B-89F5-4CA0-868F-647BFD254619}.Release|x86.Build.0 = Release|Any CPU
+		{DCA42CEB-B96F-4752-A21D-A22966704A4E}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{DCA42CEB-B96F-4752-A21D-A22966704A4E}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{DCA42CEB-B96F-4752-A21D-A22966704A4E}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{DCA42CEB-B96F-4752-A21D-A22966704A4E}.Debug|x64.Build.0 = Debug|Any CPU
+		{DCA42CEB-B96F-4752-A21D-A22966704A4E}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{DCA42CEB-B96F-4752-A21D-A22966704A4E}.Debug|x86.Build.0 = Debug|Any CPU
+		{DCA42CEB-B96F-4752-A21D-A22966704A4E}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{DCA42CEB-B96F-4752-A21D-A22966704A4E}.Release|Any CPU.Build.0 = Release|Any CPU
+		{DCA42CEB-B96F-4752-A21D-A22966704A4E}.Release|x64.ActiveCfg = Release|Any CPU
+		{DCA42CEB-B96F-4752-A21D-A22966704A4E}.Release|x64.Build.0 = Release|Any CPU
+		{DCA42CEB-B96F-4752-A21D-A22966704A4E}.Release|x86.ActiveCfg = Release|Any CPU
+		{DCA42CEB-B96F-4752-A21D-A22966704A4E}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE

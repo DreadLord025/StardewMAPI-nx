@@ -16,7 +16,7 @@
 </div>
 
 > [!IMPORTANT]
-> **Early preview — host-side tooling implemented, runtime bring-up in progress.** The solution builds and the host libraries/CLI (`Core`, `Analyzer`, `Packaging`, `SwitchAssets`, `Patcher` prototype, plugins, `stardewmapi-nx`) are implemented with 217 passing tests. The Mono AOT / MonoGame DesktopVK / NVK runtime pipeline and real NRO generation are **not finished yet**; full `build` currently generates a build plan and stage skeletons, not a playable NRO.
+> **Early preview — host tooling implemented; runtime bring-up in progress.** The solution builds with 0 warnings and **255 passing tests** across `Core` (98), `Analyzer` (11), `Packaging` (29), `SwitchAssets` (61), `Patcher` prototype (19) and the `stardewmapi-nx` CLI (37). Host-side commands (`doctor`, `game inspect`, `mods inspect`, `mods validate`, `analyze`, `plugin list|probe`, `plan`, `build` scaffold, `version`) work. The **Mono AOT hello-world NRO** (`native/hello`) is built and verified booting in NeXium under `MONO_AOT_MODE_FULL`. The MonoGame DesktopVK / NVK renderer, the Stardew AOT build and real Stardew NRO generation are **not finished yet**; full `build` currently generates a build plan and stage skeletons, not a playable NRO.
 
 ---
 
@@ -64,16 +64,15 @@ The game and mods are processed **offline on a Windows or Linux host**. Switch-s
 | Phase | Scope | Status |
 | --- | --- | --- |
 | **0 — Scaffolding** | Repository setup, `external/Switch-Smapi` submodule, design/plan, documentation, CI | **Done** |
-| **1 — Host builder MVP** | Game validation, mod graph, analyzer, offline Harmony patcher prototype, plugin host, CLI, packaging, Switch asset diff, tests | **Implemented** (CLI integration of Core/Analyzer and full pipeline wiring in progress) |
+| **1 — Host builder MVP** | Game validation, mod graph, analyzer, offline Harmony patcher prototype, plugin host, CLI, packaging, Switch asset diff, tests | **Implemented** (CLI covers `game inspect`, `mods inspect`, `mods validate`, `analyze`, `plan`, `build` scaffold; runtime stage wiring in progress) |
 | **2 — Runtime bring-up** | Mono AOT hello-world NRO, DesktopVK + NVK renderer, vanilla game boot | **In progress** (libnx smoke NRO and Mono AOT hello-world NRO boot in NeXium; DesktopVK/NVK + game bring-up pending) |
 | **3 — Offline SMAPI baking** | No-JIT SMAPI layer, offline Harmony patch application, test mods | Planned / prototypes exist |
 | **4 — Assets & polish** | Optional Switch glyph overlay, input mapping, packaging, CI, hardware validation | Planned |
 
-**What exists today:** .NET 11 solution with `StardewMAPI.Nx.Core` (98 tests), `Analyzer` (11), `Packaging` (28), `SwitchAssets` (61), `Patcher` prototype (19), plugins + `stardewmapi-nx` CLI (`doctor`, `game inspect`, `mods inspect`, `plugin list|probe`, `plan`, `build` scaffold, `version`), a buildable libnx smoke NRO, a Mono AOT hello-world NRO verified booting in NeXium (`native/hello`), research reports in `docs/research/`, CI, and the `Switch-Smapi` submodule. **What does not exist yet:** a working Mono AOT/LLVM + MonoGame DesktopVK/NVK pipeline and a bootable Stardew NRO. See the [initial plan](docs/plans/2026-12-19-initial-plan.md).
+**What exists today:** .NET 11 solution with `StardewMAPI.Nx.Core` (98 tests), `Analyzer` (11), `Packaging` (29), `SwitchAssets` (61), `Patcher` prototype (19), plugins + `stardewmapi-nx` CLI with 37 tests (`doctor`, `game inspect`, `mods inspect`, `mods validate`, `analyze`, `plugin list|probe`, `plan`, `build` scaffold, `version`), a buildable libnx smoke NRO, a Mono AOT hello-world NRO verified booting in NeXium (`native/hello`, 61.5 MB, no JIT/interpreter), research reports in `docs/research/`, CI, and the `Switch-Smapi` submodule. **What does not exist yet:** a working Mono AOT/LLVM + MonoGame DesktopVK/NVK Stardew pipeline and a bootable Stardew NRO. See the [initial plan](docs/plans/2026-12-19-initial-plan.md).
 
 ---
 
-<a id="how-it-works"></a>
 <a id="how-it-works"></a>
 
 ## How it works
@@ -161,32 +160,35 @@ The `stardewmapi-nx` CLI is implemented in `src/StardewMAPI.Nx.Cli` and runs on 
 stardewmapi-nx doctor
 stardewmapi-nx game inspect --path "<path-to-Stardew-Valley>" --mods "<path-to-Mods>" --json
 stardewmapi-nx mods inspect --mods "<path-to-Mods>"
+stardewmapi-nx mods validate --mods "<path-to-Mods>" [--game "<path-to-Stardew-Valley>"] [--json]
+stardewmapi-nx analyze --mods "<path-to-Mods>" [--assembly <mod.dll>] [--json]
 stardewmapi-nx plugin list
 stardewmapi-nx plugin probe switch-smapi --switch-smapi-bin "<dir-with-compat-dlls>"
-stardewmapi-nx plan --game "<path-to-Stardew-Valley>" --mods "<path-to-Mods>" --renderer vulkan
+stardewmapi-nx plan --game "<path-to-Stardew-Valley>" --mods "<path-to-Mods>" --renderer vulkan [--json]
 stardewmapi-nx build --game "<path-to-Stardew-Valley>" --mods "<path-to-Mods>" --output ./stardewmapi-workspace --renderer vulkan [--dry-run]
 ```
 
 | Command | Purpose | Status |
 | --- | --- | --- |
 | `doctor` | Check .NET, Docker/WSL2, submodule, optional game path | Implemented |
-| `game inspect` / `inspect` | Validate a desktop game directory, version and files; scan mod manifests | Implemented (core validation in `StardewMAPI.Nx.Core`) |
-| `mods inspect` | Scan mod roots for `manifest.json`, count mods/content packs | Implemented (full dependency resolution is in `Core`) |
+| `game inspect` / `inspect` | Validate a desktop game directory, version and files; scan mod manifests (Core `StardewNxInspector`) | Implemented |
+| `mods inspect` | Scan mod roots for `manifest.json`, count mods/content packs (Core `ModDiscovery`) | Implemented |
+| `mods validate` | Resolve the mod dependency graph: missing required dependencies, version mismatches, cycles, warnings; optional analysis | Implemented |
+| `analyze` | Static Cecil analysis of mod DLLs: Harmony usage, dynamic code, P/Invoke, unsupported desktop APIs, compatibility level (JSON report) | Implemented |
 | `plugin list` / `plugin probe` | Inspect and probe the built-in `Switch-Smapi` embedded plugin | Implemented |
-| `plan` | Read-only build plan from plugin contributions | Implemented |
-| `build` | Generate `build-plan.json`, stage scripts (`prepare/patch/aot/link/package`) and output skeleton; full AOT/link stages are wired through the scripts in `scripts/` | Implemented scaffold; AOT/link toolchain stages in progress |
-| `version`, `help` | Version and usage information | Implemented |
+| `plan` | Read-only build plan with Core dependency resolution and Analyzer summary (`--json`) | Implemented |
+| `build` | Generate `build-plan.json` (with mods/analysis summary), stage scripts (`prepare/patch/aot/link/package`) and output skeleton; full AOT/link stages are wired through the scripts in `scripts/` | Implemented scaffold; AOT/link toolchain stages in progress |
+| `version`, `help` | Version and usage information (includes Core/Analyzer library versions) | Implemented |
 
 Modes are baked at build time: changing mods always means generating a new NRO.
 
 ---
 
 <a id="layout"></a>
-<a id="layout"></a>
 
 ## Repository layout
 
-Target layout; directories exist as scaffolding and projects/scripts will arrive with the milestones:
+Current layout (see [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for responsibilities):
 
 ```text
 StardewMAPI-nx/
@@ -194,25 +196,28 @@ StardewMAPI-nx/
 ├── LICENSE                              # MIT
 ├── THIRD_PARTY_NOTICES.md
 ├── global.json                          # .NET 11 SDK pin
+├── StardewMAPI-nx.sln
 ├── src/
 │   ├── Directory.Build.props
-│   ├── StardewMAPI.Nx.Cli/              # command-line host (planned)
-│   ├── StardewMAPI.Nx.Core/             # game discovery, validation, mod resolution (planned)
-│   ├── StardewMAPI.Nx.Analyzer/         # static IL compatibility analysis (planned)
-│   └── StardewMAPI.Nx.Plugins.*/        # plugin host + SwitchSmapi adapter (planned)
-├── tests/                               # unit and integration tests (planned)
+│   ├── StardewMAPI.Nx.Cli/              # command-line host (stardewmapi-nx)
+│   ├── StardewMAPI.Nx.Core/             # game discovery, validation, mod resolution
+│   ├── StardewMAPI.Nx.Analyzer/         # static IL compatibility analysis (+ Analyzer.Cli)
+│   ├── StardewMAPI.Nx.Packaging/        # SD payload / NRO packaging (+ Cli)
+│   ├── StardewMAPI.Nx.SwitchAssets/     # Switch asset diff / overlay planning (+ Cli)
+│   ├── StardewMAPI.Nx.Patcher/          # offline Harmony scanner/patcher prototype (+ Cli)
+│   └── StardewMAPI.Nx.Plugins.*/        # plugin host + SwitchSmapi adapter
+├── tests/                               # xUnit / NUnit test projects
 ├── docs/
 │   ├── ARCHITECTURE.md                  # detailed architecture
-│   ├── research/                        # toolchain and runtime research (planned)
+│   ├── research/                        # toolchain and runtime research
 │   ├── plans/
 │   └── superpowers/specs/
-├── scripts/                             # host and build wrapper scripts (planned)
-├── tools/                               # toolchain helpers and packaging utilities (planned)
+├── scripts/                             # stage scripts (prepare/patch/aot/link/package) + toolchain container
+├── tools/                               # CLI launch wrappers (bash/PowerShell)
+├── native/                              # Switch homebrew sources (smoke NRO, Mono AOT hello NRO, future launcher)
 └── external/
     └── Switch-Smapi/                    # git submodule — embedded plugin
 ```
-
-See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for component responsibilities, data flow, and design constraints.
 
 ---
 

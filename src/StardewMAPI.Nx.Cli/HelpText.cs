@@ -16,24 +16,28 @@ internal static class HelpText
           game inspect               Validate a Stardew Valley install and scan mod manifests
           inspect                    Alias for 'game inspect'
           mods inspect               Scan mod directories for manifest.json files and counts
+          mods validate              Validate mods, dependency graph, load order and compatibility
+          analyze                    Statically analyze mod assemblies for AOT compatibility
           plugin list                List built-in build plugins (alias: plugins list)
           plugin probe [id]          Probe plugin readiness, versions and required artifacts (alias: plugins probe)
-          plan                       Build a read-only build plan from plugin contributions
+          plan                       Build a read-only build plan from plugin contributions, mods and analysis
           build                      Generate build-plan.json, stage script placeholders and the output skeleton
-          version                    Show CLI, runtime and plugin versions
+          version                    Show CLI, runtime, Core/Analyzer and plugin versions
           help [command]             Show general or command help
 
         Common options:
           --game <dir>, --path <dir>   Reference Stardew Valley install directory
           --mods <dir>                 Mod root directory (repeatable; alias: --mods-dir)
+          --assembly <path>            Direct mod DLL path for 'analyze' (repeatable)
           --output <dir>, -o <dir>     Workspace/output directory (default: stardewmapi-workspace)
           --renderer <vulkan|gl>       Renderer backend (default: vulkan)
           --switch-smapi-root <dir>    Override external/Switch-Smapi location
           --switch-smapi-bin <dir>     Directory with prebuilt Switch-SMAPI assemblies
+          --skip-analyze               Skip static assembly analysis ('mods validate')
           --dry-run                    Print planned work without writing files
-          --json                       Emit structured JSON on stdout
+          --json [<file>]              Emit structured JSON (optionally to <file>; '-' = stdout)
           --no-color                   Disable ANSI colors
-          --verbose                    Show plugin logs and extra details
+          --verbose                    Show plugin logs, extra details and informational analyzer issues
           -h, --help                   Show help (also per command)
           -V, --version                Show version
 
@@ -45,6 +49,8 @@ internal static class HelpText
         Examples:
           {CliInfo.Name} doctor --game "C:\Program Files (x86)\Steam\steamapps\common\Stardew Valley"
           {CliInfo.Name} game inspect --path ./StardewValley --mods ./Mods --json
+          {CliInfo.Name} mods validate --mods ./Mods --json -
+          {CliInfo.Name} analyze --mods ./Mods --verbose
           {CliInfo.Name} plugin probe switch-smapi --switch-smapi-bin ./sdk
           {CliInfo.Name} plan --game ./StardewValley --mods ./Mods --renderer vulkan --json
           {CliInfo.Name} build --game ./StardewValley --mods ./Mods --output ./stardewmapi-workspace --dry-run
@@ -58,6 +64,8 @@ internal static class HelpText
             "doctor" => Doctor,
             "game-inspect" => GameInspect,
             "mods-inspect" => ModsInspect,
+            "mods-validate" => ModsValidate,
+            "analyze" => Analyze,
             "plugin" => Plugin,
             "plugin-list" => PluginList,
             "plugin-probe" => PluginProbe,
@@ -80,7 +88,9 @@ internal static class HelpText
         return cleaned switch
         {
             "game inspect" or "game-inspect" or "inspect" or "game" => "game-inspect",
-            "mods inspect" or "mods-inspect" or "mods scan" or "mods validate" or "mods list" or "mods" => "mods-inspect",
+            "mods validate" or "mods-validate" or "validate" => "mods-validate",
+            "mods inspect" or "mods-inspect" or "mods scan" or "mods list" or "mods" => "mods-inspect",
+            "analyze" or "analysis" => "analyze",
             "plugin" or "plugins" => "plugin",
             "plugin list" or "plugins list" or "plugin-list" or "plugins-list" => "plugin-list",
             "plugin probe" or "plugins probe" or "plugin-probe" or "plugins-probe" or "probe" => "plugin-probe",
@@ -137,6 +147,55 @@ internal static class HelpText
           --verbose                     Verbose output
         """;
 
+    private const string ModsValidate =
+        $"""
+        {CliInfo.Name} mods validate --mods <dir> [--mods <dir> ...] [options]
+
+        Discovers mods under the supplied roots, parses manifests and resolves dependencies
+        (required/optional dependencies, minimum versions, cycles, duplicates, invalid
+        manifests) using the Core resolver. Reports loaded/skipped mods, dependency errors,
+        warnings and counts. Unless --skip-analyze is given, loaded EntryDll assemblies are
+        also analyzed for AOT compatibility and summarized.
+
+        Options:
+          --mods <dir>                  Mod root directory (repeatable; alias: --mods-dir)
+          --game <dir>                  Optional game directory to validate as well
+          --skip-analyze                Skip static assembly analysis
+          --json [<file>]               Emit JSON to stdout (or '-' for stdout) or write it to <file>
+          --no-color                    Disable ANSI colors
+          --verbose                     Include informational analyzer issues and extra details
+
+        Exit codes:
+          0  No dependency, manifest or game errors
+          1  Dependency errors, invalid manifests, invalid game path or I/O errors
+          2  Invalid command line
+        """;
+
+    private const string Analyze =
+        $"""
+        {CliInfo.Name} analyze --mods <dir> [--mods <dir> ...] [options]
+        {CliInfo.Name} analyze --assembly <path> [...] [options]
+        {CliInfo.Name} analyze -- <path.dll> [...]
+
+        Scans discovered mods' EntryDll assemblies and/or directly supplied DLL paths with
+        the static Analyzer. Reports per-assembly compatibility (Green/Amber/Red/Unknown),
+        Harmony attribute patches, dynamic Harmony calls, Reflection.Emit, P/Invoke imports,
+        unsupported APIs and issue summaries. Informational issues are excluded unless
+        --verbose is passed.
+
+        Options:
+          --mods <dir>                  Mod root directory (repeatable; alias: --mods-dir)
+          --assembly <path>             Direct DLL path to analyze (repeatable)
+          --json [<file>]               Emit JSON to stdout (or '-' for stdout) or write it to <file>
+          --no-color                    Disable ANSI colors
+          --verbose                     Include informational analyzer issues (async, threads, I/O, ...)
+
+        Exit codes:
+          0  Analysis completed (Amber/Red/Unknown findings are reported, not fatal)
+          1  I/O error (invalid/missing mod root or unreadable/missing assembly)
+          2  Invalid command line
+        """;
+
     private const string Plugin =
         $"""
         {CliInfo.Name} plugin <list|probe> [options]
@@ -186,8 +245,12 @@ internal static class HelpText
         $"""
         {CliInfo.Name} plan [--game <dir>] [--mods <dir> ...] [--output <dir>] [options]
 
-        Builds a read-only build plan from plugin probes and contributions. Prints a
-        summary (or the full plan JSON with --json). Does not write any files.
+        Builds a read-only build plan from plugin probes and contributions, Core game/mod
+        inspection and dependency validation, and static Analyzer reports. Prints a summary
+        (or the full plan JSON with --json). Does not write any files.
+        The plan includes mods.resolved, mods.counts, mods.dependencyErrors and
+        analysis.summary (compatibility counts plus Red/Amber mods) and emits warnings for
+        Red mods with unsupported APIs.
 
         Options:
           --game <dir>, --path <dir>    Stardew Valley directory to validate
@@ -197,17 +260,18 @@ internal static class HelpText
           --switch-smapi-root <dir>     Override external/Switch-Smapi location
           --switch-smapi-bin <dir>      Directory with prebuilt Switch-SMAPI assemblies
           --dry-run                     Mark the plan as dry-run (plan is read-only regardless)
-          --json                        Emit the build plan JSON
+          --json [<file>]               Emit the build plan JSON to stdout ('-' or no value) or write it to <file>
           --no-color                    Disable ANSI colors
-          --verbose                     Show plugin logs
+          --verbose                     Show plugin logs and include informational analyzer issues
         """;
 
     private const string Build =
         $"""
         {CliInfo.Name} build [--game <dir>] [--mods <dir> ...] [--output <dir>] [options]
 
-        Probes plugins, collects build contributions and writes:
-          - <output>/build-plan.json
+        Probes plugins, collects build contributions, runs Core game/mod validation and
+        Analyzer reports, and writes:
+          - <output>/build-plan.json (includes mods.resolved/counts/dependencyErrors and analysis.summary)
           - <output>/stages/<prepare|patch|aot|link|package>.sh placeholders
           - <output>/switch-smapi/* copied/generated compat assets and embedded config
         With --dry-run nothing is written; the plan and planned writes are printed.
@@ -222,16 +286,17 @@ internal static class HelpText
           --switch-smapi-root <dir>     Override external/Switch-Smapi location
           --switch-smapi-bin <dir>      Directory with prebuilt Switch-SMAPI assemblies
           --dry-run                     Print planned work without creating files
-          --json                        Emit a JSON build result (includes the plan and write report)
+          --json [<file>]               Emit a JSON build result to stdout ('-' or no value) or write it to <file>
           --no-color                    Disable ANSI colors
-          --verbose                     Show plugin logs
+          --verbose                     Show plugin logs and include informational analyzer issues
         """;
 
     private const string Version =
         $"""
         {CliInfo.Name} version [options]
 
-        Shows the CLI version, .NET runtime, OS/architecture and built-in plugin versions.
+        Shows the CLI version, .NET runtime, OS/architecture, Core/Analyzer library versions
+        and built-in plugin versions.
 
         Options:
           --json                        Emit JSON

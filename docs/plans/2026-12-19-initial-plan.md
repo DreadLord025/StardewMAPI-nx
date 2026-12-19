@@ -19,14 +19,14 @@ Owner: Lead + parallel subagents
 - [x] Packaging library + tests (28 tests), SwitchAssets library/CLI + tests (61 tests), Patcher prototype + tests (19 tests).
 - [x] Integrate agents' work, build solution (0 warnings, 0 errors), run tests (217 passing), fix cross-project APIs.
 
-## Phase 1 — Host builder MVP
+## Phase 1 — Host builder MVP (done 2026-12-19)
 
-- [ ] `stardewmapi-nx doctor` covers .NET/Docker/WSL/submodule/game/emulator (done: .NET/Docker/WSL/submodule/game; emulator check pending).
-- [x] `game inspect` on real Steam install (report version/files).
-- [ ] `mods validate` on real mod set + dependency graph + JSON report (in progress: CLI integration of Core).
-- [ ] `analyze` integrates analyzer into CLI build plan (in progress).
-- [x] `plan`/`build --dry-run` emits build plan with plugin contributions.
-- [ ] Tests for all core flows (Core/Analyzer/Packaging/SwitchAssets/Patcher covered; CLI tests pending).
+- [x] `stardewmapi-nx doctor` covers .NET/Docker/WSL/submodule/game (NeXium emulator probe pending).
+- [x] `game inspect` on real Steam install (reports version `1.6.15.24356` from `Stardew Valley.deps.json` and file checks via Core).
+- [x] `mods validate` on real mod set + dependency graph + JSON report (Core `DependencyResolver` through the CLI).
+- [x] `analyze` integrates Analyzer into CLI (`analyze`, `mods validate`, `plan`/`build` analysis summary + `MOD_COMPATIBILITY_RED` warnings).
+- [x] `plan`/`build --dry-run` emits build plan with plugin contributions, mod resolution and analysis summary.
+- [x] Tests for all core flows: 255 passing (Core 98, Analyzer 11, Packaging 29, SwitchAssets 61, Patcher 19, CLI 37).
 
 ## Phase 2 — Runtime bring-up (Switch homebrew)
 

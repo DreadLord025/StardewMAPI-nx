@@ -1,3 +1,4 @@
+using StardewMAPI.Nx.Analyzer.Models;
 using StardewMAPI.Nx.Plugins.Abstractions;
 using StardewMAPI.Nx.Plugins.SwitchSmapi;
 
@@ -97,7 +98,9 @@ internal static class BuildPlanBuilder
         PluginManager manager,
         IReadOnlyList<PluginProbeResult> probes,
         IReadOnlyList<BuildContribution> contributions,
-        ModsScanResult modsScan)
+        ModsScanResult modsScan,
+        ModsResolution modsResolution,
+        IReadOnlyList<ModAnalysisReport> analysisReports)
     {
         var warnings = new List<WarningDto>();
         var errors = new List<WarningDto>();
@@ -173,6 +176,37 @@ internal static class BuildPlanBuilder
             AddWarning("MOD_MANIFEST_MISSING", $"{modsScan.MissingManifestCount} mod folder(s) in the scanned roots have no manifest.json.");
         }
 
+        foreach (var warning in modsResolution.Resolution.Warnings)
+        {
+            AddWarning("MOD_DEPENDENCY_WARNING", warning);
+        }
+
+        foreach (var error in modsResolution.Resolution.Errors)
+        {
+            AddWarning("MOD_DEPENDENCY_ERROR", error);
+        }
+
+        foreach (var report in analysisReports)
+        {
+            if (report.CompatibilityLevel != CompatibilityLevel.Red)
+            {
+                continue;
+            }
+
+            var name = DtoMapper.GetAnalysisDisplayName(report);
+            var blockers = report.Issues
+                .Where(static issue => issue.Severity == IssueSeverity.Error)
+                .Select(static issue => issue.Code)
+                .Distinct(StringComparer.Ordinal)
+                .Take(6)
+                .ToArray();
+            var detail = blockers.Length > 0 ? $" ({string.Join(", ", blockers)})" : string.Empty;
+            AddWarning(
+                "MOD_COMPATIBILITY_RED",
+                $"Mod '{name}' has Red compatibility: unsupported APIs or AOT blockers detected{detail}.",
+                report.AssemblyPath);
+        }
+
         var contributionDtos = new List<BuildContributionDto>(contributions.Count);
         foreach (var contribution in contributions)
         {
@@ -234,6 +268,13 @@ internal static class BuildPlanBuilder
             .FirstOrDefault(static root => !string.IsNullOrWhiteSpace(root)) ?? options.SwitchSmapiRoot;
 
         var gameDto = paths.Game is not null ? DtoMapper.ToDto(paths.Game) : new GameInspectionDto();
+        var modsDto = DtoMapper.ToDto(modsScan) with
+        {
+            Resolved = modsResolution.Report.Ok,
+            Counts = DtoMapper.ToDto(modsResolution.Report.Counts),
+            DependencyErrors = [.. modsResolution.Resolution.Errors],
+            DependencyWarnings = [.. modsResolution.Resolution.Warnings],
+        };
 
         return new BuildPlanDto
         {
@@ -247,7 +288,11 @@ internal static class BuildPlanBuilder
             SwitchSmapiBinDir = options.SwitchSmapiBinDir,
             Success = errors.Count == 0,
             Game = gameDto,
-            Mods = DtoMapper.ToDto(modsScan),
+            Mods = modsDto,
+            Analysis = new BuildAnalysisDto
+            {
+                Summary = DtoMapper.ToSummaryDto(analysisReports),
+            },
             Plugins = [.. probes.Select(probe => DtoMapper.ToDto(probe, manager.Find(probe.PluginId)))],
             EmbeddedPluginMode = embeddedPluginMode,
             Contributions = [.. contributionDtos],

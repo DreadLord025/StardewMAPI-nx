@@ -181,6 +181,340 @@ internal sealed record ModDependencyDto
     public bool IsRequired { get; init; } = true;
 }
 
+internal sealed record ModSetCountsDto
+{
+    public int LoadedMods { get; init; }
+
+    public int ContentPacks { get; init; }
+
+    public int SkippedMods { get; init; }
+
+    public int Warnings { get; init; }
+
+    public int Errors { get; init; }
+
+    public int TotalLoaded { get; init; }
+
+    public int TotalDiscovered { get; init; }
+}
+
+internal sealed record LoadedModDto
+{
+    public string UniqueId { get; init; } = string.Empty;
+
+    public string Name { get; init; } = string.Empty;
+
+    public string Author { get; init; } = string.Empty;
+
+    public string Version { get; init; } = string.Empty;
+
+    public string Kind { get; init; } = "unknown";
+
+    public string Directory { get; init; } = string.Empty;
+
+    public string ManifestPath { get; init; } = string.Empty;
+
+    public string? EntryDll { get; init; }
+
+    public string? DllPath { get; init; }
+
+    public string? Description { get; init; }
+
+    public string[] Dependencies { get; init; } = [];
+}
+
+internal sealed record SkippedModDto
+{
+    public string Directory { get; init; } = string.Empty;
+
+    public string? UniqueId { get; init; }
+
+    public string? Name { get; init; }
+
+    public string? Version { get; init; }
+
+    public string Kind { get; init; } = "unknown";
+
+    public string Reason { get; init; } = string.Empty;
+
+    public string[] Reasons { get; init; } = [];
+}
+
+internal sealed record ModsReportDto
+{
+    public string[] Roots { get; init; } = [];
+
+    public LoadedModDto[] LoadOrder { get; init; } = [];
+
+    public LoadedModDto[] LoadedMods { get; init; } = [];
+
+    public LoadedModDto[] ContentPacks { get; init; } = [];
+
+    public SkippedModDto[] SkippedMods { get; init; } = [];
+
+    public ModSetCountsDto Counts { get; init; } = new();
+
+    public string[] Warnings { get; init; } = [];
+
+    public string[] Errors { get; init; } = [];
+}
+
+internal sealed record AnalysisIssueDto
+{
+    public string Severity { get; init; } = "Info";
+
+    public string Code { get; init; } = string.Empty;
+
+    public string Message { get; init; } = string.Empty;
+}
+
+internal sealed record AnalysisModTypeDto
+{
+    public string FullName { get; init; } = string.Empty;
+
+    public string Name { get; init; } = string.Empty;
+
+    public string BaseType { get; init; } = string.Empty;
+
+    public bool IsPublic { get; init; }
+
+    public bool IsAbstract { get; init; }
+
+    public bool HasEntryMethod { get; init; }
+
+    public bool HasStaticConstructor { get; init; }
+
+    public string? EntryMethodSignature { get; init; }
+}
+
+internal sealed record AnalysisHarmonyPatchDto
+{
+    public string PatchType { get; init; } = string.Empty;
+
+    public string PatchMethod { get; init; } = string.Empty;
+
+    public string? TargetType { get; init; }
+
+    public string? TargetMethod { get; init; }
+
+    public string Kind { get; init; } = "Unknown";
+
+    public string[] ArgumentTypes { get; init; } = [];
+}
+
+internal sealed record AnalysisDynamicHarmonyCallDto
+{
+    public string DeclaringType { get; init; } = string.Empty;
+
+    public string MethodName { get; init; } = string.Empty;
+
+    public string? Signature { get; init; }
+
+    public string CallerType { get; init; } = string.Empty;
+
+    public string CallerMethod { get; init; } = string.Empty;
+
+    public int IlOffset { get; init; }
+}
+
+internal sealed record AnalysisPInvokeImportDto
+{
+    public string MethodName { get; init; } = string.Empty;
+
+    public string DeclaringType { get; init; } = string.Empty;
+
+    public string ModuleName { get; init; } = string.Empty;
+
+    public string? EntryPoint { get; init; }
+}
+
+internal sealed record AnalysisUnsupportedApiDto
+{
+    public string Api { get; init; } = string.Empty;
+
+    public string Category { get; init; } = string.Empty;
+
+    public string? Member { get; init; }
+
+    public string? UsedByType { get; init; }
+
+    public string? UsedByMethod { get; init; }
+
+    public string? Description { get; init; }
+
+    public string Severity { get; init; } = "Error";
+}
+
+internal sealed record AnalysisManifestDto
+{
+    public string ManifestPath { get; init; } = string.Empty;
+
+    public string? Name { get; init; }
+
+    public string? Author { get; init; }
+
+    public string? Version { get; init; }
+
+    public string? UniqueId { get; init; }
+
+    public string? EntryDll { get; init; }
+
+    public string? MinimumApiVersion { get; init; }
+
+    public string[] Dependencies { get; init; } = [];
+}
+
+internal sealed record AnalysisReportDto
+{
+    public string AssemblyPath { get; init; } = string.Empty;
+
+    public string? AssemblyName { get; init; }
+
+    public string? TargetFrameworkAttribute { get; init; }
+
+    public bool IsSmapiMod { get; init; }
+
+    public bool ReferencesSmapi { get; init; }
+
+    public AnalysisModTypeDto[] ModTypes { get; init; } = [];
+
+    public bool HasEntryMethod { get; init; }
+
+    public string? EntryType { get; init; }
+
+    public string? EntryMethod { get; init; }
+
+    public string[] ReferencedAssemblies { get; init; } = [];
+
+    public AnalysisHarmonyPatchDto[] HarmonyPatches { get; init; } = [];
+
+    public AnalysisDynamicHarmonyCallDto[] DynamicHarmonyCalls { get; init; } = [];
+
+    public bool UsesReflectionEmit { get; init; }
+
+    public bool UsesDynamicMethod { get; init; }
+
+    public bool UsesTypeBuilder { get; init; }
+
+    public bool UsesAssemblyBuilder { get; init; }
+
+    public AnalysisPInvokeImportDto[] PInvokeImports { get; init; } = [];
+
+    public AnalysisUnsupportedApiDto[] UnsupportedApis { get; init; } = [];
+
+    public bool UsesContentPatcher { get; init; }
+
+    public bool UsesSpaceCore { get; init; }
+
+    public bool UsesPyTK { get; init; }
+
+    public bool UsesAsync { get; init; }
+
+    public bool UsesThreads { get; init; }
+
+    public bool UsesFileIo { get; init; }
+
+    public bool UsesSocket { get; init; }
+
+    public bool UsesHttp { get; init; }
+
+    public string CompatibilityLevel { get; init; } = "Unknown";
+
+    public AnalysisIssueDto[] Issues { get; init; } = [];
+
+    public AnalysisManifestDto? Manifest { get; init; }
+
+    public bool? ManifestEntryDllMatches { get; init; }
+}
+
+internal sealed record AnalysisModSummaryDto
+{
+    public string Name { get; init; } = string.Empty;
+
+    public string? AssemblyName { get; init; }
+
+    public string AssemblyPath { get; init; } = string.Empty;
+
+    public string CompatibilityLevel { get; init; } = "Unknown";
+
+    public int HarmonyPatches { get; init; }
+
+    public int DynamicHarmonyCalls { get; init; }
+
+    public bool UsesReflectionEmit { get; init; }
+
+    public int PInvokeImports { get; init; }
+
+    public int UnsupportedApis { get; init; }
+
+    public int ErrorIssues { get; init; }
+
+    public int WarningIssues { get; init; }
+
+    public int InfoIssues { get; init; }
+}
+
+internal sealed record AnalysisSummaryDto
+{
+    public int Total { get; init; }
+
+    public int Green { get; init; }
+
+    public int Amber { get; init; }
+
+    public int Red { get; init; }
+
+    public int Unknown { get; init; }
+
+    public int HarmonyPatches { get; init; }
+
+    public int DynamicHarmonyCalls { get; init; }
+
+    public int ReflectionEmit { get; init; }
+
+    public int PInvokeImports { get; init; }
+
+    public int UnsupportedApis { get; init; }
+
+    public int Errors { get; init; }
+
+    public int Warnings { get; init; }
+
+    public int Info { get; init; }
+
+    public string[] RedMods { get; init; } = [];
+
+    public string[] AmberMods { get; init; } = [];
+
+    public AnalysisModSummaryDto[] Mods { get; init; } = [];
+}
+
+internal sealed record AnalyzeDocument
+{
+    public string Name { get; init; } = CliInfo.Name;
+
+    public string Version { get; init; } = CliInfo.Version;
+
+    public string SchemaVersion { get; init; } = CliInfo.SchemaVersion;
+
+    public bool Success { get; init; }
+
+    public bool IncludeInformationalIssues { get; init; }
+
+    public AnalysisSummaryDto Summary { get; init; } = new();
+
+    public AnalysisReportDto[] Reports { get; init; } = [];
+
+    public string[] Warnings { get; init; } = [];
+
+    public string[] Errors { get; init; } = [];
+}
+
+internal sealed record BuildAnalysisDto
+{
+    public AnalysisSummaryDto Summary { get; init; } = new();
+}
+
 internal sealed record ModEntryDto
 {
     public string Root { get; init; } = string.Empty;
@@ -237,6 +571,14 @@ internal sealed record ModsScanDto
     public string[] Warnings { get; init; } = [];
 
     public string[] Errors { get; init; } = [];
+
+    public bool? Resolved { get; init; }
+
+    public ModSetCountsDto? Counts { get; init; }
+
+    public string[] DependencyErrors { get; init; } = [];
+
+    public string[] DependencyWarnings { get; init; } = [];
 }
 
 internal sealed record GameInspectDocument
@@ -263,6 +605,29 @@ internal sealed record ModsInspectDocument
     public bool Success { get; init; }
 
     public ModsScanDto Mods { get; init; } = new();
+
+    public string[] Errors { get; init; } = [];
+}
+
+internal sealed record ModsValidateDocument
+{
+    public string Name { get; init; } = CliInfo.Name;
+
+    public string Version { get; init; } = CliInfo.Version;
+
+    public string SchemaVersion { get; init; } = CliInfo.SchemaVersion;
+
+    public bool Success { get; init; }
+
+    public bool AnalysisRan { get; init; }
+
+    public GameInspectionDto? Game { get; init; }
+
+    public ModsReportDto Mods { get; init; } = new();
+
+    public AnalysisSummaryDto? Analysis { get; init; }
+
+    public string[] Warnings { get; init; } = [];
 
     public string[] Errors { get; init; } = [];
 }
@@ -324,7 +689,18 @@ internal sealed record VersionDocument
 
     public string Architecture { get; init; } = string.Empty;
 
+    public LibraryInfoDto[] Libraries { get; init; } = [];
+
     public PluginInfoDto[] Plugins { get; init; } = [];
+}
+
+internal sealed record LibraryInfoDto
+{
+    public string Id { get; init; } = string.Empty;
+
+    public string Name { get; init; } = string.Empty;
+
+    public string Version { get; init; } = string.Empty;
 }
 
 internal sealed record FileContributionDto
@@ -462,6 +838,8 @@ internal sealed record BuildPlanDto
 
     public BuildStageDto[] Stages { get; init; } = [];
 
+    public BuildAnalysisDto Analysis { get; init; } = new();
+
     public WarningDto[] Warnings { get; init; } = [];
 
     public WarningDto[] Errors { get; init; } = [];
@@ -534,6 +912,8 @@ internal sealed record ErrorDocument
 [JsonSerializable(typeof(PluginProbeDocument))]
 [JsonSerializable(typeof(GameInspectDocument))]
 [JsonSerializable(typeof(ModsInspectDocument))]
+[JsonSerializable(typeof(ModsValidateDocument))]
+[JsonSerializable(typeof(AnalyzeDocument))]
 [JsonSerializable(typeof(DoctorDocument))]
 [JsonSerializable(typeof(VersionDocument))]
 [JsonSerializable(typeof(BuildPlanDto))]
@@ -558,6 +938,10 @@ internal static class CliJson
 
     public static string Serialize(ModsInspectDocument value) => SerializeCore(value);
 
+    public static string Serialize(ModsValidateDocument value) => SerializeCore(value);
+
+    public static string Serialize(AnalyzeDocument value) => SerializeCore(value);
+
     public static string Serialize(DoctorDocument value) => SerializeCore(value);
 
     public static string Serialize(VersionDocument value) => SerializeCore(value);
@@ -572,5 +956,33 @@ internal static class CliJson
     {
         var json = JsonSerializer.Serialize(value, SerializerOptions).ReplaceLineEndings("\n");
         return json;
+    }
+}
+
+/// <summary>Writes JSON reports to a file when <c>--json &lt;file&gt;</c> is used.</summary>
+internal static class JsonReportFile
+{
+    public static bool TryWrite(string path, string json, ConsoleUi ui, out string fullPath)
+    {
+        fullPath = path;
+        try
+        {
+            var full = Path.GetFullPath(path);
+            var directory = Path.GetDirectoryName(full);
+            if (!string.IsNullOrEmpty(directory))
+            {
+                Directory.CreateDirectory(directory);
+            }
+
+            var text = json.EndsWith('\n') ? json : json + "\n";
+            File.WriteAllText(full, text, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+            fullPath = full;
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException)
+        {
+            ui.Error($"Failed to write JSON report '{path}': {ex.Message}");
+            return false;
+        }
     }
 }

@@ -15,8 +15,14 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\StardewMAPI.Nx.Core\StardewMAPI.Nx.Core.csproj" />
+    <ProjectReference Include="..\StardewMAPI.Nx.Analyzer\StardewMAPI.Nx.Analyzer.csproj" />
     <ProjectReference Include="..\StardewMAPI.Nx.Plugins.Abstractions\StardewMAPI.Nx.Plugins.Abstractions.csproj" />
     <ProjectReference Include="..\StardewMAPI.Nx.Plugins.SwitchSmapi\StardewMAPI.Nx.Plugins.SwitchSmapi.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="StardewMAPI.Nx.Cli.Tests" />
   </ItemGroup>
 
 </Project>

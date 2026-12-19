@@ -1,5 +1,11 @@
+using StardewMAPI.Nx.Analyzer.Models;
 using StardewMAPI.Nx.Plugins.Abstractions;
 using StardewMAPI.Nx.Plugins.SwitchSmapi;
+using CoreLoadedModInfo = StardewMAPI.Nx.Core.LoadedModInfo;
+using CoreModKind = StardewMAPI.Nx.Core.ModKind;
+using CoreModSetCounts = StardewMAPI.Nx.Core.ModSetCounts;
+using CoreModSetReport = StardewMAPI.Nx.Core.ModSetReport;
+using CoreSkippedMod = StardewMAPI.Nx.Core.SkippedMod;
 
 namespace StardewMAPI.Nx.Cli;
 
@@ -281,4 +287,232 @@ internal static class DtoMapper
 
         return result;
     }
+
+    public static string ToModKindName(CoreModKind kind) =>
+        kind switch
+        {
+            CoreModKind.SourceMod => "source-mod",
+            CoreModKind.ContentPack => "content-pack",
+            _ => "unknown",
+        };
+
+    public static ModSetCountsDto ToDto(CoreModSetCounts counts) =>
+        new()
+        {
+            LoadedMods = counts.LoadedMods,
+            ContentPacks = counts.ContentPacks,
+            SkippedMods = counts.SkippedMods,
+            Warnings = counts.Warnings,
+            Errors = counts.Errors,
+            TotalLoaded = counts.TotalLoaded,
+            TotalDiscovered = counts.TotalDiscovered,
+        };
+
+    public static LoadedModDto ToDto(CoreLoadedModInfo mod) =>
+        new()
+        {
+            UniqueId = mod.UniqueID,
+            Name = mod.Name,
+            Author = mod.Author,
+            Version = mod.Version,
+            Kind = ToModKindName(mod.Kind),
+            Directory = mod.Directory,
+            ManifestPath = mod.ManifestPath,
+            EntryDll = mod.EntryDll,
+            DllPath = mod.DllPath,
+            Description = mod.Description,
+            Dependencies = [.. mod.Dependencies],
+        };
+
+    public static SkippedModDto ToDto(CoreSkippedMod mod) =>
+        new()
+        {
+            Directory = mod.Directory,
+            UniqueId = mod.UniqueID,
+            Name = mod.Name,
+            Version = mod.Version,
+            Kind = ToModKindName(mod.Kind),
+            Reason = mod.Reason,
+            Reasons = [.. mod.Reasons],
+        };
+
+    public static ModsReportDto ToDto(CoreModSetReport report, IReadOnlyList<string> roots) =>
+        new()
+        {
+            Roots = [.. roots],
+            LoadOrder = [.. report.LoadOrder.Select(ToDto)],
+            LoadedMods = [.. report.LoadedMods.Select(ToDto)],
+            ContentPacks = [.. report.ContentPacks.Select(ToDto)],
+            SkippedMods = [.. report.SkippedMods.Select(ToDto)],
+            Counts = ToDto(report.Counts),
+            Warnings = [.. report.Warnings],
+            Errors = [.. report.Errors],
+        };
+
+    public static string GetAnalysisDisplayName(ModAnalysisReport report)
+    {
+        if (!string.IsNullOrWhiteSpace(report.Manifest?.Name))
+        {
+            return report.Manifest.Name;
+        }
+
+        if (!string.IsNullOrWhiteSpace(report.AssemblyName))
+        {
+            return report.AssemblyName;
+        }
+
+        var fileName = Path.GetFileNameWithoutExtension(report.AssemblyPath);
+        return string.IsNullOrWhiteSpace(fileName) ? "unknown" : fileName;
+    }
+
+    public static AnalysisModSummaryDto ToModSummaryDto(ModAnalysisReport report) =>
+        new()
+        {
+            Name = GetAnalysisDisplayName(report),
+            AssemblyName = report.AssemblyName,
+            AssemblyPath = report.AssemblyPath,
+            CompatibilityLevel = report.CompatibilityLevel.ToString(),
+            HarmonyPatches = report.HarmonyPatches.Count,
+            DynamicHarmonyCalls = report.DynamicHarmonyCalls.Count,
+            UsesReflectionEmit = report.UsesReflectionEmit,
+            PInvokeImports = report.PInvokeImports.Count,
+            UnsupportedApis = report.UnsupportedApis.Count,
+            ErrorIssues = report.Issues.Count(static issue => issue.Severity == IssueSeverity.Error),
+            WarningIssues = report.Issues.Count(static issue => issue.Severity == IssueSeverity.Warning),
+            InfoIssues = report.Issues.Count(static issue => issue.Severity == IssueSeverity.Info),
+        };
+
+    public static AnalysisSummaryDto ToSummaryDto(IReadOnlyList<ModAnalysisReport> reports) =>
+        new()
+        {
+            Total = reports.Count,
+            Green = reports.Count(static report => report.CompatibilityLevel == CompatibilityLevel.Green),
+            Amber = reports.Count(static report => report.CompatibilityLevel == CompatibilityLevel.Amber),
+            Red = reports.Count(static report => report.CompatibilityLevel == CompatibilityLevel.Red),
+            Unknown = reports.Count(static report => report.CompatibilityLevel == CompatibilityLevel.Unknown),
+            HarmonyPatches = reports.Sum(static report => report.HarmonyPatches.Count),
+            DynamicHarmonyCalls = reports.Sum(static report => report.DynamicHarmonyCalls.Count),
+            ReflectionEmit = reports.Count(static report =>
+                report.UsesReflectionEmit || report.UsesDynamicMethod || report.UsesTypeBuilder || report.UsesAssemblyBuilder),
+            PInvokeImports = reports.Sum(static report => report.PInvokeImports.Count),
+            UnsupportedApis = reports.Sum(static report => report.UnsupportedApis.Count),
+            Errors = reports.Sum(static report => report.Issues.Count(static issue => issue.Severity == IssueSeverity.Error)),
+            Warnings = reports.Sum(static report => report.Issues.Count(static issue => issue.Severity == IssueSeverity.Warning)),
+            Info = reports.Sum(static report => report.Issues.Count(static issue => issue.Severity == IssueSeverity.Info)),
+            RedMods = [.. reports.Where(static report => report.CompatibilityLevel == CompatibilityLevel.Red).Select(GetAnalysisDisplayName)],
+            AmberMods = [.. reports.Where(static report => report.CompatibilityLevel == CompatibilityLevel.Amber).Select(GetAnalysisDisplayName)],
+            Mods = [.. reports.Select(ToModSummaryDto)],
+        };
+
+    public static AnalysisIssueDto ToDto(AnalysisIssue issue) =>
+        new()
+        {
+            Severity = issue.Severity.ToString(),
+            Code = issue.Code,
+            Message = issue.Message,
+        };
+
+    public static AnalysisModTypeDto ToDto(ModTypeInfo type) =>
+        new()
+        {
+            FullName = type.FullName,
+            Name = type.Name,
+            BaseType = type.BaseType,
+            IsPublic = type.IsPublic,
+            IsAbstract = type.IsAbstract,
+            HasEntryMethod = type.HasEntryMethod,
+            HasStaticConstructor = type.HasStaticConstructor,
+            EntryMethodSignature = type.EntryMethodSignature,
+        };
+
+    public static AnalysisHarmonyPatchDto ToDto(HarmonyPatchInfo patch) =>
+        new()
+        {
+            PatchType = patch.PatchType,
+            PatchMethod = patch.PatchMethod,
+            TargetType = patch.TargetType,
+            TargetMethod = patch.TargetMethod,
+            Kind = patch.Kind.ToString(),
+            ArgumentTypes = [.. patch.ArgumentTypes],
+        };
+
+    public static AnalysisDynamicHarmonyCallDto ToDto(DynamicHarmonyCall call) =>
+        new()
+        {
+            DeclaringType = call.DeclaringType,
+            MethodName = call.MethodName,
+            Signature = call.Signature,
+            CallerType = call.CallerType,
+            CallerMethod = call.CallerMethod,
+            IlOffset = call.IlOffset,
+        };
+
+    public static AnalysisPInvokeImportDto ToDto(PInvokeImport import) =>
+        new()
+        {
+            MethodName = import.MethodName,
+            DeclaringType = import.DeclaringType,
+            ModuleName = import.ModuleName,
+            EntryPoint = import.EntryPoint,
+        };
+
+    public static AnalysisUnsupportedApiDto ToDto(UnsupportedApiUsage usage) =>
+        new()
+        {
+            Api = usage.Api,
+            Category = usage.Category,
+            Member = usage.Member,
+            UsedByType = usage.UsedByType,
+            UsedByMethod = usage.UsedByMethod,
+            Description = usage.Description,
+            Severity = usage.Severity.ToString(),
+        };
+
+    public static AnalysisManifestDto ToDto(ModManifestInfo manifest) =>
+        new()
+        {
+            ManifestPath = manifest.ManifestPath,
+            Name = manifest.Name,
+            Author = manifest.Author,
+            Version = manifest.Version,
+            UniqueId = manifest.UniqueId,
+            EntryDll = manifest.EntryDll,
+            MinimumApiVersion = manifest.MinimumApiVersion,
+            Dependencies = [.. manifest.Dependencies],
+        };
+
+    public static AnalysisReportDto ToDto(ModAnalysisReport report) =>
+        new()
+        {
+            AssemblyPath = report.AssemblyPath,
+            AssemblyName = report.AssemblyName,
+            TargetFrameworkAttribute = report.TargetFrameworkAttribute,
+            IsSmapiMod = report.IsSmapiMod,
+            ReferencesSmapi = report.ReferencesSmapi,
+            ModTypes = [.. report.ModTypes.Select(ToDto)],
+            HasEntryMethod = report.HasEntryMethod,
+            EntryType = report.EntryType,
+            EntryMethod = report.EntryMethod,
+            ReferencedAssemblies = [.. report.ReferencedAssemblies],
+            HarmonyPatches = [.. report.HarmonyPatches.Select(ToDto)],
+            DynamicHarmonyCalls = [.. report.DynamicHarmonyCalls.Select(ToDto)],
+            UsesReflectionEmit = report.UsesReflectionEmit,
+            UsesDynamicMethod = report.UsesDynamicMethod,
+            UsesTypeBuilder = report.UsesTypeBuilder,
+            UsesAssemblyBuilder = report.UsesAssemblyBuilder,
+            PInvokeImports = [.. report.PInvokeImports.Select(ToDto)],
+            UnsupportedApis = [.. report.UnsupportedApis.Select(ToDto)],
+            UsesContentPatcher = report.UsesContentPatcher,
+            UsesSpaceCore = report.UsesSpaceCore,
+            UsesPyTK = report.UsesPyTK,
+            UsesAsync = report.UsesAsync,
+            UsesThreads = report.UsesThreads,
+            UsesFileIo = report.UsesFileIo,
+            UsesSocket = report.UsesSocket,
+            UsesHttp = report.UsesHttp,
+            CompatibilityLevel = report.CompatibilityLevel.ToString(),
+            Issues = [.. report.Issues.Select(ToDto)],
+            Manifest = report.Manifest is null ? null : ToDto(report.Manifest),
+            ManifestEntryDllMatches = report.ManifestEntryDllMatches,
+        };
 }

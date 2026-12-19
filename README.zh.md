@@ -16,7 +16,7 @@
 </div>
 
 > [!IMPORTANT]
-> **早期预览——主机端工具已实现，运行时启动仍在进行中。** 解决方案可以构建，主机库/CLI（`Core`、`Analyzer`、`Packaging`、`SwitchAssets`、`Patcher` 原型、插件、`stardewmapi-nx`）已实现并通过 217 项测试。Mono AOT / MonoGame DesktopVK / NVK 运行时管线与实际 NRO 构建**尚未完成**：`build` 目前只生成构建计划和阶段脚本骨架，尚不能生成可玩的 NRO。
+> **早期预览——主机端工具已实现，运行时启动仍在进行中。** 解决方案构建 0 警告，**255 项测试全部通过**：`Core`（98）、`Analyzer`（11）、`Packaging`（29）、`SwitchAssets`（61）、`Patcher` 原型（19）与 `stardewmapi-nx` CLI（37）。主机端命令（`doctor`、`game inspect`、`mods inspect`、`mods validate`、`analyze`、`plugin list|probe`、`plan`、`build` 脚手架、`version`）均可运行。**Mono AOT hello-world NRO**（`native/hello`）已构建，并已在 NeXium 中以 `MONO_AOT_MODE_FULL` 验证启动。MonoGame DesktopVK / NVK 渲染器、Stardew AOT 构建与实际 Stardew NRO 生成**尚未完成**：`build` 目前只生成构建计划和阶段脚本骨架，尚不能生成可玩的 NRO。
 
 ---
 
@@ -64,16 +64,15 @@
 | 阶段 | 内容 | 状态 |
 | --- | --- | --- |
 | **0 —— 脚手架** | 仓库设置、`external/Switch-Smapi` 子模块、设计/计划、文档、CI | **完成** |
-| **1 —— Host builder MVP** | 游戏验证、Mod 依赖图、分析器、离线 Harmony 修补器原型、插件主机、CLI、打包、Switch 资源差异、测试 | **已实现**（CLI 集成 Core/Analyzer 与完整管线接入进行中） |
+| **1 —— Host builder MVP** | 游戏验证、Mod 依赖图、分析器、离线 Harmony 修补器原型、插件主机、CLI、打包、Switch 资源差异、测试 | **已实现**（CLI 覆盖 `game inspect`、`mods inspect`、`mods validate`、`analyze`、`plan`、`build` 脚手架；运行时阶段接入进行中） |
 | **2 —— 运行时启动** | Mono AOT hello-world NRO、DesktopVK + NVK 渲染器、原版游戏启动 | **进行中**（libnx smoke NRO 与 Mono AOT hello-world NRO 已在 NeXium 中启动；DesktopVK/NVK 与游戏启动待完成） |
 | **3 —— 离线 SMAPI 烘焙** | 无 JIT 的 SMAPI 层、离线 Harmony 补丁应用、测试 Mod | 计划中 / 已有原型 |
 | **4 —— 资源与打磨** | 可选 Switch 按键图标覆盖、输入映射、打包、CI、真机验证 | 计划中 |
 
-**当前已有：** .NET 11 解决方案，包含 `StardewMAPI.Nx.Core`（98 项测试）、`Analyzer`（11）、`Packaging`（28）、`SwitchAssets`（61）、`Patcher` 原型（19）、插件与 `stardewmapi-nx` CLI（`doctor`、`game inspect`、`mods inspect`、`plugin list|probe`、`plan`、`build` 脚手架、`version`）、可构建的 libnx smoke NRO、已在 NeXium 中验证启动的 Mono AOT hello-world NRO（`native/hello`）、`docs/research/` 调研报告、CI 与 `Switch-Smapi` 子模块。**尚未完成：** Mono AOT/LLVM + MonoGame DesktopVK/NVK 工作管线与可启动的 Stardew NRO。参见[初始计划](docs/plans/2026-12-19-initial-plan.md)。
+**当前已有：** .NET 11 解决方案，包含 `StardewMAPI.Nx.Core`（98 项测试）、`Analyzer`（11）、`Packaging`（29）、`SwitchAssets`（61）、`Patcher` 原型（19）、插件与 37 项测试的 `stardewmapi-nx` CLI（`doctor`、`game inspect`、`mods inspect`、`mods validate`、`analyze`、`plugin list|probe`、`plan`、`build` 脚手架、`version`）、可构建的 libnx smoke NRO、已在 NeXium 中验证启动的 Mono AOT hello-world NRO（`native/hello`，61.5 MB，无 JIT/解释器）、`docs/research/` 调研报告、CI 与 `Switch-Smapi` 子模块。**尚未完成：** 可用的 Mono AOT/LLVM + MonoGame DesktopVK/NVK Stardew 管线与可启动的 Stardew NRO。参见[初始计划](docs/plans/2026-12-19-initial-plan.md)。
 
 ---
 
-<a id="how-it-works"></a>
 <a id="how-it-works"></a>
 
 ## 工作原理
@@ -161,58 +160,64 @@ flowchart LR
 stardewmapi-nx doctor
 stardewmapi-nx game inspect --path "<Stardew-Valley-路径>" --mods "<Mods-路径>" --json
 stardewmapi-nx mods inspect --mods "<Mods-路径>"
+stardewmapi-nx mods validate --mods "<Mods-路径>" [--game "<Stardew-Valley-路径>"] [--json]
+stardewmapi-nx analyze --mods "<Mods-路径>" [--assembly <mod.dll>] [--json]
 stardewmapi-nx plugin list
 stardewmapi-nx plugin probe switch-smapi --switch-smapi-bin "<兼容 DLL 目录>"
-stardewmapi-nx plan --game "<Stardew-Valley-路径>" --mods "<Mods-路径>" --renderer vulkan
+stardewmapi-nx plan --game "<Stardew-Valley-路径>" --mods "<Mods-路径>" --renderer vulkan [--json]
 stardewmapi-nx build --game "<Stardew-Valley-路径>" --mods "<Mods-路径>" --output ./stardewmapi-workspace --renderer vulkan [--dry-run]
 ```
 
 | 命令 | 用途 | 状态 |
 | --- | --- | --- |
 | `doctor` | 检查 .NET、Docker/WSL2、子模块、可选游戏路径 | 已实现 |
-| `game inspect` / `inspect` | 验证桌面游戏目录、版本与文件；扫描 Mod 清单 | 已实现（核心验证在 `StardewMAPI.Nx.Core`） |
-| `mods inspect` | 扫描 Mod 根目录中的 `manifest.json`，统计 Mod/内容包 | 已实现（完整依赖解析在 `Core`） |
+| `game inspect` / `inspect` | 验证桌面游戏目录、版本与文件；扫描 Mod 清单（Core `StardewNxInspector`） | 已实现 |
+| `mods inspect` | 扫描 Mod 根目录中的 `manifest.json`，统计 Mod/内容包（Core `ModDiscovery`） | 已实现 |
+| `mods validate` | 解析 Mod 依赖图：缺失必需依赖、版本不匹配、循环、警告；可选分析 | 已实现 |
+| `analyze` | Mod DLL 的 Cecil 静态分析：Harmony 使用、动态代码、P/Invoke、不支持的桌面 API、兼容性等级（JSON 报告） | 已实现 |
 | `plugin list` / `plugin probe` | 查看并探测内置 `Switch-Smapi` 内嵌插件 | 已实现 |
-| `plan` | 根据插件贡献生成只读构建计划 | 已实现 |
-| `build` | 生成 `build-plan.json`、阶段脚本（`prepare/patch/aot/link/package`）与输出骨架；完整 AOT/link 阶段通过 `scripts/` 接入 | 脚手架已实现；AOT/link 阶段进行中 |
-| `version`, `help` | 版本与帮助 | 已实现 |
+| `plan` | 包含 Core 依赖解析与 Analyzer 摘要的只读构建计划（`--json`） | 已实现 |
+| `build` | 生成 `build-plan.json`（含 Mod/分析摘要）、阶段脚本（`prepare/patch/aot/link/package`）与输出骨架；完整 AOT/link 阶段通过 `scripts/` 接入 | 脚手架已实现；AOT/link 阶段进行中 |
+| `version`, `help` | 版本与帮助（包含 Core/Analyzer 库版本） | 已实现 |
 
 Mod 在构建时烘焙：更改 Mod 集合必须重新生成 NRO。
 
 ---
 
 <a id="layout"></a>
-<a id="layout"></a>
 
 ## 仓库结构
 
-目标结构；目录目前只是骨架，项目和脚本会随里程碑逐步加入：
+当前结构（详见 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)）：
 
 ```text
 StardewMAPI-nx/
 ├── README.md · README.ru.md · README.uk.md · README.zh.md
 ├── LICENSE                              # MIT
 ├── THIRD_PARTY_NOTICES.md
-├── global.json                          # 固定 .NET 11 SDK 版本
+├── global.json                          # .NET 11 SDK 固定版本
+├── StardewMAPI-nx.sln
 ├── src/
 │   ├── Directory.Build.props
-│   ├── StardewMAPI.Nx.Cli/              # 命令行宿主（计划中）
-│   ├── StardewMAPI.Nx.Core/             # 游戏发现、校验、模组解析（计划中）
-│   ├── StardewMAPI.Nx.Analyzer/         # 静态 IL 兼容性分析（计划中）
-│   └── StardewMAPI.Nx.Plugins.*/        # 插件宿主 + SwitchSmapi 适配器（计划中）
-├── tests/                               # 单元与集成测试（计划中）
+│   ├── StardewMAPI.Nx.Cli/              # 命令行宿主（stardewmapi-nx）
+│   ├── StardewMAPI.Nx.Core/             # 游戏发现、验证、Mod 解析
+│   ├── StardewMAPI.Nx.Analyzer/         # IL 静态兼容性分析（+ Analyzer.Cli）
+│   ├── StardewMAPI.Nx.Packaging/        # SD payload / NRO 打包（+ Cli）
+│   ├── StardewMAPI.Nx.SwitchAssets/     # Switch 资源差异 / overlay 规划（+ Cli）
+│   ├── StardewMAPI.Nx.Patcher/          # 离线 Harmony 扫描/修补原型（+ Cli）
+│   └── StardewMAPI.Nx.Plugins.*/        # 插件宿主 + SwitchSmapi 适配器
+├── tests/                               # xUnit / NUnit 测试项目
 ├── docs/
 │   ├── ARCHITECTURE.md                  # 详细架构
-│   ├── research/                        # 工具链与运行时研究（计划中）
+│   ├── research/                        # 工具链与运行时调研
 │   ├── plans/
 │   └── superpowers/specs/
-├── scripts/                             # 主机与构建包装脚本（计划中）
-├── tools/                               # 工具链辅助与打包工具（计划中）
+├── scripts/                             # 阶段脚本（prepare/patch/aot/link/package）+ 工具链容器
+├── tools/                               # CLI 启动包装（bash/PowerShell）
+├── native/                              # Switch homebrew 源码（smoke NRO、Mono AOT hello NRO、未来启动器）
 └── external/
-    └── Switch-Smapi/                    # git 子模块 — 嵌入式插件
+    └── Switch-Smapi/                    # git 子模块 —— 内嵌插件
 ```
-
-组件职责、数据流和设计约束详见 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)。
 
 ---
 

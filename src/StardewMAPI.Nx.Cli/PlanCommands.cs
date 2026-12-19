@@ -14,14 +14,30 @@ internal static class PlanCommands
     {
         var computation = await ComputePlanAsync(options, ct, "plan").ConfigureAwait(false);
         var plan = computation.Plan;
+        string? writtenPath = null;
 
         if (options.Json)
         {
-            ui.WriteJson(CliJson.Serialize(plan));
-            return plan.Success ? 0 : 1;
+            var json = CliJson.Serialize(plan);
+            if (options.JsonOutputPath is null)
+            {
+                ui.WriteJson(json);
+                return plan.Success ? 0 : 1;
+            }
+
+            if (!JsonReportFile.TryWrite(options.JsonOutputPath, json, ui, out writtenPath))
+            {
+                return 1;
+            }
         }
 
         PrintPlan(ui, plan);
+        if (writtenPath is not null)
+        {
+            ui.Section("JSON");
+            ui.KeyValue("Report", writtenPath);
+        }
+
         if (options.Verbose)
         {
             DoctorCommand.WriteLogs(ui, computation.Logs);
@@ -35,6 +51,7 @@ internal static class PlanCommands
         var computation = await ComputePlanAsync(options, ct, "build").ConfigureAwait(false);
         var plan = computation.Plan;
         var report = await BuildPlanExecutor.ExecuteAsync(plan, plan.OutputDir, options.DryRun, ct).ConfigureAwait(false);
+        string? writtenPath = null;
 
         if (options.Json)
         {
@@ -45,12 +62,27 @@ internal static class PlanCommands
                 Writes = report,
                 Plan = plan,
             };
-            ui.WriteJson(CliJson.Serialize(result));
-            return report.Success ? 0 : 1;
+            var json = CliJson.Serialize(result);
+            if (options.JsonOutputPath is null)
+            {
+                ui.WriteJson(json);
+                return report.Success ? 0 : 1;
+            }
+
+            if (!JsonReportFile.TryWrite(options.JsonOutputPath, json, ui, out writtenPath))
+            {
+                return 1;
+            }
         }
 
         PrintPlan(ui, plan);
         PrintBuildOutcome(ui, plan, report);
+        if (writtenPath is not null)
+        {
+            ui.Section("JSON");
+            ui.KeyValue("Report", writtenPath);
+        }
+
         if (options.Verbose)
         {
             DoctorCommand.WriteLogs(ui, computation.Logs);
@@ -66,7 +98,8 @@ internal static class PlanCommands
     {
         var manager = BuiltInPlugins.CreateManager();
         var paths = CommandSupport.ResolvePaths(options, inspectGame: false);
-        var modsScan = ModsScanner.Scan(paths.ModsRoots, ct);
+        var modsResolution = ModsValidator.Resolve(paths.ModsRoots, ct);
+        var modsScan = modsResolution.Scan;
         var logs = new LogCollector();
 
         var probeContext = CommandSupport.CreateProbeContext(options, paths, paths.OutputDir, logs);
@@ -74,6 +107,7 @@ internal static class PlanCommands
 
         var buildContext = CommandSupport.CreateBuildContext(options, paths, paths.OutputDir, logs);
         var contributions = await manager.ContributeAllAsync(buildContext, ct).ConfigureAwait(false);
+        var analysisReports = ModAnalysisService.AnalyzeMods(modsResolution.Resolution.LoadOrder, options.Verbose, ct);
 
         var plan = BuildPlanBuilder.Build(
             options,
@@ -83,7 +117,9 @@ internal static class PlanCommands
             manager,
             probes,
             contributions,
-            modsScan);
+            modsScan,
+            modsResolution,
+            analysisReports);
         return new PlanComputation(plan, paths, modsScan, logs);
     }
 
@@ -133,7 +169,15 @@ internal static class PlanCommands
             ("Missing manifests", plan.Mods.MissingManifestCount.ToString(System.Globalization.CultureInfo.InvariantCulture)),
             ("Invalid manifests", plan.Mods.InvalidManifestCount.ToString(System.Globalization.CultureInfo.InvariantCulture)),
             ("Content packs", plan.Mods.ContentPackCount.ToString(System.Globalization.CultureInfo.InvariantCulture)),
+            ("Resolved", plan.Mods.Resolved is null
+                ? ui.Dim("<not computed>")
+                : plan.Mods.Resolved.Value ? ui.Green("yes") : ui.Red("no")),
+            ("Loaded mods", (plan.Mods.Counts?.LoadedMods ?? 0).ToString(System.Globalization.CultureInfo.InvariantCulture)),
+            ("Skipped mods", (plan.Mods.Counts?.SkippedMods ?? 0).ToString(System.Globalization.CultureInfo.InvariantCulture)),
+            ("Dependency errors", plan.Mods.DependencyErrors.Length.ToString(System.Globalization.CultureInfo.InvariantCulture)),
         ]);
+
+        AnalysisOutput.PrintSummary(ui, plan.Analysis.Summary);
 
         if (plan.Plugins.Length > 0)
         {
