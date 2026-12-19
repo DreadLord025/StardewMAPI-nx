@@ -30,7 +30,7 @@ Owner: Lead + parallel subagents
 
 ## Phase 2 — Runtime bring-up (Switch homebrew)
 
-- [ ] Minimal Mono AOT NRO ("hello world") boots in NeXium via Windows-MCP test loop.
+- [x] Minimal Mono AOT NRO ("hello world") boots in NeXium — `native/hello`, verified in NeXium 0.1.0 (`docs/research/hello-aot-nro.md`): 61.5 MB NRO, `MONO_AOT_MODE_FULL`, prints managed output via `svcOutputDebugString` and exits cleanly.
 - [ ] MonoGame DesktopVK renderer backend + NVK `libvulkan.a` on Switch homebrew:
       640x360 clear + sprite + input + audio smoke test NRO.
 - [ ] Desktop Stardew under Mono AOT (vanilla, no mods) to title screen in NeXium.

@@ -1,0 +1,9 @@
+# Hello-world Mono AOT build outputs (build/, out/, App/bin, App/obj and
+# *.nro/*.elf/*.nacp/*.log are already covered by the root .gitignore; these
+# are belt-and-braces for running the build outside the repo root checks).
+App/bin/
+App/obj/
+build/
+out/
+*.map
+*.lst

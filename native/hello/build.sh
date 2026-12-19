@@ -1,0 +1,183 @@
+#!/usr/bin/env bash
+# Build the StardewMAPI-nx Mono AOT hello-world NRO (mono-nx SDK rel-3).
+#
+# Run from the host (Git Bash on Windows or Linux):
+#   bash native/hello/build.sh
+#
+# On the host this re-executes itself inside the pinned toolchain image
+# (stardewmapi-nx-toolchain:20260219-rel3) with this directory mounted at /work.
+# Inside the container it:
+#   1. dotnet build App/App.csproj (net9.0) -> App/bin/Debug/net9.0/hello.dll
+#   2. ILLink trims hello.dll + framework against the mono-nx SDK Debug BCL
+#   3. mono-aot-cross compiles every trimmed DLL (full,static,direct-icalls,direct-pinvoke)
+#   4. Stages trimmed DLLs + icudt77l.dat + aot_config.ini into the RomFS
+#   5. Generates build/mono_symbols.h from the mono-aot-cross logs
+#   6. Compiles main.c + shared/ and links with Mono/ICU/native libs (MONO_AOT_MODE_FULL)
+#   7. Packages out/hello.nro with nacptool + elf2nro
+#
+# Environment overrides (container side):
+#   MONO_NX_SDK       default /opt/mono-nx-sdk
+#   HELLO_AOT_FLAGS   --aot= options without outfile/tool-prefix
+#                     default full,static,direct-icalls,direct-pinvoke
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+if [ ! -d /opt/mono-nx-sdk ]; then
+    # Host side: run inside the pinned toolchain image.
+    if command -v cygpath >/dev/null 2>&1; then
+        HOST_DIR="$(cygpath -m "$SCRIPT_DIR")"
+    else
+        HOST_DIR="$SCRIPT_DIR"
+    fi
+    IMAGE="${STARDEWMAPI_NX_TOOLCHAIN_IMAGE:-stardewmapi-nx-toolchain:20260219-rel3}"
+    echo "[hello] host: launching $IMAGE with $HOST_DIR mounted at /work"
+    MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' docker run --rm --platform linux/amd64 \
+        -v "$HOST_DIR:/work" -w /work "$IMAGE" \
+        /bin/bash /work/build.sh
+    status=$?
+    if [ "$status" -ne 0 ]; then
+        echo "[hello] ERROR: container build failed (exit $status)" >&2
+        exit "$status"
+    fi
+    NRO_PATH="$SCRIPT_DIR/out/hello.nro"
+    if [ ! -f "$NRO_PATH" ]; then
+        echo "[hello] ERROR: expected output not found: $NRO_PATH" >&2
+        exit 1
+    fi
+    echo "[hello] built: $NRO_PATH ($(wc -c < "$NRO_PATH" | tr -d '[:space:]') bytes)"
+    exit 0
+fi
+
+# ---------------------------------------------------------------------------
+# Container side.
+# ---------------------------------------------------------------------------
+cd "$SCRIPT_DIR"
+
+if [ -f /opt/devkitpro/devkita64.sh ]; then
+    # shellcheck disable=SC1091
+    . /opt/devkitpro/devkita64.sh
+fi
+
+MONO_NX_SDK="${MONO_NX_SDK:-/opt/mono-nx-sdk}"
+MONO_NX_ROOT="$MONO_NX_SDK/dotnet_runtime"
+ICU_NX_INSTALL_DIR="$MONO_NX_SDK/icu/libnx"
+MONO_INC_DIR="$MONO_NX_ROOT/artifacts/bin/mono/libnx.arm64.Debug/include/mono-2.0"
+MONO_DLL_DIR="$MONO_NX_ROOT/artifacts/bin/mono/libnx.arm64.Debug"
+FRAMEWORK_DLL_DIR="$MONO_NX_ROOT/artifacts/bin/runtime/net9.0-libnx-Debug-arm64"
+NATIVE_LIB_DIR="$MONO_NX_ROOT/artifacts/bin/native/net9.0-libnx-Debug-arm64"
+MONO_LIB_DIR="$MONO_NX_ROOT/artifacts/obj/mono/libnx.arm64.Debug/out/lib"
+ZLIB_LIB="$MONO_NX_ROOT/artifacts/obj/mono/libnx.arm64.Debug/_deps/fetchzlibng-build/libz.a"
+ILLINK="$MONO_NX_ROOT/artifacts/bin/Mono.Linker/Debug/net9.0/illink.dll"
+ILLINK_DESCRIPTORS="$MONO_NX_ROOT/src/mono/System.Private.CoreLib/src/ILLink/ILLink.Descriptors.xml"
+ILLINK_ATTRIBUTES="$MONO_NX_ROOT/src/mono/System.Private.CoreLib/src/ILLink/ILLink.LinkAttributes.xml"
+MONO_AOT_CROSS="$MONO_NX_ROOT/artifacts/bin/mono/linux.x64.Debug/cross/linux-x64/libnx-arm64/mono-aot-cross"
+ICU_DAT="$ICU_NX_INSTALL_DIR/share/icu/77.1/icudt77l.dat"
+HELLO_AOT_FLAGS="${HELLO_AOT_FLAGS:-full,static,direct-icalls,direct-pinvoke}"
+
+PORTLIBS="${PORTLIBS:-$DEVKITPRO/portlibs/switch}"
+export PATH="$DEVKITPRO/devkitA64/bin:$DEVKITPRO/tools/bin:$PATH"
+
+for f in "$ILLINK" "$MONO_AOT_CROSS" "$ICU_DAT" "$MONO_INC_DIR/mono/jit/jit.h" \
+         "$NATIVE_LIB_DIR/libSystem.Native.a" "$MONO_LIB_DIR/libmonosgen-2.0.a" "$ZLIB_LIB"; do
+    if [ ! -e "$f" ]; then
+        echo "[hello] ERROR: missing mono-nx SDK file: $f" >&2
+        exit 3
+    fi
+done
+
+rm -rf build out
+mkdir -p build/trimmed build/aot build/romfs out
+
+echo "[hello] dotnet: $(dotnet --version)"
+echo "[hello] 1/7 dotnet build App/App.csproj"
+dotnet build App/App.csproj -c Debug -nologo -v:q
+
+echo "[hello] 2/7 ILLink trim"
+dotnet "$ILLINK" \
+    -x "$ILLINK_DESCRIPTORS" -x "$ILLINK_ATTRIBUTES" \
+    --feature System.Resources.UseSystemResourceKeys true \
+    -d "$MONO_DLL_DIR" -d "$FRAMEWORK_DLL_DIR" \
+    --trim-mode link \
+    -out build/trimmed \
+    -a App/bin/Debug/net9.0/hello.dll > build/illink.log 2>&1 || { tail -40 build/illink.log >&2; exit 1; }
+echo "[hello]     trimmed DLLs: $(ls build/trimmed/*.dll | wc -l)"
+
+echo "[hello] 3/7 mono-aot-cross ($HELLO_AOT_FLAGS)"
+AOT_LOG="build/aot/mono_aot.log"
+: > "$AOT_LOG"
+for file in build/trimmed/*.dll; do
+    base="$(basename "$file")"
+    echo "[hello]     AOT $base"
+    "$MONO_AOT_CROSS" \
+        --path=build/trimmed/ \
+        --path="$MONO_DLL_DIR/" \
+        --path="$FRAMEWORK_DLL_DIR/" \
+        --aot="${HELLO_AOT_FLAGS},outfile=build/aot/${base}.o,tool-prefix=aarch64-none-elf-" \
+        "$file" >> "$AOT_LOG" 2>&1 || { echo "[hello] ERROR: mono-aot-cross failed for $base"; tail -40 "$AOT_LOG" >&2; exit 1; }
+    if [ ! -s "build/aot/${base}.o" ]; then
+        echo "[hello] ERROR: no AOT object produced for $base" >&2
+        exit 1
+    fi
+done
+
+echo "[hello] 4/7 staging RomFS"
+cp build/trimmed/*.dll build/romfs/
+cp "$ICU_DAT" build/romfs/icudt77l.dat
+cp aot_config.ini build/romfs/aot_config.ini
+
+echo "[hello] 5/7 generating build/mono_symbols.h"
+sed -n "s/.*Linking symbol: '\([^']*\)'.*/\1/p" "$AOT_LOG" | sort -u > build/aot-symbols.txt
+if [ ! -s build/aot-symbols.txt ]; then
+    echo "[hello] ERROR: no 'Linking symbol' lines in $AOT_LOG" >&2
+    exit 1
+fi
+{
+    echo "/* Generated by native/hello/build.sh from build/aot/mono_aot.log. Do not edit. */"
+    # CoreLib must be registered first.
+    grep 'CoreLib' build/aot-symbols.txt | sed 's/^/STATIC_MONO_SYM(/; s/$/);/' || true
+    grep -v 'CoreLib' build/aot-symbols.txt | sed 's/^/STATIC_MONO_SYM(/; s/$/);/' || true
+} > build/mono_symbols.h
+echo "[hello]     modules: $(wc -l < build/aot-symbols.txt)"
+
+echo "[hello] 6/7 compiling launcher"
+CFLAGS=(
+    -g -Wall -O2 -ffunction-sections
+    -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE
+    -D__SWITCH__ -DU_DISABLE_RENAMING=1 -DDLSHIM_DISABLE=1
+    -Ibuild -Ishared
+    -I"$MONO_INC_DIR" -I"$ICU_NX_INSTALL_DIR/include"
+    -I"$DEVKITPRO/libnx/include" -I"$PORTLIBS/include"
+)
+LDFLAGS=(
+    -specs="$DEVKITPRO/libnx/switch.specs"
+    -g -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE
+    -Wl,-Map,build/hello.map
+    -L"$PORTLIBS/lib" -L"$DEVKITPRO/libnx/lib"
+)
+LIBS=(
+    build/aot/*.o
+    "$NATIVE_LIB_DIR/libSystem.IO.Compression.Native.a"
+    "$NATIVE_LIB_DIR/libSystem.Globalization.Native.a"
+    "$NATIVE_LIB_DIR/libSystem.Native.a"
+    "$ICU_NX_INSTALL_DIR/lib/libicui18n.a"
+    "$ICU_NX_INSTALL_DIR/lib/libicuuc.a"
+    "$ICU_NX_INSTALL_DIR/lib/libicudata.a"
+    "$MONO_LIB_DIR/libmonosgen-2.0.a"
+    "$MONO_LIB_DIR/libmono-component-debugger-stub-static.a"
+    "$MONO_LIB_DIR/libmono-component-diagnostics_tracing-stub-static.a"
+    "$MONO_LIB_DIR/libmono-component-hot_reload-stub-static.a"
+    "$MONO_LIB_DIR/libmono-component-marshal-ilgen-static.a"
+    "$ZLIB_LIB"
+    -pthread -lnx -lm -lstdc++
+)
+aarch64-none-elf-gcc "${CFLAGS[@]}" \
+    main.c shared/core.c shared/heap.c shared/io_shims.c shared/io_util.c shared/third_party/ini/ini.c \
+    "${LDFLAGS[@]}" "${LIBS[@]}" -o build/hello.elf
+
+echo "[hello] 7/7 packaging out/hello.nro"
+nacptool --create "StardewMAPI-nx AOT Hello" "StardewMAPI-nx" "1.0.0" build/hello.nacp
+elf2nro build/hello.elf out/hello.nro --nacp=build/hello.nacp --romfsdir=build/romfs
+
+ls -l build/hello.elf build/hello.nacp out/hello.nro
+echo "[hello] done: out/hello.nro ($(wc -c < out/hello.nro | tr -d '[:space:]') bytes)"

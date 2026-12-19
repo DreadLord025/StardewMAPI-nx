@@ -59,17 +59,17 @@
 
 ## 状态与路线图
 
-> **当前阶段：** 阶段 1 —— 主机端工具已实现（早期预览）；阶段 2 运行时启动已开始。
+> **当前阶段：** 阶段 1 —— 主机端工具已实现（早期预览）；阶段 2 —— Mono AOT hello-world NRO 已在 NeXium 中启动，渲染器与游戏启动仍在进行中。
 
 | 阶段 | 内容 | 状态 |
 | --- | --- | --- |
 | **0 —— 脚手架** | 仓库设置、`external/Switch-Smapi` 子模块、设计/计划、文档、CI | **完成** |
 | **1 —— Host builder MVP** | 游戏验证、Mod 依赖图、分析器、离线 Harmony 修补器原型、插件主机、CLI、打包、Switch 资源差异、测试 | **已实现**（CLI 集成 Core/Analyzer 与完整管线接入进行中） |
-| **2 —— 运行时启动** | Mono AOT hello-world NRO、DesktopVK + NVK 渲染器、原版游戏启动 | **进行中**（smoke NRO 已构建；调研完成） |
+| **2 —— 运行时启动** | Mono AOT hello-world NRO、DesktopVK + NVK 渲染器、原版游戏启动 | **进行中**（libnx smoke NRO 与 Mono AOT hello-world NRO 已在 NeXium 中启动；DesktopVK/NVK 与游戏启动待完成） |
 | **3 —— 离线 SMAPI 烘焙** | 无 JIT 的 SMAPI 层、离线 Harmony 补丁应用、测试 Mod | 计划中 / 已有原型 |
 | **4 —— 资源与打磨** | 可选 Switch 按键图标覆盖、输入映射、打包、CI、真机验证 | 计划中 |
 
-**当前已有：** .NET 11 解决方案，包含 `StardewMAPI.Nx.Core`（98 项测试）、`Analyzer`（11）、`Packaging`（28）、`SwitchAssets`（61）、`Patcher` 原型（19）、插件与 `stardewmapi-nx` CLI（`doctor`、`game inspect`、`mods inspect`、`plugin list|probe`、`plan`、`build` 脚手架、`version`）、可构建的 libnx smoke NRO、`docs/research/` 调研报告、CI 与 `Switch-Smapi` 子模块。**尚未完成：** Mono AOT/LLVM + MonoGame DesktopVK/NVK 工作管线与可启动的 Stardew NRO。参见[初始计划](docs/plans/2026-12-19-initial-plan.md)。
+**当前已有：** .NET 11 解决方案，包含 `StardewMAPI.Nx.Core`（98 项测试）、`Analyzer`（11）、`Packaging`（28）、`SwitchAssets`（61）、`Patcher` 原型（19）、插件与 `stardewmapi-nx` CLI（`doctor`、`game inspect`、`mods inspect`、`plugin list|probe`、`plan`、`build` 脚手架、`version`）、可构建的 libnx smoke NRO、已在 NeXium 中验证启动的 Mono AOT hello-world NRO（`native/hello`）、`docs/research/` 调研报告、CI 与 `Switch-Smapi` 子模块。**尚未完成：** Mono AOT/LLVM + MonoGame DesktopVK/NVK 工作管线与可启动的 Stardew NRO。参见[初始计划](docs/plans/2026-12-19-initial-plan.md)。
 
 ---
 
@@ -242,11 +242,16 @@ bash native/smoke/build.sh
 "C:\Users\DreadLord\Downloads\nexium-windows-x86_64\nexium.exe" native/smoke/out/stardewmapi-smoke.nro
 ```
 
-完整 NRO 生成（Mono AOT + MonoGame DesktopVK/NVK）仍在启动中——参见 `docs/research/` 与 `docs/plans/`。
+`native/hello` 中的 Mono AOT hello-world NRO 在固定工具链镜像中构建，并已在 NeXium 中启动验证（见 `docs/research/hello-aot-nro.md`）：
+
+```bash
+bash native/hello/build.sh
+```
+
+完整 Stardew NRO 生成（Mono AOT + MonoGame DesktopVK/NVK）仍在启动中——参见 `docs/research/` 与 `docs/plans/`。
 
 ---
 
-<a id="license"></a>
 <a id="license"></a>
 
 ## 许可证

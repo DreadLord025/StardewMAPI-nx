@@ -59,17 +59,17 @@
 
 ## Статус и дорожная карта
 
-> **Текущий этап:** Фаза 1 — хостовые инструменты реализованы (ранняя предварительная версия); начат bring-up рантайма (Фаза 2).
+> **Текущий этап:** Фаза 1 — хостовые инструменты реализованы (ранняя предварительная версия); Фаза 2 — Mono AOT hello-world NRO загружается в NeXium, bring-up рендерера и игры продолжается.
 
 | Фаза | Содержание | Статус |
 | --- | --- | --- |
 | **0 — Каркас** | Настройка репозитория, submodule `external/Switch-Smapi`, дизайн/план, документация, CI | **Готово** |
 | **1 — Host builder MVP** | Валидация игры, граф модов, анализатор, прототип оффлайн-Harmony-патчера, плагины, CLI, упаковка, diff Switch-ассетов, тесты | **Реализовано** (интеграция Core/Analyzer в CLI и полная связка конвейера в процессе) |
-| **2 — Bring-up рантайма** | Mono AOT hello-world NRO, рендерер DesktopVK + NVK, запуск vanilla-игры | **В процессе** (smoke NRO собран; исследование завершено) |
+| **2 — Bring-up рантайма** | Mono AOT hello-world NRO, рендерер DesktopVK + NVK, запуск vanilla-игры | **В процессе** (libnx smoke NRO и Mono AOT hello-world NRO загружаются в NeXium; DesktopVK/NVK и запуск игры впереди) |
 | **3 — Оффлайн-запекание SMAPI** | SMAPI без JIT, оффлайн-применение Harmony-патчей, тестовые моды | Запланировано / есть прототипы |
 | **4 — Ассеты и полировка** | Опциональный overlay Switch-глифов, маппинг ввода, упаковка, CI, проверка на железе | Запланировано |
 
-**Что уже есть:** решение .NET 11 с `StardewMAPI.Nx.Core` (98 тестов), `Analyzer` (11), `Packaging` (28), `SwitchAssets` (61), прототипом `Patcher` (19), плагинами и CLI `stardewmapi-nx` (`doctor`, `game inspect`, `mods inspect`, `plugin list|probe`, `plan`, `build`-каркас, `version`), собираемый libnx smoke NRO, исследования в `docs/research/`, CI и submodule `Switch-Smapi`. **Чего ещё нет:** рабочего конвейера Mono AOT/LLVM + MonoGame DesktopVK/NVK и загружаемого Stardew-NRO. См. [начальный план](docs/plans/2026-12-19-initial-plan.md).
+**Что уже есть:** решение .NET 11 с `StardewMAPI.Nx.Core` (98 тестов), `Analyzer` (11), `Packaging` (28), `SwitchAssets` (61), прототипом `Patcher` (19), плагинами и CLI `stardewmapi-nx` (`doctor`, `game inspect`, `mods inspect`, `plugin list|probe`, `plan`, `build`-каркас, `version`), собираемый libnx smoke NRO, Mono AOT hello-world NRO (проверен запуск в NeXium, `native/hello`), исследования в `docs/research/`, CI и submodule `Switch-Smapi`. **Чего ещё нет:** рабочего конвейера Mono AOT/LLVM + MonoGame DesktopVK/NVK и загружаемого Stardew-NRO. См. [начальный план](docs/plans/2026-12-19-initial-plan.md).
 
 ---
 
@@ -242,11 +242,16 @@ bash native/smoke/build.sh
 "C:\Users\DreadLord\Downloads\nexium-windows-x86_64\nexium.exe" native/smoke/out/stardewmapi-smoke.nro
 ```
 
-Полная генерация NRO (Mono AOT + MonoGame DesktopVK/NVK) ещё в процессе — см. `docs/research/` и `docs/plans/`.
+Mono AOT hello-world NRO в `native/hello` собирается в закреплённом образе тулчейна и загружается в NeXium (проверено; см. `docs/research/hello-aot-nro.md`):
+
+```bash
+bash native/hello/build.sh
+```
+
+Полная генерация Stardew-NRO (Mono AOT + MonoGame DesktopVK/NVK) ещё в процессе — см. `docs/research/` и `docs/plans/`.
 
 ---
 
-<a id="license"></a>
 <a id="license"></a>
 
 ## Лицензия
