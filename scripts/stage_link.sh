@@ -1,11 +1,17 @@
 #!/usr/bin/env bash
 # stage_link.sh - compile the native launcher and link AOT objects into an NRO.
 #
-# STATUS: placeholder. The native launcher (src/native/Makefile and sources) is
-# not implemented yet. This script performs real devkitPro/AOT/input checks,
-# assembles the RomFS staging directory, and then invokes a launcher Makefile
-# when one is supplied. Without src/native/Makefile it explains exactly what
-# is missing and exits 3.
+# STATUS: implemented. src/native/ contains the Switch launcher (main.c + the
+# mono-nx shared helpers), aot_config.ini and the Makefile that compiles the
+# launcher, links the AOT objects against the mono-nx static runtime libraries
+# + libnx, and packages the RomFS with nacptool + elf2nro. This script checks
+# devkitPro/the mono-nx SDK/AOT outputs, stages the RomFS directory
+# (AOT romfs -> patch romfs -> prepare overlay romfs), runs the Makefile and
+# validates the resulting NRO (NRO0 at offset 0x10; legacy offset 0 accepted
+# with a warning), then writes link-manifest.json. Validated end-to-end with
+# hello.dll in the pinned toolchain image; see docs/research/native-launcher.md.
+# Without a native Makefile (e.g. a custom --native-dir without one) it
+# explains exactly what is missing and exits 3.
 #
 # Pinned devkitPro image invocation example (run on Linux/WSL or Docker Desktop):
 #   REPO_ROOT="$PWD"
@@ -24,15 +30,21 @@
 #     stardewmapi-nx-toolchain:20260219-rel3 \
 #     /bin/bash /repo/scripts/stage_link.sh --workdir /workdir
 #
-# Launcher Makefile contract (when src/native/Makefile exists):
-#   Inputs:  AOT_OBJECTS, AOT_HEADER, ROMFS_DIR, MONO_NX_SDK, MONO_NX_ROOT,
-#            OVERLAY_DIR, NATIVE_OVERLAY_DIR, TARGET, APP_TITLE, APP_AUTHOR,
-#            APP_VERSION, OUT_DIR, BUILD_DIR and optional ICON.
+# Launcher Makefile contract (src/native/Makefile):
+#   Inputs:  AOT_DIR, AOT_OBJECTS, AOT_HEADER, ROMFS_DIR, ROMFS, MONO_NX_SDK,
+#            MONO_NX_ROOT, OVERLAY_DIR, NATIVE_OVERLAY_DIR, TARGET, APP_TITLE,
+#            APP_AUTHOR, APP_VERSION, OUT_DIR, BUILD_DIR and optional ICON.
+#            Optional hooks forwarded from the environment when set:
+#            DEFAULT_ASSEMBLY, LAUNCHER_LOG, EXTRA_SOURCES, EXTRA_CFLAGS,
+#            EXTRA_LDFLAGS, EXTRA_LIBS, MGRUNTIME_LIB_DIR,
+#            MGRUNTIME_INCLUDE_DIR, VULKAN_LIB_DIR, VULKAN_HEADERS_DIR (see
+#            src/native/README.md).
 #   Outputs: $OUT_DIR/StardewMAPI-nx.nro (or StardewMAPI-nx.nro in NATIVE_DIR),
 #            ideally StardewMAPI-nx.elf and link.map next to it.
-#   The Makefile is expected to compile main.c/launcher sources against
-#   AOT_HEADER, link AOT_OBJECTS + the mono-nx static runtime libraries + libnx
-#   with aarch64-none-elf-gcc, then run:
+#   The Makefile compiles main.c/shared launcher sources against AOT_HEADER,
+#   links AOT_OBJECTS + the mono-nx static runtime libraries + libnx with
+#   aarch64-none-elf-gcc, then runs:
+#     nacptool --create ... StardewMAPI-nx.nacp
 #     elf2nro StardewMAPI-nx.elf StardewMAPI-nx.nro \
 #       --nacp=StardewMAPI-nx.nacp --romfsdir="$ROMFS_DIR" [--icon=ICON]
 
@@ -67,6 +79,10 @@ Options:
 
 Environment:
   DEVKITPRO, MONO_NX_SDK, STARDEWMAPI_NX_NATIVE_DIR, STARDEWMAPI_NX_JOBS
+  Optional launcher hooks (forwarded to src/native/Makefile when set):
+  DEFAULT_ASSEMBLY, LAUNCHER_LOG, EXTRA_SOURCES, EXTRA_CFLAGS, EXTRA_LDFLAGS,
+  EXTRA_LIBS, MGRUNTIME_LIB_DIR, MGRUNTIME_INCLUDE_DIR, VULKAN_LIB_DIR,
+  VULKAN_HEADERS_DIR
 
 Exit status:
   0  success (or --dry-run)
@@ -222,7 +238,7 @@ fi
 
 if [[ ! -f "$AOT_DIR/aot-manifest.json" ]]; then
     error "AOT manifest not found: $AOT_DIR/aot-manifest.json"
-    log "Run scripts/stage_aot.sh first. Note stage_aot.sh is a placeholder until the mono-nx SDK/devkitA64 toolchain is available."
+    log "Run scripts/stage_aot.sh first (inside the pinned toolchain image)."
     exit 3
 fi
 if ! grep -q '"status": "complete"' "$AOT_DIR/aot-manifest.json"; then
@@ -234,7 +250,7 @@ aot_objects=("$AOT_DIR"/obj/*.o)
 shopt -u nullglob
 if (( ${#aot_objects[@]} == 0 )); then
     error "No AOT objects found in $AOT_DIR/obj"
-    log "Run scripts/stage_aot.sh first (it is a placeholder until mono-nx SDK/devkitA64 are available)."
+    log "Run scripts/stage_aot.sh first (inside the pinned toolchain image)."
     exit 3
 fi
 if [[ ! -f "$AOT_DIR/mono_aot_modules.h" ]]; then
@@ -242,19 +258,31 @@ if [[ ! -f "$AOT_DIR/mono_aot_modules.h" ]]; then
     log "Re-run scripts/stage_aot.sh to regenerate it."
     exit 3
 fi
+if [[ ! -d "$AOT_DIR/romfs" ]]; then
+    error "AOT RomFS staging directory missing: $AOT_DIR/romfs"
+    log "Run scripts/stage_aot.sh first (it stages the trimmed DLLs and ICU data there)."
+    exit 3
+fi
+if [[ ! -f "$AOT_DIR/romfs/icudt77l.dat" ]]; then
+    error "AOT RomFS ICU data missing: $AOT_DIR/romfs/icudt77l.dat"
+    log "scripts/stage_aot.sh copies icudt77l.dat from the mono-nx SDK ($SDK_DIR/icu/libnx/share/icu/77.1/icudt77l.dat)."
+    log "Re-run scripts/stage_aot.sh with a complete SDK; the launcher config points icu = romfs:/icudt77l.dat."
+    exit 3
+fi
 
 if [[ ! -d "$NATIVE_DIR" || ! -f "$NATIVE_DIR/Makefile" ]]; then
-    error "Native launcher build is not implemented yet: no Makefile at $NATIVE_DIR/Makefile"
-    log "TODO: add src/native/ with the Switch launcher (main.c), Makefile and NRO link/package rules."
+    error "No launcher Makefile found at $NATIVE_DIR/Makefile"
+    log "The default native launcher lives in src/native/ (main.c, shared/, aot_config.ini, Makefile)."
+    log "Pass --native-dir PATH or set STARDEWMAPI_NX_NATIVE_DIR to use a launcher Makefile in another directory."
     log "The launcher must: include $AOT_DIR/mono_aot_modules.h, register AOT modules with mono_aot_register_module(),"
     log "link $AOT_DIR/obj/*.o plus mono-nx runtime archives and libnx, then run elf2nro --romfsdir=<romfs>."
-    log "Pass --native-dir PATH or set STARDEWMAPI_NX_NATIVE_DIR to use a launcher Makefile in another directory."
     log "Verified so far: devkitPro at $DEVKITPRO, ${#aot_objects[@]} AOT object(s), SDK at $SDK_DIR."
     exit 3
 fi
 
 ROMS_STAGE="$OUT_DIR/romfs"
 BUILD_STAGE="$OUT_DIR/build"
+NATIVE_OVERLAY_STAGE="$PREPARE_DIR/overlay/native"
 jobs="${STARDEWMAPI_NX_JOBS:-}"
 if [[ -z "$jobs" ]]; then
     jobs="$(nproc 2>/dev/null || printf '2')"
@@ -273,13 +301,24 @@ make_args=(
     "ROMFS_DIR=$ROMS_STAGE"
     "ROMFS=$ROMS_STAGE"
     "OVERLAY_DIR=$PREPARE_DIR/overlay"
-    "NATIVE_OVERLAY_DIR=$PREPARE_DIR/overlay/native"
+    "NATIVE_OVERLAY_DIR=$NATIVE_OVERLAY_STAGE"
     "OUT_DIR=$OUT_DIR"
     "BUILD_DIR=$BUILD_STAGE"
 )
 if [[ -n "$ICON" ]]; then
     make_args+=("ICON=$ICON")
 fi
+# Forward optional launcher hooks from the environment only when set, so the
+# Makefile defaults stay in control. Documented in src/native/README.md.
+for hook_var in \
+    DEFAULT_ASSEMBLY LAUNCHER_LOG \
+    EXTRA_SOURCES EXTRA_CFLAGS EXTRA_LDFLAGS EXTRA_LIBS \
+    MGRUNTIME_LIB_DIR MGRUNTIME_INCLUDE_DIR \
+    VULKAN_LIB_DIR VULKAN_HEADERS_DIR; do
+    if [[ -n "${!hook_var:-}" ]]; then
+        make_args+=("${hook_var}=${!hook_var}")
+    fi
+done
 make_cmd=(make -C "$NATIVE_DIR" -j "$jobs" "${make_args[@]}")
 
 if (( DRY_RUN )); then
@@ -309,8 +348,11 @@ log "Work directory: $WORKDIR"
 log "devkitPro: $DEVKITPRO"
 log "mono-nx SDK: $SDK_DIR"
 log "AOT objects: ${#aot_objects[@]}"
-log "RomFS stage: $ROMS_STAGE ($(dir_file_count "$ROMS_STAGE") files)"
+log "RomFS stage: $ROMS_STAGE ($(dir_file_count "$ROMS_STAGE") files, $(dir_byte_count "$ROMS_STAGE") bytes)"
 log "Native launcher: $NATIVE_DIR"
+if [[ -d "$NATIVE_OVERLAY_STAGE" ]]; then
+    log "Native overlay: $NATIVE_OVERLAY_STAGE ($(dir_file_count "$NATIVE_OVERLAY_STAGE") files)"
+fi
 log "Link stage: $OUT_DIR"
 
 set +e
@@ -366,7 +408,11 @@ log "Writing $OUT_DIR/link-manifest.json"
     printf '  "author": "%s",\n' "$(json_escape "$AUTHOR")"
     printf '  "version": "%s",\n' "$(json_escape "$VERSION")"
     printf '  "aotManifestSha256": "%s",\n' "$(sha256 "$AOT_DIR/aot-manifest.json")"
+    printf '  "aotObjects": %s,\n' "${#aot_objects[@]}"
     printf '  "romfs": "romfs",\n'
+    printf '  "romfsFiles": %s,\n' "$(dir_file_count "$ROMS_STAGE")"
+    printf '  "romfsBytes": %s,\n' "$(dir_byte_count "$ROMS_STAGE")"
+    printf '  "nroMagicOffset": %s,\n' "$nro_magic_offset"
     printf '  "nro": {"path": "StardewMAPI-nx.nro", "bytes": %s, "sha256": "%s"},\n' "$(file_size "$NRO_PATH")" "$(sha256 "$NRO_PATH")"
     if [[ -f "$ELF_PATH" ]]; then
         printf '  "elf": {"path": "StardewMAPI-nx.elf", "bytes": %s, "sha256": "%s"},\n' "$(file_size "$ELF_PATH")" "$(sha256 "$ELF_PATH")"
@@ -380,7 +426,8 @@ log "Writing $OUT_DIR/link-manifest.json"
     fi
     printf '  "buildLog": "build.log",\n'
     printf '  "notes": [\n'
-    printf '    "Native launcher sources/Makefile are supplied by src/native; link policy and AOT registration are not yet validated on hardware."\n'
+    printf '    "Native launcher src/native links the AOT objects, mono-nx static runtime libraries and libnx with aarch64-none-elf-gcc, then packages the staged RomFS with nacptool and elf2nro.",\n'
+    printf '    "End-to-end validated with hello.dll (stage_aot -> stage_link -> NRO boot in NeXium 0.1.0); a full Stardew Valley link additionally needs the MonoGame/SDL2/FAudio/Vulkan hooks and P/Invoke stubs (see docs/research/native-launcher.md)."\n'
     printf '  ]\n'
     printf '}\n'
 } > "$OUT_DIR/link-manifest.json"

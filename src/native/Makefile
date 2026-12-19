@@ -1,0 +1,300 @@
+# StardewMAPI-nx native launcher Makefile (Nintendo Switch homebrew NRO).
+#
+# Contract with scripts/stage_link.sh (see README.md for the full table):
+#   Inputs:  TARGET, APP_TITLE, APP_AUTHOR, APP_VERSION, MONO_NX_SDK,
+#            MONO_NX_ROOT, AOT_DIR, AOT_OBJECTS, AOT_HEADER, ROMFS_DIR/ROMFS,
+#            OVERLAY_DIR, NATIVE_OVERLAY_DIR, OUT_DIR, BUILD_DIR, optional
+#            ICON, DEVKITPRO, PORTLIBS, CROSS.
+#   Outputs: $(OUT_DIR)/$(TARGET).nro   (elf2nro: HOMEBREW 0x0, NRO0 0x10)
+#            $(OUT_DIR)/$(TARGET).elf   (aarch64 ELF, static PIE)
+#            $(OUT_DIR)/$(TARGET).map   (GNU ld map)
+#            $(BUILD_DIR)/$(TARGET).nacp
+#
+# Optional hooks (CLI variables or environment; stage_link.sh forwards the
+# ones listed in its hook loop):
+#   DEFAULT_ASSEMBLY, LAUNCHER_LOG
+#                          sed overrides for default_assembly / file_io_redirect
+#                          in a generated romfs:/aot_config.ini (template or
+#                          NATIVE_OVERLAY_DIR/aot_config.ini only; a staged
+#                          ROMFS_DIR/aot_config.ini is never rewritten).
+#   EXTRA_SOURCES          extra C sources (e.g. P/Invoke stubs) compiled with
+#                          the launcher flags and linked into the NRO.
+#   EXTRA_CFLAGS           extra compiler flags (e.g. -I include dirs).
+#   EXTRA_LDFLAGS          extra linker flags.
+#   EXTRA_LIBS             extra archives/libraries placed inside the link
+#                          group (after the mono/ICU/native libs).
+#   MGRUNTIME_LIB_DIR      MonoGame DesktopVK static runtime dir containing
+#   MGRUNTIME_INCLUDE_DIR  libmgruntime.a, libSDL2.a and libFAudio.a; adds
+#                          -L/-I and links the three archives.
+#   VULKAN_LIB_DIR         turbo-switch-vulkan dir containing libvulkan.a;
+#   VULKAN_HEADERS_DIR     Khronos Vulkan-Headers root; adds -L/-I and links
+#                          -lvulkan -lexpat -lzstd.
+#
+# The recipe follows the verified native/hello/build.sh link order (mono-nx
+# SDK rel-3): AOT objects, System.*.Native, ICU, libmonosgen-2.0, mono
+# component stubs, zlib, then libnx/libm/libstdc++.
+
+SHELL := /bin/bash
+
+NATIVE_DIR ?= $(patsubst %/,%,$(dir $(abspath $(lastword $(MAKEFILE_LIST)))))
+
+TARGET ?= StardewMAPI-nx
+APP_TITLE ?= StardewMAPI-nx
+APP_AUTHOR ?= StardewMAPI-nx contributors
+APP_VERSION ?= 0.0.0-dev
+
+MONO_NX_SDK ?= /opt/mono-nx-sdk
+MONO_NX_ROOT ?= $(MONO_NX_SDK)/dotnet_runtime
+DEVKITPRO ?= /opt/devkitpro
+PORTLIBS ?= $(DEVKITPRO)/portlibs/switch
+CROSS ?= aarch64-none-elf-
+CC := $(CROSS)gcc
+
+AOT_DIR ?= $(abspath $(NATIVE_DIR)/../../build/aot)
+AOT_OBJECTS ?= $(AOT_DIR)/obj
+AOT_HEADER ?= $(AOT_DIR)/mono_aot_modules.h
+
+BUILD_DIR ?= $(NATIVE_DIR)/build
+OUT_DIR ?= $(NATIVE_DIR)/out
+ROMFS_DIR ?= $(BUILD_DIR)/romfs
+ROMFS ?= $(ROMFS_DIR)
+ifneq ($(strip $(ROMFS)),$(strip $(ROMFS_DIR)))
+ROMFS_DIR := $(ROMFS)
+endif
+
+OVERLAY_DIR ?=
+NATIVE_OVERLAY_DIR ?=
+ICON ?=
+DEFAULT_ASSEMBLY ?=
+LAUNCHER_LOG ?=
+
+# Optional link hooks (see header).
+EXTRA_SOURCES ?=
+EXTRA_CFLAGS ?=
+EXTRA_LDFLAGS ?=
+EXTRA_LIBS ?=
+MGRUNTIME_LIB_DIR ?=
+MGRUNTIME_INCLUDE_DIR ?=
+VULKAN_LIB_DIR ?=
+VULKAN_HEADERS_DIR ?=
+
+# mono-nx SDK rel-3 layout (same paths as native/hello/build.sh).
+ICU_NX_INSTALL_DIR := $(MONO_NX_SDK)/icu/libnx
+MONO_INC_DIR := $(MONO_NX_ROOT)/artifacts/bin/mono/libnx.arm64.Debug/include/mono-2.0
+NATIVE_LIB_DIR := $(MONO_NX_ROOT)/artifacts/bin/native/net9.0-libnx-Debug-arm64
+MONO_LIB_DIR := $(MONO_NX_ROOT)/artifacts/obj/mono/libnx.arm64.Debug/out/lib
+ZLIB_LIB := $(MONO_NX_ROOT)/artifacts/obj/mono/libnx.arm64.Debug/_deps/fetchzlibng-build/libz.a
+
+SDK_REQUIRED := \
+	$(MONO_INC_DIR)/mono/jit/jit.h \
+	$(NATIVE_LIB_DIR)/libSystem.Native.a \
+	$(NATIVE_LIB_DIR)/libSystem.Globalization.Native.a \
+	$(NATIVE_LIB_DIR)/libSystem.IO.Compression.Native.a \
+	$(MONO_LIB_DIR)/libmonosgen-2.0.a \
+	$(MONO_LIB_DIR)/libmono-component-debugger-stub-static.a \
+	$(MONO_LIB_DIR)/libmono-component-diagnostics_tracing-stub-static.a \
+	$(MONO_LIB_DIR)/libmono-component-hot_reload-stub-static.a \
+	$(MONO_LIB_DIR)/libmono-component-marshal-ilgen-static.a \
+	$(ZLIB_LIB) \
+	$(ICU_NX_INSTALL_DIR)/include/unicode/utypes.h \
+	$(ICU_NX_INSTALL_DIR)/lib/libicui18n.a \
+	$(ICU_NX_INSTALL_DIR)/lib/libicuuc.a \
+	$(ICU_NX_INSTALL_DIR)/lib/libicudata.a
+
+ARCH_FLAGS := -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE
+BASE_CFLAGS := -g -O2 -std=gnu17 -ffunction-sections -fdata-sections \
+	$(ARCH_FLAGS) -D__SWITCH__ -DU_DISABLE_RENAMING=1 -DDLSHIM_DISABLE=1
+# Our launcher sources are kept warning-clean under -Wall -Wextra -Wpedantic.
+# The verbatim exelix11/mono-nx shared/ helpers disable unused-parameter only.
+LAUNCHER_CFLAGS := $(BASE_CFLAGS) -Wall -Wextra -Wpedantic
+SHARED_CFLAGS := $(BASE_CFLAGS) -Wall -Wextra -Wno-unused-parameter
+
+INCLUDES := \
+	-I$(NATIVE_DIR) \
+	-I$(NATIVE_DIR)/shared \
+	-I$(dir $(AOT_HEADER))
+# Third-party headers (libnx, mono, ICU, portlibs) are system headers: they are
+# included with -isystem so -Wall -Wextra -Wpedantic only diagnoses our sources.
+SYSTEM_INCLUDES := \
+	-isystem $(MONO_INC_DIR) \
+	-isystem $(ICU_NX_INSTALL_DIR)/include \
+	-isystem $(DEVKITPRO)/libnx/include \
+	-isystem $(PORTLIBS)/include
+
+CONDITIONAL_INCLUDES :=
+CONDITIONAL_LDFLAGS :=
+CONDITIONAL_LIBS :=
+NATIVE_OVERLAY_OBJS :=
+NATIVE_OVERLAY_LIBS :=
+ifneq ($(strip $(NATIVE_OVERLAY_DIR)),)
+CONDITIONAL_INCLUDES += -I$(NATIVE_OVERLAY_DIR)
+NATIVE_OVERLAY_OBJS := $(wildcard $(NATIVE_OVERLAY_DIR)/*.o)
+NATIVE_OVERLAY_LIBS := $(wildcard $(NATIVE_OVERLAY_DIR)/*.a)
+endif
+ifneq ($(strip $(MGRUNTIME_INCLUDE_DIR)),)
+CONDITIONAL_INCLUDES += -I$(MGRUNTIME_INCLUDE_DIR)
+endif
+ifneq ($(strip $(MGRUNTIME_LIB_DIR)),)
+CONDITIONAL_LDFLAGS += -L$(MGRUNTIME_LIB_DIR)
+CONDITIONAL_LIBS += \
+	$(MGRUNTIME_LIB_DIR)/libmgruntime.a \
+	$(MGRUNTIME_LIB_DIR)/libSDL2.a \
+	$(MGRUNTIME_LIB_DIR)/libFAudio.a
+endif
+ifneq ($(strip $(VULKAN_HEADERS_DIR)),)
+CONDITIONAL_INCLUDES += -I$(VULKAN_HEADERS_DIR)/include
+endif
+ifneq ($(strip $(VULKAN_LIB_DIR)),)
+CONDITIONAL_LDFLAGS += -L$(VULKAN_LIB_DIR)
+CONDITIONAL_LIBS += -lvulkan -lexpat -lzstd
+endif
+
+LAUNCHER_SOURCES := main.c
+SHARED_SOURCES := \
+	shared/core.c \
+	shared/heap.c \
+	shared/io_shims.c \
+	shared/io_util.c \
+	shared/third_party/ini/ini.c
+
+LAUNCHER_OBJS := $(patsubst %.c,$(BUILD_DIR)/obj/%.o,$(LAUNCHER_SOURCES))
+SHARED_OBJS := $(patsubst %.c,$(BUILD_DIR)/obj/%.o,$(SHARED_SOURCES))
+EXTRA_OBJS := $(addprefix $(BUILD_DIR)/obj/extra/,$(notdir $(patsubst %.c,%.o,$(EXTRA_SOURCES))))
+
+AOT_OBJ_FILES := $(wildcard $(AOT_OBJECTS)/*.o)
+
+NATIVE_LIBS := \
+	$(NATIVE_LIB_DIR)/libSystem.IO.Compression.Native.a \
+	$(NATIVE_LIB_DIR)/libSystem.Globalization.Native.a \
+	$(NATIVE_LIB_DIR)/libSystem.Native.a
+ICU_LIBS := \
+	$(ICU_NX_INSTALL_DIR)/lib/libicui18n.a \
+	$(ICU_NX_INSTALL_DIR)/lib/libicuuc.a \
+	$(ICU_NX_INSTALL_DIR)/lib/libicudata.a
+MONO_LIBS := \
+	$(MONO_LIB_DIR)/libmonosgen-2.0.a \
+	$(MONO_LIB_DIR)/libmono-component-debugger-stub-static.a \
+	$(MONO_LIB_DIR)/libmono-component-diagnostics_tracing-stub-static.a \
+	$(MONO_LIB_DIR)/libmono-component-hot_reload-stub-static.a \
+	$(MONO_LIB_DIR)/libmono-component-marshal-ilgen-static.a \
+	$(ZLIB_LIB)
+
+LDFLAGS := \
+	-specs=$(DEVKITPRO)/libnx/switch.specs \
+	-g $(ARCH_FLAGS) \
+	-Wl,-Map,$(OUT_DIR)/$(TARGET).map \
+	-L$(PORTLIBS)/lib -L$(DEVKITPRO)/libnx/lib \
+	$(CONDITIONAL_LDFLAGS) \
+	$(EXTRA_LDFLAGS)
+
+NRO := $(OUT_DIR)/$(TARGET).nro
+ELF := $(OUT_DIR)/$(TARGET).elf
+NACP := $(BUILD_DIR)/$(TARGET).nacp
+
+.PHONY: all clean check-sdk check-inputs check-romfs install-romfs-config
+
+all: $(NRO)
+
+$(OUT_DIR) $(BUILD_DIR) $(BUILD_DIR)/obj/extra:
+	@mkdir -p $@
+
+check-sdk:
+	@missing=0; \
+	for f in $(SDK_REQUIRED); do \
+		if [ ! -e "$$f" ]; then echo "ERROR: missing mono-nx SDK file: $$f" >&2; missing=1; fi; \
+	done; \
+	if [ "$$missing" -ne 0 ]; then \
+		echo "ERROR: MONO_NX_SDK=$(MONO_NX_SDK) / MONO_NX_ROOT=$(MONO_NX_ROOT) is incomplete; set MONO_NX_SDK or use the pinned toolchain image" >&2; \
+		exit 1; \
+	fi
+	@command -v "$(CC)" >/dev/null 2>&1 || { echo "ERROR: '$(CC)' not found in PATH (source devkitPro env / set DEVKITPRO)" >&2; exit 1; }
+	@command -v nacptool >/dev/null 2>&1 || { echo "ERROR: 'nacptool' not found in PATH (devkitPro tools/bin)" >&2; exit 1; }
+	@command -v elf2nro >/dev/null 2>&1 || { echo "ERROR: 'elf2nro' not found in PATH (devkitPro tools/bin)" >&2; exit 1; }
+
+check-inputs:
+	@if [ ! -f "$(AOT_HEADER)" ]; then \
+		echo "ERROR: AOT registration header not found: $(AOT_HEADER) (run scripts/stage_aot.sh first)" >&2; exit 1; \
+	fi
+	@if ! ls "$(AOT_OBJECTS)"/*.o >/dev/null 2>&1; then \
+		echo "ERROR: no AOT objects (*.o) in $(AOT_OBJECTS) (run scripts/stage_aot.sh first)" >&2; exit 1; \
+	fi
+
+check-romfs:
+	@if [ ! -f "$(ROMFS_DIR)/icudt77l.dat" ]; then \
+		echo "ERROR: RomFS ICU data missing: $(ROMFS_DIR)/icudt77l.dat (scripts/stage_aot.sh stages it into its romfs/)" >&2; exit 1; \
+	fi
+
+# aot_config.ini precedence: staged $(ROMFS_DIR)/aot_config.ini (from overlay
+# romfs / patch romfs) > $(NATIVE_OVERLAY_DIR)/aot_config.ini > template.
+# DEFAULT_ASSEMBLY / LAUNCHER_LOG rewrite the matching template lines.
+install-romfs-config:
+	@if [ -f "$(ROMFS_DIR)/aot_config.ini" ]; then \
+		echo "[native] romfs: keeping staged aot_config.ini"; \
+	else \
+		src="$(NATIVE_DIR)/aot_config.ini"; \
+		if [ -n "$(strip $(NATIVE_OVERLAY_DIR))" ] && [ -f "$(NATIVE_OVERLAY_DIR)/aot_config.ini" ]; then \
+			src="$(NATIVE_OVERLAY_DIR)/aot_config.ini"; \
+		fi; \
+		echo "[native] romfs: generating aot_config.ini from $$src"; \
+		mkdir -p "$(ROMFS_DIR)"; \
+		if [ -n "$(strip $(DEFAULT_ASSEMBLY))" ] || [ -n "$(strip $(LAUNCHER_LOG))" ]; then \
+			sed \
+				$(if $(strip $(DEFAULT_ASSEMBLY)),-e 's|^default_assembly = .*|default_assembly = $(DEFAULT_ASSEMBLY)|',) \
+				$(if $(strip $(LAUNCHER_LOG)),-e 's|^file_io_redirect = .*|file_io_redirect = $(LAUNCHER_LOG)|',) \
+				"$$src" > "$(ROMFS_DIR)/aot_config.ini"; \
+		else \
+			cp "$$src" "$(ROMFS_DIR)/aot_config.ini"; \
+		fi; \
+	fi
+
+$(LAUNCHER_OBJS): $(BUILD_DIR)/obj/%.o: $(NATIVE_DIR)/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(LAUNCHER_CFLAGS) $(INCLUDES) $(SYSTEM_INCLUDES) $(CONDITIONAL_INCLUDES) $(EXTRA_CFLAGS) -c $< -o $@
+
+$(SHARED_OBJS): $(BUILD_DIR)/obj/%.o: $(NATIVE_DIR)/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(SHARED_CFLAGS) $(INCLUDES) $(SYSTEM_INCLUDES) $(CONDITIONAL_INCLUDES) $(EXTRA_CFLAGS) -c $< -o $@
+
+ifneq ($(wildcard $(AOT_HEADER)),)
+$(LAUNCHER_OBJS): $(AOT_HEADER)
+endif
+
+define EXTRA_COMPILE_RULE
+$(BUILD_DIR)/obj/extra/$(notdir $(patsubst %.c,%.o,$(1))): $(1) | $(BUILD_DIR)/obj/extra
+	@mkdir -p $$(dir $$@)
+	$$(CC) $$(LAUNCHER_CFLAGS) $$(INCLUDES) $$(SYSTEM_INCLUDES) $$(CONDITIONAL_INCLUDES) $$(EXTRA_CFLAGS) -c $$< -o $$@
+endef
+$(foreach src,$(EXTRA_SOURCES),$(eval $(call EXTRA_COMPILE_RULE,$(src))))
+
+$(ELF): $(LAUNCHER_OBJS) $(SHARED_OBJS) $(EXTRA_OBJS) $(AOT_OBJ_FILES) | $(OUT_DIR) check-sdk check-inputs check-romfs install-romfs-config
+	@echo "[native] linking $@ ($(words $(AOT_OBJ_FILES)) AOT object(s))"
+	$(CC) $(LDFLAGS) \
+		$(LAUNCHER_OBJS) $(SHARED_OBJS) $(EXTRA_OBJS) \
+		$(NATIVE_OVERLAY_OBJS) \
+		-Wl,--start-group \
+			$(AOT_OBJ_FILES) \
+			$(NATIVE_LIBS) \
+			$(ICU_LIBS) \
+			$(MONO_LIBS) \
+			$(NATIVE_OVERLAY_LIBS) \
+			$(CONDITIONAL_LIBS) \
+			$(EXTRA_LIBS) \
+		-Wl,--end-group \
+		-pthread -lnx -lm -lstdc++ \
+		-o $@
+	@echo "[native] built $(ELF)"
+
+$(NRO): $(ELF) | $(BUILD_DIR) check-sdk
+	@if [ -n "$(strip $(ICON))" ] && [ ! -f "$(ICON)" ]; then \
+		echo "ERROR: icon file not found: $(ICON)" >&2; exit 1; \
+	fi
+	@if [ ! -f "$(ROMFS_DIR)/aot_config.ini" ]; then \
+		echo "WARN: $(ROMFS_DIR)/aot_config.ini is missing; the launcher will fail to load its config" >&2; \
+	fi
+	$(if $(strip $(ICON)),@echo "[native] nacptool $(APP_TITLE) / $(APP_AUTHOR) / $(APP_VERSION) (icon: $(ICON))",@echo "[native] nacptool $(APP_TITLE) / $(APP_AUTHOR) / $(APP_VERSION)")
+	@nacptool --create "$(APP_TITLE)" "$(APP_AUTHOR)" "$(APP_VERSION)" "$(NACP)"
+	@elf2nro "$(ELF)" "$(NRO)" --nacp="$(NACP)" --romfsdir="$(ROMFS_DIR)" $(if $(strip $(ICON)),--icon="$(ICON)")
+	@echo "[native] built $(NRO) ($$(wc -c < "$(NRO)" | tr -d '[:space:]') bytes)"
+
+clean:
+	rm -rf "$(BUILD_DIR)" "$(OUT_DIR)"

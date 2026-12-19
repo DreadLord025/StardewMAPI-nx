@@ -14,7 +14,7 @@ Bash scaffolding for the offline `prepare → patch → aot → link → package
 | `scripts/stage_prepare.sh` | Implemented; validates args, copies Content/assemblies/mods/overlay, writes `prepare.json` |
 | `scripts/stage_patch.sh` | Invokes the real `StardewMAPI.Nx.Patcher.Cli` when built (or pass `--patcher-dll`); exit 3 with build instructions when the DLL is missing; passthrough when there are no mod DLLs |
 | `scripts/stage_aot.sh` | Baseline mono-nx flow inside the toolchain image: ILLink trim → `mono-aot-cross` → header/manifest/RomFS; Stardew-specific descriptors/MVID checks/LLVM are TODO; exit 3 if SDK/devkitA64/dotnet are missing |
-| `scripts/stage_link.sh` | Placeholder: verifies devkitPro/AOT inputs, stages RomFS, calls `src/native/Makefile` when present; exit 3 otherwise |
+| `scripts/stage_link.sh` | Implemented: verifies devkitPro/SDK/AOT inputs (incl. AOT RomFS `icudt77l.dat`), stages RomFS, builds the `src/native` launcher (compile + static link + `nacptool`/`elf2nro`), validates `NRO0` and writes `link-manifest.json`; validated end-to-end with `hello.dll` (NeXium boot) |
 | `scripts/stage_package.sh` | Implemented; assembles `sdcard/` (`switch/StardewMAPI-nx.nro`, `stardew/Content`, `stardew/mods-builtin.json`, mods, metadata), optional `--zip` |
 | `scripts/docker/Containerfile.toolchain` | Pinned devkitA64 20260219 + .NET SDK 11.0.101 + .NET SDK 9.0.102 + SHA-256-verified mono-nx SDK `rel-3` |
 | `tools/stardewmapi-nx.sh`, `tools/stardewmapi-nx.ps1` | Launch the .NET 11 CLI (built `stardewmapi-nx.dll` or `dotnet run`), forwarding all arguments |
@@ -69,7 +69,7 @@ docker run --rm --platform linux/amd64 \
   stardewmapi-nx-toolchain:20260219-rel3 \
   /bin/bash /repo/scripts/stage_aot.sh --workdir /workdir
 
-# 4. link (placeholder until src/native/Makefile exists; exits 3)
+# 4. link (native launcher src/native; needs the stage_aot output)
 docker run --rm --platform linux/amd64 \
   -v "$REPO:/repo:ro" -v "$WORKDIR:/workdir" \
   -e STARDEWMAPI_NX_WORKDIR=/workdir \
@@ -144,15 +144,18 @@ Environment: `MONO_NX_SDK` (default `<workdir>/toolchain/mono-nx-sdk`, then `/op
 ### `stage_link.sh`
 
 ```sh
-# inside toolchain image; example with fake/custom launcher dir
+# inside toolchain image
 /repo/scripts/stage_link.sh --workdir /workdir [--native-dir PATH] [--out-dir PATH]
-    [--title TITLE] [--author AUTHOR] [--version VER] [--icon PATH] [--dry-run]
+    [--aot-dir PATH] [--prepare-dir PATH] [--patch-dir PATH] [--sdk PATH]
+    [--title TITLE] [--author AUTHOR] [--version VER] [--icon PATH] [--dry-run] [--clean]
 ```
 
-- Verifies `/opt/devkitpro` (or `DEVKITPRO`), `aarch64-none-elf-gcc`, `elf2nro`, SDK, complete `aot-manifest.json`, AOT objects and `mono_aot_modules.h`.
-- Stages `<link>/romfs` from AOT romfs, patch romfs and overlay romfs, then runs `make -C <native-dir>` with `TARGET`, `APP_TITLE`, `APP_AUTHOR`, `APP_VERSION`, `MONO_NX_SDK`, `MONO_NX_ROOT`, `AOT_DIR`, `AOT_OBJECTS`, `AOT_HEADER`, `ROMFS_DIR`/`ROMFS`, `OVERLAY_DIR`, `NATIVE_OVERLAY_DIR`, `OUT_DIR`, `BUILD_DIR`, optional `ICON`.
-- Expects `$OUT_DIR/StardewMAPI-nx.nro` (or `StardewMAPI-nx.nro` in the native dir) with `NRO0` at offset `0x10` (offset 0 accepted with a warning); writes `build.log` and `link-manifest.json`.
-- **No `src/native/Makefile` exists yet**, so the stage logs the missing launcher contract and exits **3**. The pinned base image command works without the combined image:
+- Verifies `/opt/devkitpro` (or `DEVKITPRO`), `aarch64-none-elf-gcc`, `elf2nro`, SDK, complete `aot-manifest.json`, AOT objects (`obj/*.o`), `mono_aot_modules.h`, and the AOT RomFS (`romfs/` incl. `icudt77l.dat`). Missing toolchain/SDK/AOT output or native Makefile exits **3** with the exact missing path; a manifest whose status is not `complete` exits **1**.
+- Stages `<link>/romfs` from AOT romfs → patch romfs → prepare `overlay/romfs`, then runs `make -C <native-dir>` (default `<repo>/src/native`, override `--native-dir` / `STARDEWMAPI_NX_NATIVE_DIR`) with `TARGET`, `APP_TITLE`, `APP_AUTHOR`, `APP_VERSION`, `MONO_NX_SDK`, `MONO_NX_ROOT`, `AOT_DIR`, `AOT_OBJECTS`, `AOT_HEADER`, `ROMFS_DIR`/`ROMFS`, `OVERLAY_DIR`, `NATIVE_OVERLAY_DIR`, `OUT_DIR`, `BUILD_DIR`, optional `ICON`. Optional launcher hooks are forwarded from the environment when set: `DEFAULT_ASSEMBLY`, `LAUNCHER_LOG`, `EXTRA_SOURCES`, `EXTRA_CFLAGS`, `EXTRA_LDFLAGS`, `EXTRA_LIBS`, `MGRUNTIME_LIB_DIR`, `MGRUNTIME_INCLUDE_DIR`, `VULKAN_LIB_DIR`, `VULKAN_HEADERS_DIR` (see [`src/native/README.md`](../src/native/README.md)).
+- `src/native/Makefile` compiles `main.c` + `shared/` (mono-nx helpers, `-Wall -Wextra -Wpedantic` warning-clean) against `AOT_HEADER`, links the AOT objects + mono-nx static runtime (`libmonosgen-2.0.a`, four component stubs, `libSystem.IO.Compression.Native.a`/`libSystem.Globalization.Native.a`/`libSystem.Native.a`, ICU, `libz.a`) + libnx inside `-Wl,--start-group ... --end-group`, then runs `nacptool --create` and `elf2nro --nacp=... --romfsdir=<romfs> [--icon=...]`.
+- Launcher config: an `aot_config.ini` staged by the overlay (`overlay/romfs/aot_config.ini`) is kept; otherwise the Makefile installs `overlay/native/aot_config.ini` or the default `src/native/aot_config.ini` (`default_assembly = /Stardew Valley.dll`, `file_io_redirect = sdmc:/stardew/logs/launcher.log`, `exit_process_on_end = true`). `DEFAULT_ASSEMBLY=/hello.dll` and `LAUNCHER_LOG=...` rewrite those two lines in the generated config.
+- Expects `$OUT_DIR/StardewMAPI-nx.nro` (`HOMEBREW` at 0x0, `NRO0` at offset `0x10`; offset 0 accepted with a warning) plus `StardewMAPI-nx.elf`/`StardewMAPI-nx.map`; writes `build.log` and `link-manifest.json` (`stardewmapi-nx.link/1`: `aotObjects`, `romfsFiles`, `romfsBytes`, `nroMagicOffset`, NRO/ELF/map bytes + SHA-256, AOT manifest SHA-256).
+- Validated end-to-end in `stardewmapi-nx-toolchain:20260219-rel3` with `hello.dll` (stage_aot 7 modules → stage_link 61,464,260 B NRO → NeXium 0.1.0 boot: managed output + `stardewmapi-nx: managed Main returned` + `Terminating application`). A full Stardew Valley link still needs P/Invoke stubs and the `MGRUNTIME_*`/`VULKAN_*` hooks; see [docs/research/native-launcher.md](../docs/research/native-launcher.md). The pinned base image command works without the combined image when the mono-nx SDK is available at `<workdir>/toolchain/mono-nx-sdk` or `MONO_NX_SDK`:
   `docker run --rm --platform linux/amd64 -v "$PWD:/repo:ro" -v "$WORKDIR:/workdir" -e STARDEWMAPI_NX_WORKDIR=/workdir docker.io/devkitpro/devkita64:20260219@sha256:1fc388c3a0d34bd2045a6dadcb1020e069d5f876a187fd705de14b4440c00282 /bin/bash /repo/scripts/stage_link.sh --workdir /workdir`
 
 ### `stage_package.sh`
