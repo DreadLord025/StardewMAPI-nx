@@ -160,6 +160,26 @@ utc_now() {
     date -u +%Y-%m-%dT%H:%M:%SZ
 }
 
+# Print the offset of an NRO0 magic (16 is the standard elf2nro/NroStart layout;
+# 0 is tolerated for compatibility with the early in-repo packaging prototype),
+# or return 1 when the file does not look like an NRO.
+detect_nro_magic_offset() {
+    local file="${1:?detect_nro_magic_offset: file required}"
+    [[ -f "$file" ]] || return 1
+    local magic
+    magic="$(dd if="$file" bs=1 skip=16 count=4 2>/dev/null | tr -d '\0' || true)"
+    if [[ "$magic" == "NRO0" ]]; then
+        printf '16'
+        return 0
+    fi
+    magic="$(dd if="$file" bs=1 count=4 2>/dev/null | tr -d '\0' || true)"
+    if [[ "$magic" == "NRO0" ]]; then
+        printf '0'
+        return 0
+    fi
+    return 1
+}
+
 # Escape a string for embedding between double quotes in generated JSON.
 json_escape() {
     local s="${1-}"

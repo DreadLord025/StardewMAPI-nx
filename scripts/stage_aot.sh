@@ -160,7 +160,7 @@ missing_toolchain() {
     error "$*"
     log "Toolchain prerequisites for stage_aot are not available (exit 3)."
     log "Set MONO_NX_SDK or --sdk to an extracted mono-nx SDK, or use the pinned toolchain image:"
-    log "  docker build --platform linux/amd64 -f scripts/docker/Containerfile.toolchain -t ${STARDEWMAPI_NX_TOOLCHAIN_IMAGE_DEFAULT} scripts/docker"
+    log "  docker build --platform linux/amd64 -f \"$STARDEWMAPI_NX_REPO_ROOT/scripts/docker/Containerfile.toolchain\" -t ${STARDEWMAPI_NX_TOOLCHAIN_IMAGE_DEFAULT} \"$STARDEWMAPI_NX_REPO_ROOT/scripts/docker\""
     log "  docker run --rm --platform linux/amd64 -v \"$STARDEWMAPI_NX_REPO_ROOT:/repo:ro\" -v \"$WORKDIR:/workdir\" -e STARDEWMAPI_NX_WORKDIR=/workdir ${STARDEWMAPI_NX_TOOLCHAIN_IMAGE_DEFAULT} /bin/bash /repo/scripts/stage_aot.sh --workdir /workdir"
     log "SDK download: curl -fsSL ${STARDEWMAPI_NX_MONO_NX_SDK_URL_DEFAULT} -o mono-nx-sdk-linux-x64.zip && echo \"${STARDEWMAPI_NX_MONO_NX_SDK_SHA256_DEFAULT}  mono-nx-sdk-linux-x64.zip\" | sha256sum -c -"
     exit 3

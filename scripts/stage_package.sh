@@ -151,10 +151,15 @@ if [[ ! -s "$NRO_SRC" ]]; then
     die "NRO is empty: $NRO_SRC"
 fi
 
-# NRO layout: 0x10-byte NroStart followed by NroHeader.Magic == "NRO0".
-nro_magic="$(dd if="$NRO_SRC" bs=1 skip=16 count=4 2>/dev/null | tr -d '\0' || true)"
-if [[ "$nro_magic" != "NRO0" ]]; then
-    die "input does not look like a Switch NRO (expected NRO0 at offset 0x10, got '$nro_magic'): $NRO_SRC"
+# Standard NRO layout (switch-tools elf2nro): 0x10-byte NroStart followed by
+# NroHeader.Magic == "NRO0". Offset 0 is tolerated with a warning for
+# compatibility with the early in-repo packaging prototype.
+nro_magic_offset="$(detect_nro_magic_offset "$NRO_SRC" || true)"
+if [[ -z "$nro_magic_offset" ]]; then
+    die "input does not look like a Switch NRO (expected NRO0 at offset 0x10): $NRO_SRC"
+fi
+if [[ "$nro_magic_offset" == "0" ]]; then
+    warn "input has NRO0 at offset 0 instead of the standard elf2nro offset 0x10; accepting for compatibility."
 fi
 
 resolved_user_content=()

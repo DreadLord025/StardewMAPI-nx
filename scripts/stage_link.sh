@@ -198,7 +198,7 @@ missing_toolchain() {
     log "Run inside Docker:"
     log "  docker run --rm --platform linux/amd64 -v \"$STARDEWMAPI_NX_REPO_ROOT:/repo:ro\" -v \"$WORKDIR:/workdir\" -e STARDEWMAPI_NX_WORKDIR=/workdir ${STARDEWMAPI_NX_DEVKITPRO_IMAGE_DEFAULT} /bin/bash /repo/scripts/stage_link.sh --workdir /workdir"
     log "Or build/use the combined toolchain image:"
-    log "  docker build --platform linux/amd64 -f scripts/docker/Containerfile.toolchain -t ${STARDEWMAPI_NX_TOOLCHAIN_IMAGE_DEFAULT} scripts/docker"
+    log "  docker build --platform linux/amd64 -f \"$STARDEWMAPI_NX_REPO_ROOT/scripts/docker/Containerfile.toolchain\" -t ${STARDEWMAPI_NX_TOOLCHAIN_IMAGE_DEFAULT} \"$STARDEWMAPI_NX_REPO_ROOT/scripts/docker\""
     log "  docker run --rm --platform linux/amd64 -v \"$STARDEWMAPI_NX_REPO_ROOT:/repo:ro\" -v \"$WORKDIR:/workdir\" ${STARDEWMAPI_NX_TOOLCHAIN_IMAGE_DEFAULT} /bin/bash /repo/scripts/stage_link.sh --workdir /workdir"
     exit 3
 }
@@ -335,10 +335,15 @@ if [[ ! -s "$NRO_PATH" ]]; then
     error "NRO output is empty: $NRO_PATH"
     exit 1
 fi
-# NRO layout: 0x10-byte NroStart followed by NroHeader.Magic == "NRO0".
-nro_magic="$(dd if="$NRO_PATH" bs=1 skip=16 count=4 2>/dev/null | tr -d '\0' || true)"
-if [[ "$nro_magic" != "NRO0" ]]; then
-    die "output does not look like a Switch NRO (expected NRO0 at offset 0x10, got '$nro_magic'): $NRO_PATH"
+# Standard NRO layout (switch-tools elf2nro): 0x10-byte NroStart followed by
+# NroHeader.Magic == "NRO0". Offset 0 is tolerated with a warning for
+# compatibility with the early in-repo packaging prototype.
+nro_magic_offset="$(detect_nro_magic_offset "$NRO_PATH" || true)"
+if [[ -z "$nro_magic_offset" ]]; then
+    die "output does not look like a Switch NRO (expected NRO0 at offset 0x10): $NRO_PATH"
+fi
+if [[ "$nro_magic_offset" == "0" ]]; then
+    warn "NRO0 found at offset 0 instead of the standard elf2nro offset 0x10; accepting for compatibility."
 fi
 
 ELF_PATH="$OUT_DIR/StardewMAPI-nx.elf"

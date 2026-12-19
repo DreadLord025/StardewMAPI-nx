@@ -1,10 +1,10 @@
 # StardewMAPI-nx — Architecture
 
-**Status:** early scaffolding (Phase 0) — design intent, not an implemented system
+**Status:** Phase 0 complete; Phase 1 host tooling implemented (early preview); Phase 2 runtime bring-up in progress
 **Last updated:** 2026-12-19
 **Related documents:** [README](../README.md) · [System design](superpowers/specs/2026-12-19-stardewmapi-nx-design.md) · [Initial plan](plans/2026-12-19-initial-plan.md) · [Third-party notices](../THIRD_PARTY_NOTICES.md)
 
-> **Read this first.** StardewMAPI-nx is in early development. The .NET projects, CLI, build scripts, and runtime bring-up described here are **planned**; the repository currently contains documentation, configuration, and the `external/Switch-Smapi` submodule. Component names, file formats, and output paths below are targets and may change as implementation proceeds.
+> **Read this first.** The host-side tooling described in this document **is implemented** under `src/` and `tests/` (`Core`, `Analyzer`, `Packaging`, `SwitchAssets`, `Patcher` prototype, plugins, `stardewmapi-nx` CLI) and the build stages live in `scripts/`; the pinned toolchain image builds and the `aot` baseline is smoke-tested. The **runtime bring-up** (Mono AOT game build, MonoGame DesktopVK/NVK renderer, bootable Stardew NRO) is still in progress — `build` currently generates the build plan and stage inputs, not a playable NRO. Component names, file formats, and output paths below may still change as implementation proceeds.
 
 ---
 
@@ -115,33 +115,41 @@ StardewMAPI-nx/
 ├── global.json                          # .NET 11 SDK pin (11.0.101, feature-band roll-forward)
 ├── src/
 │   ├── Directory.Build.props            # shared settings for first-party projects
-│   ├── StardewMAPI.Nx.Cli/              # command-line host (planned)
-│   ├── StardewMAPI.Nx.Core/             # game discovery, validation, mod resolution (planned)
-│   ├── StardewMAPI.Nx.Analyzer/         # static IL compatibility analysis (planned)
-│   └── StardewMAPI.Nx.Plugins.*/        # plugin abstractions/host + SwitchSmapi adapter (planned)
-├── tests/                               # unit and integration tests (planned)
+│   ├── StardewMAPI.Nx.Cli/              # command-line host (stardewmapi-nx)
+│   ├── StardewMAPI.Nx.Core/             # game discovery, validation, mod resolution
+│   ├── StardewMAPI.Nx.Analyzer/         # static IL compatibility analysis (+ Analyzer.Cli)
+│   ├── StardewMAPI.Nx.Packaging/        # SD payload / NRO packaging helpers (+ Cli)
+│   ├── StardewMAPI.Nx.SwitchAssets/     # Switch asset diff / overlay planning (+ Cli)
+│   ├── StardewMAPI.Nx.Patcher/          # offline Harmony scanner/patcher prototype (+ Cli)
+│   └── StardewMAPI.Nx.Plugins.*/        # plugin abstractions/host + SwitchSmapi adapter
+├── tests/                               # xUnit / NUnit test projects (no real game files committed)
 ├── docs/
 │   ├── ARCHITECTURE.md                  # this document
-│   ├── research/                        # toolchain/runtime/asset research notes (planned)
+│   ├── research/                        # toolchain/runtime/asset research notes
 │   ├── plans/                           # implementation plans
 │   └── superpowers/specs/               # design specifications
-├── scripts/                             # host and build wrapper scripts (planned)
-├── tools/                               # toolchain helpers and packaging utilities (planned)
+├── scripts/                             # stage scripts (prepare/patch/aot/link/package) + toolchain container
+├── tools/                               # CLI launch wrappers (bash/PowerShell)
+├── native/                              # native Switch homebrew sources (libnx smoke NRO, future hello/launcher)
 └── external/
     └── Switch-Smapi/                    # git submodule — embedded plugin
 ```
 
 ### Component responsibilities
 
-| Component | Responsibility (planned) | Depends on |
+| Component | Responsibility | Depends on |
 | --- | --- | --- |
-| **`StardewMAPI.Nx.Cli`** | Parse commands (`doctor`, `game inspect`, `mods validate`, `build`, `plugin probe`), present diagnostics, orchestrate Core/Analyzer/Plugins and external toolchain steps. | Core, Analyzer, Plugins, tool invocations |
-| **`StardewMAPI.Nx.Core`** | Game location/validation for Steam, GOG, or arbitrary paths; manifest and semantic-version handling; mod dependency graph and load order; build-plan and `modlist.json` models; workspace/output path policy. | Filesystem, JSON, Mono.Cecil (shared with Analyzer) |
-| **`StardewMAPI.Nx.Analyzer`** | Mono.Cecil-based static inspection of mod and game assemblies; detect Harmony usage, reflection, `Reflection.Emit`, P/Invoke, dynamic loading, desktop-only APIs; classify compatibility and produce actionable diagnostics. | Mono.Cecil |
-| **`StardewMAPI.Nx.Plugins.*`** | Host contract for build plugins (`IGameBuildPlugin` model), plugin discovery/probing, and the **`SwitchSmapi` adapter** over `external/Switch-Smapi`; declare contributions and explicitly mark Atmosphere-only pieces inactive. | Core, submodule assets |
+| **`StardewMAPI.Nx.Cli`** | Parse commands (`doctor`, `game inspect`, `mods inspect`, `mods validate`, `analyze`, `plan`, `build`, `plugin list/probe`, `version`), present diagnostics, orchestrate Core/Analyzer/Plugins and external toolchain steps. | Core, Analyzer, Plugins, tool invocations |
+| **`StardewMAPI.Nx.Core`** | Game location/validation for Steam, GOG, or arbitrary paths; semantic-version handling; manifest parsing; mod discovery, dependency graph and deterministic load order; inspection/build-plan models. | Filesystem, JSON |
+| **`StardewMAPI.Nx.Analyzer`** | Mono.Cecil-based static inspection of mod assemblies; detect Harmony attribute/dynamic calls, reflection / `Reflection.Emit`, P/Invoke, dynamic loading, desktop-only APIs, Content Patcher/SpaceCore/PyTK heuristics; classify compatibility and produce JSON reports (with `Analyzer.Cli`). | Mono.Cecil |
+| **`StardewMAPI.Nx.Packaging`** | SD-card payload assembly and NRO/metadata packaging helpers (with `Packaging.Cli`). | Filesystem, JSON |
+| **`StardewMAPI.Nx.SwitchAssets`** | PC-vs-Switch Content diff, XNB header inspection, NSP PFS0 listing (no keys), optional overlay planner/copier (with `SwitchAssets.Cli`). | Filesystem, JSON |
+| **`StardewMAPI.Nx.Patcher`** | Prototype offline Harmony scanner and IL patcher: static prefix/postfix injection for attribute patches, dynamic-call detection, JSON reports, explicit skipped/unsupported reasons (with `Patcher.Cli`). Transpilers/finalizers/`__state` not yet supported. | Mono.Cecil |
+| **`StardewMAPI.Nx.Plugins.*`** | Host contract for build plugins (`IGameBuildPlugin`), plugin registration/probing, and the **`SwitchSmapi` adapter** over `external/Switch-Smapi`; declares contributions and explicitly marks Atmosphere-only pieces inactive. | Core, submodule assets |
 | **`external/Switch-Smapi`** | Git submodule pinned to [DreadLord025/Switch-Smapi](https://github.com/DreadLord025/Switch-Smapi). Supplies the SMAPI 4.5.2 compatibility shim, toolkit interfaces, manifest/load semantics, and offline patch contributions. | Upstream SMAPI snapshot and fork assets |
-| **`scripts/` and `tools/`** | Build wrappers, pinned toolchain invocation, packaging helpers, environment checks. | Docker/WSL2, devkitA64, mono-nx |
-| **`tests/`** | Unit tests for Core/Analyzer/Plugins/CLI plus integration tests against fixture inputs (no real game files committed). | Test framework (to be chosen) |
+| **`scripts/` and `tools/`** | Pinned toolchain container, stage scripts (`prepare`, `patch`, `aot`, `link`, `package`), packaging helpers, CLI wrappers. | Docker/WSL2, devkitA64, mono-nx |
+| **`tests/`** | xUnit/NUnit unit tests for Core, Analyzer, Packaging, SwitchAssets, Patcher and CLI against fixture inputs (no real game files committed). | xUnit, NUnit |
+| **`native/`** | Native homebrew sources: libnx smoke NRO; future Mono AOT hello world and the final launcher. | devkitA64, libnx, mono-nx |
 
 The host is written in **C# on .NET 11**. `global.json` currently pins SDK `11.0.101` with `rollForward: latestFeature`; `src/Directory.Build.props` applies common first-party settings (nullable, implicit usings, deterministic builds) and does not override the submodule's own build configuration.
 
@@ -149,7 +157,7 @@ The host is written in **C# on .NET 11**. `global.json` currently pins SDK `11.0
 
 ## 4. Build pipeline
 
-The offline pipeline is planned as five stages: **prepare → patch → aot → link → package**.
+The offline pipeline is five stages: **prepare → patch → aot → link → package**. `scripts/` implements all five stages against the pinned toolchain image (`scripts/docker/Containerfile.toolchain`); `prepare`, `patch` and `package` are smoke-tested on the host, `aot` is a working baseline inside the toolchain image (ILLink → `mono-aot-cross` → module header/manifest/RomFS), and `link` is still a placeholder that expects a future `src/native/Makefile`. Stardew-specific AOT descriptors, MVID checks and LLVM AOT remain to be added.
 
 ```mermaid
 flowchart LR
@@ -189,7 +197,7 @@ Because the default runtime profile has **no JIT and no interpreter**, Harmony c
 
 ## 5. Embedded Switch-Smapi plugin boundary
 
-`external/Switch-Smapi` is a git submodule pinned to the maintained fork [`DreadLord025/Switch-Smapi`](https://github.com/DreadLord025/Switch-Smapi) (currently `c76f385d1ca50df28c3776aecb0c34fe7c41b5b4`). In StardewMAPI-nx it is consumed as an **embedded build plugin**.
+`external/Switch-Smapi` is a git submodule pinned to the maintained fork [`DreadLord025/Switch-Smapi`](https://github.com/DreadLord025/Switch-Smapi) (currently `3f30b3c`). In StardewMAPI-nx it is consumed as an **embedded build plugin**.
 
 ```mermaid
 flowchart LR
@@ -255,9 +263,9 @@ flowchart TB
 
 The official Switch build uses NVN through a proprietary console backend, which is unavailable to homebrew. StardewMAPI-nx instead targets **Vulkan**:
 
-- MonoGame 3.8.5+ `DesktopVK` (SDL2 + Vulkan + FAudio).
-- Switch homebrew Vulkan through Mesa NVK (`libvulkan.a`) with `VK_NN_vi_surface` window-system integration.
-- The exact Mesa/NVK Switch fork and pin remain an open decision (see §9).
+- MonoGame 3.8.5+ `DesktopVK` (SDL2 + Vulkan + FAudio); pinned study at `v3.8.6.1` in [`monogame-vulkan.md`](research/monogame-vulkan.md).
+- Switch homebrew Vulkan through Mesa NVK (`libvulkan.a`) with `VK_NN_vi_surface` window-system integration — `danfromtico/mesa-switch` WSI (Mesa 26.3.1) and prebuilt `kkozhelin/turbo-switch-vulkan` v2.0 are the candidates evaluated in the research.
+- The final fork/pin decision is recorded in §9. Note that NeXium does not emulate guest Vulkan/NVK, so NVK validation requires real Switch hardware.
 
 ---
 
@@ -292,37 +300,38 @@ All commands below are **planned and not implemented**. Options are provisional.
 
 ## 9. Open decisions and research topics
 
-These are intentionally unresolved at scaffolding time and should be recorded in `docs/research/`:
+Research notes now live in [`docs/research/`](research/):
 
-1. **mono-nx fork/pin** — base `exelix11/mono-nx` vs. LLVM-helper fork (`pixelomer/mono-nx`), toolchain container pin, and required runtime patches.
-2. **Mesa/NVK Switch integration** — which fork (`nxvk`, `mesa-switch`, `nvk-switch`, or a project-maintained build), pinned Mesa version, `libvulkan.a` packaging, and `VK_NN_vi_surface` WSI details.
-3. **MonoGame DesktopVK adaptation** — native ABI, SDL2/FAudio/Horizon shims, and how `libmgruntime` is built and linked.
-4. **Offline Harmony scope** — supported patch forms, IL verification strategy, handling of async/iterator/state-machine targets, and how `PatchAll`/manual patches are discovered.
-5. **Desktop service stubs** — Steamworks/Galaxy replacement behavior, save paths on `sdmc:`, and filesystem case/path assumptions.
-6. **Content and asset pipeline** — how desktop content files are staged, whether any preprocessing is needed, and how optional Switch glyphs are overlaid.
-7. **SD payload layout and metadata formats** — exact `build-plan.json` / `modlist.json` schemas and final runtime paths.
-8. **Test loop** — emulator setup, hardware test matrix, and automated checks for NRO boot/render/input/audio.
+1. **mono-nx fork/pin** → [`mono-nx.md`](research/mono-nx.md): build image `devkitpro/devkita64:20260219`, ahead-of-time SDK `exelix11/mono-nx` release `rel-3` (SHA-256 pinned in `scripts/common.sh`); terrabuilder-nx used for architectural ideas only (no license — no files copied).
+2. **Mesa/NVK Switch integration** → [`monogame-vulkan.md`](research/monogame-vulkan.md): `danfromtico/mesa-switch` (Mesa 26.3.1 WSI with `VK_NN_vi_surface`) and prebuilt `kkozhelin/turbo-switch-vulkan` v2.0 (`libvulkan.a`); `jhuz0/nvk-switch` 25.0.7 inspected. NeXium does not emulate guest Vulkan/NVK, so NVK validation needs real hardware ([`nexium.md`](research/nexium.md)).
+3. **MonoGame DesktopVK adaptation** → [`monogame-vulkan.md`](research/monogame-vulkan.md): MonoGame `v3.8.6.1` `libmgruntime.a` (SDL2 + Vulkan + FAudio), no-loader `volkInitializeCustom`, SDL2 Vulkan WSI patch, `"mgruntime"` dlshim, MGFX Vulkan shader profile; DesktopGL path is the lower-risk fallback.
+4. **Offline Harmony scope** → [`smapi-aot.md`](research/smapi-aot.md) and `src/StardewMAPI.Nx.Patcher/README.md`: attribute prefix/postfix prototype implemented; transpilers, finalizers, `__state`, dynamic `Patch` calls, and game IL patches are designed but not yet implemented.
+5. **Desktop service stubs** → [`smapi-aot.md`](research/smapi-aot.md): neutralize `LocalMultiplayer`/`KeyboardInput.Initialize`/`Process.Kill`/`Program.get_sdk`/Steamworks/Galaxy/SkiaSharp at the IL level before AOT.
+6. **Content and asset pipeline** → [`switch-assets-input.md`](research/switch-assets-input.md): PC `Content/` is 3,550 XNB v5 files (HiDef+LZX); Switch controller glyphs already exist in `LooseSprites/ControllerMaps.xnb` (Switch band at rows 576–863); `SwitchAssets` tool implements diff/plan/overlay.
+7. **SD payload layout and metadata formats** → [`toolchain-layout.md`](research/toolchain-layout.md) and `scripts/stage_package.sh`: `sdcard/switch/StardewMAPI-nx.nro`, `sdcard/stardew/Content`, `ModsBuiltin.json`, `Mods/`, `metadata/`.
+8. **Test loop** → [`nexium.md`](research/nexium.md): NeXium is positional-only (`nexium.exe <file.nro>`), GUI stays open (kill after), data root isolated via `NEXIUM_DATA_ROOT`, input via `NEXIUM_HID_INJECT`, debug output via `NEXIUM_DIAG=lite` + `NEXIUM_LOG_LEVEL=debug`; no keys/firmware needed for NROs; guest heap capped at 1.5 GiB.
 
 ---
 
 ## 10. Milestones and verification gates
 
-No milestone below is verified yet. Each gate should be checked with concrete commands/output before being marked complete.
+Each gate is checked with concrete commands/output before being marked complete.
 
-| Milestone | Exit criteria (planned) |
-| --- | --- |
-| **Phase 0 — Scaffolding** | Repository, submodule, design/plan, documentation, and notices in place. |
-| **Phase 1 — Host builder MVP** | CLI validates a real Steam game folder and real SMAPI mods; reports dependency order and compatibility analysis; emits a deterministic build plan and `modlist.json`; unit/integration tests cover core flows. |
-| **Phase 2 — Runtime bring-up** | A minimal Mono AOT hello-world NRO boots; a DesktopVK/NVK smoke NRO clears the screen, draws a sprite, reads input, and plays audio; vanilla desktop Stardew reaches the title screen under Mono AOT. |
-| **Phase 3 — Offline SMAPI baking** | A no-JIT SMAPI layer and offline Harmony pipeline build a trivial C# test mod, which loads, logs through SMAPI, and runs without an interpreter; then validate a curated set of real mods. |
-| **Phase 4 — Assets and polish** | Optional user-supplied Switch glyph overlay works; Joy-Con input mapping (and rumble if supported) is validated; packaging, release docs, and CI are in place. |
+| Milestone | Exit criteria | Status |
+| --- | --- | --- |
+| **Phase 0 — Scaffolding** | Repository, submodule, design/plan, documentation, and notices in place. | **Done** — CI green on `main`. |
+| **Phase 1 — Host builder MVP** | CLI validates a real Steam game folder and real SMAPI mods; reports dependency order and compatibility analysis; emits a deterministic build plan and `modlist.json`; unit/integration tests cover core flows. | **Host libraries done** — Core (98 tests), Analyzer (11), Packaging (28), SwitchAssets (61), Patcher (19); CLI commands `doctor`, `game inspect`, `mods inspect`, `plugin list/probe`, `plan`, `build` scaffold; Core/Analyzer integration + `mods validate` + `analyze` in progress. |
+| **Phase 2 — Runtime bring-up** | A minimal Mono AOT hello-world NRO boots; a DesktopVK/NVK smoke NRO clears the screen, draws a sprite, reads input, and plays audio; vanilla desktop Stardew reaches the title screen under Mono AOT. | **In progress** — libnx smoke NRO built (`native/smoke`), toolchain image built, `aot` baseline smoke-tested in the image, research complete; Mono AOT hello-world boot and DesktopVK/NVK bring-up pending. |
+| **Phase 3 — Offline SMAPI baking** | A no-JIT SMAPI layer and offline Harmony pipeline build a trivial C# test mod, which loads, logs through SMAPI, and runs without an interpreter; then validate a curated set of real mods. | **Planned** — Patcher prototype exists (static prefix/postfix); SMAPI no-JIT design in [`smapi-aot.md`](research/smapi-aot.md). |
+| **Phase 4 — Assets and polish** | Optional user-supplied Switch glyph overlay works; Joy-Con input mapping (and rumble if supported) is validated; packaging, release docs, and CI are in place. | **Planned** — `SwitchAssets` diff/overlay tool implemented; input/SDL mapping and rumble research in [`switch-assets-input.md`](research/switch-assets-input.md). |
 
 ---
 
 ## 11. Related documents
 
-- [README](../README.md) — project overview, requirements, and planned CLI.
+- [README](../README.md) — project overview, requirements, and CLI.
 - [System design](superpowers/specs/2026-12-19-stardewmapi-nx-design.md) — approved direction and constraints.
 - [Initial plan](plans/2026-12-19-initial-plan.md) — phase checklist and task breakdown.
 - [Third-party notices](../THIRD_PARTY_NOTICES.md) — component licenses, links, and verification status.
+- Research: [mono-nx](research/mono-nx.md) · [MonoGame Vulkan](research/monogame-vulkan.md) · [SMAPI AOT](research/smapi-aot.md) · [Switch assets & input](research/switch-assets-input.md) · [Switch-Smapi embedded](research/switch-smapi-embedded.md) · [NeXium](research/nexium.md) · [Toolchain layout](research/toolchain-layout.md) · [Smoke NRO](research/smoke-nro.md)
 - [Switch-Smapi](https://github.com/DreadLord025/Switch-Smapi) — embedded plugin upstream repository.

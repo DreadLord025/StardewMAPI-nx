@@ -6,7 +6,7 @@
 
 This file summarizes third-party software that is included in, consumed by, or planned for StardewMAPI-nx. It is a good-faith attribution summary, **not legal advice**, and it does not replace the original license texts. Always verify the license of the exact commit, tag, container image, or binary you use — upstream projects can change their licensing or bundle components under other terms.
 
-> **Early scaffolding notice:** StardewMAPI-nx is in early development. Of the third-party items listed below, only the `Switch-Smapi` submodule is present in this repository today; the remaining components are planned dependencies and are **not yet vendored, built, or linked**. License summaries were checked against upstream license files on 2026-12-19 where available and are marked **to verify** when a pinned revision or license file could not be confirmed.
+> **Status notice (2026-12-19):** the host-side tooling is implemented and consumes a small set of NuGet packages and pinned toolchain artifacts (see below); the `Switch-Smapi` submodule is the only third-party code vendored in this repository. Runtime components (Mono, MonoGame DesktopVK, Mesa NVK, SDL2, FAudio) are **not yet linked into any NRO in this repository**. License summaries were checked against upstream license files on 2026-12-19 where available and are marked **to verify** when a pinned revision or license file could not be confirmed.
 
 ---
 
@@ -26,36 +26,41 @@ No Stardew Valley game files, mod binaries, console keys, or Nintendo assets are
 
 ---
 
-## 2. Planned or optional third-party components
+## 2. Consumed / planned third-party components
 
-The following components are intended to be used by the build toolchain or runtime once implemented. They are **not vendored in this repository at scaffolding time** unless noted.
+The following components are consumed by the build toolchain, host tooling or (future) runtime. They are **not vendored in this repository**; NuGet packages are restored at build time and toolchain binaries run inside a pinned container image.
 
 | Component | Role in StardewMAPI-nx | License status | Upstream / license link |
 | --- | --- | --- | --- |
-| **mono-nx** (exelix11) | Mono runtime port for Switch homebrew; AOT compilation base | **MIT** (verified) | https://github.com/exelix11/mono-nx · https://github.com/exelix11/mono-nx/blob/master/LICENSE |
-| **mono-nx LLVM helpers fork** (pixelomer) | Candidate fork adding LLVM AOT helpers; builds on exelix11/mono-nx | **MIT** (repository license and README checked) — exact fork/pin **to verify** when selected | https://github.com/pixelomer/mono-nx |
+| **mono-nx** (exelix11) | Mono runtime port for Switch homebrew; AOT compilation base (pinned SDK release `rel-3`, SHA-256 verified in `scripts/common.sh`) | **MIT** (verified) | https://github.com/exelix11/mono-nx · https://github.com/exelix11/mono-nx/blob/master/LICENSE |
+| **mono-nx LLVM helpers fork** (pixelomer) | Candidate fork adding LLVM AOT helpers; builds on exelix11/mono-nx (not selected for the baseline) | **MIT** (repository license and README checked) — exact fork/pin **to verify** when selected | https://github.com/pixelomer/mono-nx |
 | **Mono / .NET runtime** (`dotnet/runtime`, plus mono-nx forks) | Managed runtime, base class libraries, Mono AOT compiler | **MIT** for upstream `dotnet/runtime`; fork-specific patches and notices **to verify** at pinned revision | https://github.com/dotnet/runtime/blob/main/LICENSE.TXT |
-| **MonoGame** (DesktopVK backend) | Game framework; DesktopVK provides the Vulkan + SDL2 + FAudio desktop backend that is being adapted for Switch homebrew | **Microsoft Public License (Ms-PL)** (verified for upstream `LICENSE.txt`); some bundled third-party components use other licenses | https://github.com/MonoGame/MonoGame · https://github.com/MonoGame/MonoGame/blob/develop/LICENSE.txt |
+| **MonoGame** (DesktopVK backend) | Game framework; DesktopVK provides the Vulkan + SDL2 + FAudio desktop backend that is being adapted for Switch homebrew (pinned study at `v3.8.6.1`) | **Microsoft Public License (Ms-PL)** (verified for upstream `LICENSE.txt`); some bundled third-party components use other licenses | https://github.com/MonoGame/MonoGame · https://github.com/MonoGame/MonoGame/blob/develop/LICENSE.txt |
 | **Mesa / NVK** | Open-source Vulkan driver stack (`libvulkan.a`, `VK_NN_vi_surface` WSI) for Switch homebrew | **Mesa core: MIT and other permissive licenses**; per-file headers and `docs/license.rst` govern. Exact Switch fork/pin **to verify** | https://www.mesa3d.org/ · https://gitlab.freedesktop.org/mesa/mesa · https://gitlab.freedesktop.org/mesa/mesa/-/blob/main/docs/license.rst |
-| **SDL2** | Window, input, and platform layer used by the DesktopVK backend | **zlib** (verified) | https://github.com/libsdl-org/SDL · https://github.com/libsdl-org/SDL/blob/SDL2/LICENSE.txt |
-| **FAudio** (written `FFAudio` in some early planning notes) | Audio backend used by MonoGame DesktopVK | **zlib** (verified) | https://github.com/FNA-XNA/FAudio · https://github.com/FNA-XNA/FAudio/blob/master/LICENSE |
-| **libnx** | Switch homebrew library: launcher, input, filesystem, services | **ISC** (verified) | https://github.com/switchbrew/libnx · https://github.com/switchbrew/libnx/blob/master/LICENSE.md |
-| **devkitPro / devkitA64 toolchain** | Cross-compilation toolchain (GCC, binutils, newlib, switch-tools, portlibs) run inside Docker or WSL2 | Multiple open-source licenses; **not distributed by this repository** — verify the pinned image and packages | https://devkitpro.org/ |
-| **Harmony** | Harmony patch library used by SMAPI / mods | **MIT** (verified) | https://github.com/pardeike/Harmony · https://github.com/pardeike/Harmony/blob/master/LICENSE |
-| **Mono.Cecil** | Planned IL reader/writer for static analysis and offline Harmony IL rewriting | **MIT** (verified) | https://github.com/jbevain/cecil · https://github.com/jbevain/cecil/blob/master/LICENSE.txt |
+| **SDL2** | Window, input, and platform layer used by the DesktopVK backend (devkitPro portlib `switch-sdl2` 2.28.5; a Vulkan WSI patch is planned) | **zlib** (verified) | https://github.com/libsdl-org/SDL · https://github.com/libsdl-org/SDL/blob/SDL2/LICENSE.txt |
+| **FAudio** | Audio backend used by MonoGame DesktopVK | **zlib** (verified) | https://github.com/FNA-XNA/FAudio · https://github.com/FNA-XNA/FAudio/blob/master/LICENSE |
+| **libnx** | Switch homebrew library: launcher, input, filesystem, services (4.12.0 in the pinned image) | **ISC** (verified) | https://github.com/switchbrew/libnx · https://github.com/switchbrew/libnx/blob/master/LICENSE.md |
+| **devkitPro / devkitA64 toolchain** | Cross-compilation toolchain (GCC, binutils, newlib, switch-tools, portlibs: SDL2, openal-soft, switch-mesa, freetype, expat, zlib, zstd, libdrm_nouveau) run inside Docker or WSL2; **not distributed by this repository** — verify the pinned image and packages | Multiple open-source licenses | https://devkitpro.org/ |
+| **Harmony** | Harmony patch library used by SMAPI / mods (`Lib.Harmony.Ref` 2.3.3 in tests) | **MIT** (verified) | https://github.com/pardeike/Harmony · https://github.com/pardeike/Harmony/blob/master/LICENSE |
+| **Mono.Cecil** | IL reader/writer for static analysis and offline Harmony IL rewriting (NuGet 0.11.6) | **MIT** (verified) | https://github.com/jbevain/cecil · https://github.com/jbevain/cecil/blob/master/LICENSE.txt |
 | **Newtonsoft.Json** | JSON parsing/serialization in Switch-Smapi tooling | **MIT** (verified) | https://github.com/JamesNK/Newtonsoft.Json · https://github.com/JamesNK/Newtonsoft.Json/blob/master/LICENSE.md |
-| **.NET 11 SDK** | Host SDK used to build the C# CLI and libraries | **MIT** for the upstream SDK/runtime; packaged components may carry other licenses — verify before redistribution | https://github.com/dotnet/runtime/blob/main/LICENSE.TXT |
-| **terrabuilder-nx** | Reference / prior art for a Mono AOT Switch homebrew build pipeline; **not vendored** | **To verify** — no root `LICENSE` file was found; upstream contains `licenses/` and `THIRD_PARTY_NOTICES.md` | https://github.com/JohnUzoka/terrabuilder-nx |
+| **.NET SDKs** | Host SDKs used to build the C# CLI/libraries (.NET 11.0.101) and ILLink inside the toolchain image (.NET 9.0.102) | **MIT** for the upstream SDK/runtime; packaged components may carry other licenses — verify before redistribution | https://github.com/dotnet/runtime/blob/main/LICENSE.TXT |
+| **xUnit** (`xunit` 2.9.3, `xunit.runner.visualstudio` 3.1.5) | Test framework for Core/Analyzer/Packaging/SwitchAssets tests | **Apache-2.0** | https://github.com/xunit/xunit · https://github.com/xunit/xunit/blob/main/license.txt |
+| **NUnit** (`NUnit` 4.4.0, `NUnit3TestAdapter` 6.0.1) | Test framework for Patcher tests | **MIT** | https://github.com/nunit/nunit · https://github.com/nunit/nunit/blob/master/LICENSE.txt |
+| **Microsoft.NET.Test.Sdk** (18.13.0 / 17.13.0) | Test host for xUnit/NUnit projects | **MIT** | https://github.com/microsoft/vstest · https://github.com/microsoft/vstest/blob/main/LICENSE.txt |
+| **NeXium** | Open-source Nintendo Switch emulator used only as the local test loop for homebrew NROs (not redistributed, not linked) | **MIT** (verified `LICENSE` in the release folder); bundles FFmpeg 9.0.1 under **LGPL-2.1-or-later** as a separate program | https://github.com/nexium-emu/nexium |
+| **terrabuilder-nx** | Reference / prior art for a Mono AOT Switch homebrew build pipeline; **not vendored** — architecture and ideas only, no files copied | **No root `LICENSE` file** (upstream contains `licenses/` and `THIRD_PARTY_NOTICES.md`) | https://github.com/JohnUzoka/terrabuilder-nx |
 
 ### Switch-specific NVK/Mesa integration forks (candidates, not selected)
 
-The Mesa/NVK Switch port is not yet pinned. Candidate public projects reviewed during research include:
+The Mesa/NVK Switch port is not yet pinned into the repository. Candidate public projects reviewed during research include:
 
 | Project | License status |
 | --- | --- |
 | [PalindromicBreadLoaf/nxvk](https://github.com/PalindromicBreadLoaf/nxvk) | **To verify** at the pinned commit (no SPDX license detected from repository metadata during review; inspect the Mesa fork's `LICENSE` / `licenses/` and file headers). |
-| [danfromtico/mesa-switch](https://github.com/danfromtico/mesa-switch) | **To verify** at the pinned commit (no SPDX license detected from repository metadata during review; inspect `LICENSE` / file headers and any bundled components). |
+| [danfromtico/mesa-switch](https://github.com/danfromtico/mesa-switch) | **To verify** at the pinned commit (no SPDX license detected from repository metadata during review; inspect `LICENSE` / file headers and any bundled components). Provides the `VK_NN_vi_surface` WSI (Mesa 26.3.1) studied in `docs/research/monogame-vulkan.md`. |
 | [jhuz0/nvk-switch](https://github.com/jhuz0/nvk-switch) | Packaging scripts: **MIT**; `NOTICE.md` states the bundled archive builds Mesa/NVK under MIT and other permissive licenses; exact upstream revisions and attribution requirements **to verify** before use. |
+| [kkozhelin/turbo-switch-vulkan](https://github.com/kkozhelin/turbo-switch-vulkan) | **MIT** (verified `LICENSE`, Copyright (c) 2026 kkozhelin); bundles its own `THIRD_PARTY_NOTICES.md` for the Mesa/NVK build — review it before redistributing `libvulkan.a`. |
 
 If any of these projects is adopted, carry its `NOTICE`/license files into binary distributions and review any additional restrictions (for example, copyleft terms on build tooling or bundled components).
 
