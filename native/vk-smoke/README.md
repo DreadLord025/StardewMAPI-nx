@@ -71,6 +71,10 @@ Research notes, verification output and the NeXium run log are in
     pass/render semaphores; `VK_SUBOPTIMAL_KHR` continues.
 11. Wait idle, destroy everything in reverse order, restore the console, print
     the PASS summary, then exit with `__nx_applet_exit_mode = 1; exit(0);` —
+    (log lines during the swapchain phase go only to `svcOutputDebugString` and
+    `sdmc:/vk-smoke.log`: `stdout` must not be used after `consoleExit(NULL)` —
+    see `docs/research/vk-smoke-nro.md` §4.2.1 for the hardware crash this
+    caused),
     libnx sends the applet-exit IPC and calls `svcExitProcess`. This is the
     hardware-verified clean exit (a bare `svcExitProcess()` shows "The software
     was closed because an error occurred" on hardware; see
@@ -175,9 +179,16 @@ exact environment/cleanup procedure (isolated `NEXIUM_DATA_ROOT`,
 ## Switch hardware test
 
 Target used for the plan: Switch V2 (Mariko), HOS 23.6.0, UltraNX 3.1 R4.
-**Pending hardware run** — `vk-smoke.nro` (15,114,296 B, SHA-256
-`9717e31d…c925`) is on the SD card at `/switch/StardewMAPI-nx/vk-smoke.nro`
-(copied via MTP on 2026-12-19).
+**First hardware run crashed and was fixed** — the original applet-exit build
+(`9717e31d…c925`) data-aborted on Switch V2 in libnx `ConsoleSwRenderer_drawChar`
+because `smoke_write()` kept writing to `stdout` after `consoleExit(NULL)` (the
+console framebuffer was already released; NeXium tolerated it). `smoke_write()`
+now writes to the console/screen only while `g_console_active` is true and uses
+`svcOutputDebugString` + `sdmc:/vk-smoke.log` while the swapchain owns the
+`NWindow` (details and crash-report excerpt in `docs/research/vk-smoke-nro.md`
+§4.2.1). The fixed NRO (15,114,296 B, SHA-256 `5701cad1…1488`) is on the SD
+card at `/switch/StardewMAPI-nx/vk-smoke.nro` (copied via MTP, old log removed);
+**re-run on hardware pending**.
 
 1. Build on the PC: `bash native/vk-smoke/build.sh`.
 2. Copy **only** `native/vk-smoke/out/vk-smoke.nro` to the SD card as

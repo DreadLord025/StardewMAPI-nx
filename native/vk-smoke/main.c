@@ -113,11 +113,18 @@ static void smoke_write(const char *text)
     /* NeXium (NEXIUM_DIAG=lite + debug log level) and debuggers. */
     svcOutputDebugString(text, len);
 
-    /* libnx console screen, or the nxlink socket when stdout is redirected. */
-    fputs(text, stdout);
-    fflush(stdout);
-    if (g_console_active)
+    /* libnx console screen (or the nxlink socket when stdout is redirected).
+     * Only write while the console is alive: after consoleExit(NULL) the
+     * stdout devoptab still points at the libnx console renderer, whose
+     * framebuffer was released (ConsoleSwRenderer_drawChar writes through a
+     * NULL framebuffer pointer -> Data Abort on real hardware, crash report
+     * 0x4A8 for 010000000000100d in atmosphere/crash_reports/). NeXium
+     * tolerated the write, so this only reproduced on Switch. */
+    if (g_console_active) {
+        fputs(text, stdout);
+        fflush(stdout);
         consoleUpdate(NULL);
+    }
 
     /* SD-card trace file so hardware runs without a PC still leave a log. */
     FILE *f = fopen(TRACE_PATH, "a");

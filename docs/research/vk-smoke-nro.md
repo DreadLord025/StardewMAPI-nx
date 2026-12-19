@@ -1,7 +1,7 @@
 # Vulkan (NVK) smoke-test NRO — build, NeXium boot, hardware test (Phase 2, item 2)
 
 **Date:** 2026-12-19
-**status: NRO built, structurally verified, and booted to PASS in NeXium 0.1.0** (300 frames presented; the final build uses the hardware-safe applet exit, see the §4.1 update); **runtime on Switch hardware is pending** — `vk-smoke.nro` (15,114,296 B) is on the SD card at `/switch/StardewMAPI-nx/vk-smoke.nro` for a Switch V2 (Mariko, HOS 23.6.0, UltraNX 3.1 R4) test (steps in §4.2).
+**status: NRO built, structurally verified, and booted to PASS in NeXium 0.1.0** (300 frames presented; hardware-safe applet exit, see the §4.1 update); **first hardware run on Switch V2 (Mariko, HOS 23.6.0, UltraNX 3.1 R4) crashed and was diagnosed/fixed** — see §4.2.1 (Data Abort in libnx `ConsoleSwRenderer_drawChar` because `smoke_write` kept writing to `stdout` after `consoleExit(NULL)`; `smoke_write` now gates stdout on `g_console_active`). The fixed NRO (SHA-256 `5701cad1…1488`) is on the SD card at `/switch/StardewMAPI-nx/vk-smoke.nro`; **re-run on hardware pending**.
 
 ---
 
@@ -11,8 +11,8 @@
 |---|---|
 | Output | `native/vk-smoke/out/vk-smoke.nro` (git-ignored) |
 | NRO size | **15,114,296 bytes** (14.4 MiB) |
-| NRO SHA-256 | `9717e31d3b338aaa613ff53f45efe0efc0ac0e621af1922bf8d60832dbd3c925` (final build, applet exit; first NeXium-PASS build was `d127c341…f797`) |
-| ELF | `native/vk-smoke/build/vk-smoke.elf`, 29,549,408 bytes, SHA-256 `007c0c8145898304094c84cd428b3810b662d3f3c879e2699c43689257a3151e` |
+| NRO SHA-256 | `5701cad1d11e846c5aca69d63ae30751251e72a59e66c70ff9c4b31a50b71488` (final build: applet exit + stdout-after-consoleExit fix; earlier builds `d127c341…f797` = first NeXium PASS, `9717e31d…c925` = applet-exit build that crashed on hardware, see §4.2.1) |
+| ELF | `native/vk-smoke/build/vk-smoke.elf`, 29,549,408 bytes, SHA-256 `71f84d58dda782bbf6ff744d5a2103aa2f4cb476dcc7fcb42e7287c0e5701461` |
 | ELF size (`aarch64-none-elf-size`) | text 14,680,154 / data 411,280 / bss 32,408 (dec 15,123,842) |
 | NACP | 16,384 bytes: title `StardewMAPI-nx Vulkan Smoke`, author `StardewMAPI-nx`, version `1.0.0` |
 | Header layout | bytes `20 00 00 14 f0 00 00 00` at 0x0, ASCII `HOMEBREW` at **0x8**, `NRO0` at **0x10** (identical wrapper to `native/smoke`; NeXium: `Detected homebrew wrapper, NRO body starts at offset 16`, `magic=0x304f524e, version=0, size=15097856, file_offset=16`) |
@@ -295,8 +295,7 @@ first PASS build, which ended with a bare `svcExitProcess()`. Hardware testing o
 `native/hello` showed that a bare `svcExitProcess()` makes HOS show "The software
 was closed because an error occurred" (`docs/research/hello-aot-nro.md` §4.3),
 so `main.c` now ends with `__nx_applet_exit_mode = 1; exit(0);` (libnx applet
-exit + `svcExitProcess`). The rebuilt NRO (SHA-256 `9717e31d…c925`) was
-re-verified in NeXium 0.1.0: identical `PASS` line after 300 frames, followed by
+exit + `svcExitProcess`). The rebuilt NRO was re-verified in NeXium 0.1.0: identical `PASS` line after 300 frames, followed by
 `[vk-smoke] exiting via applet exit (ok=1)`. NeXium acknowledges the applet exit
 but never terminates the guest (it sleeps in `_appletInfiniteSleepLoop`), so the
 emulator process was killed after `PASS`; `Process exited` / `Emulation complete`
@@ -330,7 +329,7 @@ hbmenu in full-memory/title-takeover mode and report the result; the trace is in
 
 1. Build on the PC: `bash native/vk-smoke/build.sh` (output
    `native/vk-smoke/out/vk-smoke.nro`, 15,114,296 bytes, SHA-256
-   `9717e31d…c925`).
+   `5701cad1…1488`).
 2. Copy **only** `vk-smoke.nro` to the SD card: `/switch/StardewMAPI-nx/vk-smoke.nro`
    (done via MTP).
 3. Launch from hbmenu in **full-memory / title-takeover mode** (hold **R**
@@ -370,6 +369,71 @@ hbmenu in full-memory/title-takeover mode and report the result; the trace is in
 
 ---
 
+### 4.2.1 First hardware run — crash and fix (2026-12-19)
+
+The first hardware launch (`vk-smoke.nro`, SHA-256 `9717e31d…c925`) crashed on
+Switch V2 (Mariko, HOS 23.6.0, UltraNX 3.1 R4):
+
+- launched from the album applet (hbmenu applet mode): kernel fatal screen
+  `Error Code: 2168-0002 (0x4a8)`, `Program: 010000000000100D` (hbmenu/hbloader
+  process that hosts the NRO), console rebooted;
+- launched via title takeover (game + R, application mode): "The software was
+  closed because an error occurred".
+
+`sd:/vk-smoke.log` ended at:
+
+```text
+[vk-smoke] device + queue created
+[vk-smoke] releasing libnx console so the WSI can own the default NWindow
+```
+
+so the crash was in the first `smoke_log()` inside `create_swapchain_objects()`
+(`surface caps: ...`). Atmosphere wrote two crash reports on the SD card:
+`atmosphere/crash_reports/01797710820_010000000000100d.log` and
+`01797710885_010000000000100d.log`:
+
+```text
+Atmosphere Crash Report (v1.7):
+Result:                          0x4A8 (2168-0002)
+Process Name:                    hbloader
+Program ID:                      010000000000100d
+Exception Info:
+    Type:                        Data Abort
+    Address:                     0000000000000000
+    PC:                          00000028f0b70380 (vk-smoke + 0x500380)
+Stack Trace:
+    ReturnAddress[00]:           vk-smoke + 0x4ff1e8  -> consolePrintChar      (console.c:744)
+    ...                          (0x4ff2ec -> console.c:700, 0x52d0d8 -> _write_r)
+                                 0x520004 -> smoke_write (main.c:118)
+                                 0x529f50 -> create_swapchain_objects (main.c:547)
+                                 0x520004/0x9a390 -> main (main.c:1159)
+```
+
+`aarch64-none-elf-addr2line` resolves `vk-smoke + 0x500380` to
+`ConsoleSwRenderer_drawChar` (`libnx-4.12.0/nx/source/runtime/devices/console_sw.c:161`,
+`strh w1, [x10, w4, uxtw #1]` with `X10 = 0`).
+
+**Cause:** `main.c` releases the libnx console (`consoleExit(NULL)`) so the NVK
+WSI can own the default `NWindow`, then keeps logging through `smoke_log()`.
+`smoke_write()` always did `fputs(text, stdout)` — but `stdout` still points at
+the libnx console devoptab, whose framebuffer was closed by `consoleExit`, so
+the write dereferences a NULL framebuffer pointer. NeXium tolerated the stale
+console write (its memory stayed mapped), which is why this only showed up on
+real hardware. The kernel fatal screen in applet mode is the same Data Abort in
+the hbmenu/hbloader process (`010000000000100d`), because NROs run inside that
+process.
+
+**Fix:** `smoke_write()` now writes to `stdout`/`consoleUpdate()` only while
+`g_console_active` is true; `svcOutputDebugString` and the `sdmc:/vk-smoke.log`
+trace (independent of the console) keep receiving every line while the
+swapchain owns the window. Rebuilt NRO: 15,114,296 B, SHA-256
+`5701cad1d11e846c5aca69d63ae30751251e72a59e66c70ff9c4b31a50b71488`; re-verified
+in NeXium 0.1.0 (300 frames, `PASS`, `exiting via applet exit (ok=1)`), copied
+to `/switch/StardewMAPI-nx/vk-smoke.nro` via MTP (old log removed), **hardware
+re-run pending**. Note: `ConsoleSwRenderer_drawChar` also implies that any
+future MonoGame DesktopVK NRO must not use the libnx console/`printf` while the
+WSI owns the `NWindow` (log to svc/nxlink socket/SD file instead).
+
 ## 5. Obstacles discovered (and how the code handles them)
 
 1. **libnx console vs WSI on the default `NWindow`** — libnx's console renderer
@@ -406,7 +470,13 @@ hbmenu in full-memory/title-takeover mode and report the result; the trace is in
    COLOR_ATTACHMENT, INPUT_ATTACHMENT), identity transform, `maxExtent 16384²`.
    MonoGame's requested swapchain configuration is accepted unchanged
    (`usage = 0x13`, `minImageCount = 3`, FIFO, RGBA8 UNORM).
-6. **Exit path** — the final build sets `__nx_applet_exit_mode = 1` and calls
+6. **Stdout after `consoleExit()` (hardware crash, fixed §4.2.1)** — `smoke_write()`
+   must not touch `stdout` while `g_console_active == false`: the libnx console
+   devoptab points at a released framebuffer and `ConsoleSwRenderer_drawChar`
+   data-aborts on hardware (NeXium tolerated it). Logs use
+   `svcOutputDebugString` + the SD trace file while the swapchain owns the
+   `NWindow`.
+7. **Exit path** — the final build sets `__nx_applet_exit_mode = 1` and calls
    `exit(0)` after cleanup, matching the hardware-verified exit of `native/hello`
    (`docs/research/hello-aot-nro.md` §4.3): libnx sends the applet-exit IPC and
    then calls `svcExitProcess`, so hbmenu/OS closes the applet without an error
