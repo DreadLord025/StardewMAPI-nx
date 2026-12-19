@@ -16,7 +16,7 @@
 </div>
 
 > [!IMPORTANT]
-> **早期预览——主机端工具已实现，运行时启动仍在进行中。** 解决方案构建 0 警告，**255 项测试全部通过**：`Core`（98）、`Analyzer`（11）、`Packaging`（29）、`SwitchAssets`（61）、`Patcher` 原型（19）与 `stardewmapi-nx` CLI（37）。主机端命令（`doctor`、`game inspect`、`mods inspect`、`mods validate`、`analyze`、`plugin list|probe`、`plan`、`build` 脚手架、`version`）均可运行。**Mono AOT hello-world NRO**（`native/hello`）已构建，并已在 NeXium 以及真实 Switch V2（Mariko，HOS 23.6.0，UltraNX 3.1 R4）上以 `MONO_AOT_MODE_FULL` 验证启动。**原生 Vulkan NVK smoke NRO**（`native/vk-smoke`，`VK_NN_vi_surface`，1280×720 RGBA8，FIFO，3 张交换链图像）在 NeXium 以及**真实 Switch V2** 上呈现 300 帧并通过 PASS（硬件验证：干净返回 hbmenu）。MonoGame DesktopVK / NVK 渲染器、Stardew AOT 构建与实际 Stardew NRO 生成**尚未完成**：`build` 目前只生成构建计划和阶段脚本骨架，尚不能生成可玩的 NRO。
+> **早期预览——主机端工具已实现，运行时启动仍在进行中。** 解决方案构建 0 警告，**271 项测试全部通过**：`Core`（98）、`Analyzer`（11）、`Packaging`（29）、`SwitchAssets`（61）、`Patcher` 原型（19）与 `stardewmapi-nx` CLI（53）。主机端命令（`doctor`、`game inspect`、`mods inspect`、`mods validate`、`analyze`、`plugin list|probe`、`plan`、`build` 脚手架、`version`）均可运行。**Mono AOT hello-world NRO**（`native/hello`）已构建，并已在 NeXium 以及真实 Switch V2（Mariko，HOS 23.6.0，UltraNX 3.1 R4）上以 `MONO_AOT_MODE_FULL` 验证启动。**原生 Vulkan NVK smoke NRO**（`native/vk-smoke`，`VK_NN_vi_surface`，1280×720 RGBA8，FIFO，3 张交换链图像）在 NeXium 以及**真实 Switch V2** 上呈现 300 帧并通过 PASS（硬件验证：干净返回 hbmenu）。MonoGame DesktopVK / NVK 渲染器、Stardew AOT 构建与实际 Stardew NRO 生成**尚未完成**：`build` 目前只生成构建计划和阶段脚本骨架，尚不能生成可玩的 NRO。
 
 ---
 
@@ -69,7 +69,7 @@
 | **3 —— 离线 SMAPI 烘焙** | 无 JIT 的 SMAPI 层、离线 Harmony 补丁应用、测试 Mod | 计划中 / 已有原型 |
 | **4 —— 资源与打磨** | 可选 Switch 按键图标覆盖、输入映射、打包、CI、真机验证 | 计划中 |
 
-**当前已有：** .NET 11 解决方案，包含 `StardewMAPI.Nx.Core`（98 项测试）、`Analyzer`（11）、`Packaging`（29）、`SwitchAssets`（61）、`Patcher` 原型（19）、插件与 37 项测试的 `stardewmapi-nx` CLI（`doctor`、`game inspect`、`mods inspect`、`mods validate`、`analyze`、`plugin list|probe`、`plan`、`build` 脚手架、`version`）、可构建的 libnx smoke NRO、已在 NeXium 和真实 Switch V2（Mariko，HOS 23.6.0，UltraNX 3.1 R4）上验证启动的 Mono AOT hello-world NRO（`native/hello`，61.5 MB，无 JIT/解释器）、在 NeXium 与真实 Switch V2 硬件上通过 PASS 的原生 Vulkan NVK smoke NRO（`native/vk-smoke`，`VK_NN_vi_surface`，300 帧）、`docs/research/` 调研报告、CI 与 `Switch-Smapi` 子模块。**尚未完成：** 可用的 Mono AOT/LLVM + MonoGame DesktopVK/NVK Stardew 管线与可启动的 Stardew NRO。参见[初始计划](docs/plans/2026-12-19-initial-plan.md)。
+**当前已有：** .NET 11 解决方案，包含 `StardewMAPI.Nx.Core`（98 项测试）、`Analyzer`（11）、`Packaging`（29）、`SwitchAssets`（61）、`Patcher` 原型（19）、插件与 53 项测试的 `stardewmapi-nx` CLI（`doctor`、`game inspect`、`mods inspect`、`mods validate`、`analyze`、`plugin list|probe`、`plan`、`build` 脚手架、`version`）、可构建的 libnx smoke NRO、已在 NeXium 和真实 Switch V2（Mariko，HOS 23.6.0，UltraNX 3.1 R4）上验证启动的 Mono AOT hello-world NRO（`native/hello`，61.5 MB，无 JIT/解释器）、在 NeXium 与真实 Switch V2 硬件上通过 PASS 的原生 Vulkan NVK smoke NRO（`native/vk-smoke`，`VK_NN_vi_surface`，300 帧）、`docs/research/` 调研报告、CI 与 `Switch-Smapi` 子模块。**尚未完成：** 可用的 Mono AOT/LLVM + MonoGame DesktopVK/NVK Stardew 管线与可启动的 Stardew NRO。参见[初始计划](docs/plans/2026-12-19-initial-plan.md)。
 
 ---
 
@@ -170,14 +170,14 @@ stardewmapi-nx build --game "<Stardew-Valley-路径>" --mods "<Mods-路径>" --o
 
 | 命令 | 用途 | 状态 |
 | --- | --- | --- |
-| `doctor` | 检查 .NET、Docker/WSL2、子模块、可选游戏路径 | 已实现 |
+| `doctor` | 检查 .NET、Docker/WSL2、固定工具链镜像、规范阶段脚本、子模块、NeXium 模拟器、原生测试 NRO、mtp-tool、可选游戏路径 | 已实现 |
 | `game inspect` / `inspect` | 验证桌面游戏目录、版本与文件；扫描 Mod 清单（Core `StardewNxInspector`） | 已实现 |
 | `mods inspect` | 扫描 Mod 根目录中的 `manifest.json`，统计 Mod/内容包（Core `ModDiscovery`） | 已实现 |
 | `mods validate` | 解析 Mod 依赖图：缺失必需依赖、版本不匹配、循环、警告；可选分析 | 已实现 |
 | `analyze` | Mod DLL 的 Cecil 静态分析：Harmony 使用、动态代码、P/Invoke、不支持的桌面 API、兼容性等级（JSON 报告） | 已实现 |
 | `plugin list` / `plugin probe` | 查看并探测内置 `Switch-Smapi` 内嵌插件 | 已实现 |
 | `plan` | 包含 Core 依赖解析与 Analyzer 摘要的只读构建计划（`--json`） | 已实现 |
-| `build` | 生成 `build-plan.json`（含 Mod/分析摘要）、阶段脚本（`prepare/patch/aot/link/package`）与输出骨架；完整 AOT/link 阶段通过 `scripts/` 接入 | 脚手架已实现；AOT/link 阶段进行中 |
+| `build` | 生成 `build-plan.json`（Mod/分析摘要、`--workdir`、`--overlay`、`--zip`、Patcher DLL）以及调用规范 `scripts/stage_{prepare,patch,aot,link,package}.sh` 的薄包装 `stages/*.sh` | 脚手架已实现；AOT/link 阶段进行中 |
 | `version`, `help` | 版本与帮助（包含 Core/Analyzer 库版本） | 已实现 |
 
 Mod 在构建时烘焙：更改 Mod 集合必须重新生成 NRO。

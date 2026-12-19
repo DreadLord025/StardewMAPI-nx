@@ -16,7 +16,7 @@
 </div>
 
 > [!IMPORTANT]
-> **Ранняя предварительная версия — хостовые инструменты реализованы, bring-up рантайма в процессе.** Solution собирается без предупреждений, **255 проходящих тестов** в `Core` (98), `Analyzer` (11), `Packaging` (29), `SwitchAssets` (61), прототипе `Patcher` (19) и CLI `stardewmapi-nx` (37). Хостовые команды (`doctor`, `game inspect`, `mods inspect`, `mods validate`, `analyze`, `plugin list|probe`, `plan`, `build`-каркас, `version`) работают. **Mono AOT hello-world NRO** (`native/hello`) собран и проверен запуском в NeXium в режиме `MONO_AOT_MODE_FULL` и на реальной Switch V2 (Mariko, HOS 23.6.0, UltraNX 3.1 R4). **Сырой Vulkan NVK smoke NRO** (`native/vk-smoke`, `VK_NN_vi_surface`, 1280×720 RGBA8, FIFO, 3 образа swapchain) выдаёт 300 кадров и проходит PASS в NeXium и **на реальной Switch V2** (проверено на железе: чистый возврат в hbmenu). Рендерер MonoGame DesktopVK / NVK, AOT-сборка Stardew и генерация реального Stardew-NRO **ещё не завершены**: команда `build` пока создаёт план сборки и заготовки stage-скриптов, а не играбельный NRO.
+> **Ранняя предварительная версия — хостовые инструменты реализованы, bring-up рантайма в процессе.** Solution собирается без предупреждений, **271 проходящий тест** в `Core` (98), `Analyzer` (11), `Packaging` (29), `SwitchAssets` (61), прототипе `Patcher` (19) и CLI `stardewmapi-nx` (53). Хостовые команды (`doctor`, `game inspect`, `mods inspect`, `mods validate`, `analyze`, `plugin list|probe`, `plan`, `build`-каркас, `version`) работают. **Mono AOT hello-world NRO** (`native/hello`) собран и проверен запуском в NeXium в режиме `MONO_AOT_MODE_FULL` и на реальной Switch V2 (Mariko, HOS 23.6.0, UltraNX 3.1 R4). **Сырой Vulkan NVK smoke NRO** (`native/vk-smoke`, `VK_NN_vi_surface`, 1280×720 RGBA8, FIFO, 3 образа swapchain) выдаёт 300 кадров и проходит PASS в NeXium и **на реальной Switch V2** (проверено на железе: чистый возврат в hbmenu). Рендерер MonoGame DesktopVK / NVK, AOT-сборка Stardew и генерация реального Stardew-NRO **ещё не завершены**: команда `build` пока создаёт план сборки и заготовки stage-скриптов, а не играбельный NRO.
 
 ---
 
@@ -69,7 +69,7 @@
 | **3 — Оффлайн-запекание SMAPI** | SMAPI без JIT, оффлайн-применение Harmony-патчей, тестовые моды | Запланировано / есть прототипы |
 | **4 — Ассеты и полировка** | Опциональный overlay Switch-глифов, маппинг ввода, упаковка, CI, проверка на железе | Запланировано |
 
-**Что уже есть:** решение .NET 11 с `StardewMAPI.Nx.Core` (98 тестов), `Analyzer` (11), `Packaging` (29), `SwitchAssets` (61), прототипом `Patcher` (19), плагинами и CLI `stardewmapi-nx` с 37 тестами (`doctor`, `game inspect`, `mods inspect`, `mods validate`, `analyze`, `plugin list|probe`, `plan`, `build`-каркас, `version`), собираемый libnx smoke NRO, Mono AOT hello-world NRO (проверен запуск в NeXium и на реальной Switch V2 — Mariko, HOS 23.6.0, UltraNX 3.1 R4; `native/hello`, 61.5 МБ, без JIT/интерпретатора), сырой Vulkan NVK smoke NRO (`native/vk-smoke`, `VK_NN_vi_surface`, 300 кадров) проходит в NeXium и проверен на реальном железе Switch V2, исследования в `docs/research/`, CI и submodule `Switch-Smapi`. **Чего ещё нет:** рабочего конвейера Mono AOT/LLVM + MonoGame DesktopVK/NVK для Stardew и загружаемого Stardew-NRO. См. [начальный план](docs/plans/2026-12-19-initial-plan.md).
+**Что уже есть:** решение .NET 11 с `StardewMAPI.Nx.Core` (98 тестов), `Analyzer` (11), `Packaging` (29), `SwitchAssets` (61), прототипом `Patcher` (19), плагинами и CLI `stardewmapi-nx` с 53 тестами (`doctor`, `game inspect`, `mods inspect`, `mods validate`, `analyze`, `plugin list|probe`, `plan`, `build`-каркас, `version`), собираемый libnx smoke NRO, Mono AOT hello-world NRO (проверен запуск в NeXium и на реальной Switch V2 — Mariko, HOS 23.6.0, UltraNX 3.1 R4; `native/hello`, 61.5 МБ, без JIT/интерпретатора), сырой Vulkan NVK smoke NRO (`native/vk-smoke`, `VK_NN_vi_surface`, 300 кадров) проходит в NeXium и проверен на реальном железе Switch V2, исследования в `docs/research/`, CI и submodule `Switch-Smapi`. **Чего ещё нет:** рабочего конвейера Mono AOT/LLVM + MonoGame DesktopVK/NVK для Stardew и загружаемого Stardew-NRO. См. [начальный план](docs/plans/2026-12-19-initial-plan.md).
 
 ---
 
@@ -170,14 +170,14 @@ stardewmapi-nx build --game "<путь-к-Stardew-Valley>" --mods "<путь-к-
 
 | Команда | Назначение | Статус |
 | --- | --- | --- |
-| `doctor` | Проверка .NET, Docker/WSL2, submodule, опционального пути к игре | Реализовано |
+| `doctor` | Проверка .NET, Docker/WSL2, закреплённых образов тулчейна, канонических stage-скриптов, submodule, эмулятора NeXium, тестовых NRO, mtp-tool, опционального пути к игре | Реализовано |
 | `game inspect` / `inspect` | Валидация десктопной папки игры, версии и файлов; скан манифестов модов (Core `StardewNxInspector`) | Реализовано |
 | `mods inspect` | Скан корней модов на `manifest.json`, подсчёт модов/контент-паков (Core `ModDiscovery`) | Реализовано |
 | `mods validate` | Разрешение графа зависимостей модов: отсутствующие обязательные зависимости, несовпадения версий, циклы, предупреждения; опциональный анализ | Реализовано |
 | `analyze` | Статический Cecil-анализ DLL модов: Harmony, динамический код, P/Invoke, неподдерживаемые десктопные API, уровень совместимости (JSON-отчёт) | Реализовано |
 | `plugin list` / `plugin probe` | Просмотр и проба встроенного embedded-плагина `Switch-Smapi` | Реализовано |
 | `plan` | Read-only план сборки с разрешением зависимостей (Core) и сводкой анализа (Analyzer) (`--json`) | Реализовано |
-| `build` | Генерация `build-plan.json` (со сводкой модов/анализа), stage-скриптов (`prepare/patch/aot/link/package`) и каркаса output; полные AOT/link-стадии подключаются через скрипты в `scripts/` | Каркас реализован; стадии AOT/link в процессе |
+| `build` | Генерация `build-plan.json` (сводка модов/анализа, `--workdir`, `--overlay`, `--zip`, путь к Patcher DLL) и тонких обёрток `stages/*.sh`, вызывающих канонические `scripts/stage_{prepare,patch,aot,link,package}.sh` | Каркас реализован; стадии AOT/link в процессе |
 | `version`, `help` | Версия и справка (включая версии библиотек Core/Analyzer) | Реализовано |
 
 Моды вшиваются на этапе сборки: изменение набора модов всегда означает сборку нового NRO.

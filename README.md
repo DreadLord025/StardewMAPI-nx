@@ -16,7 +16,7 @@
 </div>
 
 > [!IMPORTANT]
-> **Early preview — host tooling implemented; runtime bring-up in progress.** The solution builds with 0 warnings and **255 passing tests** across `Core` (98), `Analyzer` (11), `Packaging` (29), `SwitchAssets` (61), `Patcher` prototype (19) and the `stardewmapi-nx` CLI (37). Host-side commands (`doctor`, `game inspect`, `mods inspect`, `mods validate`, `analyze`, `plugin list|probe`, `plan`, `build` scaffold, `version`) work. The **Mono AOT hello-world NRO** (`native/hello`) is built and verified booting in NeXium under `MONO_AOT_MODE_FULL` and on a real Switch V2 (Mariko, HOS 23.6.0, UltraNX 3.1 R4). The **raw Vulkan NVK smoke NRO** (`native/vk-smoke`, `VK_NN_vi_surface`, 1280×720 RGBA8, FIFO, 3 swapchain images) presents 300 frames and PASSes in NeXium and **on a real Switch V2** (verified on hardware: clean return to hbmenu). The MonoGame DesktopVK / NVK renderer, the Stardew AOT build and real Stardew NRO generation are **not finished yet**; full `build` currently generates a build plan and stage skeletons, not a playable NRO.
+> **Early preview — host tooling implemented; runtime bring-up in progress.** The solution builds with 0 warnings and **271 passing tests** across `Core` (98), `Analyzer` (11), `Packaging` (29), `SwitchAssets` (61), `Patcher` prototype (19) and the `stardewmapi-nx` CLI (53). Host-side commands (`doctor`, `game inspect`, `mods inspect`, `mods validate`, `analyze`, `plugin list|probe`, `plan`, `build` scaffold, `version`) work. The **Mono AOT hello-world NRO** (`native/hello`) is built and verified booting in NeXium under `MONO_AOT_MODE_FULL` and on a real Switch V2 (Mariko, HOS 23.6.0, UltraNX 3.1 R4). The **raw Vulkan NVK smoke NRO** (`native/vk-smoke`, `VK_NN_vi_surface`, 1280×720 RGBA8, FIFO, 3 swapchain images) presents 300 frames and PASSes in NeXium and **on a real Switch V2** (verified on hardware: clean return to hbmenu). The MonoGame DesktopVK / NVK renderer, the Stardew AOT build and real Stardew NRO generation are **not finished yet**; full `build` currently generates a build plan and stage skeletons, not a playable NRO.
 
 ---
 
@@ -69,7 +69,7 @@ The game and mods are processed **offline on a Windows or Linux host**. Switch-s
 | **3 — Offline SMAPI baking** | No-JIT SMAPI layer, offline Harmony patch application, test mods | Planned / prototypes exist |
 | **4 — Assets & polish** | Optional Switch glyph overlay, input mapping, packaging, CI, hardware validation | Planned |
 
-**What exists today:** .NET 11 solution with `StardewMAPI.Nx.Core` (98 tests), `Analyzer` (11), `Packaging` (29), `SwitchAssets` (61), `Patcher` prototype (19), plugins + `stardewmapi-nx` CLI with 37 tests (`doctor`, `game inspect`, `mods inspect`, `mods validate`, `analyze`, `plugin list|probe`, `plan`, `build` scaffold, `version`), a buildable libnx smoke NRO, a Mono AOT hello-world NRO verified booting in NeXium and on a real Switch V2 (Mariko, HOS 23.6.0, UltraNX 3.1 R4) (`native/hello`, 61.5 MB, no JIT/interpreter), a raw Vulkan NVK smoke NRO (`native/vk-smoke`, `VK_NN_vi_surface`, 300 frames presented) passing in NeXium and verified on real Switch V2 hardware, research reports in `docs/research/`, CI, and the `Switch-Smapi` submodule. **What does not exist yet:** a working Mono AOT/LLVM + MonoGame DesktopVK/NVK Stardew pipeline and a bootable Stardew NRO. See the [initial plan](docs/plans/2026-12-19-initial-plan.md).
+**What exists today:** .NET 11 solution with `StardewMAPI.Nx.Core` (98 tests), `Analyzer` (11), `Packaging` (29), `SwitchAssets` (61), `Patcher` prototype (19), plugins + `stardewmapi-nx` CLI with 53 tests (`doctor`, `game inspect`, `mods inspect`, `mods validate`, `analyze`, `plugin list|probe`, `plan`, `build` scaffold, `version`), a buildable libnx smoke NRO, a Mono AOT hello-world NRO verified booting in NeXium and on a real Switch V2 (Mariko, HOS 23.6.0, UltraNX 3.1 R4) (`native/hello`, 61.5 MB, no JIT/interpreter), a raw Vulkan NVK smoke NRO (`native/vk-smoke`, `VK_NN_vi_surface`, 300 frames presented) passing in NeXium and verified on real Switch V2 hardware, research reports in `docs/research/`, CI, and the `Switch-Smapi` submodule. **What does not exist yet:** a working Mono AOT/LLVM + MonoGame DesktopVK/NVK Stardew pipeline and a bootable Stardew NRO. See the [initial plan](docs/plans/2026-12-19-initial-plan.md).
 
 ---
 
@@ -170,14 +170,14 @@ stardewmapi-nx build --game "<path-to-Stardew-Valley>" --mods "<path-to-Mods>" -
 
 | Command | Purpose | Status |
 | --- | --- | --- |
-| `doctor` | Check .NET, Docker/WSL2, submodule, optional game path | Implemented |
+| `doctor` | Check .NET, Docker/WSL2, pinned toolchain images, canonical stage scripts, submodule, NeXium emulator, native test NROs, mtp-tool, optional game path | Implemented |
 | `game inspect` / `inspect` | Validate a desktop game directory, version and files; scan mod manifests (Core `StardewNxInspector`) | Implemented |
 | `mods inspect` | Scan mod roots for `manifest.json`, count mods/content packs (Core `ModDiscovery`) | Implemented |
 | `mods validate` | Resolve the mod dependency graph: missing required dependencies, version mismatches, cycles, warnings; optional analysis | Implemented |
 | `analyze` | Static Cecil analysis of mod DLLs: Harmony usage, dynamic code, P/Invoke, unsupported desktop APIs, compatibility level (JSON report) | Implemented |
 | `plugin list` / `plugin probe` | Inspect and probe the built-in `Switch-Smapi` embedded plugin | Implemented |
 | `plan` | Read-only build plan with Core dependency resolution and Analyzer summary (`--json`) | Implemented |
-| `build` | Generate `build-plan.json` (with mods/analysis summary), stage scripts (`prepare/patch/aot/link/package`) and output skeleton; full AOT/link stages are wired through the scripts in `scripts/` | Implemented scaffold; AOT/link toolchain stages in progress |
+| `build` | Generate `build-plan.json` (mods/analysis summary, `--workdir`, `--overlay`, `--zip`, patcher DLL) and thin `stages/*.sh` wrappers that call the canonical `scripts/stage_{prepare,patch,aot,link,package}.sh` | Implemented scaffold; AOT/link toolchain stages in progress |
 | `version`, `help` | Version and usage information (includes Core/Analyzer library versions) | Implemented |
 
 Modes are baked at build time: changing mods always means generating a new NRO.
