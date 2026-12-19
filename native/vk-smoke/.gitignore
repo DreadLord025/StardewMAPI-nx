@@ -1,0 +1,10 @@
+# vk-smoke build artefacts (build/out and *.nro/*.elf are also covered by the
+# root .gitignore; these are belt-and-braces for running outside the repo).
+.cache/
+out/
+build/
+*.nro
+*.elf
+*.nacp
+*.map
+*.lst

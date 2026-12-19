@@ -648,7 +648,9 @@ direction), but de-risk in this order:
    issues before any Switch-specific debugging.
 2. **Raw Vulkan spike (days):** build `TriangleTest` (or a minimal clear) with turbo
    v2.0 archive + devkitA64 on hardware/NeXium to confirm the chosen NVK archive's WSI,
-   present mode, and clocks.
+   present mode, and clocks. → **Done for the clear-colour** in `native/vk-smoke/`
+   (NeXium 0.1.0 PASS: 1280×720 RGBA8, FIFO, 3 images, 300 frames; see
+   `docs/research/vk-smoke-nro.md`); hardware run pending.
 3. **DesktopVK integration (weeks):** patched SDL2 Vulkan path, `libmgruntime.a`,
    `dlshim` for `mgruntime`, FAudio + audio wraps; then the smoke ladder. Keep the
    DesktopGL build as an always-available fallback in the NRO launcher (selectable
@@ -703,9 +705,11 @@ direction), but de-risk in this order:
    `SDL_GL_CONTEXT_PROFILE_MASK` with `switch-mesa` 20.1.0 (DesktopGL fallback) — not
    executed; terrabuilder's FNA3D/OpenGL result is indirect evidence that desktop GL +
    EGL works on that Mesa build.
-7. Real-hardware vs NeXium behaviour of NVK: NVK is a real Horizon GPU driver and may
-   not run correctly under an emulator that only emulates NVN; validate on Switch CFW
-   hardware early.
+7. Real-hardware vs NeXium behaviour of NVK: contrary to the earlier assumption,
+   NeXium 0.1.0 **does** run the NVK `VK_NN_vi_surface` clear-colour NRO
+   (`native/vk-smoke`, PASS, 300 frames at 60 Hz; `docs/research/vk-smoke-nro.md`).
+   Hardware validation on Switch V2 is still required for real scanout, clocks and
+   docked/undocked behaviour.
 
 ---
 

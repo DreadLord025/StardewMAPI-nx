@@ -508,8 +508,12 @@ What to expect from the NeXium window:
   (`/dev/nvmap`, `/dev/nvhost-ctrl*`, `/dev/nvhost-as-gpu`, `/dev/nvhost-gpu`, ...). Unknown ioctl
   commands are logged (`nvhost-channel: unknown ioctl device=... cmd=...`) and fail; some ioctls are
   only partially implemented (e.g. `GetSyncPointRoMap → NotImplemented`). If the Stardew NRO reaches
-  Vulkan through NVK/MonoGame DesktopVK, test a clear-colour/triangle NRO first and expect
-  missing-ioctl gaps; this is unverified either way from the outside.
+  Vulkan through NVK/MonoGame DesktopVK, test a clear-colour/triangle NRO first; this was
+  unverified from the outside at research time. **Correction (verified 2026-12-19):** a raw
+  Vulkan NVK `VK_NN_vi_surface` clear-colour NRO (`native/vk-smoke/`) does run to completion in
+  NeXium 0.1.0 — instance, NVK GM20B device, `VK_KHR_swapchain` (3 images, 1280×720, FIFO,
+  RGBA8), 300 frames presented at 60 Hz and `PASS`; see `docs/research/vk-smoke-nro.md`.
+  NeXium has no OpenGL/EGL, but its nvdrv/nvmap emulation is sufficient for this NVK WSI path.
 - Features that exist and can help: async shader compilation (`async_shaders` app setting), pipeline
   cache, `NEXIUM_PIPELINE_PREWARM`, GPU accuracy (default High accuracy; "Normal" is opt-in), fast GPU
   time (on by default), ASTC decode mode (GPU default; CPU/CPU Async options) and ASTC→BC1/BC3

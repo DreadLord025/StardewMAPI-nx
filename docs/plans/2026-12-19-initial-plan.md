@@ -31,7 +31,8 @@ Owner: Lead + parallel subagents
 ## Phase 2 — Runtime bring-up (Switch homebrew)
 
 - [x] Minimal Mono AOT NRO ("hello world") boots in NeXium and on real hardware — `native/hello`, verified in NeXium 0.1.0 and on Switch V2 (Mariko, HOS 23.6.0, UltraNX 3.1 R4) (`docs/research/hello-aot-nro.md`): 61.5 MB NRO, `MONO_AOT_MODE_FULL`, managed output logged to `/switch/StardewMAPI-nx/hello-log.txt`, clean applet-exit back to hbmenu.
-- [ ] MonoGame DesktopVK renderer backend + NVK `libvulkan.a` on Switch homebrew:
+- [x] Raw Vulkan NVK `VK_NN_vi_surface` smoke NRO (`native/vk-smoke`: 1280x720 RGBA8, FIFO, 3 swapchain images, 300 frames presented) — PASS in NeXium 0.1.0; hardware run pending on Switch V2 (`/switch/StardewMAPI-nx/vk-smoke.nro`).
+- [ ] MonoGame DesktopVK renderer backend (`mgruntime` + patched SDL2 + FAudio) on Switch homebrew:
       640x360 clear + sprite + input + audio smoke test NRO.
 - [ ] Desktop Stardew under Mono AOT (vanilla, no mods) to title screen in NeXium.
 - [ ] Stub Steamworks/Galaxy; paths/saves on SD; 60 fps/audio/input checks.
