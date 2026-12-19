@@ -1,43 +1,52 @@
 #!/usr/bin/env bash
-# stage_aot.sh - trim game assemblies and AOT-compile them with mono-nx.
+# stage_aot.sh - filter/trim game assemblies and AOT-compile them with mono-nx.
 #
-# STATUS: working baseline flow, Stardew-specific hardening TODO. Implements the
-# mono-nx AOT shape (ILLink trim -> mono-aot-cross for every trimmed DLL) and
-# performs real preflight checks. It was smoke-tested inside the pinned
-# toolchain image with a framework assembly root (5 trimmed DLLs -> 5 ARM64
-# objects + registration header + manifest). It is NOT yet validated on
-# Stardew Valley assemblies: Stardew-specific trimming descriptors, MVID
-# binding checks, LLVM objects and the final launcher module policy remain TODO.
-# If the mono-nx SDK, dotnet or devkitA64 is missing it fails early with
-# instructions and exit status 3.
+# STATUS: hardened flow validated end-to-end on the desktop Stardew Valley 1.6.15
+# assemblies inside stardewmapi-nx-toolchain:20260219-rel3 (see
+# docs/research/aot-stage-hardening.md and docs/research/stardew-aot-spike.md).
+# Managed game inputs are discovered/filtered (PE CLI metadata check, .NET
+# runtime/BCL exclusion, CPExtBmFont default exclusion), trimmed with ILLink,
+# AOT-compiled with the mono-nx SDK net9.0 BCL search path, MVID/SHA-256 bound
+# to the RomFS DLLs, and summarized in aot-manifest.json. Stardew/MonoGame
+# trimming descriptors, LLVM objects and the final launcher module policy remain
+# TODO. If the mono-nx SDK, dotnet, python3 or devkitA64 is missing it fails
+# early with instructions and exit status 3.
 #
 # mono-nx flow (see exelix11/mono-nx native/aot/build_aot.sh):
-#   1. ILLink trims the root assemblies using the SDK's framework DLLs and
+#   1. Select managed game/third-party DLLs (--game-dir / GAME_DIR or
+#      --assemblies-dir / GAME_ASSEMBLIES / <patch>/game/managed) and stage the
+#      selected files under <aot-dir>/inputs/.
+#   2. ILLink trims the root assemblies using the SDK's framework DLLs and
 #      ILLink.Descriptors.xml / ILLink.LinkAttributes.xml.
-#   2. mono-aot-cross compiles every trimmed DLL to an AArch64 object with
-#      --aot=full,static,...,tool-prefix=aarch64-none-elf-.
-#   3. Trimmed DLLs stay in RomFS because Mono still needs their metadata.
-#   4. Each object exports a mono_aot_module_*_info symbol that the native
-#      launcher registers with mono_aot_register_module().
+#   3. mono-aot-cross compiles every trimmed DLL to an AArch64 object with
+#      --aot=full,static,...,tool-prefix=aarch64-none-elf- and
+#      --path=<trimmed> --path=<SDK CoreLib> --path=<SDK net9.0 framework>.
+#   4. Trimmed DLLs stay in RomFS because Mono still needs their metadata;
+#      trimmed MVID/SHA-256 are validated against the RomFS copies.
+#   5. Each object exports a mono_aot_module_*_info symbol that the native
+#      launcher registers with mono_aot_register_module(), CoreLib first.
 #
 # Inputs (overridable):
-#   MONO_NX_SDK      extracted mono-nx SDK (default: <workdir>/toolchain/mono-nx-sdk,
-#                    then /opt/mono-nx-sdk baked into the toolchain image)
-#   GAME_ASSEMBLIES  directory with patched game assemblies
+#   GAME_DIR         raw Stardew Valley game folder (--game-dir); only managed
+#                    game/third-party DLLs are staged (native/runtime skipped)
+#   GAME_ASSEMBLIES  directory with patched/game assemblies
 #                    (default: <workdir>/build/patch/game/managed)
-#   AOT_ASSEMBLIES   optional comma-separated root DLL file names
+#   AOT_ASSEMBLIES   optional comma-separated root DLL file names (explicit
+#                    selection bypasses auto-filtering)
 #   AOT_EXCLUDE      optional comma-separated DLL file names to skip
 #   AOT_FLAGS        --aot= flags without outfile/tool-prefix
 #                    (default: full,static,direct-icalls,direct-pinvoke)
 #
 # Outputs:
+#   <workdir>/build/aot/inputs/*.dll
 #   <workdir>/build/aot/trimmed/*.dll
 #   <workdir>/build/aot/obj/*.o
 #   <workdir>/build/aot/romfs/*.dll + icudt77l.dat (if present in SDK)
 #   <workdir>/build/aot/mono_aot_modules.h
-#   <workdir>/build/aot/aot-modules.txt
+#   <workdir>/build/aot/aot-modules.txt / aot-modules.tsv / aot-inputs.tsv
+#   <workdir>/build/aot/input-filter.tsv
 #   <workdir>/build/aot/aot-manifest.json
-#   <workdir>/build/aot/logs/*.log
+#   <workdir>/build/aot/logs/*.log (+ *.symbols, input-filter.log, illink-warnings.tsv)
 
 set -euo pipefail
 
@@ -53,32 +62,38 @@ Options:
   --workdir PATH          Work/cache root (default: $STARDEWMAPI_NX_WORKDIR or
                           ~/.cache/stardewmapi-nx)
   --patch-dir PATH        Patch stage (default: <workdir>/build/patch)
+  --game-dir PATH         Raw game folder or directory of managed DLLs; only
+                          managed game/third-party DLLs are staged (default:
+                          $GAME_DIR when set)
   --assemblies-dir PATH   Directory with game assemblies (default: $GAME_ASSEMBLIES
                           or <patch-dir>/game/managed)
   --aot-dir PATH          AOT output stage (default: <workdir>/build/aot)
   --sdk PATH              Extracted mono-nx SDK (default: $MONO_NX_SDK, then
                           <workdir>/toolchain/mono-nx-sdk, then /opt/mono-nx-sdk)
   --assemblies LIST       Comma-separated root DLL names to pass to ILLink
+                          (explicit selection bypasses automatic filtering)
   --exclude LIST          Comma-separated DLL names to exclude
   --dotnet PATH           dotnet executable (default: $DOTNET or "dotnet")
-  --dry-run               Validate prerequisites and print commands
+  --dry-run               Validate prerequisites, print selection and commands
   --clean                 Accepted for symmetry (the AOT stage is always rebuilt)
   -h, --help              Show this help
 
 Environment:
-  MONO_NX_SDK, GAME_ASSEMBLIES, AOT_ASSEMBLIES, AOT_EXCLUDE, AOT_FLAGS,
-  AOT_TOOL_PREFIX (default: aarch64-none-elf-), DOTNET
+  MONO_NX_SDK, GAME_DIR, GAME_ASSEMBLIES, AOT_ASSEMBLIES, AOT_EXCLUDE, AOT_FLAGS,
+  AOT_TOOL_PREFIX (default: aarch64-none-elf-), MONO_AOT_CROSS, DOTNET
 
 Exit status:
   0  success (or --dry-run)
-  1  AOT/ILLink compile failure or invalid input
-  3  required toolchain/SDK/assemblies are missing (not implemented yet)
+  1  invalid input, filter selection empty, AOT/ILLink failure, 0-compiled trap
+     or trimmed/RomFS validation error
+  3  required toolchain/SDK/tools/assemblies are missing
 EOF
 }
 
 WORKDIR=""
 PATCH_DIR=""
-ASSEMBLIES_DIR=""
+ASSEMBLIES_DIR_ARG=""
+GAME_DIR_ARG=""
 ASSEMBLIES_ARG=""
 EXCLUDE_ARG=""
 AOT_DIR=""
@@ -98,11 +113,16 @@ while [[ $# -gt 0 ]]; do
             PATCH_DIR="$2"; shift 2 ;;
         --patch-dir=*)
             PATCH_DIR="${1#*=}"; shift ;;
+        --game-dir)
+            [[ $# -ge 2 ]] || die "--game-dir requires a path"
+            GAME_DIR_ARG="$2"; shift 2 ;;
+        --game-dir=*)
+            GAME_DIR_ARG="${1#*=}"; shift ;;
         --assemblies-dir)
             [[ $# -ge 2 ]] || die "--assemblies-dir requires a path"
-            ASSEMBLIES_DIR="$2"; shift 2 ;;
+            ASSEMBLIES_DIR_ARG="$2"; shift 2 ;;
         --assemblies-dir=*)
-            ASSEMBLIES_DIR="${1#*=}"; shift ;;
+            ASSEMBLIES_DIR_ARG="${1#*=}"; shift ;;
         --aot-dir)
             [[ $# -ge 2 ]] || die "--aot-dir requires a path"
             AOT_DIR="$2"; shift 2 ;;
@@ -140,18 +160,103 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
+_stage_start_ns="$(date +%s%N 2>/dev/null || true)"
+if ! [[ "$_stage_start_ns" =~ ^[0-9]+$ ]]; then
+    _stage_start_ns="$(( $(date +%s) * 1000000000 ))"
+fi
+
+# Monotonic-enough millisecond clock for manifest timing (GNU date %N).
+_now_ms() {
+    local _ns
+    _ns="$(date +%s%N 2>/dev/null || true)"
+    if [[ "$_ns" =~ ^[0-9]+$ ]]; then
+        printf '%s' "$(( _ns / 1000000 ))"
+    else
+        printf '%s' "$(( $(date +%s) * 1000 ))"
+    fi
+}
+
 WORKDIR="$(resolve_workdir "$WORKDIR")"
 ensure_outside_repo "$WORKDIR" "work directory" STARDEWMAPI_NX_ALLOW_WORKDIR_IN_REPO
 PATCH_DIR="${PATCH_DIR:-$(stage_dir_for "$WORKDIR" patch)}"
 PATCH_DIR="$(abspath "$PATCH_DIR")"
-if [[ -z "$ASSEMBLIES_DIR" ]]; then
-    ASSEMBLIES_DIR="${GAME_ASSEMBLIES:-$PATCH_DIR/game/managed}"
-fi
-ASSEMBLIES_DIR="$(abspath "$ASSEMBLIES_DIR")"
-export GAME_ASSEMBLIES="$ASSEMBLIES_DIR"
+
 AOT_DIR="${AOT_DIR:-$(stage_dir_for "$WORKDIR" aot)}"
 AOT_DIR="$(abspath "$AOT_DIR")"
 ensure_outside_repo "$AOT_DIR" "AOT stage directory" STARDEWMAPI_NX_ALLOW_WORKDIR_IN_REPO
+CORELIB_NAME="System.Private.CoreLib.dll"
+TRIMMED_DIR="$AOT_DIR/trimmed"
+INPUT_DIR="$AOT_DIR/inputs"
+AOT_OBJ_DIR="$AOT_DIR/obj"
+AOT_LOG_DIR="$AOT_DIR/logs"
+ROMFS_DIR="$AOT_DIR/romfs"
+
+# Resolve the input source. Precedence: --game-dir, --assemblies-dir,
+# GAME_DIR, GAME_ASSEMBLIES, <patch>/game/managed.
+if [[ -n "$GAME_DIR_ARG" && -n "$ASSEMBLIES_DIR_ARG" ]]; then
+    die "pass either --game-dir or --assemblies-dir, not both"
+fi
+if [[ -n "$GAME_DIR_ARG" ]]; then
+    SOURCE_DIR="$(abspath "$GAME_DIR_ARG")"
+    INPUT_MODE="game-dir"
+elif [[ -n "$ASSEMBLIES_DIR_ARG" ]]; then
+    SOURCE_DIR="$(abspath "$ASSEMBLIES_DIR_ARG")"
+    INPUT_MODE="assemblies-dir"
+elif [[ -n "${GAME_DIR:-}" ]]; then
+    if [[ -n "${GAME_ASSEMBLIES:-}" ]]; then
+        warn "both GAME_DIR and GAME_ASSEMBLIES are set; using GAME_DIR (pass --assemblies-dir to override)"
+    fi
+    SOURCE_DIR="$(abspath "$GAME_DIR")"
+    INPUT_MODE="game-dir"
+elif [[ -n "${GAME_ASSEMBLIES:-}" ]]; then
+    SOURCE_DIR="$(abspath "$GAME_ASSEMBLIES")"
+    INPUT_MODE="assemblies-dir"
+else
+    SOURCE_DIR="$(abspath "$PATCH_DIR/game/managed")"
+    INPUT_MODE="assemblies-dir"
+fi
+export GAME_ASSEMBLIES="$SOURCE_DIR"
+
+# Validate AOT flags before doing any work. mono-aot-cross silently emits an
+# empty 0/0 object with `interp` when `full` is absent, and rejects direct-*
+# flags without `static`.
+AOT_FLAGS="${AOT_FLAGS:-full,static,direct-icalls,direct-pinvoke}"
+declare -a AOT_FLAG_TOKENS=()
+FLAG_FULL=0
+FLAG_STATIC=0
+FLAG_INTERP=0
+FLAG_DIRECT_ICALLS=0
+FLAG_DIRECT_PINVOKE=0
+IFS=',' read -r -a _raw_flag_tokens <<< "$AOT_FLAGS"
+for _token in "${_raw_flag_tokens[@]}"; do
+    _token="$(trim "$_token")"
+    [[ -n "$_token" ]] || continue
+    AOT_FLAG_TOKENS+=("$_token")
+    case "$_token" in
+        full) FLAG_FULL=1 ;;
+        static) FLAG_STATIC=1 ;;
+        interp) FLAG_INTERP=1 ;;
+        direct-icalls) FLAG_DIRECT_ICALLS=1 ;;
+        direct-pinvoke|direct-pinvokes) FLAG_DIRECT_PINVOKE=1 ;;
+    esac
+done
+if (( FLAG_INTERP == 1 && FLAG_FULL == 0 )); then
+    die "AOT_FLAGS='${AOT_FLAGS}' contains 'interp' without 'full': mono-aot-cross silently compiles 0/0 methods and emits an empty stub object. Add 'full' or remove 'interp' (default: full,static,direct-icalls,direct-pinvoke)."
+fi
+if (( FLAG_STATIC == 0 )) && (( FLAG_DIRECT_ICALLS == 1 || FLAG_DIRECT_PINVOKE == 1 )); then
+    die "AOT_FLAGS='${AOT_FLAGS}' uses direct-icalls/direct-pinvoke without 'static', which mono-aot-cross rejects. Add 'static'."
+fi
+if (( FLAG_FULL == 0 )); then
+    warn "AOT_FLAGS='${AOT_FLAGS}' has no 'full': only the assemblies' own IL bodies compile (no generic instantiations); a no-JIT runtime will likely fail."
+fi
+AOT_FLAGS_NORMALIZED=""
+for _token in "${AOT_FLAG_TOKENS[@]}"; do
+    if [[ -z "$AOT_FLAGS_NORMALIZED" ]]; then
+        AOT_FLAGS_NORMALIZED="$_token"
+    else
+        AOT_FLAGS_NORMALIZED="${AOT_FLAGS_NORMALIZED},${_token}"
+    fi
+done
 
 SDK_DIR="$(mono_nx_sdk_for "$WORKDIR" "$SDK_ARG")"
 SDK_DIR="$(abspath "$SDK_DIR")"
@@ -170,13 +275,44 @@ if [[ ! -d "$SDK_DIR" ]]; then
     missing_toolchain "mono-nx SDK directory not found: $SDK_DIR"
 fi
 
+# Locate the SDK components. The exact rel-3 layout is tried first; the find
+# fallbacks keep the script working if a SDK rebuild moves the output folders.
 ILLINK_DLL="$SDK_DIR/dotnet_runtime/artifacts/bin/Mono.Linker/Debug/net9.0/illink.dll"
 ILLINK_DESCRIPTORS="$SDK_DIR/dotnet_runtime/src/mono/System.Private.CoreLib/src/ILLink/ILLink.Descriptors.xml"
 ILLINK_LINK_ATTRIBUTES="$SDK_DIR/dotnet_runtime/src/mono/System.Private.CoreLib/src/ILLink/ILLink.LinkAttributes.xml"
 MONO_DLL_DIR="$SDK_DIR/dotnet_runtime/artifacts/bin/mono/libnx.arm64.Debug"
 RUNTIME_DLL_DIR="$SDK_DIR/dotnet_runtime/artifacts/bin/runtime/net9.0-libnx-Debug-arm64"
-MONO_AOT_CROSS="${MONO_AOT_CROSS:-$SDK_DIR/dotnet_runtime/artifacts/bin/mono/linux.x64.Debug/cross/linux-x64/libnx-arm64/mono-aot-cross}"
 ICU_DATA="$SDK_DIR/icu/libnx/share/icu/77.1/icudt77l.dat"
+
+if [[ -n "${MONO_AOT_CROSS:-}" ]]; then
+    : # explicit override (validated below)
+else
+    MONO_AOT_CROSS="$SDK_DIR/dotnet_runtime/artifacts/bin/mono/linux.x64.Debug/cross/linux-x64/libnx-arm64/mono-aot-cross"
+    if [[ ! -f "$MONO_AOT_CROSS" ]]; then
+        _found="$(find "$SDK_DIR" -maxdepth 9 -type f -name 'mono-aot-cross' 2>/dev/null | LC_ALL=C sort | head -n 1 || true)"
+        if [[ -n "$_found" ]]; then
+            MONO_AOT_CROSS="$_found"
+        fi
+    fi
+fi
+if [[ ! -f "$ILLINK_DLL" ]]; then
+    _found="$(find "$SDK_DIR" -maxdepth 8 -type f -name 'illink.dll' 2>/dev/null | LC_ALL=C sort | head -n 1 || true)"
+    if [[ -n "$_found" ]]; then
+        ILLINK_DLL="$_found"
+    fi
+fi
+if [[ ! -d "$MONO_DLL_DIR" ]]; then
+    _found="$(find "$SDK_DIR" -maxdepth 8 -type f -path '*/mono/libnx*/System.Private.CoreLib.dll' 2>/dev/null | LC_ALL=C sort | head -n 1 || true)"
+    if [[ -n "$_found" ]]; then
+        MONO_DLL_DIR="$(dirname "$_found")"
+    fi
+fi
+if [[ ! -d "$RUNTIME_DLL_DIR" ]]; then
+    _found="$(find "$SDK_DIR" -maxdepth 8 -type f -path '*/runtime/net9.0-libnx*/System.Collections.dll' 2>/dev/null | LC_ALL=C sort | head -n 1 || true)"
+    if [[ -n "$_found" ]]; then
+        RUNTIME_DLL_DIR="$(dirname "$_found")"
+    fi
+fi
 
 missing_parts=()
 for spec in \
@@ -210,18 +346,221 @@ else
     fi
 fi
 
-if [[ ! -d "$ASSEMBLIES_DIR" ]]; then
-    error "GAME_ASSEMBLIES directory not found: $ASSEMBLIES_DIR"
-    log "Run scripts/stage_patch.sh first, or pass --assemblies-dir / set GAME_ASSEMBLIES."
-    log "Note: stage_patch.sh is a scaffold until src/StardewMAPI.Nx.Patcher is implemented."
-    exit 3
+if ! command -v python3 >/dev/null 2>&1; then
+    missing_toolchain "required command 'python3' was not found in PATH; stage_aot uses it to validate PE/CLI metadata, extract MVIDs and write the manifest (the pinned toolchain image includes python3)"
 fi
-shopt -s nullglob
-_any_dlls=("$ASSEMBLIES_DIR"/*.dll)
-shopt -u nullglob
-if (( ${#_any_dlls[@]} == 0 )); then
-    error "GAME_ASSEMBLIES contains no .dll files: $ASSEMBLIES_DIR"
-    log "Run scripts/stage_patch.sh first or point --assemblies-dir at patched game assemblies."
+
+# Parse top-level *.dll files in a directory. Emits unit-separated fields
+# (0x1f, so empty fields survive `read`):
+#   name<US>managed(0/1)<US>mvid<US>methodDefs<US>methodsWithBody<US>error
+# A DLL is managed only when its PE optional header data directory 14 (CLI
+# header) is non-zero; native DLLs such as GalaxyCSharpGlue.dll are rejected.
+# MVID is the first 16 bytes of the #GUID metadata stream (little-endian GUID)
+# and methodsWithBody counts MethodDef rows with a non-zero RVA (IL bodies).
+python_pe_scan() {
+    local _dir="${1:?python_pe_scan: directory required}"
+    python3 - "$_dir" <<'PY'
+import os
+import struct
+import sys
+import uuid
+
+
+def parse(path):
+    info = {"managed": False, "mvid": "", "methodDefs": 0, "methodsWithBody": 0, "error": ""}
+    try:
+        with open(path, "rb") as handle:
+            data = handle.read()
+    except OSError as exc:
+        info["error"] = "read:" + type(exc).__name__
+        return info
+    size = len(data)
+
+    def u16(off):
+        return struct.unpack_from("<H", data, off)[0]
+
+    def u32(off):
+        return struct.unpack_from("<I", data, off)[0]
+
+    try:
+        if size < 0x40 or data[0:2] != b"MZ":
+            info["error"] = "not-mz"
+            return info
+        pe = u32(0x3C)
+        if pe + 24 > size or data[pe:pe + 4] != b"PE\0\0":
+            info["error"] = "not-pe"
+            return info
+        coff = pe + 4
+        num_sections = u16(coff + 2)
+        opt_size = u16(coff + 16)
+        opt = coff + 20
+        if opt_size < 2 or opt + opt_size > size:
+            info["error"] = "bad-optional-header"
+            return info
+        magic = u16(opt)
+        if magic == 0x10B:
+            dd_off = opt + 96
+        elif magic == 0x20B:
+            dd_off = opt + 112
+        else:
+            info["error"] = "bad-optional-magic"
+            return info
+        if opt_size < (dd_off - opt) + 15 * 8:
+            info["error"] = "no-data-dirs"
+            return info
+        cli_rva = u32(dd_off + 14 * 8)
+        cli_size = u32(dd_off + 14 * 8 + 4)
+        if cli_rva == 0 or cli_size == 0:
+            info["error"] = "no-cli-header"
+            return info
+        sec_off = opt + opt_size
+        sections = []
+        for index in range(num_sections):
+            off = sec_off + index * 40
+            if off + 40 > size:
+                break
+            vsize = u32(off + 8)
+            vaddr = u32(off + 12)
+            rawsize = u32(off + 16)
+            rawptr = u32(off + 20)
+            sections.append((vaddr, vsize, rawptr, rawsize))
+
+        def rva_to_off(rva):
+            for vaddr, vsize, rawptr, rawsize in sections:
+                if vaddr <= rva < vaddr + max(vsize, rawsize):
+                    delta = rva - vaddr
+                    if delta < rawsize:
+                        return rawptr + delta
+            return None
+
+        cli = rva_to_off(cli_rva)
+        if cli is None or cli + 72 > size:
+            info["error"] = "cli-header-unmapped"
+            return info
+        if u32(cli) < 72:
+            info["error"] = "bad-cli-header-size"
+            return info
+        md_rva = u32(cli + 8)
+        md_size = u32(cli + 12)
+        info["managed"] = True
+        if md_rva == 0 or md_size == 0:
+            info["error"] = "no-metadata"
+            return info
+        md = rva_to_off(md_rva)
+        if md is None or md + 20 > size or data[md:md + 4] != b"BSJB":
+            info["error"] = "no-metadata-root"
+            return info
+        ver_len = u32(md + 12)
+        if ver_len % 4:
+            ver_len += 4 - ver_len % 4
+        pos = md + 16 + ver_len
+        if pos + 4 > size:
+            info["error"] = "truncated-metadata-root"
+            return info
+        nstreams = u16(pos + 2)
+        pos += 4
+        streams = {}
+        for _ in range(nstreams):
+            if pos + 8 > size:
+                break
+            soff = u32(pos)
+            ssize = u32(pos + 4)
+            pos += 8
+            end = data.find(b"\0", pos)
+            if end < 0 or end > pos + 32:
+                break
+            name = data[pos:end].decode("ascii", "replace")
+            pos = md + ((end + 1 - md + 3) & ~3)
+            streams[name] = (md + soff, ssize)
+        guid = streams.get("#GUID") or streams.get("#Guid")
+        if guid is not None and guid[1] >= 16 and guid[0] + 16 <= size:
+            info["mvid"] = str(uuid.UUID(bytes_le=data[guid[0]:guid[0] + 16]))
+        else:
+            info["error"] = "no-guid-stream"
+        tables = streams.get("#~") or streams.get("#-")
+        if tables is None:
+            info["error"] = (info["error"] + ";no-tables") if info["error"] else "no-tables"
+            return info
+        toff = tables[0]
+        if toff + 24 > size:
+            info["error"] = "truncated-tables"
+            return info
+        heap_sizes = data[toff + 6]
+        valid = struct.unpack_from("<Q", data, toff + 8)[0]
+        pos = toff + 24
+        rows = [0] * 64
+        for tid in range(64):
+            if valid & (1 << tid):
+                if pos + 4 > size:
+                    raise ValueError("truncated rows")
+                rows[tid] = u32(pos)
+                pos += 4
+        str_w = 4 if heap_sizes & 0x01 else 2
+        guid_w = 4 if heap_sizes & 0x02 else 2
+        blob_w = 4 if heap_sizes & 0x04 else 2
+
+        def tidx(tid):
+            return 4 if rows[tid] >= 0x10000 else 2
+
+        def cidx(tag_bits, tids):
+            return 2 if max(rows[t] for t in tids) < (1 << (16 - tag_bits)) else 4
+
+        row_sizes = {
+            0: 2 + str_w + guid_w * 3,
+            1: cidx(2, [0, 0x1A, 0x23, 1]) + str_w * 2,
+            2: 4 + str_w * 2 + cidx(2, [2, 1, 0x1B]) + tidx(4) + tidx(6),
+            3: tidx(4),
+            4: 2 + str_w + blob_w,
+            5: tidx(6),
+            6: 4 + 2 + 2 + str_w + blob_w + tidx(8),
+        }
+        cur = pos
+        for tid in range(6):
+            if rows[tid]:
+                cur += rows[tid] * row_sizes[tid]
+        method_rows = rows[6]
+        row_size = row_sizes[6]
+        info["methodDefs"] = method_rows
+        if cur + method_rows * row_size > size:
+            info["error"] = "truncated-methoddefs"
+            return info
+        bodies = 0
+        for index in range(method_rows):
+            if u32(cur + index * row_size) != 0:
+                bodies += 1
+        info["methodsWithBody"] = bodies
+        return info
+    except Exception as exc:  # noqa: BLE001
+        info["error"] = "parse:" + type(exc).__name__
+        return info
+
+
+directory = sys.argv[1]
+for name in sorted(entry for entry in os.listdir(directory) if entry.lower().endswith(".dll")):
+    path = os.path.join(directory, name)
+    if not os.path.isfile(path):
+        continue
+    result = parse(path)
+    error = result["error"].replace("\t", " ").replace("\n", " ").replace("\x1f", " ")
+    print("%s\x1f%d\x1f%s\x1f%d\x1f%d\x1f%s" % (
+        name,
+        1 if result["managed"] else 0,
+        result["mvid"],
+        result["methodDefs"],
+        result["methodsWithBody"],
+        error,
+    ))
+PY
+}
+
+if [[ ! -d "$SOURCE_DIR" ]]; then
+    error "input directory not found: $SOURCE_DIR (mode: $INPUT_MODE)"
+    if [[ "$INPUT_MODE" == "game-dir" ]]; then
+        log "Pass --game-dir or set GAME_DIR to a Stardew Valley game folder (or --assemblies-dir / GAME_ASSEMBLIES to a patched managed dir)."
+    else
+        log "Run scripts/stage_patch.sh first, or pass --assemblies-dir / set GAME_ASSEMBLIES (or --game-dir / GAME_DIR for a raw game folder)."
+        log "Note: stage_patch.sh is a scaffold until src/StardewMAPI.Nx.Patcher is implemented."
+    fi
     exit 3
 fi
 
@@ -233,101 +572,276 @@ if ! command -v "${AOT_TOOL_PREFIX}gcc" >/dev/null 2>&1 || ! command -v "${AOT_T
     missing_toolchain "devkitA64 tools '${AOT_TOOL_PREFIX}gcc' / '${AOT_TOOL_PREFIX}as' not found (DEVKITPRO=${DEVKITPRO:-unset}, PATH=$PATH). mono-aot-cross invokes the tool prefix to assemble/link its output. Run inside the pinned devkitPro toolchain image."
 fi
 
-# Build the root input list. DLL names may contain spaces ("Stardew Valley.dll"),
-# so the list is comma-separated and never split on whitespace.
-roots=()
+# --- Discover and filter input DLLs -----------------------------------------
+declare -a ALL_DLLS=()
+declare -A SRC_MANAGED=() SRC_MVID=() SRC_MDEFS=() SRC_MBODY=() SRC_PEERR=()
+_scan_out="$(python_pe_scan "$SOURCE_DIR")"
+while IFS=$'\x1f' read -r _name _managed _mvid _mdefs _mbody _perr; do
+    [[ -n "$_name" ]] || continue
+    ALL_DLLS+=("$_name")
+    SRC_MANAGED["$_name"]="$_managed"
+    SRC_MVID["$_name"]="$_mvid"
+    SRC_MDEFS["$_name"]="$_mdefs"
+    SRC_MBODY["$_name"]="$_mbody"
+    SRC_PEERR["$_name"]="$_perr"
+done <<< "$_scan_out"
+if (( ${#ALL_DLLS[@]} == 0 )); then
+    error "input directory contains no .dll files: $SOURCE_DIR"
+    if [[ "$INPUT_MODE" == "game-dir" ]]; then
+        log "Point --game-dir / GAME_DIR at the Stardew Valley game folder containing Stardew Valley.dll."
+    else
+        log "Run scripts/stage_patch.sh first or point --assemblies-dir / GAME_ASSEMBLIES at patched game assemblies."
+    fi
+    exit 3
+fi
+
+# File names present in the mono-nx SDK CoreLib directory or net9.0-libnx
+# framework directory are .NET BCL/runtime assemblies and are never staged from
+# the game folder (the desktop game ships .NET 6 copies of the same names).
+declare -A SDK_BCL_NAMES=()
+_add_sdk_bcl_names() {
+    local _dir="$1" _file _base
+    shopt -s nullglob
+    for _file in "$_dir"/*.dll; do
+        _base="$(basename "$_file")"
+        SDK_BCL_NAMES["${_base,,}"]=1
+    done
+    shopt -u nullglob
+}
+_add_sdk_bcl_names "$MONO_DLL_DIR"
+_add_sdk_bcl_names "$RUNTIME_DLL_DIR"
+
+# Known .NET runtime / Windows native names that must never be staged even when
+# a partial SDK directory does not contain them. Third-party game libraries that
+# live under System.* / Microsoft.* (System.Data.HashFunction.*,
+# Microsoft.Extensions.*) are explicitly kept: they are not .NET runtime
+# assemblies and the game references them.
+is_runtime_name() {
+    local _lower="${1,,}"
+    if [[ -n "${SDK_BCL_NAMES[$_lower]:-}" ]]; then
+        return 0
+    fi
+    case "$_lower" in
+        api-ms-win-*|ext-ms-win-*|ucrtbase.dll|vcruntime*.dll|msvcp*.dll|concrt*.dll) return 0 ;;
+        hostfxr.dll|hostpolicy.dll|coreclr.dll|clrjit.dll|clretwrc.dll|mscordaccore*.dll|mscordbi.dll|mscorrc.dll|msquic.dll|dbgshim.dll) return 0 ;;
+        mscorlib.dll|netstandard.dll|windowsbase.dll|presentationcore.dll|presentationframework.dll|windowsformsintegration.dll|system.private.corelib.dll) return 0 ;;
+        microsoft.csharp.dll|microsoft.visualbasic*.dll|microsoft.win32.*.dll|microsoft.diasymreader.native.*.dll) return 0 ;;
+        system.data.hashfunction.*|microsoft.extensions.*) return 1 ;;
+        system.*|microsoft.*) return 0 ;;
+    esac
+    return 1
+}
+
+declare -a EXPLICIT_NAMES=()
 if [[ -n "$ASSEMBLIES_ARG" || -n "${AOT_ASSEMBLIES:-}" ]]; then
     _list="${ASSEMBLIES_ARG:-${AOT_ASSEMBLIES:-}}"
     IFS=',' read -r -a _raw_names <<< "$_list"
     for _name in "${_raw_names[@]}"; do
         _name="$(trim "$_name")"
         [[ -n "$_name" ]] || continue
-        _path="$ASSEMBLIES_DIR/$_name"
-        [[ -f "$_path" ]] || die "requested AOT root assembly not found: $_path"
-        roots+=("$(abspath "$_path")")
+        if [[ "$_name" == */* || "$_name" == *\\* ]]; then
+            die "assembly names must be plain file names (no path separators): $_name"
+        fi
+        EXPLICIT_NAMES+=("$_name")
     done
-else
-    shopt -s nullglob
-    for _path in "$ASSEMBLIES_DIR"/*.dll; do
-        roots+=("$_path")
-    done
-    shopt -u nullglob
 fi
 
-excludes=()
+declare -A EXCLUDE_SET=()
 _exclude_list="${EXCLUDE_ARG:-${AOT_EXCLUDE:-}}"
 if [[ -n "$_exclude_list" ]]; then
     IFS=',' read -r -a _raw_excludes <<< "$_exclude_list"
     for _name in "${_raw_excludes[@]}"; do
         _name="$(trim "$_name")"
         if [[ -n "$_name" ]]; then
-            excludes+=("$_name")
+            EXCLUDE_SET["$_name"]=1
         fi
     done
 fi
-if (( ${#excludes[@]} > 0 && ${#roots[@]} > 0 )); then
-    _filtered=()
-    for _root in "${roots[@]}"; do
-        _base="$(basename "$_root")"
-        _skip=0
-        for _ex in "${excludes[@]}"; do
-            if [[ "$_base" == "$_ex" ]]; then _skip=1; break; fi
+
+declare -a SELECTED=()
+declare -a SKIP_NONMANAGED=() SKIP_RUNTIME=() SKIP_DEFAULT=() SKIP_USER=()
+FILTER_EXPLICIT=0
+if (( ${#EXPLICIT_NAMES[@]} > 0 )); then
+    FILTER_EXPLICIT=1
+    for _name in "${EXPLICIT_NAMES[@]}"; do
+        if [[ ! -f "$SOURCE_DIR/$_name" ]]; then
+            die "requested AOT root assembly not found: $SOURCE_DIR/$_name"
+        fi
+        if [[ "${SRC_MANAGED[$_name]:-0}" != "1" ]]; then
+            die "requested AOT root is not a managed PE with CLI metadata: $_name (${SRC_PEERR[$_name]:-unknown}); native DLLs such as GalaxyCSharpGlue.dll cannot be rooted in ILLink/AOT"
+        fi
+        if [[ -n "${EXCLUDE_SET[$_name]:-}" ]]; then
+            SKIP_USER+=("$_name")
+            continue
+        fi
+        _dup=0
+        for _existing in "${SELECTED[@]}"; do
+            if [[ "$_existing" == "$_name" ]]; then
+                _dup=1
+                break
+            fi
         done
-        (( _skip )) || _filtered+=("$_root")
+        if (( _dup == 0 )); then
+            SELECTED+=("$_name")
+        fi
     done
-    roots=("${_filtered[@]}")
-fi
-if (( ${#roots[@]} == 0 )); then
-    die "no assemblies selected for AOT after applying AOT_ASSEMBLIES/AOT_EXCLUDE"
+else
+    for _name in "${ALL_DLLS[@]}"; do
+        if [[ "${SRC_MANAGED[$_name]:-0}" != "1" ]]; then
+            SKIP_NONMANAGED+=("$_name")
+            continue
+        fi
+        if is_runtime_name "$_name"; then
+            SKIP_RUNTIME+=("$_name")
+            continue
+        fi
+        if [[ -n "${EXCLUDE_SET[$_name]:-}" ]]; then
+            SKIP_USER+=("$_name")
+            continue
+        fi
+        if [[ "$_name" == "CPExtBmFont.dll" ]]; then
+            SKIP_DEFAULT+=("$_name")
+            continue
+        fi
+        SELECTED+=("$_name")
+    done
 fi
 
-AOT_FLAGS="${AOT_FLAGS:-full,static,direct-icalls,direct-pinvoke}"
-TRIMMED_DIR="$AOT_DIR/trimmed"
-AOT_OBJ_DIR="$AOT_DIR/obj"
-AOT_LOG_DIR="$AOT_DIR/logs"
-ROMFS_DIR="$AOT_DIR/romfs"
+for _name in "${SKIP_DEFAULT[@]}"; do
+    warn "excluding $_name by default: it references MonoGame.Framework.Content.Pipeline (Content Pipeline build-time assembly, not shipped with the game); pass it explicitly via --assemblies/AOT_ASSEMBLIES to override"
+done
+if (( ${#SELECTED[@]} == 0 )); then
+    die "no assemblies selected for AOT from $SOURCE_DIR (scanned=${#ALL_DLLS[@]}, non-managed=${#SKIP_NONMANAGED[@]}, runtime=${#SKIP_RUNTIME[@]}, default-excluded=${#SKIP_DEFAULT[@]}, user-excluded=${#SKIP_USER[@]}); pass --assemblies/AOT_ASSEMBLIES to override the automatic filter"
+fi
+for _name in "${SELECTED[@]}"; do
+    if [[ -z "${SRC_MVID[$_name]:-}" ]]; then
+        warn "could not extract raw MVID for $_name (${SRC_PEERR[$_name]:-no-guid-stream}); manifest records null and relies on SHA-256"
+    fi
+done
 
 log "Work directory: $WORKDIR"
 log "mono-nx SDK: $SDK_DIR"
-log "GAME_ASSEMBLIES: $ASSEMBLIES_DIR"
+log "Input source: $SOURCE_DIR (mode: $INPUT_MODE, explicit roots: $( (( FILTER_EXPLICIT )) && printf 'yes' || printf 'no' ))"
+log "Input filter: ${#ALL_DLLS[@]} DLL(s) scanned, ${#SELECTED[@]} selected, skipped non-managed=${#SKIP_NONMANAGED[@]} runtime=${#SKIP_RUNTIME[@]} default-excluded=${#SKIP_DEFAULT[@]} user-excluded=${#SKIP_USER[@]}"
+log "Selected roots (${#SELECTED[@]}): ${SELECTED[*]}"
 log "AOT stage: $AOT_DIR"
-log "Selected root assemblies (${#roots[@]}): $(for _r in "${roots[@]}"; do printf '%s ' "$(basename "$_r")"; done)"
-
-illink_cmd=(
-    "$DOTNET_BIN" "$ILLINK_DLL"
-    -x "$ILLINK_DESCRIPTORS" -x "$ILLINK_LINK_ATTRIBUTES"
-    --feature System.Resources.UseSystemResourceKeys true
-    -d "$ASSEMBLIES_DIR" -d "$MONO_DLL_DIR" -d "$RUNTIME_DLL_DIR"
-    --trim-mode link
-    -out "$TRIMMED_DIR"
-)
-for _root in "${roots[@]}"; do
-    illink_cmd+=(-a "$_root")
-done
+log "AOT flags: $AOT_FLAGS"
+log "BCL search paths: CoreLib=$MONO_DLL_DIR framework=$RUNTIME_DLL_DIR"
 
 if (( DRY_RUN )); then
+    illink_cmd=(
+        "$DOTNET_BIN" "$ILLINK_DLL"
+        -x "$ILLINK_DESCRIPTORS" -x "$ILLINK_LINK_ATTRIBUTES"
+        --feature System.Resources.UseSystemResourceKeys true
+        -d "$INPUT_DIR" -d "$MONO_DLL_DIR" -d "$RUNTIME_DLL_DIR"
+        --trim-mode link
+        -out "$TRIMMED_DIR"
+    )
+    for _name in "${SELECTED[@]}"; do
+        illink_cmd+=(-a "$INPUT_DIR/$_name")
+    done
+    log "dry-run: selected managed inputs would be copied to $INPUT_DIR"
     log "dry-run: ILLink command:"
     printf '  '
     printf '%q ' "${illink_cmd[@]}"
     printf '\n'
-    log "dry-run: then mono-aot-cross --path=<trimmed> --path=<libnx> --path=<runtime> --aot=${AOT_FLAGS},outfile=<obj>.pending,tool-prefix=${AOT_TOOL_PREFIX} <trimmed-dll> for every trimmed DLL"
+    log "dry-run: then mono-aot-cross --path=${TRIMMED_DIR} --path=${MONO_DLL_DIR} --path=${RUNTIME_DLL_DIR} --aot=${AOT_FLAGS},outfile=<obj>.pending,tool-prefix=${AOT_TOOL_PREFIX} <trimmed-dll> for every trimmed DLL ($CORELIB_NAME first)"
+    log "dry-run: skipped details would be written to $AOT_LOG_DIR/input-filter.log and aot-manifest.json (skipped non-managed=${#SKIP_NONMANAGED[@]}, runtime=${#SKIP_RUNTIME[@]}, default-excluded=${#SKIP_DEFAULT[@]}, user-excluded=${#SKIP_USER[@]})"
     exit 0
 fi
 
 # The AOT stage is always rebuilt to avoid mixing objects from different inputs.
 rm -rf "$AOT_DIR"
-mkdir -p "$TRIMMED_DIR" "$AOT_OBJ_DIR" "$ROMFS_DIR" "$AOT_LOG_DIR"
+mkdir -p "$INPUT_DIR" "$TRIMMED_DIR" "$AOT_OBJ_DIR" "$ROMFS_DIR" "$AOT_LOG_DIR"
 
-log "Trimming $ASSEMBLIES_DIR with ILLink..."
+# Stage a sanitized copy of the selected managed DLLs so ILLink's -d directory
+# never contains the game's .NET 6 runtime DLLs or native DLLs.
+declare -A RAW_SHA=() RAW_BYTES=()
+for _name in "${SELECTED[@]}"; do
+    cp -p "$SOURCE_DIR/$_name" "$INPUT_DIR/$_name"
+    _sha_src="$(sha256 "$SOURCE_DIR/$_name")"
+    _sha_dst="$(sha256 "$INPUT_DIR/$_name")"
+    if [[ "$_sha_src" != "$_sha_dst" ]]; then
+        error "staged input differs from source after copy: $_name ($_sha_src != $_sha_dst)"
+        exit 1
+    fi
+    RAW_SHA["$_name"]="$_sha_src"
+    RAW_BYTES["$_name"]="$(file_size "$INPUT_DIR/$_name")"
+done
+
+FILTER_TSV="$AOT_DIR/input-filter.tsv"
+: > "$FILTER_TSV"
+for _name in "${SELECTED[@]}"; do printf '%s\tselected\n' "$_name" >> "$FILTER_TSV"; done
+for _name in "${SKIP_NONMANAGED[@]}"; do printf '%s\tnonManaged\n' "$_name" >> "$FILTER_TSV"; done
+for _name in "${SKIP_RUNTIME[@]}"; do printf '%s\truntime\n' "$_name" >> "$FILTER_TSV"; done
+for _name in "${SKIP_DEFAULT[@]}"; do printf '%s\tdefaultExcluded\n' "$_name" >> "$FILTER_TSV"; done
+for _name in "${SKIP_USER[@]}"; do printf '%s\tuserExcluded\n' "$_name" >> "$FILTER_TSV"; done
+
+FILTER_LOG="$AOT_LOG_DIR/input-filter.log"
+{
+    printf 'source: %s\n' "$SOURCE_DIR"
+    printf 'mode: %s\n' "$INPUT_MODE"
+    printf 'explicit roots: %s\n' "$( (( FILTER_EXPLICIT )) && printf 'yes' || printf 'no' )"
+    printf 'scanned DLLs: %d\n' "${#ALL_DLLS[@]}"
+    printf 'selected (%d):\n' "${#SELECTED[@]}"
+    for _name in "${SELECTED[@]}"; do printf '  + %s\n' "$_name"; done
+    printf 'skipped non-managed (%d):\n' "${#SKIP_NONMANAGED[@]}"
+    for _name in "${SKIP_NONMANAGED[@]}"; do printf '  - %s\n' "$_name"; done
+    printf 'skipped runtime/BCL (%d):\n' "${#SKIP_RUNTIME[@]}"
+    for _name in "${SKIP_RUNTIME[@]}"; do printf '  - %s\n' "$_name"; done
+    printf 'skipped default-excluded (%d):\n' "${#SKIP_DEFAULT[@]}"
+    for _name in "${SKIP_DEFAULT[@]}"; do printf '  - %s\n' "$_name"; done
+    printf 'skipped user-excluded (%d):\n' "${#SKIP_USER[@]}"
+    for _name in "${SKIP_USER[@]}"; do printf '  - %s\n' "$_name"; done
+} > "$FILTER_LOG"
+
+# --- ILLink trim ------------------------------------------------------------
+illink_cmd=(
+    "$DOTNET_BIN" "$ILLINK_DLL"
+    -x "$ILLINK_DESCRIPTORS" -x "$ILLINK_LINK_ATTRIBUTES"
+    --feature System.Resources.UseSystemResourceKeys true
+    -d "$INPUT_DIR" -d "$MONO_DLL_DIR" -d "$RUNTIME_DLL_DIR"
+    --trim-mode link
+    -out "$TRIMMED_DIR"
+)
+for _name in "${SELECTED[@]}"; do
+    illink_cmd+=(-a "$INPUT_DIR/$_name")
+done
+
+log "Trimming ${#SELECTED[@]} managed root(s) with ILLink..."
 illink_log="$AOT_LOG_DIR/illink.log"
+_t_before="$(_now_ms)"
 set +e
 DOTNET_NOLOGO=1 DOTNET_CLI_TELEMETRY_OPTOUT=1 "${illink_cmd[@]}" >"$illink_log" 2>&1
 illink_status=$?
 set -e
+_t_after="$(_now_ms)"
+ILLINK_MS=$(( _t_after - _t_before ))
 if (( illink_status != 0 )); then
     error "ILLink failed with exit code $illink_status (log: $illink_log)"
     tail -n 40 "$illink_log" >&2 || true
     exit "$illink_status"
+fi
+
+ILLINK_WARN_TSV="$AOT_LOG_DIR/illink-warnings.tsv"
+: > "$ILLINK_WARN_TSV"
+illink_warnings=0
+while IFS=$'\t' read -r _code _count; do
+    [[ -n "$_code" ]] || continue
+    printf '%s\t%s\n' "$_code" "$_count" >> "$ILLINK_WARN_TSV"
+    illink_warnings=$(( illink_warnings + _count ))
+done < <(
+    (grep -oE 'warning IL[0-9]+' "$illink_log" || true) \
+        | sed 's/^warning //' \
+        | LC_ALL=C sort \
+        | uniq -c \
+        | awk '{ print $2 "\t" $1 }' \
+        | LC_ALL=C sort -t$'\t' -k2,2nr -k1,1
+)
+illink_errors="$( (grep -oE 'error IL[0-9]+' "$illink_log" || true) | wc -l | tr -d ' ' )"
+illink_warn_summary=""
+if (( illink_warnings > 0 )); then
+    illink_warn_summary="$(awk -F'\t' '{ printf "%s%s=%s", (NR > 1 ? ", " : ""), $1, $2 }' "$ILLINK_WARN_TSV")"
 fi
 
 shopt -s nullglob
@@ -337,16 +851,73 @@ if (( ${#aot_dlls[@]} == 0 )); then
     error "ILLink produced no DLLs in $TRIMMED_DIR (log: $illink_log)"
     exit 1
 fi
-log "ILLink produced ${#aot_dlls[@]} DLL(s)"
+log "ILLink produced ${#aot_dlls[@]} DLL(s) in ${ILLINK_MS} ms (warnings: ${illink_warnings}${illink_warn_summary:+, $illink_warn_summary}; errors: ${illink_errors})"
 
-# Unit separator (non-whitespace) keeps empty symbol fields intact when read.
+# --- Inspect trimmed DLLs and order CoreLib first ---------------------------
+declare -A TRIM_MANAGED=() TRIM_MVID=() TRIM_MDEFS=() TRIM_MBODY=() TRIM_PEERR=() TRIM_SHA=() TRIM_BYTES=()
+_scan_out="$(python_pe_scan "$TRIMMED_DIR")"
+while IFS=$'\x1f' read -r _name _managed _mvid _mdefs _mbody _perr; do
+    [[ -n "$_name" ]] || continue
+    TRIM_MANAGED["$_name"]="$_managed"
+    TRIM_MVID["$_name"]="$_mvid"
+    TRIM_MDEFS["$_name"]="$_mdefs"
+    TRIM_MBODY["$_name"]="$_mbody"
+    TRIM_PEERR["$_name"]="$_perr"
+    TRIM_SHA["$_name"]="$(sha256 "$TRIMMED_DIR/$_name")"
+    TRIM_BYTES["$_name"]="$(file_size "$TRIMMED_DIR/$_name")"
+done <<< "$_scan_out"
+
+declare -a ORDERED_MODULES=()
+if [[ -f "$TRIMMED_DIR/$CORELIB_NAME" ]]; then
+    ORDERED_MODULES+=("$CORELIB_NAME")
+else
+    warn "trimmed output has no $CORELIB_NAME; cannot put CoreLib first in the registration order"
+fi
+while IFS= read -r _name; do
+    [[ -n "$_name" ]] || continue
+    if [[ "$_name" == "$CORELIB_NAME" ]]; then
+        continue
+    fi
+    ORDERED_MODULES+=("$_name")
+done < <(for _dll in "${aot_dlls[@]}"; do basename "$_dll"; done | LC_ALL=C sort)
+
+# --- Raw (pre-trim) metadata for framework/CoreLib DLLs ---------------------
+declare -A SDK_MVID=() SDK_MDEFS=() SDK_MBODY=()
+_load_sdk_pe_info() {
+    local _dir="$1" _out _n _m _mvid _md _mb _err
+    _out="$(python_pe_scan "$_dir")"
+    while IFS=$'\x1f' read -r _n _m _mvid _md _mb _err; do
+        [[ -n "$_n" ]] || continue
+        SDK_MVID["$_n"]="$_mvid"
+        SDK_MDEFS["$_n"]="$_md"
+        SDK_MBODY["$_n"]="$_mb"
+    done <<< "$_out"
+}
+_load_sdk_pe_info "$MONO_DLL_DIR"
+_load_sdk_pe_info "$RUNTIME_DLL_DIR"
+
+# --- AOT compile every trimmed DLL (CoreLib first) --------------------------
 SEP=$'\x1f'
 INDEX_TSV="$AOT_DIR/aot-modules.tsv"
+RICH_TSV="$AOT_DIR/aot-inputs.tsv"
 : > "$INDEX_TSV"
+: > "$RICH_TSV"
 PATH_FLAGS=(--path="$TRIMMED_DIR" --path="$MONO_DLL_DIR" --path="$RUNTIME_DLL_DIR")
+SIZE_BIN="${AOT_TOOL_PREFIX}size"
+have_size=0
+if command -v "$SIZE_BIN" >/dev/null 2>&1; then
+    have_size=1
+fi
+declare -A SDK_RAW_SHA=() SDK_RAW_BYTES=()
+TOTAL_AOT_MS=0
+TOTAL_COMPILED=0
+TOTAL_METHODS=0
+TOTAL_SKIPPED=0
+TOTAL_OBJ_BYTES=0
+TOTAL_TEXT_BYTES=0
 
-for _dll in "${aot_dlls[@]}"; do
-    _base="$(basename "$_dll")"
+for _base in "${ORDERED_MODULES[@]}"; do
+    _dll="$TRIMMED_DIR/$_base"
     _stem="${_base%.dll}"
     _safe="$(printf '%s' "$_stem" | sed 's/[^A-Za-z0-9_.-]/_/g')"
     _obj="$AOT_OBJ_DIR/${_safe}.o"
@@ -358,6 +929,10 @@ for _dll in "${aot_dlls[@]}"; do
     _rel_log="logs/$(basename "$_log")"
     _rel_symbols="logs/$(basename "$_symbols")"
 
+    if [[ "${TRIM_MANAGED[$_base]:-0}" != "1" ]]; then
+        warn "trimmed DLL is not a managed PE with CLI metadata: $_base (${TRIM_PEERR[$_base]:-})"
+    fi
+
     log "mono-aot-cross: $_base -> $_rel_obj"
     rm -f "$_pending" "$_obj" "$_log" "$_symbols"
     aot_cmd=(
@@ -366,10 +941,14 @@ for _dll in "${aot_dlls[@]}"; do
         "--aot=${AOT_FLAGS},outfile=${_pending},tool-prefix=${AOT_TOOL_PREFIX}"
         "$_dll"
     )
+    _ta0="$(_now_ms)"
     set +e
     "${aot_cmd[@]}" >"$_log" 2>&1
     aot_status=$?
     set -e
+    _ta1="$(_now_ms)"
+    _aot_ms=$(( _ta1 - _ta0 ))
+    TOTAL_AOT_MS=$(( TOTAL_AOT_MS + _aot_ms ))
     if (( aot_status != 0 )); then
         error "mono-aot-cross failed for $_base (exit $aot_status, log: $_log)"
         tail -n 40 "$_log" >&2 || true
@@ -381,17 +960,141 @@ for _dll in "${aot_dlls[@]}"; do
     fi
     mv "$_pending" "$_obj"
 
-    sed -n "s/.*Linking symbol: '\([^']*\)'.*/\1/p" "$_log" | sort -u > "$_symbols"
+    # Parse the mono-aot-cross summary "Compiled: X/Y".
+    _compiled=""
+    _total=""
+    _counts="$( (grep -oE 'Compiled:[[:space:]]*[0-9]+/[0-9]+' "$_log" || true) | tail -n 1 )"
+    if [[ -n "$_counts" ]]; then
+        _nums="${_counts#*:}"
+        _nums="${_nums//[[:space:]]/}"
+        _compiled="${_nums%%/*}"
+        _total="${_nums##*/}"
+    fi
+    _trim_body="${TRIM_MBODY[$_base]:-0}"
+    [[ -n "$_trim_body" ]] || _trim_body=0
+    if ! [[ "$_compiled" =~ ^[0-9]+$ && "$_total" =~ ^[0-9]+$ ]]; then
+        if (( _trim_body > 0 )); then
+            error "mono-aot-cross log for $_base has no parsable 'Compiled: X/Y' line although the trimmed DLL has ${_trim_body} method bodies (log: $_log)"
+            tail -n 20 "$_log" >&2 || true
+            exit 1
+        fi
+        _compiled=0
+        _total=0
+    fi
+    if (( _compiled == 0 && _trim_body > 0 )); then
+        error "mono-aot-cross compiled ${_compiled}/${_total} methods for $_base although the trimmed DLL has ${_trim_body} method bodies (0/0 empty-object trap; check AOT_FLAGS=${AOT_FLAGS}: 'full' is required and 'interp' without 'full' compiles 0/0) (log: $_log)"
+        tail -n 20 "$_log" >&2 || true
+        exit 1
+    fi
+    _skipped=0
+    if (( _total > _compiled )); then
+        _skipped=$(( _total - _compiled ))
+    fi
+    TOTAL_COMPILED=$(( TOTAL_COMPILED + _compiled ))
+    TOTAL_METHODS=$(( TOTAL_METHODS + _total ))
+    TOTAL_SKIPPED=$(( TOTAL_SKIPPED + _skipped ))
+
+    _obj_bytes="$(file_size "$_obj")"
+    _obj_sha="$(sha256 "$_obj")"
+    TOTAL_OBJ_BYTES=$(( TOTAL_OBJ_BYTES + _obj_bytes ))
+    _text_bytes=""
+    if (( have_size )); then
+        _text_size="$("$SIZE_BIN" -A "$_obj" 2>/dev/null | awk '$1 == ".text" { print $2; exit }' || true)"
+        if [[ "$_text_size" =~ ^[0-9]+$ ]]; then
+            _text_bytes="$_text_size"
+            TOTAL_TEXT_BYTES=$(( TOTAL_TEXT_BYTES + _text_bytes ))
+        fi
+    fi
+
+    sed -n "s/.*Linking symbol: '\([^']*\)'.*/\1/p" "$_log" | LC_ALL=C sort -u > "$_symbols"
     _primary_symbol="$(head -n 1 "$_symbols" || true)"
-    _trimmed_sha="$(sha256 "$_dll")"
+    _trimmed_sha="${TRIM_SHA[$_base]:-}"
+    _trimmed_bytes="${TRIM_BYTES[$_base]:-0}"
+    _trimmed_mvid="${TRIM_MVID[$_base]:-}"
+
     printf '%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\n' \
         "$_base" "$_rel_trimmed" "$_rel_obj" "$_trimmed_sha" "$_primary_symbol" "$_rel_log" "$_rel_symbols" >> "$INDEX_TSV"
+
+    # Raw (pre-trim) provenance: staged game input, SDK CoreLib or SDK framework.
+    _raw_source=""
+    _raw_path=""
+    _raw_bytes=""
+    _raw_sha=""
+    _raw_mvid=""
+    _raw_mdefs=""
+    _raw_mbody=""
+    if [[ -f "$INPUT_DIR/$_base" ]]; then
+        _raw_source="game-input"
+        _raw_path="inputs/${_base}"
+        _raw_bytes="${RAW_BYTES[$_base]:-}"
+        _raw_sha="${RAW_SHA[$_base]:-}"
+        _raw_mvid="${SRC_MVID[$_base]:-}"
+        _raw_mdefs="${SRC_MDEFS[$_base]:-}"
+        _raw_mbody="${SRC_MBODY[$_base]:-}"
+    elif [[ -f "$MONO_DLL_DIR/$_base" ]]; then
+        _raw_source="sdk-corelib"
+        _raw_path="$MONO_DLL_DIR/$_base"
+        if [[ -z "${SDK_RAW_SHA[$_raw_path]:-}" ]]; then
+            SDK_RAW_SHA["$_raw_path"]="$(sha256 "$_raw_path")"
+            SDK_RAW_BYTES["$_raw_path"]="$(file_size "$_raw_path")"
+        fi
+        _raw_bytes="${SDK_RAW_BYTES[$_raw_path]}"
+        _raw_sha="${SDK_RAW_SHA[$_raw_path]}"
+        _raw_mvid="${SDK_MVID[$_base]:-}"
+        _raw_mdefs="${SDK_MDEFS[$_base]:-}"
+        _raw_mbody="${SDK_MBODY[$_base]:-}"
+    elif [[ -f "$RUNTIME_DLL_DIR/$_base" ]]; then
+        _raw_source="sdk-framework"
+        _raw_path="$RUNTIME_DLL_DIR/$_base"
+        if [[ -z "${SDK_RAW_SHA[$_raw_path]:-}" ]]; then
+            SDK_RAW_SHA["$_raw_path"]="$(sha256 "$_raw_path")"
+            SDK_RAW_BYTES["$_raw_path"]="$(file_size "$_raw_path")"
+        fi
+        _raw_bytes="${SDK_RAW_BYTES[$_raw_path]}"
+        _raw_sha="${SDK_RAW_SHA[$_raw_path]}"
+        _raw_mvid="${SDK_MVID[$_base]:-}"
+        _raw_mdefs="${SDK_MDEFS[$_base]:-}"
+        _raw_mbody="${SDK_MBODY[$_base]:-}"
+    fi
+
+    printf '%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\n' \
+        "$_base" "$_raw_source" "$_raw_path" "$_raw_bytes" "$_raw_sha" "$_raw_mvid" "$_raw_mdefs" "$_raw_mbody" \
+        "$_rel_trimmed" "$_trimmed_bytes" "$_trimmed_sha" "$_trimmed_mvid" "${TRIM_MDEFS[$_base]:-}" "$_trim_body" \
+        "$_compiled" "$_total" "$_skipped" "$_rel_obj" "$_obj_sha" "$_obj_bytes" "$_text_bytes" "$_primary_symbol" \
+        "$_rel_symbols" "$_rel_log" "$_aot_ms" "ok" >> "$RICH_TSV"
+
+    log "  $_base: compiled ${_compiled}/${_total} (skipped ${_skipped}), object ${_obj_bytes} B, .text ${_text_bytes:-?} B, ${_aot_ms} ms"
 done
 
-# Aggregate every mono_aot_module_*_info symbol and emit a registration header
-# in the same shape as mono-nx's native/aot example.
+# --- Symbols and registration header (CoreLib first) ------------------------
 SYMBOLS_TXT="$AOT_DIR/aot-modules.txt"
-cat "$AOT_LOG_DIR"/*.symbols 2>/dev/null | sort -u > "$SYMBOLS_TXT" || : > "$SYMBOLS_TXT"
+declare -A SEEN_SYMBOLS=()
+: > "$SYMBOLS_TXT"
+while IFS="${SEP}" read -r _base _rel_trimmed _rel_obj _trimmed_sha _primary_symbol _rel_log _rel_symbols; do
+    [[ -n "$_base" ]] || continue
+    _symbols_file="$AOT_DIR/$_rel_symbols"
+    [[ -f "$_symbols_file" ]] || continue
+    while IFS= read -r _sym; do
+        [[ -n "$_sym" ]] || continue
+        if [[ -z "${SEEN_SYMBOLS[$_sym]:-}" ]]; then
+            SEEN_SYMBOLS["$_sym"]=1
+            printf '%s\n' "$_sym" >> "$SYMBOLS_TXT"
+        fi
+    done < "$_symbols_file"
+done < "$INDEX_TSV"
+
+CORELIB_FIRST=0
+if [[ -f "$AOT_LOG_DIR/System.Private.CoreLib.symbols" ]]; then
+    _core_symbol="$(head -n 1 "$AOT_LOG_DIR/System.Private.CoreLib.symbols" || true)"
+    _first_symbol="$(head -n 1 "$SYMBOLS_TXT" || true)"
+    if [[ -n "$_core_symbol" && "$_first_symbol" == "$_core_symbol" ]]; then
+        CORELIB_FIRST=1
+        log "Registration order: CoreLib first ($_core_symbol), ${#SEEN_SYMBOLS[@]} module symbol(s) total"
+    else
+        warn "CoreLib symbol '${_core_symbol:-<none>}' is not first in $SYMBOLS_TXT (first: '${_first_symbol:-<none>}')"
+    fi
+fi
+
 {
     printf '/* Generated by scripts/stage_aot.sh - do not edit. */\n'
     printf '#ifndef STARDEWMAPI_NX_AOT_MODULES_H\n'
@@ -408,7 +1111,7 @@ if [[ ! -s "$SYMBOLS_TXT" ]]; then
     warn "No 'Linking symbol:' entries were found in mono-aot-cross logs; inspect $AOT_LOG_DIR before linking."
 fi
 
-# Mono still needs the trimmed assemblies as metadata in RomFS.
+# --- RomFS: trimmed DLLs (metadata) + ICU, validated against the AOT inputs --
 cp -a "$TRIMMED_DIR"/. "$ROMFS_DIR/"
 ICU_STAGED=0
 if [[ -f "$ICU_DATA" ]]; then
@@ -419,67 +1122,393 @@ else
     warn "ICU data not found at $ICU_DATA; RomFS will not include icudt77l.dat (set MONO_NX_SDK to a complete SDK)"
 fi
 
+declare -A ROMFS_MVID=()
+_scan_out="$(python_pe_scan "$ROMFS_DIR")"
+while IFS=$'\x1f' read -r _name _managed _mvid _mdefs _mbody _perr; do
+    [[ -n "$_name" ]] || continue
+    ROMFS_MVID["$_name"]="$_mvid"
+done <<< "$_scan_out"
+
+declare -A MVID_MATCH=() ROMFS_MVID_OK=()
+_mvid_checked=0
+_mvid_matched=0
+_mvid_missing=0
+_sha_matched=0
+declare -a _mvid_missing_names=()
+for _base in "${ORDERED_MODULES[@]}"; do
+    _romfs_file="$ROMFS_DIR/$_base"
+    if [[ ! -f "$_romfs_file" ]]; then
+        error "RomFS copy missing for trimmed DLL: $_romfs_file"
+        exit 1
+    fi
+    _romfs_sha="$(sha256 "$_romfs_file")"
+    if [[ "$_romfs_sha" != "${TRIM_SHA[$_base]:-}" ]]; then
+        error "SHA-256 mismatch between trimmed and RomFS copy: $_base"
+        exit 1
+    fi
+    _sha_matched=$(( _sha_matched + 1 ))
+    _trim_mvid="${TRIM_MVID[$_base]:-}"
+    _romfs_mvid="${ROMFS_MVID[$_base]:-}"
+    if [[ -n "$_trim_mvid" && -n "$_romfs_mvid" ]]; then
+        if [[ "$_trim_mvid" != "$_romfs_mvid" ]]; then
+            error "MVID mismatch between trimmed and RomFS copy: $_base (trimmed=$_trim_mvid romfs=$_romfs_mvid)"
+            exit 1
+        fi
+        MVID_MATCH["$_base"]="true"
+        ROMFS_MVID_OK["$_base"]="$_romfs_mvid"
+        _mvid_checked=$(( _mvid_checked + 1 ))
+        _mvid_matched=$(( _mvid_matched + 1 ))
+    else
+        MVID_MATCH["$_base"]=""
+        ROMFS_MVID_OK["$_base"]=""
+        _mvid_missing=$(( _mvid_missing + 1 ))
+        _mvid_missing_names+=("$_base")
+    fi
+done
+if (( _mvid_missing > 0 )); then
+    warn "MVID extraction failed for ${_mvid_missing} module(s); SHA-256 match against RomFS was still verified: ${_mvid_missing_names[*]}"
+fi
+log "RomFS validation: ${_sha_matched}/${#ORDERED_MODULES[@]} SHA-256 matched, ${_mvid_matched}/${_mvid_checked} MVID matched, ${_mvid_missing} MVID missing"
+
+# Append RomFS validation columns to the rich inputs TSV.
+_tmp_rich="$RICH_TSV.tmp"
+: > "$_tmp_rich"
+while IFS="${SEP}" read -r _c1 _c2 _c3 _c4 _c5 _c6 _c7 _c8 _c9 _c10 _c11 _c12 _c13 _c14 _c15 _c16 _c17 _c18 _c19 _c20 _c21 _c22 _c23 _c24 _c25 _c26; do
+    [[ -n "$_c1" ]] || continue
+    printf '%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\n' \
+        "$_c1" "$_c2" "$_c3" "$_c4" "$_c5" "$_c6" "$_c7" "$_c8" \
+        "$_c9" "$_c10" "$_c11" "$_c12" "$_c13" "$_c14" "$_c15" "$_c16" "$_c17" "$_c18" "$_c19" "$_c20" "$_c21" "$_c22" "$_c23" "$_c24" "$_c25" "$_c26" \
+        "${ROMFS_MVID_OK[$_c1]:-}" "${MVID_MATCH[$_c1]:-}" "true" >> "$_tmp_rich"
+done < "$RICH_TSV"
+mv "$_tmp_rich" "$RICH_TSV"
+
+# --- Tool versions and manifest ---------------------------------------------
+AOT_TOOL_VERSION="$("$MONO_AOT_CROSS" --version 2>&1 | head -n 1 || true)"
+DOTNET_VERSION="$(DOTNET_NOLOGO=1 DOTNET_CLI_TELEMETRY_OPTOUT=1 "$DOTNET_BIN" --version 2>/dev/null | head -n 1 || true)"
+GCC_VERSION="$("${AOT_TOOL_PREFIX}gcc" --version 2>/dev/null | head -n 1 || true)"
+PYTHON_VERSION="$(python3 --version 2>&1 | head -n 1 || true)"
+ILLINK_DLL_SHA="$(sha256 "$ILLINK_DLL")"
+_illink_out_bytes="$(dir_byte_count "$TRIMMED_DIR")"
+if (( _stage_start_ns > 0 )); then
+    _stage_end_ns="$(date +%s%N 2>/dev/null || true)"
+    if [[ "$_stage_end_ns" =~ ^[0-9]+$ ]]; then
+        STAGE_MS=$(( (_stage_end_ns - _stage_start_ns) / 1000000 ))
+    else
+        STAGE_MS=$(( ILLINK_MS + TOTAL_AOT_MS ))
+    fi
+else
+    STAGE_MS=$(( ILLINK_MS + TOTAL_AOT_MS ))
+fi
+
+export M_SCHEMA="stardewmapi-nx.aot/1"
+export M_STATUS="complete"
+export M_GENERATED_AT="$(utc_now)"
+export M_SDK="$SDK_DIR"
+export M_SOURCE_DIR="$SOURCE_DIR"
+export M_INPUT_MODE="$INPUT_MODE"
+export M_AOT_FLAGS="$AOT_FLAGS"
+export M_FLAGS_LIST="$AOT_FLAGS_NORMALIZED"
+export M_FLAG_FULL="$FLAG_FULL"
+export M_FLAG_STATIC="$FLAG_STATIC"
+export M_FLAG_DIRECT_ICALLS="$FLAG_DIRECT_ICALLS"
+export M_FLAG_DIRECT_PINVOKE="$FLAG_DIRECT_PINVOKE"
+export M_FLAG_INTERP="$FLAG_INTERP"
+export M_TOOL_PREFIX="$AOT_TOOL_PREFIX"
+export M_TOOL_MONO_AOT="$AOT_TOOL_VERSION"
+export M_TOOL_MONO_AOT_PATH="$MONO_AOT_CROSS"
+export M_TOOL_DOTNET="$DOTNET_VERSION"
+export M_TOOL_ILLINK_SHA="$ILLINK_DLL_SHA"
+export M_TOOL_GCC="$GCC_VERSION"
+export M_TOOL_PYTHON="$PYTHON_VERSION"
+export M_DEVKITPRO="${DEVKITPRO:-}"
+export M_PATH_ILLINK_DLL="$ILLINK_DLL"
+export M_PATH_ILLINK_DESCRIPTORS="$ILLINK_DESCRIPTORS"
+export M_PATH_ILLINK_LINK_ATTRIBUTES="$ILLINK_LINK_ATTRIBUTES"
+export M_PATH_MONO_DLL_DIR="$MONO_DLL_DIR"
+export M_PATH_RUNTIME_DLL_DIR="$RUNTIME_DLL_DIR"
+export M_ILLINK_EXIT="$illink_status"
+export M_ILLINK_MS="$ILLINK_MS"
+export M_ILLINK_OUT_COUNT="${#aot_dlls[@]}"
+export M_ILLINK_OUT_BYTES="$_illink_out_bytes"
+export M_ILLINK_WARNINGS="$illink_warnings"
+export M_ILLINK_ERRORS="$illink_errors"
+export M_TSV_ILLINK_WARNINGS="$ILLINK_WARN_TSV"
+export M_TSV_INPUTS="$RICH_TSV"
+export M_TSV_FILTER="$FILTER_TSV"
+export M_FILTER_EXPLICIT="$FILTER_EXPLICIT"
+export M_SCANNED_DLLS="${#ALL_DLLS[@]}"
+export M_SYMBOLS_TXT="$SYMBOLS_TXT"
+export M_MVID_CHECKED="$_mvid_checked"
+export M_MVID_MATCHED="$_mvid_matched"
+export M_MVID_MISSING="$_mvid_missing"
+export M_SHA_MATCHED="$_sha_matched"
+export M_CORELIB_FIRST="$CORELIB_FIRST"
+export M_AOT_MS="$TOTAL_AOT_MS"
+export M_STAGE_MS="$STAGE_MS"
+export M_ICU_DATA=""
+if (( ICU_STAGED )); then
+    export M_ICU_DATA="romfs/icudt77l.dat"
+fi
+
 log "Writing $AOT_DIR/aot-manifest.json"
-{
-    printf '{\n'
-    printf '  "schema": "stardewmapi-nx.aot/1",\n'
-    printf '  "status": "complete",\n'
-    printf '  "generatedAt": "%s",\n' "$(utc_now)"
-    printf '  "sdk": "%s",\n' "$(json_escape "$SDK_DIR")"
-    printf '  "gameAssemblies": "%s",\n' "$(json_escape "$ASSEMBLIES_DIR")"
-    printf '  "aotFlags": "%s",\n' "$(json_escape "$AOT_FLAGS")"
-    printf '  "toolPrefix": "%s",\n' "$(json_escape "$AOT_TOOL_PREFIX")"
-    printf '  "trimRoots": [\n'
-    for i in "${!roots[@]}"; do
-        _comma=","
-        (( i == ${#roots[@]} - 1 )) && _comma=""
-        printf '    {"name": "%s", "sha256": "%s"}%s\n' "$(json_escape "$(basename "${roots[$i]}")")" "$(sha256 "${roots[$i]}")" "$_comma"
-    done
-    printf '  ],\n'
-    printf '  "modules": [\n'
-    _line_no=0
-    while IFS="${SEP}" read -r _base _rel_trimmed _rel_obj _trimmed_sha _primary_symbol _rel_log _rel_symbols; do
-        [[ -n "$_base" ]] || continue
-        _line_no=$(( _line_no + 1 ))
-        _comma=","
-        # Count lines in the TSV for the last-entry check.
-        _total="$(wc -l < "$INDEX_TSV" | tr -d ' ')"
-        (( _line_no == _total )) && _comma=""
-        printf '    {"fileName": "%s", "trimmedPath": "%s", "trimmedSha256": "%s", "object": "%s", "objectSha256": "%s", "objectBytes": %s, "primarySymbol": "%s", "symbolsFile": "%s", "log": "%s"}%s\n' \
-            "$(json_escape "$_base")" \
-            "$(json_escape "$_rel_trimmed")" \
-            "$_trimmed_sha" \
-            "$(json_escape "$_rel_obj")" \
-            "$(sha256 "$AOT_DIR/$_rel_obj")" \
-            "$(file_size "$AOT_DIR/$_rel_obj")" \
-            "$(json_escape "$_primary_symbol")" \
-            "$(json_escape "$_rel_symbols")" \
-            "$(json_escape "$_rel_log")" \
-            "$_comma"
-    done < "$INDEX_TSV"
-    printf '  ],\n'
-    printf '  "symbols": [\n'
-    _sym_total="$(wc -l < "$SYMBOLS_TXT" | tr -d ' ')"
-    _sym_no=0
-    while IFS= read -r _sym; do
-        [[ -n "$_sym" ]] || continue
-        _sym_no=$(( _sym_no + 1 ))
-        _comma=","
-        (( _sym_no == _sym_total )) && _comma=""
-        printf '    "%s"%s\n' "$(json_escape "$_sym")" "$_comma"
-    done < "$SYMBOLS_TXT"
-    printf '  ],\n'
-    printf '  "header": "mono_aot_modules.h",\n'
-    printf '  "romfs": "romfs",\n'
-    printf '  "icuData": %s,\n' "$( (( ICU_STAGED )) && printf '"romfs/icudt77l.dat"' || printf 'null' )"
-    printf '  "notes": [\n'
-    printf '    "TODO: Stardew-specific ILLink descriptors and rooting policy are not implemented or validated.",\n'
-    printf '    "TODO: MVID/assembly identity binding between AOT objects and RomFS DLLs is not verified by this scaffold.",\n'
-    printf '    "TODO: confirm the launcher registration macro and RomFS layout against src/native before hardware testing."\n'
-    printf '  ]\n'
-    printf '}\n'
-} > "$AOT_DIR/aot-manifest.json"
+python3 - "$AOT_DIR/aot-manifest.json.tmp" <<'PY'
+import json
+import os
+import sys
+
+
+def env(key, default=""):
+    value = os.environ.get(key)
+    return default if value is None else value
+
+
+def opt(value):
+    return None if value in (None, "", "-") else value
+
+
+def as_int(value, nullable=False):
+    if value in (None, "", "-"):
+        return None if nullable else 0
+    return int(value)
+
+
+def read_lines(path):
+    if not path or not os.path.isfile(path):
+        return []
+    with open(path, encoding="utf-8") as handle:
+        return [line.rstrip("\n") for line in handle if line.rstrip("\n")]
+
+
+def read_tsv(path, sep):
+    rows = []
+    if not path or not os.path.isfile(path):
+        return rows
+    with open(path, encoding="utf-8") as handle:
+        for line in handle:
+            line = line.rstrip("\n")
+            if line:
+                rows.append(line.split(sep))
+    return rows
+
+
+sep = "\x1f"
+inputs = []
+modules = []
+for parts in read_tsv(env("M_TSV_INPUTS"), sep):
+    if len(parts) < 29:
+        raise SystemExit("aot-inputs.tsv: expected 29 columns, got %d" % len(parts))
+    (name, raw_source, raw_path, raw_bytes, raw_sha, raw_mvid, raw_mdefs,
+     raw_mbody, trimmed_path, trimmed_bytes, trimmed_sha, trimmed_mvid,
+     trimmed_mdefs, trimmed_mbody, compiled, total, skipped, obj_path, obj_sha,
+     obj_bytes, text_bytes, primary_symbol, symbols_file, log_path, aot_ms,
+     status, romfs_mvid, mvid_match, sha_match) = parts[:29]
+    inputs.append({
+        "name": name,
+        "rawSource": opt(raw_source),
+        "rawPath": opt(raw_path),
+        "rawBytes": as_int(raw_bytes, nullable=True),
+        "rawSha256": opt(raw_sha),
+        "rawMvid": opt(raw_mvid),
+        "rawMethodDefs": as_int(raw_mdefs, nullable=True),
+        "rawMethodsWithBody": as_int(raw_mbody, nullable=True),
+        "trimmedPath": trimmed_path,
+        "trimmedBytes": as_int(trimmed_bytes),
+        "trimmedSha256": trimmed_sha,
+        "trimmedMvid": opt(trimmed_mvid),
+        "trimmedMethodDefs": as_int(trimmed_mdefs),
+        "trimmedMethodsWithBody": as_int(trimmed_mbody),
+        "compiled": as_int(compiled),
+        "total": as_int(total),
+        "skipped": as_int(skipped),
+        "object": obj_path,
+        "objectSha256": obj_sha,
+        "objectBytes": as_int(obj_bytes),
+        "textBytes": as_int(text_bytes, nullable=True),
+        "primarySymbol": opt(primary_symbol),
+        "symbolsFile": symbols_file,
+        "log": log_path,
+        "aotMillis": as_int(aot_ms),
+        "status": status,
+        "romfsMvid": opt(romfs_mvid),
+        "mvidMatchesRomfs": None if mvid_match == "" else (mvid_match == "true"),
+        "sha256MatchesRomfs": sha_match == "true",
+    })
+    modules.append({
+        "fileName": name,
+        "trimmedPath": trimmed_path,
+        "trimmedSha256": trimmed_sha,
+        "trimmedMvid": opt(trimmed_mvid),
+        "object": obj_path,
+        "objectSha256": obj_sha,
+        "objectBytes": as_int(obj_bytes),
+        "textBytes": as_int(text_bytes, nullable=True),
+        "primarySymbol": primary_symbol,
+        "symbolsFile": symbols_file,
+        "log": log_path,
+        "compiled": as_int(compiled),
+        "total": as_int(total),
+        "skipped": as_int(skipped),
+        "status": status,
+    })
+
+trim_roots = [
+    {"name": item["name"], "sha256": item["rawSha256"],
+     "bytes": item["rawBytes"], "mvid": item["rawMvid"]}
+    for item in inputs if item["rawSource"] == "game-input"
+]
+
+filter_rows = []
+for parts in read_tsv(env("M_TSV_FILTER"), "\t"):
+    if len(parts) >= 2:
+        filter_rows.append((parts[0], parts[1]))
+selected = [name for name, cat in filter_rows if cat == "selected"]
+skipped = {"nonManaged": [], "runtime": [], "defaultExcluded": [], "userExcluded": []}
+for name, cat in filter_rows:
+    if cat in skipped:
+        skipped[cat].append(name)
+input_filter = {
+    "mode": env("M_INPUT_MODE"),
+    "explicitRoots": env("M_FILTER_EXPLICIT") == "1",
+    "sourceDir": env("M_SOURCE_DIR"),
+    "stagedDir": "inputs",
+    "log": "logs/input-filter.log",
+    "scannedDlls": as_int(env("M_SCANNED_DLLS")),
+    "consideredDlls": len(filter_rows),
+    "selectedCount": len(selected),
+    "skippedCount": sum(len(value) for value in skipped.values()),
+    "counts": {key: len(value) for key, value in skipped.items()},
+    "selected": selected,
+    "skipped": skipped,
+}
+
+warnings_by_code = {}
+for parts in read_tsv(env("M_TSV_ILLINK_WARNINGS"), "\t"):
+    if len(parts) >= 2:
+        warnings_by_code[parts[0]] = int(parts[1])
+
+illink = {
+    "exitCode": as_int(env("M_ILLINK_EXIT")),
+    "log": "logs/illink.log",
+    "trimMode": "link",
+    "descriptors": ["ILLink.Descriptors.xml", "ILLink.LinkAttributes.xml"],
+    "feature": "System.Resources.UseSystemResourceKeys=true",
+    "outputDllCount": as_int(env("M_ILLINK_OUT_COUNT")),
+    "outputBytes": as_int(env("M_ILLINK_OUT_BYTES")),
+    "warnings": as_int(env("M_ILLINK_WARNINGS")),
+    "warningsByCode": warnings_by_code,
+    "errors": as_int(env("M_ILLINK_ERRORS")),
+    "millis": as_int(env("M_ILLINK_MS")),
+}
+
+tools = {
+    "monoAotCross": opt(env("M_TOOL_MONO_AOT")),
+    "monoAotCrossPath": env("M_TOOL_MONO_AOT_PATH"),
+    "dotnet": opt(env("M_TOOL_DOTNET")),
+    "illinkDllSha256": env("M_TOOL_ILLINK_SHA"),
+    "gcc": opt(env("M_TOOL_GCC")),
+    "python": opt(env("M_TOOL_PYTHON")),
+    "devkitPro": env("M_DEVKITPRO"),
+}
+
+paths = {
+    "illinkDll": env("M_PATH_ILLINK_DLL"),
+    "illinkDescriptors": env("M_PATH_ILLINK_DESCRIPTORS"),
+    "illinkLinkAttributes": env("M_PATH_ILLINK_LINK_ATTRIBUTES"),
+    "monoCoreLibDir": env("M_PATH_MONO_DLL_DIR"),
+    "runtimeFrameworkDir": env("M_PATH_RUNTIME_DLL_DIR"),
+    "monoAotCross": env("M_TOOL_MONO_AOT_PATH"),
+    "trimmedDir": "trimmed",
+    "objDir": "obj",
+    "romfsDir": "romfs",
+    "logsDir": "logs",
+}
+
+flag_list = [item for item in env("M_FLAGS_LIST").split(",") if item]
+flags = {
+    "raw": env("M_AOT_FLAGS"),
+    "list": flag_list,
+    "full": env("M_FLAG_FULL") == "1",
+    "static": env("M_FLAG_STATIC") == "1",
+    "directIcalls": env("M_FLAG_DIRECT_ICALLS") == "1",
+    "directPinvoke": env("M_FLAG_DIRECT_PINVOKE") == "1",
+    "interp": env("M_FLAG_INTERP") == "1",
+}
+
+aot_ok = sum(1 for item in inputs if item["status"] == "ok")
+totals = {
+    "inputRoots": len(trim_roots),
+    "trimmedDlls": len(inputs),
+    "modulesOk": aot_ok,
+    "modulesFailed": len(inputs) - aot_ok,
+    "compiledMethods": sum(item["compiled"] for item in inputs),
+    "totalMethods": sum(item["total"] for item in inputs),
+    "skippedMethods": sum(item["skipped"] for item in inputs),
+    "gameInputBytes": sum(item["rawBytes"] or 0 for item in inputs
+                          if item["rawSource"] == "game-input"),
+    "rawBytesAllInputs": sum(item["rawBytes"] or 0 for item in inputs),
+    "trimmedBytes": sum(item["trimmedBytes"] for item in inputs),
+    "romfsDllBytes": sum(item["trimmedBytes"] for item in inputs),
+    "objectBytes": sum(item["objectBytes"] for item in inputs),
+    "textBytes": sum(item["textBytes"] or 0 for item in inputs),
+    "illinkMillis": as_int(env("M_ILLINK_MS")),
+    "aotMillis": as_int(env("M_AOT_MS")),
+    "stageMillis": as_int(env("M_STAGE_MS")),
+}
+
+mvid_validation = {
+    "checked": as_int(env("M_MVID_CHECKED")),
+    "matched": as_int(env("M_MVID_MATCHED")),
+    "missingMvid": as_int(env("M_MVID_MISSING")),
+    "sha256Matched": as_int(env("M_SHA_MATCHED")),
+    "romfsDlls": len(inputs),
+    "coreLibFirst": env("M_CORELIB_FIRST") == "1",
+}
+
+notes = [
+    "Stardew/MonoGame/XmlSerializer ILLink descriptors still need to be added before trimming is safe at runtime (ILLink warnings list reflection paths such as NetRefTypes, DeepCloner, XmlSerializer, MonoGame ContentTypeReaderManager, Lidgren NetBuffer and Galaxy SWIG callbacks).",
+    "MVID binding is validated between the AOT-compiled trimmed DLLs and the RomFS copies; parsing the object image_table against the DLL MVID is not implemented yet.",
+    "FULL AOT method tables must stay within the +/-128 MiB AArch64 CALL26 reach; totals.textBytes is the AOT .text budget for the trimmed set (the base-game trimmed set is ~92.6 MiB).",
+    "direct-pinvoke turns every referenced P/Invoke into an undefined link-time symbol (2,988 unique symbols for the raw 15-DLL set: GalaxyCSharpGlue 1,117, libSkiaSharp 901, steam_api64 921, Win32/SDL/clipboard, LWJGL LZ4, Misc); stub or patch those libraries (or use the dl-shim) before linking.",
+    "23 methods in Stardew Valley.dll (46,281/46,304 trimmed) are left uncompiled by mono-aot-cross without diagnostics; verify or accept them before runtime testing.",
+    "Runtime blockers (Reflection.Emit/LocalMultiplayer, MonoGame FuncLoader, XmlSerializer dynamic mode, Newtonsoft Expression.Compile, DeepCloner, ...) are unchanged by this AOT stage.",
+    "TODO: confirm the launcher registration macro and RomFS layout against src/native before hardware testing.",
+]
+
+manifest = {
+    "schema": env("M_SCHEMA"),
+    "status": env("M_STATUS"),
+    "generatedAt": env("M_GENERATED_AT"),
+    "sdk": env("M_SDK"),
+    "gameAssemblies": env("M_SOURCE_DIR"),
+    "inputMode": env("M_INPUT_MODE"),
+    "inputsDir": "inputs",
+    "aotFlags": env("M_AOT_FLAGS"),
+    "flags": flags,
+    "toolPrefix": env("M_TOOL_PREFIX"),
+    "tools": tools,
+    "paths": paths,
+    "inputFilter": input_filter,
+    "illink": illink,
+    "trimRoots": trim_roots,
+    "inputs": inputs,
+    "modules": modules,
+    "totals": totals,
+    "mvidValidation": mvid_validation,
+    "symbols": read_lines(env("M_SYMBOLS_TXT")),
+    "header": "mono_aot_modules.h",
+    "romfs": "romfs",
+    "icuData": opt(env("M_ICU_DATA")),
+    "notes": notes,
+}
+
+out_path = sys.argv[1]
+with open(out_path, "w", encoding="utf-8", newline="\n") as handle:
+    json.dump(manifest, handle, indent=2)
+    handle.write("\n")
+PY
+mv "$AOT_DIR/aot-manifest.json.tmp" "$AOT_DIR/aot-manifest.json"
 
 log "AOT stage complete: $AOT_DIR"
 log "objects: $(find "$AOT_OBJ_DIR" -maxdepth 1 -type f -name '*.o' | wc -l | tr -d ' '), header: $AOT_DIR/mono_aot_modules.h"
+log "compiled: ${TOTAL_COMPILED}/${TOTAL_METHODS} methods (skipped ${TOTAL_SKIPPED}), objects: ${TOTAL_OBJ_BYTES} B, .text: ${TOTAL_TEXT_BYTES} B, AOT time: ${TOTAL_AOT_MS} ms, ILLink: ${ILLINK_MS} ms"
 log "manifest: $AOT_DIR/aot-manifest.json"

@@ -35,7 +35,8 @@ Owner: Lead + parallel subagents
 - [ ] MonoGame DesktopVK renderer backend (`mgruntime` + patched SDL2 + FAudio) on Switch homebrew:
       640x360 clear + sprite + input + audio smoke test NRO.
 - [x] Stardew managed AOT compile spike with mono-nx SDK rel-3 — `Stardew Valley.dll` 53,976/53,999 methods in 28.5 s (91.1 MiB object); raw 14/15 DLLs compile (`CPExtBmFont` needs `MonoGame.Framework.Content.Pipeline`); ILLink-trimmed set 72 DLLs → 71/72 compiled in 86.8 s, `.text` 92.63 MiB (near 128 MiB `CALL26` reach); 2,988 undefined direct-pinvoke symbols to stub (Galaxy 1,117, SkiaSharp 901, steam_api64 921, …); report `docs/research/stardew-aot-spike.md`.
-- [ ] Harden `scripts/stage_aot.sh` per the spike (filter 15 game DLLs vs .NET 6 runtime/native DLLs, `full,static,direct-icalls,direct-pinvoke`, MVID checks, CoreLib-first ordering, descriptors) and stage linker stubs for the P/Invoke symbols.
+- [x] Hardened `scripts/stage_aot.sh` — verified end-to-end in `stardewmapi-nx-toolchain:20260219-rel3` on the real game folder: 243 DLLs scanned → 14 managed inputs → ILLink 71 trimmed (159 warnings, 0 errors) → 71/71 AOT-compiled (231,963/232,780 methods, 817 skipped, `.text` 92.63 MiB, 124.8 s total); 71/71 MVID+SHA validated trimmed↔RomFS, CoreLib first (`docs/research/aot-stage-hardening.md`).
+- [ ] Stage linker stubs for the 2,988 direct-pinvoke symbols + real native launcher (`src/native`) wiring `stage_link.sh`.
 - [ ] Desktop Stardew under Mono AOT (vanilla, no mods) to title screen in NeXium (needs `mgruntime`, game IL patches, stubs).
 - [ ] Stub Steamworks/Galaxy; paths/saves on SD; 60 fps/audio/input checks.
 

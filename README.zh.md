@@ -65,7 +65,7 @@
 | --- | --- | --- |
 | **0 —— 脚手架** | 仓库设置、`external/Switch-Smapi` 子模块、设计/计划、文档、CI | **完成** |
 | **1 —— Host builder MVP** | 游戏验证、Mod 依赖图、分析器、离线 Harmony 修补器原型、插件主机、CLI、打包、Switch 资源差异、测试 | **已实现**（CLI 覆盖 `game inspect`、`mods inspect`、`mods validate`、`analyze`、`plan`、`build` 脚手架；运行时阶段接入进行中） |
-| **2 —— 运行时启动** | Mono AOT hello-world NRO、DesktopVK + NVK 渲染器、原版游戏启动 | **进行中**（libnx smoke NRO 与 Mono AOT hello-world NRO 已在 NeXium 中启动；Mono AOT hello-world 已在真实 Switch V2 硬件上验证；原生 Vulkan NVK smoke NRO 已在 NeXium 与真实 Switch V2 硬件上通过 PASS；Stardew 托管程序集 AOT 编译可行性验证通过——`Stardew Valley.dll` 53,976/53,999 方法、28.5 秒，裁剪后 72 个 DLL 中 71 个编译成功（见 `docs/research/stardew-aot-spike.md`）；DesktopVK/MonoGame（`mgruntime`）接入待完成） |
+| **2 —— 运行时启动** | Mono AOT hello-world NRO、DesktopVK + NVK 渲染器、原版游戏启动 | **进行中**（libnx smoke NRO 与 Mono AOT hello-world NRO 已在 NeXium 中启动；Mono AOT hello-world 已在真实 Switch V2 硬件上验证；原生 Vulkan NVK smoke NRO 已在 NeXium 与真实 Switch V2 硬件上通过 PASS；Stardew 托管程序集 AOT 编译可行性验证通过——`Stardew Valley.dll` 53,976/53,999 方法、28.5 秒，裁剪后 72 个 DLL 中 71 个编译成功（见 `docs/research/stardew-aot-spike.md`）；`stage_aot.sh` 已加固并通过端到端验证（14 个游戏输入 → 71 个裁剪程序集 → 71/71 AOT，231,963/232,780 方法，124.8 秒）；DesktopVK/MonoGame（`mgruntime`）接入待完成） |
 | **3 —— 离线 SMAPI 烘焙** | 无 JIT 的 SMAPI 层、离线 Harmony 补丁应用、测试 Mod | **进行中** —— SMAPI 4.5.2 无 JIT 层已合并（`nojit/switch-aot` → `076ffda`：`IPlatformHost`、烘焙 Mod 目录契约、`SMAPI_NO_JIT` 下禁用动态代码、`HarmonyPlanRegistry`）；`GamePatcher` 离线游戏 IL 修补器已实现（8 个补丁遍在 1.6.15.24356 上验证，55 项测试）；`Patcher` v2 增加 `__state`、finalizer、ref/out 参数与符合 `HarmonyPlanRegistry` 的 `patch-plan.json` 导出（25 项测试）；`0Harmony` 桩外观与 transpiler/动态调用待完成 |
 | **4 —— 资源与打磨** | 可选 Switch 按键图标覆盖、输入映射、打包、CI、真机验证 | 计划中 |
 
