@@ -31,8 +31,11 @@ jobs:
 
       - name: Shell script syntax
         run: |
-          for f in scripts/*.sh tools/*.sh native/smoke/build.sh; do
-            [ -f "$f" ] && bash -n "$f"
+          shopt -s nullglob
+          files=(scripts/*.sh tools/*.sh native/smoke/build.sh)
+          for f in "${files[@]}"; do
+            echo "bash -n $f"
+            bash -n "$f"
           done
 
   submodule-check:

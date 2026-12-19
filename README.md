@@ -1,0 +1,291 @@
+**English** | [Русский](README.ru.md) | [Українська](README.uk.md) | [中文](README.zh.md)
+
+<div align="center">
+
+# StardewMAPI-nx
+
+**An offline AOT mod baker and runtime port that turns your own desktop copy of Stardew Valley 1.6.15.x and SMAPI mods into a Nintendo Switch homebrew NRO.**
+
+[![Status](https://img.shields.io/badge/status-early%20scaffolding-F59E0B?style=for-the-badge)](#status)
+[![License](https://img.shields.io/badge/license-MIT-22C55E?style=for-the-badge)](LICENSE)
+[![Host](https://img.shields.io/badge/host-Windows%20%7C%20Linux-3B82F6?style=for-the-badge)](#requirements)
+[![Target](https://img.shields.io/badge/target-Switch%20homebrew%20NRO-E11D48?style=for-the-badge)](#how-it-works)
+[![.NET](https://img.shields.io/badge/.NET-11-7C3AED?style=for-the-badge)](#requirements)
+[![Toolchain](https://img.shields.io/badge/toolchain-Docker%20%7C%20WSL2-0EA5E9?style=for-the-badge)](#requirements)
+
+</div>
+
+> [!IMPORTANT]
+> **Early scaffolding — not usable yet.** StardewMAPI-nx is in early development. The design, plan, submodule, and documentation exist, but the .NET projects, CLI, build pipeline, and runtime bring-up are **not implemented**. Every command and output layout shown below is a planned interface, not a working feature.
+
+---
+
+## Contents
+
+- [Overview](#overview)
+- [Status & roadmap](#status)
+- [How it works](#how-it-works)
+- [Switch-Smapi embedded plugin](#switch-smapi)
+- [Requirements](#requirements)
+- [Planned CLI](#planned-cli)
+- [Repository layout](#layout)
+- [Getting started](#getting-started)
+- [License](#license)
+- [Documentation](#docs)
+- [Credits & disclaimer](#credits)
+
+---
+
+<a id="overview"></a>
+
+## Overview
+
+**StardewMAPI-nx** is an open-source toolchain that aims to take a user's own desktop copy of **Stardew Valley 1.6.15.x** (Steam, GOG, or any equivalent local install) together with a folder of **SMAPI mods**, and build a self-contained **Nintendo Switch homebrew NRO** with the mods compiled in ahead of time (AOT).
+
+The game and mods are processed **offline on a Windows or Linux host**. Switch-specific presentation assets (for example controller button glyphs) can optionally be overlaid from the user's own Switch dump. No game files are distributed with this repository.
+
+| It is | It is not |
+| --- | --- |
+| An offline AOT builder for your own desktop game and SMAPI mods | A mod loader for the official Switch eShop game |
+| A homebrew NRO built on open components (`mono-nx`, MonoGame DesktopVK, Mesa NVK, SDL2, FAudio, libnx) | A distributor of Stardew Valley, mods, console keys, or game dumps |
+| An ahead-of-time pipeline (Mono AOT + LLVM) for ARM64 Horizon OS | A JIT-based runtime; adding or changing mods means rebuilding the NRO |
+| A homebrew project built on open tools that does not use the official Switch title | Affiliated with or endorsed by ConcernedApe, SMAPI, Nintendo, or devkitPro |
+
+> **Pipeline in one line:** your game + your mods → offline Harmony IL rewriting → Mono AOT + LLVM → Vulkan-linked NRO → SD-card payload.
+
+---
+
+<a id="status"></a>
+
+## Status & roadmap
+
+> **Current stage:** Phase 0 — early scaffolding / architecture and documentation.
+
+| Phase | Scope | Status |
+| --- | --- | --- |
+| **0 — Scaffolding** | Repository setup, `external/Switch-Smapi` submodule, design/plan, documentation | **In progress** |
+| **1 — Host builder MVP** | Core validation, mod graph, analyzer, plugin host, planned CLI commands | Planned |
+| **2 — Runtime bring-up** | Mono AOT hello-world NRO, DesktopVK + NVK renderer, vanilla game boot | Planned |
+| **3 — Offline SMAPI baking** | No-JIT SMAPI layer, offline Harmony patch application, test mods | Planned |
+| **4 — Assets & polish** | Optional Switch glyph overlay, input mapping, packaging, CI | Planned |
+
+**What exists today:** `LICENSE`, the design specification and initial plan, repository configuration, documentation (this README and its translations, `THIRD_PARTY_NOTICES.md`, `docs/ARCHITECTURE.md`), and the `Switch-Smapi` git submodule. **What does not exist yet:** a solution file, working CLI, analyzer, build scripts, or a bootable NRO. See the [initial plan](docs/plans/2026-12-19-initial-plan.md) for the full checklist.
+
+---
+
+<a id="how-it-works"></a>
+
+## How it works
+
+The planned builder is a .NET 11 host application. It validates the inputs on the host, runs static analysis, applies supported Harmony patches to IL offline, and drives a pinned devkitA64 toolchain (via Docker Desktop or WSL2) to produce the NRO and SD-card payload.
+
+```mermaid
+flowchart LR
+    subgraph Inputs["Inputs (supplied by the user)"]
+        G["Desktop game<br/>Stardew Valley 1.6.15.x"]
+        M["SMAPI mods"]
+        S["Optional: assets from<br/>your own Switch dump"]
+    end
+
+    subgraph Host["Offline build on Windows / Linux (.NET 11)"]
+        V["Discover &<br/>validate game"] --> A["Validate mods &<br/>dependencies"] --> X["Static compatibility<br/>analysis"] --> P["Offline Harmony<br/>IL rewriting"]
+        P --> C["Mono AOT + LLVM"] --> L["Link NRO<br/>Vulkan / NVK"] --> K["Package SD layout"]
+    end
+
+    G --> V
+    M --> A
+    S -.->|optional overlay| K
+    L --> O["Homebrew NRO<br/>StardewMAPI-nx.nro"]
+    K --> D["SD-card payload"]
+```
+
+| Stage | What it is planned to do | Planned output |
+| --- | --- | --- |
+| **Discover & validate** | Locate a desktop `Stardew Valley 1.6.15.x` install from Steam, GOG, or any local path; validate its version, files, and managed assemblies. No DRM or license check is performed. | Validated game manifest |
+| **Validate mods** | Scan SMAPI mods, validate `manifest.json` files, dependencies, versions, and load order, and report clear diagnostics. | Resolved mod list |
+| **Analyze** | Statically inspect mod DLLs with Mono.Cecil for Harmony patches, reflection, dynamic code, P/Invoke, and desktop-only APIs; report AOT feasibility and blockers. | Compatibility report |
+| **Patch offline** | Stub unsupported desktop-only APIs where possible and apply supported SMAPI/mod Harmony patches to IL before compilation. | Patched IL / assemblies |
+| **AOT compile** | Compile the game, MonoGame, the SMAPI compatibility layer, and mods with **Mono AOT + LLVM** for ARM64. | ARM64 objects + AOT registration |
+| **Link** | Link the libnx launcher, Mono runtime, MonoGame DesktopVK, Mesa NVK Vulkan, SDL2, FAudio, and AOT modules. | `StardewMAPI-nx.nro` |
+| **Package** | Assemble the SD-card layout, metadata, and build reports. Game files are never committed or shipped in release archives. | SD payload + reports |
+
+**Rendering target.** The default path is **Vulkan**: MonoGame's `DesktopVK` backend (SDL2 + Vulkan + FAudio) paired with a Switch homebrew Vulkan driver from **Mesa NVK** (static `libvulkan.a` with `VK_NN_vi_surface`). The implementation does not use proprietary NVN, the official Switch title, Sickhead BRUTE, or NintendoSDK. An OpenGL/Mesa bring-up fallback may be explored later.
+
+**AOT constraint.** Horizon homebrew has no practical JIT runtime for this workload, so the default profile is static AOT with no interpreter. Mods that rely on runtime code generation (`Reflection.Emit`), arbitrary dynamic Harmony patches, desktop-only native libraries, or unsupported OS APIs will be flagged as incompatible instead of being silently miscompiled.
+
+---
+
+<a id="switch-smapi"></a>
+
+## Switch-Smapi embedded plugin
+
+[`Switch-Smapi`](https://github.com/DreadLord025/Switch-Smapi) is integrated as a git submodule at [`external/Switch-Smapi`](external/Switch-Smapi) and treated as an **embedded plugin** in the build pipeline. It is no longer used as an Atmosphere `exefs/subsdk9` bootstrap for the official game.
+
+| Consumed by StardewMAPI-nx | Left inactive in this pipeline |
+| --- | --- |
+| SMAPI 4.5.2 public API compatibility shim (`StardewModdingAPI.dll`, `SMAPI.Toolkit.CoreInterfaces.dll`) | Atmosphere `exefs/subsdk9` bootstrap module |
+| Manifest, semantic-version, and mod-loading semantics | `main.npdm` permission patching |
+| Harmony/JSON dependency assets and offline patch contributions | IPS/exefs patch generation and SD-card logger bootstrap |
+
+The adapter is expected to report Atmosphere-only pieces as inactive and point to their host-side replacements (libnx launcher, Mono log redirection, and so on). The fork's standalone Atmosphere packaging remains available in its own repository; StardewMAPI-nx itself does not modify or load into the official Switch game.
+
+---
+
+<a id="requirements"></a>
+
+## Requirements
+
+**Reference hardware & test setup:** Nintendo Switch V2 (Mariko), firmware **HOS 23.6.0**, CFW **UltraNX 3.1 R4** (Atmosphere 1.12.3 based), **Stardew Valley 1.6.15.13** (Global `0100E65002BB8000` / Japan `01009DF004CBC000`). The development test loop uses the **NeXium** emulator on Windows with the user's own dumps.
+
+Target requirements for developing and (eventually) running the builder:
+
+| Requirement | Details |
+| --- | --- |
+| **.NET 11 SDK** | Required for the planned C# host, libraries, and tests. `global.json` currently pins SDK `11.0.101` with feature-band roll-forward. |
+| **Git** | Needed to clone the repository and initialize the `external/Switch-Smapi` submodule. |
+| **Docker Desktop or WSL2** | Intended runtime for the Linux devkitA64 / mono-nx AOT toolchain container used by full NRO builds. |
+| **Python 3** | Optional — for helper scripts and tooling where convenient. |
+| **Your own game and mods** | A legally obtained desktop Stardew Valley `1.6.15.x` installation and the SMAPI mods you want to bake. |
+| **Optional testing targets** | A CFW Nintendo Switch for hardware validation; emulator-based bring-up is a planned development loop. |
+
+---
+
+<a id="planned-cli"></a>
+
+## Planned CLI
+
+> [!NOTE]
+> **Planned interface — not implemented.** Command names and options are provisional and may change as the host builder is built.
+
+```text
+# Planned commands — not available yet
+stardewmapi-nx doctor
+stardewmapi-nx game inspect --game "<path-to-Stardew-Valley>"
+stardewmapi-nx mods validate --mods "<path-to-Mods>"
+stardewmapi-nx build \
+  --game "<path-to-Stardew-Valley>" \
+  --mods "<path-to-Mods>" \
+  --output "<output-directory>" \
+  --renderer vulkan
+stardewmapi-nx plugin probe
+```
+
+| Command | Intended purpose | Status |
+| --- | --- | --- |
+| `doctor` | Check host prerequisites: .NET SDK, Docker/WSL2, toolchain image, submodule, and optional inputs | Planned |
+| `game inspect` | Validate a local desktop game directory and report its version and assembly layout | Planned |
+| `mods validate` | Validate mod manifests, dependencies, versions, and load order | Planned |
+| `build --game ... --mods ... --output ... --renderer vulkan` | Run the offline analyze → patch → AOT → link → package pipeline | Planned |
+| `plugin probe` | Inspect the embedded Switch-Smapi plugin, its assets, and its inactive Atmosphere pieces | Planned |
+
+A typical future workflow will always end with a **new NRO**: mods are baked at build time, not loaded at runtime.
+
+---
+
+<a id="layout"></a>
+
+## Repository layout
+
+Target layout; directories exist as scaffolding and projects/scripts will arrive with the milestones:
+
+```text
+StardewMAPI-nx/
+├── README.md · README.ru.md · README.uk.md · README.zh.md
+├── LICENSE                              # MIT
+├── THIRD_PARTY_NOTICES.md
+├── global.json                          # .NET 11 SDK pin
+├── src/
+│   ├── Directory.Build.props
+│   ├── StardewMAPI.Nx.Cli/              # command-line host (planned)
+│   ├── StardewMAPI.Nx.Core/             # game discovery, validation, mod resolution (planned)
+│   ├── StardewMAPI.Nx.Analyzer/         # static IL compatibility analysis (planned)
+│   └── StardewMAPI.Nx.Plugins.*/        # plugin host + SwitchSmapi adapter (planned)
+├── tests/                               # unit and integration tests (planned)
+├── docs/
+│   ├── ARCHITECTURE.md                  # detailed architecture
+│   ├── research/                        # toolchain and runtime research (planned)
+│   ├── plans/
+│   └── superpowers/specs/
+├── scripts/                             # host and build wrapper scripts (planned)
+├── tools/                               # toolchain helpers and packaging utilities (planned)
+└── external/
+    └── Switch-Smapi/                    # git submodule — embedded plugin
+```
+
+See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for component responsibilities, data flow, and design constraints.
+
+---
+
+<a id="getting-started"></a>
+
+## Getting started
+
+There is **no end-user build flow yet** — no solution file or runnable CLI has been checked in. While the repository is in scaffolding, only obtaining the source and preparing the environment are meaningful:
+
+```bash
+# Clone with the embedded Switch-Smapi submodule
+git clone --recurse-submodules <repository-url> StardewMAPI-nx
+cd StardewMAPI-nx
+git submodule update --init --recursive
+
+# Verify the expected host SDK (once projects exist)
+dotnet --version    # should resolve to .NET 11.x
+```
+
+When the host builder lands, the intended first checks will be `stardewmapi-nx doctor`, `game inspect`, `mods validate`, and finally `build --renderer vulkan`. Until then, treat all commands in this README as roadmap items.
+
+---
+
+<a id="license"></a>
+
+## License
+
+StardewMAPI-nx is released under the **[MIT License](LICENSE)** (Copyright © 2026 DreadLord025).
+
+**Why MIT?**
+
+- **Permissive and familiar.** Anyone can study, modify, and redistribute the builder and runtime patches, with only attribution and license-notice obligations.
+- **Fits the homebrew stack.** It sits comfortably alongside the open-source components this project builds on (`mono-nx`, MonoGame, Mesa/NVK, SDL2, FAudio, libnx) and the MIT-licensed Switch-Smapi fork.
+- **Simple for contributors.** A short, well-understood license keeps contribution and experimentation straightforward.
+
+The MIT license covers **this repository's original code and documentation only**. Third-party components keep their own licenses — notably, vendored upstream SMAPI sources in the submodule are LGPL-3.0. See [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) before distributing built binaries. This is not legal advice.
+
+The license does **not** grant any rights to Stardew Valley, third-party mods, Nintendo software, console keys, or game dumps. You must supply your own legally obtained game copy.
+
+---
+
+<a id="docs"></a>
+
+## Documentation
+
+- [Architecture](docs/ARCHITECTURE.md) — build pipeline, runtime stack, embedded plugin boundary, and risks.
+- [Third-party notices](THIRD_PARTY_NOTICES.md) — components, license status, and upstream links.
+- [System design](docs/superpowers/specs/2026-12-19-stardewmapi-nx-design.md) — goals, non-goals, and constraints.
+- [Initial plan](docs/plans/2026-12-19-initial-plan.md) — phase-by-phase implementation checklist.
+- [Research notes](docs/research/) — planned toolchain, runtime, and asset research.
+- [Switch-Smapi](https://github.com/DreadLord025/Switch-Smapi) — the embedded compatibility plugin fork.
+
+---
+
+<a id="credits"></a>
+
+## Credits, acknowledgements & disclaimer
+
+StardewMAPI-nx exists because of the work of many people and communities. **Special thanks to all original authors:**
+
+- **Eric "ConcernedApe" Barone** and the Stardew Valley team — for creating Stardew Valley.
+- **Pathoschild and the SMAPI contributors** — for the original Stardew Modding API, its toolkit, documentation and modding ecosystem.
+- **jackson-72811** — for the original Switch-Smapi project that started this port.
+- **Sickhead Games** — for MonoGame console ports and BRUTE (the official Switch build of Stardew Valley is compiled with BRUTE; this project does not use their proprietary tools).
+- **The MonoGame team** — for the open-source framework and the DesktopVK/Vulkan backend.
+- **The Atmosphere-NX team and UltraNX (redraz)** — for the custom firmware and homebrew ecosystem that make this research possible.
+- **devkitPro, libnx, switch-tools, Mesa / NVK, SDL2 and FAudio contributors** — for the open homebrew toolchain.
+- **Andreas Pardeike (pardeike) and the Harmony / MonoMod contributors** — for runtime patching.
+- **exelix11 (mono-nx) and JohnUzoka (mono-nx / terrabuilder-nx)** — for proving .NET games can run on Switch homebrew through Mono AOT.
+- **StardewModders (mod-reference-assemblies)** — for publishable reference assemblies used in builds.
+- **NeXium emulator developers** — for the open-source Switch emulator used in our testing loop.
+- All mod authors, testers and contributors in the Stardew Valley and Nintendo Switch homebrew communities.
+
+The **Switch-Smapi fork** integrated here as a git submodule was originally created for Nintendo Switch V2 (Mariko) on HOS 23.6.0 / UltraNX 3.1 R4 and has been reworked specifically for StardewMAPI-nx as an embedded plugin (SMAPI 4.5.2 compatibility layer and mod semantics, no longer an Atmosphere-only bootstrap).
+
+**Disclaimer:** Stardew Valley is a trademark of its respective owners. Nintendo Switch is a trademark of Nintendo. StardewMAPI-nx is **not affiliated with, sponsored by, or endorsed by** ConcernedApe, the SMAPI team, Sickhead Games, Nintendo, or devkitPro. The tool does not include or support proprietary SDKs, leaked software, game files, or license bypassing. You must supply your own legally obtained game copy; distribution of game files or rebuilt game binaries is not permitted.

@@ -1,0 +1,291 @@
+**English** | [Русский](README.ru.md) | [Українська](README.uk.md) | **中文**
+
+<div align="center">
+
+# StardewMAPI-nx
+
+**离线 AOT 模组烘焙器与运行时移植：将你自有的桌面版 Stardew Valley 1.6.15.x 和 SMAPI 模组构建成 Nintendo Switch 自制程序 NRO。**
+
+[![Status](https://img.shields.io/badge/status-early%20scaffolding-F59E0B?style=for-the-badge)](#status)
+[![License](https://img.shields.io/badge/license-MIT-22C55E?style=for-the-badge)](LICENSE)
+[![Host](https://img.shields.io/badge/host-Windows%20%7C%20Linux-3B82F6?style=for-the-badge)](#requirements)
+[![Target](https://img.shields.io/badge/target-Switch%20homebrew%20NRO-E11D48?style=for-the-badge)](#how-it-works)
+[![.NET](https://img.shields.io/badge/.NET-11-7C3AED?style=for-the-badge)](#requirements)
+[![Toolchain](https://img.shields.io/badge/toolchain-Docker%20%7C%20WSL2-0EA5E9?style=for-the-badge)](#requirements)
+
+</div>
+
+> [!IMPORTANT]
+> **早期骨架阶段 — 尚不可用。** StardewMAPI-nx 正处于早期开发阶段。设计方案、计划、子模块和文档已经就位，但 .NET 项目、CLI、构建流水线和运行时启动**尚未实现**。下文列出的所有命令和输出布局都是计划中的接口，并非已经可用的功能。
+
+---
+
+## 目录
+
+- [概述](#overview)
+- [状态与路线图](#status)
+- [工作原理](#how-it-works)
+- [Switch-Smapi 嵌入式插件](#switch-smapi)
+- [环境要求](#requirements)
+- [计划中的 CLI](#planned-cli)
+- [仓库结构](#layout)
+- [开始使用](#getting-started)
+- [许可证](#license)
+- [文档](#docs)
+- [致谢与免责声明](#credits)
+
+---
+
+<a id="overview"></a>
+
+## 概述
+
+**StardewMAPI-nx** 是一个开源工具链，目标是把你自有的桌面版 **Stardew Valley 1.6.15.x**（Steam、GOG 或任何等效的本地安装）与一组 **SMAPI 模组**，构建成一个自包含的 **Nintendo Switch 自制程序 NRO**，并将模组提前编译（AOT）进去。
+
+游戏和模组都在 **Windows 或 Linux 主机上离线处理**。Switch 专用展示资源（例如手柄按键图标）可以选择性地从你自己的 Switch 转储中叠加。本仓库不随附或分发任何游戏文件。
+
+| 它是 | 它不是 |
+| --- | --- |
+| 为你自有的桌面游戏和 SMAPI 模组提供的离线 AOT 构建器 | 面向 Switch eShop 官方游戏的模组加载器 |
+| 基于开放组件（`mono-nx`、MonoGame DesktopVK、Mesa NVK、SDL2、FAudio、libnx）的自制程序 NRO | Stardew Valley、模组、主机密钥或游戏转储的分发渠道 |
+| 面向 ARM64 / Horizon OS 的提前编译流水线（Mono AOT + LLVM） | 基于 JIT 的运行时；添加或修改模组需要重新构建 NRO |
+| 不使用官方 Switch 游戏的自制程序项目 | 与 ConcernedApe、SMAPI、Nintendo 或 devkitPro 存在关联或获得其认可 |
+
+> **一句话概括流水线：** 你的游戏 + 你的模组 → 离线 Harmony IL 重写 → Mono AOT + LLVM → 链接 Vulkan 的 NRO → SD 卡负载。
+
+---
+
+<a id="status"></a>
+
+## 状态与路线图
+
+> **当前阶段：** 阶段 0 — 早期骨架 / 架构与文档。
+
+| 阶段 | 范围 | 状态 |
+| --- | --- | --- |
+| **0 — 骨架搭建** | 仓库初始化、`external/Switch-Smapi` 子模块、设计方案与计划、文档 | **进行中** |
+| **1 — 主机端构建器 MVP** | 核心校验、模组依赖图、分析器、插件宿主、计划中的 CLI 命令 | 计划中 |
+| **2 — 运行时启动** | Mono AOT hello-world NRO、DesktopVK + NVK 渲染器、原版游戏启动 | 计划中 |
+| **3 — 离线 SMAPI 烘焙** | 无 JIT 的 SMAPI 层、离线应用 Harmony 补丁、测试模组 | 计划中 |
+| **4 — 资源与打磨** | 可选的 Switch 图标叠加、输入映射、打包、CI | 计划中 |
+
+**目前已有：** `LICENSE`、设计规格与初始计划、仓库配置、文档（本 README 及译本、`THIRD_PARTY_NOTICES.md`、`docs/ARCHITECTURE.md`），以及 `Switch-Smapi` git 子模块。**尚未具备：** 解决方案文件、可运行的 CLI、分析器、构建脚本或可启动的 NRO。完整清单见[初始计划](docs/plans/2026-12-19-initial-plan.md)。
+
+---
+
+<a id="how-it-works"></a>
+
+## 工作原理
+
+计划中的构建器是一个 .NET 11 主机应用。它在主机上校验输入、执行静态分析、离线把受支持的 Harmony 补丁应用到 IL，并驱动固定版本的 devkitA64 工具链（通过 Docker Desktop 或 WSL2）生成 NRO 和 SD 卡负载。
+
+```mermaid
+flowchart LR
+    subgraph Inputs["输入（由用户提供）"]
+        G["桌面游戏<br/>Stardew Valley 1.6.15.x"]
+        M["SMAPI 模组"]
+        S["可选：来自你自己<br/>Switch 转储的资源"]
+    end
+
+    subgraph Host["Windows / Linux 离线构建（.NET 11）"]
+        V["发现并<br/>校验游戏"] --> A["校验模组与<br/>依赖关系"] --> X["静态兼容性<br/>分析"] --> P["离线 Harmony<br/>IL 重写"]
+        P --> C["Mono AOT + LLVM"] --> L["链接 NRO<br/>Vulkan / NVK"] --> K["打包 SD 布局"]
+    end
+
+    G --> V
+    M --> A
+    S -.->|可选叠加| K
+    L --> O["自制程序 NRO<br/>StardewMAPI-nx.nro"]
+    K --> D["SD 卡负载"]
+```
+
+| 阶段 | 计划完成的工作 | 计划输出 |
+| --- | --- | --- |
+| **发现与校验** | 从 Steam、GOG 或任意本地路径定位桌面版 `Stardew Valley 1.6.15.x`，校验版本、文件与托管程序集。不执行 DRM 或许可证检查。 | 已校验的游戏清单 |
+| **校验模组** | 扫描 SMAPI 模组，校验 `manifest.json`、依赖项、版本和加载顺序，并给出清晰的诊断信息。 | 解析后的模组列表 |
+| **静态分析** | 使用 Mono.Cecil 静态检查模组 DLL 中的 Harmony 补丁、反射、动态代码、P/Invoke 和仅限桌面系统的 API，报告 AOT 可行性与阻塞项。 | 兼容性报告 |
+| **离线补丁** | 尽可能为不支持的桌面专用 API 提供桩实现，并在编译前将受支持的 SMAPI/模组 Harmony 补丁应用到 IL。 | 已修补的 IL / 程序集 |
+| **AOT 编译** | 使用 **Mono AOT + LLVM** 为 ARM64 编译游戏、MonoGame、SMAPI 兼容层和模组。 | ARM64 目标文件 + AOT 注册 |
+| **链接** | 将 libnx 启动器、Mono 运行时、MonoGame DesktopVK、Mesa NVK Vulkan、SDL2、FAudio 和 AOT 模块链接在一起。 | `StardewMAPI-nx.nro` |
+| **打包** | 组装 SD 卡布局、元数据和构建报告。游戏文件绝不会提交到仓库或随发布归档分发。 | SD 卡负载 + 报告 |
+
+**渲染目标。** 默认路径为 **Vulkan**：MonoGame 的 `DesktopVK` 后端（SDL2 + Vulkan + FAudio）搭配基于 **Mesa NVK** 的 Switch 自制程序 Vulkan 驱动（静态 `libvulkan.a`，支持 `VK_NN_vi_surface`）。实现不使用专有的 NVN、Switch 官方游戏、Sickhead BRUTE 或 NintendoSDK。后续可能会探索 OpenGL/Mesa 作为调试用的后备方案。
+
+**AOT 限制。** Horizon 自制环境没有适合此类负载的实用 JIT 运行时，因此默认配置采用无解释器的静态 AOT。依赖运行时动态生成代码（`Reflection.Emit`）、任意动态 Harmony 补丁、仅限桌面系统的原生库或不受支持的操作系统 API 的模组会被标记为不兼容，而不会被悄悄错误编译。
+
+---
+
+<a id="switch-smapi"></a>
+
+## Switch-Smapi 嵌入式插件
+
+[`Switch-Smapi`](https://github.com/DreadLord025/Switch-Smapi) 以 git 子模块的形式集成在 [`external/Switch-Smapi`](external/Switch-Smapi)，并在构建流水线中作为**嵌入式插件**使用。它不再作为针对官方游戏的 Atmosphere `exefs/subsdk9` 引导模块。
+
+| StardewMAPI-nx 使用的部分 | 在本流水线中保持停用的部分 |
+| --- | --- |
+| SMAPI 4.5.2 公共 API 兼容垫片（`StardewModdingAPI.dll`、`SMAPI.Toolkit.CoreInterfaces.dll`） | Atmosphere `exefs/subsdk9` 引导模块 |
+| 清单、语义化版本和模组加载语义 | `main.npdm` 权限修补 |
+| Harmony/JSON 依赖资源与离线补丁贡献 | IPS/exefs 补丁生成与 SD 卡日志引导 |
+
+适配器预计会把仅属于 Atmosphere 的部分标记为停用，并指向主机端的替代实现（libnx 启动器、Mono 日志重定向等）。该分支的独立 Atmosphere 打包仍保留在其自己的仓库中；StardewMAPI-nx 本身不会修改或注入官方 Switch 游戏。
+
+---
+
+<a id="requirements"></a>
+
+## 环境要求
+
+**参考硬件与测试环境：** Nintendo Switch V2 (Mariko)，系统固件 **HOS 23.6.0**，CFW **UltraNX 3.1 R4**（基于 Atmosphere 1.12.3），**Stardew Valley 1.6.15.13**（Global `0100E65002BB8000` / Japan `01009DF004CBC000`）。开发测试循环使用 Windows 上的 **NeXium** 模拟器，并加载用户自有 dump。
+
+开发和（未来）运行构建器所需的目标环境：
+
+| 要求 | 说明 |
+| --- | --- |
+| **.NET 11 SDK** | 计划中的 C# 主机、库和测试所需。`global.json` 当前固定 SDK 为 `11.0.101`，允许在 feature band 内向前滚动。 |
+| **Git** | 用于克隆仓库并初始化 `external/Switch-Smapi` 子模块。 |
+| **Docker Desktop 或 WSL2** | 用于运行 Linux 版 devkitA64 / mono-nx AOT 工具链容器，构建完整 NRO。 |
+| **Python 3** | 可选——用于辅助脚本和工具。 |
+| **你自己的游戏与模组** | 合法获得的桌面版 Stardew Valley `1.6.15.x` 安装及要烘焙的 SMAPI 模组。 |
+| **可选的测试目标** | 用于硬件验证的、已安装 CFW 的 Nintendo Switch；模拟器启动是计划中的开发流程。 |
+
+---
+
+<a id="planned-cli"></a>
+
+## 计划中的 CLI
+
+> [!NOTE]
+> **计划中的接口 — 尚未实现。** 命令名称和选项为暂定，随着主机端构建器的开发可能发生变化。
+
+```text
+# 计划中的命令 — 尚不可用
+stardewmapi-nx doctor
+stardewmapi-nx game inspect --game "<path-to-Stardew-Valley>"
+stardewmapi-nx mods validate --mods "<path-to-Mods>"
+stardewmapi-nx build \
+  --game "<path-to-Stardew-Valley>" \
+  --mods "<path-to-Mods>" \
+  --output "<output-directory>" \
+  --renderer vulkan
+stardewmapi-nx plugin probe
+```
+
+| 命令 | 预期用途 | 状态 |
+| --- | --- | --- |
+| `doctor` | 检查主机前置条件：.NET SDK、Docker/WSL2、工具链镜像、子模块和可选输入 | 计划中 |
+| `game inspect` | 校验本地桌面游戏目录，报告版本与程序集布局 | 计划中 |
+| `mods validate` | 校验模组清单、依赖项、版本和加载顺序 | 计划中 |
+| `build --game ... --mods ... --output ... --renderer vulkan` | 执行离线流水线：分析 → 补丁 → AOT → 链接 → 打包 | 计划中 |
+| `plugin probe` | 检查嵌入式 Switch-Smapi 插件、其资源及停用的 Atmosphere 部分 | 计划中 |
+
+未来典型工作流最终总会生成一个**新的 NRO**：模组在构建时烘焙进去，而不是在运行时加载。
+
+---
+
+<a id="layout"></a>
+
+## 仓库结构
+
+目标结构；目录目前只是骨架，项目和脚本会随里程碑逐步加入：
+
+```text
+StardewMAPI-nx/
+├── README.md · README.ru.md · README.uk.md · README.zh.md
+├── LICENSE                              # MIT
+├── THIRD_PARTY_NOTICES.md
+├── global.json                          # 固定 .NET 11 SDK 版本
+├── src/
+│   ├── Directory.Build.props
+│   ├── StardewMAPI.Nx.Cli/              # 命令行宿主（计划中）
+│   ├── StardewMAPI.Nx.Core/             # 游戏发现、校验、模组解析（计划中）
+│   ├── StardewMAPI.Nx.Analyzer/         # 静态 IL 兼容性分析（计划中）
+│   └── StardewMAPI.Nx.Plugins.*/        # 插件宿主 + SwitchSmapi 适配器（计划中）
+├── tests/                               # 单元与集成测试（计划中）
+├── docs/
+│   ├── ARCHITECTURE.md                  # 详细架构
+│   ├── research/                        # 工具链与运行时研究（计划中）
+│   ├── plans/
+│   └── superpowers/specs/
+├── scripts/                             # 主机与构建包装脚本（计划中）
+├── tools/                               # 工具链辅助与打包工具（计划中）
+└── external/
+    └── Switch-Smapi/                    # git 子模块 — 嵌入式插件
+```
+
+组件职责、数据流和设计约束详见 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)。
+
+---
+
+<a id="getting-started"></a>
+
+## 开始使用
+
+目前**还没有面向最终用户的构建流程**——仓库中尚无解决方案文件或可运行的 CLI。在骨架阶段，只有获取源码和准备环境是有意义的：
+
+```bash
+# 克隆仓库并同时初始化内嵌的 Switch-Smapi 子模块
+git clone --recurse-submodules <repository-url> StardewMAPI-nx
+cd StardewMAPI-nx
+git submodule update --init --recursive
+
+# 检查预期的主机 SDK（待项目加入后）
+dotnet --version    # 应解析为 .NET 11.x
+```
+
+主机端构建器就绪后，首批计划中的检查命令是 `stardewmapi-nx doctor`、`game inspect`、`mods validate`，最后是 `build --renderer vulkan`。在此之前，请将本 README 中的所有命令视为路线图条目。
+
+---
+
+<a id="license"></a>
+
+## 许可证
+
+StardewMAPI-nx 采用 **[MIT 许可证](LICENSE)** 发布（Copyright © 2026 DreadLord025）。
+
+**为什么选择 MIT？**
+
+- **宽松且广为人知。** 任何人都可以研究、修改和再分发构建器与运行时补丁，只需保留署名和许可证声明。
+- **契合自制程序生态。** 与本项目依赖的开源组件（`mono-nx`、MonoGame、Mesa/NVK、SDL2、FAudio、libnx）以及 MIT 许可的 Switch-Smapi 分支能够自然共存。
+- **便于贡献。** 简短、易懂的许可证让参与和实验更加直接。
+
+MIT 许可证仅覆盖**本仓库的原创代码和文档**。第三方组件保留各自许可证——特别是子模块中附带的 upstream SMAPI 源码采用 LGPL-3.0。分发编译产物前请阅读 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。以上不构成法律意见。
+
+该许可证**不授予**任何与 Stardew Valley、第三方模组、Nintendo 软件、主机密钥或游戏转储相关的权利。你必须自行提供合法获得的游戏副本。
+
+---
+
+<a id="docs"></a>
+
+## 文档
+
+- [架构](docs/ARCHITECTURE.md) — 构建流水线、运行时栈、嵌入式插件边界与风险。
+- [第三方声明](THIRD_PARTY_NOTICES.md) — 组件、许可证状态及上游链接。
+- [系统设计](docs/superpowers/specs/2026-12-19-stardewmapi-nx-design.md) — 目标、非目标与约束。
+- [初始计划](docs/plans/2026-12-19-initial-plan.md) — 按阶段划分的实施清单。
+- [研究笔记](docs/research/) — 计划中的工具链、运行时与资源研究。
+- [Switch-Smapi](https://github.com/DreadLord025/Switch-Smapi) — 嵌入式兼容插件分支。
+
+---
+
+<a id="credits"></a>
+
+## 致谢、原作者与免责声明
+
+StardewMAPI-nx 离不开许多个人与社区的付出。**特别感谢所有原作者：**
+
+- **Eric “ConcernedApe” Barone** 与 Stardew Valley 团队 —— 创作了 Stardew Valley。
+- **Pathoschild 与 SMAPI 贡献者** —— 带来原版 Stardew Modding API、工具包、文档与 Mod 生态。
+- **jackson-72811** —— 创建了最初的 Switch-Smapi 项目，本移植由此起步。
+- **Sickhead Games** —— MonoGame 主机移植与 BRUTE 的作者（官方 Switch 版 Stardew Valley 使用 BRUTE 编译；本项目不使用其专有工具）。
+- **MonoGame 团队** —— 提供开源框架与 DesktopVK/Vulkan 后端。
+- **Atmosphere-NX 团队与 UltraNX (redraz)** —— 提供让本研究得以实现的自制固件与 homebrew 生态。
+- **devkitPro、libnx、switch-tools、Mesa / NVK、SDL2 与 FAudio 贡献者** —— 提供开源 homebrew 工具链。
+- **Andreas Pardeike (pardeike) 与 Harmony / MonoMod 贡献者** —— 提供运行时修补库。
+- **exelix11 (mono-nx) 与 JohnUzoka (mono-nx / terrabuilder-nx)** —— 证明可通过 Mono AOT 在 Switch homebrew 上运行 .NET 游戏。
+- **StardewModders (mod-reference-assemblies)** —— 提供构建所用的公开引用程序集。
+- **NeXium 模拟器开发者** —— 提供测试循环使用的开源 Switch 模拟器。
+- Stardew Valley 与 Nintendo Switch homebrew 社区的所有 Mod 作者、测试者和贡献者。
+
+**Switch-Smapi 分支**（以 git 子模块形式集成）最初为 Nintendo Switch V2 (Mariko)、HOS 23.6.0 / UltraNX 3.1 R4 创建，现已专门为 StardewMAPI-nx 重构为内嵌插件（SMAPI 4.5.2 兼容层与 Mod 加载语义，而不再只是 Atmosphere 引导模块）。
+
+**免责声明：** Stardew Valley 为其各自所有者的商标。Nintendo Switch 为 Nintendo 的商标。StardewMAPI-nx **与 ConcernedApe、SMAPI 团队、Sickhead Games、Nintendo 或 devkitPro 没有关联、赞助或认可关系**。本工具不包含也不支持专有 SDK、泄露软件、游戏文件或绕过许可证检查。你必须使用自己合法获得的游戏副本；禁止分发游戏文件或重新构建的游戏二进制文件。

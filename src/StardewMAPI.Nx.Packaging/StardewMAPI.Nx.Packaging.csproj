@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <RootNamespace>StardewMAPI.Nx.Packaging</RootNamespace>
+    <AssemblyName>StardewMAPI.Nx.Packaging</AssemblyName>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <!-- The CLI project lives in a nested folder to keep this task self-contained;
+         exclude it (including its obj/bin output) from this library's default globs. -->
+    <DefaultItemExcludes>$(DefaultItemExcludes);Cli/**</DefaultItemExcludes>
+  </PropertyGroup>
+
+</Project>

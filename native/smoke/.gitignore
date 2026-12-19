@@ -1,0 +1,3 @@
+# Smoke test build outputs (build/, out/, *.nro, *.elf are covered by the root .gitignore)
+*.nacp
+*.lst

@@ -1,0 +1,87 @@
+# Third-Party Notices
+
+**Project:** StardewMAPI-nx
+**Reviewed:** 2026-12-19
+**Project license:** [MIT](LICENSE) (Copyright © 2026 DreadLord025)
+
+This file summarizes third-party software that is included in, consumed by, or planned for StardewMAPI-nx. It is a good-faith attribution summary, **not legal advice**, and it does not replace the original license texts. Always verify the license of the exact commit, tag, container image, or binary you use — upstream projects can change their licensing or bundle components under other terms.
+
+> **Early scaffolding notice:** StardewMAPI-nx is in early development. Of the third-party items listed below, only the `Switch-Smapi` submodule is present in this repository today; the remaining components are planned dependencies and are **not yet vendored, built, or linked**. License summaries were checked against upstream license files on 2026-12-19 where available and are marked **to verify** when a pinned revision or license file could not be confirmed.
+
+---
+
+## 1. Included in this repository
+
+### Switch-Smapi submodule (`external/Switch-Smapi`)
+
+| Item | License | Notes |
+| --- | --- | --- |
+| [Switch-Smapi](https://github.com/DreadLord025/Switch-Smapi) fork code | **MIT** — Copyright (c) 2024 Switch-SMAPI Contributors | Pinned as a git submodule at `external/Switch-Smapi`. Local text: [`external/Switch-Smapi/LICENSE`](external/Switch-Smapi/LICENSE). StardewMAPI-nx consumes it as an embedded plugin, not as an Atmosphere `exefs/subsdk9` bootstrap. |
+| Upstream SMAPI 4.5.2 snapshot (`external/Switch-Smapi/upstream/SMAPI`) | **LGPL-3.0** — GNU Lesser General Public License v3.0 | Vendored by Switch-Smapi under `upstream/SMAPI/`. Local text: [`external/Switch-Smapi/upstream/SMAPI/LICENSE.txt`](external/Switch-Smapi/upstream/SMAPI/LICENSE.txt). Upstream: [Pathoschild/SMAPI](https://github.com/Pathoschild/SMAPI). The fork's own MIT license does not replace the LGPL terms of the vendored snapshot. |
+| SMAPI public API shim and toolkit assets (`StardewModdingAPI.dll`, `SMAPI.Toolkit.CoreInterfaces.dll`, etc.) | **MIT for fork additions; LGPL-3.0 for upstream SMAPI material** | Built from the fork's `src/compat/` and upstream snapshot. Some bundled components may carry their own licenses; inspect the exact files and headers before redistributing binaries. |
+| Harmony (`0Harmony.dll` bundled in the upstream snapshot) | **MIT** (Harmony project) | Upstream: [pardeike/Harmony](https://github.com/pardeike/Harmony/blob/master/LICENSE). Verify the bundled snapshot and any local patches before redistribution. |
+| Newtonsoft.Json | **MIT** | Used by the Switch-Smapi managed engine. Upstream: [JamesNK/Newtonsoft.Json](https://github.com/JamesNK/Newtonsoft.Json/blob/master/LICENSE.md). |
+
+No Stardew Valley game files, mod binaries, console keys, or Nintendo assets are included in this repository or its submodule. The repository `.gitignore` blocks dumps, keys, and common console file formats.
+
+---
+
+## 2. Planned or optional third-party components
+
+The following components are intended to be used by the build toolchain or runtime once implemented. They are **not vendored in this repository at scaffolding time** unless noted.
+
+| Component | Role in StardewMAPI-nx | License status | Upstream / license link |
+| --- | --- | --- | --- |
+| **mono-nx** (exelix11) | Mono runtime port for Switch homebrew; AOT compilation base | **MIT** (verified) | https://github.com/exelix11/mono-nx · https://github.com/exelix11/mono-nx/blob/master/LICENSE |
+| **mono-nx LLVM helpers fork** (pixelomer) | Candidate fork adding LLVM AOT helpers; builds on exelix11/mono-nx | **MIT** (repository license and README checked) — exact fork/pin **to verify** when selected | https://github.com/pixelomer/mono-nx |
+| **Mono / .NET runtime** (`dotnet/runtime`, plus mono-nx forks) | Managed runtime, base class libraries, Mono AOT compiler | **MIT** for upstream `dotnet/runtime`; fork-specific patches and notices **to verify** at pinned revision | https://github.com/dotnet/runtime/blob/main/LICENSE.TXT |
+| **MonoGame** (DesktopVK backend) | Game framework; DesktopVK provides the Vulkan + SDL2 + FAudio desktop backend that is being adapted for Switch homebrew | **Microsoft Public License (Ms-PL)** (verified for upstream `LICENSE.txt`); some bundled third-party components use other licenses | https://github.com/MonoGame/MonoGame · https://github.com/MonoGame/MonoGame/blob/develop/LICENSE.txt |
+| **Mesa / NVK** | Open-source Vulkan driver stack (`libvulkan.a`, `VK_NN_vi_surface` WSI) for Switch homebrew | **Mesa core: MIT and other permissive licenses**; per-file headers and `docs/license.rst` govern. Exact Switch fork/pin **to verify** | https://www.mesa3d.org/ · https://gitlab.freedesktop.org/mesa/mesa · https://gitlab.freedesktop.org/mesa/mesa/-/blob/main/docs/license.rst |
+| **SDL2** | Window, input, and platform layer used by the DesktopVK backend | **zlib** (verified) | https://github.com/libsdl-org/SDL · https://github.com/libsdl-org/SDL/blob/SDL2/LICENSE.txt |
+| **FAudio** (written `FFAudio` in some early planning notes) | Audio backend used by MonoGame DesktopVK | **zlib** (verified) | https://github.com/FNA-XNA/FAudio · https://github.com/FNA-XNA/FAudio/blob/master/LICENSE |
+| **libnx** | Switch homebrew library: launcher, input, filesystem, services | **ISC** (verified) | https://github.com/switchbrew/libnx · https://github.com/switchbrew/libnx/blob/master/LICENSE.md |
+| **devkitPro / devkitA64 toolchain** | Cross-compilation toolchain (GCC, binutils, newlib, switch-tools, portlibs) run inside Docker or WSL2 | Multiple open-source licenses; **not distributed by this repository** — verify the pinned image and packages | https://devkitpro.org/ |
+| **Harmony** | Harmony patch library used by SMAPI / mods | **MIT** (verified) | https://github.com/pardeike/Harmony · https://github.com/pardeike/Harmony/blob/master/LICENSE |
+| **Mono.Cecil** | Planned IL reader/writer for static analysis and offline Harmony IL rewriting | **MIT** (verified) | https://github.com/jbevain/cecil · https://github.com/jbevain/cecil/blob/master/LICENSE.txt |
+| **Newtonsoft.Json** | JSON parsing/serialization in Switch-Smapi tooling | **MIT** (verified) | https://github.com/JamesNK/Newtonsoft.Json · https://github.com/JamesNK/Newtonsoft.Json/blob/master/LICENSE.md |
+| **.NET 11 SDK** | Host SDK used to build the C# CLI and libraries | **MIT** for the upstream SDK/runtime; packaged components may carry other licenses — verify before redistribution | https://github.com/dotnet/runtime/blob/main/LICENSE.TXT |
+| **terrabuilder-nx** | Reference / prior art for a Mono AOT Switch homebrew build pipeline; **not vendored** | **To verify** — no root `LICENSE` file was found; upstream contains `licenses/` and `THIRD_PARTY_NOTICES.md` | https://github.com/JohnUzoka/terrabuilder-nx |
+
+### Switch-specific NVK/Mesa integration forks (candidates, not selected)
+
+The Mesa/NVK Switch port is not yet pinned. Candidate public projects reviewed during research include:
+
+| Project | License status |
+| --- | --- |
+| [PalindromicBreadLoaf/nxvk](https://github.com/PalindromicBreadLoaf/nxvk) | **To verify** at the pinned commit (no SPDX license detected from repository metadata during review; inspect the Mesa fork's `LICENSE` / `licenses/` and file headers). |
+| [danfromtico/mesa-switch](https://github.com/danfromtico/mesa-switch) | **To verify** at the pinned commit (no SPDX license detected from repository metadata during review; inspect `LICENSE` / file headers and any bundled components). |
+| [jhuz0/nvk-switch](https://github.com/jhuz0/nvk-switch) | Packaging scripts: **MIT**; `NOTICE.md` states the bundled archive builds Mesa/NVK under MIT and other permissive licenses; exact upstream revisions and attribution requirements **to verify** before use. |
+
+If any of these projects is adopted, carry its `NOTICE`/license files into binary distributions and review any additional restrictions (for example, copyleft terms on build tooling or bundled components).
+
+---
+
+## 3. User-supplied content and excluded proprietary software
+
+| Item | Status / responsibility |
+| --- | --- |
+| **Stardew Valley desktop game** | Proprietary; **not included**. The user must supply their own legally obtained copy of desktop Stardew Valley `1.6.15.x`. Nothing in the MIT license grants rights to the game or its assets. |
+| **SMAPI mods** | **Not included.** Mods are supplied by the user and remain under their authors' licenses; users are responsible for complying with each mod's terms. |
+| **Optional Switch-specific assets** | **Not included.** Controller glyphs or presentation assets may be overlaid only from the user's own dump, subject to applicable law and terms; do not commit or redistribute them with this project. |
+| **Official Switch game title, Sickhead BRUTE, NintendoSDK, console keys** | **Not used and not distributed.** StardewMAPI-nx targets a homebrew NRO built from the desktop game and open components; it does not patch, inject into, or load mods into the official Switch title. |
+
+---
+
+## 4. Before distributing built binaries
+
+If you publish an NRO, SD-card payload, container image, or other binary artifact produced with StardewMAPI-nx:
+
+1. Include the StardewMAPI-nx `LICENSE` and this `THIRD_PARTY_NOTICES.md`.
+2. Include the license texts and notices for every third-party component actually linked or bundled (Mono runtime, MonoGame, Mesa/NVK, SDL2, FAudio, libnx, Harmony, Mono.Cecil, and others).
+3. For the SMAPI snapshot under **LGPL-3.0**, review and satisfy the applicable notice, license-text, source-availability, and relinking requirements. Consult qualified counsel if you are unsure.
+4. For **Ms-PL** (MonoGame), retain the required notices and license text and comply with its terms.
+5. For **MIT, zlib, and ISC** components, preserve copyright and permission notices and do not misrepresent the origin of the software.
+6. Do **not** bundle Stardew Valley game files, mod files you lack rights to redistribute, console keys, or Switch dumps.
+7. Pin and record exact upstream revisions so the notices can be reproduced later.
+
+Where this summary and an upstream license disagree, the upstream license controls.
