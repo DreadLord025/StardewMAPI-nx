@@ -1,0 +1,384 @@
+#!/usr/bin/env bash
+# stage_link.sh - compile the native launcher and link AOT objects into an NRO.
+#
+# STATUS: placeholder. The native launcher (src/native/Makefile and sources) is
+# not implemented yet. This script performs real devkitPro/AOT/input checks,
+# assembles the RomFS staging directory, and then invokes a launcher Makefile
+# when one is supplied. Without src/native/Makefile it explains exactly what
+# is missing and exits 3.
+#
+# Pinned devkitPro image invocation example (run on Linux/WSL or Docker Desktop):
+#   REPO_ROOT="$PWD"
+#   WORKDIR="${XDG_CACHE_HOME:-$HOME/.cache}/stardewmapi-nx"
+#   docker run --rm --platform linux/amd64 \
+#     -v "$REPO_ROOT:/repo:ro" -v "$WORKDIR:/workdir" \
+#     -e STARDEWMAPI_NX_WORKDIR=/workdir \
+#     docker.io/devkitpro/devkita64:20260219@sha256:1fc388c3a0d34bd2045a6dadcb1020e069d5f876a187fd705de14b4440c00282 \
+#     /bin/bash /repo/scripts/stage_link.sh --workdir /workdir
+#
+# Or use the combined .NET + mono-nx SDK image (recommended; same base pin):
+#   docker build --platform linux/amd64 -f scripts/docker/Containerfile.toolchain \
+#     -t stardewmapi-nx-toolchain:20260219-rel3 scripts/docker
+#   docker run --rm --platform linux/amd64 \
+#     -v "$REPO_ROOT:/repo:ro" -v "$WORKDIR:/workdir" \
+#     stardewmapi-nx-toolchain:20260219-rel3 \
+#     /bin/bash /repo/scripts/stage_link.sh --workdir /workdir
+#
+# Launcher Makefile contract (when src/native/Makefile exists):
+#   Inputs:  AOT_OBJECTS, AOT_HEADER, ROMFS_DIR, MONO_NX_SDK, MONO_NX_ROOT,
+#            OVERLAY_DIR, NATIVE_OVERLAY_DIR, TARGET, APP_TITLE, APP_AUTHOR,
+#            APP_VERSION, OUT_DIR, BUILD_DIR and optional ICON.
+#   Outputs: $OUT_DIR/StardewMAPI-nx.nro (or StardewMAPI-nx.nro in NATIVE_DIR),
+#            ideally StardewMAPI-nx.elf and link.map next to it.
+#   The Makefile is expected to compile main.c/launcher sources against
+#   AOT_HEADER, link AOT_OBJECTS + the mono-nx static runtime libraries + libnx
+#   with aarch64-none-elf-gcc, then run:
+#     elf2nro StardewMAPI-nx.elf StardewMAPI-nx.nro \
+#       --nacp=StardewMAPI-nx.nacp --romfsdir="$ROMFS_DIR" [--icon=ICON]
+
+set -euo pipefail
+
+STARDEWMAPI_NX_LOG_TAG="stage_link"
+# shellcheck source=common.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/common.sh"
+
+usage() {
+    cat <<'EOF'
+Usage: scripts/stage_link.sh --workdir PATH [options]
+
+Options:
+  --workdir PATH        Work/cache root (default: $STARDEWMAPI_NX_WORKDIR or
+                        ~/.cache/stardewmapi-nx)
+  --aot-dir PATH        AOT stage (default: <workdir>/build/aot)
+  --prepare-dir PATH    Prepare stage (default: <workdir>/build/prepare)
+  --patch-dir PATH      Patch stage (default: <workdir>/build/patch)
+  --native-dir PATH     Native launcher directory containing Makefile
+                        (default: $STARDEWMAPI_NX_NATIVE_DIR or <repo>/src/native)
+  --out-dir PATH        Link stage output (default: <workdir>/build/link)
+  --sdk PATH            Extracted mono-nx SDK (default: $MONO_NX_SDK, then
+                        <workdir>/toolchain/mono-nx-sdk, then /opt/mono-nx-sdk)
+  --title TITLE         NRO title (default: StardewMAPI-nx)
+  --author AUTHOR       NRO author (default: StardewMAPI-nx contributors)
+  --version VERSION     NRO version (default: prepare manifest version / 0.0.0-dev)
+  --icon PATH           Optional 256x256 JPEG icon for elf2nro
+  --dry-run             Validate inputs/tools and print the planned make command
+  --clean               Remove the link stage output before building (always fresh)
+  -h, --help            Show this help
+
+Environment:
+  DEVKITPRO, MONO_NX_SDK, STARDEWMAPI_NX_NATIVE_DIR, STARDEWMAPI_NX_JOBS
+
+Exit status:
+  0  success (or --dry-run)
+  1  make/link failure or invalid artifact
+  3  devkitPro, mono-nx SDK, AOT stage or native launcher is not available yet
+EOF
+}
+
+WORKDIR=""
+AOT_DIR=""
+PREPARE_DIR=""
+PATCH_DIR=""
+NATIVE_DIR=""
+OUT_DIR=""
+SDK_ARG=""
+TITLE="StardewMAPI-nx"
+AUTHOR="StardewMAPI-nx contributors"
+VERSION=""
+ICON=""
+DRY_RUN=0
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --workdir)
+            [[ $# -ge 2 ]] || die "--workdir requires a path"
+            WORKDIR="$2"; shift 2 ;;
+        --workdir=*)
+            WORKDIR="${1#*=}"; shift ;;
+        --aot-dir)
+            [[ $# -ge 2 ]] || die "--aot-dir requires a path"
+            AOT_DIR="$2"; shift 2 ;;
+        --aot-dir=*)
+            AOT_DIR="${1#*=}"; shift ;;
+        --prepare-dir)
+            [[ $# -ge 2 ]] || die "--prepare-dir requires a path"
+            PREPARE_DIR="$2"; shift 2 ;;
+        --prepare-dir=*)
+            PREPARE_DIR="${1#*=}"; shift ;;
+        --patch-dir)
+            [[ $# -ge 2 ]] || die "--patch-dir requires a path"
+            PATCH_DIR="$2"; shift 2 ;;
+        --patch-dir=*)
+            PATCH_DIR="${1#*=}"; shift ;;
+        --native-dir)
+            [[ $# -ge 2 ]] || die "--native-dir requires a path"
+            NATIVE_DIR="$2"; shift 2 ;;
+        --native-dir=*)
+            NATIVE_DIR="${1#*=}"; shift ;;
+        --out-dir)
+            [[ $# -ge 2 ]] || die "--out-dir requires a path"
+            OUT_DIR="$2"; shift 2 ;;
+        --out-dir=*)
+            OUT_DIR="${1#*=}"; shift ;;
+        --sdk)
+            [[ $# -ge 2 ]] || die "--sdk requires a path"
+            SDK_ARG="$2"; shift 2 ;;
+        --sdk=*)
+            SDK_ARG="${1#*=}"; shift ;;
+        --title)
+            [[ $# -ge 2 ]] || die "--title requires a value"
+            TITLE="$2"; shift 2 ;;
+        --title=*)
+            TITLE="${1#*=}"; shift ;;
+        --author)
+            [[ $# -ge 2 ]] || die "--author requires a value"
+            AUTHOR="$2"; shift 2 ;;
+        --author=*)
+            AUTHOR="${1#*=}"; shift ;;
+        --version)
+            [[ $# -ge 2 ]] || die "--version requires a value"
+            VERSION="$2"; shift 2 ;;
+        --version=*)
+            VERSION="${1#*=}"; shift ;;
+        --icon)
+            [[ $# -ge 2 ]] || die "--icon requires a path"
+            ICON="$2"; shift 2 ;;
+        --icon=*)
+            ICON="${1#*=}"; shift ;;
+        --dry-run)
+            DRY_RUN=1; shift ;;
+        --clean)
+            shift ;;
+        -h|--help)
+            usage; exit 0 ;;
+        *)
+            usage >&2
+            die "unknown argument: $1" ;;
+    esac
+done
+
+WORKDIR="$(resolve_workdir "$WORKDIR")"
+ensure_outside_repo "$WORKDIR" "work directory" STARDEWMAPI_NX_ALLOW_WORKDIR_IN_REPO
+AOT_DIR="${AOT_DIR:-$(stage_dir_for "$WORKDIR" aot)}"
+AOT_DIR="$(abspath "$AOT_DIR")"
+PREPARE_DIR="${PREPARE_DIR:-$(stage_dir_for "$WORKDIR" prepare)}"
+PREPARE_DIR="$(abspath "$PREPARE_DIR")"
+PATCH_DIR="${PATCH_DIR:-$(stage_dir_for "$WORKDIR" patch)}"
+PATCH_DIR="$(abspath "$PATCH_DIR")"
+OUT_DIR="${OUT_DIR:-$(stage_dir_for "$WORKDIR" link)}"
+OUT_DIR="$(abspath "$OUT_DIR")"
+ensure_outside_repo "$OUT_DIR" "link stage directory" STARDEWMAPI_NX_ALLOW_WORKDIR_IN_REPO
+NATIVE_DIR="${NATIVE_DIR:-${STARDEWMAPI_NX_NATIVE_DIR:-$STARDEWMAPI_NX_REPO_ROOT/src/native}}"
+NATIVE_DIR="$(abspath "$NATIVE_DIR")"
+SDK_DIR="$(mono_nx_sdk_for "$WORKDIR" "$SDK_ARG")"
+SDK_DIR="$(abspath "$SDK_DIR")"
+
+if [[ -n "$ICON" ]]; then
+    ICON="$(abspath "$ICON")"
+    require_file "$ICON" "icon file not found"
+fi
+
+if [[ -z "$VERSION" ]]; then
+    VERSION="${STARDEWMAPI_NX_VERSION:-}"
+fi
+if [[ -z "$VERSION" && -f "$PREPARE_DIR/prepare.json" ]]; then
+    VERSION="$(sed -n 's/^  "version": "\(.*\)",$/\1/p' "$PREPARE_DIR/prepare.json" | head -n 1)"
+fi
+if [[ -z "$VERSION" ]] && command -v git >/dev/null 2>&1; then
+    VERSION="$(git -C "$STARDEWMAPI_NX_REPO_ROOT" describe --tags --always --dirty 2>/dev/null || true)"
+fi
+if [[ -z "$VERSION" ]]; then
+    VERSION="0.0.0-dev"
+fi
+
+missing_toolchain() {
+    error "$*"
+    log "Toolchain prerequisites for stage_link are not available (exit 3)."
+    log "Pinned devkitPro image (multi-arch index pinned by digest): ${STARDEWMAPI_NX_DEVKITPRO_IMAGE_DEFAULT}"
+    log "Run inside Docker:"
+    log "  docker run --rm --platform linux/amd64 -v \"$STARDEWMAPI_NX_REPO_ROOT:/repo:ro\" -v \"$WORKDIR:/workdir\" -e STARDEWMAPI_NX_WORKDIR=/workdir ${STARDEWMAPI_NX_DEVKITPRO_IMAGE_DEFAULT} /bin/bash /repo/scripts/stage_link.sh --workdir /workdir"
+    log "Or build/use the combined toolchain image:"
+    log "  docker build --platform linux/amd64 -f scripts/docker/Containerfile.toolchain -t ${STARDEWMAPI_NX_TOOLCHAIN_IMAGE_DEFAULT} scripts/docker"
+    log "  docker run --rm --platform linux/amd64 -v \"$STARDEWMAPI_NX_REPO_ROOT:/repo:ro\" -v \"$WORKDIR:/workdir\" ${STARDEWMAPI_NX_TOOLCHAIN_IMAGE_DEFAULT} /bin/bash /repo/scripts/stage_link.sh --workdir /workdir"
+    exit 3
+}
+
+source_devkit_env
+if [[ ! -d "${DEVKITPRO:-/opt/devkitpro}" ]]; then
+    missing_toolchain "devkitPro not found (DEVKITPRO=${DEVKITPRO:-unset}); devkitA64, libnx and switch-tools (elf2nro) are required"
+fi
+
+CROSS_PREFIX="aarch64-none-elf-"
+if ! command -v "${CROSS_PREFIX}gcc" >/dev/null 2>&1; then
+    missing_toolchain "'${CROSS_PREFIX}gcc' not found in PATH (DEVKITPRO=$DEVKITPRO)"
+fi
+if ! command -v elf2nro >/dev/null 2>&1; then
+    missing_toolchain "'elf2nro' not found in PATH (DEVKITPRO=$DEVKITPRO; looked in \$DEVKITPRO/tools/bin)"
+fi
+
+if [[ ! -d "$SDK_DIR/dotnet_runtime" ]]; then
+    missing_toolchain "mono-nx SDK not found or incomplete at $SDK_DIR (set MONO_NX_SDK or --sdk)"
+fi
+
+if [[ ! -f "$AOT_DIR/aot-manifest.json" ]]; then
+    error "AOT manifest not found: $AOT_DIR/aot-manifest.json"
+    log "Run scripts/stage_aot.sh first. Note stage_aot.sh is a placeholder until the mono-nx SDK/devkitA64 toolchain is available."
+    exit 3
+fi
+if ! grep -q '"status": "complete"' "$AOT_DIR/aot-manifest.json"; then
+    error "AOT manifest is not complete: $AOT_DIR/aot-manifest.json"
+    exit 1
+fi
+shopt -s nullglob
+aot_objects=("$AOT_DIR"/obj/*.o)
+shopt -u nullglob
+if (( ${#aot_objects[@]} == 0 )); then
+    error "No AOT objects found in $AOT_DIR/obj"
+    log "Run scripts/stage_aot.sh first (it is a placeholder until mono-nx SDK/devkitA64 are available)."
+    exit 3
+fi
+if [[ ! -f "$AOT_DIR/mono_aot_modules.h" ]]; then
+    error "AOT registration header missing: $AOT_DIR/mono_aot_modules.h"
+    log "Re-run scripts/stage_aot.sh to regenerate it."
+    exit 3
+fi
+
+if [[ ! -d "$NATIVE_DIR" || ! -f "$NATIVE_DIR/Makefile" ]]; then
+    error "Native launcher build is not implemented yet: no Makefile at $NATIVE_DIR/Makefile"
+    log "TODO: add src/native/ with the Switch launcher (main.c), Makefile and NRO link/package rules."
+    log "The launcher must: include $AOT_DIR/mono_aot_modules.h, register AOT modules with mono_aot_register_module(),"
+    log "link $AOT_DIR/obj/*.o plus mono-nx runtime archives and libnx, then run elf2nro --romfsdir=<romfs>."
+    log "Pass --native-dir PATH or set STARDEWMAPI_NX_NATIVE_DIR to use a launcher Makefile in another directory."
+    log "Verified so far: devkitPro at $DEVKITPRO, ${#aot_objects[@]} AOT object(s), SDK at $SDK_DIR."
+    exit 3
+fi
+
+ROMS_STAGE="$OUT_DIR/romfs"
+BUILD_STAGE="$OUT_DIR/build"
+jobs="${STARDEWMAPI_NX_JOBS:-}"
+if [[ -z "$jobs" ]]; then
+    jobs="$(nproc 2>/dev/null || printf '2')"
+fi
+
+make_args=(
+    "TARGET=StardewMAPI-nx"
+    "APP_TITLE=$TITLE"
+    "APP_AUTHOR=$AUTHOR"
+    "APP_VERSION=$VERSION"
+    "MONO_NX_SDK=$SDK_DIR"
+    "MONO_NX_ROOT=$SDK_DIR/dotnet_runtime"
+    "AOT_DIR=$AOT_DIR"
+    "AOT_OBJECTS=$AOT_DIR/obj"
+    "AOT_HEADER=$AOT_DIR/mono_aot_modules.h"
+    "ROMFS_DIR=$ROMS_STAGE"
+    "ROMFS=$ROMS_STAGE"
+    "OVERLAY_DIR=$PREPARE_DIR/overlay"
+    "NATIVE_OVERLAY_DIR=$PREPARE_DIR/overlay/native"
+    "OUT_DIR=$OUT_DIR"
+    "BUILD_DIR=$BUILD_STAGE"
+)
+if [[ -n "$ICON" ]]; then
+    make_args+=("ICON=$ICON")
+fi
+make_cmd=(make -C "$NATIVE_DIR" -j "$jobs" "${make_args[@]}")
+
+if (( DRY_RUN )); then
+    log "dry-run: would stage RomFS at $ROMS_STAGE from $AOT_DIR/romfs, $PATCH_DIR/romfs, $PREPARE_DIR/overlay/romfs"
+    log "dry-run: make command:"
+    printf '  '
+    printf '%q ' "${make_cmd[@]}"
+    printf '\n'
+    exit 0
+fi
+
+rm -rf "$OUT_DIR"
+mkdir -p "$OUT_DIR" "$ROMS_STAGE" "$BUILD_STAGE"
+
+# RomFS stage = AOT-trimmed DLLs/ICU data, then patch-stage additions, then overlay.
+if [[ -d "$AOT_DIR/romfs" ]]; then
+    cp -a "$AOT_DIR/romfs/." "$ROMS_STAGE/"
+fi
+if [[ -d "$PATCH_DIR/romfs" ]]; then
+    cp -a "$PATCH_DIR/romfs/." "$ROMS_STAGE/"
+fi
+if [[ -d "$PREPARE_DIR/overlay/romfs" ]]; then
+    cp -a "$PREPARE_DIR/overlay/romfs/." "$ROMS_STAGE/"
+fi
+
+log "Work directory: $WORKDIR"
+log "devkitPro: $DEVKITPRO"
+log "mono-nx SDK: $SDK_DIR"
+log "AOT objects: ${#aot_objects[@]}"
+log "RomFS stage: $ROMS_STAGE ($(dir_file_count "$ROMS_STAGE") files)"
+log "Native launcher: $NATIVE_DIR"
+log "Link stage: $OUT_DIR"
+
+set +e
+"${make_cmd[@]}" 2>&1 | tee "$OUT_DIR/build.log"
+make_status="${PIPESTATUS[0]}"
+set -e
+if (( make_status != 0 )); then
+    error "launcher make failed with exit code $make_status (log: $OUT_DIR/build.log)"
+    exit "$make_status"
+fi
+
+NRO_PATH="$OUT_DIR/StardewMAPI-nx.nro"
+if [[ ! -f "$NRO_PATH" && -f "$NATIVE_DIR/StardewMAPI-nx.nro" ]]; then
+    cp "$NATIVE_DIR/StardewMAPI-nx.nro" "$NRO_PATH"
+fi
+if [[ ! -f "$NRO_PATH" ]]; then
+    error "launcher make succeeded but did not produce $NRO_PATH"
+    log "The Makefile contract requires \$OUT_DIR/StardewMAPI-nx.nro (or StardewMAPI-nx.nro in $NATIVE_DIR)."
+    exit 1
+fi
+if [[ ! -s "$NRO_PATH" ]]; then
+    error "NRO output is empty: $NRO_PATH"
+    exit 1
+fi
+# NRO layout: 0x10-byte NroStart followed by NroHeader.Magic == "NRO0".
+nro_magic="$(dd if="$NRO_PATH" bs=1 skip=16 count=4 2>/dev/null | tr -d '\0' || true)"
+if [[ "$nro_magic" != "NRO0" ]]; then
+    die "output does not look like a Switch NRO (expected NRO0 at offset 0x10, got '$nro_magic'): $NRO_PATH"
+fi
+
+ELF_PATH="$OUT_DIR/StardewMAPI-nx.elf"
+MAP_PATH="$OUT_DIR/StardewMAPI-nx.map"
+if [[ ! -f "$ELF_PATH" && -f "$NATIVE_DIR/StardewMAPI-nx.elf" ]]; then
+    cp "$NATIVE_DIR/StardewMAPI-nx.elf" "$ELF_PATH"
+fi
+
+log "Writing $OUT_DIR/link-manifest.json"
+{
+    printf '{\n'
+    printf '  "schema": "stardewmapi-nx.link/1",\n'
+    printf '  "status": "complete",\n'
+    printf '  "generatedAt": "%s",\n' "$(utc_now)"
+    printf '  "devkitpro": "%s",\n' "$(json_escape "$DEVKITPRO")"
+    printf '  "devkitproImagePin": "%s",\n' "$STARDEWMAPI_NX_DEVKITPRO_IMAGE_DEFAULT"
+    printf '  "sdk": "%s",\n' "$(json_escape "$SDK_DIR")"
+    printf '  "nativeDir": "%s",\n' "$(json_escape "$NATIVE_DIR")"
+    printf '  "title": "%s",\n' "$(json_escape "$TITLE")"
+    printf '  "author": "%s",\n' "$(json_escape "$AUTHOR")"
+    printf '  "version": "%s",\n' "$(json_escape "$VERSION")"
+    printf '  "aotManifestSha256": "%s",\n' "$(sha256 "$AOT_DIR/aot-manifest.json")"
+    printf '  "romfs": "romfs",\n'
+    printf '  "nro": {"path": "StardewMAPI-nx.nro", "bytes": %s, "sha256": "%s"},\n' "$(file_size "$NRO_PATH")" "$(sha256 "$NRO_PATH")"
+    if [[ -f "$ELF_PATH" ]]; then
+        printf '  "elf": {"path": "StardewMAPI-nx.elf", "bytes": %s, "sha256": "%s"},\n' "$(file_size "$ELF_PATH")" "$(sha256 "$ELF_PATH")"
+    else
+        printf '  "elf": null,\n'
+    fi
+    if [[ -f "$MAP_PATH" ]]; then
+        printf '  "map": {"path": "StardewMAPI-nx.map", "bytes": %s, "sha256": "%s"},\n' "$(file_size "$MAP_PATH")" "$(sha256 "$MAP_PATH")"
+    else
+        printf '  "map": null,\n'
+    fi
+    printf '  "buildLog": "build.log",\n'
+    printf '  "notes": [\n'
+    printf '    "Native launcher sources/Makefile are supplied by src/native; link policy and AOT registration are not yet validated on hardware."\n'
+    printf '  ]\n'
+    printf '}\n'
+} > "$OUT_DIR/link-manifest.json"
+
+log "link stage complete: $NRO_PATH ($(file_size "$NRO_PATH") bytes, sha256 $(sha256 "$NRO_PATH"))"
+log "manifest: $OUT_DIR/link-manifest.json"

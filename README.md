@@ -6,7 +6,7 @@
 
 **An offline AOT mod baker and runtime port that turns your own desktop copy of Stardew Valley 1.6.15.x and SMAPI mods into a Nintendo Switch homebrew NRO.**
 
-[![Status](https://img.shields.io/badge/status-early%20scaffolding-F59E0B?style=for-the-badge)](#status)
+[![Status](https://img.shields.io/badge/status-early%20preview-F59E0B?style=for-the-badge)](#status)
 [![License](https://img.shields.io/badge/license-MIT-22C55E?style=for-the-badge)](LICENSE)
 [![Host](https://img.shields.io/badge/host-Windows%20%7C%20Linux-3B82F6?style=for-the-badge)](#requirements)
 [![Target](https://img.shields.io/badge/target-Switch%20homebrew%20NRO-E11D48?style=for-the-badge)](#how-it-works)
@@ -16,7 +16,7 @@
 </div>
 
 > [!IMPORTANT]
-> **Early scaffolding — not usable yet.** StardewMAPI-nx is in early development. The design, plan, submodule, and documentation exist, but the .NET projects, CLI, build pipeline, and runtime bring-up are **not implemented**. Every command and output layout shown below is a planned interface, not a working feature.
+> **Early preview — host-side tooling implemented, runtime bring-up in progress.** The solution builds and the host libraries/CLI (`Core`, `Analyzer`, `Packaging`, `SwitchAssets`, `Patcher` prototype, plugins, `stardewmapi-nx`) are implemented with 217 passing tests. The Mono AOT / MonoGame DesktopVK / NVK runtime pipeline and real NRO generation are **not finished yet**; full `build` currently generates a build plan and stage skeletons, not a playable NRO.
 
 ---
 
@@ -59,20 +59,21 @@ The game and mods are processed **offline on a Windows or Linux host**. Switch-s
 
 ## Status & roadmap
 
-> **Current stage:** Phase 0 — early scaffolding / architecture and documentation.
+> **Current stage:** Phase 1 — host tooling implemented (early preview); Phase 2 runtime bring-up started.
 
 | Phase | Scope | Status |
 | --- | --- | --- |
-| **0 — Scaffolding** | Repository setup, `external/Switch-Smapi` submodule, design/plan, documentation | **In progress** |
-| **1 — Host builder MVP** | Core validation, mod graph, analyzer, plugin host, planned CLI commands | Planned |
-| **2 — Runtime bring-up** | Mono AOT hello-world NRO, DesktopVK + NVK renderer, vanilla game boot | Planned |
-| **3 — Offline SMAPI baking** | No-JIT SMAPI layer, offline Harmony patch application, test mods | Planned |
-| **4 — Assets & polish** | Optional Switch glyph overlay, input mapping, packaging, CI | Planned |
+| **0 — Scaffolding** | Repository setup, `external/Switch-Smapi` submodule, design/plan, documentation, CI | **Done** |
+| **1 — Host builder MVP** | Game validation, mod graph, analyzer, offline Harmony patcher prototype, plugin host, CLI, packaging, Switch asset diff, tests | **Implemented** (CLI integration of Core/Analyzer and full pipeline wiring in progress) |
+| **2 — Runtime bring-up** | Mono AOT hello-world NRO, DesktopVK + NVK renderer, vanilla game boot | **In progress** (smoke NRO built; research complete) |
+| **3 — Offline SMAPI baking** | No-JIT SMAPI layer, offline Harmony patch application, test mods | Planned / prototypes exist |
+| **4 — Assets & polish** | Optional Switch glyph overlay, input mapping, packaging, CI, hardware validation | Planned |
 
-**What exists today:** `LICENSE`, the design specification and initial plan, repository configuration, documentation (this README and its translations, `THIRD_PARTY_NOTICES.md`, `docs/ARCHITECTURE.md`), and the `Switch-Smapi` git submodule. **What does not exist yet:** a solution file, working CLI, analyzer, build scripts, or a bootable NRO. See the [initial plan](docs/plans/2026-12-19-initial-plan.md) for the full checklist.
+**What exists today:** .NET 11 solution with `StardewMAPI.Nx.Core` (98 tests), `Analyzer` (11), `Packaging` (28), `SwitchAssets` (61), `Patcher` prototype (19), plugins + `stardewmapi-nx` CLI (`doctor`, `game inspect`, `mods inspect`, `plugin list|probe`, `plan`, `build` scaffold, `version`), a buildable libnx smoke NRO, research reports in `docs/research/`, CI, and the `Switch-Smapi` submodule. **What does not exist yet:** a working Mono AOT/LLVM + MonoGame DesktopVK/NVK pipeline and a bootable Stardew NRO. See the [initial plan](docs/plans/2026-12-19-initial-plan.md).
 
 ---
 
+<a id="how-it-works"></a>
 <a id="how-it-works"></a>
 
 ## How it works
@@ -152,36 +153,35 @@ Target requirements for developing and (eventually) running the builder:
 
 <a id="planned-cli"></a>
 
-## Planned CLI
+## CLI
 
-> [!NOTE]
-> **Planned interface — not implemented.** Command names and options are provisional and may change as the host builder is built.
+The `stardewmapi-nx` CLI is implemented in `src/StardewMAPI.Nx.Cli` and runs on .NET 11:
 
-```text
-# Planned commands — not available yet
+```bash
 stardewmapi-nx doctor
-stardewmapi-nx game inspect --game "<path-to-Stardew-Valley>"
-stardewmapi-nx mods validate --mods "<path-to-Mods>"
-stardewmapi-nx build \
-  --game "<path-to-Stardew-Valley>" \
-  --mods "<path-to-Mods>" \
-  --output "<output-directory>" \
-  --renderer vulkan
-stardewmapi-nx plugin probe
+stardewmapi-nx game inspect --path "<path-to-Stardew-Valley>" --mods "<path-to-Mods>" --json
+stardewmapi-nx mods inspect --mods "<path-to-Mods>"
+stardewmapi-nx plugin list
+stardewmapi-nx plugin probe switch-smapi --switch-smapi-bin "<dir-with-compat-dlls>"
+stardewmapi-nx plan --game "<path-to-Stardew-Valley>" --mods "<path-to-Mods>" --renderer vulkan
+stardewmapi-nx build --game "<path-to-Stardew-Valley>" --mods "<path-to-Mods>" --output ./stardewmapi-workspace --renderer vulkan [--dry-run]
 ```
 
-| Command | Intended purpose | Status |
+| Command | Purpose | Status |
 | --- | --- | --- |
-| `doctor` | Check host prerequisites: .NET SDK, Docker/WSL2, toolchain image, submodule, and optional inputs | Planned |
-| `game inspect` | Validate a local desktop game directory and report its version and assembly layout | Planned |
-| `mods validate` | Validate mod manifests, dependencies, versions, and load order | Planned |
-| `build --game ... --mods ... --output ... --renderer vulkan` | Run the offline analyze → patch → AOT → link → package pipeline | Planned |
-| `plugin probe` | Inspect the embedded Switch-Smapi plugin, its assets, and its inactive Atmosphere pieces | Planned |
+| `doctor` | Check .NET, Docker/WSL2, submodule, optional game path | Implemented |
+| `game inspect` / `inspect` | Validate a desktop game directory, version and files; scan mod manifests | Implemented (core validation in `StardewMAPI.Nx.Core`) |
+| `mods inspect` | Scan mod roots for `manifest.json`, count mods/content packs | Implemented (full dependency resolution is in `Core`) |
+| `plugin list` / `plugin probe` | Inspect and probe the built-in `Switch-Smapi` embedded plugin | Implemented |
+| `plan` | Read-only build plan from plugin contributions | Implemented |
+| `build` | Generate `build-plan.json`, stage scripts (`prepare/patch/aot/link/package`) and output skeleton; full AOT/link stages are wired through the scripts in `scripts/` | Implemented scaffold; AOT/link toolchain stages in progress |
+| `version`, `help` | Version and usage information | Implemented |
 
-A typical future workflow will always end with a **new NRO**: mods are baked at build time, not loaded at runtime.
+Modes are baked at build time: changing mods always means generating a new NRO.
 
 ---
 
+<a id="layout"></a>
 <a id="layout"></a>
 
 ## Repository layout
@@ -220,22 +220,33 @@ See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for component responsibilitie
 
 ## Getting started
 
-There is **no end-user build flow yet** — no solution file or runnable CLI has been checked in. While the repository is in scaffolding, only obtaining the source and preparing the environment are meaningful:
-
 ```bash
 # Clone with the embedded Switch-Smapi submodule
-git clone --recurse-submodules <repository-url> StardewMAPI-nx
+git clone --recurse-submodules https://github.com/DreadLord025/StardewMAPI-nx.git
 cd StardewMAPI-nx
 git submodule update --init --recursive
 
-# Verify the expected host SDK (once projects exist)
-dotnet --version    # should resolve to .NET 11.x
+# Build and test the .NET 11 solution
+dotnet build StardewMAPI-nx.sln --configuration Release
+dotnet test StardewMAPI-nx.sln --configuration Release --no-build
+
+# Try the CLI
+dotnet run --project src/StardewMAPI.Nx.Cli -- doctor
+dotnet run --project src/StardewMAPI.Nx.Cli -- game inspect --path "C:\Program Files (x86)\Steam\steamapps\common\Stardew Valley"
 ```
 
-When the host builder lands, the intended first checks will be `stardewmapi-nx doctor`, `game inspect`, `mods validate`, and finally `build --renderer vulkan`. Until then, treat all commands in this README as roadmap items.
+The smoke NRO in `native/smoke` can be built with Docker and run in NeXium:
+
+```bash
+bash native/smoke/build.sh
+"C:\Users\DreadLord\Downloads\nexium-windows-x86_64\nexium.exe" native/smoke/out/stardewmapi-smoke.nro
+```
+
+Full NRO generation (Mono AOT + MonoGame DesktopVK/NVK) is still being brought up — see `docs/research/` and `docs/plans/`.
 
 ---
 
+<a id="license"></a>
 <a id="license"></a>
 
 ## License

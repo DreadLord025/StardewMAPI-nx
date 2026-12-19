@@ -6,7 +6,7 @@
 
 **Офлайн-інструмент AOT-збирання модів і порт середовища виконання, який перетворює вашу власну настільну копію Stardew Valley 1.6.15.x і моди SMAPI на homebrew-застосунок NRO для Nintendo Switch.**
 
-[![Status](https://img.shields.io/badge/status-early%20scaffolding-F59E0B?style=for-the-badge)](#status)
+[![Status](https://img.shields.io/badge/status-early%20preview-F59E0B?style=for-the-badge)](#status)
 [![License](https://img.shields.io/badge/license-MIT-22C55E?style=for-the-badge)](LICENSE)
 [![Host](https://img.shields.io/badge/host-Windows%20%7C%20Linux-3B82F6?style=for-the-badge)](#requirements)
 [![Target](https://img.shields.io/badge/target-Switch%20homebrew%20NRO-E11D48?style=for-the-badge)](#how-it-works)
@@ -16,7 +16,7 @@
 </div>
 
 > [!IMPORTANT]
-> **Рання стадія — проєкт ще не готовий до використання.** StardewMAPI-nx перебуває на початку розробки. Дизайн, план, підмодуль і документація вже є, але проєкти .NET, CLI, конвеєр збирання та запуск середовища виконання **ще не реалізовано**. Усі команди й структури вихідних даних нижче — заплановані інтерфейси, а не робочі можливості.
+> **Ранній попередній перегляд — хостові інструменти реалізовано, триває bring-up рантайму.** Рішення збирається, а бібліотеки/CLI (`Core`, `Analyzer`, `Packaging`, `SwitchAssets`, прототип `Patcher`, плагіни, `stardewmapi-nx`) реалізовано й покрито 217 тестами, що проходять. Конвеєр Mono AOT / MonoGame DesktopVK / NVK і генерація справжнього NRO **ще не завершені**: команда `build` поки створює план збірки та заготовки stage-скриптів, а не грабельний NRO.
 
 ---
 
@@ -57,22 +57,23 @@
 
 <a id="status"></a>
 
-## Статус і план розвитку
+## Статус і дорожня карта
 
-> **Поточний етап:** етап 0 — ранній каркас / архітектура й документація.
+> **Поточний етап:** Фаза 1 — хостові інструменти реалізовано (ранній попередній перегляд); розпочато bring-up рантайму (Фаза 2).
 
-| Етап | Зміст | Статус |
+| Фаза | Зміст | Статус |
 | --- | --- | --- |
-| **0 — Каркас** | Налаштування репозиторію, підмодуль `external/Switch-Smapi`, дизайн/план, документація | **У роботі** |
-| **1 — MVP хостового збирача** | Базова валідація, граф модів, аналізатор, хост плагінів, заплановані команди CLI | Заплановано |
-| **2 — Запуск середовища виконання** | Hello-world NRO на Mono AOT, рендерер DesktopVK + NVK, запуск ванільної гри | Заплановано |
-| **3 — Офлайн-збирання SMAPI** | Шар SMAPI без JIT, офлайн-застосування патчів Harmony, тестові моди | Заплановано |
-| **4 — Ресурси й полірування** | Необов'язкове накладання значків Switch, мапінг вводу, пакування, CI | Заплановано |
+| **0 — Каркас** | Налаштування репозиторію, submodule `external/Switch-Smapi`, дизайн/план, документація, CI | **Готово** |
+| **1 — Host builder MVP** | Валідація гри, граф модів, аналізатор, прототип офлайн-Harmony-патчера, плагіни, CLI, пакування, diff Switch-активів, тести | **Реалізовано** (інтеграція Core/Analyzer у CLI та повна зв'язка конвеєра в процесі) |
+| **2 — Bring-up рантайму** | Mono AOT hello-world NRO, рендерер DesktopVK + NVK, запуск vanilla-гри | **У процесі** (smoke NRO зібрано; дослідження завершено) |
+| **3 — Офлайн-запікання SMAPI** | SMAPI без JIT, офлайн-застосування Harmony-патчів, тестові моди | Заплановано / є прототипи |
+| **4 — Активи та полірування** | Опційний overlay Switch-глифів, мапінг вводу, пакування, CI, перевірка на залізі | Заплановано |
 
-**Що вже є:** `LICENSE`, специфікація дизайну й початковий план, конфігурація репозиторію, документація (цей README і переклади, `THIRD_PARTY_NOTICES.md`, `docs/ARCHITECTURE.md`) та git-підмодуль `Switch-Smapi`. **Чого ще немає:** файлу рішення, робочого CLI, аналізатора, скриптів збирання й завантажуваного NRO. Повний список завдань — у [початковому плані](docs/plans/2026-12-19-initial-plan.md).
+**Що вже є:** рішення .NET 11 із `StardewMAPI.Nx.Core` (98 тестів), `Analyzer` (11), `Packaging` (28), `SwitchAssets` (61), прототипом `Patcher` (19), плагінами й CLI `stardewmapi-nx` (`doctor`, `game inspect`, `mods inspect`, `plugin list|probe`, `plan`, `build`-каркас, `version`), зібраний libnx smoke NRO, дослідження в `docs/research/`, CI та submodule `Switch-Smapi`. **Чого ще немає:** робочого конвеєра Mono AOT/LLVM + MonoGame DesktopVK/NVK і завантажуваного Stardew-NRO. Див. [початковий план](docs/plans/2026-12-19-initial-plan.md).
 
 ---
 
+<a id="how-it-works"></a>
 <a id="how-it-works"></a>
 
 ## Як це працює
@@ -152,36 +153,35 @@ flowchart LR
 
 <a id="planned-cli"></a>
 
-## Запланований CLI
+## CLI
 
-> [!NOTE]
-> **Запланований інтерфейс — ще не реалізовано.** Назви команд і параметрів попередні та можуть змінитися під час розробки хостового збирача.
+CLI `stardewmapi-nx` реалізовано в `src/StardewMAPI.Nx.Cli` і працює на .NET 11:
 
-```text
-# Заплановані команди — ще недоступні
+```bash
 stardewmapi-nx doctor
-stardewmapi-nx game inspect --game "<path-to-Stardew-Valley>"
-stardewmapi-nx mods validate --mods "<path-to-Mods>"
-stardewmapi-nx build \
-  --game "<path-to-Stardew-Valley>" \
-  --mods "<path-to-Mods>" \
-  --output "<output-directory>" \
-  --renderer vulkan
-stardewmapi-nx plugin probe
+stardewmapi-nx game inspect --path "<шлях-до-Stardew-Valley>" --mods "<шлях-до-модів>" --json
+stardewmapi-nx mods inspect --mods "<шлях-до-модів>"
+stardewmapi-nx plugin list
+stardewmapi-nx plugin probe switch-smapi --switch-smapi-bin "<папка-з-DLL-сумісності>"
+stardewmapi-nx plan --game "<шлях-до-Stardew-Valley>" --mods "<шлях-до-модів>" --renderer vulkan
+stardewmapi-nx build --game "<шлях-до-Stardew-Valley>" --mods "<шлях-до-модів>" --output ./stardewmapi-workspace --renderer vulkan [--dry-run]
 ```
 
 | Команда | Призначення | Статус |
 | --- | --- | --- |
-| `doctor` | Перевіряє передумови хоста: .NET SDK, Docker/WSL2, образ тулчейну, підмодуль і необов'язкові вхідні дані | Заплановано |
-| `game inspect` | Перевіряє локальну настільну теку гри та повідомляє версію й структуру збірок | Заплановано |
-| `mods validate` | Перевіряє маніфести модів, залежності, версії та порядок завантаження | Заплановано |
-| `build --game ... --mods ... --output ... --renderer vulkan` | Запускає офлайн-конвеєр аналіз → патчі → AOT → компонування → пакування | Заплановано |
-| `plugin probe` | Досліджує вбудований плагін Switch-Smapi, його ресурси та неактивні компоненти Atmosphere | Заплановано |
+| `doctor` | Перевірка .NET, Docker/WSL2, submodule, опційного шляху до гри | Реалізовано |
+| `game inspect` / `inspect` | Валідація десктопної папки гри, версії та файлів; скан маніфестів модів | Реалізовано (ядро валідації в `StardewMAPI.Nx.Core`) |
+| `mods inspect` | Скан коренів модів на `manifest.json`, підрахунок модів/контент-паків | Реалізовано (повне розв'язання залежностей — у `Core`) |
+| `plugin list` / `plugin probe` | Огляд і проба вбудованого embedded-плагіна `Switch-Smapi` | Реалізовано |
+| `plan` | Read-only план збірки з внесків плагінів | Реалізовано |
+| `build` | Генерація `build-plan.json`, stage-скриптів (`prepare/patch/aot/link/package`) і каркаса output; повні AOT/link-стадії підключаються через скрипти в `scripts/` | Каркас реалізовано; стадії AOT/link у процесі |
+| `version`, `help` | Версія та довідка | Реалізовано |
 
-Типовий майбутній сценарій завжди завершується **новим NRO**: моди вбудовуються під час збирання, а не завантажуються під час виконання.
+Моди вшиваються на етапі збірки: зміна набору модів завжди означає збірку нового NRO.
 
 ---
 
+<a id="layout"></a>
 <a id="layout"></a>
 
 ## Структура репозиторію
@@ -220,22 +220,33 @@ StardewMAPI-nx/
 
 ## Початок роботи
 
-**Готового сценарію збирання для користувачів ще немає** — у репозиторії немає файлу рішення або запусканого CLI. Поки проєкт перебуває на стадії каркаса, сенс має лише отримання вихідних кодів і підготовка оточення:
-
 ```bash
-# Клонування разом із вбудованим підмодулем Switch-Smapi
-git clone --recurse-submodules <repository-url> StardewMAPI-nx
+# Клонування з embedded-submodule Switch-Smapi
+git clone --recurse-submodules https://github.com/DreadLord025/StardewMAPI-nx.git
 cd StardewMAPI-nx
 git submodule update --init --recursive
 
-# Перевірка очікуваного SDK хоста (коли з'являться проєкти)
-dotnet --version    # має визначитися версія .NET 11.x
+# Збірка й тести .NET 11 solution
+dotnet build StardewMAPI-nx.sln --configuration Release
+dotnet test StardewMAPI-nx.sln --configuration Release --no-build
+
+# Запуск CLI
+dotnet run --project src/StardewMAPI.Nx.Cli -- doctor
+dotnet run --project src/StardewMAPI.Nx.Cli -- game inspect --path "C:\Program Files (x86)\Steam\steamapps\common\Stardew Valley"
 ```
 
-Коли з'явиться хостовий збирач, першими запланованими перевірками стануть `stardewmapi-nx doctor`, `game inspect`, `mods validate`, а згодом `build --renderer vulkan`. До того часу вважайте всі команди в цьому README пунктами плану.
+Smoke NRO з `native/smoke` збирається через Docker і запускається в NeXium:
+
+```bash
+bash native/smoke/build.sh
+"C:\Users\DreadLord\Downloads\nexium-windows-x86_64\nexium.exe" native/smoke/out/stardewmapi-smoke.nro
+```
+
+Повна генерація NRO (Mono AOT + MonoGame DesktopVK/NVK) ще в процесі — див. `docs/research/` і `docs/plans/`.
 
 ---
 
+<a id="license"></a>
 <a id="license"></a>
 
 ## Ліцензія

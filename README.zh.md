@@ -6,7 +6,7 @@
 
 **离线 AOT 模组烘焙器与运行时移植：将你自有的桌面版 Stardew Valley 1.6.15.x 和 SMAPI 模组构建成 Nintendo Switch 自制程序 NRO。**
 
-[![Status](https://img.shields.io/badge/status-early%20scaffolding-F59E0B?style=for-the-badge)](#status)
+[![Status](https://img.shields.io/badge/status-early%20preview-F59E0B?style=for-the-badge)](#status)
 [![License](https://img.shields.io/badge/license-MIT-22C55E?style=for-the-badge)](LICENSE)
 [![Host](https://img.shields.io/badge/host-Windows%20%7C%20Linux-3B82F6?style=for-the-badge)](#requirements)
 [![Target](https://img.shields.io/badge/target-Switch%20homebrew%20NRO-E11D48?style=for-the-badge)](#how-it-works)
@@ -16,7 +16,7 @@
 </div>
 
 > [!IMPORTANT]
-> **早期骨架阶段 — 尚不可用。** StardewMAPI-nx 正处于早期开发阶段。设计方案、计划、子模块和文档已经就位，但 .NET 项目、CLI、构建流水线和运行时启动**尚未实现**。下文列出的所有命令和输出布局都是计划中的接口，并非已经可用的功能。
+> **早期预览——主机端工具已实现，运行时启动仍在进行中。** 解决方案可以构建，主机库/CLI（`Core`、`Analyzer`、`Packaging`、`SwitchAssets`、`Patcher` 原型、插件、`stardewmapi-nx`）已实现并通过 217 项测试。Mono AOT / MonoGame DesktopVK / NVK 运行时管线与实际 NRO 构建**尚未完成**：`build` 目前只生成构建计划和阶段脚本骨架，尚不能生成可玩的 NRO。
 
 ---
 
@@ -59,20 +59,21 @@
 
 ## 状态与路线图
 
-> **当前阶段：** 阶段 0 — 早期骨架 / 架构与文档。
+> **当前阶段：** 阶段 1 —— 主机端工具已实现（早期预览）；阶段 2 运行时启动已开始。
 
-| 阶段 | 范围 | 状态 |
+| 阶段 | 内容 | 状态 |
 | --- | --- | --- |
-| **0 — 骨架搭建** | 仓库初始化、`external/Switch-Smapi` 子模块、设计方案与计划、文档 | **进行中** |
-| **1 — 主机端构建器 MVP** | 核心校验、模组依赖图、分析器、插件宿主、计划中的 CLI 命令 | 计划中 |
-| **2 — 运行时启动** | Mono AOT hello-world NRO、DesktopVK + NVK 渲染器、原版游戏启动 | 计划中 |
-| **3 — 离线 SMAPI 烘焙** | 无 JIT 的 SMAPI 层、离线应用 Harmony 补丁、测试模组 | 计划中 |
-| **4 — 资源与打磨** | 可选的 Switch 图标叠加、输入映射、打包、CI | 计划中 |
+| **0 —— 脚手架** | 仓库设置、`external/Switch-Smapi` 子模块、设计/计划、文档、CI | **完成** |
+| **1 —— Host builder MVP** | 游戏验证、Mod 依赖图、分析器、离线 Harmony 修补器原型、插件主机、CLI、打包、Switch 资源差异、测试 | **已实现**（CLI 集成 Core/Analyzer 与完整管线接入进行中） |
+| **2 —— 运行时启动** | Mono AOT hello-world NRO、DesktopVK + NVK 渲染器、原版游戏启动 | **进行中**（smoke NRO 已构建；调研完成） |
+| **3 —— 离线 SMAPI 烘焙** | 无 JIT 的 SMAPI 层、离线 Harmony 补丁应用、测试 Mod | 计划中 / 已有原型 |
+| **4 —— 资源与打磨** | 可选 Switch 按键图标覆盖、输入映射、打包、CI、真机验证 | 计划中 |
 
-**目前已有：** `LICENSE`、设计规格与初始计划、仓库配置、文档（本 README 及译本、`THIRD_PARTY_NOTICES.md`、`docs/ARCHITECTURE.md`），以及 `Switch-Smapi` git 子模块。**尚未具备：** 解决方案文件、可运行的 CLI、分析器、构建脚本或可启动的 NRO。完整清单见[初始计划](docs/plans/2026-12-19-initial-plan.md)。
+**当前已有：** .NET 11 解决方案，包含 `StardewMAPI.Nx.Core`（98 项测试）、`Analyzer`（11）、`Packaging`（28）、`SwitchAssets`（61）、`Patcher` 原型（19）、插件与 `stardewmapi-nx` CLI（`doctor`、`game inspect`、`mods inspect`、`plugin list|probe`、`plan`、`build` 脚手架、`version`）、可构建的 libnx smoke NRO、`docs/research/` 调研报告、CI 与 `Switch-Smapi` 子模块。**尚未完成：** Mono AOT/LLVM + MonoGame DesktopVK/NVK 工作管线与可启动的 Stardew NRO。参见[初始计划](docs/plans/2026-12-19-initial-plan.md)。
 
 ---
 
+<a id="how-it-works"></a>
 <a id="how-it-works"></a>
 
 ## 工作原理
@@ -152,36 +153,35 @@ flowchart LR
 
 <a id="planned-cli"></a>
 
-## 计划中的 CLI
+## CLI
 
-> [!NOTE]
-> **计划中的接口 — 尚未实现。** 命令名称和选项为暂定，随着主机端构建器的开发可能发生变化。
+`stardewmapi-nx` CLI 已在 `src/StardewMAPI.Nx.Cli` 实现，运行于 .NET 11：
 
-```text
-# 计划中的命令 — 尚不可用
+```bash
 stardewmapi-nx doctor
-stardewmapi-nx game inspect --game "<path-to-Stardew-Valley>"
-stardewmapi-nx mods validate --mods "<path-to-Mods>"
-stardewmapi-nx build \
-  --game "<path-to-Stardew-Valley>" \
-  --mods "<path-to-Mods>" \
-  --output "<output-directory>" \
-  --renderer vulkan
-stardewmapi-nx plugin probe
+stardewmapi-nx game inspect --path "<Stardew-Valley-路径>" --mods "<Mods-路径>" --json
+stardewmapi-nx mods inspect --mods "<Mods-路径>"
+stardewmapi-nx plugin list
+stardewmapi-nx plugin probe switch-smapi --switch-smapi-bin "<兼容 DLL 目录>"
+stardewmapi-nx plan --game "<Stardew-Valley-路径>" --mods "<Mods-路径>" --renderer vulkan
+stardewmapi-nx build --game "<Stardew-Valley-路径>" --mods "<Mods-路径>" --output ./stardewmapi-workspace --renderer vulkan [--dry-run]
 ```
 
-| 命令 | 预期用途 | 状态 |
+| 命令 | 用途 | 状态 |
 | --- | --- | --- |
-| `doctor` | 检查主机前置条件：.NET SDK、Docker/WSL2、工具链镜像、子模块和可选输入 | 计划中 |
-| `game inspect` | 校验本地桌面游戏目录，报告版本与程序集布局 | 计划中 |
-| `mods validate` | 校验模组清单、依赖项、版本和加载顺序 | 计划中 |
-| `build --game ... --mods ... --output ... --renderer vulkan` | 执行离线流水线：分析 → 补丁 → AOT → 链接 → 打包 | 计划中 |
-| `plugin probe` | 检查嵌入式 Switch-Smapi 插件、其资源及停用的 Atmosphere 部分 | 计划中 |
+| `doctor` | 检查 .NET、Docker/WSL2、子模块、可选游戏路径 | 已实现 |
+| `game inspect` / `inspect` | 验证桌面游戏目录、版本与文件；扫描 Mod 清单 | 已实现（核心验证在 `StardewMAPI.Nx.Core`） |
+| `mods inspect` | 扫描 Mod 根目录中的 `manifest.json`，统计 Mod/内容包 | 已实现（完整依赖解析在 `Core`） |
+| `plugin list` / `plugin probe` | 查看并探测内置 `Switch-Smapi` 内嵌插件 | 已实现 |
+| `plan` | 根据插件贡献生成只读构建计划 | 已实现 |
+| `build` | 生成 `build-plan.json`、阶段脚本（`prepare/patch/aot/link/package`）与输出骨架；完整 AOT/link 阶段通过 `scripts/` 接入 | 脚手架已实现；AOT/link 阶段进行中 |
+| `version`, `help` | 版本与帮助 | 已实现 |
 
-未来典型工作流最终总会生成一个**新的 NRO**：模组在构建时烘焙进去，而不是在运行时加载。
+Mod 在构建时烘焙：更改 Mod 集合必须重新生成 NRO。
 
 ---
 
+<a id="layout"></a>
 <a id="layout"></a>
 
 ## 仓库结构
@@ -218,24 +218,35 @@ StardewMAPI-nx/
 
 <a id="getting-started"></a>
 
-## 开始使用
-
-目前**还没有面向最终用户的构建流程**——仓库中尚无解决方案文件或可运行的 CLI。在骨架阶段，只有获取源码和准备环境是有意义的：
+## 快速开始
 
 ```bash
-# 克隆仓库并同时初始化内嵌的 Switch-Smapi 子模块
-git clone --recurse-submodules <repository-url> StardewMAPI-nx
+# 克隆并初始化 Switch-Smapi 子模块
+git clone --recurse-submodules https://github.com/DreadLord025/StardewMAPI-nx.git
 cd StardewMAPI-nx
 git submodule update --init --recursive
 
-# 检查预期的主机 SDK（待项目加入后）
-dotnet --version    # 应解析为 .NET 11.x
+# 构建并测试 .NET 11 解决方案
+dotnet build StardewMAPI-nx.sln --configuration Release
+dotnet test StardewMAPI-nx.sln --configuration Release --no-build
+
+# 运行 CLI
+dotnet run --project src/StardewMAPI.Nx.Cli -- doctor
+dotnet run --project src/StardewMAPI.Nx.Cli -- game inspect --path "C:\Program Files (x86)\Steam\steamapps\common\Stardew Valley"
 ```
 
-主机端构建器就绪后，首批计划中的检查命令是 `stardewmapi-nx doctor`、`game inspect`、`mods validate`，最后是 `build --renderer vulkan`。在此之前，请将本 README 中的所有命令视为路线图条目。
+`native/smoke` 中的 smoke NRO 可用 Docker 构建并在 NeXium 中运行：
+
+```bash
+bash native/smoke/build.sh
+"C:\Users\DreadLord\Downloads\nexium-windows-x86_64\nexium.exe" native/smoke/out/stardewmapi-smoke.nro
+```
+
+完整 NRO 生成（Mono AOT + MonoGame DesktopVK/NVK）仍在启动中——参见 `docs/research/` 与 `docs/plans/`。
 
 ---
 
+<a id="license"></a>
 <a id="license"></a>
 
 ## 许可证

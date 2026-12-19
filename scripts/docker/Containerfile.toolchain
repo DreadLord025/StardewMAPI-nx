@@ -1,0 +1,94 @@
+# syntax=docker/dockerfile:1
+#
+# StardewMAPI-nx build toolchain image.
+#
+# Base image is pinned by tag AND multi-arch index digest (verified 2026-12-19).
+# We force linux/amd64 because mono-nx-sdk-linux-x64.zip contains a Linux x86-64
+# mono-aot-cross host binary, even on arm64 hosts.
+#
+# Build:
+#   docker build --platform linux/amd64 \
+#     -f scripts/docker/Containerfile.toolchain \
+#     -t stardewmapi-nx-toolchain:20260219-rel3 scripts/docker
+#
+# Run a stage (repo read-only at /repo, workdir at /workdir):
+#   docker run --rm --platform linux/amd64 \
+#     -v "$PWD:/repo:ro" \
+#     -v "${XDG_CACHE_HOME:-$HOME/.cache}/stardewmapi-nx:/workdir" \
+#     -e STARDEWMAPI_NX_WORKDIR=/workdir \
+#     stardewmapi-nx-toolchain:20260219-rel3 \
+#     /bin/bash /repo/scripts/stage_aot.sh --workdir /workdir
+#
+# Contents:
+#   - devkitpro/devkita64:20260219 (devkitA64, libnx, switch-tools/elf2nro, portlibs)
+#   - .NET SDK 11.0.101 (repo CLI + Patcher target net11.0; global.json pin)
+#   - .NET SDK 9.0.102 (mono-nx ILLink and toolchain; terrabuilder-nx pin)
+#   - extracted mono-nx SDK rel-3 at /opt/mono-nx-sdk (SHA-256 verified below)
+#
+# No game files and no StardewMAPI-nx repo sources are baked into this image.
+
+FROM --platform=linux/amd64 docker.io/devkitpro/devkita64:20260219@sha256:1fc388c3a0d34bd2045a6dadcb1020e069d5f876a187fd705de14b4440c00282
+
+ARG DOTNET_CLI_SDK_VERSION=11.0.101
+ARG DOTNET_ILLINK_SDK_VERSION=9.0.102
+ARG MONO_NX_SDK_URL=https://github.com/exelix11/mono-nx/releases/download/rel-3/mono-nx-sdk-linux-x64.zip
+ARG MONO_NX_SDK_SHA256=3248d136503e50af337b0ba373771d471fb48a85bf777b5010e570f47de2c098
+
+LABEL org.opencontainers.image.title="StardewMAPI-nx toolchain" \
+      org.opencontainers.image.description="devkitA64 20260219 + .NET SDK 11.0.101/.NET SDK 9.0.102 + mono-nx SDK rel-3 for StardewMAPI-nx AOT and NRO linking" \
+      org.opencontainers.image.base.name="docker.io/devkitpro/devkita64:20260219" \
+      org.opencontainers.image.base.digest="sha256:1fc388c3a0d34bd2045a6dadcb1020e069d5f876a187fd705de14b4440c00282" \
+      org.opencontainers.image.version="20260219-rel3"
+
+USER root
+ENV DEBIAN_FRONTEND=noninteractive \
+    DOTNET_ROOT=/usr/local/dotnet \
+    DOTNET_NOLOGO=1 \
+    DOTNET_CLI_TELEMETRY_OPTOUT=1 \
+    MONO_NX_SDK=/opt/mono-nx-sdk \
+    PATH="/usr/local/dotnet:/opt/devkitpro/tools/bin:/opt/devkitpro/devkitA64/bin:${PATH}" \
+    DEVKITPRO=/opt/devkitpro \
+    DEVKITA64=/opt/devkitpro/devkitA64 \
+    STARDEWMAPI_NX_TOOLCHAIN_IMAGE=stardewmapi-nx-toolchain:20260219-rel3
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      ca-certificates \
+      curl \
+      git \
+      libicu-dev \
+      libssl-dev \
+      make \
+      python3 \
+      unzip \
+      zip \
+ && rm -rf /var/lib/apt/lists/*
+
+# Install the pinned .NET SDKs side by side. The CLI/Patcher target net11.0
+# (global.json pins 11.0.101); mono-nx ILLink targets net9.0 and is pinned to
+# 9.0.102 (terrabuilder-nx pin). dotnet-install.sh is fetched over TLS; the SDK
+# versions themselves are fixed.
+RUN curl -fsSL https://dot.net/v1/dotnet-install.sh -o /tmp/dotnet-install.sh \
+ && bash /tmp/dotnet-install.sh --channel 11.0 --version "${DOTNET_CLI_SDK_VERSION}" --install-dir "${DOTNET_ROOT}" --no-path \
+ && bash /tmp/dotnet-install.sh --channel 9.0 --version "${DOTNET_ILLINK_SDK_VERSION}" --install-dir "${DOTNET_ROOT}" --no-path \
+ && ln -sf "${DOTNET_ROOT}/dotnet" /usr/local/bin/dotnet \
+ && rm -f /tmp/dotnet-install.sh \
+ && dotnet --list-sdks
+
+# Fetch and verify the prebuilt mono-nx SDK (Debug baseline, rel-3).
+# SHA-256 verified against the upstream release asset on 2026-12-19.
+RUN set -eux; \
+    curl -fsSL "${MONO_NX_SDK_URL}" -o /tmp/mono-nx-sdk.zip; \
+    echo "${MONO_NX_SDK_SHA256}  /tmp/mono-nx-sdk.zip" | sha256sum -c -; \
+    mkdir -p "${MONO_NX_SDK}"; \
+    unzip -q /tmp/mono-nx-sdk.zip -d "${MONO_NX_SDK}"; \
+    chmod +x "${MONO_NX_SDK}/dotnet_runtime/artifacts/bin/mono/linux.x64.Debug/cross/linux-x64/libnx-arm64/mono-aot-cross"; \
+    test -f "${MONO_NX_SDK}/dotnet_runtime/artifacts/bin/Mono.Linker/Debug/net9.0/illink.dll"; \
+    test -f "${MONO_NX_SDK}/dotnet_runtime/src/mono/System.Private.CoreLib/src/ILLink/ILLink.Descriptors.xml"; \
+    rm -f /tmp/mono-nx-sdk.zip
+
+WORKDIR /workdir
+
+# Deliberately no ENTRYPOINT: run stages as
+#   docker run ... IMAGE /bin/bash /repo/scripts/<stage>.sh --workdir /workdir
+CMD ["/bin/bash"]

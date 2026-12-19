@@ -1,0 +1,680 @@
+using StardewMAPI.Nx.Plugins.Abstractions;
+
+namespace StardewMAPI.Nx.Cli;
+
+internal sealed record CommandOptions
+{
+    public string Command { get; init; } = "help";
+
+    public string? GamePath { get; init; }
+
+    public IReadOnlyList<string> ModsPaths { get; init; } = [];
+
+    public string? OutputDir { get; init; }
+
+    public Renderer Renderer { get; init; } = Renderer.Vulkan;
+
+    public string? SwitchSmapiRoot { get; init; }
+
+    public string? SwitchSmapiBinDir { get; init; }
+
+    public bool DryRun { get; init; }
+
+    public bool Json { get; init; }
+
+    public bool NoColor { get; init; }
+
+    public bool Verbose { get; init; }
+
+    public string? PluginId { get; init; }
+
+    public string? HelpTopic { get; init; }
+}
+
+internal sealed record OptionSet(
+    IReadOnlyDictionary<string, string> ValueOptions,
+    IReadOnlyDictionary<string, string> FlagOptions);
+
+internal static class ArgumentParser
+{
+    private static readonly string[] HelpFlags = ["-h", "--help", "-?", "/?", "/h"];
+    private static readonly string[] VersionFlags = ["--version", "-V"];
+
+    private static readonly IReadOnlyDictionary<string, string> OutputFlags = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+    {
+        ["json"] = "json",
+        ["no-color"] = "no-color",
+        ["verbose"] = "verbose",
+    };
+
+    private static readonly OptionSet VersionOptions = new(
+        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase),
+        OutputFlags);
+
+    private static readonly OptionSet DoctorOptions = new(
+        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["game"] = "game",
+            ["path"] = "game",
+            ["mods"] = "mods",
+            ["mods-dir"] = "mods",
+            ["switch-smapi-root"] = "switch-smapi-root",
+            ["switch-smapi-bin"] = "switch-smapi-bin",
+        },
+        OutputFlags);
+
+    private static readonly OptionSet GameInspectOptions = new(
+        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["game"] = "game",
+            ["path"] = "game",
+            ["mods"] = "mods",
+            ["mods-dir"] = "mods",
+        },
+        OutputFlags);
+
+    private static readonly OptionSet ModsInspectOptions = new(
+        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["mods"] = "mods",
+            ["mods-dir"] = "mods",
+            ["path"] = "mods",
+        },
+        OutputFlags);
+
+    private static readonly OptionSet PluginListOptions = new(
+        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase),
+        OutputFlags);
+
+    private static readonly OptionSet PluginProbeOptions = new(
+        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["game"] = "game",
+            ["path"] = "game",
+            ["mods"] = "mods",
+            ["mods-dir"] = "mods",
+            ["output"] = "output",
+            ["o"] = "output",
+            ["renderer"] = "renderer",
+            ["switch-smapi-root"] = "switch-smapi-root",
+            ["switch-smapi-bin"] = "switch-smapi-bin",
+            ["plugin"] = "plugin",
+            ["id"] = "plugin",
+        },
+        OutputFlags);
+
+    private static readonly OptionSet PlanOrBuildOptions = new(
+        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["game"] = "game",
+            ["path"] = "game",
+            ["mods"] = "mods",
+            ["mods-dir"] = "mods",
+            ["output"] = "output",
+            ["o"] = "output",
+            ["renderer"] = "renderer",
+            ["switch-smapi-root"] = "switch-smapi-root",
+            ["switch-smapi-bin"] = "switch-smapi-bin",
+        },
+        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["json"] = "json",
+            ["no-color"] = "no-color",
+            ["verbose"] = "verbose",
+            ["dry-run"] = "dry-run",
+        });
+
+    public static Result<CommandOptions> Parse(string[] args)
+    {
+        if (args.Length == 0)
+        {
+            return Result<CommandOptions>.Ok(new CommandOptions { Command = "help" });
+        }
+
+        if (args.Any(static argument => HelpFlags.Contains(argument, StringComparer.OrdinalIgnoreCase)))
+        {
+            return Result<CommandOptions>.Ok(new CommandOptions
+            {
+                Command = "help",
+                HelpTopic = InferHelpTopic(args),
+            });
+        }
+
+        if (VersionFlags.Contains(args[0], StringComparer.OrdinalIgnoreCase))
+        {
+            return Result<CommandOptions>.Ok(new CommandOptions { Command = "version" });
+        }
+
+        var command = args[0].ToLowerInvariant();
+        var rest = Slice(args, 1);
+        return command switch
+        {
+            "help" => Result<CommandOptions>.Ok(new CommandOptions
+            {
+                Command = "help",
+                HelpTopic = rest.Length > 0 ? string.Join(' ', rest).ToLowerInvariant() : null,
+            }),
+            "version" => ParseSimple(rest, VersionOptions, "version"),
+            "doctor" => ParseDoctor(rest),
+            "inspect" => ParseGameInspect(rest),
+            "game" => ParseGame(rest),
+            "mods" => ParseMods(rest),
+            "plugin" or "plugins" => ParsePlugin(rest),
+            "plan" => ParsePlanOrBuild(rest, "plan"),
+            "build" => ParsePlanOrBuild(rest, "build"),
+            _ => Result<CommandOptions>.Fail($"Unknown command '{args[0]}'. Run 'stardewmapi-nx --help' for usage."),
+        };
+    }
+
+    public static Result<Renderer> ParseRenderer(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return Result<Renderer>.Ok(Renderer.Vulkan);
+        }
+
+        return value.Trim().ToLowerInvariant() switch
+        {
+            "vulkan" or "vk" => Result<Renderer>.Ok(Renderer.Vulkan),
+            "gl" or "opengl" or "gles" => Result<Renderer>.Ok(Renderer.Gl),
+            _ => Result<Renderer>.Fail($"Unsupported renderer '{value}'. Use 'vulkan' or 'gl'."),
+        };
+    }
+
+    public static string ToRendererName(Renderer renderer) =>
+        renderer == Renderer.Gl ? "gl" : "vulkan";
+
+    private static Result<CommandOptions> ParseSimple(IReadOnlyList<string> tokens, OptionSet set, string command)
+    {
+        var parsed = ParseTokens(tokens, set, allowPositionals: false);
+        if (!parsed.IsSuccess)
+        {
+            return Result<CommandOptions>.Fail(parsed.Error!);
+        }
+
+        var raw = parsed.GetValueOrThrow();
+        return Result<CommandOptions>.Ok(BuildFlagsOnlyOptions(raw, command));
+    }
+
+    private static Result<CommandOptions> ParseDoctor(IReadOnlyList<string> tokens)
+    {
+        var parsed = ParseTokens(tokens, DoctorOptions, allowPositionals: false);
+        if (!parsed.IsSuccess)
+        {
+            return Result<CommandOptions>.Fail(parsed.Error!);
+        }
+
+        return BuildContextOptions(parsed.GetValueOrThrow(), "doctor");
+    }
+
+    private static Result<CommandOptions> ParseGameInspect(IReadOnlyList<string> tokens)
+    {
+        var parsed = ParseTokens(tokens, GameInspectOptions, allowPositionals: true);
+        if (!parsed.IsSuccess)
+        {
+            return Result<CommandOptions>.Fail(parsed.Error!);
+        }
+
+        var raw = parsed.GetValueOrThrow();
+        if (!TryGetSingle(raw, "game", out var game, out var error))
+        {
+            return Result<CommandOptions>.Fail(error!);
+        }
+
+        if (raw.Positionals.Count > 1)
+        {
+            return Result<CommandOptions>.Fail("Only one game directory may be specified.");
+        }
+
+        if (raw.Positionals.Count == 1)
+        {
+            if (game is not null)
+            {
+                return Result<CommandOptions>.Fail("Specify the game directory either positionally or with --path/--game, not both.");
+            }
+
+            game = raw.Positionals[0];
+        }
+
+        if (string.IsNullOrWhiteSpace(game))
+        {
+            return Result<CommandOptions>.Fail("Missing game path. Use 'game inspect --path <dir>'.");
+        }
+
+        var modsResult = GetModsValues(raw);
+        if (!modsResult.IsSuccess)
+        {
+            return Result<CommandOptions>.Fail(modsResult.Error!);
+        }
+
+        return Result<CommandOptions>.Ok(new CommandOptions
+        {
+            Command = "game.inspect",
+            GamePath = game,
+            ModsPaths = modsResult.GetValueOrThrow(),
+            Json = raw.Flags.Contains("json"),
+            NoColor = raw.Flags.Contains("no-color"),
+            Verbose = raw.Flags.Contains("verbose"),
+        });
+    }
+
+    private static Result<CommandOptions> ParseGame(IReadOnlyList<string> tokens)
+    {
+        if (tokens.Count == 0)
+        {
+            return Result<CommandOptions>.Fail("Missing 'game' subcommand. Use 'game inspect --path <dir>'.");
+        }
+
+        var subcommand = tokens[0].ToLowerInvariant();
+        if (subcommand == "inspect")
+        {
+            return ParseGameInspect(Slice(tokens, 1));
+        }
+
+        return Result<CommandOptions>.Fail($"Unknown game subcommand '{tokens[0]}'. Use 'game inspect --path <dir>'.");
+    }
+
+    private static Result<CommandOptions> ParseMods(IReadOnlyList<string> tokens)
+    {
+        var offset = 0;
+        if (tokens.Count > 0 && !tokens[0].StartsWith("-", StringComparison.Ordinal))
+        {
+            var subcommand = tokens[0].ToLowerInvariant();
+            if (subcommand is "inspect" or "scan" or "validate" or "list")
+            {
+                offset = 1;
+            }
+            else
+            {
+                return Result<CommandOptions>.Fail($"Unknown mods subcommand '{tokens[0]}'. Use 'mods inspect --path <dir>'.");
+            }
+        }
+
+        var parsed = ParseTokens(Slice(tokens, offset), ModsInspectOptions, allowPositionals: true);
+        if (!parsed.IsSuccess)
+        {
+            return Result<CommandOptions>.Fail(parsed.Error!);
+        }
+
+        var raw = parsed.GetValueOrThrow();
+        var mods = new List<string>();
+        if (raw.Values.TryGetValue("mods", out var values))
+        {
+            foreach (var value in values)
+            {
+                if (string.IsNullOrWhiteSpace(value))
+                {
+                    return Result<CommandOptions>.Fail("Option '--path/--mods' requires a non-empty directory.");
+                }
+
+                mods.Add(value);
+            }
+        }
+
+        foreach (var positional in raw.Positionals)
+        {
+            if (string.IsNullOrWhiteSpace(positional))
+            {
+                return Result<CommandOptions>.Fail("Mods directory must not be empty.");
+            }
+
+            mods.Add(positional);
+        }
+
+        if (mods.Count == 0)
+        {
+            return Result<CommandOptions>.Fail("Provide at least one mod directory with --path <dir> or as a positional argument.");
+        }
+
+        return Result<CommandOptions>.Ok(new CommandOptions
+        {
+            Command = "mods.inspect",
+            ModsPaths = mods,
+            Json = raw.Flags.Contains("json"),
+            NoColor = raw.Flags.Contains("no-color"),
+            Verbose = raw.Flags.Contains("verbose"),
+        });
+    }
+
+    private static Result<CommandOptions> ParsePlugin(IReadOnlyList<string> tokens)
+    {
+        if (tokens.Count == 0)
+        {
+            return Result<CommandOptions>.Fail("Missing plugin subcommand. Use 'plugin list' or 'plugin probe [id]'.");
+        }
+
+        var subcommand = tokens[0].ToLowerInvariant();
+        var rest = Slice(tokens, 1);
+        if (subcommand == "list")
+        {
+            var parsedList = ParseTokens(rest, PluginListOptions, allowPositionals: false);
+            if (!parsedList.IsSuccess)
+            {
+                return Result<CommandOptions>.Fail(parsedList.Error!);
+            }
+
+            return Result<CommandOptions>.Ok(BuildFlagsOnlyOptions(parsedList.GetValueOrThrow(), "plugin.list"));
+        }
+
+        if (subcommand == "probe")
+        {
+            var parsedProbe = ParseTokens(rest, PluginProbeOptions, allowPositionals: true);
+            if (!parsedProbe.IsSuccess)
+            {
+                return Result<CommandOptions>.Fail(parsedProbe.Error!);
+            }
+
+            var raw = parsedProbe.GetValueOrThrow();
+            var built = BuildContextOptions(raw, "plugin.probe", includePlugin: true);
+            if (!built.IsSuccess)
+            {
+                return built;
+            }
+
+            var options = built.GetValueOrThrow();
+            if (raw.Positionals.Count > 1)
+            {
+                return Result<CommandOptions>.Fail("Only one plugin id may be specified.");
+            }
+
+            var positionalId = raw.Positionals.Count == 1 ? raw.Positionals[0] : null;
+            if (options.PluginId is not null && positionalId is not null)
+            {
+                return Result<CommandOptions>.Fail("Specify the plugin id either positionally or with --plugin, not both.");
+            }
+
+            if (positionalId is not null)
+            {
+                if (string.IsNullOrWhiteSpace(positionalId))
+                {
+                    return Result<CommandOptions>.Fail("Plugin id must not be empty.");
+                }
+
+                options = options with { PluginId = positionalId };
+            }
+
+            return Result<CommandOptions>.Ok(options);
+        }
+
+        return Result<CommandOptions>.Fail($"Unknown plugin subcommand '{tokens[0]}'. Use 'plugin list' or 'plugin probe [id]'.");
+    }
+
+    private static Result<CommandOptions> ParsePlanOrBuild(IReadOnlyList<string> tokens, string command)
+    {
+        var parsed = ParseTokens(tokens, PlanOrBuildOptions, allowPositionals: false);
+        if (!parsed.IsSuccess)
+        {
+            return Result<CommandOptions>.Fail(parsed.Error!);
+        }
+
+        return BuildContextOptions(parsed.GetValueOrThrow(), command);
+    }
+
+    private static CommandOptions BuildFlagsOnlyOptions(ParsedTokens raw, string command) =>
+        new()
+        {
+            Command = command,
+            Json = raw.Flags.Contains("json"),
+            NoColor = raw.Flags.Contains("no-color"),
+            Verbose = raw.Flags.Contains("verbose"),
+        };
+
+    private static Result<CommandOptions> BuildContextOptions(
+        ParsedTokens raw,
+        string command,
+        bool includePlugin = false)
+    {
+        if (!TryGetSingle(raw, "game", out var game, out var error) ||
+            !TryGetSingle(raw, "output", out var output, out error) ||
+            !TryGetSingle(raw, "renderer", out var rendererText, out error) ||
+            !TryGetSingle(raw, "switch-smapi-root", out var switchSmapiRoot, out error) ||
+            !TryGetSingle(raw, "switch-smapi-bin", out var switchSmapiBin, out error))
+        {
+            return Result<CommandOptions>.Fail(error!);
+        }
+
+        string? pluginId = null;
+        if (includePlugin && !TryGetSingle(raw, "plugin", out pluginId, out error))
+        {
+            return Result<CommandOptions>.Fail(error!);
+        }
+
+        if (game is not null && string.IsNullOrWhiteSpace(game))
+        {
+            return Result<CommandOptions>.Fail("Option '--game/--path' requires a non-empty value.");
+        }
+
+        if (output is not null && string.IsNullOrWhiteSpace(output))
+        {
+            return Result<CommandOptions>.Fail("Option '--output' requires a non-empty value.");
+        }
+
+        if (switchSmapiRoot is not null && string.IsNullOrWhiteSpace(switchSmapiRoot))
+        {
+            return Result<CommandOptions>.Fail("Option '--switch-smapi-root' requires a non-empty value.");
+        }
+
+        if (switchSmapiBin is not null && string.IsNullOrWhiteSpace(switchSmapiBin))
+        {
+            return Result<CommandOptions>.Fail("Option '--switch-smapi-bin' requires a non-empty value.");
+        }
+
+        if (includePlugin && pluginId is not null && string.IsNullOrWhiteSpace(pluginId))
+        {
+            return Result<CommandOptions>.Fail("Option '--plugin' requires a non-empty value.");
+        }
+
+        var rendererResult = ParseRenderer(rendererText);
+        if (!rendererResult.IsSuccess)
+        {
+            return Result<CommandOptions>.Fail(rendererResult.Error!);
+        }
+
+        var modsResult = GetModsValues(raw);
+        if (!modsResult.IsSuccess)
+        {
+            return Result<CommandOptions>.Fail(modsResult.Error!);
+        }
+
+        return Result<CommandOptions>.Ok(new CommandOptions
+        {
+            Command = command,
+            GamePath = game,
+            ModsPaths = modsResult.GetValueOrThrow(),
+            OutputDir = output,
+            Renderer = rendererResult.GetValueOrThrow(),
+            SwitchSmapiRoot = switchSmapiRoot,
+            SwitchSmapiBinDir = switchSmapiBin,
+            DryRun = raw.Flags.Contains("dry-run"),
+            Json = raw.Flags.Contains("json"),
+            NoColor = raw.Flags.Contains("no-color"),
+            Verbose = raw.Flags.Contains("verbose"),
+            PluginId = pluginId,
+        });
+    }
+
+    private static Result<IReadOnlyList<string>> GetModsValues(ParsedTokens raw)
+    {
+        var mods = new List<string>();
+        if (raw.Values.TryGetValue("mods", out var values))
+        {
+            foreach (var value in values)
+            {
+                if (string.IsNullOrWhiteSpace(value))
+                {
+                    return Result<IReadOnlyList<string>>.Fail("Option '--mods/--mods-dir' requires a non-empty directory.");
+                }
+
+                mods.Add(value);
+            }
+        }
+
+        return Result<IReadOnlyList<string>>.Ok(mods);
+    }
+
+    private static Result<ParsedTokens> ParseTokens(IReadOnlyList<string> tokens, OptionSet set, bool allowPositionals)
+    {
+        var values = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+        var flags = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var positionals = new List<string>();
+
+        for (var index = 0; index < tokens.Count; index++)
+        {
+            var token = tokens[index];
+            if (token == "--")
+            {
+                if (!allowPositionals)
+                {
+                    return Result<ParsedTokens>.Fail("Unexpected '--'.");
+                }
+
+                for (var restIndex = index + 1; restIndex < tokens.Count; restIndex++)
+                {
+                    positionals.Add(tokens[restIndex]);
+                }
+
+                break;
+            }
+
+            if (token.Length > 1 && token[0] == '-')
+            {
+                var text = token.StartsWith("--", StringComparison.Ordinal) ? token[2..] : token[1..];
+                if (text.Length == 0)
+                {
+                    return Result<ParsedTokens>.Fail("Invalid option '-'.");
+                }
+
+                string name;
+                string? inlineValue = null;
+                var equalsIndex = text.IndexOf('=', StringComparison.Ordinal);
+                if (equalsIndex >= 0)
+                {
+                    name = text[..equalsIndex];
+                    inlineValue = text[(equalsIndex + 1)..];
+                }
+                else
+                {
+                    name = text;
+                }
+
+                if (set.FlagOptions.TryGetValue(name, out var canonicalFlag))
+                {
+                    if (inlineValue is not null)
+                    {
+                        return Result<ParsedTokens>.Fail($"Option '--{name}' does not take a value.");
+                    }
+
+                    flags.Add(canonicalFlag);
+                    continue;
+                }
+
+                if (set.ValueOptions.TryGetValue(name, out var canonicalValue))
+                {
+                    string value;
+                    if (inlineValue is not null)
+                    {
+                        value = inlineValue;
+                    }
+                    else if (index + 1 < tokens.Count && !(tokens[index + 1].Length > 1 && tokens[index + 1][0] == '-'))
+                    {
+                        index++;
+                        value = tokens[index];
+                    }
+                    else
+                    {
+                        return Result<ParsedTokens>.Fail($"Option '--{name}' requires a value.");
+                    }
+
+                    if (!values.TryGetValue(canonicalValue, out var list))
+                    {
+                        list = [];
+                        values[canonicalValue] = list;
+                    }
+
+                    list.Add(value);
+                    continue;
+                }
+
+                return Result<ParsedTokens>.Fail($"Unknown option '{token}'.");
+            }
+
+            if (!allowPositionals)
+            {
+                return Result<ParsedTokens>.Fail($"Unexpected argument '{token}'.");
+            }
+
+            positionals.Add(token);
+        }
+
+        return Result<ParsedTokens>.Ok(new ParsedTokens(values, flags, positionals));
+    }
+
+    private static bool TryGetSingle(ParsedTokens raw, string key, out string? value, out string? error)
+    {
+        value = null;
+        error = null;
+        if (!raw.Values.TryGetValue(key, out var list) || list.Count == 0)
+        {
+            return true;
+        }
+
+        if (list.Count > 1)
+        {
+            error = $"Option '--{key}' can only be specified once.";
+            return false;
+        }
+
+        value = list[0];
+        return true;
+    }
+
+    private static string[] Slice(IReadOnlyList<string> args, int start)
+    {
+        if (args.Count <= start)
+        {
+            return [];
+        }
+
+        var result = new string[args.Count - start];
+        for (var index = 0; index < result.Length; index++)
+        {
+            result[index] = args[start + index];
+        }
+
+        return result;
+    }
+
+    private static string? InferHelpTopic(string[] args)
+    {
+        if (args.Length == 0 || args[0].StartsWith('-', StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        var command = args[0].ToLowerInvariant();
+        if (args.Length > 1 && !args[1].StartsWith('-', StringComparison.Ordinal))
+        {
+            var subcommand = args[1].ToLowerInvariant();
+            return (command, subcommand) switch
+            {
+                ("game", "inspect") => "game-inspect",
+                ("plugin", "list") or ("plugins", "list") => "plugin-list",
+                ("plugin", "probe") or ("plugins", "probe") => "plugin-probe",
+                ("mods", "inspect") or ("mods", "scan") or ("mods", "validate") or ("mods", "list") => "mods-inspect",
+                _ => command,
+            };
+        }
+
+        return command switch
+        {
+            "inspect" => "game-inspect",
+            "plugins" => "plugin",
+            _ => command,
+        };
+    }
+
+    private sealed record ParsedTokens(
+        Dictionary<string, List<string>> Values,
+        HashSet<string> Flags,
+        List<string> Positionals);
+}

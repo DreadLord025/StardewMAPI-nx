@@ -1,0 +1,118 @@
+using StardewMAPI.Nx.Plugins.Abstractions;
+using StardewMAPI.Nx.Plugins.SwitchSmapi;
+
+namespace StardewMAPI.Nx.Cli;
+
+internal static class BuiltInPlugins
+{
+    public static PluginManager CreateManager() => new([new SwitchSmapiPlugin()]);
+}
+
+internal sealed record CommandPaths(
+    string? RepositoryRoot,
+    string OutputDir,
+    IReadOnlyList<string> ModsRoots,
+    GameInspection? Game);
+
+internal static class CommandSupport
+{
+    public const string DefaultOutputDirectory = "stardewmapi-workspace";
+
+    public static CommandPaths ResolvePaths(CommandOptions options, bool inspectGame)
+    {
+        var repositoryRoot = RepoLocator.FindRepositoryRoot();
+        var outputDir = ResolveOutputDir(options.OutputDir);
+        var game = inspectGame || options.GamePath is not null
+            ? GameInspector.Inspect(options.GamePath)
+            : null;
+        var modsRoots = ResolveModsRoots(options.ModsPaths, game);
+        return new CommandPaths(repositoryRoot, outputDir, modsRoots, game);
+    }
+
+    public static string ResolveOutputDir(string? outputDir)
+    {
+        if (string.IsNullOrWhiteSpace(outputDir))
+        {
+            var defaultPath = RepoLocator.TryGetFullPath(DefaultOutputDirectory);
+            if (defaultPath is not null)
+            {
+                return defaultPath;
+            }
+
+            return Path.Combine(Environment.CurrentDirectory, DefaultOutputDirectory);
+        }
+
+        return RepoLocator.TryGetFullPath(outputDir) ?? outputDir.Trim();
+    }
+
+    public static IReadOnlyList<string> ResolveModsRoots(IReadOnlyList<string> requested, GameInspection? game)
+    {
+        var result = new List<string>();
+        var comparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        var seen = new HashSet<string>(comparer);
+
+        void Add(string path)
+        {
+            if (seen.Add(path))
+            {
+                result.Add(path);
+            }
+        }
+
+        if (requested.Count > 0)
+        {
+            foreach (var raw in requested)
+            {
+                Add(RepoLocator.TryGetFullPath(raw) ?? raw.Trim());
+            }
+
+            return result;
+        }
+
+        var defaultMods = game is not null ? GameInspector.FindDefaultModsDirectory(game) : null;
+        if (defaultMods is not null)
+        {
+            Add(defaultMods);
+        }
+
+        return result;
+    }
+
+    public static PluginProbeContext CreateProbeContext(
+        CommandOptions options,
+        CommandPaths paths,
+        string outputDir,
+        ILogger logger) =>
+        new()
+        {
+            GamePath = paths.Game?.ResolvedPath ?? options.GamePath,
+            ModsRoots = paths.ModsRoots,
+            OutputDir = outputDir,
+            Renderer = options.Renderer,
+            SwitchSmapiRoot = options.SwitchSmapiRoot,
+            SwitchSmapiBinDir = options.SwitchSmapiBinDir,
+            DryRun = options.DryRun,
+            Logger = logger,
+            RepositoryRoot = paths.RepositoryRoot,
+            WorkingDirectory = Environment.CurrentDirectory,
+        };
+
+    public static PluginBuildContext CreateBuildContext(
+        CommandOptions options,
+        CommandPaths paths,
+        string outputDir,
+        ILogger logger) =>
+        new()
+        {
+            GamePath = paths.Game?.ResolvedPath ?? options.GamePath,
+            ModsRoots = paths.ModsRoots,
+            OutputDir = outputDir,
+            Renderer = options.Renderer,
+            SwitchSmapiRoot = options.SwitchSmapiRoot,
+            SwitchSmapiBinDir = options.SwitchSmapiBinDir,
+            DryRun = options.DryRun,
+            Logger = logger,
+            RepositoryRoot = paths.RepositoryRoot,
+            WorkingDirectory = Environment.CurrentDirectory,
+        };
+}

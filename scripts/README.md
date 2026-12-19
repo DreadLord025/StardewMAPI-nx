@@ -1,0 +1,228 @@
+# StardewMAPI-nx build scripts
+
+Bash scaffolding for the offline `prepare → patch → aot → link → package` pipeline, plus PowerShell/bash wrappers for the .NET CLI in `tools/`.
+
+**Design document:** [docs/research/toolchain-layout.md](../docs/research/toolchain-layout.md) — pins, stage contracts, work-directory layout, CLI integration and Windows/WSL/Docker notes.
+
+> **No game files in this repository.** Game Content, assemblies, mods and the SD payload are copied only into an external work directory (default `~/.cache/stardewmapi-nx`). Scripts refuse a work/output directory inside the repo unless the matching `STARDEWMAPI_NX_ALLOW_*` override is set.
+
+## Status
+
+| Script | Status |
+| --- | --- |
+| `scripts/common.sh` | Helpers (`log`, `warn`, `die`, `require`, `sha256`, path/workdir helpers) |
+| `scripts/stage_prepare.sh` | Implemented; validates args, copies Content/assemblies/mods/overlay, writes `prepare.json` |
+| `scripts/stage_patch.sh` | Invokes the real `StardewMAPI.Nx.Patcher.Cli` when built (or pass `--patcher-dll`); exit 3 with build instructions when the DLL is missing; passthrough when there are no mod DLLs |
+| `scripts/stage_aot.sh` | Baseline mono-nx flow inside the toolchain image: ILLink trim → `mono-aot-cross` → header/manifest/RomFS; Stardew-specific descriptors/MVID checks/LLVM are TODO; exit 3 if SDK/devkitA64/dotnet are missing |
+| `scripts/stage_link.sh` | Placeholder: verifies devkitPro/AOT inputs, stages RomFS, calls `src/native/Makefile` when present; exit 3 otherwise |
+| `scripts/stage_package.sh` | Implemented; assembles `sdcard/` (`switch/StardewMAPI-nx.nro`, `stardew/Content`, `stardew/ModsBuiltin.json`, mods, metadata), optional `--zip` |
+| `scripts/docker/Containerfile.toolchain` | Pinned devkitA64 20260219 + .NET SDK 11.0.101 + .NET SDK 9.0.102 + SHA-256-verified mono-nx SDK `rel-3` |
+| `tools/stardewmapi-nx.sh`, `tools/stardewmapi-nx.ps1` | Launch the .NET 11 CLI (built `stardewmapi-nx.dll` or `dotnet run`), forwarding all arguments |
+
+## Prerequisites
+
+- Linux or WSL2 (recommended) with Docker or Podman; Docker Desktop on Windows works too.
+- **.NET 11 SDK** (`11.0.101` per `global.json`) for the CLI and the Patcher CLI (`src/StardewMAPI.Nx.Patcher/Cli` targets `net11.0`).
+- **.NET 9 SDK** only for mono-nx ILLink (`illink.dll` targets `net9.0`); it is already installed inside the toolchain image.
+- A legal desktop Stardew Valley install (`Stardew Valley.dll`, `MonoGame.Framework.dll`, `Content/`).
+- Optional: a mods folder and/or a local Switch assets overlay (`assets/switch` or `--overlay`).
+
+## Build the toolchain image
+
+```sh
+docker build --platform linux/amd64 \
+  -f scripts/docker/Containerfile.toolchain \
+  -t stardewmapi-nx-toolchain:20260219-rel3 scripts/docker
+```
+
+Pins (verified 2026-12-19; also readable in `common.sh` and the Containerfile):
+
+- base image `docker.io/devkitpro/devkita64:20260219@sha256:1fc388c3a0d34bd2045a6dadcb1020e069d5f876a187fd705de14b4440c00282`
+- mono-nx SDK `rel-3` `mono-nx-sdk-linux-x64.zip` SHA-256 `3248d136503e50af337b0ba373771d471fb48a85bf777b5010e570f47de2c098`
+- .NET SDKs `11.0.101` (CLI/Patcher) and `9.0.102` (ILLink); installed at `/usr/local/dotnet`
+- image env: `MONO_NX_SDK=/opt/mono-nx-sdk`, `DEVKITPRO=/opt/devkitpro`
+
+`--platform linux/amd64` is required on arm64 hosts: the bundled `mono-aot-cross` is a Linux x86-64 binary. The base image and the derived image have no `ENTRYPOINT`; invoke stages as `/bin/bash /repo/scripts/stage_<name>.sh --workdir /workdir`.
+
+## Quick start (WSL/Linux host, Docker for AOT/link)
+
+```sh
+REPO="$PWD"
+WORKDIR="${XDG_CACHE_HOME:-$HOME/.cache}/stardewmapi-nx"
+VERSION="$(git describe --tags --always --dirty 2>/dev/null || echo 0.0.0-dev)"
+
+# 1. prepare (host)
+bash scripts/stage_prepare.sh \
+  --game-dir "/path/to/Stardew Valley" \
+  --mods-dir "/path/to/Mods" \
+  --overlay "$REPO/assets/switch" \
+  --workdir "$WORKDIR" --version "$VERSION"
+
+# 2. patch (host; build the Patcher CLI first)
+dotnet build src/StardewMAPI.Nx.Patcher/Cli/StardewMAPI.Nx.Patcher.Cli.csproj -c Release
+bash scripts/stage_patch.sh --workdir "$WORKDIR"
+
+# 3. aot (toolchain image; repo read-only, workdir rw)
+docker run --rm --platform linux/amd64 \
+  -v "$REPO:/repo:ro" -v "$WORKDIR:/workdir" \
+  -e STARDEWMAPI_NX_WORKDIR=/workdir \
+  stardewmapi-nx-toolchain:20260219-rel3 \
+  /bin/bash /repo/scripts/stage_aot.sh --workdir /workdir
+
+# 4. link (placeholder until src/native/Makefile exists; exits 3)
+docker run --rm --platform linux/amd64 \
+  -v "$REPO:/repo:ro" -v "$WORKDIR:/workdir" \
+  -e STARDEWMAPI_NX_WORKDIR=/workdir \
+  stardewmapi-nx-toolchain:20260219-rel3 \
+  /bin/bash /repo/scripts/stage_link.sh --workdir /workdir --version "$VERSION"
+
+# 5. package (host; output is forced outside the repo by default)
+bash scripts/stage_package.sh --workdir "$WORKDIR" --out-dir "$WORKDIR/out" --version "$VERSION" --zip
+```
+
+Every script supports `-h`/`--help`. Use `--dry-run` on `stage_patch.sh`, `stage_aot.sh` and `stage_link.sh` to print commands after preflight checks.
+
+## Stage details
+
+### `stage_prepare.sh`
+
+```sh
+scripts/stage_prepare.sh --game-dir PATH [--content-dir PATH] [--assemblies-dir PATH]
+    [--mods-dir PATH] [--overlay PATH | --allow-missing-overlay]
+    [--workdir PATH] [--version VER] [--clean]
+```
+
+- Validates `Content/` is non-empty and `Stardew Valley.dll` + `MonoGame.Framework.dll` exist (`STARDEWMAPI_NX_REQUIRED_ASSEMBLIES` overrides the comma-separated list).
+- Copies Content, top-level `*.dll`/`*.json`/`*.exe`/`*.config`, mods and overlay into `<workdir>/build/prepare/`.
+- Auto-uses `<game-dir>/Mods` when `--mods-dir` is omitted and that directory exists.
+- Overlay default: `<repo>/assets/switch` (override with `--overlay` or `STARDEWMAPI_NX_OVERLAY_DIR`). Proposed overlay subdirs: `sdcard/`, `romfs/`, `content/`, `managed/`, `native/`.
+
+### `stage_patch.sh`
+
+```sh
+scripts/stage_patch.sh --workdir PATH [--patcher-dll PATH] [--dry-run] [--clean]
+```
+
+Searches for `StardewMAPI.Nx.Patcher.Cli.dll` in `src/StardewMAPI.Nx.Patcher/Cli/bin/{Release,Debug}/*/`, then `$STARDEWMAPI_NX_PATCHER_DLL` / `--patcher-dll`, then `<workdir>/toolchain/patcher/`. It invokes the Patcher CLI's real `apply` contract:
+
+```text
+dotnet StardewMAPI.Nx.Patcher.Cli.dll apply \
+  --target-dir <prepare>/game/managed \
+  --output-dir <patch>/patcher-output \
+  --report <patch>/patch-application-report.json \
+  --mod <mod.dll ...>
+```
+
+Outputs: `patch/game/managed/` (complete set), `patch/patcher-output/`, `patch/patch-application-report.json`, `patch/patcher.log`, `patch/patch.json`. With no mod DLLs, the prepared assemblies are copied through (`mode: passthrough-no-mods`). Missing Patcher CLI DLL exits **3** with build instructions. Desktop API stubs/full Harmony coverage are Patcher TODOs.
+
+### `stage_aot.sh`
+
+```sh
+# inside toolchain image
+/repo/scripts/stage_aot.sh --workdir /workdir [--assemblies-dir PATH] [--aot-dir PATH]
+    [--assemblies NAME,...] [--exclude NAME,...] [--dry-run]
+```
+
+Environment: `MONO_NX_SDK` (default `<workdir>/toolchain/mono-nx-sdk`, then `/opt/mono-nx-sdk`), `GAME_ASSEMBLIES` (default `<patch>/game/managed`), `AOT_ASSEMBLIES`, `AOT_EXCLUDE`, `AOT_FLAGS` (default `full,static,direct-icalls,direct-pinvoke`), `AOT_TOOL_PREFIX` (`aarch64-none-elf-`), `MONO_AOT_CROSS`, `DOTNET`.
+
+- Runs ILLink using the SDK's `illink.dll` and both ILLink XML files, then `mono-aot-cross` for every trimmed DLL (`.pending` → `.o`).
+- Outputs under `<workdir>/build/aot/`: `trimmed/`, `obj/*.o`, `romfs/` (trimmed DLLs + `icudt77l.dat`), `mono_aot_modules.h` (`STATIC_MONO_SYM(...)` lines), `aot-modules.txt`, `aot-modules.tsv`, `logs/`, `aot-manifest.json`.
+- Exits **3** if the SDK files, dotnet, devkitA64 (`aarch64-none-elf-gcc`/`as`) or assemblies are missing.
+- Smoke-tested in the toolchain image with `--assemblies System.Collections.dll` (5 trimmed DLLs → 5 objects); not yet validated on Stardew/MonoGame/mod sets. Stardew ILLink descriptors, MVID/image_table checks, LLVM mode and launcher macro/layout are TODO.
+
+### `stage_link.sh`
+
+```sh
+# inside toolchain image; example with fake/custom launcher dir
+/repo/scripts/stage_link.sh --workdir /workdir [--native-dir PATH] [--out-dir PATH]
+    [--title TITLE] [--author AUTHOR] [--version VER] [--icon PATH] [--dry-run]
+```
+
+- Verifies `/opt/devkitpro` (or `DEVKITPRO`), `aarch64-none-elf-gcc`, `elf2nro`, SDK, complete `aot-manifest.json`, AOT objects and `mono_aot_modules.h`.
+- Stages `<link>/romfs` from AOT romfs, patch romfs and overlay romfs, then runs `make -C <native-dir>` with `TARGET`, `APP_TITLE`, `APP_AUTHOR`, `APP_VERSION`, `MONO_NX_SDK`, `MONO_NX_ROOT`, `AOT_DIR`, `AOT_OBJECTS`, `AOT_HEADER`, `ROMFS_DIR`/`ROMFS`, `OVERLAY_DIR`, `NATIVE_OVERLAY_DIR`, `OUT_DIR`, `BUILD_DIR`, optional `ICON`.
+- Expects `$OUT_DIR/StardewMAPI-nx.nro` (or `StardewMAPI-nx.nro` in the native dir) with `NRO0` at offset `0x10`; writes `build.log` and `link-manifest.json`.
+- **No `src/native/Makefile` exists yet**, so the stage logs the missing launcher contract and exits **3**. The pinned base image command works without the combined image:
+  `docker run --rm --platform linux/amd64 -v "$PWD:/repo:ro" -v "$WORKDIR:/workdir" -e STARDEWMAPI_NX_WORKDIR=/workdir docker.io/devkitpro/devkita64:20260219@sha256:1fc388c3a0d34bd2045a6dadcb1020e069d5f876a187fd705de14b4440c00282 /bin/bash /repo/scripts/stage_link.sh --workdir /workdir`
+
+### `stage_package.sh`
+
+```sh
+scripts/stage_package.sh --workdir PATH [--out-dir PATH] [--nro PATH] [--version VER]
+    [--user-content PATH ...] [--user-mods PATH ...] [--zip | --no-zip]
+```
+
+Assembles `<out-dir>/sdcard/`:
+
+```text
+switch/StardewMAPI-nx.nro
+stardew/Content/...            # prepared Content, overlay/content, patch/content-overlay, --user-content
+stardew/ModsBuiltin.json       # overlay/sdcard/stardew/ModsBuiltin.json, or generated placeholder
+stardew/Mods/...               # prepared mods + --user-mods (only when present)
+metadata/StardewMAPI-nx.json   # generated metadata/hashes
+...                            # any other overlay/sdcard files
+```
+
+Also writes `<out-dir>/package-manifest.json`; `--zip` creates `<out-dir>/StardewMAPI-nx-<version>.zip` (requires `zip`). Refuses an out-dir inside the repo unless `STARDEWMAPI_NX_ALLOW_OUT_IN_REPO=1`. The NRO input must have `NRO0` at offset `0x10`. `ModsBuiltin.json` naming differs from the sibling `StardewMAPI.Nx.Packaging` (`stardew/mods-builtin.json`) — reconcile before wiring the CLI (see the design doc §8).
+
+## CLI wrappers
+
+```sh
+tools/stardewmapi-nx.sh --help
+tools/stardewmapi-nx.sh build --game "/path/to/Stardew Valley" --mods "/path/to/Mods" --output ./stardewmapi-workspace
+```
+
+```powershell
+.\tools\stardewmapi-nx.ps1 --version
+.\tools\stardewmapi-nx.ps1 doctor --game "C:\Program Files (x86)\Steam\steamapps\common\Stardew Valley"
+```
+
+- Wrappers export `STARDEWMAPI_NX_ROOT` (CLI) and `STARDEWMAPI_NX_REPO_ROOT` (scripts), preserve the caller's cwd, forward all arguments and exit with the CLI's code.
+- Built DLL search: `src/StardewMAPI.Nx.Cli/bin/{Release,Debug}/*/stardewmapi-nx.dll` (plus `publish/` and project-name fallback). If none exists, they run `dotnet run --project src/StardewMAPI.Nx.Cli/StardewMAPI.Nx.Cli.csproj --configuration Release -- <args>`.
+- Overrides: `STARDEWMAPI_NX_CLI_DLL`, `STARDEWMAPI_NX_CLI_PROJECT`, `STARDEWMAPI_NX_CONFIGURATION`, `STARDEWMAPI_NX_USE_DOTNET_RUN=1`, `STARDEWMAPI_NX_DOTNET` / `DOTNET`.
+
+## Environment variables (most useful)
+
+| Variable | Purpose |
+| --- | --- |
+| `STARDEWMAPI_NX_WORKDIR` | Work/cache root (default `~/.cache/stardewmapi-nx`); must be outside repo |
+| `STARDEWMAPI_NX_BUILD_DIR` / `STARDEWMAPI_NX_TOOLCHAIN_DIR` / `STARDEWMAPI_NX_OUT_DIR` | Override `<workdir>/build`, `<workdir>/toolchain`, `<workdir>/dist` |
+| `MONO_NX_SDK` | Extracted mono-nx SDK (fallback `<workdir>/toolchain/mono-nx-sdk`, then `/opt/mono-nx-sdk`) |
+| `GAME_ASSEMBLIES` | AOT input directory (default `<workdir>/build/patch/game/managed`) |
+| `AOT_ASSEMBLIES`, `AOT_EXCLUDE`, `AOT_FLAGS`, `AOT_TOOL_PREFIX`, `MONO_AOT_CROSS` | AOT module selection/flags/compiler overrides |
+| `DEVKITPRO` | devkitPro root (sourced from `/etc/profile.d/devkit-env.sh` in the image) |
+| `DOTNET` | dotnet executable for patch/AOT stages |
+| `STARDEWMAPI_NX_PATCHER_DLL` | Explicit `StardewMAPI.Nx.Patcher.Cli.dll` path |
+| `STARDEWMAPI_NX_NATIVE_DIR` | Native launcher dir containing `Makefile` (default `<repo>/src/native`) |
+| `STARDEWMAPI_NX_OVERLAY_DIR` | Default overlay dir (default `<repo>/assets/switch`) |
+| `STARDEWMAPI_NX_ALLOW_WORKDIR_IN_REPO=1`, `STARDEWMAPI_NX_ALLOW_OUT_IN_REPO=1` | Opt out of repo-output guards (not recommended) |
+
+Full table with defaults: [docs/research/toolchain-layout.md §5.4](../docs/research/toolchain-layout.md#54-environment-variables).
+
+## Exit codes
+
+- `0` — success (or `--dry-run`).
+- `1` — invalid input, file error, or a child tool failed (ILLink, `mono-aot-cross`, patcher, make, non-NRO input).
+- `2` — usage error (Patcher CLI; `common.sh` direct-execution guard).
+- `3` — scaffold/unavailable prerequisite: missing mono-nx SDK/dotnet/devkitA64, missing Patcher CLI DLL, missing AOT stage, or missing native launcher.
+
+## Windows / WSL notes
+
+- Prefer WSL2 + Docker Desktop WSL integration; keep the workdir in the Linux filesystem (`~/.cache/stardewmapi-nx`, not `/mnt/c`).
+- Native Windows: run the PowerShell wrapper for the CLI and let the CLI call Docker for Linux stages; mount game/mods/output paths explicitly and never pass `C:\...` paths to Linux scripts.
+- Git Bash/MSYS is fine for `bash -n` and light host stages, but path conversion can break Docker mounts (`/c/...` vs Windows paths); use `cygpath -m` + `MSYS_NO_PATHCONV=1` when calling Docker from Git Bash.
+- On Linux with rootful Docker, add `--user "$(id -u):$(id -g)" -e HOME=/tmp` to `docker run` so `/workdir` files are not root-owned; Docker Desktop and rootless engines already map ownership.
+
+## Checks used during scaffolding
+
+```sh
+# POSIX shell syntax (Git Bash/MSYS, WSL or Linux)
+for f in scripts/*.sh tools/*.sh; do bash -n "$f"; done
+
+# PowerShell parse check (Windows PowerShell 5.1+)
+$errors = $null; $tokens = $null
+[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path 'tools\stardewmapi-nx.ps1'), [ref]$tokens, [ref]$errors) | Out-Null
+if ($errors.Count) { $errors | ForEach-Object Message } else { 'PS parse OK' }
+
+# Image build
+docker build --platform linux/amd64 -f scripts/docker/Containerfile.toolchain -t stardewmapi-nx-toolchain:20260219-rel3 scripts/docker
+```

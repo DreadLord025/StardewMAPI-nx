@@ -1,0 +1,99 @@
+using System.Reflection;
+
+namespace HarmonyLib;
+
+[AttributeUsage(AttributeTargets.Class | AttributeTargets.Method | AttributeTargets.Assembly, AllowMultiple = true)]
+public class HarmonyAttribute : Attribute
+{
+}
+
+[AttributeUsage(AttributeTargets.Class | AttributeTargets.Method | AttributeTargets.Assembly, AllowMultiple = true)]
+public class HarmonyPatch : HarmonyAttribute
+{
+    public HarmonyPatch()
+    {
+    }
+
+    public HarmonyPatch(Type declaringType)
+    {
+    }
+
+    public HarmonyPatch(Type declaringType, string methodName)
+    {
+    }
+
+    public HarmonyPatch(Type declaringType, string methodName, params Type[] argumentTypes)
+    {
+    }
+
+    public HarmonyPatch(string methodName)
+    {
+    }
+}
+
+[AttributeUsage(AttributeTargets.Method, AllowMultiple = true)]
+public class HarmonyPrefix : HarmonyAttribute
+{
+}
+
+[AttributeUsage(AttributeTargets.Method, AllowMultiple = true)]
+public class HarmonyPostfix : HarmonyAttribute
+{
+}
+
+[AttributeUsage(AttributeTargets.Method, AllowMultiple = true)]
+public class HarmonyTranspiler : HarmonyAttribute
+{
+}
+
+[AttributeUsage(AttributeTargets.Method, AllowMultiple = true)]
+public class HarmonyFinalizer : HarmonyAttribute
+{
+}
+
+[AttributeUsage(AttributeTargets.Method, AllowMultiple = true)]
+public class HarmonyReversePatch : HarmonyAttribute
+{
+}
+
+public class HarmonyMethod
+{
+    public HarmonyMethod()
+    {
+    }
+
+    public HarmonyMethod(Type methodType)
+    {
+    }
+}
+
+public class Harmony
+{
+    public Harmony(string id)
+    {
+    }
+
+    public void PatchAll()
+    {
+    }
+
+    public void PatchAll(Type type)
+    {
+    }
+
+    public void Patch(MethodBase original, HarmonyMethod? prefix = null, HarmonyMethod? postfix = null, HarmonyMethod? transpiler = null, HarmonyMethod? finalizer = null)
+    {
+    }
+
+    public void Unpatch(MethodBase original)
+    {
+    }
+
+    public void UnpatchAll(string? harmonyID = null)
+    {
+    }
+
+    public void UnpatchSelf()
+    {
+    }
+}

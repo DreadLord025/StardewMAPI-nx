@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <AssemblyName>StardewMAPI.Nx.Plugins.SwitchSmapi</AssemblyName>
+    <RootNamespace>StardewMAPI.Nx.Plugins.SwitchSmapi</RootNamespace>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\StardewMAPI.Nx.Plugins.Abstractions\StardewMAPI.Nx.Plugins.Abstractions.csproj" />
+  </ItemGroup>
+
+</Project>

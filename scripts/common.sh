@@ -1,0 +1,252 @@
+#!/usr/bin/env bash
+# Shared helpers for the StardewMAPI-nx build scripts.
+#
+# Source this file from a stage script; do not execute it directly. It does not
+# change the caller's shell options (stage scripts set `set -euo pipefail`).
+#
+# shellcheck shell=bash
+
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+    echo "scripts/common.sh is a helper library; source it from a stage script." >&2
+    exit 2
+fi
+
+STARDEWMAPI_NX_COMMON_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+STARDEWMAPI_NX_SCRIPTS_DIR="$STARDEWMAPI_NX_COMMON_DIR"
+STARDEWMAPI_NX_REPO_ROOT="${STARDEWMAPI_NX_REPO_ROOT:-$(cd "$STARDEWMAPI_NX_COMMON_DIR/.." && pwd)}"
+export STARDEWMAPI_NX_REPO_ROOT STARDEWMAPI_NX_SCRIPTS_DIR
+
+# Keep these pins in sync with scripts/docker/Containerfile.toolchain and
+# docs/research/toolchain-layout.md.
+STARDEWMAPI_NX_DEVKITPRO_IMAGE_DEFAULT="docker.io/devkitpro/devkita64:20260219@sha256:1fc388c3a0d34bd2045a6dadcb1020e069d5f876a187fd705de14b4440c00282"
+STARDEWMAPI_NX_TOOLCHAIN_IMAGE_DEFAULT="stardewmapi-nx-toolchain:20260219-rel3"
+STARDEWMAPI_NX_MONO_NX_SDK_URL_DEFAULT="https://github.com/exelix11/mono-nx/releases/download/rel-3/mono-nx-sdk-linux-x64.zip"
+STARDEWMAPI_NX_MONO_NX_SDK_SHA256_DEFAULT="3248d136503e50af337b0ba373771d471fb48a85bf777b5010e570f47de2c098"
+
+# Default cache/work directory on Linux, WSL and Git Bash. The CLI and wrappers
+# may override this with --workdir or STARDEWMAPI_NX_WORKDIR.
+: "${STARDEWMAPI_NX_WORKDIR:=${XDG_CACHE_HOME:-$HOME/.cache}/stardewmapi-nx}"
+
+_stardewmapi_nx_tag() {
+    local tag="${STARDEWMAPI_NX_LOG_TAG:-}"
+    if [[ -z "$tag" ]]; then
+        tag="$(basename "${BASH_SOURCE[2]:-${BASH_SOURCE[1]:-$0}}" 2>/dev/null || true)"
+        tag="${tag%.sh}"
+        tag="${tag:-stardewmapi-nx}"
+    fi
+    printf '%s' "$tag"
+}
+
+log() {
+    printf '[%s] %s\n' "$(_stardewmapi_nx_tag)" "$*"
+}
+
+warn() {
+    printf '[%s] WARN: %s\n' "$(_stardewmapi_nx_tag)" "$*" >&2
+}
+
+error() {
+    printf '[%s] ERROR: %s\n' "$(_stardewmapi_nx_tag)" "$*" >&2
+}
+
+die() {
+    error "$*"
+    exit 1
+}
+
+# require <command> [hint]
+require() {
+    local cmd="${1:?require: command name required}"
+    shift || true
+    if ! command -v "$cmd" >/dev/null 2>&1; then
+        if [[ -n "${1:-}" ]]; then
+            die "required command '$cmd' was not found. $1"
+        else
+            die "required command '$cmd' was not found in PATH"
+        fi
+    fi
+}
+
+require_file() {
+    local path="${1:?require_file: path required}"
+    [[ -f "$path" ]] || die "${2:-required file is missing}: $path"
+}
+
+require_dir() {
+    local path="${1:?require_dir: path required}"
+    [[ -d "$path" ]] || die "${2:-required directory is missing}: $path"
+}
+
+# sha256 <file> -> lowercase hex digest on stdout.
+sha256() {
+    local file="${1:?sha256: file path required}"
+    [[ -f "$file" ]] || die "sha256: file not found: $file"
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum -- "$file" | awk '{print $1}'
+    elif command -v shasum >/dev/null 2>&1; then
+        shasum -a 256 -- "$file" | awk '{print $1}'
+    elif command -v openssl >/dev/null 2>&1; then
+        openssl dgst -sha256 -- "$file" | sed 's/^.*= //'
+    else
+        die "sha256: none of sha256sum, shasum or openssl is available"
+    fi
+}
+
+# abspath <path> -> absolute path without requiring the final component to exist.
+abspath() {
+    local p="${1:?abspath: path required}"
+    if command -v realpath >/dev/null 2>&1 && realpath -m -- "$p" >/dev/null 2>&1; then
+        realpath -m -- "$p"
+    elif command -v python3 >/dev/null 2>&1; then
+        python3 - "$p" <<'PY'
+import os
+import sys
+
+print(os.path.abspath(os.path.expanduser(sys.argv[1])))
+PY
+    else
+        case "$p" in
+            /*) printf '%s\n' "$p" ;;
+            *) printf '%s/%s\n' "$(pwd)" "$p" ;;
+        esac
+    fi
+}
+
+# path_is_within <child> <parent> -> true when child is parent or below it.
+path_is_within() {
+    local child parent
+    child="$(abspath "$1")"
+    parent="$(abspath "$2")"
+    [[ "$child" == "$parent" || "$child" == "$parent/"* ]]
+}
+
+# Refuse to write game-derived output inside the source repository unless the
+# caller opts in explicitly. Keeps proprietary Content/assemblies out of git.
+ensure_outside_repo() {
+    local path="$1"
+    local label="${2:-output path}"
+    local allow_var="${3:-STARDEWMAPI_NX_ALLOW_REPO_OUTPUT}"
+    if [[ "${!allow_var:-0}" == "1" ]]; then
+        return 0
+    fi
+    if path_is_within "$path" "$STARDEWMAPI_NX_REPO_ROOT"; then
+        die "$label is inside the repository ($path). Game-derived files must stay outside the repo; choose a path under the work directory or set $allow_var=1 intentionally."
+    fi
+}
+
+file_size() {
+    local file="${1:?file_size: file required}"
+    [[ -f "$file" ]] || die "file_size: file not found: $file"
+    stat -c %s -- "$file" 2>/dev/null || wc -c < "$file" | tr -d ' '
+}
+
+dir_file_count() {
+    local dir="${1:?dir_file_count: directory required}"
+    [[ -d "$dir" ]] || { printf '0\n'; return 0; }
+    find "$dir" -type f -print 2>/dev/null | wc -l | tr -d ' '
+}
+
+dir_byte_count() {
+    local dir="${1:?dir_byte_count: directory required}"
+    [[ -d "$dir" ]] || { printf '0\n'; return 0; }
+    if find "$dir" -type f -printf '' >/dev/null 2>&1; then
+        find "$dir" -type f -printf '%s\n' 2>/dev/null | awk '{ total += $1 } END { printf "%.0f\n", total + 0 }'
+    else
+        du -sk "$dir" 2>/dev/null | awk '{ print $1 * 1024 }'
+    fi
+}
+
+utc_now() {
+    date -u +%Y-%m-%dT%H:%M:%SZ
+}
+
+# Escape a string for embedding between double quotes in generated JSON.
+json_escape() {
+    local s="${1-}"
+    s="${s//\\/\\\\}"
+    s="${s//\"/\\\"}"
+    s="${s//$'\n'/\\n}"
+    s="${s//$'\r'/\\r}"
+    s="${s//$'\t'/\\t}"
+    printf '%s' "$s"
+}
+
+# Work-directory layout helpers. All stage directories live under
+# $STARDEWMAPI_NX_WORKDIR/build unless STARDEWMAPI_NX_BUILD_DIR overrides it.
+resolve_workdir() {
+    local wd="${1:-${STARDEWMAPI_NX_WORKDIR:-}}"
+    [[ -n "$wd" ]] || die "work directory is not set; pass --workdir or set STARDEWMAPI_NX_WORKDIR"
+    abspath "$wd"
+}
+
+build_dir_for() {
+    local wd="$1"
+    printf '%s\n' "${STARDEWMAPI_NX_BUILD_DIR:-$wd/build}"
+}
+
+stage_dir_for() {
+    local wd="$1"
+    local stage="$2"
+    printf '%s\n' "$(build_dir_for "$wd")/$stage"
+}
+
+toolchain_dir_for() {
+    local wd="$1"
+    printf '%s\n' "${STARDEWMAPI_NX_TOOLCHAIN_DIR:-$wd/toolchain}"
+}
+
+# Resolve the extracted mono-nx SDK. Order: MONO_NX_SDK env, explicit arg,
+# <workdir>/toolchain/mono-nx-sdk, then the path baked into the toolchain image.
+mono_nx_sdk_for() {
+    local wd="$1"
+    local explicit="${2:-}"
+    if [[ -n "$explicit" ]]; then
+        abspath "$explicit"
+        return 0
+    fi
+    if [[ -n "${MONO_NX_SDK:-}" ]]; then
+        abspath "$MONO_NX_SDK"
+        return 0
+    fi
+    local local_sdk
+    local_sdk="$(toolchain_dir_for "$wd")/mono-nx-sdk"
+    if [[ -d "$local_sdk" ]]; then
+        printf '%s\n' "$local_sdk"
+        return 0
+    fi
+    if [[ -d /opt/mono-nx-sdk ]]; then
+        printf '%s\n' "/opt/mono-nx-sdk"
+        return 0
+    fi
+    printf '%s\n' "$local_sdk"
+}
+
+# Load the devkitPro environment when the caller is inside the devkitPro image
+# (or has devkitPro installed). Safe under `set -u`.
+source_devkit_env() {
+    if [[ -f /etc/profile.d/devkit-env.sh ]]; then
+        set +u
+        # shellcheck disable=SC1091
+        . /etc/profile.d/devkit-env.sh
+        set -u
+    fi
+    : "${DEVKITPRO:=/opt/devkitpro}"
+    export DEVKITPRO
+    local dir
+    for dir in "$DEVKITPRO/devkitA64/bin" "$DEVKITPRO/tools/bin"; do
+        if [[ -d "$dir" ]]; then
+            case ":$PATH:" in
+                *":$dir:"*) ;;
+                *) export PATH="$PATH:$dir" ;;
+            esac
+        fi
+    done
+}
+
+# Trim leading/trailing whitespace from stdin/argument.
+trim() {
+    local s="${1-}"
+    s="${s#"${s%%[![:space:]]*}"}"
+    s="${s%"${s##*[![:space:]]}"}"
+    printf '%s' "$s"
+}

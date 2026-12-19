@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <NoWarn>$(NoWarn);CA1416</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\StardewModdingAPI.Stub\StardewModdingAPI.Stub.csproj" />
+    <ProjectReference Include="..\HarmonyStub\HarmonyStub.csproj" />
+    <ProjectReference Include="..\FixtureStubs\FixtureStubs.csproj" />
+  </ItemGroup>
+
+</Project>
