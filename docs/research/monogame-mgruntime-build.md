@@ -7,9 +7,10 @@ runtime), patched `libSDL2.a` (Switch Vulkan WSI), `libFAudio.a`, a managed
 `MonoGame.Framework.dll`, and a MonoGame Vulkan smoke NRO `mg-smoke.nro` are
 built reproducibly from pinned upstream sources. The smoke NRO is **verified
 PASS in NeXium 0.1.0** (300 CornflowerBlue frames at 60 Hz through the NVK
-`VK_NN_vi_surface` WSI, 0 error lines) and is **copied to the SD card** at
-`switch/StardewMAPI-nx/mg-smoke.nro`; the on-hardware launch is left to the
-user (expected result in §6).
+`VK_NN_vi_surface` WSI, 0 error lines) and **verified PASS on a real Switch V2
+(Mariko, HOS 23.6.0, UltraNX 3.1 R4)** — solid CornflowerBlue 1280×720 for
+~5 s (300 frames), then a clean return to the console menu with no error
+(§6.2).
 
 Sources live in `native/mgruntime/` (new, self-contained; no other repo files
 were touched by this task). Nothing was committed or pushed.
@@ -406,43 +407,75 @@ An earlier run of the pre-clean build (same code, NRO SHA-256 `311bb98c…`) als
 produced the identical PASS sequence and 300/60 Hz counters
 (`...\mgruntime\nexium-data\logs\nexium-20261220-001127.log`).
 
-### 6.2 Hardware — deployment done, user launch pending
+### 6.2 Hardware — VERIFIED PASS (Switch V2 Mariko, HOS 23.6.0, UltraNX 3.1 R4)
 
 `out/mg-smoke.nro` (75,252,016 B, SHA-256 `b977476a…ef0e3`) was copied with
-`tools/mtp-tool` to the SD card as **`/switch/StardewMAPI-nx/mg-smoke.nro`**
-(only file in that folder; no other SD files were touched or deleted).
+`tools/mtp-tool` to the SD card as `/switch/StardewMAPI-nx/mg-smoke.nro` and
+launched from hbmenu in **full-memory / title-takeover mode** (hold R).
 
-**How to run / expected result:**
+**Result: PASS.** The screen showed a solid CornflowerBlue (1280×720) for about
+5 seconds, then the app exited **cleanly back to the console menu with no error
+dialog**. `sdmc:/switch/StardewMAPI-nx/mg-smoke.log` read back over MTP
+(1,979 B):
 
-1. On the Switch, launch hbmenu in **full-memory / title-takeover mode** (hold
-   **R** while starting a title, or UltraNX's full-memory homebrew entry) — NVK
-   needs more memory than the album applet profile (same requirement as
-   `vk-smoke`, whose hardware run passed in this mode; the NRO sets
-   `__nx_applet_type = AppletType_Application`).
-2. Start `mg-smoke.nro` from `/switch/StardewMAPI-nx/`.
-3. **Expected**: the screen shows a **solid CornflowerBlue** (1280×720,
-   letterboxed/full as the compositor scales it) for about **5 seconds**, then
-   the app exits **cleanly back to hbmenu via the applet-exit path (no error
-   dialog)**. The log is appended to `sdmc:/switch/StardewMAPI-nx/mg-smoke.log`
-   and also emitted through `svcOutputDebugString`; it ends with
-   `mg-smoke: 300 frames drawn, calling Exit()`, `mg-smoke: PASSED managed Main
-   end rc=0`, `mg-smoke: managed Main returned`, `Terminating application`.
+```text
+--- starting log ---
+libnx heap: 0x225819a000-0x22ba800000 (1574 MB)
+mono heap: 0x22ba800000-0x231ca00000 (1570 MB)
+ICU initialized successfully. Default converter: UTF-8
 
-**If it fails**, report: the last `[mg-smoke]`/`mg-smoke:` lines in
-`sdmc:/switch/StardewMAPI-nx/mg-smoke.log` (pull over MTP or from the SD card),
-the TV/console screen text or error dialog, and whether it was launched via
-title takeover. Hardware-only risks that NeXium cannot exercise: NVK scanout of
-the 3 block-linear images (NeXium uses its guest-bytes fallback), applet-mode
-memory limit, SDL `nwindowSetDimensions(1280×720)` at window creation, and the
-applet-exit cleanup (`mono_jit_cleanup` → `vkDestroyDevice` etc. while the
-swapchain owns the NWindow — the WSI releases NWindow buffers in
-`swapchain_destroy`).
+CLDR version: 47.0.0.0
+
+mg-smoke: registering AOT modules
+mg-smoke: mono_jit_init
+mg-smoke: Loading assembly /mg-smoke.dll
+mg-smoke: mono_jit_exec
+mg-smoke: managed Main start (args=0)
+mg-smoke: SmokeGame constructed (SDL platform created)
+Found 15 Vulkan instance extensions.
+...
+Found 2 Vulkan instance extensions required by SDL.
+- VK_KHR_surface
+- VK_NN_vi_surface
+Vulkan instance version: 1.4.354
+WARNING: NVK is not a conformant Vulkan implementation, testing use only.
+Selected GPU: NVIDIA Tegra X1 (GM20B) (NVK GM20B)
+Supported Vulkan API version: 1.4.354
+[nvk] c186 per-part measurement and draw improvements: available (NVK_SWITCH_DRAW) (clock 19200000 Hz)
+[nvk] set 4 by differences (port): available (NVK_SWITCH_DYN_UBO_DELTA)
+mg-smoke: LoadContent (no assets)
+mg-smoke: Initialize: backbuffer 1280x720 format=Color depth=None
+mg-smoke: update 1
+mg-smoke: first frame cleared (CornflowerBlue)
+mg-smoke: update 60
+mg-smoke: draw 60/300
+mg-smoke: update 120
+mg-smoke: draw 120/300
+mg-smoke: update 180
+mg-smoke: draw 180/300
+mg-smoke: update 240
+mg-smoke: draw 240/300
+mg-smoke: update 300
+mg-smoke: draw 300/300
+mg-smoke: 300 frames drawn, calling Exit()
+mg-smoke: PASSED managed Main end rc=0
+mg-smoke: managed Main returned
+Terminating application
+```
+
+The SD payload (`mg-smoke.nro`, `mg-smoke.log`) was deleted with
+`tools/mtp-tool` after verification (`/switch/StardewMAPI-nx/` is empty). All
+hardware-only risks from the pre-run draft passed: NVK drives the real display
+through its `VK_NN_vi_surface` WSI (block-linear scanout), the full-memory heap
+is active (libnx 1574 MB + mono 1570 MB), SDL window creation succeeds, and the
+applet-exit cleanup (`mono_jit_cleanup` → `vkDestroyDevice`) returns to the
+menu cleanly.
 
 ---
 
-## 7. Next steps (after hardware confirmation)
+## 7. Next steps
 
-1. **Confirm `mg-smoke.nro` on hardware** (user) — expected PASS as in §6.2.
+1. **`mg-smoke.nro` confirmed on hardware** — PASS as in §6.2.
 2. **Stock-effect pipeline rung**: draw with `SpriteBatch`/`BasicEffect` using
    the mgfxc-generated `.vk.mgfxo.h` bytecode so `vkCreateGraphicsPipelines` +
    NAK shader compile runs on target (vk-smoke and mg-smoke only exercised

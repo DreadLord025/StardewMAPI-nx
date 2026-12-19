@@ -5,6 +5,12 @@ Phase 2 item 3 spike: builds the MonoGame `v3.8.6.1` **DesktopVK** native runtim
 `VK_NN_vi_surface` Vulkan driver, plus a patched SDL2 with a Switch Vulkan WSI,
 a static FAudio and a minimal MonoGame Vulkan smoke NRO (`mg-smoke.nro`).
 
+**Hardware verified:** `mg-smoke.nro` passed on Nintendo Switch V2 (Mariko, HOS 23.6.0,
+UltraNX 3.1 R4) — solid CornflowerBlue 1280×720 for ~5 s (300 frames), then a clean
+return to the console menu; `sdmc:/switch/StardewMAPI-nx/mg-smoke.log` ends with
+`mg-smoke: PASSED managed Main end rc=0` (see
+`docs/research/monogame-mgruntime-build.md` §6.2).
+
 Everything is reproducible from pinned, SHA-256-verified upstream sources. See
 [`docs/research/monogame-mgruntime-build.md`](../../docs/research/monogame-mgruntime-build.md)
 for the full engineering log, patch rationale, verification output and next steps.
