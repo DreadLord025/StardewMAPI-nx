@@ -6,11 +6,11 @@
 #   stardew/Content/...            user-supplied Stardew Valley Content plus
 #                                  overlay/content, patch/content-overlay and
 #                                  optional --user-content overlays
-#   stardew/ModsBuiltin.json       from overlay/sdcard/stardew/ModsBuiltin.json,
+#   stardew/mods-builtin.json       from overlay/sdcard/stardew/mods-builtin.json,
 #                                  or a clearly marked empty placeholder
 #   stardew/Mods/...               staged mods and optional --user-mods
-#   metadata/StardewMAPI-nx.json   generated package metadata and hashes
-#   switch/... or other files      supplied by overlay/sdcard/
+#   stardew/version.json           generated package metadata and hashes
+#   switch/... or other files      supplied by overlay/sdcard/ (stardew/overlay/, configs, ...)
 #
 # Game files and user content are copied only from user-supplied inputs into the
 # external work directory. This script refuses an output directory inside the
@@ -199,9 +199,9 @@ log "SD staging root: $SD_ROOT"
 
 # Rebuild the SD staging tree cleanly so removed files do not linger.
 rm -rf "$SD_ROOT"
-mkdir -p "$SD_ROOT/switch" "$SD_ROOT/stardew/Content" "$SD_ROOT/metadata"
+mkdir -p "$SD_ROOT/switch" "$SD_ROOT/stardew/Content"
 
-# 1. Files explicitly destined for the SD card (configs, icons, ModsBuiltin.json, etc.).
+# 1. Files explicitly destined for the SD card (configs, icons, mods-builtin.json, etc.).
 if [[ -d "$PREPARE_DIR/overlay/sdcard" ]]; then
     log "Merging overlay/sdcard/ into SD root..."
     cp -a "$PREPARE_DIR/overlay/sdcard/." "$SD_ROOT/"
@@ -242,16 +242,16 @@ done
 
 # 5. Built-in mod manifest: prefer the overlay's curated manifest; otherwise emit
 # a clearly marked placeholder so users and the runtime agree on the file.
-BUILTIN_MODS_PATH="$SD_ROOT/stardew/ModsBuiltin.json"
+BUILTIN_MODS_PATH="$SD_ROOT/stardew/mods-builtin.json"
 if [[ ! -f "$BUILTIN_MODS_PATH" ]]; then
-    warn "No overlay/sdcard/stardew/ModsBuiltin.json was supplied; generating an empty placeholder manifest"
+    warn "No overlay/sdcard/stardew/mods-builtin.json was supplied; generating an empty placeholder manifest"
     {
         printf '{\n'
         printf '  "schemaVersion": 1,\n'
         printf '  "status": "placeholder",\n'
         printf '  "generatedBy": "scripts/stage_package.sh",\n'
         printf '  "notes": [\n'
-        printf '    "TODO: replace with the real built-in mod list; supply overlay/sdcard/stardew/ModsBuiltin.json."\n'
+        printf '    "TODO: replace with the real built-in mod list; supply overlay/sdcard/stardew/mods-builtin.json."\n'
         printf '  ],\n'
         printf '  "mods": []\n'
         printf '}\n'
@@ -270,7 +270,7 @@ builtin_sha="$(sha256 "$BUILTIN_MODS_PATH")"
 builtin_bytes="$(file_size "$BUILTIN_MODS_PATH")"
 prepare_sha="$(sha256 "$PREPARE_DIR/prepare.json")"
 
-log "Writing $SD_ROOT/metadata/StardewMAPI-nx.json"
+log "Writing $SD_ROOT/stardew/version.json"
 {
     printf '{\n'
     printf '  "schema": "stardewmapi-nx.sd-metadata/1",\n'
@@ -280,14 +280,14 @@ log "Writing $SD_ROOT/metadata/StardewMAPI-nx.json"
     printf '  "gameContentIncludedInRepository": false,\n'
     printf '  "nro": {"path": "switch/StardewMAPI-nx.nro", "bytes": %s, "sha256": "%s"},\n' "$nro_bytes" "$nro_sha"
     printf '  "content": {"path": "stardew/Content", "files": %s, "bytes": %s},\n' "$content_files" "$content_bytes"
-    printf '  "builtinMods": {"path": "stardew/ModsBuiltin.json", "bytes": %s, "sha256": "%s"},\n' "$builtin_bytes" "$builtin_sha"
+    printf '  "builtinMods": {"path": "stardew/mods-builtin.json", "bytes": %s, "sha256": "%s"},\n' "$builtin_bytes" "$builtin_sha"
     printf '  "userMods": {"path": "stardew/Mods", "folders": %s},\n' "$mod_folders"
     printf '  "prepareManifestSha256": "%s",\n' "$prepare_sha"
     printf '  "notes": [\n'
     printf '    "Game Content, mods and other user-supplied files were assembled locally; they are not part of the StardewMAPI-nx repository."\n'
     printf '  ]\n'
     printf '}\n'
-} > "$SD_ROOT/metadata/StardewMAPI-nx.json"
+} > "$SD_ROOT/stardew/version.json"
 
 ZIP_PATH=""
 if (( DO_ZIP )); then
@@ -315,10 +315,10 @@ log "Writing $OUT_DIR/package-manifest.json"
     printf '  "generatedAt": "%s",\n' "$(utc_now)"
     printf '  "version": "%s",\n' "$(json_escape "$VERSION")"
     printf '  "sdcardRoot": "%s",\n' "$(json_escape "$SD_ROOT")"
-    printf '  "metadata": "metadata/StardewMAPI-nx.json",\n'
+    printf '  "metadata": "stardew/version.json",\n'
     printf '  "nro": {"path": "switch/StardewMAPI-nx.nro", "bytes": %s, "sha256": "%s"},\n' "$nro_bytes" "$nro_sha"
     printf '  "content": {"path": "stardew/Content", "files": %s, "bytes": %s},\n' "$content_files" "$content_bytes"
-    printf '  "builtinMods": {"path": "stardew/ModsBuiltin.json", "bytes": %s, "sha256": "%s"},\n' "$builtin_bytes" "$builtin_sha"
+    printf '  "builtinMods": {"path": "stardew/mods-builtin.json", "bytes": %s, "sha256": "%s"},\n' "$builtin_bytes" "$builtin_sha"
     printf '  "userMods": {"path": "stardew/Mods", "folders": %s},\n' "$mod_folders"
     printf '  "prepareManifestSha256": "%s",\n' "$prepare_sha"
     if [[ -n "$ZIP_PATH" ]]; then
@@ -335,7 +335,7 @@ log "Writing $OUT_DIR/package-manifest.json"
 log "packaged SD layout: $SD_ROOT"
 log "  NRO: $SD_ROOT/switch/StardewMAPI-nx.nro ($nro_bytes bytes, sha256 $nro_sha)"
 log "  Content: $content_files files, $content_bytes bytes"
-log "  ModsBuiltin.json: $builtin_bytes bytes$( [[ -f "$PREPARE_DIR/overlay/sdcard/stardew/ModsBuiltin.json" ]] && printf ' (overlay)' || printf ' (placeholder)' )"
+log "  mods-builtin.json: $builtin_bytes bytes$( [[ -f "$PREPARE_DIR/overlay/sdcard/stardew/mods-builtin.json" ]] && printf ' (overlay)' || printf ' (placeholder)' )"
 log "  user mod folders: $mod_folders"
 log "manifest: $OUT_DIR/package-manifest.json"
 if [[ -n "$ZIP_PATH" ]]; then

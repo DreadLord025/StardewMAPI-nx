@@ -19,8 +19,14 @@ public static class SdPayloadBuilder
     public const string SavesKeepRelativePath = "stardew/saves/.keep";
     public const string BuildReportRelativePath = "BUILD-REPORT.md";
 
-    /// <summary>Expected first four bytes of a Nintendo Switch NRO file.</summary>
+    /// <summary>Expected Nintendo Switch NRO magic (<c>NRO0</c>) at <see cref="NroMagicOffset"/>.</summary>
     public const string NroMagic = "NRO0";
+
+    /// <summary>Offset of the <c>NRO0</c> magic in an NRO file (after the 16-byte NroStart/HOMEBREW header written by <c>elf2nro</c>).</summary>
+    public const int NroMagicOffset = 0x10;
+
+    private const int NroMagicLength = 4;
+    private const int NroHeaderProbeLength = NroMagicOffset + NroMagicLength;
 
     private static readonly StringComparison PathComparison =
         OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
@@ -553,27 +559,36 @@ public static class SdPayloadBuilder
         string displayPath,
         CancellationToken cancellationToken)
     {
-        var header = new byte[4];
+        var header = new byte[NroHeaderProbeLength];
         int read;
         await using (var stream = new FileStream(
                          nroPath,
                          FileMode.Open,
                          FileAccess.Read,
                          FileShare.Read,
-                         bufferSize: 16,
+                         bufferSize: NroHeaderProbeLength,
                          FileOptions.Asynchronous))
         {
             read = await stream.ReadAtLeastAsync(header, header.Length, throwOnEndOfStream: false, cancellationToken)
                 .ConfigureAwait(false);
         }
 
-        if (read == 4 && header.AsSpan().SequenceEqual("NRO0"u8))
+        if (read == header.Length && header.AsSpan(NroMagicOffset, NroMagicLength).SequenceEqual("NRO0"u8))
         {
             return null;
         }
 
-        var found = read == 0 ? "no bytes" : FormatHeaderBytes(header.AsSpan(0, read));
-        return $"Invalid NRO header magic in '{displayPath}': expected '{NroMagic}', found {found}.";
+        string found;
+        if (read < NroHeaderProbeLength)
+        {
+            found = $"file is only {read} byte(s) long (need at least {NroHeaderProbeLength} for a {NroMagic} header)";
+        }
+        else
+        {
+            found = FormatHeaderBytes(header.AsSpan(NroMagicOffset, NroMagicLength));
+        }
+
+        return $"Invalid NRO header magic in '{displayPath}': expected '{NroMagic}' at offset 0x{NroMagicOffset:X} (0x{NroMagicOffset:X2}), found {found}.";
     }
 
     private static string FormatHeaderBytes(ReadOnlySpan<byte> bytes)

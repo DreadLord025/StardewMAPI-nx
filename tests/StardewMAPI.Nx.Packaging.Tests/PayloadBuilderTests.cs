@@ -17,9 +17,10 @@ public sealed class PayloadBuilderTests
     private static string CreateValidNro(TempDirectory temp, string relativePath = "build/StardewMAPI-nx.nro")
     {
         var bytes = new byte[32];
-        "NRO0"u8.CopyTo(bytes);
-        bytes[4] = 1;
-        bytes[5] = 2;
+        "HOMEBREW"u8.CopyTo(bytes);
+        "NRO0"u8.CopyTo(bytes.AsSpan(SdPayloadBuilder.NroMagicOffset));
+        bytes[SdPayloadBuilder.NroMagicOffset + 4] = 1;
+        bytes[SdPayloadBuilder.NroMagicOffset + 5] = 2;
         return temp.WriteBytes(relativePath, bytes);
     }
 
@@ -269,7 +270,10 @@ public sealed class PayloadBuilderTests
     {
         using var temp = new TempDirectory();
         var game = CreateFakeGame(temp);
-        var badNro = temp.WriteBytes("build/bad.nro", Encoding.ASCII.GetBytes("BAD!"));
+        var badBytes = new byte[32];
+        "HOMEBREW"u8.CopyTo(badBytes);
+        "BAD!"u8.CopyTo(badBytes.AsSpan(SdPayloadBuilder.NroMagicOffset));
+        var badNro = temp.WriteBytes("build/bad.nro", badBytes);
         var output = temp.Combine("out");
 
         var result = await SdPayloadBuilder.BuildAsync(new PayloadBuildOptions
@@ -291,6 +295,28 @@ public sealed class PayloadBuilderTests
         Assert.All(result.Plan.Stages.Skip(1), stage => Assert.Equal(BuildStageStatus.Skipped, stage.Status));
         Assert.NotEmpty(result.Plan.Errors);
         Assert.Equal(PlanHash.Compute(result.Plan), result.PlanHash);
+    }
+
+    [Fact]
+    public async Task Build_LegacyNroMagicAtOffsetZero_ReturnsMagicError()
+    {
+        using var temp = new TempDirectory();
+        var game = CreateFakeGame(temp);
+        var legacyBytes = new byte[32];
+        "NRO0"u8.CopyTo(legacyBytes);
+        var legacyNro = temp.WriteBytes("build/legacy.nro", legacyBytes);
+
+        var result = await SdPayloadBuilder.BuildAsync(new PayloadBuildOptions
+        {
+            OutputDir = temp.Combine("out"),
+            GamePath = game,
+            NativeNroPath = legacyNro,
+            DryRun = true,
+        });
+
+        Assert.False(result.Success);
+        Assert.Contains(result.Errors, error => error.Contains("NRO0", StringComparison.Ordinal));
+        Assert.Contains(result.Errors, error => error.Contains("offset 0x10", StringComparison.OrdinalIgnoreCase));
     }
 
     [Fact]

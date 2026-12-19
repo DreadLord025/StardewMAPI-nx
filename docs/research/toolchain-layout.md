@@ -77,9 +77,9 @@ Sources: `exelix11/mono-nx` (`native/aot/build_aot.sh`, `native/aot/Makefile`, `
 
 ### 2.4 NRO format note
 
-`switch-tools` `elf2nro.c` writes a 16-byte `NroStart` (HOMEBREW header) followed by `NroHeader.Magic = "NRO0"`. Therefore `NRO0` is at **offset 0x10**, not offset 0; the built `native/smoke/out/stardewmapi-smoke.nro` confirms bytes `HOMEBREW` at 0 and `NRO0` at 0x10. `stage_link.sh` and `stage_package.sh` validate offset 0x10.
+`switch-tools` `elf2nro.c` writes a 16-byte `NroStart` (HOMEBREW header) followed by `NroHeader.Magic = "NRO0"`. Therefore `NRO0` is at **offset 0x10**, not offset 0; the built `native/smoke/out/stardewmapi-smoke.nro` confirms bytes `HOMEBREW` at 0 and `NRO0` at 0x10. `stage_link.sh` and `stage_package.sh` require `NRO0` at offset 0x10, and tolerate a nonstandard `NRO0` at offset 0 with a warning so fixtures/payloads produced by the early in-repo packaging prototype still interoperate during bring-up.
 
-> Integration note: `src/StardewMAPI.Nx.Packaging/SdPayloadBuilder.cs` currently checks the first four bytes for `NRO0` (`ValidateNroMagicAsync`), which rejects real `elf2nro` output. That file is outside this task's scope; the packaging owner should change the check to offset `0x10`.
+> Integration note (resolved): `src/StardewMAPI.Nx.Packaging/SdPayloadBuilder.cs` `ValidateNroMagicAsync` now checks for `NRO0` at offset `0x10` and rejects the legacy offset-0 form; the packaging tests use a 16-byte `NRO0`-at-`0x10` fixture.
 
 ---
 
@@ -156,30 +156,30 @@ Placeholder until the native launcher exists; runs inside the toolchain (or base
 - **Transform:** stage RomFS at `<link>/romfs` (AOT romfs → patch romfs → overlay romfs); invoke `make -C <native-dir>` with:
   `TARGET=StardewMAPI-nx`, `APP_TITLE`, `APP_AUTHOR`, `APP_VERSION`, `MONO_NX_SDK`, `MONO_NX_ROOT`, `AOT_DIR`, `AOT_OBJECTS`, `AOT_HEADER`, `ROMFS_DIR`/`ROMFS`, `OVERLAY_DIR`, `NATIVE_OVERLAY_DIR`, `OUT_DIR`, `BUILD_DIR`, optional `ICON`.
   Expected command shape: compile launcher `main.c` against `AOT_HEADER`, link `AOT_OBJECTS` + mono-nx runtime archives + libnx/portlibs/Vulkan or OpenGL libs with `aarch64-none-elf-gcc`, then `elf2nro StardewMAPI-nx.elf StardewMAPI-nx.nro --nacp=… --romfsdir=<romfs> [--icon=…]`.
-- **Outputs under `<workdir>/build/link/`:** `StardewMAPI-nx.nro` (validated non-empty and `NRO0` at offset 0x10), optional `StardewMAPI-nx.elf` / `StardewMAPI-nx.map`, `build.log`, `romfs/`, `link-manifest.json` (schema `stardewmapi-nx.link/1`, hashes, version, devkitPro pin).
+- **Outputs under `<workdir>/build/link/`:** `StardewMAPI-nx.nro` (validated non-empty and `NRO0` at offset 0x10; offset 0 accepted with a warning for prototype compatibility), optional `StardewMAPI-nx.elf` / `StardewMAPI-nx.map`, `build.log`, `romfs/`, `link-manifest.json` (schema `stardewmapi-nx.link/1`, hashes, version, devkitPro pin).
 - **Current result:** without `src/native/Makefile` it verifies prerequisites where available, reports exactly what is missing, and exits 3. `native/smoke` is a separate smoke-test NRO and is not the product launcher. The orchestration path (RomFS staging, Makefile variable passing, NRO magic check, manifest) was exercised with a synthetic Makefile that emitted a minimal `NRO0` file.
 
 ### 3.6 `package` (`scripts/stage_package.sh`)
 
 Runs on host/WSL (file operations only). Assembles the SD-card layout; game content and mods are copied only from user-supplied inputs into the external output directory.
 
-- **Inputs:** `--workdir`; prepare stage (`game/Content`, `overlay/sdcard`, `overlay/content`, `mods`); optional `patch/content-overlay`; `--nro` (default `<link>/StardewMAPI-nx.nro`, validated as NRO); repeated `--user-content` (Content overlays) and `--user-mods` (mod root folders); `--out-dir` (default `$STARDEWMAPI_NX_OUT_DIR` or `<workdir>/dist`); `--version`; optional `--zip`.
-- **Merge order:** overlay `sdcard/` → built NRO (always wins) → Content: prepared Content, `overlay/content`, `patch/content-overlay`, `--user-content` dirs → mods: prepared `mods/`, `--user-mods` dirs → `ModsBuiltin.json` (overlay `sdcard/stardew/ModsBuiltin.json` if present, otherwise generated empty placeholder with `"status": "placeholder"`) → metadata.
+- **Inputs:** `--workdir`; prepare stage (`game/Content`, `overlay/sdcard`, `overlay/content`, `mods`); optional `patch/content-overlay`; `--nro` (default `<link>/StardewMAPI-nx.nro`, validated as NRO with `NRO0` at offset 0x10, offset 0 tolerated with warning); repeated `--user-content` (Content overlays) and `--user-mods` (mod root folders); `--out-dir` (default `$STARDEWMAPI_NX_OUT_DIR` or `<workdir>/dist`); `--version`; optional `--zip`.
+- **Merge order:** overlay `sdcard/` → built NRO (always wins) → Content: prepared Content, `overlay/content`, `patch/content-overlay`, `--user-content` dirs → mods: prepared `mods/`, `--user-mods` dirs → `mods-builtin.json` (overlay `sdcard/stardew/mods-builtin.json` if present, otherwise generated empty placeholder with `"status": "placeholder"`) → metadata.
 - **Outputs under `<out-dir>/`:**
   ```
   sdcard/
     switch/StardewMAPI-nx.nro
     stardew/Content/...
-    stardew/ModsBuiltin.json
+    stardew/mods-builtin.json
     stardew/Mods/...                  (only if mods were staged/supplied)
-    metadata/StardewMAPI-nx.json      (schema stardewmapi-nx.sd-metadata/1)
+    stardew/version.json              (schema stardewmapi-nx.sd-metadata/1)
     ...                               (other overlay/sdcard files)
   package-manifest.json               (schema stardewmapi-nx.package/1)
   StardewMAPI-nx-<version>.zip        (only with --zip)
   ```
-- **Metadata:** version, UTC timestamp, NRO size/SHA-256, Content file count/bytes, ModsBuiltin size/SHA-256, user-mod folder count, prepare manifest SHA-256, `gameContentIncludedInRepository: false`, notes.
+- **Metadata:** version, UTC timestamp, NRO size/SHA-256, Content file count/bytes, mods-builtin.json size/SHA-256, user-mod folder count, prepare manifest SHA-256, `gameContentIncludedInRepository: false`, notes.
 - **Guards:** out-dir must be outside the repo unless `STARDEWMAPI_NX_ALLOW_OUT_IN_REPO=1`; the `sdcard/` staging directory is rebuilt each run.
-- **Naming note:** the sibling `StardewMAPI.Nx.Packaging` library currently uses `stardew/mods-builtin.json`, `stardew/version.json` and `stardew/overlay/`. This script implements the task-specified `stardew/ModsBuiltin.json` + `metadata/StardewMAPI-nx.json`. Before final CLI integration, pick one naming scheme (or make the runtime/CLI accept both) — see §8.
+- **Naming:** aligned with the sibling `StardewMAPI.Nx.Packaging` library: `stardew/mods-builtin.json` and `stardew/version.json` (the script additionally stages `stardew/Mods/` when mod folders are supplied and writes `stardew/overlay/` from the overlay).
 
 ---
 
@@ -225,9 +225,9 @@ Default workdir: `${STARDEWMAPI_NX_WORKDIR:-${XDG_CACHE_HOME:-$HOME/.cache}/star
     ├── sdcard/
     │   ├── switch/StardewMAPI-nx.nro
     │   ├── stardew/Content/...
-    │   ├── stardew/ModsBuiltin.json
+    │   ├── stardew/mods-builtin.json
     │   ├── stardew/Mods/...
-    │   └── metadata/StardewMAPI-nx.json
+    │   └── stardew/version.json
     ├── package-manifest.json
     └── StardewMAPI-nx-<version>.zip (optional)
 ```
@@ -372,8 +372,8 @@ Recommended mapping from a future `stardewmapi-nx build --game <dir> --mods <dir
 1. **AOT/LLVM gap:** the rel-3 prebuilt SDK contains a Debug, non-LLVM `mono-aot-cross`; the design's default profile wants full static AOT + LLVM and no interpreter. Next step is to adopt terrabuilder-nx's prebuilt toolchain layout (Release runtime/CoreLib, LLVM cross compiler, framework AOT) or reproduce its from-source build with pinned sources, then teach `stage_aot.sh` to add `--llvm`, sidecars, linker-script sections and MVID checks.
 2. **Native launcher + graphics stack missing:** `src/native` does not exist yet; `stage_link.sh` exits 3 without `src/native/Makefile`. MonoGame DesktopVK/NVK/SDL2/FFAudio static libraries and WSI glue are unresolved (`docs/research/mono-nx.md` §8; `docs/ARCHITECTURE.md` §9). `native/smoke` only proves a minimal devkitPro NRO builds.
 3. **Offline Harmony/patcher coverage:** `StardewMAPI.Nx.Patcher` is a prototype (attribute prefix/postfix subset); desktop API stubs, dynamic Harmony analysis, iterator/async targets and game-specific patches remain TODO. `stage_patch.sh` passes all mod DLLs to the patcher and copies untouched assemblies through.
-4. **SD naming reconciliation:** task/script contract uses `stardew/ModsBuiltin.json` + `metadata/StardewMAPI-nx.json`; the sibling `StardewMAPI.Nx.Packaging` currently writes `stardew/mods-builtin.json`, `stardew/version.json`, `stardew/overlay/` and `BUILD-REPORT.md`. Decide one canonical layout (or support aliases in the runtime and CLI) before wiring `package`.
-5. **NRO magic check:** `SdPayloadBuilder.ValidateNroMagicAsync` checks offset 0; real `elf2nro` output has `NRO0` at offset 0x10 (see §2.4). Fix in the packaging task.
+4. **SD naming (resolved):** `stage_package.sh` now uses the same canonical names as `StardewMAPI.Nx.Packaging`: `stardew/mods-builtin.json` + `stardew/version.json` (plus `stardew/Mods/` when mod folders are supplied).
+5. **NRO magic check (resolved):** `SdPayloadBuilder.ValidateNroMagicAsync` now checks for `NRO0` at offset `0x10` (real `elf2nro` layout); the legacy offset-0 form is rejected.
 6. **CLI stage wiring:** the current CLI `build` command writes placeholder `stages/*.sh`; replace with calls to `scripts/stage_*.sh` and pass `--workdir`/`--out-dir` consistently. Add a `doctor` check for the pinned toolchain image and mono-nx SDK path.
 7. **Containerfile build verified locally:** the derived image built successfully with Docker Desktop on 2026-12-19 (both SDKs installed; mono-nx SDK SHA-256 verified). Docker emits a benign `FromPlatformFlagConstDisallowed` warning for the forced `linux/amd64` base. No CI job builds or runs it yet; a future job should build it and run a smoke `--dry-run`/AOT test without game files.
 8. **`src/Directory.Build.props` / Patcher:** Patcher CLI targets `net11.0`; running it inside the toolchain container requires the .NET 11 SDK installed there (added to `Containerfile.toolchain`), or running `stage_patch.sh` on the host/WSL instead.

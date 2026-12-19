@@ -15,7 +15,7 @@ Bash scaffolding for the offline `prepare → patch → aot → link → package
 | `scripts/stage_patch.sh` | Invokes the real `StardewMAPI.Nx.Patcher.Cli` when built (or pass `--patcher-dll`); exit 3 with build instructions when the DLL is missing; passthrough when there are no mod DLLs |
 | `scripts/stage_aot.sh` | Baseline mono-nx flow inside the toolchain image: ILLink trim → `mono-aot-cross` → header/manifest/RomFS; Stardew-specific descriptors/MVID checks/LLVM are TODO; exit 3 if SDK/devkitA64/dotnet are missing |
 | `scripts/stage_link.sh` | Placeholder: verifies devkitPro/AOT inputs, stages RomFS, calls `src/native/Makefile` when present; exit 3 otherwise |
-| `scripts/stage_package.sh` | Implemented; assembles `sdcard/` (`switch/StardewMAPI-nx.nro`, `stardew/Content`, `stardew/ModsBuiltin.json`, mods, metadata), optional `--zip` |
+| `scripts/stage_package.sh` | Implemented; assembles `sdcard/` (`switch/StardewMAPI-nx.nro`, `stardew/Content`, `stardew/mods-builtin.json`, mods, metadata), optional `--zip` |
 | `scripts/docker/Containerfile.toolchain` | Pinned devkitA64 20260219 + .NET SDK 11.0.101 + .NET SDK 9.0.102 + SHA-256-verified mono-nx SDK `rel-3` |
 | `tools/stardewmapi-nx.sh`, `tools/stardewmapi-nx.ps1` | Launch the .NET 11 CLI (built `stardewmapi-nx.dll` or `dotnet run`), forwarding all arguments |
 
@@ -140,7 +140,7 @@ Environment: `MONO_NX_SDK` (default `<workdir>/toolchain/mono-nx-sdk`, then `/op
 
 - Verifies `/opt/devkitpro` (or `DEVKITPRO`), `aarch64-none-elf-gcc`, `elf2nro`, SDK, complete `aot-manifest.json`, AOT objects and `mono_aot_modules.h`.
 - Stages `<link>/romfs` from AOT romfs, patch romfs and overlay romfs, then runs `make -C <native-dir>` with `TARGET`, `APP_TITLE`, `APP_AUTHOR`, `APP_VERSION`, `MONO_NX_SDK`, `MONO_NX_ROOT`, `AOT_DIR`, `AOT_OBJECTS`, `AOT_HEADER`, `ROMFS_DIR`/`ROMFS`, `OVERLAY_DIR`, `NATIVE_OVERLAY_DIR`, `OUT_DIR`, `BUILD_DIR`, optional `ICON`.
-- Expects `$OUT_DIR/StardewMAPI-nx.nro` (or `StardewMAPI-nx.nro` in the native dir) with `NRO0` at offset `0x10`; writes `build.log` and `link-manifest.json`.
+- Expects `$OUT_DIR/StardewMAPI-nx.nro` (or `StardewMAPI-nx.nro` in the native dir) with `NRO0` at offset `0x10` (offset 0 accepted with a warning); writes `build.log` and `link-manifest.json`.
 - **No `src/native/Makefile` exists yet**, so the stage logs the missing launcher contract and exits **3**. The pinned base image command works without the combined image:
   `docker run --rm --platform linux/amd64 -v "$PWD:/repo:ro" -v "$WORKDIR:/workdir" -e STARDEWMAPI_NX_WORKDIR=/workdir docker.io/devkitpro/devkita64:20260219@sha256:1fc388c3a0d34bd2045a6dadcb1020e069d5f876a187fd705de14b4440c00282 /bin/bash /repo/scripts/stage_link.sh --workdir /workdir`
 
@@ -156,13 +156,13 @@ Assembles `<out-dir>/sdcard/`:
 ```text
 switch/StardewMAPI-nx.nro
 stardew/Content/...            # prepared Content, overlay/content, patch/content-overlay, --user-content
-stardew/ModsBuiltin.json       # overlay/sdcard/stardew/ModsBuiltin.json, or generated placeholder
+stardew/mods-builtin.json      # overlay/sdcard/stardew/mods-builtin.json, or generated placeholder
 stardew/Mods/...               # prepared mods + --user-mods (only when present)
-metadata/StardewMAPI-nx.json   # generated metadata/hashes
+stardew/version.json           # generated metadata/hashes
 ...                            # any other overlay/sdcard files
 ```
 
-Also writes `<out-dir>/package-manifest.json`; `--zip` creates `<out-dir>/StardewMAPI-nx-<version>.zip` (requires `zip`). Refuses an out-dir inside the repo unless `STARDEWMAPI_NX_ALLOW_OUT_IN_REPO=1`. The NRO input must have `NRO0` at offset `0x10`. `ModsBuiltin.json` naming differs from the sibling `StardewMAPI.Nx.Packaging` (`stardew/mods-builtin.json`) — reconcile before wiring the CLI (see the design doc §8).
+Also writes `<out-dir>/package-manifest.json`; `--zip` creates `<out-dir>/StardewMAPI-nx-<version>.zip` (requires `zip`). Refuses an out-dir inside the repo unless `STARDEWMAPI_NX_ALLOW_OUT_IN_REPO=1`. The NRO input must have `NRO0` at offset `0x10` (offset 0 accepted with a warning). Naming matches the sibling `StardewMAPI.Nx.Packaging` layout (`stardew/mods-builtin.json`, `stardew/version.json`); the script additionally stages `stardew/Mods/` when mod folders are supplied.
 
 ## CLI wrappers
 
