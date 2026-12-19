@@ -19,7 +19,7 @@ public sealed class ScanTests
         Assert.Empty(report.Errors);
         Assert.Empty(report.Warnings);
         Assert.Null(report.Output);
-        Assert.Equal(8, report.Passes.Count);
+        Assert.Equal(9, report.Passes.Count);
         Assert.All(report.Passes, pass =>
         {
             Assert.Equal(GamePatchStatus.Available, pass.Status);
@@ -74,6 +74,7 @@ public sealed class ScanTests
         Assert.Single(TestAssert.Pass(report, "disable-keyboard-dispatcher").Changes);
         Assert.Single(TestAssert.Pass(report, "disable-process-kill").Changes);
         Assert.Single(TestAssert.Pass(report, "stub-sdk").Changes);
+        Assert.Equal(7, TestAssert.Pass(report, "disable-lz4-compression").Changes.Count);
     }
 
     [Fact]
@@ -84,7 +85,7 @@ public sealed class ScanTests
         Assert.Empty(report.Errors);
         Assert.NotNull(report.Game);
         Assert.Equal("StardewMAPI.Nx.GamePatcher", report.Game!.AssemblyName);
-        Assert.Equal(8, report.Passes.Count);
+        Assert.Equal(9, report.Passes.Count);
         Assert.All(report.Passes, pass =>
         {
             Assert.Equal(GamePatchStatus.Skipped, pass.Status);

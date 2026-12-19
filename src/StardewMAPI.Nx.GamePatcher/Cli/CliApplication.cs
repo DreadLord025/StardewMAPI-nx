@@ -7,7 +7,7 @@ namespace StardewMAPI.Nx.GamePatcher.Cli;
 /// <code>
 /// list
 /// scan &lt;gameDir|assembly.dll&gt; [--json &lt;out.json&gt;]
-/// apply --game-dir &lt;dir&gt; --output-dir &lt;dir&gt; [--pass &lt;id&gt;...] [--json &lt;report.json&gt;]
+/// apply --game-dir &lt;dir|dll&gt; --output-dir &lt;dir&gt; [--pass &lt;id&gt;...] [--json &lt;report.json&gt;]
 /// </code>
 /// </summary>
 public static class CliApplication
@@ -58,9 +58,13 @@ public static class CliApplication
         stdout.WriteLine(Invariant($"Available game patch passes ({GamePatcher.Passes.Count}):"));
         foreach (GamePatchDefinition definition in GamePatcher.Passes)
         {
+            string assembly = definition.TargetAssembly is null
+                ? $"{GamePatcher.DefaultGameAssemblyName} (main)"
+                : definition.TargetAssembly;
             stdout.WriteLine(Invariant($"  {definition.Id}"));
             stdout.WriteLine(Invariant($"    title:       {definition.Title}"));
             stdout.WriteLine(Invariant($"    risk:        {definition.Risk.ToString().ToLowerInvariant()}"));
+            stdout.WriteLine(Invariant($"    assembly:    {assembly}"));
             stdout.WriteLine(Invariant($"    target:      {definition.Target}"));
             stdout.WriteLine(Invariant($"    description: {definition.Description}"));
         }
@@ -112,9 +116,32 @@ public static class CliApplication
             return UsageError(stderr, "scan requires a game directory or assembly path.");
         }
 
-        if (!TryResolveGameAssemblyPath(input, out string assemblyPath, out string? resolveError))
+        if (Directory.Exists(input))
         {
-            stderr.WriteLine(Invariant($"error: {resolveError}"));
+            if (!TryResolveGameAssemblyPath(input, out _, out string? resolveError))
+            {
+                stderr.WriteLine(Invariant($"error: {resolveError}"));
+                return ExitError;
+            }
+
+            GamePatchSetReport setReport = GamePatcher.ScanAssemblies(input);
+            if (jsonPath is null)
+            {
+                stdout.WriteLine(GamePatcherJson.Serialize(setReport));
+            }
+            else
+            {
+                GamePatcherJson.WriteFile(jsonPath, setReport);
+                PrintSetReportSummary("Scan", setReport, stdout);
+                stdout.WriteLine(Invariant($"Report: {Path.GetFullPath(jsonPath)}"));
+            }
+
+            return ReportDiagnostics(setReport, stderr) ? ExitError : ExitSuccess;
+        }
+
+        if (!TryResolveGameAssemblyPath(input, out string assemblyPath, out string? fileResolveError))
+        {
+            stderr.WriteLine(Invariant($"error: {fileResolveError}"));
             return ExitError;
         }
 
@@ -238,20 +265,47 @@ public static class CliApplication
             return UsageError(stderr, "apply requires --output-dir <dir>.");
         }
 
-        if (!TryResolveGameAssemblyPath(gameDir, out string assemblyPath, out string? resolveError))
+        var options = new GamePatcherApplyOptions { PassIds = passIds.Count == 0 ? null : passIds };
+        if (Directory.Exists(gameDir))
         {
-            stderr.WriteLine(Invariant($"error: {resolveError}"));
+            if (!TryResolveGameAssemblyPath(gameDir, out _, out string? resolveError))
+            {
+                stderr.WriteLine(Invariant($"error: {resolveError}"));
+                return ExitError;
+            }
+
+            GamePatchSetReport setReport = GamePatcher.ApplyAssemblies(gameDir, outputDir, options);
+            string setReportTarget = reportPath is not null
+                ? Path.GetFullPath(reportPath)
+                : Path.Combine(Path.GetFullPath(outputDir), "game-patch-report.json");
+            string inputDirectory = Path.GetFullPath(gameDir);
+            if (IsInsideDirectory(setReportTarget, inputDirectory))
+            {
+                stderr.WriteLine(Invariant($"error: refusing to write the report inside the game/input directory ('{setReportTarget}')."));
+                stdout.WriteLine(GamePatcherJson.Serialize(setReport));
+                ReportDiagnostics(setReport, stderr);
+                return ExitError;
+            }
+
+            GamePatcherJson.WriteFile(setReportTarget, setReport);
+            PrintSetReportSummary("Apply", setReport, stdout);
+            stdout.WriteLine(Invariant($"Report: {setReportTarget}"));
+            return ReportDiagnostics(setReport, stderr) ? ExitError : ExitSuccess;
+        }
+
+        if (!TryResolveGameAssemblyPath(gameDir, out string assemblyPath, out string? fileResolveError))
+        {
+            stderr.WriteLine(Invariant($"error: {fileResolveError}"));
             return ExitError;
         }
 
-        var options = new GamePatcherApplyOptions { PassIds = passIds.Count == 0 ? null : passIds };
         GamePatchReport report = GamePatcher.Apply(assemblyPath, outputDir, options);
 
         string reportTarget = reportPath is not null
             ? Path.GetFullPath(reportPath)
             : Path.Combine(Path.GetFullPath(outputDir), "game-patch-report.json");
-        string inputDirectory = Path.GetDirectoryName(Path.GetFullPath(assemblyPath)) ?? string.Empty;
-        if (IsInsideDirectory(reportTarget, inputDirectory))
+        string singleInputDirectory = Path.GetDirectoryName(Path.GetFullPath(assemblyPath)) ?? string.Empty;
+        if (IsInsideDirectory(reportTarget, singleInputDirectory))
         {
             stderr.WriteLine(Invariant($"error: refusing to write the report inside the game/input directory ('{reportTarget}')."));
             stdout.WriteLine(GamePatcherJson.Serialize(report));
@@ -338,6 +392,91 @@ public static class CliApplication
         return report.Errors.Count > 0;
     }
 
+    private static bool ReportDiagnostics(GamePatchSetReport report, TextWriter stderr)
+    {
+        foreach (string warning in report.Warnings)
+        {
+            stderr.WriteLine(Invariant($"warning: {warning}"));
+        }
+
+        foreach (string error in report.Errors)
+        {
+            stderr.WriteLine(Invariant($"error: {error}"));
+        }
+
+        return report.Errors.Count > 0;
+    }
+
+    private static void PrintSetReportSummary(string operation, GamePatchSetReport report, TextWriter stdout)
+    {
+        if (operation == "Scan")
+        {
+            stdout.WriteLine(Invariant($"Scan: game directory {report.GameDirectory}"));
+        }
+        else
+        {
+            stdout.WriteLine(Invariant($"Apply: game directory {report.GameDirectory} -> {report.OutputDirectory}"));
+        }
+
+        GamePatchSummary summary = report.Summary;
+        stdout.WriteLine(Invariant(
+            $"Assemblies: {summary.AssembliesTargeted} targeted, {summary.AssembliesPresent} present, {summary.AssembliesWritten} written"));
+        if (operation == "Scan")
+        {
+            stdout.WriteLine(Invariant(
+                $"Passes overall: {summary.PassesAvailable} available, {summary.PassesSkipped} skipped, {summary.PassesUnsupported} unsupported"));
+        }
+        else
+        {
+            stdout.WriteLine(Invariant(
+                $"Passes overall: {summary.PassesApplied} applied, {summary.PassesSkipped} skipped, {summary.PassesUnsupported} unsupported"));
+        }
+
+        foreach (GameAssemblyPatchReport assembly in report.Assemblies)
+        {
+            GamePatchReport assemblyReport = assembly.Report;
+            if (!assembly.Present)
+            {
+                stdout.WriteLine(Invariant($"  [{assembly.TargetAssembly}] not found"));
+            }
+            else if (assemblyReport.Game is { } game)
+            {
+                string fileVersion = game.FileVersion is null ? string.Empty : Invariant($", file {game.FileVersion}");
+                stdout.WriteLine(Invariant($"  [{assembly.TargetAssembly}] {game.AssemblyName} {game.AssemblyVersion}{fileVersion} (MVID {game.ModuleVersionId})"));
+                stdout.WriteLine(Invariant($"    Input: {game.AssemblyPath}"));
+                stdout.WriteLine(Invariant($"    Input SHA-256: {game.Sha256}"));
+            }
+            else
+            {
+                stdout.WriteLine(Invariant($"  [{assembly.TargetAssembly}] no input assembly could be read."));
+            }
+
+            int available = assemblyReport.Passes.Count(pass => pass.Status == GamePatchStatus.Available);
+            int applied = assemblyReport.Passes.Count(pass => pass.Status == GamePatchStatus.Applied);
+            int skipped = assemblyReport.Passes.Count(pass => pass.Status == GamePatchStatus.Skipped);
+            int unsupported = assemblyReport.Passes.Count(pass => pass.Status == GamePatchStatus.Unsupported);
+            stdout.WriteLine(operation == "Scan"
+                ? Invariant($"    Passes: {available} available, {skipped} skipped, {unsupported} unsupported")
+                : Invariant($"    Passes: {applied} applied, {skipped} skipped, {unsupported} unsupported"));
+
+            foreach (GamePatchResult pass in assemblyReport.Passes)
+            {
+                stdout.WriteLine(Invariant($"      [{pass.Status}] {pass.Id}: {pass.Reason}"));
+                foreach (GamePatchChange change in pass.Changes)
+                {
+                    stdout.WriteLine(Invariant(
+                        $"          {change.Method}: {change.Edit} ({change.InstructionsBefore} -> {change.InstructionsAfter} instr, {change.InstructionsChanged} changed)"));
+                }
+            }
+
+            if (assemblyReport.Output is { } output)
+            {
+                stdout.WriteLine(Invariant(
+                    $"    Output SHA-256: {output.Sha256} ({output.FileSizeBytes} bytes, MVID {output.ModuleVersionId}, verified={output.Verified}, path={output.AssemblyPath})"));
+            }
+        }
+    }
+
     private static void PrintReportSummary(string operation, GamePatchReport report, TextWriter stdout)
     {
         if (report.Game is { } game)
@@ -389,15 +528,19 @@ public static class CliApplication
         writer.WriteLine("Usage:");
         writer.WriteLine("  StardewMAPI.Nx.GamePatcher.Cli list");
         writer.WriteLine("  StardewMAPI.Nx.GamePatcher.Cli scan <gameDir|assembly.dll> [--json <out.json>]");
-        writer.WriteLine("  StardewMAPI.Nx.GamePatcher.Cli apply --game-dir <dir> --output-dir <dir> [--pass <id>...] [--json <report.json>]");
+        writer.WriteLine("  StardewMAPI.Nx.GamePatcher.Cli apply --game-dir <dir|dll> --output-dir <dir> [--pass <id>...] [--json <report.json>]");
         writer.WriteLine();
         writer.WriteLine("Commands:");
-        writer.WriteLine("  list    List the available game patch passes.");
+        writer.WriteLine("  list    List the available game patch passes and the target assembly of each pass.");
         writer.WriteLine("  scan    Report whether each pass is available on the assembly (read-only; prints JSON when --json is omitted).");
-        writer.WriteLine("  apply   Copy the game assembly into --output-dir, apply the selected passes (all when --pass is omitted)");
-        writer.WriteLine("          and write the report to --json or <output-dir>/game-patch-report.json.");
+        writer.WriteLine("          For a directory, scans Stardew Valley.dll plus every additional target assembly declared by a pass");
+        writer.WriteLine("          (for example Newtonsoft.Json.dll): present targets report per-pass availability, absent targets report skipped.");
+        writer.WriteLine("  apply   Copy and patch the selected passes (all when --pass is omitted) into --output-dir and write the report");
+        writer.WriteLine("          to --json or <output-dir>/game-patch-report.json. For a directory, every target assembly required by the");
+        writer.WriteLine("          selected passes (Stardew Valley.dll plus e.g. Newtonsoft.Json.dll when present) is copied and patched");
+        writer.WriteLine("          atomically and independently; an absent additional target is reported as skipped, never as an error.");
         writer.WriteLine();
-        writer.WriteLine("Exit codes: 0 success (skipped/unsupported passes included), 1 I/O or apply error, 2 usage error.");
+        writer.WriteLine("Exit codes: 0 success (skipped/unsupported passes included), 1 I/O, validation or apply error, 2 usage error.");
     }
 
     private static string Invariant(FormattableString text) => text.ToString(CultureInfo.InvariantCulture);

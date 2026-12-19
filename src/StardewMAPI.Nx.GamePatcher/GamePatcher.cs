@@ -7,14 +7,17 @@ using StardewMAPI.Nx.GamePatcher.Patching.Passes;
 namespace StardewMAPI.Nx.GamePatcher;
 
 /// <summary>
-/// Offline Mono.Cecil IL patcher for the desktop Stardew Valley game assembly (1.6.15.x). Scans which patch
-/// passes apply to an exact assembly and applies them to a copy in an output directory; the input assembly
-/// and game directory are never modified.
+/// Offline Mono.Cecil IL patcher for the desktop Stardew Valley game assembly (1.6.15.x) and its companion
+/// target assemblies. Scans which patch passes apply to an exact assembly and applies them to copies in an
+/// output directory; the input assembly and game directory are never modified.
 /// </summary>
 public static class GamePatcher
 {
     /// <summary>File name of the desktop game assembly inside a Stardew Valley install directory.</summary>
     public const string DefaultGameAssemblyFileName = "Stardew Valley.dll";
+
+    /// <summary>Simple assembly name of the main game assembly (<c>Stardew Valley</c>).</summary>
+    public const string DefaultGameAssemblyName = "Stardew Valley";
 
     private const string ScanOperation = "scan";
     private const string ApplyOperation = "apply";
@@ -29,17 +32,24 @@ public static class GamePatcher
         new DisableClipboardPass(),
         new SwitchControllerGlyphsPass(),
         new NoopScreenshotPass(),
+        new DisableLz4CompressionPass(),
+        new DisableNewtonsoftDynamicDelegatesPass(),
     ];
+
+    private static readonly TargetAssemblySlot[] TargetSlots = BuildTargetSlots();
 
     /// <summary>Gets the built-in pass definitions in the order they are applied.</summary>
     public static IReadOnlyList<GamePatchDefinition> Passes { get; } =
         Array.AsReadOnly(PassImplementations.Select(pass => pass.Definition).ToArray());
 
     /// <summary>
-    /// Reports, for every built-in pass, whether it is available on this exact assembly. The assembly is read
-    /// into memory only and is never written or modified.
+    /// Reports, for every built-in pass applicable to this single assembly, whether it is available on the exact
+    /// assembly. Passes whose <see cref="GamePatchDefinition.TargetAssembly"/> names a different assembly are not
+    /// evaluated, except that when the input assembly is itself a declared additional target (for example
+    /// <c>Newtonsoft.Json.dll</c>) only that target's passes are evaluated. The assembly is read into memory only
+    /// and is never written or modified.
     /// </summary>
-    /// <param name="assemblyPath">Path to the game assembly to inspect.</param>
+    /// <param name="assemblyPath">Path to the assembly to inspect.</param>
     /// <returns>A scan report; <see cref="GamePatchReport.Errors"/> is non-empty if the assembly could not be read.</returns>
     public static GamePatchReport Scan(string assemblyPath)
     {
@@ -58,34 +68,8 @@ public static class GamePatcher
             byte[] bytes = File.ReadAllBytes(path);
             using AssemblyDefinition assembly = AssemblyReader.Read(bytes, path);
             GameAssemblyInfo game = CreateAssemblyInfo(path, assembly, bytes.LongLength, ComputeSha256(bytes));
-            var results = new List<GamePatchResult>(PassImplementations.Length);
-            foreach (IGamePatchPass pass in PassImplementations)
-            {
-                GamePatchResult result;
-                try
-                {
-                    result = pass.Execute(new GamePatchExecution(assembly, pass.Definition));
-                }
-                catch (Exception ex) when (ex is not OutOfMemoryException)
-                {
-                    warnings.Add($"Pass '{pass.Definition.Id}' failed during scan: {ex.Message}");
-                    result = new GamePatchResult(
-                        pass.Definition.Id,
-                        pass.Definition.Title,
-                        GamePatchStatus.Unsupported,
-                        $"Pass failed during scan: {ex.Message}",
-                        [],
-                        []);
-                }
-
-                if (result.Status == GamePatchStatus.Applied)
-                {
-                    result = result with { Status = GamePatchStatus.Available };
-                }
-
-                results.Add(result);
-            }
-
+            IReadOnlyList<IGamePatchPass> passes = SelectSingleAssemblyPasses(assembly.Name.Name);
+            List<GamePatchResult> results = ExecuteScanPasses(assembly, passes, warnings);
             return new GamePatchReport(ScanOperation, game, results, warnings, errors, null);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or BadImageFormatException or NotSupportedException or InvalidOperationException or ArgumentException)
@@ -97,13 +81,13 @@ public static class GamePatcher
 
     /// <summary>
     /// Copies <paramref name="inputAssembly"/> to <paramref name="outputDirectory"/>, applies the selected passes
-    /// (all passes by default) and verifies the written assembly. The patched assembly is written to a temporary
-    /// file in the output directory, re-read with Cecil and only then moved over the final output path, so a
-    /// failure never leaves a partial or broken output and never touches the input assembly.
+    /// (all passes applicable to the assembly by default) and verifies the written assembly. The patched assembly
+    /// is written to a temporary file in the output directory, re-read with Cecil and only then moved over the final
+    /// output path, so a failure never leaves a partial or broken output and never touches the input assembly.
     /// </summary>
-    /// <param name="inputAssembly">Path to the input game assembly (for example <c>Stardew Valley.dll</c>).</param>
+    /// <param name="inputAssembly">Path to the input assembly (for example <c>Stardew Valley.dll</c> or <c>Newtonsoft.Json.dll</c>).</param>
     /// <param name="outputDirectory">Directory that receives the patched assembly; must differ from the input directory.</param>
-    /// <param name="options">Optional pass selection; <see langword="null"/> applies every pass.</param>
+    /// <param name="options">Optional pass selection; <see langword="null"/> applies every pass applicable to this assembly.</param>
     /// <returns>An apply report; when <see cref="GamePatchReport.Errors"/> is non-empty no output was written or replaced.</returns>
     public static GamePatchReport Apply(string inputAssembly, string outputDirectory, GamePatcherApplyOptions? options = null)
     {
@@ -143,56 +127,307 @@ public static class GamePatcher
             return new GamePatchReport(ApplyOperation, null, results, warnings, errors, null);
         }
 
-        GameAssemblyInfo? gameInfo = null;
         try
         {
             byte[] inputBytes = File.ReadAllBytes(inputPath);
             string inputSha256 = ComputeSha256(inputBytes);
             using AssemblyDefinition assembly = AssemblyReader.Read(inputBytes, inputPath);
-            gameInfo = CreateAssemblyInfo(inputPath, assembly, inputBytes.LongLength, inputSha256);
-
-            foreach (IGamePatchPass pass in selected)
+            if (options.PassIds is null || options.PassIds.Count == 0)
             {
-                GamePatchResult result;
-                try
+                selected = SelectSingleAssemblyPasses(assembly.Name.Name).ToList();
+            }
+
+            return RunAndWriteAssembly(inputPath, inputBytes, inputSha256, assembly, selected, outputDir);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or BadImageFormatException or InvalidOperationException or NotSupportedException)
+        {
+            errors.Add($"Apply failed: {ex.Message}");
+            return new GamePatchReport(ApplyOperation, null, results, warnings, errors, null);
+        }
+    }
+
+    /// <summary>
+    /// Scans every target assembly slot in a game directory: the main game assembly (<c>Stardew Valley.dll</c>)
+    /// plus every additional target assembly declared by a pass (for example <c>Newtonsoft.Json.dll</c>). The
+    /// directory is only read; a target assembly that is not present is reported with its passes skipped.
+    /// </summary>
+    /// <param name="gameDirectory">Directory containing the game's managed assemblies.</param>
+    /// <returns>A per-assembly and overall scan report; <see cref="GamePatchSetReport.Errors"/> is non-empty if the directory or a present assembly could not be read or its identity does not match.</returns>
+    public static GamePatchSetReport ScanAssemblies(string gameDirectory)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(gameDirectory);
+        string gameDir = Path.GetFullPath(gameDirectory);
+        var entries = new List<GameAssemblyPatchReport>();
+        var setWarnings = new List<string>();
+        var setErrors = new List<string>();
+        if (!Directory.Exists(gameDir))
+        {
+            setErrors.Add($"Game directory not found: {gameDir}");
+            return new GamePatchSetReport(ScanOperation, gameDir, null, entries, setWarnings, setErrors, new GamePatchSummary(0, 0, 0, 0, 0, 0, 0));
+        }
+
+        foreach (TargetAssemblySlot slot in TargetSlots)
+        {
+            string? path = FindAssemblyFile(gameDir, slot.FileName);
+            if (path is null)
+            {
+                GamePatchResult[] skipped = slot.Passes
+                    .Select(pass => CreateAbsentAssemblyResult(slot, pass, gameDir))
+                    .ToArray();
+                var entryErrors = new List<string>();
+                if (slot.IsMain)
                 {
-                    result = pass.Execute(new GamePatchExecution(assembly, pass.Definition));
-                }
-                catch (Exception ex) when (ex is not OutOfMemoryException)
-                {
-                    errors.Add($"Pass '{pass.Definition.Id}' failed: {ex.Message}");
-                    results.Add(new GamePatchResult(
-                        pass.Definition.Id,
-                        pass.Definition.Title,
-                        GamePatchStatus.Unsupported,
-                        $"Pass failed: {ex.Message}",
-                        [],
-                        []));
-                    break;
+                    entryErrors.Add($"Game assembly '{slot.FileName}' was not found in '{gameDir}'.");
                 }
 
-                if (result.Status != GamePatchStatus.Applied && result.Changes.Count > 0)
+                var report = new GamePatchReport(ScanOperation, null, skipped, [], entryErrors, null);
+                entries.Add(new GameAssemblyPatchReport(slot.TargetAssembly, null, false, report));
+                setErrors.AddRange(entryErrors.Select(error => $"[{slot.TargetAssembly}] {error}"));
+                continue;
+            }
+
+            GamePatchReport assemblyReport = ScanAssemblySlot(path, slot);
+            entries.Add(new GameAssemblyPatchReport(slot.TargetAssembly, path, true, assemblyReport));
+            setWarnings.AddRange(assemblyReport.Warnings.Select(warning => $"[{slot.TargetAssembly}] {warning}"));
+            setErrors.AddRange(assemblyReport.Errors.Select(error => $"[{slot.TargetAssembly}] {error}"));
+        }
+
+        return new GamePatchSetReport(ScanOperation, gameDir, null, entries, setWarnings, setErrors, CreateSummary(entries, writtenCount: 0));
+    }
+
+    /// <summary>
+    /// Patches every target assembly slot relevant to the selected passes in <paramref name="inputDirectory"/>
+    /// (by default the main game assembly plus every additional target assembly such as <c>Newtonsoft.Json.dll</c>)
+    /// into <paramref name="outputDirectory"/>. Each present target assembly is copied and patched atomically and
+    /// independently: it is written to a temporary file in the output directory, re-read and verified, then moved
+    /// into place, so a failure on one assembly leaves existing output for it untouched and never modifies the input
+    /// directory. A selected target assembly that is not present in the input directory is reported with its passes
+    /// skipped (not an error).
+    /// </summary>
+    /// <param name="inputDirectory">Directory containing the game's managed assemblies; never modified.</param>
+    /// <param name="outputDirectory">Directory that receives the patched target assemblies; must differ from the input directory.</param>
+    /// <param name="options">Optional pass selection; <see langword="null"/> or an empty list selects every pass.</param>
+    /// <returns>A per-assembly and overall apply report; when <see cref="GamePatchSetReport.Errors"/> is non-empty at least one assembly failed (other assemblies may still have been written atomically).</returns>
+    public static GamePatchSetReport ApplyAssemblies(string inputDirectory, string outputDirectory, GamePatcherApplyOptions? options = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(inputDirectory);
+        ArgumentException.ThrowIfNullOrWhiteSpace(outputDirectory);
+        options ??= GamePatcherApplyOptions.All;
+        string gameDir = Path.GetFullPath(inputDirectory);
+        string outputDir = Path.GetFullPath(outputDirectory);
+        var entries = new List<GameAssemblyPatchReport>();
+        var setWarnings = new List<string>();
+        var setErrors = new List<string>();
+
+        List<IGamePatchPass> selected = SelectPasses(options.PassIds, setErrors);
+        if (setErrors.Count > 0)
+        {
+            return new GamePatchSetReport(ApplyOperation, gameDir, outputDir, entries, setWarnings, setErrors, new GamePatchSummary(0, 0, 0, 0, 0, 0, 0));
+        }
+
+        if (!Directory.Exists(gameDir))
+        {
+            setErrors.Add($"Game directory not found: {gameDir}");
+        }
+        else if (PathsEqual(outputDir, gameDir))
+        {
+            setErrors.Add("Output directory must differ from the input assembly directory; the game/input directory is never modified.");
+        }
+
+        if (setErrors.Count > 0)
+        {
+            return new GamePatchSetReport(ApplyOperation, gameDir, outputDir, entries, setWarnings, setErrors, new GamePatchSummary(0, 0, 0, 0, 0, 0, 0));
+        }
+
+        var selectedSet = new HashSet<IGamePatchPass>(selected);
+        foreach (TargetAssemblySlot slot in TargetSlots)
+        {
+            List<IGamePatchPass> slotPasses = slot.Passes.Where(selectedSet.Contains).ToList();
+            if (slotPasses.Count == 0)
+            {
+                continue;
+            }
+
+            string? path = FindAssemblyFile(gameDir, slot.FileName);
+            if (path is null)
+            {
+                GamePatchResult[] skipped = slotPasses
+                    .Select(pass => CreateAbsentAssemblyResult(slot, pass, gameDir))
+                    .ToArray();
+                var entryErrors = new List<string>();
+                if (slot.IsMain)
                 {
-                    errors.Add($"Pass '{pass.Definition.Id}' reported {result.Status} after committing edits; aborting to avoid a partial patch.");
-                    results.Add(result);
-                    break;
+                    entryErrors.Add($"Game assembly '{slot.FileName}' was not found in '{gameDir}'.");
                 }
 
-                if (result.Status == GamePatchStatus.Applied && result.Changes.Count == 0)
-                {
-                    errors.Add($"Pass '{pass.Definition.Id}' reported Applied without any edits; aborting.");
-                    results.Add(result);
-                    break;
-                }
+                var report = new GamePatchReport(ApplyOperation, null, skipped, [], entryErrors, null);
+                entries.Add(new GameAssemblyPatchReport(slot.TargetAssembly, null, false, report));
+                setErrors.AddRange(entryErrors.Select(error => $"[{slot.TargetAssembly}] {error}"));
+                continue;
+            }
 
+            GamePatchReport assemblyReport = ApplyAssemblySlot(path, outputDir, slot, slotPasses);
+            entries.Add(new GameAssemblyPatchReport(slot.TargetAssembly, path, true, assemblyReport));
+            setWarnings.AddRange(assemblyReport.Warnings.Select(warning => $"[{slot.TargetAssembly}] {warning}"));
+            setErrors.AddRange(assemblyReport.Errors.Select(error => $"[{slot.TargetAssembly}] {error}"));
+        }
+
+        return new GamePatchSetReport(
+            ApplyOperation,
+            gameDir,
+            outputDir,
+            entries,
+            setWarnings,
+            setErrors,
+            CreateSummary(entries, entries.Count(entry => entry.Report.Output is not null)));
+    }
+
+    private static GamePatchReport ScanAssemblySlot(string path, TargetAssemblySlot slot)
+    {
+        var warnings = new List<string>();
+        var errors = new List<string>();
+        try
+        {
+            byte[] bytes = File.ReadAllBytes(path);
+            using AssemblyDefinition assembly = AssemblyReader.Read(bytes, path);
+            GameAssemblyInfo game = CreateAssemblyInfo(path, assembly, bytes.LongLength, ComputeSha256(bytes));
+            if (!slot.IsMain && !string.Equals(assembly.Name.Name, slot.TargetAssembly, StringComparison.OrdinalIgnoreCase))
+            {
+                GamePatchResult[] unsupported = slot.Passes
+                    .Select(pass => CreateMismatchResult(pass, path, assembly.Name.Name, slot.TargetAssembly))
+                    .ToArray();
+                errors.Add($"Assembly name mismatch for target assembly '{slot.TargetAssembly}': '{path}' contains '{assembly.Name.Name}'.");
+                return new GamePatchReport(ScanOperation, game, unsupported, warnings, errors, null);
+            }
+
+            List<GamePatchResult> results = ExecuteScanPasses(assembly, slot.Passes, warnings);
+            return new GamePatchReport(ScanOperation, game, results, warnings, errors, null);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or BadImageFormatException or NotSupportedException or InvalidOperationException or ArgumentException)
+        {
+            errors.Add($"Failed to read assembly '{path}': {ex.Message}");
+            return new GamePatchReport(ScanOperation, null, [], warnings, errors, null);
+        }
+    }
+
+    private static GamePatchReport ApplyAssemblySlot(string path, string outputDirectory, TargetAssemblySlot slot, IReadOnlyList<IGamePatchPass> passes)
+    {
+        var warnings = new List<string>();
+        var errors = new List<string>();
+        try
+        {
+            byte[] inputBytes = File.ReadAllBytes(path);
+            string inputSha256 = ComputeSha256(inputBytes);
+            using AssemblyDefinition assembly = AssemblyReader.Read(inputBytes, path);
+            if (!slot.IsMain && !string.Equals(assembly.Name.Name, slot.TargetAssembly, StringComparison.OrdinalIgnoreCase))
+            {
+                GameAssemblyInfo mismatchInfo = CreateAssemblyInfo(path, assembly, inputBytes.LongLength, inputSha256);
+                GamePatchResult[] unsupported = passes
+                    .Select(pass => CreateMismatchResult(pass, path, assembly.Name.Name, slot.TargetAssembly))
+                    .ToArray();
+                errors.Add($"Assembly name mismatch for target assembly '{slot.TargetAssembly}': '{path}' contains '{assembly.Name.Name}'.");
+                return new GamePatchReport(ApplyOperation, mismatchInfo, unsupported, warnings, errors, null);
+            }
+
+            return RunAndWriteAssembly(path, inputBytes, inputSha256, assembly, passes, outputDirectory);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or BadImageFormatException or NotSupportedException or InvalidOperationException or ArgumentException)
+        {
+            errors.Add($"Failed to read assembly '{path}': {ex.Message}");
+            return new GamePatchReport(ApplyOperation, null, [], warnings, errors, null);
+        }
+    }
+
+    private static List<GamePatchResult> ExecuteScanPasses(AssemblyDefinition assembly, IReadOnlyList<IGamePatchPass> passes, List<string> warnings)
+    {
+        var results = new List<GamePatchResult>(passes.Count);
+        foreach (IGamePatchPass pass in passes)
+        {
+            GamePatchResult result;
+            try
+            {
+                result = pass.Execute(new GamePatchExecution(assembly, pass.Definition));
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                warnings.Add($"Pass '{pass.Definition.Id}' failed during scan: {ex.Message}");
+                result = new GamePatchResult(
+                    pass.Definition.Id,
+                    pass.Definition.Title,
+                    GamePatchStatus.Unsupported,
+                    $"Pass failed during scan: {ex.Message}",
+                    [],
+                    []);
+            }
+
+            if (result.Status == GamePatchStatus.Applied)
+            {
+                result = result with { Status = GamePatchStatus.Available };
+            }
+
+            results.Add(result);
+        }
+
+        return results;
+    }
+
+    private static GamePatchReport RunAndWriteAssembly(
+        string inputPath,
+        byte[] inputBytes,
+        string inputSha256,
+        AssemblyDefinition assembly,
+        IReadOnlyList<IGamePatchPass> selected,
+        string outputDir)
+    {
+        var warnings = new List<string>();
+        var errors = new List<string>();
+        var results = new List<GamePatchResult>();
+        GameAssemblyInfo gameInfo = CreateAssemblyInfo(inputPath, assembly, inputBytes.LongLength, inputSha256);
+
+        foreach (IGamePatchPass pass in selected)
+        {
+            GamePatchResult result;
+            try
+            {
+                result = pass.Execute(new GamePatchExecution(assembly, pass.Definition));
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                errors.Add($"Pass '{pass.Definition.Id}' failed: {ex.Message}");
+                results.Add(new GamePatchResult(
+                    pass.Definition.Id,
+                    pass.Definition.Title,
+                    GamePatchStatus.Unsupported,
+                    $"Pass failed: {ex.Message}",
+                    [],
+                    []));
+                break;
+            }
+
+            if (result.Status != GamePatchStatus.Applied && result.Changes.Count > 0)
+            {
+                errors.Add($"Pass '{pass.Definition.Id}' reported {result.Status} after committing edits; aborting to avoid a partial patch.");
                 results.Add(result);
+                break;
             }
 
-            if (errors.Count > 0)
+            if (result.Status == GamePatchStatus.Applied && result.Changes.Count == 0)
             {
-                return new GamePatchReport(ApplyOperation, gameInfo, results, warnings, errors, null);
+                errors.Add($"Pass '{pass.Definition.Id}' reported Applied without any edits; aborting.");
+                results.Add(result);
+                break;
             }
 
+            results.Add(result);
+        }
+
+        if (errors.Count > 0)
+        {
+            return new GamePatchReport(ApplyOperation, gameInfo, results, warnings, errors, null);
+        }
+
+        try
+        {
             bool anyApplied = results.Any(result => result.Status == GamePatchStatus.Applied);
             string outputPath = Path.Combine(outputDir, Path.GetFileName(inputPath));
             Directory.CreateDirectory(outputDir);
@@ -285,6 +520,134 @@ public static class GamePatcher
         return PassImplementations
             .Where(pass => requested.Contains(pass.Definition.Id))
             .ToList();
+    }
+
+    private static IReadOnlyList<IGamePatchPass> SelectSingleAssemblyPasses(string assemblySimpleName)
+    {
+        IGamePatchPass[] targetSpecific = PassImplementations
+            .Where(pass => pass.Definition.TargetAssembly is not null
+                && string.Equals(pass.Definition.TargetAssembly, assemblySimpleName, StringComparison.OrdinalIgnoreCase))
+            .ToArray();
+        if (targetSpecific.Length > 0)
+        {
+            return targetSpecific;
+        }
+
+        return PassImplementations
+            .Where(pass => pass.Definition.TargetAssembly is null)
+            .ToArray();
+    }
+
+    private static TargetAssemblySlot[] BuildTargetSlots()
+    {
+        var slots = new List<TargetAssemblySlot>
+        {
+            new(
+                DefaultGameAssemblyName,
+                DefaultGameAssemblyFileName,
+                IsMain: true,
+                PassImplementations.Where(pass => pass.Definition.TargetAssembly is null).ToArray()),
+        };
+
+        IEnumerable<string> additionalTargets = PassImplementations
+            .Where(pass => pass.Definition.TargetAssembly is not null)
+            .Select(pass => pass.Definition.TargetAssembly!)
+            .Distinct(StringComparer.OrdinalIgnoreCase);
+        foreach (string target in additionalTargets)
+        {
+            slots.Add(new TargetAssemblySlot(
+                target,
+                target + ".dll",
+                IsMain: false,
+                PassImplementations
+                    .Where(pass => pass.Definition.TargetAssembly is not null
+                        && string.Equals(pass.Definition.TargetAssembly, target, StringComparison.OrdinalIgnoreCase))
+                    .ToArray()));
+        }
+
+        return [.. slots];
+    }
+
+    private static string? FindAssemblyFile(string directory, string fileName)
+    {
+        string exactPath = Path.Combine(directory, fileName);
+        if (File.Exists(exactPath))
+        {
+            return exactPath;
+        }
+
+        try
+        {
+            foreach (string candidate in Directory.EnumerateFiles(directory, "*", SearchOption.TopDirectoryOnly)
+                .OrderBy(path => path, StringComparer.OrdinalIgnoreCase))
+            {
+                if (string.Equals(Path.GetFileName(candidate), fileName, StringComparison.OrdinalIgnoreCase))
+                {
+                    return candidate;
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // The directory was validated before this call; treat an enumeration failure as "not found".
+        }
+
+        return null;
+    }
+
+    private static GamePatchResult CreateAbsentAssemblyResult(TargetAssemblySlot slot, IGamePatchPass pass, string gameDir)
+    {
+        string reason = slot.IsMain
+            ? $"Game assembly '{slot.FileName}' was not found in '{gameDir}'."
+            : $"Target assembly '{slot.TargetAssembly}' was not found in '{gameDir}'.";
+        return new GamePatchResult(pass.Definition.Id, pass.Definition.Title, GamePatchStatus.Skipped, reason, [], []);
+    }
+
+    private static GamePatchResult CreateMismatchResult(IGamePatchPass pass, string path, string actualAssemblyName, string expectedTargetAssembly) =>
+        new(
+            pass.Definition.Id,
+            pass.Definition.Title,
+            GamePatchStatus.Unsupported,
+            $"File '{path}' contains assembly '{actualAssemblyName}' but target assembly '{expectedTargetAssembly}' was expected.",
+            [],
+            []);
+
+    private static GamePatchSummary CreateSummary(IReadOnlyList<GameAssemblyPatchReport> entries, int writtenCount)
+    {
+        int available = 0;
+        int applied = 0;
+        int skipped = 0;
+        int unsupported = 0;
+        foreach (GameAssemblyPatchReport entry in entries)
+        {
+            foreach (GamePatchResult result in entry.Report.Passes)
+            {
+                switch (result.Status)
+                {
+                    case GamePatchStatus.Available:
+                        available++;
+                        break;
+                    case GamePatchStatus.Applied:
+                        applied++;
+                        break;
+                    case GamePatchStatus.Skipped:
+                        skipped++;
+                        break;
+                    case GamePatchStatus.Unsupported:
+                        unsupported++;
+                        break;
+                }
+            }
+        }
+
+        return new GamePatchSummary(
+            AssembliesTargeted: entries.Count,
+            AssembliesPresent: entries.Count(entry => entry.Present),
+            AssembliesWritten: writtenCount,
+            PassesAvailable: available,
+            PassesApplied: applied,
+            PassesSkipped: skipped,
+            PassesUnsupported: unsupported);
     }
 
     private static GameAssemblyInfo CreateAssemblyInfo(string path, AssemblyDefinition assembly, long fileSizeBytes, string sha256)
@@ -417,4 +780,6 @@ public static class GamePatcher
             // Best-effort cleanup of the temporary output file.
         }
     }
+
+    private sealed record TargetAssemblySlot(string TargetAssembly, string FileName, bool IsMain, IGamePatchPass[] Passes);
 }

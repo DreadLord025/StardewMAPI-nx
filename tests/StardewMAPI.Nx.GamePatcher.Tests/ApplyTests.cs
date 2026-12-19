@@ -19,7 +19,7 @@ public sealed class ApplyTests
         Assert.Equal("apply", report.Operation);
         Assert.Empty(report.Errors);
         Assert.Empty(report.Warnings);
-        Assert.Equal(8, report.Passes.Count);
+        Assert.Equal(9, report.Passes.Count);
         Assert.All(report.Passes, pass =>
         {
             Assert.Equal(GamePatchStatus.Applied, pass.Status);
@@ -78,6 +78,18 @@ public sealed class ApplyTests
 
         Assert.True(TestAssert.IsLdNullRetOnly(TestAssert.ReadMethodBody(outputPath, "StardewValley.Game1", "takeMapScreenshot", 3)));
         Assert.True(TestAssert.IsLdNullRetOnly(TestAssert.ReadMethodBody(outputPath, "StardewValley.Game1", "takeMapScreenshot", 4)));
+
+        IReadOnlyList<string> programCctor = TestAssert.ReadMethodBody(outputPath, "StardewValley.Program", ".cctor", 0);
+        Assert.DoesNotContain(programCctor, line => line.Contains("LZ4NetCompression", StringComparison.Ordinal));
+        Assert.Contains(programCctor, line => line.Contains("newobj", StringComparison.Ordinal) && line.Contains("NullNetCompression", StringComparison.Ordinal));
+        Assert.Equal(["ldarg.1", "ret"], TestAssert.ReadMethodBody(outputPath, "StardewValley.Network.Compress.LZ4NetCompression", "CompressAbove", 2).ToArray());
+        Assert.Equal(["ldarg.1", "ret"], TestAssert.ReadMethodBody(outputPath, "StardewValley.Network.Compress.LZ4NetCompression", "DecompressBytes", 1).ToArray());
+        Assert.Equal(
+            ["ldarg.2", "ldnull", "stind.ref", "ldc.i4.0", "ret"],
+            TestAssert.ReadMethodBody(outputPath, "StardewValley.Network.Compress.LZ4NetCompression", "TryDecompressStream", 2).ToArray());
+        Assert.Equal(["ldc.i4.0", "ret"], TestAssert.ReadMethodBody(outputPath, "LWJGL.LZ4", "lwjgl_compressBound", 3).ToArray());
+        Assert.Equal(["ldc.i4.0", "ret"], TestAssert.ReadMethodBody(outputPath, "LWJGL.LZ4", "lwjgl_compress_default", 6).ToArray());
+        Assert.Equal(["ldc.i4.0", "ret"], TestAssert.ReadMethodBody(outputPath, "LWJGL.LZ4", "lwjgl_decompress_safe", 6).ToArray());
     }
 
     [Fact]
@@ -223,7 +235,7 @@ public sealed class ApplyTests
         GamePatchReport second = GamePatcher.Apply(first.Output!.AssemblyPath, workspace.PathOf("out2"));
 
         Assert.Empty(second.Errors);
-        Assert.Equal(8, second.Passes.Count);
+        Assert.Equal(9, second.Passes.Count);
         Assert.All(second.Passes, pass =>
         {
             Assert.Equal(GamePatchStatus.Skipped, pass.Status);
@@ -334,8 +346,48 @@ public sealed class ApplyTests
             new GamePatcherApplyOptions { PassIds = [] });
 
         Assert.Empty(report.Errors);
-        Assert.Equal(8, report.Passes.Count);
+        Assert.Equal(9, report.Passes.Count);
         Assert.All(report.Passes, pass => Assert.Equal(GamePatchStatus.Applied, pass.Status));
+    }
+
+    [Fact]
+    public void Apply_DisableDeepCloner_PatchesEveryGameCodeCallSite()
+    {
+        using var workspace = new TestWorkspace();
+        string input = workspace.CopyFixtureToGameDirectory();
+        FixtureMutations.AddExtraDeepCloneCallSite(input);
+
+        GamePatchReport report = GamePatcher.Apply(
+            input,
+            workspace.PathOf("out"),
+            new GamePatcherApplyOptions { PassIds = ["disable-deepcloner"] });
+
+        Assert.Empty(report.Errors);
+        GamePatchResult pass = Assert.Single(report.Passes);
+        Assert.Equal(GamePatchStatus.Applied, pass.Status);
+        Assert.Equal(2, pass.Changes.Count);
+        Assert.Contains(pass.Changes, change => change.Method.StartsWith("StardewValley.FixtureDeepCloneProbe::CloneTwice(", StringComparison.Ordinal));
+        Assert.Contains(pass.Changes, change => change.Method.StartsWith("StardewValley.GameRunner::SetInstanceDefaults(", StringComparison.Ordinal));
+        Assert.Contains(pass.Details, detail => detail.Contains("found 2 DeepClone call(s)", StringComparison.Ordinal));
+
+        string outputPath = report.Output!.AssemblyPath;
+        Assert.DoesNotContain(TestAssert.ReadMethodBody(outputPath, "StardewValley.FixtureDeepCloneProbe", "CloneTwice", 1), line => line.Contains("DeepClone", StringComparison.Ordinal));
+        Assert.DoesNotContain(TestAssert.ReadMethodBody(outputPath, "StardewValley.GameRunner", "SetInstanceDefaults", 1), line => line.Contains("DeepClone", StringComparison.Ordinal));
+
+        using PatchedAssembly patched = PatchedAssembly.Load(outputPath);
+        object marker = patched.CreateInstance("StardewValley.CloneMarker", "extra");
+        object? result = patched.InvokeStatic("StardewValley.FixtureDeepCloneProbe", "CloneTwice", marker);
+        Assert.Same(marker, result);
+        Assert.Equal(0, patched.GetStaticInt("Force.DeepCloner.DeepClonerExtensions", "DeepCloneCalls"));
+
+        GamePatchReport second = GamePatcher.Apply(
+            outputPath,
+            workspace.PathOf("out2"),
+            new GamePatcherApplyOptions { PassIds = ["disable-deepcloner"] });
+        Assert.Empty(second.Errors);
+        GamePatchResult secondPass = Assert.Single(second.Passes);
+        Assert.Equal(GamePatchStatus.Skipped, secondPass.Status);
+        Assert.Contains("already patched", secondPass.Reason, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]

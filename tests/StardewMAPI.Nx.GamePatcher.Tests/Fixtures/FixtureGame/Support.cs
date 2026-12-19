@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices;
 using Microsoft.Xna.Framework;
 using StardewValley.NativeClipboard;
+using StardewValley.Network.Compress;
 using StardewValley.SDKs;
 using StardewValley.SDKs.Steam;
 using TextCopy;
@@ -47,6 +48,14 @@ namespace StardewValley
     public static class Program
     {
         private static SDKHelper _sdk;
+        internal static INetCompression defaultCompression;
+        internal static INetCompression netCompression;
+
+        static Program()
+        {
+            defaultCompression = new LZ4NetCompression();
+            netCompression = defaultCompression;
+        }
 
         internal static SDKHelper sdk
         {

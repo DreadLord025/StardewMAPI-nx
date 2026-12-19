@@ -52,16 +52,23 @@ public sealed class GamePatchExecution
         ArgumentNullException.ThrowIfNull(method);
         ArgumentException.ThrowIfNullOrWhiteSpace(edit);
         ArgumentNullException.ThrowIfNull(applyEdit);
-        if (!method.HasBody)
+        if (!method.HasBody && !method.HasPInvokeInfo)
         {
             throw new InvalidOperationException($"Method '{IlFormatting.MethodDisplayName(method)}' has no IL body to edit.");
         }
 
-        IReadOnlyList<string> beforeLines = IlFormatting.FormatBody(method);
+        IReadOnlyList<string> beforeLines = method.HasBody
+            ? IlFormatting.FormatBody(method)
+            : FormatPInvokeDeclaration(method);
         string beforeHash = IlFormatting.HashLines(beforeLines);
         int metadataToken = method.MetadataToken.ToInt32();
 
         applyEdit(new MethodEditor(method));
+
+        if (!method.HasBody)
+        {
+            throw new InvalidOperationException($"Edit '{edit}' for '{IlFormatting.MethodDisplayName(method)}' did not produce a method body.");
+        }
 
         IReadOnlyList<string> afterLines = IlFormatting.FormatBody(method);
         string afterHash = IlFormatting.HashLines(afterLines);
@@ -112,6 +119,13 @@ public sealed class GamePatchExecution
         ArgumentException.ThrowIfNullOrWhiteSpace(reason);
         EnsureNoPartialEdits(GamePatchStatus.Unsupported);
         return CreateResult(GamePatchStatus.Unsupported, reason);
+    }
+
+    private static IReadOnlyList<string> FormatPInvokeDeclaration(MethodDefinition method)
+    {
+        string module = method.PInvokeInfo?.Module?.Name ?? "?";
+        string entryPoint = method.PInvokeInfo?.EntryPoint ?? method.Name;
+        return [$"pinvoke {module}::{entryPoint}"];
     }
 
     private void EnsureNoPartialEdits(GamePatchStatus status)

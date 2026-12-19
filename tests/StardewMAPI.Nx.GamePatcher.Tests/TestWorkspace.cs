@@ -15,6 +15,8 @@ internal sealed class TestWorkspace : IDisposable
 
     public static string FixtureAssemblyPath => Path.Combine(AppContext.BaseDirectory, "FixtureGame.dll");
 
+    public static string NewtonsoftFixtureAssemblyPath => Path.Combine(AppContext.BaseDirectory, "Newtonsoft.Json.dll");
+
     public static string LibraryAssemblyPath => typeof(GamePatcher).Assembly.Location;
 
     public string PathOf(string relativePath) => Path.Combine(Root, relativePath.Replace('/', Path.DirectorySeparatorChar));
@@ -26,6 +28,16 @@ internal sealed class TestWorkspace : IDisposable
         Directory.CreateDirectory(directory);
         string target = Path.Combine(directory, fileName);
         File.WriteAllBytes(target, bytes ?? File.ReadAllBytes(FixtureAssemblyPath));
+        return target;
+    }
+
+    /// <summary>Creates <c>game/Newtonsoft.Json.dll</c> as a copy of the built Newtonsoft fixture assembly and returns its path.</summary>
+    public string CopyNewtonsoftFixtureToGameDirectory(string fileName = "Newtonsoft.Json.dll", byte[]? bytes = null)
+    {
+        string directory = PathOf("game");
+        Directory.CreateDirectory(directory);
+        string target = Path.Combine(directory, fileName);
+        File.WriteAllBytes(target, bytes ?? File.ReadAllBytes(NewtonsoftFixtureAssemblyPath));
         return target;
     }
 

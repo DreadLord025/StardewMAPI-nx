@@ -51,6 +51,35 @@ public sealed class MethodEditor
         body.MaxStackSize = 8;
     }
 
+    /// <summary>
+    /// Converts a P/Invoke declaration into a managed method with the given body, clearing the native import
+    /// (<c>ImplMap</c> row and <c>PInvokeImpl</c> flag) so no native library reference remains on the method.
+    /// </summary>
+    public void ReplacePInvokeBody(params Instruction[] instructions)
+    {
+        ArgumentNullException.ThrowIfNull(instructions);
+        if (instructions.Length == 0)
+        {
+            throw new ArgumentException("A replacement method body must contain at least one instruction.", nameof(instructions));
+        }
+
+        if (!Method.HasPInvokeInfo)
+        {
+            throw new InvalidOperationException($"Method '{IlFormatting.MethodDisplayName(Method)}' is not a P/Invoke declaration.");
+        }
+
+        // Clear the cached P/Invoke info first, then the PInvokeImpl flag (the order Cecil expects).
+        Method.PInvokeInfo = null;
+        Method.IsPInvokeImpl = false;
+        Method.ImplAttributes = MethodImplAttributes.IL | MethodImplAttributes.Managed | MethodImplAttributes.PreserveSig;
+        if (!Method.HasBody)
+        {
+            Method.Body = new MethodBody(Method);
+        }
+
+        ReplaceBody(instructions);
+    }
+
     /// <summary>Turns an existing instruction into a <c>nop</c>, keeping its position and branches intact.</summary>
     public void SetNop(Instruction instruction)
     {

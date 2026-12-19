@@ -3,6 +3,9 @@ namespace StardewMAPI.Nx.GamePatcher;
 /// <summary>Stable identifiers of the built-in game patch passes.</summary>
 public static class GamePatchCatalog
 {
+    /// <summary>Simple name of the Newtonsoft.Json assembly targeted by <see cref="DisableNewtonsoftDynamicDelegatesId"/>.</summary>
+    public const string NewtonsoftJsonAssemblyName = "Newtonsoft.Json";
+
     /// <summary>Disables <c>LocalMultiplayer.Initialize</c> dynamic-code generation at startup.</summary>
     public const string DisableLocalMultiplayerInitId = "disable-local-multiplayer-init";
 
@@ -26,4 +29,10 @@ public static class GamePatchCatalog
 
     /// <summary>Makes <c>Game1.takeMapScreenshot</c> return <see langword="null"/> without SkiaSharp.</summary>
     public const string NoopScreenshotId = "noop-screenshot";
+
+    /// <summary>Switches <c>Program.defaultCompression</c> to <c>NullNetCompression</c> and stubs LZ4/LWJGL native compression.</summary>
+    public const string DisableLz4CompressionId = "disable-lz4-compression";
+
+    /// <summary>Forces Newtonsoft.Json to use late-bound reflection delegates instead of compiled expressions or dynamic methods.</summary>
+    public const string DisableNewtonsoftDynamicDelegatesId = "disable-newtonsoft-dynamic-delegates";
 }

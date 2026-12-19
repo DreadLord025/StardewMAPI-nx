@@ -15,6 +15,8 @@ public sealed class CatalogAndJsonTests
         "disable-clipboard",
         "switch-controller-glyphs",
         "noop-screenshot",
+        "disable-lz4-compression",
+        "disable-newtonsoft-dynamic-delegates",
     ];
 
     [Fact]
@@ -32,6 +34,13 @@ public sealed class CatalogAndJsonTests
             Assert.True(Enum.IsDefined(definition.Risk));
             Assert.Matches("^[a-z0-9]+(-[a-z0-9]+)*$", definition.Id);
         }
+
+        Assert.All(
+            GamePatcher.Passes.Where(pass => pass.Id != "disable-newtonsoft-dynamic-delegates"),
+            pass => Assert.Null(pass.TargetAssembly));
+        GamePatchDefinition newtonsoft = GamePatcher.Passes.Single(pass => pass.Id == "disable-newtonsoft-dynamic-delegates");
+        Assert.Equal("Newtonsoft.Json", newtonsoft.TargetAssembly);
+        Assert.Equal("Newtonsoft.Json", GamePatchCatalog.NewtonsoftJsonAssemblyName);
     }
 
     [Fact]
@@ -51,12 +60,13 @@ public sealed class CatalogAndJsonTests
         Assert.Equal("scan", roundTripped.Operation);
         Assert.NotNull(roundTripped.Game);
         Assert.Equal(report.Game!.Sha256, roundTripped.Game!.Sha256);
-        Assert.Equal(ExpectedPassIds, roundTripped.Passes.Select(pass => pass.Id).ToArray());
+        Assert.Equal(ExpectedPassIds.Where(id => id != "disable-newtonsoft-dynamic-delegates").ToArray(), roundTripped.Passes.Select(pass => pass.Id).ToArray());
         Assert.All(roundTripped.Passes, pass => Assert.Equal(GamePatchStatus.Available, pass.Status));
         Assert.All(roundTripped.Passes, pass => Assert.NotEmpty(pass.Changes));
         Assert.Null(roundTripped.Output);
         Assert.Equal(3, TestAssert.Pass(roundTripped, "disable-local-multiplayer-init").Changes.Count);
         Assert.Contains("576", TestAssert.Pass(roundTripped, "switch-controller-glyphs").Changes[0].After);
+        Assert.Equal(7, TestAssert.Pass(roundTripped, "disable-lz4-compression").Changes.Count);
     }
 
     [Fact]
@@ -85,6 +95,34 @@ public sealed class CatalogAndJsonTests
     }
 
     [Fact]
+    public void Json_RoundTripsSetReport_WithPerAssemblyAndSummary()
+    {
+        using var workspace = new TestWorkspace();
+        workspace.CopyFixtureToGameDirectory("Stardew Valley.dll");
+        workspace.CopyNewtonsoftFixtureToGameDirectory();
+
+        GamePatchSetReport report = GamePatcher.ScanAssemblies(workspace.PathOf("game"));
+        Assert.Empty(report.Errors);
+
+        string json = GamePatcherJson.Serialize(report);
+        GamePatchSetReport? roundTripped = GamePatcherJson.Deserialize<GamePatchSetReport>(json);
+
+        Assert.NotNull(roundTripped);
+        Assert.Equal(json, GamePatcherJson.Serialize(roundTripped));
+        Assert.Equal("scan", roundTripped.Operation);
+        Assert.Equal(2, roundTripped.Assemblies.Count);
+        Assert.Equal(["Stardew Valley", "Newtonsoft.Json"], roundTripped.Assemblies.Select(assembly => assembly.TargetAssembly).ToArray());
+        Assert.All(roundTripped.Assemblies, assembly => Assert.True(assembly.Present));
+        Assert.Equal(2, roundTripped.Summary.AssembliesTargeted);
+        Assert.Equal(2, roundTripped.Summary.AssembliesPresent);
+        Assert.Equal(0, roundTripped.Summary.AssembliesWritten);
+        Assert.Equal(10, roundTripped.Summary.PassesAvailable);
+        Assert.Equal(0, roundTripped.Summary.PassesSkipped);
+        Assert.True(roundTripped.Succeeded);
+        Assert.DoesNotContain("\"succeeded\"", json, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Json_WriteFile_CreatesDirectoriesAndWritesUtf8WithoutBom()
     {
         using var workspace = new TestWorkspace();
@@ -99,6 +137,6 @@ public sealed class CatalogAndJsonTests
         GamePatchReport? loaded = GamePatcherJson.Deserialize<GamePatchReport>(File.ReadAllText(path));
         Assert.NotNull(loaded);
         Assert.Equal("scan", loaded.Operation);
-        Assert.Equal(8, loaded.Passes.Count);
+        Assert.Equal(9, loaded.Passes.Count);
     }
 }
