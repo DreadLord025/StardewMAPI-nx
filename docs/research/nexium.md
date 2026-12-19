@@ -71,7 +71,7 @@ argument for NRO argv (the guest argv is always synthesised, see §4.4).
 | `nexium.exe` | UI opens, 3.9 s splash animation (any key/click skips), carousel. |
 | `nexium.exe C:\path\app.nro` | UI opens, splash skipped, NRO auto-boots on a background thread (`Auto-loaded NRO: ...` in log). |
 | `nexium.exe relative\app.nro` | Works if the process cwd is right; the path is used as-is (`File::open` / `Path::exists` / `mmap`). `Start-Process` should set `-WorkingDirectory` explicitly. |
-| `nexium.exe --help` (any unknown flag) | Treated as the NRO path; GUI opens; boot fails because the file does not exist; window title still shows `| --help`. |
+| `nexium.exe --help` (any unknown flag) | Treated as the NRO path; GUI opens; boot fails because the file does not exist; window title still shows the `--help` suffix. |
 | `nexium.exe game.dnsp` / `.dxci` | Also accepted (decrypted containers only, see §4.6); no firmware-install prompt is shown on this path. |
 
 Observed from the `--help` run (isolated `NEXIUM_DATA_ROOT`, killed after 7 s):
@@ -114,7 +114,7 @@ Notes:
 | `NRO: romfs (<n> bytes) at file offset 0x... (zero-copy slice)` | `nexium_loader::nro` | Embedded NRO asset RomFS located. |
 | `Mapping memory regions`, `NRO image size ..., code region size ...`, `Mapping code text+ro @ ...`, `Mapping code data+bss @ ...`, `Mapping heap @ ...`, `Mapping stack @ ...`, `Writing NRO (...)`, `homebrew_dir = ...`, `Initializing environment block @ ...`, `Initializing CPU (backend: ...)`, `Setting up CPU registers`, `Boot context ready` | `nexium_kernel::boot` | Memory layout and env block built. |
 | `Starting CPU execution` | `nexium_kernel::boot` | Guest starts running. |
-| `OutputDebugString: <text>` (**DEBUG**) | `nexium_kernel::kernel::svc` | libnx `svcOutputDebugString`; requires `NEXIUM_DIAG` + debug level, see §4.5. |
+| `OutputDebugString: <text>` (**DEBUG**) | `nexium_kernel::kernel::svc` | libnx `svcOutputDebugString`; requires `NEXIUM_DIAG` + debug level, see §7.1. |
 | `Process exited`, `Emulation complete: N cycles, N SVCs` | `nexium_runner::boot` | Guest called exit. GUI stays open. |
 | `Chain-launch: <old> -> <new> argv=...` | `nexium_runner::boot` | Guest requested a next NRO (see §4.4). |
 | `Boot failed: <reason>` (ERROR) | `nexium_runner::boot` | `BootContext::new` failed (bad format, invalid NRO, ...). |
@@ -160,10 +160,10 @@ fresh isolated root with a failing path contains only `logs\`, `NRO\`, `sdmc\`.
 
 | Key | Default | Notes |
 |---|---|---|
-| `log_level` | `"Info"` | `"Error"|"Warn"|"Info"|"Debug"|"Trace"`; overridden by `NEXIUM_LOG_LEVEL`. |
-| `cpu_backend` | `"Dynarmic"` | or `"Rustarmic"`; `NEXIUM_CPU_BACKEND=dynarmic|rustarmic` overrides. |
+| `log_level` | `"Info"` | one of `"Error"`, `"Warn"`, `"Info"`, `"Debug"`, `"Trace"`; overridden by `NEXIUM_LOG_LEVEL`. |
+| `cpu_backend` | `"Dynarmic"` | or `"Rustarmic"`; `NEXIUM_CPU_BACKEND=dynarmic` or `rustarmic` overrides. |
 | `gpu_backend` | `"Vulkan"` | only variant. |
-| `gpu_device` | `null` | `"Auto"` prefers a discrete GPU; `NEXIUM_*` not available, edit JSON. Changing needs restart. |
+| `gpu_device` | `null` | `null` = Auto (prefers a discrete GPU); no env override — set via Settings → Graphics or edit JSON (restart to apply). |
 | `docked` | `true` | console mode; `NEXIUM_DOCKED=0` ⇒ handheld. |
 | `view_mode` | `"Carousel"` | `"Grid"` shows the menu bar; see §5. |
 | `library_folders` | `[]` | extra folders scanned (depth 2) for `nro`/`dxci`/`dnsp`. |
@@ -224,8 +224,9 @@ From `nexium-kernel/src/boot.rs` (`new_nro`):
 - Install sources: a decrypted NXDecrypt firmware `.dnsp`, or a `.dxci` whose update partition carries
   firmware. `nexium-loader/src/firmware.rs` scans it for `0100000000000816` (SystemUpdate) metadata and
   copies only the resolved `.nca` files (lowercase names, ≤64 chars, alphanumeric/`.` only).
-- Install UI: Settings → Emulation (only reachable in Grid view, §5) has **Install Firmware** /
-  **Remove Firmware**; `File > Open game...`/drag-and-drop of a `.dxci`/`.dnsp` opens the firmware
+- Install UI: the Settings/Preferences panel → **Emulation** tab (open it with the dock `Settings` icon
+  in either view, or `Settings > Preferences` in Grid view) has **Install Firmware** / **Remove
+  Firmware**; `File > Open game...`/drag-and-drop of a `.dxci`/`.dnsp` opens the firmware
   prompt ("This package contains firmware. Do you want to install it?"); dropping a `.dxci`/`.dnsp` on
   the window starts the same flow. `.nro` drops are ignored.
 - Installed layout: `%APPDATA%\NeXium\firmware\<display-version>[-N]\*.nca` plus
@@ -294,7 +295,7 @@ skipped automatically when an emulation handle exists (CLI path).
 | `Home` or `` ` `` | Pause toggling. Running → pause, switch to carousel, playing card moved to front ("Home menu"). Press again (or click the playing card) → resume. |
 | `Ctrl+B` | Toggle the in-game bar (VSync, Speed, FPS/perf overlay, shader build progress, volume slider, Hide). |
 | `Ctrl+O` | Toggle performance overlay. |
-| `Ctrl+U` | Toggle speed limit (title gains/removes ` | Unlocked`; logs `Emulation speed: limited|unlocked`). |
+| `Ctrl+U` | Toggle speed limit (title gains/removes ` \| Unlocked`; logs `Emulation speed: limited` or `unlocked`). |
 | `F8` (configurable) | Recenter motion controls. |
 | Dock `Stop` → confirm dialog "Close Game" (button `Close`, or Enter since it is preselected) | Stops emulation (`home`/pause first to see the dock). |
 | Dock `Quit`, or `File > Exit`, or window close | Sends `ViewportCommand::Close`. |
@@ -303,8 +304,8 @@ Settings dialog tabs: General, Controller, Graphics, Audio, Emulation (firmware,
 options), Logging (log level, per-target trace switches, "Copy launch command"). Preferences only open
 from the top bar (Grid view) or the dock `Settings` icon.
 
-`module: nexium-gui/src/app.rs` gates UI interactions on `modal_active()`; confirm dialogs take
-Enter/A = confirm, Esc/B = cancel, Left/Right choose.
+`nexium-gui/src/app.rs` gates UI interactions on `modal_active()`; confirm dialogs take Enter/A =
+confirm, Esc/B = cancel, Left/Right choose.
 
 ---
 
@@ -343,7 +344,7 @@ Default `controller.json` keyboard→Switch button bindings (`ControllerConfig::
 - Pointer/keyboard guest input requires the NeXium window to be focused (`input.focused`,
   `egui_is_using_pointer()` must be false over the game area).
 - **In menus** (carousel/overlays, independent of controller.json): arrows/WASD move, Enter = A/confirm,
-  Esc = B/back, Tab = select-all in some lists; gamepad D-pad/A/B work too.
+  Esc = B/back; gamepad D-pad/A/B work too.
 - Motion recenter key default `F8` (`motion_recenter_key` in app.json, e.g. `"Num5"`).
 
 ### 6.3 `NEXIUM_HID_INJECT` — scriptable input channel (no focus, no UI)
@@ -357,7 +358,7 @@ the whole file invalid → neutral).
 | `buttons=A,B,ZR` | Held Switch buttons; names (case-insensitive): `A B X Y L R ZL ZR PLUS MINUS DUP DDOWN DLEFT DRIGHT LS RS`. |
 | `lx=`, `ly=`, `rx=`, `ry=` | Stick axes, float −1.0 … 1.0 clamped (left stick, right stick). |
 | `keys=ENTER,A,F5` | USB keyboard keys held: single letters `A`–`Z`, digits `0`–`9`, `ENTER`, `ESCAPE`, `TAB`, `SPACE`, `F1`–`F12`. |
-| `ax= ay= az= gx= gy= gz=` | Motion accel/gyro values (presence enables injected motion); `motion=rest`, `motion=off`, `msrc=all|p|l|r|lr`, `recenter=1`. |
+| `ax= ay= az= gx= gy= gz=` | Motion accel/gyro values (presence enables injected motion); `motion=rest`, `motion=off`, `msrc=all` (or `p`, `l`, `r`, `lr`), `recenter=1`. |
 | `ms=<n>` | Hold duration in milliseconds, timed from the moment the file text changes; after it elapses the injection is released automatically (until the file text changes again). |
 
 Semantics: injected controller input is used **instead of** the host gamepad only while it is non-neutral
@@ -403,7 +404,9 @@ open). Useful to page through title screens; not a general input tool.
      -WorkingDirectory 'C:\Users\DreadLord\Downloads\nexium-windows-x86_64'
    ```
 
-   `Start-Process` returns immediately (non-blocking). To also capture stdout/stderr use
+   `Start-Process` returns immediately (non-blocking). Keep the `$env:` assignments and `Start-Process`
+   in the same PowerShell command: each Windows-MCP `PowerShell` call is a new process, so the
+   variables do not persist between calls. To also capture stdout/stderr use
    `-RedirectStandardOutput`/`-RedirectStandardError` (they stay empty in normal operation).
    Windows-MCP `App(mode="launch_executable", executable=..., args=[...], cwd=...)` works too but cannot
    set environment variables — use PowerShell or a `.cmd` wrapper when you need `NEXIUM_*`.
@@ -452,7 +455,7 @@ What to expect from the NeXium window:
   dock/cards need a second click on the same item to activate). The splash is skipped by any click/key.
 - **UI-only launch path** (no CLI arg): launch `nexium.exe` → wait ~4 s (or click to skip splash) →
   click dock `Settings` twice etc.; to add our NRO folder: focus the carousel, navigate to the
-  `Add Dir` card (last card, or press End/Right until it is selected) and click/Enter twice → in the
+  `Add Dir` card (last card; press Right repeatedly or click it once, then click/Enter again) → in the
   native folder picker type the folder path into the file-name field and confirm → back in the app
   click dock `Rescan` twice → select the game card → click it again (or Enter). `Grid View` gives the
   `File > Open game...` dialog instead. The folder picker is a native Win32 dialog (UIA works there).
@@ -466,7 +469,7 @@ What to expect from the NeXium window:
 | Variable | Effect |
 |---|---|
 | `NEXIUM_DATA_ROOT` | Data root override (§4.1). |
-| `NEXIUM_LOG_LEVEL` | `error|warn|info|debug|trace`; overrides `app.json.log_level`. |
+| `NEXIUM_LOG_LEVEL` | `error`, `warn`, `info`, `debug` or `trace`; overrides `app.json.log_level`. |
 | `NEXIUM_LOG_TRACE_TARGETS` | Comma-separated module targets forced to Trace (e.g. `nexium_kernel,nexium_nvdrv`). |
 | `NEXIUM_DIAG` | Enables `svcOutputDebugString` logging and `input change` logs; any value except `lite` also defaults 14 heavy debug vars (RT stats, texture dumps, shader dumps, present keys, ...). Use `NEXIUM_DIAG=lite`. |
 | `NEXIUM_HID_INJECT`, `NEXIUM_HID_INJECT_EXCLUSIVE`, `NEXIUM_HID_TRACE`, `NEXIUM_HID_MOTION_TRACE` | Scripted input (§6.3). |
@@ -478,7 +481,7 @@ What to expect from the NeXium window:
 | `NEXIUM_CPU_CORES=4`, `NEXIUM_SINGLECORE` | Guest core count / single-core compatibility. |
 | `NEXIUM_DOCKED=0` | Handheld instead of docked. |
 | `NEXIUM_HOST_VSYNC`, `NEXIUM_VSYNC` | Host present mode / guest vsync overrides. |
-| `NEXIUM_UNLOCKED=1` | Start with the 60 Hz speed limit disabled (title shows `| Unlocked`). |
+| `NEXIUM_UNLOCKED=1` | Start with the 60 Hz speed limit disabled (title shows ` \| Unlocked`). |
 | `NEXIUM_FAST_EXIT` | Windows: default on (`TerminateProcess` after exit); `=0` disables. |
 | `NEXIUM_NO_GAMEPAD` | Skip SDL3 gamepad init. |
 | `NEXIUM_MODS_DIR` | Extra mods root (containers only). |
@@ -524,9 +527,12 @@ What to expect from the NeXium window:
 - Fastmem reserves a **1 TiB** virtual arena at startup (`fastmem: reserved 1024GB arena`, 40-bit bits)
   and the direct-mapped address window is `min(1 TiB, arena)`. Needs a 64-bit host with room for that
   VA reservation; it is not committed RAM.
-- NRO memory map: code region ≥ 256 MiB (RX + RW split), heap 1.5 GiB (reported to the guest via the
-  `OverrideHeap` env entry), main stack 16 MiB. An NRO needing more heap than the env advertises must
-  use `svcSetHeapSize`; the emulator's guest heap is capped by the arena, not by the Switch's 4 GB.
+- NRO memory map: code region ≥ 256 MiB (RX + RW split), **heap 1.5 GiB** (reported to the guest via
+  the `OverrideHeap` env entry), main stack 16 MiB. `svcSetHeapSize` only accepts 2 MiB-aligned sizes
+  below 8 GiB and rejects anything **above the 1.5 GiB heap configured at boot** with `LimitReached`
+  (`svcSetHeapSize requested 0x... > physical memory limit 0x60000000` warning in the log). There is
+  no setting or env var to raise it, so a Mono/.NET GC heap or other runtime that asks for more than
+  1.5 GiB will fail to grow (keep the AOT/runtime heap under ~1.5 GiB or allocate in chunks).
 - Host RAM/VRAM usage is dominated by GPU translation caches and texture allocations, not by the 1 TiB
   reservation.
 - Startup always initialises audio (cpal), SDL3 gamepads, egui/wgpu and the Nextendo background thread;

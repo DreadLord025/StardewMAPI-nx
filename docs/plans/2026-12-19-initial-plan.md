@@ -3,29 +3,30 @@
 Date: 2026-12-19
 Owner: Lead + parallel subagents
 
-## Phase 0 — Scaffolding (this pass)
+## Phase 0 — Scaffolding (done 2026-12-19)
 
-- [x] Clone repo, add `external/Switch-Smapi` submodule (pinned to fork commit c76f385).
+- [x] Clone repo, add `external/Switch-Smapi` submodule (pinned to fork commit c76f385; updated to 3f30b3c with multilingual README).
 - [x] Design doc (`docs/superpowers/specs/2026-12-19-stardewmapi-nx-design.md`).
-- [ ] Root build config: `global.json` (.NET 11.0.101), `.gitignore`, `src/Directory.Build.props`.
-- [ ] Solution `StardewMAPI-nx.sln` referencing all projects.
-- [ ] Research reports: NeXium usage, mono-nx AOT, MonoGame Vulkan/NVK, SMAPI AOT,
-      Switch assets/input, toolchain layout (parallel agents).
-- [ ] Core library + tests (parallel agent).
-- [ ] Analyzer library/CLI + tests (parallel agent).
-- [ ] Plugin abstractions + SwitchSmapi plugin + CLI (parallel agent).
-- [ ] Build scripts + wrappers (parallel agent).
-- [ ] Multilingual README (EN/RU/UK/ZH), architecture, third-party notices (parallel agent).
-- [ ] Integrate agents' work, build solution, run tests, fix cross-project APIs.
+- [x] Root build config: `global.json` (.NET 11.0.101), `.gitignore`, `src/Directory.Build.props`.
+- [x] Solution `StardewMAPI-nx.sln` referencing all projects.
+- [x] Research reports: NeXium usage, mono-nx AOT, MonoGame Vulkan/NVK, SMAPI AOT,
+      Switch assets/input, toolchain layout (parallel agents) — in `docs/research/`.
+- [x] Core library + tests (parallel agent) — 98 tests.
+- [x] Analyzer library/CLI + tests (parallel agent) — 11 tests.
+- [x] Plugin abstractions + SwitchSmapi plugin + CLI (parallel agent) — builds clean.
+- [x] Build scripts + wrappers (parallel agent) — `scripts/`, `tools/`, toolchain image built.
+- [x] Multilingual README (EN/RU/UK/ZH), architecture, third-party notices (parallel agent).
+- [x] Packaging library + tests (28 tests), SwitchAssets library/CLI + tests (61 tests), Patcher prototype + tests (19 tests).
+- [x] Integrate agents' work, build solution (0 warnings, 0 errors), run tests (217 passing), fix cross-project APIs.
 
 ## Phase 1 — Host builder MVP
 
-- [ ] `stardewmapi-nx doctor` covers .NET/Docker/WSL/submodule/game/emulator.
-- [ ] `game inspect` on real Steam install (report version/files).
-- [ ] `mods validate` on real mod set + dependency graph + JSON report.
-- [ ] `analyze` integrates analyzer into CLI build plan.
-- [ ] `plan`/`build --dry-run` emits build plan with plugin contributions.
-- [ ] Tests for all core flows.
+- [ ] `stardewmapi-nx doctor` covers .NET/Docker/WSL/submodule/game/emulator (done: .NET/Docker/WSL/submodule/game; emulator check pending).
+- [x] `game inspect` on real Steam install (report version/files).
+- [ ] `mods validate` on real mod set + dependency graph + JSON report (in progress: CLI integration of Core).
+- [ ] `analyze` integrates analyzer into CLI build plan (in progress).
+- [x] `plan`/`build --dry-run` emits build plan with plugin contributions.
+- [ ] Tests for all core flows (Core/Analyzer/Packaging/SwitchAssets/Patcher covered; CLI tests pending).
 
 ## Phase 2 — Runtime bring-up (Switch homebrew)
 
