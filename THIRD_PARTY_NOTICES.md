@@ -23,6 +23,7 @@ This file summarizes third-party software that is included in, consumed by, or p
 | Newtonsoft.Json | **MIT** | Used by the Switch-Smapi managed engine. Upstream: [JamesNK/Newtonsoft.Json](https://github.com/JamesNK/Newtonsoft.Json/blob/master/LICENSE.md). |
 | `native/hello/shared/` (copied from [exelix11/mono-nx](https://github.com/exelix11/mono-nx) `native/shared/`, `master` @ `285b277d`) | **MIT** — Copyright (c) 2025 exelix. Local text: [`native/hello/shared/LICENSE`](native/hello/shared/LICENSE). | Mono launcher helpers used by the Phase 2 Mono AOT hello-world NRO (`core.c/h`, `heap.c`, `io_shims.c`, `io_util.c/h`, `dl_shim.h`, `dl_shim_base.h`). See `native/hello/shared/README.md`. |
 | `native/hello/shared/third_party/ini/` ([benhoyt/inih](https://github.com/benhoyt/inih)) | **BSD-3-Clause** — Copyright (C) 2009-2020, Ben Hoyt (SPDX header in `ini.h`/`ini.c`). | INI parser dependency of the copied mono-nx launcher helpers. |
+| `src/StardewMAPI.Nx.Xnb/LzxDecoder.cs` (derived from libmspack by Stuart Caie / Ali Scissons, as used by MonoGame) | **LGPL-2.1 or MS-PL** (dual-licensed; original header retained in the file) | LZX decompression for the XNB content scanner/reader. |
 
 No Stardew Valley game files, mod binaries, console keys, or Nintendo assets are included in this repository or its submodule. The repository `.gitignore` blocks dumps, keys, and common console file formats.
 

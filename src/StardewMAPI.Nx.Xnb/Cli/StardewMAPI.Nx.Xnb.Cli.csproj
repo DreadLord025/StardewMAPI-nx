@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <RootNamespace>StardewMAPI.Nx.Xnb.Cli</RootNamespace>
+    <AssemblyName>StardewMAPI.Nx.Xnb.Cli</AssemblyName>
+    <IsPackable>false</IsPackable>
+    <Description>CLI for XNB content inventory scanning and single-file XNB inspection.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\StardewMAPI.Nx.Xnb.csproj" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <RootNamespace>StardewMAPI.Nx.Xnb</RootNamespace>
+    <AssemblyName>StardewMAPI.Nx.Xnb</AssemblyName>
+    <IsPackable>true</IsPackable>
+    <Description>XNB container reader and content-inventory scanner for StardewMAPI-nx audits: header parsing, LZX/LZ4 decompression, reader-table inspection, Texture2D headers and MGFX effect headers.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="StardewMAPI.Nx.Xnb.Tests" />
+  </ItemGroup>
+
+  <!-- The CLI lives in a nested project folder so all library code stays under
+       src/StardewMAPI.Nx.Xnb. Keep its sources and build output out of this project. -->
+  <ItemGroup>
+    <Compile Remove="Cli\**" />
+    <EmbeddedResource Remove="Cli\**" />
+    <None Remove="Cli\**" />
+    <Content Remove="Cli\**" />
+  </ItemGroup>
+
+</Project>
