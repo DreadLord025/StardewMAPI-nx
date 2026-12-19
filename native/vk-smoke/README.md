@@ -179,16 +179,20 @@ exact environment/cleanup procedure (isolated `NEXIUM_DATA_ROOT`,
 ## Switch hardware test
 
 Target used for the plan: Switch V2 (Mariko), HOS 23.6.0, UltraNX 3.1 R4.
-**First hardware run crashed and was fixed** — the original applet-exit build
+**VERIFIED PASS on Switch V2 (Mariko, HOS 23.6.0, UltraNX 3.1 R4)** — the
+fixed NRO (15,114,296 B, SHA-256 `5701cad1…1488`) launched from hbmenu (title
+takeover), cycled the solid colour for 300 frames, printed
+`[vk-smoke] PASS: 1280x720, VK_FORMAT_R8G8B8A8_UNORM, FIFO, 3 swapchain images, 300 frames presented`
+and returned cleanly to hbmenu with no error (full hardware log in
+`docs/research/vk-smoke-nro.md` §4.2).
+
+The first hardware run crashed and was fixed: the original applet-exit build
 (`9717e31d…c925`) data-aborted on Switch V2 in libnx `ConsoleSwRenderer_drawChar`
 because `smoke_write()` kept writing to `stdout` after `consoleExit(NULL)` (the
 console framebuffer was already released; NeXium tolerated it). `smoke_write()`
 now writes to the console/screen only while `g_console_active` is true and uses
 `svcOutputDebugString` + `sdmc:/vk-smoke.log` while the swapchain owns the
-`NWindow` (details and crash-report excerpt in `docs/research/vk-smoke-nro.md`
-§4.2.1). The fixed NRO (15,114,296 B, SHA-256 `5701cad1…1488`) is on the SD
-card at `/switch/StardewMAPI-nx/vk-smoke.nro` (copied via MTP, old log removed);
-**re-run on hardware pending**.
+`NWindow` (crash-report excerpt in `docs/research/vk-smoke-nro.md` §4.2.1).
 
 1. Build on the PC: `bash native/vk-smoke/build.sh`.
 2. Copy **only** `native/vk-smoke/out/vk-smoke.nro` to the SD card as

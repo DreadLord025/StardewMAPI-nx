@@ -1,7 +1,7 @@
 # Vulkan (NVK) smoke-test NRO — build, NeXium boot, hardware test (Phase 2, item 2)
 
 **Date:** 2026-12-19
-**status: NRO built, structurally verified, and booted to PASS in NeXium 0.1.0** (300 frames presented; hardware-safe applet exit, see the §4.1 update); **first hardware run on Switch V2 (Mariko, HOS 23.6.0, UltraNX 3.1 R4) crashed and was diagnosed/fixed** — see §4.2.1 (Data Abort in libnx `ConsoleSwRenderer_drawChar` because `smoke_write` kept writing to `stdout` after `consoleExit(NULL)`; `smoke_write` now gates stdout on `g_console_active`). The fixed NRO (SHA-256 `5701cad1…1488`) is on the SD card at `/switch/StardewMAPI-nx/vk-smoke.nro`; **re-run on hardware pending**.
+**status: VERIFIED on real Switch V2 hardware (Mariko, HOS 23.6.0, UltraNX 3.1 R4) and in NeXium 0.1.0** — the raw Vulkan NVK `VK_NN_vi_surface` smoke NRO presents 300 frames (1280×720, RGBA8, FIFO, 3 swapchain images), prints `PASS` and exits cleanly back to hbmenu (no error dialog); see §4.2 for the hardware log. The first hardware run crashed and was diagnosed/fixed — see §4.2.1 (Data Abort in libnx `ConsoleSwRenderer_drawChar` because `smoke_write` kept writing to `stdout` after `consoleExit(NULL)`). Current NRO SHA-256 `5701cad1…1488`.
 
 ---
 
@@ -319,13 +319,53 @@ empty `NRO\`; only the `NRO` directory mtime changed). The run itself used
 for logs, `sdmc` (including `sdmc\vk-smoke.log` and `sdmc\.mesa\...`) and
 `nand`.
 
-### 4.2 Switch hardware — pending
+### 4.2 Switch hardware — VERIFIED PASS (2026-12-19)
 
-Target per plan: **Switch V2 (Mariko), HOS 23.6.0, UltraNX 3.1 R4**.
-Status: `vk-smoke.nro` (15,114,296 B, SHA-256 `9717e31d…c925`) is already copied
-to `/switch/StardewMAPI-nx/vk-smoke.nro` via MTP (2026-12-19) — launch it from
-hbmenu in full-memory/title-takeover mode and report the result; the trace is in
-`sdmc:/vk-smoke.log` (readable over MTP).
+Target: **Switch V2 (Mariko), HOS 23.6.0, UltraNX 3.1 R4**.
+**Result: PASS.** The fixed NRO (15,114,296 B, SHA-256 `5701cad1d11e846c5aca69d63ae30751251e72a59e66c70ff9c4b31a50b71488`)
+was copied to `/switch/StardewMAPI-nx/vk-smoke.nro` via MTP, launched from hbmenu
+(title takeover) and ran to completion: the screen cycled a solid colour
+(red → green → blue, ~5 s), then the console showed `PASS` and the app returned
+cleanly to hbmenu with no error. `sdmc:/vk-smoke.log` read back over MTP (2,555 B
+without the header lines, excerpt):
+
+```text
+[vk-smoke] instance created
+[vk-smoke] nwindowGetDimensions(default NWindow) -> rc=0x00000000 1280x720
+[vk-smoke] VkSurfaceKHR created via vkCreateViSurfaceNN(default NWindow)
+[vk-smoke] physical device[0]: NVIDIA Tegra X1 (GM20B) (NVK GM20B)
+[vk-smoke]   api=1.4.354 driver=0x06802003 (26.2.3) vendor=0x10de device=0x0fe0 type=1
+[vk-smoke] selected queue family 0 (graphics + present)
+[vk-smoke] device extension VK_KHR_swapchain: present (index 71 of 172)
+[vk-smoke] device + queue created
+[vk-smoke] releasing libnx console so the WSI can own the default NWindow
+[vk-smoke] surface caps: imageCount=3..3 currentExtent=1280x720 minExtent=1x1 maxExtent=16384x16384
+[vk-smoke]   currentTransform=1 compositeAlpha=0x3 usage=0x8009f
+[vk-smoke]   surface format[0]: VK_FORMAT_R8G8B8A8_UNORM (37) colorSpace=SRGB_NONLINEAR (0)
+[vk-smoke]   surface format[1]: VK_FORMAT_B8G8R8A8_UNORM (44) colorSpace=SRGB_NONLINEAR (0)
+[vk-smoke]   present mode[0]: FIFO (2)
+[vk-smoke]   present mode[1]: IMMEDIATE (0)
+[vk-smoke] vkCreateSwapchainKHR: 1280x720 format=VK_FORMAT_R8G8B8A8_UNORM colorSpace=SRGB_NONLINEAR presentMode=FIFO minImageCount=3 usage=0x13 compositeAlpha=0x1
+[vk-smoke] swapchain created: 3 images of 1280x720
+[vk-smoke] render pass + 3 framebuffers + 3 render semaphores created
+[vk-smoke] command pool + 1 command buffer + sync objects created
+[vk-smoke] render loop: 300 frames at FIFO, PLUS exits early
+[vk-smoke] frame 1/300 presented (image 0, clear 1.00 0.25 0.25)
+[vk-smoke] frame 60/300 presented (image 1, clear 0.66 0.01 0.83)
+[vk-smoke] frame 120/300 presented (image 1, clear 0.10 0.44 0.96)
+[vk-smoke] frame 180/300 presented (image 1, clear 0.09 0.95 0.46)
+[vk-smoke] frame 240/300 presented (image 1, clear 0.64 0.84 0.01)
+[vk-smoke] frame 300/300 presented (image 1, clear 1.00 0.26 0.24)
+[vk-smoke] render loop done: 300 frames presented, 300 submissions
+[vk-smoke] cleaning up
+[vk-smoke] PASS: 1280x720, VK_FORMAT_R8G8B8A8_UNORM, FIFO, 3 swapchain images, 300 frames presented
+[vk-smoke] exiting via applet exit (ok=1)
+```
+
+The SD trace and the NRO were removed with `tools/mtp-tool` after verification
+(prompt-free MTP delete via `IFileOperation`).
+
+Steps that were used:
 
 1. Build on the PC: `bash native/vk-smoke/build.sh` (output
    `native/vk-smoke/out/vk-smoke.nro`, 15,114,296 bytes, SHA-256
@@ -369,7 +409,7 @@ hbmenu in full-memory/title-takeover mode and report the result; the trace is in
 
 ---
 
-### 4.2.1 First hardware run — crash and fix (2026-12-19)
+### 4.2.1 First hardware run — crash, diagnosis and fix (2026-12-19)
 
 The first hardware launch (`vk-smoke.nro`, SHA-256 `9717e31d…c925`) crashed on
 Switch V2 (Mariko, HOS 23.6.0, UltraNX 3.1 R4):
@@ -429,8 +469,8 @@ trace (independent of the console) keep receiving every line while the
 swapchain owns the window. Rebuilt NRO: 15,114,296 B, SHA-256
 `5701cad1d11e846c5aca69d63ae30751251e72a59e66c70ff9c4b31a50b71488`; re-verified
 in NeXium 0.1.0 (300 frames, `PASS`, `exiting via applet exit (ok=1)`), copied
-to `/switch/StardewMAPI-nx/vk-smoke.nro` via MTP (old log removed), **hardware
-re-run pending**. Note: `ConsoleSwRenderer_drawChar` also implies that any
+to `/switch/StardewMAPI-nx/vk-smoke.nro` via MTP (old log removed). **Hardware
+re-run: PASS** — see §4.2. Note: `ConsoleSwRenderer_drawChar` also implies that any
 future MonoGame DesktopVK NRO must not use the libnx console/`printf` while the
 WSI owns the `NWindow` (log to svc/nxlink socket/SD file instead).
 
