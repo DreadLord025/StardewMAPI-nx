@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <RootNamespace>StardewMAPI.Nx.Baking</RootNamespace>
+    <AssemblyName>StardewMAPI.Nx.Baking</AssemblyName>
+    <IsPackable>false</IsPackable>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Mono.Cecil" Version="0.11.6" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\StardewMAPI.Nx.Core\StardewMAPI.Nx.Core.csproj" />
+  </ItemGroup>
+
+  <!-- The CLI project lives in a nested folder so that every file created for
+       this subtask stays under src/StardewMAPI.Nx.Baking. Exclude it from the
+       library's default compile globbing. -->
+  <ItemGroup>
+    <Compile Remove="Cli\**" />
+    <EmbeddedResource Remove="Cli\**" />
+    <None Remove="Cli\**" />
+  </ItemGroup>
+
+</Project>

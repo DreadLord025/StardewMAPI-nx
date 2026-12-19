@@ -1,0 +1,41 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+    <RootNamespace>StardewMAPI.Nx.Baking.Tests</RootNamespace>
+    <AssemblyName>StardewMAPI.Nx.Baking.Tests</AssemblyName>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.13.0" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.5" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\StardewMAPI.Nx.Baking\StardewMAPI.Nx.Baking.csproj" />
+    <ProjectReference Include="..\..\src\StardewMAPI.Nx.Baking\Cli\StardewMAPI.Nx.Baking.Cli.csproj" />
+    <ProjectReference Include="Fixtures\StubSmapi\StubSmapi.csproj" />
+    <ProjectReference Include="Fixtures\FixtureModAlpha\FixtureModAlpha.csproj" />
+    <ProjectReference Include="Fixtures\FixtureModZulu\FixtureModZulu.csproj" />
+    <ProjectReference Include="Fixtures\FixtureModNoEntry\FixtureModNoEntry.csproj" />
+    <ProjectReference Include="Fixtures\FixtureModMulti\FixtureModMulti.csproj" />
+    <ProjectReference Include="Fixtures\FixtureModPrivateCtor\FixtureModPrivateCtor.csproj" />
+  </ItemGroup>
+
+  <!-- Fixture projects live under Fixtures\; they are built through the
+       ProjectReferences above and must not be compiled into the test project. -->
+  <ItemGroup>
+    <Compile Remove="Fixtures\**" />
+    <EmbeddedResource Remove="Fixtures\**" />
+    <None Remove="Fixtures\**" />
+  </ItemGroup>
+
+</Project>

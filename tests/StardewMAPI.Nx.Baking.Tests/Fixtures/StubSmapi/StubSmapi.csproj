@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Self-contained stub of the SMAPI 4.5.2 no-JIT hosting contract used only by
+       StardewMAPI.Nx.Baking.Tests. Type and member signatures mirror
+       external/Switch-Smapi/upstream/SMAPI/src/SMAPI/Hosting/IBakedModCatalog.cs,
+       SMAPI.Toolkit/Serialization/Models/Manifest*.cs and the SMAPI Mod base so the
+       generated BakedModCatalog.g.cs compiles and loads without the real game/SMAPI DLLs. -->
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>StardewModdingAPI</AssemblyName>
+    <RootNamespace>StardewModdingAPI</RootNamespace>
+    <IsPackable>false</IsPackable>
+    <Deterministic>true</Deterministic>
+    <Optimize>true</Optimize>
+  </PropertyGroup>
+
+</Project>

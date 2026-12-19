@@ -1,0 +1,265 @@
+using System.Text;
+using System.Text.Encodings.Web;
+using System.Text.Json;
+
+namespace StardewMAPI.Nx.Baking.Internal;
+
+/// <summary>Outcome of validating and normalizing a Harmony patch plan.</summary>
+/// <param name="NormalizedJson">The normalized registry-shaped JSON array (no trailing newline), or <c>null</c> when no plan was supplied or validation failed.</param>
+/// <param name="EntryCount">The number of plan entries.</param>
+/// <param name="HasPlan">Whether a plan file was supplied and validated.</param>
+/// <param name="Success">Whether validation succeeded.</param>
+internal sealed record HarmonyPlanValidationResult(string? NormalizedJson, int EntryCount, bool HasPlan, bool Success);
+
+/// <summary>
+/// Validates a Patcher v2 <c>patch-plan.json</c> against the SMAPI no-JIT <c>HarmonyPlanRegistry.LoadFromJson</c>
+/// shape and normalizes it to the registry-shaped JSON array (entries only).
+/// Accepts a top-level entry array or a plan object with an <c>entries</c> array (case-insensitive keys,
+/// PascalCase or camelCase, string or numeric enum values).
+/// </summary>
+internal static class HarmonyPlanValidator
+{
+    private static readonly JsonDocumentOptions DocumentOptions = new()
+    {
+        CommentHandling = JsonCommentHandling.Skip,
+        AllowTrailingCommas = true,
+    };
+
+    public static HarmonyPlanValidationResult Process(string? path, List<BakingDiagnostic> diagnostics)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            return new HarmonyPlanValidationResult(null, 0, HasPlan: false, Success: true);
+
+        string fullPath;
+        try
+        {
+            fullPath = Path.GetFullPath(path);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            diagnostics.Add(Error("HARMONY_PLAN_INVALID_PATH", $"Patch plan path '{path}' is invalid: {ex.Message}"));
+            return new HarmonyPlanValidationResult(null, 0, HasPlan: true, Success: false);
+        }
+
+        if (!File.Exists(fullPath))
+        {
+            diagnostics.Add(Error("HARMONY_PLAN_NOT_FOUND", $"Patch plan file was not found at '{fullPath}'."));
+            return new HarmonyPlanValidationResult(null, 0, HasPlan: true, Success: false);
+        }
+
+        string json;
+        try
+        {
+            json = File.ReadAllText(fullPath);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
+        {
+            diagnostics.Add(Error("HARMONY_PLAN_READ_FAILED", $"Could not read patch plan '{fullPath}': {ex.Message}"));
+            return new HarmonyPlanValidationResult(null, 0, HasPlan: true, Success: false);
+        }
+
+        return Validate(json, diagnostics);
+    }
+
+    public static HarmonyPlanValidationResult Validate(string json, List<BakingDiagnostic> diagnostics)
+    {
+        ArgumentNullException.ThrowIfNull(diagnostics);
+
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            diagnostics.Add(Error("HARMONY_PLAN_INVALID", "Patch plan JSON is empty."));
+            return new HarmonyPlanValidationResult(null, 0, HasPlan: true, Success: false);
+        }
+
+        JsonDocument document;
+        try
+        {
+            document = JsonDocument.Parse(json, DocumentOptions);
+        }
+        catch (JsonException ex)
+        {
+            diagnostics.Add(Error("HARMONY_PLAN_INVALID", $"Patch plan is not valid JSON: {ex.Message}"));
+            return new HarmonyPlanValidationResult(null, 0, HasPlan: true, Success: false);
+        }
+
+        using (document)
+        {
+            JsonElement root = document.RootElement;
+            JsonElement entries;
+            if (root.ValueKind == JsonValueKind.Array)
+            {
+                entries = root;
+            }
+            else if (root.ValueKind == JsonValueKind.Object)
+            {
+                if (!TryGetPropertyIgnoreCase(root, "entries", out entries) || entries.ValueKind != JsonValueKind.Array)
+                {
+                    diagnostics.Add(Error(
+                        "HARMONY_PLAN_INVALID",
+                        "Patch plan must be a JSON array of entries or an object with an 'entries' array."));
+                    return new HarmonyPlanValidationResult(null, 0, HasPlan: true, Success: false);
+                }
+            }
+            else
+            {
+                diagnostics.Add(Error(
+                    "HARMONY_PLAN_INVALID",
+                    "Patch plan root must be a JSON array of entries or an object with an 'entries' array."));
+                return new HarmonyPlanValidationResult(null, 0, HasPlan: true, Success: false);
+            }
+
+            int index = 0;
+            foreach (JsonElement entry in entries.EnumerateArray())
+            {
+                ValidateEntry(entry, index, diagnostics);
+                index++;
+            }
+
+            if (index > 0 && diagnostics.Any(diagnostic => diagnostic.Severity == BakingSeverity.Error && diagnostic.Code == "HARMONY_PLAN_INVALID"))
+                return new HarmonyPlanValidationResult(null, index, HasPlan: true, Success: false);
+
+            if (HasPlanErrors(diagnostics))
+                return new HarmonyPlanValidationResult(null, index, HasPlan: true, Success: false);
+
+            string normalized = Normalize(entries);
+            return new HarmonyPlanValidationResult(normalized, index, HasPlan: true, Success: true);
+        }
+    }
+
+    private static bool HasPlanErrors(List<BakingDiagnostic> diagnostics)
+        => diagnostics.Any(diagnostic =>
+            diagnostic.Severity == BakingSeverity.Error
+            && diagnostic.Code.StartsWith("HARMONY_PLAN_", StringComparison.Ordinal));
+
+    private static void ValidateEntry(JsonElement entry, int index, List<BakingDiagnostic> diagnostics)
+    {
+        if (entry.ValueKind != JsonValueKind.Object)
+        {
+            diagnostics.Add(Error("HARMONY_PLAN_INVALID", $"Patch plan entry[{index}] must be a JSON object."));
+            return;
+        }
+
+        foreach (JsonProperty property in entry.EnumerateObject())
+        {
+            string name = property.Name;
+            JsonElement value = property.Value;
+
+            if (name.Equals("modId", StringComparison.OrdinalIgnoreCase)
+                || name.Equals("owner", StringComparison.OrdinalIgnoreCase)
+                || name.Equals("target", StringComparison.OrdinalIgnoreCase)
+                || name.Equals("targetAssembly", StringComparison.OrdinalIgnoreCase)
+                || name.Equals("patchMethod", StringComparison.OrdinalIgnoreCase)
+                || name.Equals("category", StringComparison.OrdinalIgnoreCase)
+                || name.Equals("discovery", StringComparison.OrdinalIgnoreCase)
+                || name.Equals("reason", StringComparison.OrdinalIgnoreCase))
+            {
+                if (value.ValueKind is not (JsonValueKind.String or JsonValueKind.Null))
+                    diagnostics.Add(Error("HARMONY_PLAN_INVALID", $"Patch plan entry[{index}].{name} must be a string."));
+            }
+            else if (name.Equals("kind", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!IsValidKind(value))
+                {
+                    diagnostics.Add(Error(
+                        "HARMONY_PLAN_INVALID",
+                        $"Patch plan entry[{index}].kind must be prefix, postfix, transpiler or finalizer (string or 0-3)."));
+                }
+            }
+            else if (name.Equals("status", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!IsValidStatus(value))
+                {
+                    diagnostics.Add(Error(
+                        "HARMONY_PLAN_INVALID",
+                        $"Patch plan entry[{index}].status must be applied, skipped or unsupported (string or 0-2)."));
+                }
+            }
+            else if (name.Equals("priority", StringComparison.OrdinalIgnoreCase))
+            {
+                if (value.ValueKind != JsonValueKind.Number || !value.TryGetInt32(out _))
+                    diagnostics.Add(Error("HARMONY_PLAN_INVALID", $"Patch plan entry[{index}].priority must be an integer."));
+            }
+            else if (name.Equals("before", StringComparison.OrdinalIgnoreCase) || name.Equals("after", StringComparison.OrdinalIgnoreCase))
+            {
+                if (value.ValueKind != JsonValueKind.Array || value.EnumerateArray().Any(item => item.ValueKind != JsonValueKind.String))
+                    diagnostics.Add(Error("HARMONY_PLAN_INVALID", $"Patch plan entry[{index}].{name} must be an array of strings."));
+            }
+
+            // Unknown fields (including Patcher diagnostic fields such as targetType/targetMethod/arguments) are ignored,
+            // matching HarmonyPlanRegistry's Json.NET behavior.
+        }
+    }
+
+    private static bool IsValidKind(JsonElement value)
+    {
+        if (value.ValueKind == JsonValueKind.String)
+        {
+            string? text = value.GetString();
+            return text is not null
+                && (text.Equals("prefix", StringComparison.OrdinalIgnoreCase)
+                    || text.Equals("postfix", StringComparison.OrdinalIgnoreCase)
+                    || text.Equals("transpiler", StringComparison.OrdinalIgnoreCase)
+                    || text.Equals("finalizer", StringComparison.OrdinalIgnoreCase));
+        }
+
+        return value.ValueKind == JsonValueKind.Number
+            && value.TryGetInt32(out int number)
+            && number is >= 0 and <= 3;
+    }
+
+    private static bool IsValidStatus(JsonElement value)
+    {
+        if (value.ValueKind == JsonValueKind.String)
+        {
+            string? text = value.GetString();
+            return text is not null
+                && (text.Equals("applied", StringComparison.OrdinalIgnoreCase)
+                    || text.Equals("skipped", StringComparison.OrdinalIgnoreCase)
+                    || text.Equals("unsupported", StringComparison.OrdinalIgnoreCase));
+        }
+
+        return value.ValueKind == JsonValueKind.Number
+            && value.TryGetInt32(out int number)
+            && number is >= 0 and <= 2;
+    }
+
+    private static string Normalize(JsonElement entries)
+    {
+        using var stream = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(stream, new JsonWriterOptions
+        {
+            Indented = true,
+            Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+        }))
+        {
+            writer.WriteStartArray();
+            foreach (JsonElement entry in entries.EnumerateArray())
+                entry.WriteTo(writer);
+            writer.WriteEndArray();
+        }
+
+        return Encoding.UTF8.GetString(stream.ToArray()).Replace("\r\n", "\n", StringComparison.Ordinal);
+    }
+
+    private static bool TryGetPropertyIgnoreCase(JsonElement obj, string name, out JsonElement value)
+    {
+        foreach (JsonProperty property in obj.EnumerateObject())
+        {
+            if (property.Name.Equals(name, StringComparison.OrdinalIgnoreCase))
+            {
+                value = property.Value;
+                return true;
+            }
+        }
+
+        value = default;
+        return false;
+    }
+
+    private static BakingDiagnostic Error(string code, string message) => new()
+    {
+        Severity = BakingSeverity.Error,
+        Code = code,
+        Message = message,
+    };
+}
