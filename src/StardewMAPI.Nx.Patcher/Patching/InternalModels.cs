@@ -46,6 +46,8 @@ internal enum InjectionParameterKind
     Result,
     Field,
     Argument,
+    State,
+    Exception,
 }
 
 /// <summary>How one patch-method parameter is supplied at the injection site.</summary>
@@ -61,7 +63,7 @@ internal sealed class ParameterBinding
     public FieldDefinition? Field { get; init; }
 }
 
-/// <summary>Validated injection plan for one prefix or postfix patch.</summary>
+/// <summary>Validated injection plan for one prefix, postfix or finalizer patch.</summary>
 internal sealed class PatchInjectionPlan
 {
     public required ResolvedPatch Resolved { get; init; }
@@ -70,5 +72,35 @@ internal sealed class PatchInjectionPlan
 
     public required bool UsesResult { get; init; }
 
+    /// <summary>True when the patch declares a <c>__state</c> parameter.</summary>
+    public bool UsesState { get; init; }
+
+    /// <summary>True when the patch declares an <c>__exception</c> parameter (finalizers only).</summary>
+    public bool UsesException { get; init; }
+
+    /// <summary>True when a finalizer returns <see cref="System.Exception"/> instead of <c>void</c>.</summary>
+    public bool FinalizerReturnsException { get; init; }
+
+    /// <summary>True when a finalizer declares <c>ref Exception __exception</c>.</summary>
+    public bool FinalizerHasByRefException { get; init; }
+
+    /// <summary>Type of the <c>__state</c> parameter as declared by the patch (may be a byref type).</summary>
+    public TypeReference? StateParameterType { get; init; }
+
+    /// <summary>Element type of the <c>__state</c> parameter (byref stripped).</summary>
+    public TypeReference? StateElementType { get; init; }
+
+    /// <summary>True when the patch declares <c>__state</c> as <c>ref</c>/<c>out</c>.</summary>
+    public bool StateIsByReference { get; init; }
+
     public required List<ParameterBinding> Bindings { get; init; }
+}
+
+/// <summary>A patch rejected because its <c>__state</c> type is incompatible with the target method's state type.</summary>
+internal sealed record StateRejection(PatchInjectionPlan Plan, string Reason);
+
+/// <summary>Result of resolving a single <c>__state</c> local type for one target method.</summary>
+internal sealed record StateResolution(TypeReference? StateType, IReadOnlyList<StateRejection> Rejections)
+{
+    public static StateResolution None { get; } = new(null, []);
 }

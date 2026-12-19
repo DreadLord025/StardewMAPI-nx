@@ -1,0 +1,180 @@
+namespace StardewMAPI.Nx.Patcher;
+
+/// <summary>
+/// Converts scanner results or patch application reports into the offline Harmony
+/// patch plan shape consumed by SMAPI no-JIT <c>HarmonyPlanRegistry</c>.
+/// </summary>
+public static class HarmonyPlanBuilder
+{
+    /// <summary>
+    /// Builds a plan from scan results (no target assemblies are resolved or patched).
+    /// Attribute patches which cannot be supported offline are marked
+    /// <see cref="HarmonyPlanPatchStatus.Unsupported"/>; the remaining patches are
+    /// marked <see cref="HarmonyPlanPatchStatus.Skipped"/> because scan-only output
+    /// cannot claim they were applied. Dynamic Harmony calls are listed separately.
+    /// </summary>
+    /// <param name="scan">Scan results produced by <see cref="HarmonyScanner"/>.</param>
+    /// <param name="modIdResolver">
+    /// Optional mapping from source assembly simple name to mod manifest UniqueID;
+    /// when omitted (or returning null/blank) the assembly name is used.
+    /// </param>
+    public static HarmonyPatchPlan FromScan(PatchScanResult scan, Func<string, string>? modIdResolver = null)
+    {
+        ArgumentNullException.ThrowIfNull(scan);
+
+        var entries = new List<HarmonyPatchPlanEntry>();
+        var dynamicCalls = new List<HarmonyPlanDynamicCall>();
+        foreach (var assembly in scan.Assemblies)
+        {
+            foreach (var patch in assembly.Patches)
+            {
+                var (status, reason) = ClassifyScanOnly(patch);
+                entries.Add(BuildEntry(patch, status, reason, resolvedTarget: null, modIdResolver));
+            }
+
+            foreach (var call in assembly.DynamicCalls)
+            {
+                dynamicCalls.Add(ToDynamicCall(call, modIdResolver));
+            }
+        }
+
+        return new HarmonyPatchPlan
+        {
+            Entries = entries,
+            DynamicCalls = dynamicCalls,
+        };
+    }
+
+    /// <summary>
+    /// Builds a plan from an application report, so each attribute patch carries the
+    /// derived <see cref="HarmonyPlanPatchStatus"/> (applied, skipped or unsupported),
+    /// resolved target signature and reason.
+    /// </summary>
+    /// <param name="report">Report produced by <see cref="PatchApplier.Apply"/>.</param>
+    /// <param name="modIdResolver">
+    /// Optional mapping from source assembly simple name to mod manifest UniqueID;
+    /// when omitted (or returning null/blank) the assembly name is used.
+    /// </param>
+    public static HarmonyPatchPlan FromReport(PatchApplicationReport report, Func<string, string>? modIdResolver = null)
+    {
+        ArgumentNullException.ThrowIfNull(report);
+
+        var entries = new List<HarmonyPatchPlanEntry>();
+        foreach (var entry in report.Applied)
+        {
+            entries.Add(BuildEntry(entry.Patch, HarmonyPlanPatchStatus.Applied, reason: null, entry.ResolvedTargetMethod, modIdResolver));
+        }
+
+        foreach (var entry in report.Skipped)
+        {
+            entries.Add(BuildEntry(entry.Patch, HarmonyPlanPatchStatus.Skipped, entry.Reason, entry.ResolvedTargetMethod, modIdResolver));
+        }
+
+        foreach (var entry in report.Unsupported)
+        {
+            entries.Add(BuildEntry(entry.Patch, HarmonyPlanPatchStatus.Unsupported, entry.Reason, entry.ResolvedTargetMethod, modIdResolver));
+        }
+
+        var dynamicCalls = report.DynamicCalls
+            .Select(call => ToDynamicCall(call, modIdResolver))
+            .ToList();
+
+        return new HarmonyPatchPlan
+        {
+            Entries = entries,
+            DynamicCalls = dynamicCalls,
+        };
+    }
+
+    private static (HarmonyPlanPatchStatus Status, string? Reason) ClassifyScanOnly(HarmonyPatchInfo info)
+    {
+        return info switch
+        {
+            { PatchKind: PatchKind.Transpiler } =>
+                (HarmonyPlanPatchStatus.Unsupported, "transpiler patches are not supported by the offline patcher"),
+            { PatchMethodIsStatic: false } =>
+                (HarmonyPlanPatchStatus.Unsupported, "instance patch methods are not supported (patch method must be static)"),
+            { PatchKind: PatchKind.Prefix, PatchReturnType: not ("System.Void" or "System.Boolean") } =>
+                (HarmonyPlanPatchStatus.Unsupported, $"prefix return type '{info.PatchReturnType}' is not supported (expected void or bool)"),
+            { PatchKind: PatchKind.Postfix, PatchReturnType: not "System.Void" } =>
+                (HarmonyPlanPatchStatus.Unsupported, $"postfix return type '{info.PatchReturnType}' is not supported (expected void)"),
+            { PatchKind: PatchKind.Finalizer, PatchReturnType: not ("System.Void" or "System.Exception") } =>
+                (HarmonyPlanPatchStatus.Unsupported, $"finalizer return type '{info.PatchReturnType}' is not supported (expected void or System.Exception)"),
+            _ => (HarmonyPlanPatchStatus.Skipped, "not applied: plan built from scan results only; build the plan from a patch application report to record applied patches"),
+        };
+    }
+
+    private static HarmonyPatchPlanEntry BuildEntry(
+        HarmonyPatchInfo info,
+        HarmonyPlanPatchStatus status,
+        string? reason,
+        string? resolvedTarget,
+        Func<string, string>? modIdResolver)
+    {
+        var modId = ResolveModId(info.SourceAssembly, modIdResolver);
+        return new HarmonyPatchPlanEntry
+        {
+            ModId = modId,
+            Owner = modId,
+            Target = resolvedTarget ?? FormatScanTarget(info),
+            TargetAssembly = info.TargetAssembly,
+            Kind = MapKind(info.PatchKind),
+            PatchMethod = $"{info.SourceType}:{info.SourceMethod}",
+            Priority = info.Priority,
+            Category = info.Category,
+            Discovery = "attribute",
+            Status = status,
+            Reason = string.IsNullOrWhiteSpace(reason) ? null : reason,
+            TargetType = info.TargetTypeName,
+            TargetMethod = FormatTargetMethodName(info),
+            TargetParameters = [.. info.TargetParameterTypes],
+            Arguments = [.. info.ParameterNames],
+        };
+    }
+
+    private static HarmonyPlanDynamicCall ToDynamicCall(HarmonyDynamicCallInfo call, Func<string, string>? modIdResolver) => new()
+    {
+        ModId = ResolveModId(call.SourceAssembly, modIdResolver),
+        SourceType = call.SourceType,
+        SourceMethod = call.SourceMethod,
+        Api = call.Api,
+        TargetHint = call.TargetHint,
+        Status = HarmonyPlanPatchStatus.Unsupported,
+        Reason = call.Reason,
+    };
+
+    private static string ResolveModId(string sourceAssembly, Func<string, string>? resolver)
+    {
+        if (resolver is not null)
+        {
+            var resolved = resolver(sourceAssembly);
+            if (!string.IsNullOrWhiteSpace(resolved))
+            {
+                return resolved;
+            }
+        }
+
+        return sourceAssembly;
+    }
+
+    private static HarmonyPlanPatchKind MapKind(PatchKind kind) => kind switch
+    {
+        PatchKind.Prefix => HarmonyPlanPatchKind.Prefix,
+        PatchKind.Postfix => HarmonyPlanPatchKind.Postfix,
+        PatchKind.Transpiler => HarmonyPlanPatchKind.Transpiler,
+        PatchKind.Finalizer => HarmonyPlanPatchKind.Finalizer,
+        _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "Unknown patch kind."),
+    };
+
+    private static string FormatTargetMethodName(HarmonyPatchInfo info) => info.TargetMethodType switch
+    {
+        "Getter" => "get_" + (info.TargetMethodName ?? info.SourceMethod),
+        "Setter" => "set_" + (info.TargetMethodName ?? info.SourceMethod),
+        "Constructor" => ".ctor",
+        "StaticConstructor" => ".cctor",
+        _ => info.TargetMethodName ?? info.SourceMethod,
+    };
+
+    private static string FormatScanTarget(HarmonyPatchInfo info) =>
+        $"{info.TargetTypeName ?? ""}::{FormatTargetMethodName(info)}({string.Join(",", info.TargetParameterTypes)})";
+}

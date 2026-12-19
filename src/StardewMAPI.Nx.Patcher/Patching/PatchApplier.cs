@@ -314,14 +314,11 @@ public sealed class PatchApplier
                 case PatchKind.Transpiler:
                     reason = "transpiler patches are not supported by the offline patcher prototype (transpiler IL execution is unavailable)";
                     return false;
-                case PatchKind.Finalizer:
-                    reason = "finalizer patches are not supported by the offline patcher prototype";
-                    return false;
             }
 
             if (!method.IsStatic)
             {
-                reason = "instance patch methods are not supported (patch method must be static)";
+                reason = "instance patch methods are not supported (the offline patcher only supports static patch methods; Harmony instantiates non-static patch classes at runtime)";
                 return false;
             }
 
@@ -343,6 +340,13 @@ public sealed class PatchApplier
             else if (info.PatchKind == PatchKind.Postfix && returnType != "System.Void")
             {
                 reason = $"postfix return type '{returnType}' is not supported (expected void)";
+                return false;
+            }
+            else if (info.PatchKind == PatchKind.Finalizer &&
+                     returnType != "System.Void" &&
+                     returnType != "System.Exception")
+            {
+                reason = $"finalizer return type '{returnType}' is not supported (expected void or System.Exception)";
                 return false;
             }
 
@@ -739,19 +743,46 @@ public sealed class PatchApplier
             }
 
             plans.Sort(ComparePlans);
-            var prefixPlans = plans
-                .Where(p => p.Plan.Resolved.Info.PatchKind == PatchKind.Prefix)
-                .Select(p => p.Plan)
+            var sortedPlans = plans.Select(p => p.Plan).ToList();
+            var stateResolution = MethodInjector.ResolveState(sortedPlans);
+            var rejected = stateResolution.Rejections
+                .Select(r => r.Plan)
+                .ToHashSet();
+
+            foreach (var rejection in stateResolution.Rejections)
+            {
+                var rejectedEntry = rejection.Plan.Resolved.Entry;
+                rejectedEntry.Reason = rejection.Reason;
+                rejectedEntry.OutputAssemblyPath = null;
+                _report.Unsupported.Add(rejectedEntry);
+            }
+
+            var activePlans = sortedPlans.Where(p => !rejected.Contains(p)).ToList();
+            if (activePlans.Count == 0)
+            {
+                return;
+            }
+
+            var prefixPlans = activePlans
+                .Where(p => p.Resolved.Info.PatchKind == PatchKind.Prefix)
                 .ToList();
-            var postfixPlans = plans
-                .Where(p => p.Plan.Resolved.Info.PatchKind == PatchKind.Postfix)
-                .Select(p => p.Plan)
+            var postfixPlans = activePlans
+                .Where(p => p.Resolved.Info.PatchKind == PatchKind.Postfix)
+                .ToList();
+            var finalizerPlans = activePlans
+                .Where(p => p.Resolved.Info.PatchKind == PatchKind.Finalizer)
                 .ToList();
 
             int returnPoints;
             try
             {
-                returnPoints = MethodInjector.Emit(method, context.Module!, prefixPlans, postfixPlans);
+                returnPoints = MethodInjector.Emit(
+                    method,
+                    context.Module!,
+                    prefixPlans,
+                    postfixPlans,
+                    finalizerPlans,
+                    stateResolution.StateType);
             }
             catch (Exception ex)
             {
@@ -761,6 +792,11 @@ public sealed class PatchApplier
                 foreach (var item in plans)
                 {
                     var entry = item.Resolved.Entry;
+                    if (rejected.Contains(item.Plan))
+                    {
+                        continue;
+                    }
+
                     entry.Reason = $"application failed; target assembly was not written: {ex.Message}";
                     entry.OutputAssemblyPath = null;
                     _report.Skipped.Add(entry);
@@ -769,21 +805,20 @@ public sealed class PatchApplier
                 return;
             }
 
-            foreach (var item in plans)
+            foreach (var plan in activePlans)
             {
-                var resolved = item.Resolved;
+                var resolved = plan.Resolved;
                 var entry = resolved.Entry;
                 entry.OutputAssemblyPath = context.OutputPath;
-                if (resolved.Info.PatchKind == PatchKind.Prefix)
+                entry.Reason = resolved.Info.PatchKind switch
                 {
-                    entry.Reason = item.Plan.PrefixReturnsBool
+                    PatchKind.Prefix => plan.PrefixReturnsBool
                         ? "prefix injected at method entry (bool guard skips original when false)"
-                        : "prefix injected at method entry";
-                }
-                else
-                {
-                    entry.Reason = $"postfix injected at {returnPoints} return point(s)";
-                }
+                        : "prefix injected at method entry",
+                    PatchKind.Postfix => $"postfix injected at {returnPoints} return point(s)",
+                    PatchKind.Finalizer => "finalizer injected (target body wrapped in try/catch; exception replacement/suppression)",
+                    _ => entry.Reason,
+                };
 
                 context.AppliedEntries.Add(entry);
                 context.Dirty = true;

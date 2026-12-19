@@ -42,7 +42,8 @@ Owner: Lead + parallel subagents
 ## Phase 3 — SMAPI offline baking
 
 - [x] SMAPI 4.5.2 no-JIT engine slice (branch `nojit/switch-aot`, merged to fork `main` as `076ffda`): `IPlatformHost`, `IBakedModCatalog`/`EmbeddedEntry.Run`, `SMAPI_NO_JIT` build mode (dynamic code paths compiled out), `HarmonyPlanRegistry`, AOT-safe `RawLoad`/`ApplyEditors`; host build + IL scan + 70-check contract probe (`docs/research/smapi-nojit-implementation.md`).
-- [ ] Stub `0Harmony` facade + offline Harmony applier (attributes, PatchAll, manual Patch analysis; transpilers/finalizers beyond the static prefix/postfix prototype).
+- [x] Offline Harmony scanner/applier v2 (`StardewMAPI.Nx.Patcher`): prefix/postfix, `__state`, finalizers, `ref`/`out` args, `__instance`/`__result`/`__N`/`___field`, dynamic-call detection, `plan` export (`patch-plan.json`) verified against SMAPI `HarmonyPlanRegistry.LoadFromJson` (25 tests).
+- [ ] Stub `0Harmony` facade (in progress) + transpiler/dynamic-Harmony support + instance patches/EH targets.
 - [x] Offline game IL patches via `StardewMAPI.Nx.GamePatcher` — 8 passes (`disable-local-multiplayer-init`, `disable-deepcloner`, `disable-keyboard-dispatcher`, `disable-process-kill`, `stub-sdk`, `disable-clipboard`, `switch-controller-glyphs`, `noop-screenshot`) applied and IL-verified on the real 1.6.15.24356 `Stardew Valley.dll` (55 tests; `docs/research/game-patcher.md`). Remaining AOT blockers (Newtonsoft, XmlSerializer, `MakeGenericMethod`, LZ4, native stubs) tracked in that report.
 - [ ] Analyzer compatibility gates + user report.
 - [ ] Trivial test mod baked and running (Entry + event + config).

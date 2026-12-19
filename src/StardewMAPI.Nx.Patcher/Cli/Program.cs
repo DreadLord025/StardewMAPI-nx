@@ -6,6 +6,7 @@ namespace StardewMAPI.Nx.Patcher.Cli;
 /// Command line front-end for the offline Harmony patch scanner/applier prototype.
 /// <code>
 /// scan &lt;mod.dll...&gt; [--json &lt;out.json&gt;]
+/// plan &lt;mod.dll...&gt; [--json &lt;out.json&gt;] [--full-json &lt;out.json&gt;]
 /// apply --mod &lt;dll...&gt; --target-dir &lt;dir&gt; --output-dir &lt;dir&gt; [--report &lt;out.json&gt;]
 /// </code>
 /// </summary>
@@ -34,6 +35,7 @@ public static class Program
             return args[0] switch
             {
                 "scan" => RunScan(args[1..]),
+                "plan" => RunPlan(args[1..]),
                 "apply" => RunApply(args[1..]),
                 _ => UsageError($"Unknown command '{args[0]}'."),
             };
@@ -98,6 +100,90 @@ public static class Program
             PatcherJson.WriteFile(jsonPath, result);
             Console.WriteLine($"Scanned {result.Assemblies.Count} assembly(ies): {result.PatchCount} attribute patch(es), {result.DynamicCallCount} dynamic Harmony call(s).");
             Console.WriteLine($"JSON: {Path.GetFullPath(jsonPath)}");
+        }
+
+        return ExitSuccess;
+    }
+
+    private static int RunPlan(string[] args)
+    {
+        var modPaths = new List<string>();
+        string? jsonPath = null;
+        string? fullJsonPath = null;
+
+        for (int i = 0; i < args.Length; i++)
+        {
+            string arg = args[i];
+            if (arg is "--json" or "-o")
+            {
+                if (!TryReadOptionValue(args, ref i, arg, out string? value))
+                {
+                    return ExitUsage;
+                }
+
+                jsonPath = value;
+            }
+            else if (arg.StartsWith("--json=", StringComparison.Ordinal))
+            {
+                jsonPath = arg["--json=".Length..];
+            }
+            else if (arg == "--full-json")
+            {
+                if (!TryReadOptionValue(args, ref i, arg, out string? value))
+                {
+                    return ExitUsage;
+                }
+
+                fullJsonPath = value;
+            }
+            else if (arg.StartsWith("--full-json=", StringComparison.Ordinal))
+            {
+                fullJsonPath = arg["--full-json=".Length..];
+            }
+            else if (arg.StartsWith('-'))
+            {
+                return UsageError($"Unknown option '{arg}' for plan.");
+            }
+            else
+            {
+                modPaths.Add(arg);
+            }
+        }
+
+        if (modPaths.Count == 0)
+        {
+            return UsageError("plan requires at least one mod assembly path.");
+        }
+
+        if (jsonPath is not null && string.IsNullOrWhiteSpace(jsonPath))
+        {
+            return UsageError("--json requires a non-empty path.");
+        }
+
+        if (fullJsonPath is not null && string.IsNullOrWhiteSpace(fullJsonPath))
+        {
+            return UsageError("--full-json requires a non-empty path.");
+        }
+
+        var scanner = new HarmonyScanner();
+        var scan = scanner.Scan(modPaths);
+        var plan = HarmonyPlanBuilder.FromScan(scan);
+
+        if (jsonPath is null)
+        {
+            Console.WriteLine(HarmonyPlanJson.SerializeRegistry(plan));
+        }
+        else
+        {
+            HarmonyPlanJson.WriteRegistryFile(jsonPath, plan);
+            Console.WriteLine($"Planned {plan.Entries.Count} attribute patch(es) (applied: {plan.Entries.Count(e => e.Status == HarmonyPlanPatchStatus.Applied)}, skipped: {plan.Entries.Count(e => e.Status == HarmonyPlanPatchStatus.Skipped)}, unsupported: {plan.Entries.Count(e => e.Status == HarmonyPlanPatchStatus.Unsupported)}), {plan.DynamicCalls.Count} dynamic Harmony call(s) (unsupported/not planned).");
+            Console.WriteLine($"Plan JSON: {Path.GetFullPath(jsonPath)}");
+        }
+
+        if (fullJsonPath is not null)
+        {
+            HarmonyPlanJson.WritePlanFile(fullJsonPath, plan);
+            Console.WriteLine($"Full plan JSON: {Path.GetFullPath(fullJsonPath)}");
         }
 
         return ExitSuccess;
@@ -266,8 +352,13 @@ public static class Program
         writer.WriteLine("  StardewMAPI.Nx.Patcher.Cli scan <mod.dll...> [--json <out.json>]");
         writer.WriteLine("      Scan mod assemblies for Harmony attribute patches and dynamic Harmony calls.");
         writer.WriteLine();
+        writer.WriteLine("  StardewMAPI.Nx.Patcher.Cli plan <mod.dll...> [--json <out.json>] [--full-json <out.json>]");
+        writer.WriteLine("      Export the scan result as a HarmonyPlanRegistry-compatible patch-plan JSON array");
+        writer.WriteLine("      (written to --json, or stdout when omitted). --full-json also writes the full plan");
+        writer.WriteLine("      object including the unsupported dynamic Harmony call list.");
+        writer.WriteLine();
         writer.WriteLine("  StardewMAPI.Nx.Patcher.Cli apply --mod <dll...> --target-dir <dir> --output-dir <dir> [--report <out.json>]");
-        writer.WriteLine("      Apply supported static prefix/postfix patches to target assemblies and write patched copies");
+        writer.WriteLine("      Apply supported static prefix/postfix/finalizer patches to target assemblies and write patched copies");
         writer.WriteLine("      plus a JSON report (defaults to <output-dir>/patch-application-report.json).");
         writer.WriteLine();
         writer.WriteLine("Exit codes: 0 success, 1 errors/IO failure, 2 usage error.");

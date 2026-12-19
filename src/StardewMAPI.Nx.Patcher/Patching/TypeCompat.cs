@@ -98,7 +98,13 @@ internal static class TypeCompat
             return IsSameType(targetParameterType, patchParameterType);
         }
 
-        if (patchParameterType is ByReferenceType or PointerType or FunctionPointerType)
+        if (patchParameterType is ByReferenceType patchByRefOnValue)
+        {
+            // ref/out binding for a by-value target parameter: the patch receives the address of the argument slot.
+            return IsSameType(targetParameterType, patchByRefOnValue.ElementType);
+        }
+
+        if (patchParameterType is PointerType or FunctionPointerType)
         {
             return false;
         }

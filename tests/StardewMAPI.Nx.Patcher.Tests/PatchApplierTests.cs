@@ -56,9 +56,9 @@ public sealed class PatchApplierTests
         var report = fixture.Report;
 
         Assert.That(report.Errors, Is.Empty);
-        Assert.That(report.AppliedCount, Is.EqualTo(12));
+        Assert.That(report.AppliedCount, Is.EqualTo(36));
         Assert.That(report.SkippedCount, Is.EqualTo(3));
-        Assert.That(report.UnsupportedCount, Is.EqualTo(5));
+        Assert.That(report.UnsupportedCount, Is.EqualTo(7));
         Assert.That(report.DynamicCalls, Has.Count.EqualTo(3));
         Assert.That(report.TargetAssembliesWritten, Is.EqualTo(new[] { Path.GetFullPath(fixture.OutputAssemblyPath) }));
         Assert.That(File.Exists(fixture.OutputAssemblyPath), Is.True);
@@ -78,6 +78,30 @@ public sealed class PatchApplierTests
             "FixtureMod.MethodLevelPatch",
             "FixtureMod.NotifyPostfixPatch",
             "FixtureMod.TotalGetterPostfixPatch",
+            "FixtureMod.NegateFinalizerPatch",
+            "FixtureMod.NegateStatePrefixPatch",
+            "FixtureMod.StateHighPriorityPrefix",
+            "FixtureMod.StateLowPriorityPrefix",
+            "FixtureMod.StateReadPrefix",
+            "FixtureMod.StatePostfix",
+            "FixtureMod.StateSkipPrefix",
+            "FixtureMod.StateSkipPostfix",
+            "FixtureMod.StateMismatchPrefix",
+            "FixtureMod.RefArgPrefix",
+            "FixtureMod.RefParamPrefix",
+            "FixtureMod.MultipleAttributePostfix",
+            "FixtureMod.FinalizerSwallowPatch",
+            "FixtureMod.FinalizerReplacePatch",
+            "FixtureMod.FinalizerVoidPatch",
+            "FixtureMod.FinalizerStatePrefix",
+            "FixtureMod.FinalizerStatePatch",
+            "FixtureMod.FinalizerSuccessPostfix",
+            "FixtureMod.FinalizerSuccessPatch",
+            "FixtureMod.FinalizerPassthroughPatch",
+            "FixtureMod.FinalizerRefExceptionPatch",
+            "FixtureMod.FinalizerChainHighPriority",
+            "FixtureMod.FinalizerChainLowPriority",
+            "FixtureMod.FinalizerOnBranchPatch",
         }));
 
         var addPrefix = report.Applied.Single(e => e.Patch.SourceType == "FixtureMod.AddPrefixPatch");
@@ -101,10 +125,20 @@ public sealed class PatchApplierTests
 
         var unsupported = report.Unsupported.ToDictionary(e => e.Patch.SourceType, e => e.Reason, StringComparer.Ordinal);
         Assert.That(unsupported["FixtureMod.SubtractTranspilerPatch"], Does.Contain("transpiler").IgnoreCase);
-        Assert.That(unsupported["FixtureMod.NegateFinalizerPatch"], Does.Contain("finalizer").IgnoreCase);
         Assert.That(unsupported["FixtureMod.NegateInstancePrefixPatch"], Does.Contain("instance").IgnoreCase);
-        Assert.That(unsupported["FixtureMod.NegateStatePrefixPatch"], Does.Contain("__state"));
         Assert.That(unsupported["FixtureMod.NegateMissingFieldPrefixPatch"], Does.Contain("doesNotExist"));
+        Assert.That(unsupported["FixtureMod.StateMismatchPostfix"], Does.Contain("__state"));
+        Assert.That(unsupported["FixtureMod.StateMismatchPostfix"], Does.Contain("System.String"));
+        Assert.That(unsupported["FixtureMod.ExceptionInPrefix"], Does.Contain("__exception"));
+        Assert.That(unsupported["FixtureMod.ExceptionInPrefix"], Does.Contain("finalizer").IgnoreCase);
+        Assert.That(unsupported["FixtureMod.InvalidFinalizerReturn"], Does.Contain("finalizer return type"));
+        Assert.That(unsupported["FixtureMod.EhTargetFinalizer"], Does.Contain("exception handlers").IgnoreCase);
+
+        // Finalizers and __state patches are now applied; the incompatible postfix does not block its prefix.
+        var finalizerEntry = report.Applied.Single(e => e.Patch.SourceType == "FixtureMod.FinalizerReplacePatch");
+        Assert.That(finalizerEntry.Patch.PatchKind, Is.EqualTo(PatchKind.Finalizer));
+        Assert.That(finalizerEntry.Reason, Does.Contain("finalizer").IgnoreCase);
+        Assert.That(report.Applied.Any(e => e.Patch.SourceType == "FixtureMod.StateMismatchPrefix"), Is.True);
     }
 
     [Test]
@@ -211,12 +245,58 @@ public sealed class PatchApplierTests
         Assert.That(notifyCalls[0], Is.LessThan(notifyRets[0]));
         Assert.That(notify.Body.Variables, Is.Empty);
 
-        // Unsupported-only target and untouched target keep their original IL.
+        // Negate: previously unsupported finalizer + __state prefix are now injected.
+        var negate = GetMethod(module, "FixtureTarget.Calculator", "Negate", 1);
+        Assert.That(CallIndices(negate, "FixtureMod.NegateStatePrefixPatch", "Prefix"), Has.Count.EqualTo(1));
+        Assert.That(CallIndices(negate, "FixtureMod.NegateFinalizerPatch", "Finalizer"), Has.Count.EqualTo(1));
+        Assert.That(negate.Body.HasExceptionHandlers, Is.True);
+
+        // Probe.StateTarget: __state prefixes run in priority order before the state-consuming postfix.
+        var stateTarget = GetMethod(module, "FixtureTarget.Probe", "StateTarget", 1);
+        var stateHigh = CallIndices(stateTarget, "FixtureMod.StateHighPriorityPrefix", "Prefix");
+        var stateLow = CallIndices(stateTarget, "FixtureMod.StateLowPriorityPrefix", "Prefix");
+        var stateRead = CallIndices(stateTarget, "FixtureMod.StateReadPrefix", "Prefix");
+        var statePostfix = CallIndices(stateTarget, "FixtureMod.StatePostfix", "Postfix");
+        Assert.That(stateHigh, Has.Count.EqualTo(1));
+        Assert.That(stateLow, Has.Count.EqualTo(1));
+        Assert.That(stateRead, Has.Count.EqualTo(1));
+        Assert.That(statePostfix, Has.Count.EqualTo(1));
+        Assert.That(stateHigh[0], Is.LessThan(stateLow[0]));
+        Assert.That(stateLow[0], Is.LessThan(stateRead[0]));
+        Assert.That(stateRead[0], Is.LessThan(statePostfix[0]));
+        Assert.That(stateTarget.Body.Variables, Has.Count.EqualTo(2)); // result + __state
+        Assert.That(stateTarget.Body.Instructions.Any(i => i.OpCode.Code == Code.Ldloca), Is.True);
+
+        // Probe.StateSkipTarget: bool prefix skip path still runs the postfix with __state.
+        var stateSkip = GetMethod(module, "FixtureTarget.Probe", "StateSkipTarget", 1);
+        Assert.That(CallIndices(stateSkip, "FixtureMod.StateSkipPrefix", "Prefix"), Has.Count.EqualTo(1));
+        Assert.That(CallIndices(stateSkip, "FixtureMod.StateSkipPostfix", "Postfix"), Has.Count.EqualTo(2));
+
+        // Probe.RefArgTarget: ref patch parameter bound to a by-value target argument uses ldarga.
+        var refArg = GetMethod(module, "FixtureTarget.Probe", "RefArgTarget", 1);
+        Assert.That(CallIndices(refArg, "FixtureMod.RefArgPrefix", "Prefix"), Has.Count.EqualTo(1));
+        Assert.That(refArg.Body.Instructions.Any(i => i.OpCode.Code == Code.Ldarga), Is.True);
+
+        // Probe.MultipleAttributeTarget: merged [HarmonyPatch] attributes resolve and apply.
+        var multipleAttribute = GetMethod(module, "FixtureTarget.Probe", "MultipleAttributeTarget", 1);
+        Assert.That(CallIndices(multipleAttribute, "FixtureMod.MultipleAttributePostfix", "Postfix"), Has.Count.EqualTo(1));
+
+        // Probe.FinalizerThrow: finalizer wraps the body in a try/catch for System.Exception.
+        var finalizerThrow = GetMethod(module, "FixtureTarget.Probe", "FinalizerThrow", 1);
+        Assert.That(finalizerThrow.Body.HasExceptionHandlers, Is.True);
+        var catchHandler = finalizerThrow.Body.ExceptionHandlers.Single();
+        Assert.That(catchHandler.HandlerType, Is.EqualTo(ExceptionHandlerType.Catch));
+        Assert.That(catchHandler.CatchType?.FullName, Is.EqualTo("System.Exception"));
+        Assert.That(CallIndices(finalizerThrow, "FixtureMod.FinalizerSwallowPatch", "Finalizer"), Has.Count.EqualTo(1));
+        Assert.That(finalizerThrow.Body.Instructions.Any(i => i.OpCode.Code == Code.Throw), Is.True);
+        Assert.That(finalizerThrow.Body.Instructions.Any(i => i.OpCode.Code is Code.Leave or Code.Leave_S), Is.True);
+
+        // Untouched target and unsupported (existing EH) target keep their original IL.
         using var original = AssemblyDefinition.ReadAssembly(TestPaths.FixtureTargetAssembly);
-        Assert.That(DescribeInstructions(GetMethod(module, "FixtureTarget.Calculator", "Negate", 1)),
-            Is.EqualTo(DescribeInstructions(GetMethod(original.MainModule, "FixtureTarget.Calculator", "Negate", 1))));
         Assert.That(DescribeInstructions(GetMethod(module, "FixtureTarget.Calculator", "Untouched", 2)),
             Is.EqualTo(DescribeInstructions(GetMethod(original.MainModule, "FixtureTarget.Calculator", "Untouched", 2))));
+        Assert.That(DescribeInstructions(GetMethod(module, "FixtureTarget.Probe", "EhTarget", 1)),
+            Is.EqualTo(DescribeInstructions(GetMethod(original.MainModule, "FixtureTarget.Probe", "EhTarget", 1))));
     }
 
     [Test]
@@ -232,7 +312,7 @@ public sealed class PatchApplierTests
         try
         {
             var targetAssembly = loadContext.LoadAssembly(fixture.OutputAssemblyPath);
-            _ = loadContext.LoadAssembly(modCopy);
+            var modAssembly = loadContext.LoadAssembly(modCopy);
 
             var calculatorType = targetAssembly.GetType("FixtureTarget.Calculator", throwOnError: true)!;
             var calculator = Activator.CreateInstance(calculatorType)!;
@@ -268,6 +348,78 @@ public sealed class PatchApplierTests
             var totalProperty = calculatorType.GetProperty("Total")!;
             totalProperty.SetValue(calculator, 5);
             Assert.That(totalProperty.GetValue(calculator), Is.EqualTo(6));
+
+            var probeType = targetAssembly.GetType("FixtureTarget.Probe", throwOnError: true)!;
+            var probe = Activator.CreateInstance(probeType)!;
+
+            // __state: high-priority prefix writes 100, lower-priority ref prefix overwrites with value+1,
+            // value prefix reads the latest state, postfix adds it to the result.
+            var stateTarget = probeType.GetMethod("StateTarget", [typeof(int)])!;
+            Assert.That(stateTarget.Invoke(probe, [5]), Is.EqualTo(56));
+            var readPrefixType = modAssembly.GetType("FixtureMod.StateReadPrefix", throwOnError: true)!;
+            Assert.That(readPrefixType.GetProperty("Observed")!.GetValue(null), Is.EqualTo(6));
+
+            var stateSkip = probeType.GetMethod("StateSkipTarget", [typeof(int)])!;
+            Assert.That(stateSkip.Invoke(probe, [5]), Is.EqualTo(105));
+
+            var mismatch = probeType.GetMethod("MismatchTarget", [typeof(int)])!;
+            Assert.That(mismatch.Invoke(probe, [5]), Is.EqualTo(5));
+
+            var refArg = probeType.GetMethod("RefArgTarget", [typeof(int)])!;
+            Assert.That(refArg.Invoke(probe, [5]), Is.EqualTo(12));
+
+            var refParam = probeType.GetMethod("RefParamTarget", [typeof(int).MakeByRefType()])!;
+            object?[] refParamArgs = [5];
+            Assert.That(refParam.Invoke(probe, refParamArgs), Is.EqualTo(12));
+            Assert.That(refParamArgs[0], Is.EqualTo(12));
+
+            var multipleAttribute = probeType.GetMethod("MultipleAttributeTarget", [typeof(int)])!;
+            Assert.That(multipleAttribute.Invoke(probe, [4]), Is.EqualTo(15));
+
+            // Finalizer returning null swallows the exception and returns the default result.
+            Assert.That(probeType.GetMethod("FinalizerThrow", [typeof(int)])!.Invoke(probe, [5]), Is.EqualTo(0));
+
+            // Finalizer returning a replacement exception.
+            var replaced = Assert.Throws<TargetInvocationException>(
+                () => probeType.GetMethod("FinalizerReplace", [typeof(int)])!.Invoke(probe, [7]));
+            Assert.That(replaced!.InnerException, Is.InstanceOf<InvalidOperationException>());
+            Assert.That(replaced.InnerException!.Message, Is.EqualTo("replaced:original:7"));
+
+            // Void finalizer swallows.
+            Assert.That(probeType.GetMethod("FinalizerVoid", [typeof(int)])!.Invoke(probe, [7]), Is.EqualTo(0));
+
+            // Finalizer receives __state written by the prefix.
+            var stateFinalized = Assert.Throws<TargetInvocationException>(
+                () => probeType.GetMethod("FinalizerStateTarget", [typeof(int)])!.Invoke(probe, [7]));
+            Assert.That(stateFinalized!.InnerException!.Message, Is.EqualTo("state=21;state-orig:7"));
+
+            // Finalizer runs on success after the postfix and updates ref __result.
+            Assert.That(probeType.GetMethod("FinalizerSuccess", [typeof(int)])!.Invoke(probe, [5]), Is.EqualTo(106));
+
+            // Finalizer returning __exception rethrows the original exception.
+            var passthrough = Assert.Throws<TargetInvocationException>(
+                () => probeType.GetMethod("FinalizerPassthrough", [typeof(int)])!.Invoke(probe, [7]));
+            Assert.That(passthrough!.InnerException, Is.InstanceOf<InvalidOperationException>());
+            Assert.That(passthrough.InnerException!.Message, Is.EqualTo("pass:7"));
+
+            // ref Exception __exception replacement in a void finalizer.
+            var refReplaced = Assert.Throws<TargetInvocationException>(
+                () => probeType.GetMethod("FinalizerRefExceptionTarget", [typeof(int)])!.Invoke(probe, [7]));
+            Assert.That(refReplaced!.InnerException!.Message, Is.EqualTo("refreplaced:ref:7"));
+
+            // Finalizers chain in priority order.
+            var chained = Assert.Throws<TargetInvocationException>(
+                () => probeType.GetMethod("FinalizerChainTarget", [typeof(int)])!.Invoke(probe, [7]));
+            Assert.That(chained!.InnerException!.Message, Is.EqualTo("B:A:chain:7"));
+
+            // Finalizer wrapping a branched method with multiple returns.
+            var branchFinalized = probeType.GetMethod("FinalizerOnBranchTarget", [typeof(int)])!;
+            Assert.That(branchFinalized.Invoke(probe, [-5]), Is.EqualTo(99));
+            Assert.That(branchFinalized.Invoke(probe, [3]), Is.EqualTo(106));
+
+            // Unsupported target with existing exception handlers stays untouched.
+            var ehTarget = probeType.GetMethod("EhTarget", [typeof(int)])!;
+            Assert.That(ehTarget.Invoke(probe, [4]), Is.EqualTo(5));
         }
         finally
         {
@@ -311,9 +463,9 @@ public sealed class PatchApplierTests
 
         var roundTripped = PatcherJson.Deserialize<PatchApplicationReport>(json);
         Assert.That(roundTripped, Is.Not.Null);
-        Assert.That(roundTripped!.AppliedCount, Is.EqualTo(12));
+        Assert.That(roundTripped!.AppliedCount, Is.EqualTo(36));
         Assert.That(roundTripped.SkippedCount, Is.EqualTo(3));
-        Assert.That(roundTripped.UnsupportedCount, Is.EqualTo(5));
+        Assert.That(roundTripped.UnsupportedCount, Is.EqualTo(7));
         Assert.That(roundTripped.DynamicCalls, Has.Count.EqualTo(3));
         Assert.That(roundTripped.Applied.Any(e => e.Patch.PatchKind == PatchKind.Prefix), Is.True);
     }
@@ -338,7 +490,7 @@ public sealed class PatchApplierTests
             Assert.That(report.Errors, Is.Empty);
             Assert.That(report.Applied, Is.Empty);
             Assert.That(report.UnsupportedCount, Is.EqualTo(3));
-            Assert.That(report.SkippedCount, Is.EqualTo(17));
+            Assert.That(report.SkippedCount, Is.EqualTo(43));
             Assert.That(report.TargetAssembliesWritten, Is.Empty);
             Assert.That(Directory.Exists(outputDirectory), Is.True);
             Assert.That(Directory.EnumerateFileSystemEntries(outputDirectory), Is.Empty);

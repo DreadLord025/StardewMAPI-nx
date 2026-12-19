@@ -5,8 +5,8 @@ using Mono.Cecil.Cil;
 namespace StardewMAPI.Nx.Patcher;
 
 /// <summary>
-/// Validates supported Harmony prefix/postfix parameter subsets and rewrites
-/// target method bodies with Cecil IL injection.
+/// Validates supported Harmony prefix/postfix/finalizer parameter subsets and
+/// rewrites target method bodies with Cecil IL injection.
 /// </summary>
 internal static class MethodInjector
 {
@@ -27,8 +27,14 @@ internal static class MethodInjector
         var isVoid = IsVoid(targetMethod.ReturnType);
         var bindings = new List<ParameterBinding>();
         bool usesResult = false;
+        bool usesState = false;
+        bool usesException = false;
+        TypeReference? stateParameterType = null;
+        TypeReference? stateElementType = null;
+        bool stateIsByReference = false;
         bool returnsBool = resolved.Info.PatchKind == PatchKind.Prefix &&
                            patchMethod.ReturnType.FullName == "System.Boolean";
+        bool isFinalizer = resolved.Info.PatchKind == PatchKind.Finalizer;
 
         foreach (var parameter in patchMethod.Parameters)
         {
@@ -80,6 +86,67 @@ internal static class MethodInjector
                 {
                     PatchParameter = parameter,
                     Kind = InjectionParameterKind.Result,
+                });
+                continue;
+            }
+
+            if (name == "__state")
+            {
+                if (usesState)
+                {
+                    unsupported = true;
+                    reason = "patch declares more than one '__state' parameter";
+                    return false;
+                }
+
+                var (elementType, isByRef, stateError) = ValidateStateParameterType(parameterType);
+                if (elementType is null)
+                {
+                    unsupported = true;
+                    reason = stateError;
+                    return false;
+                }
+
+                usesState = true;
+                stateParameterType = parameterType;
+                stateElementType = elementType;
+                stateIsByReference = isByRef;
+                bindings.Add(new ParameterBinding
+                {
+                    PatchParameter = parameter,
+                    Kind = InjectionParameterKind.State,
+                });
+                continue;
+            }
+
+            if (name == "__exception")
+            {
+                if (!isFinalizer)
+                {
+                    unsupported = true;
+                    reason = "__exception is only available to finalizer patches";
+                    return false;
+                }
+
+                if (usesException)
+                {
+                    unsupported = true;
+                    reason = "patch declares more than one '__exception' parameter";
+                    return false;
+                }
+
+                if (!IsExceptionParameterCompatible(parameterType))
+                {
+                    unsupported = true;
+                    reason = $"finalizer parameter '__exception' of type '{parameterType.FullName}' is not compatible with System.Exception (use Exception, object or ref Exception)";
+                    return false;
+                }
+
+                usesException = true;
+                bindings.Add(new ParameterBinding
+                {
+                    PatchParameter = parameter,
+                    Kind = InjectionParameterKind.Exception,
                 });
                 continue;
             }
@@ -154,7 +221,7 @@ internal static class MethodInjector
             if (name.StartsWith("__", StringComparison.Ordinal))
             {
                 unsupported = true;
-                reason = $"unsupported Harmony argument '{name}' (supported: __instance, __result, ___field, __0.. positionals, original parameters by name)";
+                reason = $"unsupported Harmony argument '{name}' (supported: __instance, __result, __state, __exception (finalizers), ___field, __0.. positionals, original parameters by name)";
                 return false;
             }
 
@@ -196,20 +263,87 @@ internal static class MethodInjector
             Resolved = resolved,
             PrefixReturnsBool = returnsBool,
             UsesResult = usesResult,
+            UsesState = usesState,
+            UsesException = usesException,
+            FinalizerReturnsException = isFinalizer && patchMethod.ReturnType.FullName == "System.Exception",
+            FinalizerHasByRefException = usesException &&
+                bindings.Any(b => b.Kind == InjectionParameterKind.Exception && b.PatchParameter.ParameterType is ByReferenceType),
+            StateParameterType = stateParameterType,
+            StateElementType = stateElementType,
+            StateIsByReference = stateIsByReference,
             Bindings = bindings,
         };
         return true;
     }
 
     /// <summary>
-    /// Applies prefix plans at method entry and postfix plans before every return
-    /// instruction. Returns the number of return points rewritten for postfixes.
+    /// Resolves the single <c>__state</c> local type for a target method's sorted
+    /// patch plans and reports plans whose <c>__state</c> type is incompatible.
+    /// The first prefix declaring <c>__state</c> defines the type (Harmony shares one
+    /// state value per target; the last prefix that runs wins), falling back to the
+    /// first postfix/finalizer declaring it when there is no state-writing prefix.
+    /// </summary>
+    public static StateResolution ResolveState(IReadOnlyList<PatchInjectionPlan> sortedPlans)
+    {
+        ArgumentNullException.ThrowIfNull(sortedPlans);
+        var statePlans = sortedPlans.Where(p => p.UsesState).ToList();
+        if (statePlans.Count == 0)
+        {
+            return StateResolution.None;
+        }
+
+        var canonicalPlan = statePlans.FirstOrDefault(p => p.Resolved.Info.PatchKind == PatchKind.Prefix) ?? statePlans[0];
+        var canonicalType = canonicalPlan.StateElementType!;
+        var rejections = new List<StateRejection>();
+
+        foreach (var plan in statePlans)
+        {
+            if (ReferenceEquals(plan, canonicalPlan))
+            {
+                continue;
+            }
+
+            var elementType = plan.StateElementType!;
+            bool compatible = plan.StateIsByReference
+                ? TypeCompat.IsSameType(elementType, canonicalType)
+                : TypeCompat.IsAssignable(canonicalType, elementType);
+
+            if (!compatible)
+            {
+                var declared = plan.StateParameterType?.FullName ?? elementType.FullName;
+                rejections.Add(new StateRejection(
+                    plan,
+                    $"__state type '{declared}' is not compatible with the target method's __state type '{canonicalType.FullName}' (declared by '{canonicalPlan.Resolved.Info.SourceType}::{canonicalPlan.Resolved.Info.SourceMethod}')"));
+            }
+        }
+
+        return new StateResolution(canonicalType, rejections);
+    }
+
+    /// <summary>
+    /// Applies prefix plans at method entry, postfix plans before every return
+    /// instruction and optional finalizer plans as a try/catch wrapper. Returns the
+    /// number of return points rewritten for postfixes.
     /// </summary>
     public static int Emit(
         MethodDefinition method,
         ModuleDefinition targetModule,
         IReadOnlyList<PatchInjectionPlan> prefixPlans,
-        IReadOnlyList<PatchInjectionPlan> postfixPlans)
+        IReadOnlyList<PatchInjectionPlan> postfixPlans,
+        IReadOnlyList<PatchInjectionPlan> finalizerPlans,
+        TypeReference? stateType)
+    {
+        return finalizerPlans.Count > 0
+            ? EmitWithFinalizers(method, targetModule, prefixPlans, postfixPlans, finalizerPlans, stateType)
+            : EmitWithoutFinalizers(method, targetModule, prefixPlans, postfixPlans, stateType);
+    }
+
+    private static int EmitWithoutFinalizers(
+        MethodDefinition method,
+        ModuleDefinition targetModule,
+        IReadOnlyList<PatchInjectionPlan> prefixPlans,
+        IReadOnlyList<PatchInjectionPlan> postfixPlans,
+        TypeReference? stateType)
     {
         var body = method.Body;
         body.InitLocals = true;
@@ -225,6 +359,8 @@ internal static class MethodInjector
             body.Variables.Add(resultLocal);
         }
 
+        var stateLocal = CreateStateLocal(body, targetModule, prefixPlans.Concat(postfixPlans), stateType);
+
         // Prefix blocks are prepended in reverse order so that the final execution
         // order matches the sorted plan order. Each block's "run original" branch
         // targets the start of the next block (or the original first instruction).
@@ -232,7 +368,7 @@ internal static class MethodInjector
         {
             var plan = prefixPlans[i];
             var next = body.Instructions[0];
-            var block = BuildPrefixBlock(plan, next, resultLocal, targetModule, method);
+            var block = BuildPrefixBlock(plan, next, resultLocal, stateLocal, null, targetModule, method);
             InsertBefore(body, next, block);
         }
 
@@ -243,7 +379,7 @@ internal static class MethodInjector
             foreach (var ret in returnInstructions)
             {
                 returnPoints++;
-                var block = BuildPostfixBlock(postfixPlans, resultLocal, targetModule, method);
+                var block = BuildPostfixBlock(postfixPlans, resultLocal, stateLocal, targetModule, method, leaveTarget: null);
                 var first = block[0];
                 RedirectBranchTargets(body, ret, first);
                 InsertBefore(body, ret, block);
@@ -253,17 +389,164 @@ internal static class MethodInjector
         return returnPoints;
     }
 
+    /// <summary>
+    /// Finalizer emission: wraps prefixes, the original body and postfixes in a
+    /// try/catch, then runs finalizers with the caught exception (or null on the
+    /// normal path). A finalizer returning <c>Exception</c> replaces the exception
+    /// (null swallows); a <c>void</c> finalizer swallows; <c>ref Exception __exception</c>
+    /// updates the exception directly. Swallowing returns the default/current result.
+    /// </summary>
+    private static int EmitWithFinalizers(
+        MethodDefinition method,
+        ModuleDefinition targetModule,
+        IReadOnlyList<PatchInjectionPlan> prefixPlans,
+        IReadOnlyList<PatchInjectionPlan> postfixPlans,
+        IReadOnlyList<PatchInjectionPlan> finalizerPlans,
+        TypeReference? stateType)
+    {
+        var body = method.Body;
+        body.InitLocals = true;
+
+        bool isVoid = IsVoid(method.ReturnType);
+        var exceptionType = new TypeReference("System", "Exception", targetModule, targetModule.TypeSystem.CoreLibrary);
+        var exceptionLocal = new VariableDefinition(exceptionType);
+        VariableDefinition? resultLocal = null;
+        if (!isVoid)
+        {
+            resultLocal = new VariableDefinition(targetModule.ImportReference(method.ReturnType));
+            body.Variables.Add(resultLocal);
+        }
+
+        body.Variables.Add(exceptionLocal);
+        var stateLocal = CreateStateLocal(body, targetModule, prefixPlans.Concat(postfixPlans).Concat(finalizerPlans), stateType);
+        var afterTry = Instruction.Create(OpCodes.Nop);
+
+        // Rewrite every original ret: run postfixes (if any) with the result local,
+        // then leave the protected try region instead of returning directly.
+        var returnInstructions = body.Instructions.Where(i => i.OpCode.Code == Code.Ret).ToList();
+        int returnPoints = 0;
+        foreach (var ret in returnInstructions)
+        {
+            if (postfixPlans.Count > 0)
+            {
+                returnPoints++;
+                var block = BuildPostfixBlock(postfixPlans, resultLocal, stateLocal, targetModule, method, leaveTarget: afterTry);
+                var first = block[0];
+                RedirectBranchTargets(body, ret, first);
+                InsertBefore(body, ret, block);
+            }
+            else if (!isVoid)
+            {
+                // leave empties the evaluation stack, so capture the original return value in the result local.
+                var store = Instruction.Create(OpCodes.Stloc, resultLocal!);
+                RedirectBranchTargets(body, ret, store);
+                InsertBefore(body, ret, [store]);
+            }
+
+            ret.OpCode = OpCodes.Leave;
+            ret.Operand = afterTry;
+        }
+
+        // Prefix blocks are prepended in reverse order (same execution order as the
+        // non-finalizer path). The bool-prefix skip path runs postfixes and leaves.
+        for (int i = prefixPlans.Count - 1; i >= 0; i--)
+        {
+            var plan = prefixPlans[i];
+            var next = body.Instructions[0];
+            var block = BuildPrefixBlockForFinalizer(plan, next, postfixPlans, resultLocal, stateLocal, targetModule, method, afterTry);
+            if (plan.PrefixReturnsBool && postfixPlans.Count > 0)
+            {
+                returnPoints++;
+            }
+
+            InsertBefore(body, next, block);
+        }
+
+        // Catch handler for exceptions thrown by prefixes, the original body or postfixes.
+        var handlerStart = Instruction.Create(OpCodes.Stloc, exceptionLocal);
+        var handlerLeave = Instruction.Create(OpCodes.Leave, afterTry);
+        body.Instructions.Add(handlerStart);
+        body.Instructions.Add(handlerLeave);
+        body.Instructions.Add(afterTry);
+
+        // Finalizers run on both the normal path (exceptionLocal == null) and the
+        // exception path (exceptionLocal == caught exception), chained in sorted order.
+        foreach (var plan in finalizerPlans)
+        {
+            foreach (var binding in plan.Bindings)
+            {
+                EmitLoad(body.Instructions, binding, targetMethod: method, targetModule, resultLocal, stateLocal, exceptionLocal);
+            }
+
+            var patchReference = targetModule.ImportReference(plan.Resolved.ScannedPatch.Method);
+            body.Instructions.Add(Instruction.Create(OpCodes.Call, patchReference));
+
+            if (plan.FinalizerReturnsException)
+            {
+                body.Instructions.Add(Instruction.Create(OpCodes.Stloc, exceptionLocal));
+            }
+            else if (!plan.FinalizerHasByRefException)
+            {
+                // void finalizer without ref __exception swallows any exception.
+                body.Instructions.Add(Instruction.Create(OpCodes.Ldnull));
+                body.Instructions.Add(Instruction.Create(OpCodes.Stloc, exceptionLocal));
+            }
+        }
+
+        var returnLabel = isVoid
+            ? Instruction.Create(OpCodes.Ret)
+            : Instruction.Create(OpCodes.Ldloc, resultLocal!);
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, exceptionLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, returnLabel));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, exceptionLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Throw));
+        body.Instructions.Add(returnLabel);
+        if (!isVoid)
+        {
+            body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+        }
+
+        body.ExceptionHandlers.Add(new ExceptionHandler(ExceptionHandlerType.Catch)
+        {
+            TryStart = body.Instructions[0],
+            TryEnd = handlerStart,
+            HandlerStart = handlerStart,
+            HandlerEnd = afterTry,
+            CatchType = exceptionType,
+        });
+
+        return returnPoints;
+    }
+
+    private static VariableDefinition? CreateStateLocal(
+        Mono.Cecil.Cil.MethodBody body,
+        ModuleDefinition targetModule,
+        IEnumerable<PatchInjectionPlan> plans,
+        TypeReference? stateType)
+    {
+        if (stateType is null || !plans.Any(p => p.UsesState))
+        {
+            return null;
+        }
+
+        var stateLocal = new VariableDefinition(targetModule.ImportReference(stateType));
+        body.Variables.Add(stateLocal);
+        return stateLocal;
+    }
+
     private static List<Instruction> BuildPrefixBlock(
         PatchInjectionPlan plan,
         Instruction nextInstruction,
         VariableDefinition? resultLocal,
+        VariableDefinition? stateLocal,
+        VariableDefinition? exceptionLocal,
         ModuleDefinition targetModule,
         MethodDefinition targetMethod)
     {
         var block = new List<Instruction>();
         foreach (var binding in plan.Bindings)
         {
-            EmitLoad(block, binding, targetMethod, targetModule, resultLocal);
+            EmitLoad(block, binding, targetMethod, targetModule, resultLocal, stateLocal, exceptionLocal);
         }
 
         var patchReference = targetModule.ImportReference(plan.Resolved.ScannedPatch.Method);
@@ -283,11 +566,55 @@ internal static class MethodInjector
         return block;
     }
 
+    private static List<Instruction> BuildPrefixBlockForFinalizer(
+        PatchInjectionPlan plan,
+        Instruction nextInstruction,
+        IReadOnlyList<PatchInjectionPlan> postfixPlans,
+        VariableDefinition? resultLocal,
+        VariableDefinition? stateLocal,
+        ModuleDefinition targetModule,
+        MethodDefinition targetMethod,
+        Instruction afterTry)
+    {
+        var block = new List<Instruction>();
+        foreach (var binding in plan.Bindings)
+        {
+            EmitLoad(block, binding, targetMethod, targetModule, resultLocal, stateLocal, null);
+        }
+
+        var patchReference = targetModule.ImportReference(plan.Resolved.ScannedPatch.Method);
+        block.Add(Instruction.Create(OpCodes.Call, patchReference));
+
+        if (plan.PrefixReturnsBool)
+        {
+            block.Add(Instruction.Create(OpCodes.Brtrue, nextInstruction));
+
+            // Skip path: the result local already holds whatever the prefix set via
+            // ref __result, so run postfixes against it and leave the try region.
+            foreach (var postfix in postfixPlans)
+            {
+                foreach (var binding in postfix.Bindings)
+                {
+                    EmitLoad(block, binding, targetMethod, targetModule, resultLocal, stateLocal, null);
+                }
+
+                var postfixReference = targetModule.ImportReference(postfix.Resolved.ScannedPatch.Method);
+                block.Add(Instruction.Create(OpCodes.Call, postfixReference));
+            }
+
+            block.Add(Instruction.Create(OpCodes.Leave, afterTry));
+        }
+
+        return block;
+    }
+
     private static List<Instruction> BuildPostfixBlock(
         IReadOnlyList<PatchInjectionPlan> postfixPlans,
         VariableDefinition? resultLocal,
+        VariableDefinition? stateLocal,
         ModuleDefinition targetModule,
-        MethodDefinition targetMethod)
+        MethodDefinition targetMethod,
+        Instruction? leaveTarget)
     {
         var block = new List<Instruction>();
         bool isVoid = IsVoid(targetMethod.ReturnType);
@@ -300,14 +627,18 @@ internal static class MethodInjector
         {
             foreach (var binding in plan.Bindings)
             {
-                EmitLoad(block, binding, targetMethod, targetModule, resultLocal);
+                EmitLoad(block, binding, targetMethod, targetModule, resultLocal, stateLocal, null);
             }
 
             var patchReference = targetModule.ImportReference(plan.Resolved.ScannedPatch.Method);
             block.Add(Instruction.Create(OpCodes.Call, patchReference));
         }
 
-        if (!isVoid)
+        if (leaveTarget is not null)
+        {
+            block.Add(Instruction.Create(OpCodes.Leave, leaveTarget));
+        }
+        else if (!isVoid)
         {
             block.Add(Instruction.Create(OpCodes.Ldloc, resultLocal!));
         }
@@ -316,11 +647,13 @@ internal static class MethodInjector
     }
 
     private static void EmitLoad(
-        List<Instruction> block,
+        ICollection<Instruction> block,
         ParameterBinding binding,
         MethodDefinition targetMethod,
         ModuleDefinition targetModule,
-        VariableDefinition? resultLocal)
+        VariableDefinition? resultLocal,
+        VariableDefinition? stateLocal,
+        VariableDefinition? exceptionLocal)
     {
         switch (binding.Kind)
         {
@@ -337,6 +670,28 @@ internal static class MethodInjector
                 block.Add(binding.PatchParameter.ParameterType is ByReferenceType
                     ? Instruction.Create(OpCodes.Ldloca, resultLocal)
                     : Instruction.Create(OpCodes.Ldloc, resultLocal));
+                break;
+
+            case InjectionParameterKind.State:
+                if (stateLocal is null)
+                {
+                    throw new InvalidOperationException("State local was not allocated for __state injection.");
+                }
+
+                block.Add(binding.PatchParameter.ParameterType is ByReferenceType
+                    ? Instruction.Create(OpCodes.Ldloca, stateLocal)
+                    : Instruction.Create(OpCodes.Ldloc, stateLocal));
+                break;
+
+            case InjectionParameterKind.Exception:
+                if (exceptionLocal is null)
+                {
+                    throw new InvalidOperationException("Exception local was not allocated for __exception injection.");
+                }
+
+                block.Add(binding.PatchParameter.ParameterType is ByReferenceType
+                    ? Instruction.Create(OpCodes.Ldloca, exceptionLocal)
+                    : Instruction.Create(OpCodes.Ldloc, exceptionLocal));
                 break;
 
             case InjectionParameterKind.Field:
@@ -367,7 +722,18 @@ internal static class MethodInjector
                     throw new InvalidOperationException("Argument binding index is out of range.");
                 }
 
-                block.Add(Instruction.Create(OpCodes.Ldarg, targetMethod.Parameters[binding.ArgumentIndex]));
+                var targetParameter = targetMethod.Parameters[binding.ArgumentIndex];
+                if (binding.PatchParameter.ParameterType is ByReferenceType &&
+                    targetParameter.ParameterType is not ByReferenceType)
+                {
+                    // ref/out patch parameter bound to a by-value target argument: pass the address of the argument slot.
+                    block.Add(Instruction.Create(OpCodes.Ldarga, targetParameter));
+                }
+                else
+                {
+                    block.Add(Instruction.Create(OpCodes.Ldarg, targetParameter));
+                }
+
                 break;
 
             default:
@@ -475,6 +841,25 @@ internal static class MethodInjector
 
         return int.TryParse(name.AsSpan(2), NumberStyles.None, CultureInfo.InvariantCulture, out index);
     }
+
+    private static (TypeReference? ElementType, bool IsByReference, string Reason) ValidateStateParameterType(TypeReference parameterType)
+    {
+        bool isByRef = parameterType is ByReferenceType;
+        var elementType = parameterType is ByReferenceType byRef ? byRef.ElementType : parameterType;
+        if (elementType is ByReferenceType or PointerType or FunctionPointerType or GenericParameter ||
+            elementType.FullName == "System.Void")
+        {
+            return (null, isByRef, $"__state type '{parameterType.FullName}' is not supported (must be a concrete non-pointer, non-generic, non-void type)");
+        }
+
+        return (elementType, isByRef, "");
+    }
+
+    private static bool IsExceptionParameterCompatible(TypeReference parameterType) => parameterType switch
+    {
+        ByReferenceType byRef => byRef.ElementType.FullName == "System.Exception",
+        _ => parameterType.FullName is "System.Exception" or "System.Object",
+    };
 
     private static void AddAccessibilityWarnings(ResolvedPatch resolved)
     {

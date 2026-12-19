@@ -22,9 +22,41 @@ public sealed class HarmonyScannerTests
     {
         Assert.That(_scan.AssemblyName, Is.EqualTo("FixtureMod"));
         Assert.That(Path.GetFullPath(_scan.AssemblyPath), Is.EqualTo(Path.GetFullPath(TestPaths.FixtureModAssembly)));
-        Assert.That(_scan.Patches, Has.Count.EqualTo(20));
+        Assert.That(_scan.Patches, Has.Count.EqualTo(46));
         Assert.That(_scan.DynamicCalls, Has.Count.EqualTo(3));
         Assert.That(_scan.Warnings, Is.Empty);
+    }
+
+    [Test]
+    public void Scan_RecordsStateExceptionFinalizerAndMultipleAttributeMetadata()
+    {
+        var state = Patch("StateHighPriorityPrefix", "Prefix");
+        Assert.That(state.ArgumentNames, Is.EqualTo(new[] { "__state" }));
+        Assert.That(state.PatchParameterTypes, Is.EqualTo(new[] { "System.Int32&" }));
+        Assert.That(state.Priority, Is.EqualTo(600));
+
+        var stateRead = Patch("StateReadPrefix", "Prefix");
+        Assert.That(stateRead.ArgumentNames, Is.EqualTo(new[] { "__state" }));
+        Assert.That(stateRead.PatchParameterTypes, Is.EqualTo(new[] { "System.Int32" }));
+
+        var finalizer = Patch("FinalizerReplacePatch", "Finalizer");
+        Assert.That(finalizer.PatchKind, Is.EqualTo(PatchKind.Finalizer));
+        Assert.That(finalizer.PatchReturnType, Is.EqualTo("System.Exception"));
+        Assert.That(finalizer.ArgumentNames, Is.EqualTo(new[] { "__exception" }));
+
+        var stateFinalizer = Patch("FinalizerStatePatch", "Finalizer");
+        Assert.That(stateFinalizer.PatchKind, Is.EqualTo(PatchKind.Finalizer));
+        Assert.That(stateFinalizer.PatchReturnType, Is.EqualTo("System.Exception"));
+        Assert.That(stateFinalizer.ArgumentNames, Is.EqualTo(new[] { "__exception", "__state" }));
+
+        var voidFinalizer = Patch("FinalizerVoidPatch", "Finalizer");
+        Assert.That(voidFinalizer.PatchReturnType, Is.EqualTo("System.Void"));
+
+        var multiple = Patch("MultipleAttributePostfix", "Postfix");
+        Assert.That(multiple.TargetTypeName, Is.EqualTo("FixtureTarget.Probe"));
+        Assert.That(multiple.TargetMethodName, Is.EqualTo("MultipleAttributeTarget"));
+        Assert.That(multiple.TargetAssembly, Is.EqualTo("FixtureTarget"));
+        Assert.That(multiple.TargetAssemblyQualifiedName, Is.EqualTo("FixtureTarget.Probe, FixtureTarget"));
     }
 
     [Test]
@@ -149,7 +181,7 @@ public sealed class HarmonyScannerTests
         var result = scanner.Scan(new[] { TestPaths.FixtureModAssembly });
 
         Assert.That(result.Assemblies, Has.Count.EqualTo(1));
-        Assert.That(result.PatchCount, Is.EqualTo(20));
+        Assert.That(result.PatchCount, Is.EqualTo(46));
         Assert.That(result.DynamicCallCount, Is.EqualTo(3));
 
         string json = PatcherJson.Serialize(result);
@@ -161,7 +193,7 @@ public sealed class HarmonyScannerTests
 
         var roundTripped = PatcherJson.Deserialize<PatchScanResult>(json);
         Assert.That(roundTripped, Is.Not.Null);
-        Assert.That(roundTripped!.PatchCount, Is.EqualTo(20));
+        Assert.That(roundTripped!.PatchCount, Is.EqualTo(46));
         Assert.That(roundTripped.DynamicCallCount, Is.EqualTo(3));
         Assert.That(roundTripped.Assemblies[0].Patches.Any(p => p.PatchKind == PatchKind.Transpiler), Is.True);
     }
