@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <AssemblyName>StardewMAPI.Nx.NativeStubs</AssemblyName>
+    <RootNamespace>StardewMAPI.Nx.NativeStubs</RootNamespace>
+    <IsPackable>false</IsPackable>
+    <Description>P/Invoke (DllImport) import scanner and C link-stub generator for StardewMAPI-nx Mono direct-pinvoke AOT linking.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Mono.Cecil" Version="0.11.6" />
+  </ItemGroup>
+
+  <!-- The CLI project lives in a nested folder so that every file created for
+       this subtask stays under src/StardewMAPI.Nx.NativeStubs. Exclude it from
+       the library's default compile globbing. -->
+  <ItemGroup>
+    <Compile Remove="Cli\**" />
+    <EmbeddedResource Remove="Cli\**" />
+    <None Remove="Cli\**" />
+    <Content Remove="Cli\**" />
+  </ItemGroup>
+
+</Project>
