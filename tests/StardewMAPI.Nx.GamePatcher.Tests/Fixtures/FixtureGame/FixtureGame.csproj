@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <Optimize>true</Optimize>
+    <AssemblyName>FixtureGame</AssemblyName>
+    <RootNamespace>FixtureGame</RootNamespace>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <!-- The fixture deliberately shadows System.Diagnostics.Process (safe fake for Process.Kill)
+         and mirrors the game's non-nullable assignment pattern. -->
+    <NoWarn>$(NoWarn);CS0436;CS8073;CS0067</NoWarn>
+  </PropertyGroup>
+
+</Project>

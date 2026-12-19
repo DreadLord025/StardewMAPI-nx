@@ -1,0 +1,80 @@
+using System.Security.Cryptography;
+
+namespace StardewMAPI.Nx.GamePatcher.Tests;
+
+/// <summary>Per-test temporary workspace with helper paths for a synthetic game directory and outputs.</summary>
+internal sealed class TestWorkspace : IDisposable
+{
+    public TestWorkspace()
+    {
+        Root = Path.Combine(Path.GetTempPath(), "StardewMAPI.Nx.GamePatcher.Tests", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Root);
+    }
+
+    public string Root { get; }
+
+    public static string FixtureAssemblyPath => Path.Combine(AppContext.BaseDirectory, "FixtureGame.dll");
+
+    public static string LibraryAssemblyPath => typeof(GamePatcher).Assembly.Location;
+
+    public string PathOf(string relativePath) => Path.Combine(Root, relativePath.Replace('/', Path.DirectorySeparatorChar));
+
+    /// <summary>Creates <c>game/FixtureGame.dll</c> as a copy of the built fixture assembly and returns its path.</summary>
+    public string CopyFixtureToGameDirectory(string fileName = "FixtureGame.dll", byte[]? bytes = null)
+    {
+        string directory = PathOf("game");
+        Directory.CreateDirectory(directory);
+        string target = Path.Combine(directory, fileName);
+        File.WriteAllBytes(target, bytes ?? File.ReadAllBytes(FixtureAssemblyPath));
+        return target;
+    }
+
+    /// <summary>Creates the output directory and returns its path.</summary>
+    public string CreateOutputDirectory(string relativePath = "out")
+    {
+        string directory = PathOf(relativePath);
+        Directory.CreateDirectory(directory);
+        return directory;
+    }
+
+    public string CreateDirectory(string relativePath)
+    {
+        string directory = PathOf(relativePath);
+        Directory.CreateDirectory(directory);
+        return directory;
+    }
+
+    public string CreateFile(string relativePath, string content)
+    {
+        string path = PathOf(relativePath);
+        string? directory = Path.GetDirectoryName(path);
+        if (!string.IsNullOrEmpty(directory))
+        {
+            Directory.CreateDirectory(directory);
+        }
+
+        File.WriteAllText(path, content);
+        return path;
+    }
+
+    public static string Sha256OfFile(string path) => Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path)));
+
+    public void Dispose()
+    {
+        try
+        {
+            if (Directory.Exists(Root))
+            {
+                Directory.Delete(Root, recursive: true);
+            }
+        }
+        catch (IOException)
+        {
+            // Best-effort cleanup of temp fixture directory (a collectible AssemblyLoadContext may still map the file).
+        }
+        catch (UnauthorizedAccessException)
+        {
+            // Best-effort cleanup of temp fixture directory.
+        }
+    }
+}

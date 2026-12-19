@@ -1,0 +1,269 @@
+using System.Reflection;
+using System.Runtime.InteropServices;
+using Force.DeepCloner;
+using Microsoft.Xna.Framework;
+
+namespace StardewValley;
+
+/// <summary>Synthetic mirror of StardewValley.LocalMultiplayer (1.6.15 shape, no Reflection.Emit).</summary>
+public class LocalMultiplayer
+{
+    public delegate void StaticInstanceMethod(object staticVarsHolder);
+
+    internal static List<FieldInfo> staticFields;
+    internal static List<object> staticDefaults;
+    public static Type StaticVarHolderType;
+    public static StaticInstanceMethod StaticSetDefault;
+    public static StaticInstanceMethod StaticSave;
+    public static StaticInstanceMethod StaticLoad;
+    public static int InitializeCalls;
+    public static int GenerateCalls;
+
+    public static bool IsLocalMultiplayer(bool is_local_only = false)
+    {
+        if (is_local_only)
+        {
+            return false;
+        }
+
+        return GameRunner.instance.gameInstances.Count > 1;
+    }
+
+    public static void Initialize()
+    {
+        InitializeCalls++;
+        GetStaticFieldsAndDefaults();
+        GenerateDynamicMethodsForStatics();
+    }
+
+    private static void GetStaticFieldsAndDefaults()
+    {
+        staticFields = new List<FieldInfo> { typeof(FixtureStatics).GetField(nameof(FixtureStatics.Value)) };
+        staticDefaults = new List<object> { FixtureStatics.DefaultObject };
+    }
+
+    private static void GenerateDynamicMethodsForStatics()
+    {
+        GenerateCalls++;
+        StaticVarHolderType = typeof(StaticVarHolderPlaceholder);
+        StaticSetDefault = static holder => { };
+        StaticSave = static holder => { };
+        StaticLoad = static holder => { };
+    }
+}
+
+public sealed class StaticVarHolderPlaceholder
+{
+}
+
+public sealed class CloneMarker
+{
+    public CloneMarker(string name)
+    {
+        Name = name;
+    }
+
+    public string Name { get; }
+
+    public CloneMarker Copy() => new CloneMarker(Name);
+}
+
+public static class FixtureStatics
+{
+    public static object Value;
+    public static readonly object DefaultObject = new CloneMarker("default");
+}
+
+public static class ProcessKillProbe
+{
+    public static int KillCalls;
+    public static int ExecuteCalls;
+}
+
+public class InstanceGame
+{
+    public object staticVarHolder;
+}
+
+public class GameLocation
+{
+}
+
+public class GameWindow
+{
+    public IntPtr Handle { get; set; }
+}
+
+public class Game1 : InstanceGame
+{
+    public static Game1 game1;
+    public static int TakeMapScreenshotCalls;
+    public static int TakeMapScreenshotCoreCalls;
+
+    public bool Initialized { get; private set; }
+
+    public bool ContentLoaded { get; private set; }
+
+    public void Instance_Initialize()
+    {
+        Initialized = true;
+    }
+
+    public void Instance_LoadContent()
+    {
+        ContentLoaded = true;
+    }
+
+    public void exitEvent(object sender, EventArgs args)
+    {
+    }
+
+    public string takeMapScreenshot(float? in_scale, string screenshot_name, Action onDone)
+    {
+        TakeMapScreenshotCalls++;
+        return takeMapScreenshot(null, 1f, screenshot_name, onDone);
+    }
+
+    private string takeMapScreenshot(GameLocation screenshotLocation, float scale, string screenshot_name, Action onDone)
+    {
+        TakeMapScreenshotCoreCalls++;
+        return screenshot_name ?? "map.png";
+    }
+}
+
+public class GameRunner
+{
+    public static GameRunner instance;
+    public List<Game1> gameInstances = new List<Game1>();
+    public Game1 gamePtr;
+    public bool shouldLoadContent;
+    public bool ConstructorRan;
+
+    public GameRunner()
+    {
+        LocalMultiplayer.Initialize();
+        ConstructorRan = true;
+        Exiting += ExitHandler;
+    }
+
+    public event EventHandler Exiting;
+
+    public virtual void ExecuteForInstances(Action<Game1> action)
+    {
+        ProcessKillProbe.ExecuteCalls++;
+        Game1 game = Game1.game1;
+        if (game != null)
+        {
+            SaveInstance(game);
+        }
+
+        foreach (Game1 gameInstance in gameInstances)
+        {
+            LoadInstance(gameInstance);
+            action(gameInstance);
+            SaveInstance(gameInstance);
+        }
+
+        if (game != null)
+        {
+            LoadInstance(game);
+        }
+        else
+        {
+            Game1.game1 = null;
+        }
+    }
+
+    public virtual void AddGameInstance(PlayerIndex player_index)
+    {
+        Game1 game = Game1.game1;
+        if (game != null)
+        {
+            SaveInstance(game, force: true);
+        }
+
+        if (gameInstances.Count > 0)
+        {
+            Game1 game2 = gameInstances[0];
+            LoadInstance(game2);
+            SaveInstance(game2, force: true);
+        }
+
+        Game1 game3 = CreateGameInstance();
+        gameInstances.Add(game3);
+        if (gamePtr == null)
+        {
+            gamePtr = game3;
+        }
+
+        if (gameInstances.Count > 0)
+        {
+            game3.staticVarHolder = Activator.CreateInstance(LocalMultiplayer.StaticVarHolderType);
+            SetInstanceDefaults(game3);
+            LoadInstance(game3);
+        }
+
+        Game1.game1 = game3;
+        game3.Instance_Initialize();
+        if (shouldLoadContent)
+        {
+            game3.Instance_LoadContent();
+        }
+
+        SaveInstance(game3);
+        if (game != null)
+        {
+            LoadInstance(game);
+        }
+        else
+        {
+            Game1.game1 = null;
+        }
+    }
+
+    public virtual Game1 CreateGameInstance(PlayerIndex player_index = PlayerIndex.One, int index = 0) => new Game1();
+
+    private static void SetInstanceDefaults(InstanceGame instance)
+    {
+        for (int i = 0; i < LocalMultiplayer.staticDefaults.Count; i++)
+        {
+            object value = LocalMultiplayer.staticDefaults[i];
+            if (value != null)
+            {
+                value = global::Force.DeepCloner.DeepClonerExtensions.DeepClone(value);
+            }
+
+            LocalMultiplayer.staticFields[i].SetValue(null, value);
+        }
+
+        SaveInstance(instance);
+    }
+
+    public static void SaveInstance(InstanceGame instance, bool force = false)
+    {
+        if (force || LocalMultiplayer.IsLocalMultiplayer())
+        {
+            if (instance.staticVarHolder == null)
+            {
+                instance.staticVarHolder = Activator.CreateInstance(LocalMultiplayer.StaticVarHolderType);
+            }
+
+            LocalMultiplayer.StaticSave?.Invoke(instance.staticVarHolder);
+        }
+    }
+
+    public static void LoadInstance(InstanceGame instance, bool force = false)
+    {
+        Game1.game1 = instance as Game1;
+        if ((force || LocalMultiplayer.IsLocalMultiplayer()) && instance.staticVarHolder != null)
+        {
+            LocalMultiplayer.StaticLoad?.Invoke(instance.staticVarHolder);
+        }
+    }
+
+    public void ExitHandler(object sender, EventArgs args)
+    {
+        ExecuteForInstances(instance => instance.exitEvent(sender, args));
+        System.Diagnostics.Process.GetCurrentProcess().Kill();
+    }
+}

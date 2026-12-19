@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <AssemblyName>StardewMAPI.Nx.GamePatcher</AssemblyName>
+    <RootNamespace>StardewMAPI.Nx.GamePatcher</RootNamespace>
+    <IsPackable>false</IsPackable>
+    <Description>Offline Mono.Cecil IL patcher for the desktop Stardew Valley game assembly (AOT-blocker passes for StardewMAPI-nx).</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Mono.Cecil" Version="0.11.6" />
+  </ItemGroup>
+
+  <!-- The CLI project lives in a nested folder so that every file created for
+       this subtask stays under src/StardewMAPI.Nx.GamePatcher. Exclude it from
+       the library's default compile globbing. -->
+  <ItemGroup>
+    <Compile Remove="Cli\**" />
+    <EmbeddedResource Remove="Cli\**" />
+    <None Remove="Cli\**" />
+    <Content Remove="Cli\**" />
+  </ItemGroup>
+
+</Project>

@@ -16,7 +16,7 @@
 </div>
 
 > [!IMPORTANT]
-> **早期预览——主机端工具已实现，运行时启动仍在进行中。** 解决方案构建 0 警告，**271 项测试全部通过**：`Core`（98）、`Analyzer`（11）、`Packaging`（29）、`SwitchAssets`（61）、`Patcher` 原型（19）与 `stardewmapi-nx` CLI（53）。主机端命令（`doctor`、`game inspect`、`mods inspect`、`mods validate`、`analyze`、`plugin list|probe`、`plan`、`build` 脚手架、`version`）均可运行。**Mono AOT hello-world NRO**（`native/hello`）已构建，并已在 NeXium 以及真实 Switch V2（Mariko，HOS 23.6.0，UltraNX 3.1 R4）上以 `MONO_AOT_MODE_FULL` 验证启动。**原生 Vulkan NVK smoke NRO**（`native/vk-smoke`，`VK_NN_vi_surface`，1280×720 RGBA8，FIFO，3 张交换链图像）在 NeXium 以及**真实 Switch V2** 上呈现 300 帧并通过 PASS（硬件验证：干净返回 hbmenu）。MonoGame DesktopVK / NVK 渲染器、Stardew AOT 构建与实际 Stardew NRO 生成**尚未完成**：`build` 目前只生成构建计划和阶段脚本骨架，尚不能生成可玩的 NRO。
+> **早期预览——主机端工具已实现，运行时启动仍在进行中。** 解决方案构建 0 警告，**326 项测试全部通过**：`Core`（98）、`Analyzer`（11）、`Packaging`（29）、`SwitchAssets`（61）、`Patcher` 原型（19）、`GamePatcher`（55）与 `stardewmapi-nx` CLI（53）。主机端命令（`doctor`、`game inspect`、`mods inspect`、`mods validate`、`analyze`、`plugin list|probe`、`plan`、`build` 脚手架、`version`）均可运行。**Mono AOT hello-world NRO**（`native/hello`）已构建，并已在 NeXium 以及真实 Switch V2（Mariko，HOS 23.6.0，UltraNX 3.1 R4）上以 `MONO_AOT_MODE_FULL` 验证启动。**原生 Vulkan NVK smoke NRO**（`native/vk-smoke`，`VK_NN_vi_surface`，1280×720 RGBA8，FIFO，3 张交换链图像）在 NeXium 以及**真实 Switch V2** 上呈现 300 帧并通过 PASS（硬件验证：干净返回 hbmenu）。MonoGame DesktopVK / NVK 渲染器、Stardew AOT 构建与实际 Stardew NRO 生成**尚未完成**：`build` 目前只生成构建计划和阶段脚本骨架，尚不能生成可玩的 NRO。
 
 ---
 
@@ -66,10 +66,10 @@
 | **0 —— 脚手架** | 仓库设置、`external/Switch-Smapi` 子模块、设计/计划、文档、CI | **完成** |
 | **1 —— Host builder MVP** | 游戏验证、Mod 依赖图、分析器、离线 Harmony 修补器原型、插件主机、CLI、打包、Switch 资源差异、测试 | **已实现**（CLI 覆盖 `game inspect`、`mods inspect`、`mods validate`、`analyze`、`plan`、`build` 脚手架；运行时阶段接入进行中） |
 | **2 —— 运行时启动** | Mono AOT hello-world NRO、DesktopVK + NVK 渲染器、原版游戏启动 | **进行中**（libnx smoke NRO 与 Mono AOT hello-world NRO 已在 NeXium 中启动；Mono AOT hello-world 已在真实 Switch V2 硬件上验证；原生 Vulkan NVK smoke NRO 已在 NeXium 与真实 Switch V2 硬件上通过 PASS；Stardew 托管程序集 AOT 编译可行性验证通过——`Stardew Valley.dll` 53,976/53,999 方法、28.5 秒，裁剪后 72 个 DLL 中 71 个编译成功（见 `docs/research/stardew-aot-spike.md`）；DesktopVK/MonoGame（`mgruntime`）接入待完成） |
-| **3 —— 离线 SMAPI 烘焙** | 无 JIT 的 SMAPI 层、离线 Harmony 补丁应用、测试 Mod | **进行中** —— SMAPI 4.5.2 无 JIT 层已合并（`nojit/switch-aot` → `076ffda`：`IPlatformHost`、烘焙 Mod 目录契约、`SMAPI_NO_JIT` 下禁用动态代码、`HarmonyPlanRegistry`）；离线 Harmony 应用器、桩外观与游戏补丁待完成 |
+| **3 —— 离线 SMAPI 烘焙** | 无 JIT 的 SMAPI 层、离线 Harmony 补丁应用、测试 Mod | **进行中** —— SMAPI 4.5.2 无 JIT 层已合并（`nojit/switch-aot` → `076ffda`：`IPlatformHost`、烘焙 Mod 目录契约、`SMAPI_NO_JIT` 下禁用动态代码、`HarmonyPlanRegistry`）；`GamePatcher` 离线游戏 IL 修补器已实现（8 个补丁遍在 1.6.15.24356 上验证，55 项测试）；离线 Harmony 应用器与 `0Harmony` 桩外观待完成 |
 | **4 —— 资源与打磨** | 可选 Switch 按键图标覆盖、输入映射、打包、CI、真机验证 | 计划中 |
 
-**当前已有：** .NET 11 解决方案，包含 `StardewMAPI.Nx.Core`（98 项测试）、`Analyzer`（11）、`Packaging`（29）、`SwitchAssets`（61）、`Patcher` 原型（19）、插件与 53 项测试的 `stardewmapi-nx` CLI（`doctor`、`game inspect`、`mods inspect`、`mods validate`、`analyze`、`plugin list|probe`、`plan`、`build` 脚手架、`version`）、可构建的 libnx smoke NRO、已在 NeXium 和真实 Switch V2（Mariko，HOS 23.6.0，UltraNX 3.1 R4）上验证启动的 Mono AOT hello-world NRO（`native/hello`，61.5 MB，无 JIT/解释器）、在 NeXium 与真实 Switch V2 硬件上通过 PASS 的原生 Vulkan NVK smoke NRO（`native/vk-smoke`，`VK_NN_vi_surface`，300 帧）、`docs/research/` 调研报告、CI 与 `Switch-Smapi` 子模块。**尚未完成：** 可用的 Mono AOT/LLVM + MonoGame DesktopVK/NVK Stardew 管线与可启动的 Stardew NRO。参见[初始计划](docs/plans/2026-12-19-initial-plan.md)。
+**当前已有：** .NET 11 解决方案，包含 `StardewMAPI.Nx.Core`（98 项测试）、`Analyzer`（11）、`Packaging`（29）、`SwitchAssets`（61）、`Patcher` 原型（19）、`GamePatcher`（55 项测试，8 个在真实 1.6.15.24356 游戏程序集上验证的离线 IL 补丁遍）、插件与 53 项测试的 `stardewmapi-nx` CLI（`doctor`、`game inspect`、`mods inspect`、`mods validate`、`analyze`、`plugin list|probe`、`plan`、`build` 脚手架、`version`）、可构建的 libnx smoke NRO、已在 NeXium 和真实 Switch V2（Mariko，HOS 23.6.0，UltraNX 3.1 R4）上验证启动的 Mono AOT hello-world NRO（`native/hello`，61.5 MB，无 JIT/解释器）、在 NeXium 与真实 Switch V2 硬件上通过 PASS 的原生 Vulkan NVK smoke NRO（`native/vk-smoke`，`VK_NN_vi_surface`，300 帧）、`docs/research/` 调研报告、CI 与 `Switch-Smapi` 子模块。**尚未完成：** 可用的 Mono AOT/LLVM + MonoGame DesktopVK/NVK Stardew 管线与可启动的 Stardew NRO。参见[初始计划](docs/plans/2026-12-19-initial-plan.md)。
 
 ---
 

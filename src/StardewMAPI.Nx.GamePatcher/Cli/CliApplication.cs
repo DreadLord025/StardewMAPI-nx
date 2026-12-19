@@ -1,0 +1,404 @@
+using System.Globalization;
+
+namespace StardewMAPI.Nx.GamePatcher.Cli;
+
+/// <summary>
+/// Testable text front-end for the offline game patcher:
+/// <code>
+/// list
+/// scan &lt;gameDir|assembly.dll&gt; [--json &lt;out.json&gt;]
+/// apply --game-dir &lt;dir&gt; --output-dir &lt;dir&gt; [--pass &lt;id&gt;...] [--json &lt;report.json&gt;]
+/// </code>
+/// </summary>
+public static class CliApplication
+{
+    /// <summary>Exit code for a successful operation, including skipped or unsupported passes.</summary>
+    public const int ExitSuccess = 0;
+
+    /// <summary>Exit code for an I/O, validation or apply error.</summary>
+    public const int ExitError = 1;
+
+    /// <summary>Exit code for invalid command line usage.</summary>
+    public const int ExitUsage = 2;
+
+    /// <summary>Executes the CLI against explicit output writers and returns the process exit code.</summary>
+    public static int Execute(string[] args, TextWriter stdout, TextWriter stderr)
+    {
+        ArgumentNullException.ThrowIfNull(args);
+        ArgumentNullException.ThrowIfNull(stdout);
+        ArgumentNullException.ThrowIfNull(stderr);
+        if (args.Length == 0)
+        {
+            return UsageError(stderr, "No command specified.");
+        }
+
+        return args[0] switch
+        {
+            "-h" or "--help" or "help" => ShowHelp(stdout),
+            "list" => RunList(args[1..], stdout, stderr),
+            "scan" => RunScan(args[1..], stdout, stderr),
+            "apply" => RunApply(args[1..], stdout, stderr),
+            _ => UsageError(stderr, $"Unknown command '{args[0]}'."),
+        };
+    }
+
+    private static int ShowHelp(TextWriter output)
+    {
+        PrintUsage(output);
+        return ExitSuccess;
+    }
+
+    private static int RunList(string[] args, TextWriter stdout, TextWriter stderr)
+    {
+        if (args.Length > 0)
+        {
+            return UsageError(stderr, $"list does not accept arguments ('{args[0]}').");
+        }
+
+        stdout.WriteLine(Invariant($"Available game patch passes ({GamePatcher.Passes.Count}):"));
+        foreach (GamePatchDefinition definition in GamePatcher.Passes)
+        {
+            stdout.WriteLine(Invariant($"  {definition.Id}"));
+            stdout.WriteLine(Invariant($"    title:       {definition.Title}"));
+            stdout.WriteLine(Invariant($"    risk:        {definition.Risk.ToString().ToLowerInvariant()}"));
+            stdout.WriteLine(Invariant($"    target:      {definition.Target}"));
+            stdout.WriteLine(Invariant($"    description: {definition.Description}"));
+        }
+
+        return ExitSuccess;
+    }
+
+    private static int RunScan(string[] args, TextWriter stdout, TextWriter stderr)
+    {
+        string? input = null;
+        string? jsonPath = null;
+
+        for (int i = 0; i < args.Length; i++)
+        {
+            string arg = args[i];
+            if (arg is "--json" or "-o")
+            {
+                if (!TryReadOptionValue(args, ref i, arg, stderr, out string value))
+                {
+                    return ExitUsage;
+                }
+
+                jsonPath = value;
+            }
+            else if (arg.StartsWith("--json=", StringComparison.Ordinal))
+            {
+                jsonPath = arg["--json=".Length..];
+                if (string.IsNullOrWhiteSpace(jsonPath))
+                {
+                    return UsageError(stderr, "--json requires a non-empty output path.");
+                }
+            }
+            else if (arg.StartsWith('-'))
+            {
+                return UsageError(stderr, $"Unknown option '{arg}' for scan.");
+            }
+            else if (input is null)
+            {
+                input = arg;
+            }
+            else
+            {
+                return UsageError(stderr, $"Unexpected argument '{arg}' for scan.");
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(input))
+        {
+            return UsageError(stderr, "scan requires a game directory or assembly path.");
+        }
+
+        if (!TryResolveGameAssemblyPath(input, out string assemblyPath, out string? resolveError))
+        {
+            stderr.WriteLine(Invariant($"error: {resolveError}"));
+            return ExitError;
+        }
+
+        GamePatchReport report = GamePatcher.Scan(assemblyPath);
+        if (jsonPath is null)
+        {
+            stdout.WriteLine(GamePatcherJson.Serialize(report));
+        }
+        else
+        {
+            GamePatcherJson.WriteFile(jsonPath, report);
+            PrintReportSummary("Scan", report, stdout);
+            stdout.WriteLine(Invariant($"Report: {Path.GetFullPath(jsonPath)}"));
+        }
+
+        return ReportDiagnostics(report, stderr) ? ExitError : ExitSuccess;
+    }
+
+    private static int RunApply(string[] args, TextWriter stdout, TextWriter stderr)
+    {
+        string? gameDir = null;
+        string? outputDir = null;
+        string? reportPath = null;
+        var passIds = new List<string>();
+
+        for (int i = 0; i < args.Length; i++)
+        {
+            string arg = args[i];
+            if (arg == "--game-dir")
+            {
+                if (!TryReadOptionValue(args, ref i, arg, stderr, out string value))
+                {
+                    return ExitUsage;
+                }
+
+                gameDir = value;
+            }
+            else if (arg.StartsWith("--game-dir=", StringComparison.Ordinal))
+            {
+                gameDir = arg["--game-dir=".Length..];
+            }
+            else if (arg == "--output-dir")
+            {
+                if (!TryReadOptionValue(args, ref i, arg, stderr, out string value))
+                {
+                    return ExitUsage;
+                }
+
+                outputDir = value;
+            }
+            else if (arg.StartsWith("--output-dir=", StringComparison.Ordinal))
+            {
+                outputDir = arg["--output-dir=".Length..];
+            }
+            else if (arg == "--pass")
+            {
+                int consumed = 0;
+                while (i + 1 < args.Length && !args[i + 1].StartsWith('-'))
+                {
+                    passIds.Add(args[++i]);
+                    consumed++;
+                }
+
+                if (consumed == 0)
+                {
+                    return UsageError(stderr, "--pass requires at least one pass id.");
+                }
+            }
+            else if (arg.StartsWith("--pass=", StringComparison.Ordinal))
+            {
+                string value = arg["--pass=".Length..];
+                if (string.IsNullOrWhiteSpace(value))
+                {
+                    return UsageError(stderr, "--pass requires a non-empty pass id.");
+                }
+
+                passIds.Add(value);
+            }
+            else if (arg is "--json" or "--report")
+            {
+                if (!TryReadOptionValue(args, ref i, arg, stderr, out string value))
+                {
+                    return ExitUsage;
+                }
+
+                reportPath = value;
+            }
+            else if (arg.StartsWith("--json=", StringComparison.Ordinal))
+            {
+                reportPath = arg["--json=".Length..];
+                if (string.IsNullOrWhiteSpace(reportPath))
+                {
+                    return UsageError(stderr, "--json requires a non-empty output path.");
+                }
+            }
+            else if (arg.StartsWith("--report=", StringComparison.Ordinal))
+            {
+                reportPath = arg["--report=".Length..];
+                if (string.IsNullOrWhiteSpace(reportPath))
+                {
+                    return UsageError(stderr, "--report requires a non-empty output path.");
+                }
+            }
+            else if (arg.StartsWith('-'))
+            {
+                return UsageError(stderr, $"Unknown option '{arg}' for apply.");
+            }
+            else
+            {
+                return UsageError(stderr, $"Unexpected argument '{arg}' for apply.");
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(gameDir))
+        {
+            return UsageError(stderr, "apply requires --game-dir <dir>.");
+        }
+
+        if (string.IsNullOrWhiteSpace(outputDir))
+        {
+            return UsageError(stderr, "apply requires --output-dir <dir>.");
+        }
+
+        if (!TryResolveGameAssemblyPath(gameDir, out string assemblyPath, out string? resolveError))
+        {
+            stderr.WriteLine(Invariant($"error: {resolveError}"));
+            return ExitError;
+        }
+
+        var options = new GamePatcherApplyOptions { PassIds = passIds.Count == 0 ? null : passIds };
+        GamePatchReport report = GamePatcher.Apply(assemblyPath, outputDir, options);
+
+        string reportTarget = reportPath is not null
+            ? Path.GetFullPath(reportPath)
+            : Path.Combine(Path.GetFullPath(outputDir), "game-patch-report.json");
+        string inputDirectory = Path.GetDirectoryName(Path.GetFullPath(assemblyPath)) ?? string.Empty;
+        if (IsInsideDirectory(reportTarget, inputDirectory))
+        {
+            stderr.WriteLine(Invariant($"error: refusing to write the report inside the game/input directory ('{reportTarget}')."));
+            stdout.WriteLine(GamePatcherJson.Serialize(report));
+            ReportDiagnostics(report, stderr);
+            return ExitError;
+        }
+
+        GamePatcherJson.WriteFile(reportTarget, report);
+        PrintReportSummary("Apply", report, stdout);
+        if (report.Output is { } output)
+        {
+            stdout.WriteLine(Invariant($"Output: {output.AssemblyPath}"));
+        }
+
+        stdout.WriteLine(Invariant($"Report: {reportTarget}"));
+        return ReportDiagnostics(report, stderr) ? ExitError : ExitSuccess;
+    }
+
+    private static bool TryReadOptionValue(string[] args, ref int index, string option, TextWriter stderr, out string value)
+    {
+        if (index + 1 >= args.Length || args[index + 1].StartsWith('-'))
+        {
+            stderr.WriteLine(Invariant($"error: {option} requires a value."));
+            PrintUsage(stderr);
+            value = string.Empty;
+            return false;
+        }
+
+        index++;
+        value = args[index];
+        return true;
+    }
+
+    private static bool TryResolveGameAssemblyPath(string input, out string assemblyPath, out string? error)
+    {
+        if (Directory.Exists(input))
+        {
+            string fullDirectory = Path.GetFullPath(input);
+            string candidate = Path.Combine(fullDirectory, GamePatcher.DefaultGameAssemblyFileName);
+            if (!File.Exists(candidate))
+            {
+                assemblyPath = string.Empty;
+                error = $"Game assembly '{GamePatcher.DefaultGameAssemblyFileName}' was not found in '{fullDirectory}'.";
+                return false;
+            }
+
+            assemblyPath = candidate;
+            error = null;
+            return true;
+        }
+
+        assemblyPath = Path.GetFullPath(input);
+        error = null;
+        return true;
+    }
+
+    private static bool IsInsideDirectory(string filePath, string directory)
+    {
+        if (string.IsNullOrEmpty(directory))
+        {
+            return false;
+        }
+
+        string normalizedDirectory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
+        string normalizedFile = Path.GetFullPath(filePath);
+        StringComparison comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        string prefix = normalizedDirectory + Path.DirectorySeparatorChar;
+        return normalizedFile.StartsWith(prefix, comparison)
+            || string.Equals(normalizedFile, normalizedDirectory, comparison);
+    }
+
+    private static bool ReportDiagnostics(GamePatchReport report, TextWriter stderr)
+    {
+        foreach (string warning in report.Warnings)
+        {
+            stderr.WriteLine(Invariant($"warning: {warning}"));
+        }
+
+        foreach (string error in report.Errors)
+        {
+            stderr.WriteLine(Invariant($"error: {error}"));
+        }
+
+        return report.Errors.Count > 0;
+    }
+
+    private static void PrintReportSummary(string operation, GamePatchReport report, TextWriter stdout)
+    {
+        if (report.Game is { } game)
+        {
+            string fileVersion = game.FileVersion is null ? string.Empty : Invariant($", file {game.FileVersion}");
+            stdout.WriteLine(Invariant($"{operation}: {game.AssemblyName} {game.AssemblyVersion}{fileVersion} (MVID {game.ModuleVersionId})"));
+            stdout.WriteLine(Invariant($"Input: {game.AssemblyPath}"));
+            stdout.WriteLine(Invariant($"Input SHA-256: {game.Sha256}"));
+        }
+        else
+        {
+            stdout.WriteLine(Invariant($"{operation}: no input assembly could be read."));
+        }
+
+        int available = report.Passes.Count(pass => pass.Status == GamePatchStatus.Available);
+        int applied = report.Passes.Count(pass => pass.Status == GamePatchStatus.Applied);
+        int skipped = report.Passes.Count(pass => pass.Status == GamePatchStatus.Skipped);
+        int unsupported = report.Passes.Count(pass => pass.Status == GamePatchStatus.Unsupported);
+        stdout.WriteLine(operation == "Scan"
+            ? Invariant($"Passes: {available} available, {skipped} skipped, {unsupported} unsupported")
+            : Invariant($"Passes: {applied} applied, {skipped} skipped, {unsupported} unsupported"));
+
+        foreach (GamePatchResult pass in report.Passes)
+        {
+            stdout.WriteLine(Invariant($"  [{pass.Status}] {pass.Id}: {pass.Reason}"));
+            foreach (GamePatchChange change in pass.Changes)
+            {
+                stdout.WriteLine(Invariant(
+                    $"      {change.Method}: {change.Edit} ({change.InstructionsBefore} -> {change.InstructionsAfter} instr, {change.InstructionsChanged} changed)"));
+            }
+        }
+
+        if (report.Output is { } output)
+        {
+            stdout.WriteLine(Invariant(
+                $"Output SHA-256: {output.Sha256} ({output.FileSizeBytes} bytes, MVID {output.ModuleVersionId}, verified={output.Verified})"));
+        }
+    }
+
+    private static int UsageError(TextWriter stderr, string message)
+    {
+        stderr.WriteLine(Invariant($"error: {message}"));
+        PrintUsage(stderr);
+        return ExitUsage;
+    }
+
+    private static void PrintUsage(TextWriter writer)
+    {
+        writer.WriteLine("Usage:");
+        writer.WriteLine("  StardewMAPI.Nx.GamePatcher.Cli list");
+        writer.WriteLine("  StardewMAPI.Nx.GamePatcher.Cli scan <gameDir|assembly.dll> [--json <out.json>]");
+        writer.WriteLine("  StardewMAPI.Nx.GamePatcher.Cli apply --game-dir <dir> --output-dir <dir> [--pass <id>...] [--json <report.json>]");
+        writer.WriteLine();
+        writer.WriteLine("Commands:");
+        writer.WriteLine("  list    List the available game patch passes.");
+        writer.WriteLine("  scan    Report whether each pass is available on the assembly (read-only; prints JSON when --json is omitted).");
+        writer.WriteLine("  apply   Copy the game assembly into --output-dir, apply the selected passes (all when --pass is omitted)");
+        writer.WriteLine("          and write the report to --json or <output-dir>/game-patch-report.json.");
+        writer.WriteLine();
+        writer.WriteLine("Exit codes: 0 success (skipped/unsupported passes included), 1 I/O or apply error, 2 usage error.");
+    }
+
+    private static string Invariant(FormattableString text) => text.ToString(CultureInfo.InvariantCulture);
+}
