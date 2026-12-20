@@ -922,6 +922,131 @@ internal sealed record BuildResultDocument
     public BuildWriteReportDto Writes { get; init; } = new();
 
     public BuildPlanDto Plan { get; init; } = new();
+
+    public BuildManifestDto Manifest { get; init; } = new();
+}
+
+/// <summary>Result of an optional preparatory tool step (ContentReaders generation).</summary>
+internal sealed record BuildContentReadersDto
+{
+    public string Mode { get; init; } = "skipped";
+
+    public string? Path { get; init; }
+
+    public string? SkipReason { get; init; }
+
+    public string? Sha256 { get; init; }
+
+    public long? Bytes { get; init; }
+
+    public string[] Command { get; init; } = [];
+
+    public string? Log { get; init; }
+
+    public string? Error { get; init; }
+}
+
+/// <summary>Execution record for one pipeline stage in <c>build-manifest.json</c>.</summary>
+internal sealed record BuildStageResultDto
+{
+    public string Name { get; init; } = string.Empty;
+
+    public int Order { get; init; }
+
+    public string Status { get; init; } = "planned";
+
+    public string? SkipReason { get; init; }
+
+    public string Script { get; init; } = string.Empty;
+
+    public string? ScriptPath { get; init; }
+
+    public string[] Arguments { get; init; } = [];
+
+    public string[] Command { get; init; } = [];
+
+    public bool Docker { get; init; }
+
+    public Dictionary<string, string> Environment { get; init; } = [];
+
+    public string? Log { get; init; }
+
+    public long DurationMs { get; init; }
+
+    public int? ExitCode { get; init; }
+
+    public string? StartedAt { get; init; }
+
+    public string? FinishedAt { get; init; }
+
+    public string? Error { get; init; }
+
+    public string[] Tail { get; init; } = [];
+}
+
+internal sealed record BuildArtifactDto
+{
+    public string Name { get; init; } = string.Empty;
+
+    public string Path { get; init; } = string.Empty;
+
+    public long Bytes { get; init; }
+
+    public string Sha256 { get; init; } = string.Empty;
+}
+
+/// <summary>Summary written to <c>&lt;output&gt;/build-manifest.json</c> after a <c>build</c> run.</summary>
+internal sealed record BuildManifestDto
+{
+    public string Schema { get; init; } = "stardewmapi-nx.build/1";
+
+    public string Generator { get; init; } = CliInfo.Name;
+
+    public string GeneratorVersion { get; init; } = CliInfo.Version;
+
+    public string Command { get; init; } = "build";
+
+    public bool Success { get; init; }
+
+    public bool DryRun { get; init; }
+
+    public string Version { get; init; } = string.Empty;
+
+    public string Workdir { get; init; } = string.Empty;
+
+    public string OutputDir { get; init; } = string.Empty;
+
+    public string? RepoRoot { get; init; }
+
+    public string? GameDir { get; init; }
+
+    public string[] ModsRoots { get; init; } = [];
+
+    public bool ModsPresent { get; init; }
+
+    public bool Bake { get; init; }
+
+    public string? MonogameDll { get; init; }
+
+    public string? Smapi { get; init; }
+
+    public string? DockerImage { get; init; }
+
+    public string[] Warnings { get; init; } = [];
+
+    public string[] Errors { get; init; } = [];
+
+    public BuildContentReadersDto ContentReaders { get; init; } = new();
+
+    public BuildStageResultDto[] Stages { get; init; } = [];
+
+    public BuildArtifactDto[] Artifacts { get; init; } = [];
+
+    public string? StartedAt { get; init; }
+
+    public string? FinishedAt { get; init; }
+
+    public long DurationMs { get; init; }
 }
 
 internal sealed record ErrorDocument
@@ -946,6 +1071,7 @@ internal sealed record ErrorDocument
 [JsonSerializable(typeof(VersionDocument))]
 [JsonSerializable(typeof(BuildPlanDto))]
 [JsonSerializable(typeof(BuildResultDocument))]
+[JsonSerializable(typeof(BuildManifestDto))]
 [JsonSerializable(typeof(ErrorDocument))]
 internal sealed partial class CliJsonContext : JsonSerializerContext;
 
@@ -977,6 +1103,8 @@ internal static class CliJson
     public static string Serialize(BuildPlanDto value) => SerializeCore(value);
 
     public static string Serialize(BuildResultDocument value) => SerializeCore(value);
+
+    public static string Serialize(BuildManifestDto value) => SerializeCore(value);
 
     public static string Serialize(ErrorDocument value) => SerializeCore(value);
 

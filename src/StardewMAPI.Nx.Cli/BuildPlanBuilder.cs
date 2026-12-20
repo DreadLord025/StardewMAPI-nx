@@ -222,7 +222,7 @@ internal static class BuildPlanBuilder
         }
 
         var workdir = paths.Workdir;
-        var version = CliInfo.Version;
+        var version = string.IsNullOrWhiteSpace(options.Version) ? CliInfo.Version : options.Version.Trim();
         var overlayDir = CommandSupport.ResolveOptionalPath(options.OverlayDir);
         var patcherDll = StageScripts.FindPatcherDll(paths.RepositoryRoot);
 

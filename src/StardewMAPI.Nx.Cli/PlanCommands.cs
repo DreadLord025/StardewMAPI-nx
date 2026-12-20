@@ -50,37 +50,105 @@ internal static class PlanCommands
     {
         var computation = await ComputePlanAsync(options, ct, "build").ConfigureAwait(false);
         var plan = computation.Plan;
-        var report = await BuildPlanExecutor.ExecuteAsync(plan, plan.OutputDir, options.DryRun, ct).ConfigureAwait(false);
-        string? writtenPath = null;
 
+        if (options.DryRun)
+        {
+            var report = await BuildPlanExecutor.ExecuteAsync(plan, plan.OutputDir, dryRun: true, ct).ConfigureAwait(false);
+            var manifest = BuildOrchestrator.CreateDryRunManifest(options, computation.Paths, plan);
+            var dryRunSuccess = report.Success && manifest.Success;
+            string? writtenPath = null;
+            if (options.Json)
+            {
+                var result = new BuildResultDocument
+                {
+                    Success = dryRunSuccess,
+                    DryRun = true,
+                    Writes = report,
+                    Plan = plan,
+                    Manifest = manifest,
+                };
+                var json = CliJson.Serialize(result);
+                if (options.JsonOutputPath is null)
+                {
+                    ui.WriteJson(json);
+                    return dryRunSuccess ? 0 : 1;
+                }
+
+                if (!JsonReportFile.TryWrite(options.JsonOutputPath, json, ui, out writtenPath))
+                {
+                    return 1;
+                }
+            }
+
+            PrintPlan(ui, plan);
+            PrintDryRun(ui, manifest, report);
+            if (writtenPath is not null)
+            {
+                ui.Section("JSON");
+                ui.KeyValue("Report", writtenPath);
+            }
+
+            if (options.Verbose)
+            {
+                DoctorCommand.WriteLogs(ui, computation.Logs);
+            }
+
+            return dryRunSuccess ? 0 : 1;
+        }
+
+        if (!options.Json)
+        {
+            PrintPlan(ui, plan);
+        }
+
+        var (executed, exitCode) = await BuildOrchestrator
+            .ExecuteAsync(options, computation.Paths, plan, ui, ct)
+            .ConfigureAwait(false);
+
+        var writes = new BuildWriteReportDto
+        {
+            DryRun = false,
+            Success = executed.Success,
+            OutputDir = executed.OutputDir,
+            PlanPath = File.Exists(Path.Combine(executed.OutputDir, "build-plan.json")) ? "build-plan.json" : null,
+            WrittenFiles =
+            [
+                .. new[] { "build-plan.json", "build-manifest.json" }
+                    .Where(name => File.Exists(Path.Combine(executed.OutputDir, name))),
+            ],
+            Errors = [.. executed.Errors],
+            Warnings = [.. executed.Warnings],
+        };
+
+        string? reportPath = null;
         if (options.Json)
         {
             var result = new BuildResultDocument
             {
-                Success = report.Success,
-                DryRun = report.DryRun,
-                Writes = report,
+                Success = executed.Success,
+                DryRun = false,
+                Writes = writes,
                 Plan = plan,
+                Manifest = executed,
             };
             var json = CliJson.Serialize(result);
             if (options.JsonOutputPath is null)
             {
                 ui.WriteJson(json);
-                return report.Success ? 0 : 1;
+                return exitCode;
             }
 
-            if (!JsonReportFile.TryWrite(options.JsonOutputPath, json, ui, out writtenPath))
+            if (!JsonReportFile.TryWrite(options.JsonOutputPath, json, ui, out reportPath))
             {
                 return 1;
             }
         }
 
-        PrintPlan(ui, plan);
-        PrintBuildOutcome(ui, plan, report);
-        if (writtenPath is not null)
+        PrintBuildManifest(ui, executed, exitCode);
+        if (reportPath is not null)
         {
             ui.Section("JSON");
-            ui.KeyValue("Report", writtenPath);
+            ui.KeyValue("Report", reportPath);
         }
 
         if (options.Verbose)
@@ -88,7 +156,7 @@ internal static class PlanCommands
             DoctorCommand.WriteLogs(ui, computation.Logs);
         }
 
-        return report.Success ? 0 : 1;
+        return exitCode;
     }
 
     private static async Task<PlanComputation> ComputePlanAsync(
@@ -313,88 +381,130 @@ internal static class PlanCommands
         }
     }
 
-    private static void PrintBuildOutcome(ConsoleUi ui, BuildPlanDto plan, BuildWriteReportDto report)
+    private static void PrintDryRun(ConsoleUi ui, BuildManifestDto manifest, BuildWriteReportDto report)
     {
-        if (report.DryRun)
+        ui.Section("Dry run");
+        ui.Line($"  No files were written and no stage was executed. {report.PlannedFiles.Length} file(s) would be created under {report.OutputDir}.");
+        if (manifest.ContentReaders.Mode == "generated" && manifest.ContentReaders.Command.Length > 0)
         {
-            ui.Section("Dry run");
-            ui.Line($"  No files were written. {report.PlannedFiles.Length} file(s) would be created under {report.OutputDir}:");
-            foreach (var file in report.PlannedFiles)
-            {
-                ui.Bullet(file);
-            }
-
-            if (report.SkippedFiles.Length > 0)
-            {
-                ui.Blank();
-                ui.Line($"  {ui.Yellow("Skipped copies:")} {report.SkippedFiles.Length}");
-                foreach (var skipped in report.SkippedFiles)
-                {
-                    ui.Bullet($"{skipped.TargetPath} ({skipped.Reason})");
-                }
-            }
-
-            if (!report.Success)
-            {
-                ui.Blank();
-                ui.Line(ui.Red("Dry run reported errors; see the plan errors above."));
-            }
-
-            return;
+            ui.Line($"  {ui.Cyan("content-readers")} (generated): {BuildOrchestrator.FormatCommand(manifest.ContentReaders.Command)}");
         }
 
-        ui.Section("Output");
-        var planFullPath = report.PlanPath is null ? null : Path.Combine(report.OutputDir, report.PlanPath);
-        ui.KeyValues(
-        [
-            ("Output directory", report.OutputDir),
-            ("Build plan", planFullPath),
-            ("Stage scripts", report.StageScripts.Length == 0 ? null : string.Join(", ", report.StageScripts)),
-            ("Files written", $"{report.WrittenFiles.Length} ({report.CopiedFiles.Length} copied, {report.GeneratedFiles.Length} generated)"),
-        ]);
+        PrintStageTable(ui, manifest.Stages);
 
-        if (report.SkippedFiles.Length > 0)
+        if (manifest.Warnings.Length > 0)
+        {
+            ui.Section($"Build warnings ({manifest.Warnings.Length})");
+            foreach (var warning in manifest.Warnings)
+            {
+                ui.Line($"  {ui.Yellow("warning:")} {warning}");
+            }
+        }
+
+        if (!report.Success)
         {
             ui.Blank();
-            ui.Line($"  {ui.Yellow("Skipped files:")} {report.SkippedFiles.Length}");
-            foreach (var skipped in report.SkippedFiles)
-            {
-                ui.Bullet($"{skipped.TargetPath}: {skipped.Reason}");
-            }
+            ui.Line(ui.Red("Dry run reported errors; see the plan errors above."));
         }
+    }
 
-        var extraErrors = report.Errors.Length > plan.Errors.Length
-            ? report.Errors[plan.Errors.Length..]
-            : [];
-        if (extraErrors.Length > 0)
+    private static void PrintBuildManifest(ConsoleUi ui, BuildManifestDto manifest, int exitCode)
+    {
+        ui.Section("Build stages");
+        PrintStageTable(ui, manifest.Stages);
+
+        ui.Section("Output");
+        var manifestPath = Path.Combine(manifest.OutputDir, "build-manifest.json");
+        var planPath = Path.Combine(manifest.OutputDir, "build-plan.json");
+        ui.KeyValues(
+        [
+            ("Output directory", manifest.OutputDir),
+            ("Build manifest", File.Exists(manifestPath) ? manifestPath : null),
+            ("Build plan", File.Exists(planPath) ? planPath : null),
+            ("Work directory", manifest.Workdir),
+            ("Stage logs", Path.Combine(manifest.Workdir, "logs")),
+            ("Version", manifest.Version),
+            ("Mods present", manifest.ModsPresent ? (manifest.Bake ? "yes (baked)" : "yes (no bake)") : "no"),
+            ("ContentReaders", manifest.ContentReaders.Mode == "skipped"
+                ? "skipped"
+                : $"{manifest.ContentReaders.Mode}: {manifest.ContentReaders.Path}"),
+        ]);
+
+        if (manifest.Artifacts.Length > 0)
         {
-            ui.Section("Build errors");
-            foreach (var error in extraErrors)
+            ui.Blank();
+            ui.Line($"  {ui.Bold("Artifacts:")}");
+            foreach (var artifact in manifest.Artifacts)
             {
-                ui.Line($"  {ui.Red("error:")} {error}");
+                ui.Bullet($"{artifact.Name}: {artifact.Path} ({artifact.Bytes} bytes, sha256 {artifact.Sha256})");
             }
         }
 
-        var extraWarnings = report.Warnings.Length > plan.Warnings.Length
-            ? report.Warnings[plan.Warnings.Length..]
-            : [];
+        var failed = manifest.Stages.FirstOrDefault(static stage => stage.Status == "failed");
+        if (failed is not null)
+        {
+            ui.Section("Failed stage");
+            ui.Line($"  {ui.Red($"{failed.Name}:")} {failed.Error}");
+            if (failed.Log is not null)
+            {
+                ui.Line($"  Log: {failed.Log}");
+            }
+
+            foreach (var line in failed.Tail)
+            {
+                ui.Line($"  {line}");
+            }
+        }
+
+        var extraWarnings = manifest.Warnings;
         if (extraWarnings.Length > 0)
         {
-            ui.Section("Build warnings");
+            ui.Section($"Build warnings ({extraWarnings.Length})");
             foreach (var warning in extraWarnings)
             {
                 ui.Line($"  {ui.Yellow("warning:")} {warning}");
             }
         }
 
-        ui.Blank();
-        if (report.Success)
+        if (manifest.Errors.Length > 0)
         {
-            ui.Success($"Build scaffold written to {report.OutputDir} ({report.WrittenFiles.Length} file(s), {report.SkippedFiles.Length} skipped). Stage wrappers invoke {plan.StageScripts}.");
+            ui.Section($"Build errors ({manifest.Errors.Length})");
+            foreach (var error in manifest.Errors)
+            {
+                ui.Line($"  {ui.Red("error:")} {error}");
+            }
+        }
+
+        ui.Blank();
+        if (manifest.Success)
+        {
+            ui.Success($"Build completed in {manifest.DurationMs} ms: {manifest.Stages.Count(static stage => stage.Status == "completed")} stage(s) ran, output in {manifest.OutputDir}.");
         }
         else
         {
-            ui.Line(ui.Red($"Build finished with {report.Errors.Length} error(s)."));
+            var failingStage = failed is not null
+                ? $" (stage '{failed.Name}' exited {failed.ExitCode?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "n/a"})"
+                : string.Empty;
+            ui.Line(ui.Red($"Build failed with exit code {exitCode}{failingStage}."));
         }
+    }
+
+    private static void PrintStageTable(ConsoleUi ui, IReadOnlyList<BuildStageResultDto> stages)
+    {
+        var rows = stages
+            .OrderBy(static stage => stage.Order)
+            .Select(static stage => new[]
+            {
+                stage.Order.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                stage.Name,
+                stage.Status,
+                stage.DurationMs > 0 ? $"{stage.DurationMs} ms" : "-",
+                stage.SkipReason is not null
+                    ? stage.SkipReason
+                    : stage.Command.Length > 0 ? BuildOrchestrator.FormatCommand(stage.Command) : stage.Script,
+            })
+            .ToList();
+        ui.Table(["#", "STAGE", "STATUS", "TIME", "COMMAND / REASON"], rows, [2, 8, 10, 10, 110], (rowIndex, columnIndex) =>
+            columnIndex == 2 ? ConsoleUi.StatusStyle(rows[rowIndex][2]) : null);
     }
 }

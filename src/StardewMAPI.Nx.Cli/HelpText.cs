@@ -21,19 +21,32 @@ internal static class HelpText
           plugin list                List built-in build plugins (alias: plugins list)
           plugin probe [id]          Probe plugin readiness, versions and required artifacts (alias: plugins probe)
           plan                       Build a read-only build plan from plugin contributions, mods and analysis
-          build                      Generate build-plan.json, stage script wrappers (scripts/stage_*.sh) and the output skeleton
+          build                      Run the offline pipeline (prepare -> patch -> bake -> aot -> link -> package) via scripts/stage_*.sh
           version                    Show CLI, runtime, Core/Analyzer and plugin versions
           help [command]             Show general or command help
 
         Common options:
-          --game <dir>, --path <dir>   Reference Stardew Valley install directory
+          --game <dir>, --path <dir>   Reference Stardew Valley install directory (alias: --game-dir)
           --mods <dir>                 Mod root directory (repeatable; alias: --mods-dir)
           --assembly <path>            Direct mod DLL path for 'analyze' (repeatable)
-          --output <dir>, -o <dir>     Workspace/output directory (default: stardewmapi-workspace)
+          --output <dir>, -o <dir>     Workspace/output directory (default: stardewmapi-workspace; alias: --out-dir)
           --workdir <dir>              Build work/cache directory for stage scripts (default: ~/.cache/stardewmapi-nx)
           --overlay <dir>              Switch assets overlay passed to scripts/stage_prepare.sh
           --allow-missing-overlay      Continue prepare without an overlay (forwarded to scripts/stage_prepare.sh)
+          --monogame-dll <path>        MonoGame.Framework.dll compatibility build (default: native/monogame-compat/out/MonoGame.Framework.dll)
+          --content-readers <path>     Explicit ContentReaders.dll (default: generated via the ContentReaders CLI)
+          --no-content-readers         Do not generate or pass ContentReaders.dll to stage_patch.sh
+          --smapi-dll <path>           No-JIT StardewModdingAPI.dll for stage_bake.sh (or --smapi-dir <dir>)
+          --no-bake                    Skip stage_bake.sh even when mods are present
+          --fresh                      Re-run stage_prepare.sh with --clean
+          --from-stage <stage>         Start at prepare|patch|bake|aot|link|package (skips earlier stages)
+          --skip <stage[,stage...]>    Skip named stages (repeatable)
           --zip                        Also build the SD-card zip in scripts/stage_package.sh
+          --version <value>            Version string recorded in stage manifests/package (build/plan)
+          --inputs-dir <dir>           Link inputs (mgruntime, turbo, vulkan-headers) for stage_link.sh hooks
+          --docker / --no-docker       Force or disable Docker wrapping of aot/link (default: auto on non-Linux hosts)
+          --docker-image <image>       Toolchain image for Docker-wrapped aot/link (default: stardewmapi-nx-toolchain:20260219-rel3)
+          --scripts-dir <dir>          Override the canonical scripts directory (default: <repo>/scripts)
           --emulator <path>            NeXium emulator executable checked by 'doctor'
           --renderer <vulkan|gl>       Renderer backend (default: vulkan)
           --switch-smapi-root <dir>    Override external/Switch-Smapi location
@@ -49,7 +62,8 @@ internal static class HelpText
         Environment:
           STARDEWMAPI_NX_ROOT            Override repository root discovery
           STARDEWMAPI_NX_WORKDIR         Default build work directory (default: ~/.cache/stardewmapi-nx)
-          STARDEWMAPI_NX_REPO_ROOT       Repository root used by generated stages/*.sh wrappers
+          STARDEWMAPI_NX_REPO_ROOT       Repository root used by stage scripts and wrappers
+          STARDEWMAPI_NX_BASH            bash executable used for host stages (default: resolved from PATH / Git for Windows)
           STARDEWMAPI_SWITCH_SMAPI_ROOT  Override Switch-Smapi root discovery
           NEXIUM_PATH                    NeXium emulator executable checked by 'doctor'
           NO_COLOR                       Disable ANSI colors
@@ -61,7 +75,7 @@ internal static class HelpText
           {CliInfo.Name} analyze --mods ./Mods --verbose
           {CliInfo.Name} plugin probe switch-smapi --switch-smapi-bin ./sdk
           {CliInfo.Name} plan --game ./StardewValley --mods ./Mods --renderer vulkan --json
-          {CliInfo.Name} build --game ./StardewValley --mods ./Mods --output ./stardewmapi-workspace --workdir ./work --dry-run
+          {CliInfo.Name} build --game-dir ./StardewValley --mods ./Mods --workdir ./work --output ./dist --dry-run
         """;
 
     public static string ForTopic(string? topic)
@@ -285,33 +299,71 @@ internal static class HelpText
 
     private const string Build =
         $"""
-        {CliInfo.Name} build [--game <dir>] [--mods <dir> ...] [--output <dir>] [options]
+        {CliInfo.Name} build [--game-dir <dir>] [--mods-dir <dir> ...] [--workdir <dir>] [--output <dir>] [options]
 
-        Probes plugins, collects build contributions, runs Core game/mod validation and
-        Analyzer reports, and writes:
-          - <output>/build-plan.json (stages, canonical scripts/commands, mods/analysis summaries)
-          - <output>/stages/<prepare|patch|aot|link|package>.sh thin wrappers that invoke the
-            canonical repository scripts/stage_*.sh with the resolved arguments
-          - <output>/switch-smapi/* copied/generated compat assets and embedded config
-        With --dry-run nothing is written; the plan and planned writes are printed.
-        Stage wrappers resolve the repo via STARDEWMAPI_NX_REPO_ROOT (default embedded);
-        external tools/MSBuild invocations are recorded in the plan, not executed yet.
+        Probes plugins, runs game/mod validation and analysis, then executes the canonical
+        offline pipeline scripts in order through bash:
+          stage_prepare.sh  (skipped when <workdir>/build/prepare/prepare.json exists; --fresh reruns with --clean)
+          stage_patch.sh    (--clean, --monogame-dll, --content-readers, discovered tool DLLs)
+          stage_bake.sh     (only when mods are present and --no-bake is not set)
+          stage_aot.sh      (--game-dir <workdir>/build/patch/game/managed [--extra-assemblies-dir <bake>/aot-inputs])
+          stage_link.sh     (--version; DEFAULT_ASSEMBLY=/BakedMods.dll when baked; --inputs-dir hook env)
+          stage_package.sh  (--nro <link>/StardewMAPI-nx.nro --out-dir <output> [--zip] [--bake-dir ...] [--mods-dir ...])
+
+        ContentReaders.dll is generated into <workdir>/build/content-readers with
+        `stardewmapi-nx-content-readers generate --game-dir <game> --monogame-dll <compat> --output ... --compile`
+        unless --content-readers <dll> is given or --no-content-readers is passed.
+
+        Each stage logs to <workdir>/logs/<stage>.log; execution stops at the first failure
+        (showing the log tail) and the stage exit code is propagated. A summary with stage
+        durations, logs and key artifact SHA-256 hashes is written to <output>/build-manifest.json
+        (build-plan.json is kept next to it). With --dry-run nothing is written or executed;
+        the planned stage commands are printed and included in the JSON result.
+        On Windows/macOS the aot and link stages run in Docker by default (use --no-docker to
+        run them on the host; --docker-image overrides stardewmapi-nx-toolchain:20260219-rel3).
 
         Options:
-          --game <dir>, --path <dir>    Stardew Valley directory to validate
-          --mods <dir>                  Mod root directory (repeatable)
-          --output <dir>, -o <dir>      Workspace/output directory (default: stardewmapi-workspace)
-          --workdir <dir>               Build work/cache directory for stage scripts (default: ~/.cache/stardewmapi-nx)
+          --game-dir <dir>, --game <dir>, --path <dir>
+                                        Stardew Valley install directory
+          --mods-dir <dir>, --mods <dir> Mod root directory (repeatable; baked when present)
+          --workdir <dir>               Work/cache directory for stage scripts (default: ~/.cache/stardewmapi-nx)
+          --output <dir>, --out-dir <dir>, -o <dir>
+                                        Output directory for build-manifest.json, package manifest and sdcard/
           --overlay <dir>               Switch assets overlay forwarded to scripts/stage_prepare.sh
-          --allow-missing-overlay       Continue prepare without an overlay (forwarded to scripts/stage_prepare.sh)
+          --allow-missing-overlay       Continue prepare without an overlay
+          --monogame-dll <path>         Compatibility MonoGame.Framework.dll (default: native/monogame-compat/out/MonoGame.Framework.dll)
+          --content-readers <path>      Explicit ContentReaders.dll (disables auto generation)
+          --no-content-readers          Skip ContentReaders generation and the stage_patch --content-readers argument
+          --content-readers-cli <path>  Override stardewmapi-nx-content-readers.dll (or .sh/executable stub)
+          --smapi-dll <path>            No-JIT StardewModdingAPI.dll for stage_bake.sh
+          --smapi-dir <dir>             Directory with the no-JIT StardewModdingAPI.dll (default: repo external/Switch-Smapi build)
+          --build-harmony               Forward --build-harmony to stage_bake.sh
+          --no-bake                     Skip stage_bake.sh and the AOT extra assemblies even when mods are present
+          --fresh                       Re-run stage_prepare.sh with --clean
+          --from-stage <stage>          Start at prepare|patch|bake|aot|link|package (earlier stages are skipped)
+          --skip <stage[,stage...]>     Skip named stages (repeatable)
+          --version <value>             Version string recorded in stage manifests and the package (default: CLI version)
           --zip                         Forward --zip to scripts/stage_package.sh
+          --inputs-dir <dir>            Link inputs directory mounted as /inputs (mgruntime, turbo, vulkan-headers, stubs)
+          --docker / --no-docker        Force or disable Docker wrapping of the aot/link stages (default: auto on non-Linux hosts)
+          --docker-image <image>        Toolchain image for Docker-wrapped stages
+          --scripts-dir <dir>           Override the scripts directory (host mode only; default: <repo>/scripts)
+          --patcher-dll, --gamepatcher-dll, --nativestubs-dll, --baking-dll <dll>
+                                        Explicit built CLI DLL paths (default: discovered under src/*/Cli/bin)
           --renderer <vulkan|gl>        Renderer backend (default: vulkan)
           --switch-smapi-root <dir>     Override external/Switch-Smapi location
           --switch-smapi-bin <dir>      Directory with prebuilt Switch-SMAPI assemblies
-          --dry-run                     Print planned work without creating files
+          --dry-run                     Print planned stage commands and JSON without writing or executing anything
           --json [<file>]               Emit a JSON build result to stdout ('-' or no value) or write it to <file>
           --no-color                    Disable ANSI colors
           --verbose                     Show plugin logs and include informational analyzer issues
+
+        Environment:
+          STARDEWMAPI_NX_BASH           bash executable for host stages (default: resolved from PATH; avoids the WSL System32 stub on Windows)
+          STARDEWMAPI_NX_MONOGAME_DLL, STARDEWMAPI_NX_CONTENT_READERS, STARDEWMAPI_NX_SMAPI_DLL/SMAPI_DIR
+          STARDEWMAPI_NX_PATCHER_DLL, STARDEWMAPI_NX_GAMEPATCHER_DLL, STARDEWMAPI_NX_NATIVESTUBS_DLL, STARDEWMAPI_NX_BAKING_DLL
+          Link hooks (forwarded to stage_link.sh, and into Docker): DEFAULT_ASSEMBLY, LAUNCHER_LOG, EXTRA_SOURCES,
+          EXTRA_CFLAGS, EXTRA_LDFLAGS, EXTRA_LIBS, MGRUNTIME_LIB_DIR, MGRUNTIME_INCLUDE_DIR, VULKAN_LIB_DIR, VULKAN_HEADERS_DIR
         """;
 
     private const string Version =

@@ -32,6 +32,46 @@ internal sealed record CommandOptions
 
     public bool DryRun { get; init; }
 
+    public string? MonogameDll { get; init; }
+
+    public string? ContentReadersDll { get; init; }
+
+    public bool NoContentReaders { get; init; }
+
+    public string? ContentReadersCli { get; init; }
+
+    public string? SmapiDll { get; init; }
+
+    public string? SmapiDir { get; init; }
+
+    public bool NoBake { get; init; }
+
+    public bool BuildHarmony { get; init; }
+
+    public string? Version { get; init; }
+
+    public bool Fresh { get; init; }
+
+    public string? FromStage { get; init; }
+
+    public IReadOnlyList<string> SkipStages { get; init; } = [];
+
+    public string? ScriptsDir { get; init; }
+
+    public string? DockerMode { get; init; }
+
+    public string? DockerImage { get; init; }
+
+    public string? InputsDir { get; init; }
+
+    public string? PatcherDll { get; init; }
+
+    public string? GamePatcherDll { get; init; }
+
+    public string? NativeStubsDll { get; init; }
+
+    public string? BakingDll { get; init; }
+
     public bool Json { get; init; }
 
     public bool NoColor { get; init; }
@@ -160,16 +200,33 @@ internal static class ArgumentParser
         new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
             ["game"] = "game",
+            ["game-dir"] = "game",
             ["path"] = "game",
             ["mods"] = "mods",
             ["mods-dir"] = "mods",
             ["output"] = "output",
+            ["out-dir"] = "output",
             ["o"] = "output",
             ["renderer"] = "renderer",
             ["switch-smapi-root"] = "switch-smapi-root",
             ["switch-smapi-bin"] = "switch-smapi-bin",
             ["workdir"] = "workdir",
             ["overlay"] = "overlay",
+            ["monogame-dll"] = "monogame-dll",
+            ["content-readers"] = "content-readers",
+            ["content-readers-cli"] = "content-readers-cli",
+            ["smapi-dll"] = "smapi-dll",
+            ["smapi-dir"] = "smapi-dir",
+            ["version"] = "version",
+            ["from-stage"] = "from-stage",
+            ["skip"] = "skip",
+            ["scripts-dir"] = "scripts-dir",
+            ["docker-image"] = "docker-image",
+            ["inputs-dir"] = "inputs-dir",
+            ["patcher-dll"] = "patcher-dll",
+            ["gamepatcher-dll"] = "gamepatcher-dll",
+            ["nativestubs-dll"] = "nativestubs-dll",
+            ["baking-dll"] = "baking-dll",
         },
         new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
@@ -178,11 +235,19 @@ internal static class ArgumentParser
             ["dry-run"] = "dry-run",
             ["zip"] = "zip",
             ["allow-missing-overlay"] = "allow-missing-overlay",
+            ["no-content-readers"] = "no-content-readers",
+            ["no-bake"] = "no-bake",
+            ["build-harmony"] = "build-harmony",
+            ["fresh"] = "fresh",
+            ["docker"] = "docker",
+            ["no-docker"] = "no-docker",
         },
         new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
             ["json"] = "json",
         });
+
+    private static readonly string[] BuildStageNames = ["prepare", "patch", "bake", "aot", "link", "package"];
 
     public static Result<CommandOptions> Parse(string[] args)
     {
@@ -616,7 +681,21 @@ internal static class ArgumentParser
             !TryGetSingle(raw, "switch-smapi-bin", out var switchSmapiBin, out error) ||
             !TryGetSingle(raw, "workdir", out var workdir, out error) ||
             !TryGetSingle(raw, "overlay", out var overlay, out error) ||
-            !TryGetSingle(raw, "emulator", out var emulator, out error))
+            !TryGetSingle(raw, "emulator", out var emulator, out error) ||
+            !TryGetSingle(raw, "monogame-dll", out var monogameDll, out error) ||
+            !TryGetSingle(raw, "content-readers", out var contentReaders, out error) ||
+            !TryGetSingle(raw, "content-readers-cli", out var contentReadersCli, out error) ||
+            !TryGetSingle(raw, "smapi-dll", out var smapiDll, out error) ||
+            !TryGetSingle(raw, "smapi-dir", out var smapiDir, out error) ||
+            !TryGetSingle(raw, "version", out var version, out error) ||
+            !TryGetSingle(raw, "from-stage", out var fromStage, out error) ||
+            !TryGetSingle(raw, "scripts-dir", out var scriptsDir, out error) ||
+            !TryGetSingle(raw, "docker-image", out var dockerImage, out error) ||
+            !TryGetSingle(raw, "inputs-dir", out var inputsDir, out error) ||
+            !TryGetSingle(raw, "patcher-dll", out var patcherDll, out error) ||
+            !TryGetSingle(raw, "gamepatcher-dll", out var gamePatcherDll, out error) ||
+            !TryGetSingle(raw, "nativestubs-dll", out var nativeStubsDll, out error) ||
+            !TryGetSingle(raw, "baking-dll", out var bakingDll, out error))
         {
             return Result<CommandOptions>.Fail(error!);
         }
@@ -627,44 +706,81 @@ internal static class ArgumentParser
             return Result<CommandOptions>.Fail(error!);
         }
 
-        if (game is not null && string.IsNullOrWhiteSpace(game))
+        var nonEmptyChecks = new (string Name, string? Value)[]
         {
-            return Result<CommandOptions>.Fail("Option '--game/--path' requires a non-empty value.");
-        }
-
-        if (output is not null && string.IsNullOrWhiteSpace(output))
+            ("--game/--game-dir/--path", game),
+            ("--output/--out-dir", output),
+            ("--switch-smapi-root", switchSmapiRoot),
+            ("--switch-smapi-bin", switchSmapiBin),
+            ("--workdir", workdir),
+            ("--overlay", overlay),
+            ("--emulator", emulator),
+            ("--monogame-dll", monogameDll),
+            ("--content-readers", contentReaders),
+            ("--content-readers-cli", contentReadersCli),
+            ("--smapi-dll", smapiDll),
+            ("--smapi-dir", smapiDir),
+            ("--version", version),
+            ("--from-stage", fromStage),
+            ("--scripts-dir", scriptsDir),
+            ("--docker-image", dockerImage),
+            ("--inputs-dir", inputsDir),
+            ("--patcher-dll", patcherDll),
+            ("--gamepatcher-dll", gamePatcherDll),
+            ("--nativestubs-dll", nativeStubsDll),
+            ("--baking-dll", bakingDll),
+        };
+        foreach (var (name, value) in nonEmptyChecks)
         {
-            return Result<CommandOptions>.Fail("Option '--output' requires a non-empty value.");
-        }
-
-        if (switchSmapiRoot is not null && string.IsNullOrWhiteSpace(switchSmapiRoot))
-        {
-            return Result<CommandOptions>.Fail("Option '--switch-smapi-root' requires a non-empty value.");
-        }
-
-        if (switchSmapiBin is not null && string.IsNullOrWhiteSpace(switchSmapiBin))
-        {
-            return Result<CommandOptions>.Fail("Option '--switch-smapi-bin' requires a non-empty value.");
-        }
-
-        if (workdir is not null && string.IsNullOrWhiteSpace(workdir))
-        {
-            return Result<CommandOptions>.Fail("Option '--workdir' requires a non-empty value.");
-        }
-
-        if (overlay is not null && string.IsNullOrWhiteSpace(overlay))
-        {
-            return Result<CommandOptions>.Fail("Option '--overlay' requires a non-empty value.");
-        }
-
-        if (emulator is not null && string.IsNullOrWhiteSpace(emulator))
-        {
-            return Result<CommandOptions>.Fail("Option '--emulator' requires a non-empty value.");
+            if (value is not null && string.IsNullOrWhiteSpace(value))
+            {
+                return Result<CommandOptions>.Fail($"Option '{name}' requires a non-empty value.");
+            }
         }
 
         if (includePlugin && pluginId is not null && string.IsNullOrWhiteSpace(pluginId))
         {
             return Result<CommandOptions>.Fail("Option '--plugin' requires a non-empty value.");
+        }
+
+        string? normalizedFromStage = null;
+        if (fromStage is not null)
+        {
+            normalizedFromStage = fromStage.Trim().ToLowerInvariant();
+            if (!BuildStageNames.Contains(normalizedFromStage, StringComparer.Ordinal))
+            {
+                return Result<CommandOptions>.Fail(
+                    $"Invalid --from-stage '{fromStage}'. Use one of: {string.Join(", ", BuildStageNames)}.");
+            }
+        }
+
+        var skipStages = new List<string>();
+        if (raw.Values.TryGetValue("skip", out var skipValues))
+        {
+            foreach (var skipValue in skipValues)
+            {
+                foreach (var part in skipValue.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                {
+                    var normalized = part.ToLowerInvariant();
+                    if (!BuildStageNames.Contains(normalized, StringComparer.Ordinal))
+                    {
+                        return Result<CommandOptions>.Fail(
+                            $"Invalid --skip stage '{part}'. Use one of: {string.Join(", ", BuildStageNames)}.");
+                    }
+
+                    if (!skipStages.Contains(normalized, StringComparer.Ordinal))
+                    {
+                        skipStages.Add(normalized);
+                    }
+                }
+            }
+        }
+
+        var useDocker = raw.Flags.Contains("docker");
+        var noDocker = raw.Flags.Contains("no-docker");
+        if (useDocker && noDocker)
+        {
+            return Result<CommandOptions>.Fail("Options '--docker' and '--no-docker' are mutually exclusive.");
         }
 
         var rendererResult = ParseRenderer(rendererText);
@@ -694,6 +810,26 @@ internal static class ArgumentParser
             Zip = raw.Flags.Contains("zip"),
             EmulatorPath = emulator,
             DryRun = raw.Flags.Contains("dry-run"),
+            MonogameDll = monogameDll,
+            ContentReadersDll = contentReaders,
+            NoContentReaders = raw.Flags.Contains("no-content-readers"),
+            ContentReadersCli = contentReadersCli,
+            SmapiDll = smapiDll,
+            SmapiDir = smapiDir,
+            NoBake = raw.Flags.Contains("no-bake"),
+            BuildHarmony = raw.Flags.Contains("build-harmony"),
+            Version = version,
+            Fresh = raw.Flags.Contains("fresh"),
+            FromStage = normalizedFromStage,
+            SkipStages = skipStages,
+            ScriptsDir = scriptsDir,
+            DockerMode = useDocker ? "always" : noDocker ? "never" : null,
+            DockerImage = dockerImage,
+            InputsDir = inputsDir,
+            PatcherDll = patcherDll,
+            GamePatcherDll = gamePatcherDll,
+            NativeStubsDll = nativeStubsDll,
+            BakingDll = bakingDll,
             Json = HasJson(raw),
             JsonOutputPath = GetJsonOutputPath(raw),
             NoColor = raw.Flags.Contains("no-color"),

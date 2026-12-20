@@ -1,0 +1,1719 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Text;
+
+namespace StardewMAPI.Nx.Cli;
+
+/// <summary>A preflight or stage failure with the process exit code to propagate.</summary>
+internal sealed record BuildError(string Code, string Message, int ExitCode);
+
+/// <summary>Resolved tool path and the option/environment variable that supplied it.</summary>
+internal sealed record ToolRef(string? Path, string? Source, string DisplayName, string Hint)
+{
+    public bool IsAvailable => !string.IsNullOrWhiteSpace(Path) && File.Exists(Path);
+
+    public string MissingMessage() => Path is null
+        ? $"{DisplayName} not found. {Hint}"
+        : $"{DisplayName} not found at '{Path}' (from {Source ?? "discovery"}). {Hint}";
+}
+
+internal sealed record ContentReadersPlan(
+    string Mode,
+    string? Path,
+    string? SkipReason,
+    string[] Command,
+    string? Error);
+
+internal sealed record OrchestratedStage(
+    string Name,
+    int Order,
+    string CanonicalScript,
+    string ScriptPath,
+    IReadOnlyList<string> Arguments,
+    IReadOnlyDictionary<string, string> Environment,
+    bool UseDocker,
+    string? SkipReason);
+
+/// <summary>Resolved work-directory layout shared with the stage scripts.</summary>
+internal sealed record BuildLayout(
+    string Workdir,
+    string BuildDir,
+    string PrepareDir,
+    string PatchDir,
+    string BakeDir,
+    string AotDir,
+    string LinkDir,
+    string LogsDir,
+    string ContentReadersDir)
+{
+    public static BuildLayout Resolve(string workdir)
+    {
+        var root = Path.GetFullPath(workdir);
+        var buildEnv = Environment.GetEnvironmentVariable("STARDEWMAPI_NX_BUILD_DIR");
+        var buildDir = string.IsNullOrWhiteSpace(buildEnv)
+            ? Path.Combine(root, "build")
+            : Path.GetFullPath(buildEnv.Trim());
+        return new BuildLayout(
+            root,
+            buildDir,
+            Path.Combine(buildDir, "prepare"),
+            Path.Combine(buildDir, "patch"),
+            Path.Combine(buildDir, "bake"),
+            Path.Combine(buildDir, "aot"),
+            Path.Combine(buildDir, "link"),
+            Path.Combine(root, "logs"),
+            Path.Combine(buildDir, "content-readers"));
+    }
+}
+
+/// <summary>Everything resolved before executing the canonical stage pipeline.</summary>
+internal sealed class BuildExecutionPlan
+{
+    public required BuildLayout Layout { get; init; }
+
+    public required string Version { get; init; }
+
+    public required string OutputDir { get; init; }
+
+    public string? RepoRoot { get; init; }
+
+    public string? ScriptsDir { get; init; }
+
+    public string? GameDir { get; init; }
+
+    public string[] ModsRoots { get; init; } = [];
+
+    public bool ModsPresent { get; init; }
+
+    public bool BakeUsed { get; init; }
+
+    public string? MonogameDll { get; init; }
+
+    public string? Smapi { get; init; }
+
+    public string? DockerImage { get; init; }
+
+    public string? InputsDir { get; init; }
+
+    public string BashPath { get; init; } = "bash";
+
+    public ContentReadersPlan ContentReaders { get; init; } = new("skipped", null, null, [], null);
+
+    public List<BuildError> Errors { get; } = [];
+
+    public List<string> Warnings { get; } = [];
+
+    public List<OrchestratedStage> Stages { get; } = [];
+
+    public int HighestExitCode => Errors.Count == 0 ? 0 : Errors.Max(static error => error.ExitCode);
+}
+
+/// <summary>
+/// Executes the canonical <c>scripts/stage_*.sh</c> pipeline for <c>stardewmapi-nx build</c>:
+/// prepare (when missing or --fresh) → patch → bake (mods) → aot → link → package.
+/// </summary>
+internal static class BuildOrchestrator
+{
+    public const string DefaultDockerImage = "stardewmapi-nx-toolchain:20260219-rel3";
+
+    public const string BakedModsAssembly = "/BakedMods.dll";
+
+    public const string DefaultGameAssembly = "/Stardew Valley.dll";
+
+    public const string LauncherLogPath = "sdmc:/stardew/logs/launcher.log";
+
+    private const string GeneratedContentReadersFileName = "ContentReaders.dll";
+
+    private const int TailLineCount = 40;
+
+    private static readonly string[] StageNames = ["prepare", "patch", "bake", "aot", "link", "package"];
+
+    /// <summary>Hook variables forwarded to <c>stage_link.sh</c> (and through Docker with <c>-e</c>).</summary>
+    private static readonly string[] LinkHookVariables =
+    [
+        "DEFAULT_ASSEMBLY",
+        "LAUNCHER_LOG",
+        "EXTRA_SOURCES",
+        "EXTRA_CFLAGS",
+        "EXTRA_LDFLAGS",
+        "EXTRA_LIBS",
+        "MGRUNTIME_LIB_DIR",
+        "MGRUNTIME_INCLUDE_DIR",
+        "VULKAN_LIB_DIR",
+        "VULKAN_HEADERS_DIR",
+    ];
+
+    /// <summary>Environment variables forwarded into the toolchain container.</summary>
+    private static readonly string[] DockerForwardedVariables =
+    [
+        "AOT_FLAGS",
+        "AOT_TRAMPOLINES",
+        "AOT_TRAMPOLINE_OPTIONS",
+        "AOT_ASSEMBLIES",
+        "AOT_EXCLUDE",
+        "AOT_EXTRA_DIRS",
+        "AOT_EXTRA_LIBRARY_TRIM",
+        "STARDEWMAPI_NX_JOBS",
+        "STARDEWMAPI_NX_PINVOKE_STUBS",
+        .. LinkHookVariables,
+    ];
+
+    private static readonly string[] PatcherBuildConfigurations = ["Release", "Debug"];
+
+    public static BuildExecutionPlan CreatePlan(CommandOptions options, CommandPaths paths, BuildPlanDto plan, bool validate)
+    {
+        var layout = BuildLayout.Resolve(plan.Workdir);
+        var repoRoot = paths.RepositoryRoot ?? plan.RepoRoot;
+        var scriptsOption = CommandSupport.ResolveOptionalPath(options.ScriptsDir);
+        var scriptsDir = scriptsOption ?? (repoRoot is null ? null : Path.Combine(repoRoot, "scripts"));
+        var version = string.IsNullOrWhiteSpace(options.Version) ? CliInfo.Version : options.Version.Trim();
+        var gameDir = RepoRootOrNull(plan.GamePath);
+        var modsRoots = paths.ModsRoots.ToArray();
+        var modsPresent = HasMods(modsRoots);
+        var bakeUsed = modsPresent && !options.NoBake;
+        var dockerImage = string.IsNullOrWhiteSpace(options.DockerImage) ? DefaultDockerImage : options.DockerImage.Trim();
+        var inputsDir = CommandSupport.ResolveOptionalPath(options.InputsDir);
+        var bashPath = ResolveBash();
+        var monogameDll = ResolveMonogameDll(options, repoRoot);
+        var contentReaders = new ContentReadersPlan("skipped", null, null, [], null);
+
+        var fromIndex = options.FromStage is null ? -1 : Array.IndexOf(StageNames, options.FromStage);
+        var skipSet = new HashSet<string>(options.SkipStages, StringComparer.OrdinalIgnoreCase);
+
+        var tools = ResolveTools(options, repoRoot);
+        var smapi = ResolveSmapi(options, repoRoot);
+
+        var stages = new List<OrchestratedStage>(StageNames.Length);
+        string? prepareSkip = null;
+        string? patchSkip = null;
+        string? bakeSkip = null;
+        string? aotSkip = null;
+        string? linkSkip = null;
+        string? packageSkip = null;
+
+        var preparePresent = File.Exists(Path.Combine(layout.PrepareDir, "prepare.json"));
+        for (var index = 0; index < StageNames.Length; index++)
+        {
+            var name = StageNames[index];
+            string? skip = null;
+            if (fromIndex >= 0 && index < fromIndex)
+            {
+                skip = $"skipped by --from-stage {options.FromStage}";
+            }
+            else if (skipSet.Contains(name))
+            {
+                skip = "skipped by --skip";
+            }
+            else
+            {
+                skip = name switch
+                {
+                    "prepare" when preparePresent && !options.Fresh => "prepare stage already present (use --fresh to rerun)",
+                    "bake" when !modsPresent => "no mods supplied",
+                    "bake" when options.NoBake => "disabled by --no-bake",
+                    _ => null,
+                };
+            }
+
+            switch (name)
+            {
+                case "prepare":
+                    prepareSkip = skip;
+                    break;
+                case "patch":
+                    patchSkip = skip;
+                    break;
+                case "bake":
+                    bakeSkip = skip;
+                    break;
+                case "aot":
+                    aotSkip = skip;
+                    break;
+                case "link":
+                    linkSkip = skip;
+                    break;
+                case "package":
+                    packageSkip = skip;
+                    break;
+            }
+        }
+
+        var planErrors = new List<BuildError>();
+        var warnings = new List<string>();
+
+        void AddError(string code, string message, int exitCode) => planErrors.Add(new BuildError(code, message, exitCode));
+
+        // ContentReaders: explicit DLL, generated via the ContentReaders CLI, or disabled.
+        var explicitContentReaders = ResolveOptionalFile(options.ContentReadersDll, "STARDEWMAPI_NX_CONTENT_READERS");
+        if (patchSkip is not null)
+        {
+            contentReaders = new ContentReadersPlan("skipped", null, "patch stage skipped", [], null);
+        }
+        else if (options.NoContentReaders)
+        {
+            contentReaders = new ContentReadersPlan("skipped", null, "disabled by --no-content-readers", [], null);
+        }
+        else if (explicitContentReaders is not null)
+        {
+            if (validate && !File.Exists(explicitContentReaders))
+            {
+                AddError(
+                    "CONTENT_READERS_NOT_FOUND",
+                    $"ContentReaders.dll not found at '{explicitContentReaders}' (from --content-readers/STARDEWMAPI_NX_CONTENT_READERS).",
+                    3);
+            }
+
+            contentReaders = new ContentReadersPlan("explicit", explicitContentReaders, null, [], null);
+        }
+        else
+        {
+            var cli = tools.ContentReadersCli;
+            if (gameDir is null)
+            {
+                if (validate)
+                {
+                    AddError(
+                        "GAME_DIR_REQUIRED",
+                        "ContentReaders generation requires --game-dir <dir>; pass --no-content-readers to skip it.",
+                        1);
+                }
+            }
+            else if (monogameDll is null)
+            {
+                if (validate)
+                {
+                    AddError(
+                        "MONOGAME_DLL_REQUIRED",
+                        "ContentReaders generation requires the compatibility MonoGame.Framework.dll (native/monogame-compat/out/MonoGame.Framework.dll); pass --monogame-dll <dll> or --no-content-readers.",
+                        3);
+                }
+            }
+            else if (validate && !cli.IsAvailable)
+            {
+                AddError("CONTENT_READERS_CLI_NOT_FOUND", cli.MissingMessage(), 3);
+            }
+            else
+            {
+                var outputDll = Path.Combine(layout.ContentReadersDir, GeneratedContentReadersFileName);
+                var command = cli.Path is null
+                    ? []
+                    : BuildContentReadersCommand(bashPath, cli.Path, gameDir, monogameDll, layout.ContentReadersDir);
+                contentReaders = new ContentReadersPlan("generated", outputDll, null, command, null);
+            }
+        }
+
+        var contentReadersPath = contentReaders.Mode == "skipped" ? null : contentReaders.Path;
+
+        // Stage arguments, environment and per-stage tool preflight.
+        var prepareArgs = new List<string>();
+        if (gameDir is not null)
+        {
+            prepareArgs.AddRange(["--game-dir", gameDir]);
+        }
+        else if (validate && prepareSkip is null)
+        {
+            AddError(
+                "GAME_DIR_REQUIRED",
+                "build requires --game-dir <dir> (or --game/--path) to run scripts/stage_prepare.sh; pass --from-stage <stage> or --skip prepare to resume from an existing workdir.",
+                1);
+        }
+
+        if (modsRoots.Length > 0)
+        {
+            prepareArgs.AddRange(["--mods-dir", modsRoots[0]]);
+            if (modsRoots.Length > 1)
+            {
+                warnings.Add(
+                    $"scripts/stage_prepare.sh accepts a single --mods-dir; only the first of {modsRoots.Length} mods roots is staged ({modsRoots[0]}).");
+            }
+        }
+
+        if (plan.OverlayDir is not null)
+        {
+            prepareArgs.AddRange(["--overlay", plan.OverlayDir]);
+        }
+
+        if (plan.AllowMissingOverlay)
+        {
+            prepareArgs.Add("--allow-missing-overlay");
+        }
+
+        prepareArgs.AddRange(["--workdir", layout.Workdir, "--version", version]);
+        if (options.Fresh)
+        {
+            prepareArgs.Add("--clean");
+        }
+
+        var patchArgs = new List<string> { "--workdir", layout.Workdir, "--clean" };
+        if (patchSkip is null && validate)
+        {
+            RequirePatchTools(tools, AddError);
+        }
+
+        if (tools.GamePatcherDll.IsAvailable)
+        {
+            patchArgs.AddRange(["--gamepatcher-dll", tools.GamePatcherDll.Path!]);
+        }
+
+        if (tools.PatcherDll.IsAvailable)
+        {
+            patchArgs.AddRange(["--patcher-dll", tools.PatcherDll.Path!]);
+        }
+
+        if (tools.NativeStubsDll.IsAvailable)
+        {
+            patchArgs.AddRange(["--nativestubs-dll", tools.NativeStubsDll.Path!]);
+        }
+
+        if (monogameDll is not null)
+        {
+            patchArgs.AddRange(["--monogame-dll", monogameDll]);
+        }
+
+        if (contentReadersPath is not null)
+        {
+            patchArgs.AddRange(["--content-readers", contentReadersPath]);
+        }
+
+        if (monogameDll is null)
+        {
+            warnings.Add(
+                "MonoGame.Framework.dll compatibility build not found at native/monogame-compat/out/MonoGame.Framework.dll; stage_patch.sh keeps the desktop MonoGame unless --monogame-dll is passed.");
+        }
+
+        var bakeArgs = new List<string> { "--workdir", layout.Workdir, "--clean" };
+        var smapiPath = smapi.Path;
+        if (bakeSkip is null && validate)
+        {
+            if (!tools.BakingDll.IsAvailable)
+            {
+                AddError("BAKING_CLI_NOT_FOUND", tools.BakingDll.MissingMessage(), 3);
+            }
+
+            if (!tools.PatcherDll.IsAvailable)
+            {
+                AddError("PATCHER_CLI_NOT_FOUND", tools.PatcherDll.MissingMessage(), 3);
+            }
+
+            if (smapi.Error is not null)
+            {
+                AddError("SMAPI_NOT_FOUND", smapi.Error, 3);
+            }
+        }
+
+        if (smapiPath is not null)
+        {
+            if (smapi.Kind == "dll")
+            {
+                bakeArgs.AddRange(["--smapi-dll", smapiPath]);
+            }
+            else
+            {
+                bakeArgs.AddRange(["--smapi-dir", smapiPath]);
+            }
+        }
+        else if (bakeSkip is null && smapi.Error is not null)
+        {
+            warnings.Add(smapi.Error);
+        }
+
+        if (monogameDll is not null)
+        {
+            bakeArgs.AddRange(["--monogame-dll", monogameDll]);
+        }
+
+        if (options.BuildHarmony)
+        {
+            bakeArgs.Add("--build-harmony");
+        }
+
+        var aotArgs = new List<string>
+        {
+            "--workdir",
+            layout.Workdir,
+            "--game-dir",
+            Path.Combine(layout.PatchDir, "game", "managed"),
+        };
+        if (bakeUsed)
+        {
+            aotArgs.AddRange(["--extra-assemblies-dir", Path.Combine(layout.BakeDir, "aot-inputs")]);
+        }
+
+        var linkArgs = new List<string> { "--workdir", layout.Workdir, "--version", version };
+        var packageArgs = new List<string>
+        {
+            "--workdir",
+            layout.Workdir,
+            "--nro",
+            Path.Combine(layout.LinkDir, "StardewMAPI-nx.nro"),
+            "--out-dir",
+            Path.GetFullPath(plan.OutputDir),
+            "--version",
+            version,
+        };
+        if (plan.Zip)
+        {
+            packageArgs.Add("--zip");
+        }
+
+        if (bakeUsed)
+        {
+            packageArgs.AddRange(["--bake-dir", layout.BakeDir]);
+            packageArgs.AddRange(["--mods-dir", Path.Combine(layout.PrepareDir, "mods")]);
+        }
+
+        if (inputsDir is not null && validate && !Directory.Exists(inputsDir))
+        {
+            AddError("INPUTS_DIR_NOT_FOUND", $"Link inputs directory not found: {inputsDir}", 1);
+        }
+
+        foreach (var name in StageNames)
+        {
+            var order = Array.IndexOf(StageNames, name) + 1;
+            var canonical = $"scripts/stage_{name}.sh";
+            var scriptPath = scriptsDir is null ? canonical : Path.Combine(scriptsDir, $"stage_{name}.sh");
+            var skip = name switch
+            {
+                "prepare" => prepareSkip,
+                "patch" => patchSkip,
+                "bake" => bakeSkip,
+                "aot" => aotSkip,
+                "link" => linkSkip,
+                "package" => packageSkip,
+                _ => null,
+            };
+
+            var useDocker = ShouldUseDocker(options, name, repoRoot, scriptsDir);
+            var arguments = name switch
+            {
+                "prepare" => prepareArgs,
+                "patch" => patchArgs,
+                "bake" => bakeArgs,
+                "aot" => aotArgs,
+                "link" => linkArgs,
+                "package" => packageArgs,
+                _ => [],
+            };
+
+            var environment = new Dictionary<string, string>(StringComparer.Ordinal);
+            if (name == "link")
+            {
+                PopulateLinkEnvironment(environment, bakeUsed, inputsDir, useDocker);
+            }
+            else if (useDocker)
+            {
+                foreach (var variable in DockerForwardedVariables)
+                {
+                    var value = Environment.GetEnvironmentVariable(variable);
+                    if (!string.IsNullOrEmpty(value))
+                    {
+                        environment[variable] = value;
+                    }
+                }
+            }
+
+            if (useDocker)
+            {
+                environment["STARDEWMAPI_NX_WORKDIR"] = "/workdir";
+            }
+
+            stages.Add(new OrchestratedStage(name, order, canonical, scriptPath, arguments, environment, useDocker, skip));
+        }
+
+        if (validate)
+        {
+            ValidateScripts(stages, repoRoot, scriptsDir, AddError);
+            if (stages.Any(static stage => stage.UseDocker && stage.SkipReason is null))
+            {
+                if (repoRoot is null)
+                {
+                    AddError(
+                        "DOCKER_REPO_REQUIRED",
+                        "Docker-wrapped stages (aot/link) need the repository root to mount /repo; set STARDEWMAPI_NX_ROOT or run from inside the checkout.",
+                        3);
+                }
+                else if (scriptsDir is not null && !PathsEqual(scriptsDir, Path.Combine(repoRoot, "scripts")))
+                {
+                    AddError(
+                        "DOCKER_SCRIPTS_UNSUPPORTED",
+                        "Docker-wrapped stages always run /repo/scripts/stage_*.sh; --scripts-dir is only supported with --no-docker.",
+                        3);
+                }
+            }
+        }
+        else
+        {
+            foreach (var stage in stages.Where(static stage => stage.SkipReason is null))
+            {
+                if (!File.Exists(stage.ScriptPath))
+                {
+                    warnings.Add($"Stage script not found (dry run): {stage.ScriptPath}");
+                }
+            }
+        }
+
+        var result = new BuildExecutionPlan
+        {
+            Layout = layout,
+            Version = version,
+            OutputDir = Path.GetFullPath(plan.OutputDir),
+            RepoRoot = repoRoot,
+            ScriptsDir = scriptsDir,
+            GameDir = gameDir,
+            ModsRoots = modsRoots,
+            ModsPresent = modsPresent,
+            BakeUsed = bakeUsed,
+            MonogameDll = monogameDll,
+            Smapi = smapiPath,
+            DockerImage = dockerImage,
+            InputsDir = inputsDir,
+            BashPath = bashPath,
+            ContentReaders = contentReaders,
+        };
+        result.Stages.AddRange(stages);
+        result.Errors.AddRange(planErrors);
+        result.Warnings.AddRange(warnings);
+        return result;
+    }
+
+    /// <summary>Creates the dry-run manifest (planned commands, no preflight failures).</summary>
+    public static BuildManifestDto CreateDryRunManifest(CommandOptions options, CommandPaths paths, BuildPlanDto plan)
+    {
+        var state = CreatePlan(options, paths, plan, validate: false);
+        return ToManifest(state, plan, success: plan.Success, dryRun: true, stages: state.Stages.Select(static stage => ToStageDto(stage, status: stage.SkipReason is null ? "planned" : "skipped")).ToArray(), contentReaders: ToContentReadersDto(state.ContentReaders, null), artifacts: []);
+    }
+
+    /// <summary>Runs the planned stages, writing per-stage logs and <c>build-manifest.json</c>.</summary>
+    public static async Task<(BuildManifestDto Manifest, int ExitCode)> ExecuteAsync(
+        CommandOptions options,
+        CommandPaths paths,
+        BuildPlanDto plan,
+        ConsoleUi ui,
+        CancellationToken ct)
+    {
+        var state = CreatePlan(options, paths, plan, validate: true);
+        var outputDir = state.OutputDir;
+        var quiet = options.Json;
+        var overallStart = DateTimeOffset.UtcNow;
+        var overallStopwatch = Stopwatch.StartNew();
+
+        try
+        {
+            Directory.CreateDirectory(outputDir);
+            Directory.CreateDirectory(state.Layout.LogsDir);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException)
+        {
+            var failure = ToManifest(state, plan, success: false, dryRun: false, stages: state.Stages.Select(static stage => ToStageDto(stage, status: "skipped", skipReason: "output directory could not be created")).ToArray(), contentReaders: ToContentReadersDto(state.ContentReaders, null), artifacts: []);
+            var directoryErrors = new List<string>(failure.Errors) { $"[OUTPUT_DIR_ERROR] Failed to create output directory '{outputDir}': {ex.Message}" };
+            return (failure with { Errors = [.. directoryErrors] }, 1);
+        }
+
+        if (plan.Errors.Length > 0 || state.Errors.Count > 0)
+        {
+            var allErrors = new List<string>();
+            foreach (var planError in plan.Errors)
+            {
+                allErrors.Add($"[{planError.Code}] {planError.Message}");
+            }
+
+            foreach (var error in state.Errors)
+            {
+                allErrors.Add($"[{error.Code}] {error.Message}");
+                ui.Error(error.Message);
+            }
+
+            var exitCode = plan.Errors.Length > 0 ? 1 : state.HighestExitCode;
+            var abortedStages = state.Stages.Select(static stage => ToStageDto(stage, status: "skipped", skipReason: stage.SkipReason ?? "not run: preflight failed")).ToArray();
+            var aborted = ToManifest(state, plan, success: false, dryRun: false, stages: abortedStages, contentReaders: ToContentReadersDto(state.ContentReaders, null), artifacts: []) with
+            {
+                Errors = [.. allErrors],
+                StartedAt = overallStart.ToString("O"),
+                FinishedAt = DateTimeOffset.UtcNow.ToString("O"),
+                DurationMs = overallStopwatch.ElapsedMilliseconds,
+            };
+            await TryWriteManifestAsync(outputDir, aborted, ct).ConfigureAwait(false);
+            return (aborted, exitCode);
+        }
+
+        // Keep the plan JSON next to the manifest (best effort).
+        await TryWriteTextAsync(Path.Combine(outputDir, "build-plan.json"), CliJson.Serialize(plan) + "\n", ct).ConfigureAwait(false);
+
+        var stageDtos = new List<BuildStageResultDto>(state.Stages.Count);
+        BuildContentReadersDto contentReadersDto = ToContentReadersDto(state.ContentReaders, null);
+        var exitCodeResult = 0;
+
+        // Optional preparatory step: generate ContentReaders.dll before the patch stage.
+        if (state.ContentReaders.Mode == "generated" && state.ContentReaders.Command.Length > 0)
+        {
+            var logPath = Path.Combine(state.Layout.LogsDir, "content-readers.log");
+            if (!quiet)
+            {
+                ui.Info($"ContentReaders: generating {state.ContentReaders.Path} (log: {logPath})");
+            }
+
+            var run = await RunLoggedAsync(
+                state.ContentReaders.Command,
+                new Dictionary<string, string>(StringComparer.Ordinal),
+                state.RepoRoot ?? state.Layout.Workdir,
+                logPath,
+                ct).ConfigureAwait(false);
+            if (!run.Started || run.ExitCode != 0)
+            {
+                var message = run.Started
+                    ? $"ContentReaders generation failed with exit code {run.ExitCode} (log: {logPath})."
+                    : $"Failed to start ContentReaders generation: {run.Error}";
+                contentReadersDto = contentReadersDto with { Error = message, Log = logPath };
+                ui.Error(message);
+                if (!quiet)
+                {
+                    PrintTail(ui, run.Tail);
+                }
+
+                exitCodeResult = run.Started ? run.ExitCode : 3;
+                stageDtos.AddRange(state.Stages.Select(static stage => ToStageDto(stage, status: "skipped", skipReason: stage.SkipReason ?? "not run: content-readers generation failed")));
+                var failedManifest = ToManifest(state, plan, success: false, dryRun: false, stages: [.. stageDtos], contentReaders: contentReadersDto, artifacts: CollectArtifacts(state, plan, outputDir)) with
+                {
+                    Errors = [message],
+                    StartedAt = overallStart.ToString("O"),
+                    FinishedAt = DateTimeOffset.UtcNow.ToString("O"),
+                    DurationMs = overallStopwatch.ElapsedMilliseconds,
+                };
+                await TryWriteManifestAsync(outputDir, failedManifest, ct).ConfigureAwait(false);
+                return (failedManifest, exitCodeResult);
+            }
+
+            var generatedDll = state.ContentReaders.Path;
+            if (generatedDll is null || !File.Exists(generatedDll))
+            {
+                var message = $"ContentReaders generation exited 0 but '{generatedDll}' was not produced (log: {logPath}).";
+                contentReadersDto = contentReadersDto with { Error = message, Log = logPath };
+                ui.Error(message);
+                var failedManifest = ToManifest(state, plan, success: false, dryRun: false, stages: state.Stages.Select(static stage => ToStageDto(stage, status: "skipped", skipReason: stage.SkipReason ?? "not run: content-readers assembly missing")).ToArray(), contentReaders: contentReadersDto, artifacts: CollectArtifacts(state, plan, outputDir)) with
+                {
+                    Errors = [message],
+                    StartedAt = overallStart.ToString("O"),
+                    FinishedAt = DateTimeOffset.UtcNow.ToString("O"),
+                    DurationMs = overallStopwatch.ElapsedMilliseconds,
+                };
+                await TryWriteManifestAsync(outputDir, failedManifest, ct).ConfigureAwait(false);
+                return (failedManifest, 1);
+            }
+
+            contentReadersDto = contentReadersDto with
+            {
+                Log = logPath,
+                Bytes = new FileInfo(generatedDll).Length,
+                Sha256 = ComputeSha256(generatedDll),
+            };
+        }
+
+        var workingDirectory = state.RepoRoot is not null && Directory.Exists(state.RepoRoot)
+            ? state.RepoRoot
+            : Environment.CurrentDirectory;
+
+        foreach (var stage in state.Stages)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (stage.SkipReason is not null)
+            {
+                stageDtos.Add(ToStageDto(stage, status: "skipped"));
+                continue;
+            }
+
+            var logPath = Path.Combine(state.Layout.LogsDir, $"{stage.Name}.log");
+            var argv = BuildCommandLine(state, stage);
+            if (!quiet)
+            {
+                ui.Info($"stage '{stage.Name}': {FormatCommand(argv)}");
+            }
+
+            var run = await RunLoggedAsync(argv, stage.Environment, workingDirectory, logPath, ct).ConfigureAwait(false);
+            if (!run.Started || run.TimedOut || run.ExitCode != 0)
+            {
+                var message = run.Started
+                    ? $"stage '{stage.Name}' failed with exit code {run.ExitCode} (log: {logPath})."
+                    : $"stage '{stage.Name}' could not be started: {run.Error}";
+                var failedDto = ToStageDto(stage, status: "failed") with
+                {
+                    Log = logPath,
+                    DurationMs = run.DurationMs,
+                    ExitCode = run.Started ? run.ExitCode : null,
+                    StartedAt = run.StartedAt,
+                    FinishedAt = run.FinishedAt,
+                    Error = message,
+                    Tail = run.Tail,
+                };
+                stageDtos.Add(failedDto);
+                exitCodeResult = run.Started ? (run.ExitCode == 0 ? 1 : run.ExitCode) : 3;
+                ui.Error(message);
+                if (!quiet)
+                {
+                    PrintTail(ui, run.Tail);
+                }
+
+                foreach (var remaining in state.Stages.Where(remaining => remaining.Order > stage.Order))
+                {
+                    stageDtos.Add(ToStageDto(remaining, status: "skipped", skipReason: remaining.SkipReason ?? $"not run: stage '{stage.Name}' failed"));
+                }
+
+                break;
+            }
+
+            stageDtos.Add(ToStageDto(stage, status: "completed") with
+            {
+                Log = logPath,
+                DurationMs = run.DurationMs,
+                ExitCode = run.ExitCode,
+                StartedAt = run.StartedAt,
+                FinishedAt = run.FinishedAt,
+            });
+        }
+
+        // Any stage after the loop that never got a record (cancellation-free normal path) is already handled.
+        var success = exitCodeResult == 0;
+        var artifacts = CollectArtifacts(state, plan, outputDir);
+        var manifest = ToManifest(state, plan, success, dryRun: false, stages: [.. stageDtos], contentReaders: contentReadersDto, artifacts: artifacts) with
+        {
+            StartedAt = overallStart.ToString("O"),
+            FinishedAt = DateTimeOffset.UtcNow.ToString("O"),
+            DurationMs = overallStopwatch.ElapsedMilliseconds,
+        };
+        await TryWriteManifestAsync(outputDir, manifest, ct).ConfigureAwait(false);
+        return (manifest, exitCodeResult);
+    }
+
+    private static void RequirePatchTools((ToolRef GamePatcherDll, ToolRef PatcherDll, ToolRef NativeStubsDll, ToolRef BakingDll, ToolRef ContentReadersCli) tools, Action<string, string, int> addError)
+    {
+        if (!tools.GamePatcherDll.IsAvailable)
+        {
+            addError("GAMEPATCHER_CLI_NOT_FOUND", tools.GamePatcherDll.MissingMessage(), 3);
+        }
+
+        if (!tools.PatcherDll.IsAvailable)
+        {
+            addError("PATCHER_CLI_NOT_FOUND", tools.PatcherDll.MissingMessage(), 3);
+        }
+
+        if (!tools.NativeStubsDll.IsAvailable)
+        {
+            addError("NATIVESTUBS_CLI_NOT_FOUND", tools.NativeStubsDll.MissingMessage(), 3);
+        }
+    }
+
+    private static void ValidateScripts(List<OrchestratedStage> stages, string? repoRoot, string? scriptsDir, Action<string, string, int> addError)
+    {
+        if (scriptsDir is null)
+        {
+            addError(
+                "SCRIPTS_DIR_NOT_FOUND",
+                "Repository scripts directory was not found. Set STARDEWMAPI_NX_ROOT to the StardewMAPI-nx checkout or pass --scripts-dir <dir>.",
+                3);
+            return;
+        }
+
+        foreach (var stage in stages)
+        {
+            if (stage.SkipReason is not null)
+            {
+                continue;
+            }
+
+            if (!File.Exists(stage.ScriptPath))
+            {
+                addError(
+                    "STAGE_SCRIPT_NOT_FOUND",
+                    $"Canonical stage script not found: {stage.ScriptPath} (looking in {scriptsDir}; repository root: {repoRoot ?? "<unknown>"}).",
+                    3);
+            }
+        }
+    }
+
+    private static (ToolRef GamePatcherDll, ToolRef PatcherDll, ToolRef NativeStubsDll, ToolRef BakingDll, ToolRef ContentReadersCli) ResolveTools(CommandOptions options, string? repoRoot)
+    {
+        const string gamePatcherHint = "Build it with: dotnet build src/StardewMAPI.Nx.GamePatcher/Cli/StardewMAPI.Nx.GamePatcher.Cli.csproj -c Release (or dotnet build StardewMAPI-nx.sln -c Release).";
+        const string patcherHint = "Build it with: dotnet build src/StardewMAPI.Nx.Patcher/Cli/StardewMAPI.Nx.Patcher.Cli.csproj -c Release (or dotnet build StardewMAPI-nx.sln -c Release).";
+        const string nativeStubsHint = "Build it with: dotnet build src/StardewMAPI.Nx.NativeStubs/Cli/StardewMAPI.Nx.NativeStubs.Cli.csproj -c Release (or dotnet build StardewMAPI-nx.sln -c Release).";
+        const string bakingHint = "Build it with: dotnet build src/StardewMAPI.Nx.Baking/Cli/StardewMAPI.Nx.Baking.Cli.csproj -c Release (or dotnet build StardewMAPI-nx.sln -c Release).";
+        const string contentReadersHint = "Build it with: dotnet build src/StardewMAPI.Nx.ContentReaders/Cli/StardewMAPI.Nx.ContentReaders.Cli.csproj -c Release (or dotnet build StardewMAPI-nx.sln -c Release).";
+
+        var gamePatcher = ResolveTool(
+            options.GamePatcherDll,
+            "--gamepatcher-dll",
+            "STARDEWMAPI_NX_GAMEPATCHER_DLL",
+            FindBuiltCli(repoRoot, "src/StardewMAPI.Nx.GamePatcher/Cli/bin", "StardewMAPI.Nx.GamePatcher.Cli.dll"),
+            "StardewMAPI.Nx.GamePatcher.Cli.dll",
+            gamePatcherHint);
+        var patcher = ResolveTool(
+            options.PatcherDll,
+            "--patcher-dll",
+            "STARDEWMAPI_NX_PATCHER_DLL",
+            StageScripts.FindPatcherDll(repoRoot),
+            "StardewMAPI.Nx.Patcher.Cli.dll",
+            patcherHint);
+        var nativeStubs = ResolveTool(
+            options.NativeStubsDll,
+            "--nativestubs-dll",
+            "STARDEWMAPI_NX_NATIVESTUBS_DLL",
+            FindBuiltCli(repoRoot, "src/StardewMAPI.Nx.NativeStubs/Cli/bin", "stardewmapi-nx-native-stubs.dll"),
+            "stardewmapi-nx-native-stubs.dll",
+            nativeStubsHint);
+        var baking = ResolveTool(
+            options.BakingDll,
+            "--baking-dll",
+            "STARDEWMAPI_NX_BAKING_DLL",
+            FindBuiltCli(repoRoot, "src/StardewMAPI.Nx.Baking/Cli/bin", "stardewmapi-nx-baking.dll"),
+            "stardewmapi-nx-baking.dll",
+            bakingHint);
+        var contentReadersCli = ResolveTool(
+            options.ContentReadersCli,
+            "--content-readers-cli",
+            "STARDEWMAPI_NX_CONTENT_READERS_CLI",
+            FindBuiltCli(repoRoot, "src/StardewMAPI.Nx.ContentReaders/Cli/bin", "stardewmapi-nx-content-readers.dll"),
+            "stardewmapi-nx-content-readers CLI",
+            contentReadersHint);
+        return (gamePatcher, patcher, nativeStubs, baking, contentReadersCli);
+    }
+
+    private static ToolRef ResolveTool(string? optionValue, string optionName, string envName, string? discovered, string displayName, string hint)
+    {
+        if (!string.IsNullOrWhiteSpace(optionValue))
+        {
+            return new ToolRef(RepoLocator.TryGetFullPath(optionValue) ?? optionValue.Trim(), optionName, displayName, hint);
+        }
+
+        var environmentValue = Environment.GetEnvironmentVariable(envName);
+        if (!string.IsNullOrWhiteSpace(environmentValue))
+        {
+            return new ToolRef(RepoLocator.TryGetFullPath(environmentValue) ?? environmentValue.Trim(), $"env {envName}", displayName, hint);
+        }
+
+        return new ToolRef(discovered, "built CLIs", displayName, hint);
+    }
+
+    private static (string? Path, string Kind, string? Error) ResolveSmapi(CommandOptions options, string? repoRoot)
+    {
+        var dllOption = ResolveOptionalFile(options.SmapiDll, "STARDEWMAPI_NX_SMAPI_DLL");
+        var dirOption = ResolveOptionalPath(options.SmapiDir, "STARDEWMAPI_NX_SMAPI_DIR");
+        if (dllOption is not null && dirOption is not null)
+        {
+            return (null, "dll", "Pass either --smapi-dll or --smapi-dir, not both (or the matching environment variables).");
+        }
+
+        if (dllOption is not null)
+        {
+            return File.Exists(dllOption)
+                ? (dllOption, "dll", null)
+                : (null, "dll", $"No-JIT StardewModdingAPI.dll not found at '{dllOption}' (from --smapi-dll/STARDEWMAPI_NX_SMAPI_DLL).");
+        }
+
+        if (dirOption is not null)
+        {
+            if (!Directory.Exists(dirOption))
+            {
+                return (null, "dir", $"SMAPI directory not found: '{dirOption}' (from --smapi-dir/STARDEWMAPI_NX_SMAPI_DIR).");
+            }
+
+            var dll = Path.Combine(dirOption, "StardewModdingAPI.dll");
+            return File.Exists(dll)
+                ? (dirOption, "dir", null)
+                : (null, "dir", $"No-JIT StardewModdingAPI.dll not found in '{dirOption}'.");
+        }
+
+        var defaultDir = repoRoot is null
+            ? null
+            : Path.Combine(repoRoot, "external", "Switch-Smapi", "upstream", "SMAPI", "src", "SMAPI", "bin", "Release");
+        if (defaultDir is not null && File.Exists(Path.Combine(defaultDir, "StardewModdingAPI.dll")))
+        {
+            return (defaultDir, "dir", null);
+        }
+
+        return (
+            null,
+            "dir",
+            $"No-JIT StardewModdingAPI.dll not found at '{defaultDir ?? "external/Switch-Smapi/upstream/SMAPI/src/SMAPI/bin/Release"}'. Build Switch-Smapi's SMAPI with -p:SMAPI_NO_JIT=true or pass --smapi-dll/--smapi-dir.");
+    }
+
+    private static string? ResolveMonogameDll(CommandOptions options, string? repoRoot)
+    {
+        var explicitPath = ResolveOptionalFile(options.MonogameDll, "STARDEWMAPI_NX_MONOGAME_DLL");
+        if (explicitPath is not null)
+        {
+            return explicitPath;
+        }
+
+        if (repoRoot is null)
+        {
+            return null;
+        }
+
+        var defaultPath = Path.Combine(repoRoot, "native", "monogame-compat", "out", "MonoGame.Framework.dll");
+        return File.Exists(defaultPath) ? defaultPath : null;
+    }
+
+    private static void PopulateLinkEnvironment(
+        Dictionary<string, string> environment,
+        bool bakeUsed,
+        string? inputsDir,
+        bool useDocker)
+    {
+        string? HostValue(string name) => Environment.GetEnvironmentVariable(name);
+
+        void SetDefault(string name, string value)
+        {
+            if (!environment.ContainsKey(name) && string.IsNullOrEmpty(HostValue(name)))
+            {
+                environment[name] = value;
+            }
+        }
+
+        // --inputs-dir paths are explicit: they take precedence over host hook variables so the
+        // container (/inputs/...) and host (<inputsDir>/...) mappings stay consistent.
+        void SetMapped(string name, string value)
+        {
+            if (!environment.ContainsKey(name))
+            {
+                environment[name] = value;
+            }
+        }
+
+        if (bakeUsed)
+        {
+            SetDefault("DEFAULT_ASSEMBLY", BakedModsAssembly);
+        }
+
+        if (inputsDir is not null)
+        {
+            var prefix = useDocker ? "/inputs" : Path.GetFullPath(inputsDir);
+            string Under(string relative) => prefix.TrimEnd('/') + "/" + relative;
+            if (Directory.Exists(Path.Combine(inputsDir, "mgruntime")))
+            {
+                SetMapped("MGRUNTIME_LIB_DIR", Under("mgruntime"));
+                if (Directory.Exists(Path.Combine(inputsDir, "mgruntime", "include")))
+                {
+                    SetMapped("MGRUNTIME_INCLUDE_DIR", Under("mgruntime/include"));
+                }
+            }
+
+            if (Directory.Exists(Path.Combine(inputsDir, "turbo", "lib")))
+            {
+                SetMapped("VULKAN_LIB_DIR", Under("turbo/lib"));
+            }
+
+            if (Directory.Exists(Path.Combine(inputsDir, "vulkan-headers")))
+            {
+                SetMapped("VULKAN_HEADERS_DIR", Under("vulkan-headers"));
+            }
+
+            if (File.Exists(Path.Combine(inputsDir, "turbo", "stubs", "switch_elf_stubs.c")))
+            {
+                SetMapped("EXTRA_SOURCES", Under("turbo/stubs/switch_elf_stubs.c"));
+            }
+
+            SetDefault("LAUNCHER_LOG", LauncherLogPath);
+            SetDefault("DEFAULT_ASSEMBLY", bakeUsed ? BakedModsAssembly : DefaultGameAssembly);
+        }
+
+        if (useDocker)
+        {
+            foreach (var variable in DockerForwardedVariables)
+            {
+                if (environment.ContainsKey(variable))
+                {
+                    continue;
+                }
+
+                var value = HostValue(variable);
+                if (!string.IsNullOrEmpty(value))
+                {
+                    environment[variable] = value;
+                }
+            }
+        }
+    }
+
+    private static bool ShouldUseDocker(CommandOptions options, string stageName, string? repoRoot, string? scriptsDir)
+    {
+        if (stageName is not ("aot" or "link"))
+        {
+            return false;
+        }
+
+        if (options.DockerMode == "always")
+        {
+            return true;
+        }
+
+        if (options.DockerMode == "never")
+        {
+            return false;
+        }
+
+        if (OperatingSystem.IsLinux() || repoRoot is null || scriptsDir is null)
+        {
+            return false;
+        }
+
+        return PathsEqual(scriptsDir, Path.Combine(repoRoot, "scripts"));
+    }
+
+    private static string[] BuildCommandLine(BuildExecutionPlan state, OrchestratedStage stage)
+    {
+        if (!stage.UseDocker)
+        {
+            return [state.BashPath, stage.ScriptPath, .. stage.Arguments];
+        }
+
+        var argv = new List<string>
+        {
+            "docker",
+            "run",
+            "--rm",
+            "--platform",
+            "linux/amd64",
+            "-v",
+            $"{state.RepoRoot}:/repo:ro",
+            "-v",
+            $"{state.Layout.Workdir}:/workdir",
+        };
+        if (state.InputsDir is not null)
+        {
+            argv.AddRange(["-v", $"{state.InputsDir}:/inputs:ro"]);
+        }
+
+        foreach (var pair in stage.Environment)
+        {
+            argv.AddRange(["-e", $"{pair.Key}={pair.Value}"]);
+        }
+
+        argv.Add(state.DockerImage ?? DefaultDockerImage);
+        argv.Add("/bin/bash");
+        argv.Add($"/repo/{stage.CanonicalScript}");
+        foreach (var argument in stage.Arguments)
+        {
+            argv.Add(TranslatePathForContainer(argument, state));
+        }
+
+        return [.. argv];
+    }
+
+    private static string TranslatePathForContainer(string argument, BuildExecutionPlan state)
+    {
+        if (state.Layout.Workdir is null)
+        {
+            return argument;
+        }
+
+        var workdir = state.Layout.Workdir;
+        if (PathsEqual(argument, workdir))
+        {
+            return "/workdir";
+        }
+
+        if (IsUnder(argument, workdir))
+        {
+            var relative = Path.GetRelativePath(workdir, argument).Replace('\\', '/');
+            return "/workdir/" + relative;
+        }
+
+        if (state.InputsDir is not null)
+        {
+            if (PathsEqual(argument, state.InputsDir))
+            {
+                return "/inputs";
+            }
+
+            if (IsUnder(argument, state.InputsDir))
+            {
+                var relative = Path.GetRelativePath(state.InputsDir, argument).Replace('\\', '/');
+                return "/inputs/" + relative;
+            }
+        }
+
+        return argument;
+    }
+
+    private static BuildContentReadersDto ToContentReadersDto(ContentReadersPlan plan, string? error)
+    {
+        string? sha256 = null;
+        long? bytes = null;
+        if (plan.Mode != "skipped" && !string.IsNullOrWhiteSpace(plan.Path) && File.Exists(plan.Path))
+        {
+            try
+            {
+                bytes = new FileInfo(plan.Path).Length;
+                sha256 = ComputeSha256(plan.Path);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
+            {
+                // Hashing is best effort; the manifest still records the path.
+            }
+        }
+
+        return new BuildContentReadersDto
+        {
+            Mode = plan.Mode,
+            Path = plan.Mode == "skipped" ? null : plan.Path,
+            SkipReason = plan.SkipReason,
+            Sha256 = sha256,
+            Bytes = bytes,
+            Command = plan.Command,
+            Error = error ?? plan.Error,
+        };
+    }
+
+    private static BuildStageResultDto ToStageDto(
+        OrchestratedStage stage,
+        string status,
+        string? skipReason = null) =>
+        new()
+        {
+            Name = stage.Name,
+            Order = stage.Order,
+            Status = status,
+            SkipReason = skipReason ?? stage.SkipReason,
+            Script = stage.CanonicalScript,
+            ScriptPath = stage.ScriptPath,
+            Arguments = [.. stage.Arguments],
+            Command = [],
+            Docker = stage.UseDocker,
+            Environment = new Dictionary<string, string>(stage.Environment, StringComparer.Ordinal),
+        };
+
+    private static BuildManifestDto ToManifest(
+        BuildExecutionPlan state,
+        BuildPlanDto plan,
+        bool success,
+        bool dryRun,
+        BuildStageResultDto[] stages,
+        BuildContentReadersDto contentReaders,
+        IReadOnlyList<BuildArtifactDto> artifacts)
+    {
+        // Fill command lines now that the plan state is complete.
+        var filledStages = new BuildStageResultDto[stages.Length];
+        for (var index = 0; index < stages.Length; index++)
+        {
+            var dto = stages[index];
+            var stage = state.Stages.FirstOrDefault(candidate => candidate.Order == dto.Order);
+            filledStages[index] = stage is null || dto.Status == "skipped"
+                ? dto
+                : dto with { Command = BuildCommandLine(state, stage) };
+        }
+
+        var warnings = new List<string>();
+        foreach (var warning in plan.Warnings)
+        {
+            warnings.Add($"[{warning.Code}] {warning.Message}");
+        }
+
+        warnings.AddRange(state.Warnings);
+
+        return new BuildManifestDto
+        {
+            Schema = "stardewmapi-nx.build/1",
+            Generator = CliInfo.Name,
+            GeneratorVersion = CliInfo.Version,
+            Command = "build",
+            Success = success,
+            DryRun = dryRun,
+            Version = state.Version,
+            Workdir = state.Layout.Workdir,
+            OutputDir = state.OutputDir,
+            RepoRoot = state.RepoRoot,
+            GameDir = state.GameDir,
+            ModsRoots = [.. state.ModsRoots],
+            ModsPresent = state.ModsPresent,
+            Bake = state.BakeUsed,
+            MonogameDll = state.MonogameDll,
+            Smapi = state.Smapi,
+            DockerImage = state.Stages.Any(static stage => stage.UseDocker && stage.SkipReason is null) ? state.DockerImage : null,
+            Warnings = [.. warnings],
+            Errors = [],
+            ContentReaders = contentReaders,
+            Stages = filledStages,
+            Artifacts = [.. artifacts],
+        };
+    }
+
+    private static List<BuildArtifactDto> CollectArtifacts(BuildExecutionPlan state, BuildPlanDto plan, string outputDir)
+    {
+        _ = plan;
+        var candidates = new List<(string Name, string Path)>
+        {
+            ("content-readers", state.ContentReaders.Path ?? string.Empty),
+            ("prepare-manifest", Path.Combine(state.Layout.PrepareDir, "prepare.json")),
+            ("patch-manifest", Path.Combine(state.Layout.PatchDir, "patch.json")),
+            ("game-patch-report", Path.Combine(state.Layout.PatchDir, "game-patch-report.json")),
+            ("bake-manifest", Path.Combine(state.Layout.BakeDir, "bake.json")),
+            ("aot-manifest", Path.Combine(state.Layout.AotDir, "aot-manifest.json")),
+            ("link-manifest", Path.Combine(state.Layout.LinkDir, "link-manifest.json")),
+            ("nro", Path.Combine(state.Layout.LinkDir, "StardewMAPI-nx.nro")),
+            ("package-manifest", Path.Combine(outputDir, "package-manifest.json")),
+            ("sdcard-nro", Path.Combine(outputDir, "sdcard", "switch", "StardewMAPI-nx.nro")),
+            ("sdcard-version", Path.Combine(outputDir, "sdcard", "stardew", "version.json")),
+        };
+        var safeVersion = string.Concat(state.Version.Select(static character => char.IsAsciiLetterOrDigit(character) || character is '.' or '_' or '-' ? character : '_'));
+        candidates.Add(("zip", Path.Combine(outputDir, $"StardewMAPI-nx-{safeVersion}.zip")));
+
+        var artifacts = new List<BuildArtifactDto>();
+        foreach (var (name, path) in candidates)
+        {
+            if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+            {
+                continue;
+            }
+
+            try
+            {
+                var info = new FileInfo(path);
+                artifacts.Add(new BuildArtifactDto
+                {
+                    Name = name,
+                    Path = Path.GetFullPath(path),
+                    Bytes = info.Length,
+                    Sha256 = ComputeSha256(path),
+                });
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
+            {
+                // Artifact hashing is best effort; the manifest still records the stages.
+            }
+        }
+
+        return artifacts;
+    }
+
+    private static async Task TryWriteManifestAsync(string outputDir, BuildManifestDto manifest, CancellationToken ct)
+    {
+        try
+        {
+            Directory.CreateDirectory(outputDir);
+            await TryWriteTextAsync(Path.Combine(outputDir, "build-manifest.json"), CliJson.Serialize(manifest) + "\n", ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException)
+        {
+            // Best effort; the exit code still reflects the stage outcome.
+        }
+    }
+
+    private static async Task TryWriteTextAsync(string path, string content, CancellationToken ct)
+    {
+        try
+        {
+            var directory = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(directory))
+            {
+                Directory.CreateDirectory(directory);
+            }
+
+            await File.WriteAllTextAsync(path, content, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false), ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException)
+        {
+            // Best effort; manifest/stage records still surface the failure.
+        }
+    }
+
+    private static string ComputeSha256(string path)
+    {
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1024 * 1024, FileOptions.SequentialScan);
+        var hash = SHA256.HashData(stream);
+        return Convert.ToHexStringLower(hash);
+    }
+
+    private static string[] BuildContentReadersCommand(string bashPath, string cli, string gameDir, string monogameDll, string outputDir)
+    {
+        string[] generate = ["generate", "--game-dir", gameDir, "--monogame-dll", monogameDll, "--output", outputDir, "--compile"];
+        if (cli.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
+        {
+            var dotnet = Environment.GetEnvironmentVariable("DOTNET");
+            if (string.IsNullOrWhiteSpace(dotnet))
+            {
+                dotnet = "dotnet";
+            }
+
+            return [dotnet, cli, .. generate];
+        }
+
+        if (cli.EndsWith(".sh", StringComparison.OrdinalIgnoreCase))
+        {
+            return [bashPath, cli, .. generate];
+        }
+
+        return [cli, .. generate];
+    }
+
+    /// <summary>
+    /// Resolves the bash executable used for host stages. On Windows a bare "bash" resolves to the
+    /// WSL launcher in System32 through CreateProcess search order, so PATH entries (Git Bash,
+    /// MSYS2) are resolved explicitly and the known Git for Windows locations are used as fallback.
+    /// </summary>
+    public static string ResolveBash()
+    {
+        var configured = Environment.GetEnvironmentVariable("STARDEWMAPI_NX_BASH");
+        if (!string.IsNullOrWhiteSpace(configured))
+        {
+            return RepoLocator.TryGetFullPath(configured) ?? configured.Trim();
+        }
+
+        if (!OperatingSystem.IsWindows())
+        {
+            return "bash";
+        }
+
+        var pathVariable = Environment.GetEnvironmentVariable("PATH") ?? string.Empty;
+        foreach (var entry in pathVariable.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            var directory = entry.Trim('"');
+            if (directory.Length == 0)
+            {
+                continue;
+            }
+
+            try
+            {
+                if (directory.Contains("System32", StringComparison.OrdinalIgnoreCase) ||
+                    directory.Contains("WindowsApps", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                var candidate = Path.Combine(directory, "bash.exe");
+                if (File.Exists(candidate))
+                {
+                    return candidate;
+                }
+            }
+            catch (Exception ex) when (ex is ArgumentException or IOException or NotSupportedException)
+            {
+                continue;
+            }
+        }
+
+        var programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        foreach (var candidate in new[]
+                 {
+                     Path.Combine(programFiles, "Git", "bin", "bash.exe"),
+                     Path.Combine(programFiles, "Git", "usr", "bin", "bash.exe"),
+                     Path.Combine(localAppData, "Programs", "Git", "bin", "bash.exe"),
+                     Path.Combine(localAppData, "Programs", "Git", "usr", "bin", "bash.exe"),
+                 })
+        {
+            if (!string.IsNullOrWhiteSpace(candidate) && File.Exists(candidate))
+            {
+                return candidate;
+            }
+        }
+
+        return "bash";
+    }
+
+    internal static string? FindBuiltCli(string? repositoryRoot, string relativeBinDir, string dllName)
+    {
+        if (string.IsNullOrWhiteSpace(repositoryRoot))
+        {
+            return null;
+        }
+
+        var binDir = Path.Combine(repositoryRoot, relativeBinDir.Replace('/', Path.DirectorySeparatorChar));
+        foreach (var configuration in PatcherBuildConfigurations)
+        {
+            var configurationDir = Path.Combine(binDir, configuration);
+            if (!Directory.Exists(configurationDir))
+            {
+                continue;
+            }
+
+            string? best = null;
+            var bestWriteTime = DateTime.MinValue;
+            IEnumerable<string> targetDirectories;
+            try
+            {
+                targetDirectories = Directory.EnumerateDirectories(configurationDir);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                continue;
+            }
+
+            foreach (var targetDirectory in targetDirectories)
+            {
+                var candidate = Path.Combine(targetDirectory, dllName);
+                if (!File.Exists(candidate))
+                {
+                    continue;
+                }
+
+                DateTime writeTime;
+                try
+                {
+                    writeTime = File.GetLastWriteTimeUtc(candidate);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    continue;
+                }
+
+                if (writeTime > bestWriteTime)
+                {
+                    bestWriteTime = writeTime;
+                    best = candidate;
+                }
+            }
+
+            if (best is not null)
+            {
+                return best;
+            }
+        }
+
+        return null;
+    }
+
+    private static bool HasMods(IReadOnlyList<string> roots)
+    {
+        foreach (var root in roots)
+        {
+            try
+            {
+                if (Directory.Exists(root) && Directory.EnumerateDirectories(root).Any())
+                {
+                    return true;
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Ignore unreadable roots; the scanner already warned about them.
+            }
+        }
+
+        return false;
+    }
+
+    private static string? ResolveOptionalFile(string? optionValue, string envName)
+    {
+        var value = !string.IsNullOrWhiteSpace(optionValue) ? optionValue : Environment.GetEnvironmentVariable(envName);
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return null;
+        }
+
+        return RepoLocator.TryGetFullPath(value) ?? value.Trim();
+    }
+
+    private static string? ResolveOptionalPath(string? optionValue, string envName)
+    {
+        var value = !string.IsNullOrWhiteSpace(optionValue) ? optionValue : Environment.GetEnvironmentVariable(envName);
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return null;
+        }
+
+        return RepoLocator.TryGetFullPath(value) ?? value.Trim();
+    }
+
+    private static string? RepoRootOrNull(string? path) =>
+        string.IsNullOrWhiteSpace(path) ? null : RepoLocator.TryGetFullPath(path) ?? path.Trim();
+
+    private static bool PathsEqual(string left, string right)
+    {
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        return string.Equals(Path.GetFullPath(left).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar), Path.GetFullPath(right).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar), comparison);
+    }
+
+    private static bool IsUnder(string path, string root)
+    {
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        var fullPath = Path.GetFullPath(path);
+        var fullRoot = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        return fullPath.StartsWith(fullRoot, comparison);
+    }
+
+    /// <summary>Formats an argv array for display, quoting values that contain spaces.</summary>
+    public static string FormatCommand(IReadOnlyList<string> argv)
+    {
+        var builder = new StringBuilder();
+        foreach (var argument in argv)
+        {
+            if (builder.Length > 0)
+            {
+                builder.Append(' ');
+            }
+
+            builder.Append(argument.Length > 0 && argument.All(static character => !char.IsWhiteSpace(character) && character != '"' && character != '\'')
+                ? argument
+                : StageScripts.BashQuote(argument));
+        }
+
+        return builder.ToString();
+    }
+
+    private static void PrintTail(ConsoleUi ui, IReadOnlyList<string> tail)
+    {
+        if (tail.Count == 0)
+        {
+            return;
+        }
+
+        ui.Line(ui.Dim($"  --- last {tail.Count} log line(s) ---"));
+        foreach (var line in tail)
+        {
+            ui.Line($"  {line}");
+        }
+    }
+
+    private static async Task<StageRun> RunLoggedAsync(
+        IReadOnlyList<string> argv,
+        IReadOnlyDictionary<string, string> environment,
+        string workingDirectory,
+        string logPath,
+        CancellationToken ct)
+    {
+        var startedAt = DateTimeOffset.UtcNow;
+        var stopwatch = Stopwatch.StartNew();
+        var tail = new Queue<string>(TailLineCount + 1);
+        var gate = new object();
+
+        var startInfo = new ProcessStartInfo
+        {
+            FileName = argv[0],
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true,
+            WorkingDirectory = Directory.Exists(workingDirectory) ? workingDirectory : Environment.CurrentDirectory,
+        };
+        for (var index = 1; index < argv.Count; index++)
+        {
+            startInfo.ArgumentList.Add(argv[index]);
+        }
+
+        foreach (var pair in environment)
+        {
+            startInfo.Environment[pair.Key] = pair.Value;
+        }
+
+        StreamWriter? logWriter = null;
+        try
+        {
+            var directory = Path.GetDirectoryName(logPath);
+            if (!string.IsNullOrEmpty(directory))
+            {
+                Directory.CreateDirectory(directory);
+            }
+
+            logWriter = new StreamWriter(logPath, append: false, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false)) { AutoFlush = true };
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
+        {
+            return new StageRun(false, -1, false, $"could not open log file '{logPath}': {ex.Message}", [], stopwatch.ElapsedMilliseconds, startedAt.ToString("O"), DateTimeOffset.UtcNow.ToString("O"));
+        }
+
+        using var process = new Process { StartInfo = startInfo };
+        try
+        {
+            if (!process.Start())
+            {
+                logWriter?.Dispose();
+                return new StageRun(false, -1, false, $"Failed to start '{argv[0]}'.", [], stopwatch.ElapsedMilliseconds, startedAt.ToString("O"), DateTimeOffset.UtcNow.ToString("O"));
+            }
+        }
+        catch (Win32Exception ex)
+        {
+            logWriter?.Dispose();
+            return new StageRun(false, -1, false, ex.Message, [], stopwatch.ElapsedMilliseconds, startedAt.ToString("O"), DateTimeOffset.UtcNow.ToString("O"));
+        }
+        catch (InvalidOperationException ex)
+        {
+            logWriter?.Dispose();
+            return new StageRun(false, -1, false, ex.Message, [], stopwatch.ElapsedMilliseconds, startedAt.ToString("O"), DateTimeOffset.UtcNow.ToString("O"));
+        }
+
+        async Task PumpAsync(StreamReader reader)
+        {
+            try
+            {
+                while (true)
+                {
+                    var line = await reader.ReadLineAsync(ct).ConfigureAwait(false);
+                    if (line is null)
+                    {
+                        break;
+                    }
+
+                    lock (gate)
+                    {
+                        try
+                        {
+                            logWriter?.WriteLine(line);
+                        }
+                        catch (ObjectDisposedException)
+                        {
+                        }
+
+                        tail.Enqueue(line);
+                        while (tail.Count > TailLineCount)
+                        {
+                            tail.Dequeue();
+                        }
+                    }
+                }
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch (IOException)
+            {
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+        }
+
+        var stdoutTask = PumpAsync(process.StandardOutput);
+        var stderrTask = PumpAsync(process.StandardError);
+        try
+        {
+            await process.WaitForExitAsync(ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            try
+            {
+                process.Kill(entireProcessTree: true);
+            }
+            catch (InvalidOperationException)
+            {
+            }
+            catch (Win32Exception)
+            {
+            }
+
+            logWriter?.Dispose();
+            throw;
+        }
+
+        await Task.WhenAll(stdoutTask, stderrTask).ConfigureAwait(false);
+        logWriter?.Dispose();
+        stopwatch.Stop();
+        string[] tailLines;
+        lock (gate)
+        {
+            tailLines = [.. tail];
+        }
+
+        return new StageRun(true, process.ExitCode, false, null, tailLines, stopwatch.ElapsedMilliseconds, startedAt.ToString("O"), DateTimeOffset.UtcNow.ToString("O"));
+    }
+
+    private sealed record StageRun(
+        bool Started,
+        int ExitCode,
+        bool TimedOut,
+        string? Error,
+        string[] Tail,
+        long DurationMs,
+        string StartedAt,
+        string FinishedAt);
+}

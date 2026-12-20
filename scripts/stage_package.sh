@@ -7,8 +7,14 @@
 #                                  overlay/content, patch/content-overlay and
 #                                  optional --user-content overlays
 #   stardew/mods-builtin.json       from overlay/sdcard/stardew/mods-builtin.json,
-#                                  or a clearly marked empty placeholder
-#   stardew/Mods/...               staged mods and optional --user-mods
+#                                  generated from <bake>/bake.json in baked-mod
+#                                  mode, or a clearly marked empty placeholder
+#   stardew/smapi-internal/...     SMAPI internal files from <bake>/smapi-internal
+#                                  when a bake stage is present
+#   stardew/Mods/...               staged mods and optional --user-mods; in
+#                                  baked-mod mode (bake.json present) mod folders
+#                                  are staged as data only (compiled *.dll/*.pdb
+#                                  live in the AOT RomFS)
 #   stardew/version.json           generated package metadata and hashes
 #   switch/... or other files      supplied by overlay/sdcard/ (stardew/overlay/, configs, ...)
 #
@@ -32,13 +38,23 @@ Options:
   --prepare-dir PATH     Prepare stage (default: <workdir>/build/prepare)
   --patch-dir PATH       Patch stage (default: <workdir>/build/patch)
   --link-dir PATH        Link stage (default: <workdir>/build/link)
+  --bake-dir PATH        Bake stage (default: <workdir>/build/bake). When
+                         <bake-dir>/bake.json exists the package is in baked-mod
+                         mode: mod folders are staged as data only (compiled
+                         *.dll/*.pdb stay in the AOT RomFS) and
+                         <bake-dir>/smapi-internal is staged to
+                         stardew/smapi-internal
   --nro PATH             NRO to package (default: <link-dir>/StardewMAPI-nx.nro)
   --out-dir PATH         Output directory (default: $STARDEWMAPI_NX_OUT_DIR or
                          <workdir>/dist); SD staging is <out-dir>/sdcard
   --version VERSION      Package version (default: prepare manifest version)
   --user-content PATH    Extra Content overlay directory (repeatable)
   --user-mods PATH       Directory of user mod folders copied to stardew/Mods/
-                         (repeatable)
+                         as-is, including DLLs (repeatable; vanilla/unbaked mods)
+  --mods-dir PATH        Directory of mod folders staged to stardew/Mods/ as mod
+                         data only (manifest.json, assets, i18n, ...; compiled
+                         *.dll/*.pdb excluded). Repeatable. In baked-mod mode
+                         <prepare>/mods is used when no --mods-dir is given
   --zip                  Also create <out-dir>/StardewMAPI-nx-<version>.zip
   --no-zip               Do not create an archive (default)
   --clean                Accepted for symmetry (the sdcard staging dir is always rebuilt)
@@ -58,12 +74,28 @@ WORKDIR=""
 PREPARE_DIR=""
 PATCH_DIR=""
 LINK_DIR=""
+BAKE_DIR=""
 NRO_SRC=""
 OUT_DIR=""
 VERSION=""
 DO_ZIP=0
 USER_CONTENT_DIRS=()
 USER_MODS_DIRS=()
+USER_MODS_DATA_DIRS=()
+
+# copy_mod_data_dir <src> <dest>: copy mod folders/files without compiled
+# assemblies or debug symbols (they live in the AOT RomFS).
+copy_mod_data_dir() {
+    local src="${1:?copy_mod_data_dir: source required}"
+    local dest="${2:?copy_mod_data_dir: destination required}"
+    local rel
+    mkdir -p "$dest"
+    while IFS= read -r -d '' rel; do
+        rel="${rel#./}"
+        mkdir -p "$dest/$(dirname "$rel")"
+        cp -p "$src/$rel" "$dest/$rel"
+    done < <(cd "$src" && find . -type f ! -iname '*.dll' ! -iname '*.pdb' -print0)
+}
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -87,6 +119,11 @@ while [[ $# -gt 0 ]]; do
             LINK_DIR="$2"; shift 2 ;;
         --link-dir=*)
             LINK_DIR="${1#*=}"; shift ;;
+        --bake-dir)
+            [[ $# -ge 2 ]] || die "--bake-dir requires a path"
+            BAKE_DIR="$2"; shift 2 ;;
+        --bake-dir=*)
+            BAKE_DIR="${1#*=}"; shift ;;
         --nro)
             [[ $# -ge 2 ]] || die "--nro requires a path"
             NRO_SRC="$2"; shift 2 ;;
@@ -112,6 +149,11 @@ while [[ $# -gt 0 ]]; do
             USER_MODS_DIRS+=("$2"); shift 2 ;;
         --user-mods=*)
             USER_MODS_DIRS+=("${1#*=}"); shift ;;
+        --mods-dir)
+            [[ $# -ge 2 ]] || die "--mods-dir requires a path"
+            USER_MODS_DATA_DIRS+=("$2"); shift 2 ;;
+        --mods-dir=*)
+            USER_MODS_DATA_DIRS+=("${1#*=}"); shift ;;
         --zip)
             DO_ZIP=1; shift ;;
         --no-zip)
@@ -134,6 +176,8 @@ PATCH_DIR="${PATCH_DIR:-$(stage_dir_for "$WORKDIR" patch)}"
 PATCH_DIR="$(abspath "$PATCH_DIR")"
 LINK_DIR="${LINK_DIR:-$(stage_dir_for "$WORKDIR" link)}"
 LINK_DIR="$(abspath "$LINK_DIR")"
+BAKE_DIR="${BAKE_DIR:-$(stage_dir_for "$WORKDIR" bake)}"
+BAKE_DIR="$(abspath "$BAKE_DIR")"
 OUT_DIR="${OUT_DIR:-${STARDEWMAPI_NX_OUT_DIR:-$WORKDIR/dist}}"
 OUT_DIR="$(abspath "$OUT_DIR")"
 ensure_outside_repo "$OUT_DIR" "package output directory" STARDEWMAPI_NX_ALLOW_OUT_IN_REPO
@@ -174,6 +218,17 @@ for _dir in "${USER_MODS_DIRS[@]}"; do
     require_dir "$_dir" "user mods directory not found"
     resolved_user_mods+=("$_dir")
 done
+resolved_user_mods_data=()
+for _dir in "${USER_MODS_DATA_DIRS[@]}"; do
+    _dir="$(abspath "$_dir")"
+    require_dir "$_dir" "mods data directory not found"
+    resolved_user_mods_data+=("$_dir")
+done
+
+BAKED=0
+if [[ -f "$BAKE_DIR/bake.json" ]]; then
+    BAKED=1
+fi
 
 if [[ -z "$VERSION" ]]; then
     VERSION="${STARDEWMAPI_NX_VERSION:-}"
@@ -193,6 +248,7 @@ SD_ROOT="$OUT_DIR/sdcard"
 log "Work directory: $WORKDIR"
 log "Prepare stage: $PREPARE_DIR"
 log "Link stage: $LINK_DIR"
+log "Bake stage: $BAKE_DIR$( (( BAKED )) && printf ' (baked-mod mode)' || printf ' (no bake manifest)')"
 log "NRO source: $NRO_SRC"
 log "Output directory: $OUT_DIR"
 log "SD staging root: $SD_ROOT"
@@ -228,11 +284,32 @@ for _dir in "${resolved_user_content[@]}"; do
     cp -a "$_dir/." "$SD_ROOT/stardew/Content/"
 done
 
-# 4. Mods: staged mods from prepare, then any extra --user-mods directories.
-if [[ -d "$PREPARE_DIR/mods" && "$(dir_file_count "$PREPARE_DIR/mods")" != "0" ]]; then
-    log "Copying staged mods into stardew/Mods..."
-    mkdir -p "$SD_ROOT/stardew/Mods"
-    cp -a "$PREPARE_DIR/mods/." "$SD_ROOT/stardew/Mods/"
+# 4. Mods and SMAPI internal files.
+#    Baked-mod mode (bake.json present): mod folders are staged as data only
+#    (compiled *.dll/*.pdb are AOT-compiled into the NRO RomFS and do not belong
+#    on the SD card) and SMAPI's internal files go to stardew/smapi-internal
+#    (host InternalFilesPath). Vanilla mode keeps the raw copy of prepared mods
+#    and --user-mods.
+if (( BAKED )); then
+    if (( ${#resolved_user_mods_data[@]} > 0 )); then
+        for _dir in "${resolved_user_mods_data[@]}"; do
+            log "Staging mod data (no *.dll/*.pdb) from $_dir into stardew/Mods..."
+            copy_mod_data_dir "$_dir" "$SD_ROOT/stardew/Mods"
+        done
+    elif [[ -d "$PREPARE_DIR/mods" && "$(dir_file_count "$PREPARE_DIR/mods")" != "0" ]]; then
+        log "Staging prepared mod data (no *.dll/*.pdb) into stardew/Mods..."
+        copy_mod_data_dir "$PREPARE_DIR/mods" "$SD_ROOT/stardew/Mods"
+    fi
+else
+    if [[ -d "$PREPARE_DIR/mods" && "$(dir_file_count "$PREPARE_DIR/mods")" != "0" ]]; then
+        log "Copying staged mods into stardew/Mods..."
+        mkdir -p "$SD_ROOT/stardew/Mods"
+        cp -a "$PREPARE_DIR/mods/." "$SD_ROOT/stardew/Mods/"
+    fi
+    for _dir in "${resolved_user_mods_data[@]}"; do
+        log "Staging mod data (no *.dll/*.pdb) from $_dir into stardew/Mods..."
+        copy_mod_data_dir "$_dir" "$SD_ROOT/stardew/Mods"
+    done
 fi
 for _dir in "${resolved_user_mods[@]}"; do
     log "Merging user mods from $_dir into stardew/Mods..."
@@ -240,11 +317,76 @@ for _dir in "${resolved_user_mods[@]}"; do
     cp -a "$_dir/." "$SD_ROOT/stardew/Mods/"
 done
 
-# 5. Built-in mod manifest: prefer the overlay's curated manifest; otherwise emit
-# a clearly marked placeholder so users and the runtime agree on the file.
+# 4b. SMAPI internal files (config.json, metadata.json, blacklist.json, i18n/*.json).
+smapi_internal_present=0
+smapi_internal_files=0
+smapi_internal_bytes=0
+if [[ -d "$BAKE_DIR/smapi-internal" && "$(dir_file_count "$BAKE_DIR/smapi-internal")" != "0" ]]; then
+    log "Copying SMAPI internal files from $BAKE_DIR/smapi-internal into stardew/smapi-internal..."
+    mkdir -p "$SD_ROOT/stardew/smapi-internal"
+    cp -a "$BAKE_DIR/smapi-internal/." "$SD_ROOT/stardew/smapi-internal/"
+    smapi_internal_present=1
+    smapi_internal_files="$(dir_file_count "$SD_ROOT/stardew/smapi-internal")"
+    smapi_internal_bytes="$(dir_byte_count "$SD_ROOT/stardew/smapi-internal")"
+elif (( BAKED )); then
+    warn "Bake manifest present ($BAKE_DIR/bake.json) but $BAKE_DIR/smapi-internal is missing; stardew/smapi-internal will not be staged"
+fi
+
+# 5. Built-in mod manifest: prefer the overlay's curated manifest; in baked-mod
+# mode derive it from bake.json; otherwise emit a clearly marked placeholder so
+# users and the runtime agree on the file.
 BUILTIN_MODS_PATH="$SD_ROOT/stardew/mods-builtin.json"
-if [[ ! -f "$BUILTIN_MODS_PATH" ]]; then
-    warn "No overlay/sdcard/stardew/mods-builtin.json was supplied; generating an empty placeholder manifest"
+builtin_source="placeholder"
+if [[ -f "$BUILTIN_MODS_PATH" ]]; then
+    builtin_source="overlay"
+elif (( BAKED )) && command -v python3 >/dev/null 2>&1; then
+    log "Generating $BUILTIN_MODS_PATH from $BAKE_DIR/bake.json"
+    python3 - "$BAKE_DIR/bake.json" "$BUILTIN_MODS_PATH" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as handle:
+    bake = json.load(handle)
+mods = []
+for index, mod in enumerate(bake.get("mods") or []):
+    if not isinstance(mod, dict):
+        continue
+    entry = {
+        "uniqueId": mod.get("uniqueId") or "",
+        "name": mod.get("name") or "",
+        "version": mod.get("version") or "",
+        "entryDll": mod.get("entryDll"),
+        "entryDllSha256": mod.get("entryDllSha256"),
+        "orderIndex": index,
+        "flags": [],
+        "contentPack": bool(mod.get("isContentPack")),
+        "contentPackFor": mod.get("contentPackFor"),
+        "contentPacks": [],
+    }
+    if mod.get("hostDirectory"):
+        entry["hostDirectory"] = mod.get("hostDirectory")
+    mods.append(entry)
+document = {
+    "schemaVersion": 1,
+    "status": "baked",
+    "generatedBy": "scripts/stage_package.sh",
+    "source": "bake.json",
+    "notes": [
+        "Baked mods are compiled into the NRO RomFS; their data files live under stardew/Mods/<folder>."
+    ],
+    "mods": mods,
+}
+with open(sys.argv[2], "w", encoding="utf-8") as out:
+    json.dump(document, out, indent=2)
+    out.write("\n")
+PY
+    builtin_source="bake.json"
+else
+    if (( BAKED )); then
+        warn "python3 not found; cannot derive mods-builtin.json from $BAKE_DIR/bake.json; generating an empty placeholder manifest"
+    else
+        warn "No overlay/sdcard/stardew/mods-builtin.json was supplied; generating an empty placeholder manifest"
+    fi
     {
         printf '{\n'
         printf '  "schemaVersion": 1,\n'
@@ -269,6 +411,10 @@ nro_bytes="$(file_size "$SD_ROOT/switch/StardewMAPI-nx.nro")"
 builtin_sha="$(sha256 "$BUILTIN_MODS_PATH")"
 builtin_bytes="$(file_size "$BUILTIN_MODS_PATH")"
 prepare_sha="$(sha256 "$PREPARE_DIR/prepare.json")"
+bake_sha=""
+if [[ -f "$BAKE_DIR/bake.json" ]]; then
+    bake_sha="$(sha256 "$BAKE_DIR/bake.json")"
+fi
 
 log "Writing $SD_ROOT/stardew/version.json"
 {
@@ -278,14 +424,28 @@ log "Writing $SD_ROOT/stardew/version.json"
     printf '  "version": "%s",\n' "$(json_escape "$VERSION")"
     printf '  "generatedAt": "%s",\n' "$(utc_now)"
     printf '  "gameContentIncludedInRepository": false,\n'
+    printf '  "modStaging": "%s",\n' "$( (( BAKED )) && printf 'baked-data-only' || printf 'vanilla-raw' )"
     printf '  "nro": {"path": "switch/StardewMAPI-nx.nro", "bytes": %s, "sha256": "%s"},\n' "$nro_bytes" "$nro_sha"
     printf '  "content": {"path": "stardew/Content", "files": %s, "bytes": %s},\n' "$content_files" "$content_bytes"
-    printf '  "builtinMods": {"path": "stardew/mods-builtin.json", "bytes": %s, "sha256": "%s"},\n' "$builtin_bytes" "$builtin_sha"
+    printf '  "builtinMods": {"path": "stardew/mods-builtin.json", "bytes": %s, "sha256": "%s", "source": "%s"},\n' "$builtin_bytes" "$builtin_sha" "$builtin_source"
     printf '  "userMods": {"path": "stardew/Mods", "folders": %s},\n' "$mod_folders"
+    if (( smapi_internal_present )); then
+        printf '  "smapiInternal": {"path": "stardew/smapi-internal", "files": %s, "bytes": %s},\n' "$smapi_internal_files" "$smapi_internal_bytes"
+    else
+        printf '  "smapiInternal": null,\n'
+    fi
     printf '  "prepareManifestSha256": "%s",\n' "$prepare_sha"
+    if [[ -n "$bake_sha" ]]; then
+        printf '  "bakeManifestSha256": "%s",\n' "$bake_sha"
+    else
+        printf '  "bakeManifestSha256": null,\n'
+    fi
     printf '  "notes": [\n'
-    printf '    "Game Content, mods and other user-supplied files were assembled locally; they are not part of the StardewMAPI-nx repository."\n'
-    printf '  ]\n'
+    printf '    "Game Content, mods and other user-supplied files were assembled locally; they are not part of the StardewMAPI-nx repository."'
+    if (( BAKED )); then
+        printf ',\n    "Baked-mod layout: compiled mod DLLs are AOT-compiled into the NRO RomFS; stardew/Mods/<folder> holds mod data files only and stardew/smapi-internal holds SMAPI internal files."'
+    fi
+    printf '\n  ]\n'
     printf '}\n'
 } > "$SD_ROOT/stardew/version.json"
 
@@ -316,27 +476,46 @@ log "Writing $OUT_DIR/package-manifest.json"
     printf '  "version": "%s",\n' "$(json_escape "$VERSION")"
     printf '  "sdcardRoot": "%s",\n' "$(json_escape "$SD_ROOT")"
     printf '  "metadata": "stardew/version.json",\n'
+    printf '  "modStaging": "%s",\n' "$( (( BAKED )) && printf 'baked-data-only' || printf 'vanilla-raw' )"
     printf '  "nro": {"path": "switch/StardewMAPI-nx.nro", "bytes": %s, "sha256": "%s"},\n' "$nro_bytes" "$nro_sha"
     printf '  "content": {"path": "stardew/Content", "files": %s, "bytes": %s},\n' "$content_files" "$content_bytes"
-    printf '  "builtinMods": {"path": "stardew/mods-builtin.json", "bytes": %s, "sha256": "%s"},\n' "$builtin_bytes" "$builtin_sha"
+    printf '  "builtinMods": {"path": "stardew/mods-builtin.json", "bytes": %s, "sha256": "%s", "source": "%s"},\n' "$builtin_bytes" "$builtin_sha" "$builtin_source"
     printf '  "userMods": {"path": "stardew/Mods", "folders": %s},\n' "$mod_folders"
+    if (( smapi_internal_present )); then
+        printf '  "smapiInternal": {"path": "stardew/smapi-internal", "files": %s, "bytes": %s},\n' "$smapi_internal_files" "$smapi_internal_bytes"
+    else
+        printf '  "smapiInternal": null,\n'
+    fi
     printf '  "prepareManifestSha256": "%s",\n' "$prepare_sha"
+    if [[ -n "$bake_sha" ]]; then
+        printf '  "bakeManifestSha256": "%s",\n' "$bake_sha"
+    else
+        printf '  "bakeManifestSha256": null,\n'
+    fi
     if [[ -n "$ZIP_PATH" ]]; then
         printf '  "zip": {"path": "%s", "bytes": %s, "sha256": "%s"},\n' "$(json_escape "$(basename "$ZIP_PATH")")" "$(file_size "$ZIP_PATH")" "$(sha256 "$ZIP_PATH")"
     else
         printf '  "zip": null,\n'
     fi
     printf '  "notes": [\n'
-    printf '    "No game files or user content are copied into the repository by this script; copy sdcard/ contents to the SD card root."\n'
-    printf '  ]\n'
+    printf '    "No game files or user content are copied into the repository by this script; copy sdcard/ contents to the SD card root."'
+    if (( BAKED )); then
+        printf ',\n    "Baked-mod layout: stardew/Mods/<folder> contains mod data files only; compiled mod DLLs are AOT-compiled into the NRO RomFS and SMAPI internal files are in stardew/smapi-internal."'
+    fi
+    printf '\n  ]\n'
     printf '}\n'
 } > "$OUT_DIR/package-manifest.json"
 
 log "packaged SD layout: $SD_ROOT"
 log "  NRO: $SD_ROOT/switch/StardewMAPI-nx.nro ($nro_bytes bytes, sha256 $nro_sha)"
 log "  Content: $content_files files, $content_bytes bytes"
-log "  mods-builtin.json: $builtin_bytes bytes$( [[ -f "$PREPARE_DIR/overlay/sdcard/stardew/mods-builtin.json" ]] && printf ' (overlay)' || printf ' (placeholder)' )"
-log "  user mod folders: $mod_folders"
+log "  mods-builtin.json: $builtin_bytes bytes ($builtin_source)"
+if (( smapi_internal_present )); then
+    log "  smapi-internal: $smapi_internal_files files, $smapi_internal_bytes bytes"
+else
+    log "  smapi-internal: not staged"
+fi
+log "  mod folders: $mod_folders (staging: $( (( BAKED )) && printf 'baked data only (no *.dll/*.pdb)' || printf 'vanilla raw copies' ))"
 log "manifest: $OUT_DIR/package-manifest.json"
 if [[ -n "$ZIP_PATH" ]]; then
     log "zip: $ZIP_PATH ($(file_size "$ZIP_PATH") bytes, sha256 $(sha256 "$ZIP_PATH"))"

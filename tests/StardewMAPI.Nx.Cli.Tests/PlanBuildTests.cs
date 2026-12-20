@@ -119,194 +119,46 @@ public sealed class PlanBuildTests
     }
 
     [Fact]
-    public async Task Build_WritesPlanAndStageScriptsWithAnalysisSummary()
+    public async Task Build_DryRun_ShowsPreparePlanWithoutGamePath()
     {
         using var temp = new TemporaryDirectory();
-        var game = TestFixtures.CreateGameInstall(temp, version: "1.6.15");
-        var modsRoot = temp.CreateDirectory("mods");
-        TestFixtures.CreateCleanMod(modsRoot, "CleanMod", "Test.Clean", name: "Clean Mod");
-        TestFixtures.CreateRichMod(modsRoot, "RichMod", "Test.Rich", name: "Rich Mod");
         var outputDir = temp.PathOf("workspace");
 
         var result = await CliRunner.RunAsync(
             "build",
-            "--game",
-            game,
-            "--mods",
-            modsRoot,
-            "--output",
-            outputDir);
-
-        Assert.Equal(0, result.ExitCode);
-        Assert.Contains("Analysis", result.StdOut);
-        Assert.Contains("Build scaffold written", result.StdOut);
-        Assert.Contains("scripts/stage_*.sh", result.StdOut);
-        Assert.Contains("scripts/stage_prepare.sh", result.StdOut);
-
-        var planPath = Path.Combine(outputDir, "build-plan.json");
-        Assert.True(File.Exists(planPath));
-        using var document = JsonDocument.Parse(File.ReadAllText(planPath));
-        var plan = document.RootElement;
-        Assert.True(plan.GetProperty("Success").GetBoolean());
-        Assert.True(plan.GetProperty("Mods").GetProperty("Resolved").GetBoolean());
-        Assert.Equal(2, plan.GetProperty("Mods").GetProperty("Counts").GetProperty("LoadedMods").GetInt32());
-        Assert.Equal(1, plan.GetProperty("Analysis").GetProperty("Summary").GetProperty("Red").GetInt32());
-        Assert.Contains("Rich Mod", plan.GetProperty("Analysis").GetProperty("Summary").GetProperty("RedMods").EnumerateArray().Select(static element => element.GetString()));
-        Assert.Contains(
-            plan.GetProperty("Warnings").EnumerateArray(),
-            static warning => warning.GetProperty("Code").GetString() == "MOD_COMPATIBILITY_RED");
-
-        var repoRoot = RepoLocator.FindRepositoryRoot();
-        Assert.False(string.IsNullOrWhiteSpace(repoRoot));
-        Assert.Equal(repoRoot, plan.GetProperty("RepoRoot").GetString());
-        Assert.Equal("scripts/stage_*.sh", plan.GetProperty("StageScripts").GetString());
-        Assert.Equal(CliInfo.Version, plan.GetProperty("Version").GetString());
-        Assert.False(plan.GetProperty("Zip").GetBoolean());
-        Assert.False(string.IsNullOrWhiteSpace(plan.GetProperty("Workdir").GetString()));
-        var stages = plan.GetProperty("Stages").EnumerateArray().ToArray();
-        Assert.Equal(["prepare", "patch", "aot", "link", "package"], stages.Select(static stage => stage.GetProperty("Name").GetString()!).ToArray());
-        foreach (var stage in stages)
-        {
-            var name = stage.GetProperty("Name").GetString()!;
-            Assert.Equal($"stages/{name}.sh", stage.GetProperty("ScriptPath").GetString());
-            Assert.Equal($"scripts/stage_{name}.sh", stage.GetProperty("CanonicalScript").GetString());
-            var canonicalScriptPath = stage.GetProperty("CanonicalScriptPath").GetString();
-            Assert.NotNull(canonicalScriptPath);
-            Assert.Contains($"scripts{Path.DirectorySeparatorChar}stage_{name}.sh", canonicalScriptPath);
-            Assert.Contains($"stage_{name}.sh", stage.GetProperty("Command").GetString());
-            Assert.Contains(StageScripts.BashQuote(canonicalScriptPath), stage.GetProperty("Command").GetString());
-            Assert.False(stage.GetProperty("Placeholder").GetBoolean());
-            Assert.NotEmpty(stage.GetProperty("Arguments").EnumerateArray().ToArray());
-        }
-
-        foreach (var stage in new[] { "prepare", "patch", "aot", "link", "package" })
-        {
-            var scriptPath = Path.Combine(outputDir, "stages", $"{stage}.sh");
-            Assert.True(File.Exists(scriptPath), $"Missing stage script {stage}.sh");
-            var script = File.ReadAllText(scriptPath);
-            Assert.StartsWith("#!/usr/bin/env bash", script);
-            Assert.Contains("set -euo pipefail", script);
-            Assert.Contains("STARDEWMAPI_NX_REPO_ROOT", script);
-            Assert.Contains($"scripts/stage_{stage}.sh", script);
-            Assert.Contains("exec bash \"$STAGE_SCRIPT\"", script);
-        }
-
-        var prepareScript = File.ReadAllText(Path.Combine(outputDir, "stages", "prepare.sh"));
-        Assert.Contains("--game-dir", prepareScript);
-        Assert.Contains(StageScripts.BashQuote(game), prepareScript);
-        Assert.Contains("--mods-dir", prepareScript);
-        Assert.Contains(StageScripts.BashQuote(modsRoot), prepareScript);
-        Assert.Contains("--workdir", prepareScript);
-        Assert.Contains(StageScripts.BashQuote(plan.GetProperty("Workdir").GetString()!), prepareScript);
-        Assert.Contains($"--version \"{CliInfo.Version}\"", prepareScript);
-        Assert.DoesNotContain("--zip", prepareScript);
-
-        var packageScript = File.ReadAllText(Path.Combine(outputDir, "stages", "package.sh"));
-        Assert.Contains($"--version \"{CliInfo.Version}\"", packageScript);
-        Assert.DoesNotContain("\\\n  --zip", packageScript.Replace("\r\n", "\n"));
-        Assert.Contains("--zip", packageScript);
-
-        Assert.True(Directory.Exists(Path.Combine(outputDir, "switch-smapi")));
-    }
-
-    [Fact]
-    public async Task Build_WithWorkdirOverlayZip_ForwardsOptionsIntoStageScriptsAndPlan()
-    {
-        using var temp = new TemporaryDirectory();
-        var game = TestFixtures.CreateGameInstall(temp, version: "1.6.15");
-        var modsRoot = temp.CreateDirectory("mods");
-        var outputDir = temp.PathOf("workspace");
-        var workdir = temp.PathOf("work");
-        var overlayDir = temp.CreateDirectory("overlay");
-
-        var result = await CliRunner.RunAsync(
-            "build",
-            "--game",
-            game,
-            "--mods",
-            modsRoot,
             "--output",
             outputDir,
-            "--workdir",
-            workdir,
-            "--overlay",
-            overlayDir,
             "--allow-missing-overlay",
-            "--zip",
+            "--dry-run",
+            "--no-docker",
+            "--no-content-readers",
             "--json",
             "-");
 
         Assert.Equal(0, result.ExitCode);
+        Assert.False(Directory.Exists(outputDir));
         using var document = result.ParseJson();
-        var plan = document.RootElement.GetProperty("Plan");
-        Assert.Equal(Path.GetFullPath(workdir), plan.GetProperty("Workdir").GetString());
-        Assert.Equal(Path.GetFullPath(overlayDir), plan.GetProperty("OverlayDir").GetString());
-        Assert.True(plan.GetProperty("Zip").GetBoolean());
-        Assert.True(plan.GetProperty("AllowMissingOverlay").GetBoolean());
-
-        var stages = plan.GetProperty("Stages").EnumerateArray().ToArray();
-        var prepare = stages.Single(static stage => stage.GetProperty("Name").GetString() == "prepare");
+        var root = document.RootElement;
+        Assert.True(root.GetProperty("Success").GetBoolean());
+        var manifest = root.GetProperty("Manifest");
+        Assert.True(manifest.GetProperty("DryRun").GetBoolean());
+        var prepare = manifest.GetProperty("Stages").EnumerateArray()
+            .Single(static stage => stage.GetProperty("Name").GetString() == "prepare");
         var prepareArguments = prepare.GetProperty("Arguments").EnumerateArray().Select(static argument => argument.GetString()).ToArray();
-        Assert.Contains("--overlay", prepareArguments);
-        Assert.Contains(Path.GetFullPath(overlayDir), prepareArguments);
+        Assert.DoesNotContain("--game-dir", prepareArguments);
         Assert.Contains("--allow-missing-overlay", prepareArguments);
-        Assert.Contains(Path.GetFullPath(workdir), prepareArguments);
         Assert.Contains("--version", prepareArguments);
-        Assert.Contains(CliInfo.Version, prepareArguments);
+        Assert.Equal("planned", prepare.GetProperty("Status").GetString());
+        Assert.Equal("skipped", manifest.GetProperty("Stages").EnumerateArray()
+            .Single(static stage => stage.GetProperty("Name").GetString() == "bake").GetProperty("Status").GetString());
 
-        var package = stages.Single(static stage => stage.GetProperty("Name").GetString() == "package");
-        var packageArguments = package.GetProperty("Arguments").EnumerateArray().Select(static argument => argument.GetString()).ToArray();
-        Assert.Contains("--workdir", packageArguments);
-        Assert.Contains(Path.GetFullPath(workdir), packageArguments);
-        Assert.Contains("--version", packageArguments);
-        Assert.Contains("--zip", packageArguments);
-        Assert.Contains("--zip", package.GetProperty("Command").GetString());
-
-        var prepareScript = File.ReadAllText(Path.Combine(outputDir, "stages", "prepare.sh"));
-        Assert.Contains($"--overlay {StageScripts.BashQuote(overlayDir)}", prepareScript);
-        Assert.Contains("--allow-missing-overlay", prepareScript);
-        Assert.Contains($"--workdir {StageScripts.BashQuote(workdir)}", prepareScript);
-
-        var packageScript = File.ReadAllText(Path.Combine(outputDir, "stages", "package.sh"));
-        Assert.Contains($"--workdir {StageScripts.BashQuote(workdir)}", packageScript);
-        Assert.Contains($"--version \"{CliInfo.Version}\"", packageScript);
-        Assert.Contains("\n  --zip", packageScript.Replace("\r\n", "\n"));
-
-        var patchScript = File.ReadAllText(Path.Combine(outputDir, "stages", "patch.sh"));
-        Assert.Contains($"--workdir {StageScripts.BashQuote(workdir)}", patchScript);
-        Assert.DoesNotContain("--dry-run", patchScript);
-
-        var aotScript = File.ReadAllText(Path.Combine(outputDir, "stages", "aot.sh"));
-        Assert.Contains($"--workdir {StageScripts.BashQuote(workdir)}", aotScript);
-        var linkScript = File.ReadAllText(Path.Combine(outputDir, "stages", "link.sh"));
-        Assert.Contains($"--workdir {StageScripts.BashQuote(workdir)}", linkScript);
+        var planStages = root.GetProperty("Plan").GetProperty("Stages").EnumerateArray().ToArray();
+        Assert.Equal(5, planStages.Length);
+        Assert.All(planStages, static stage => Assert.NotEmpty(stage.GetProperty("Arguments").EnumerateArray()));
     }
 
     [Fact]
-    public async Task Build_WithoutGamePath_PrepareScriptDocumentsGameDirRequirement()
-    {
-        using var temp = new TemporaryDirectory();
-        var outputDir = temp.PathOf("workspace");
-
-        var result = await CliRunner.RunAsync("build", "--output", outputDir, "--allow-missing-overlay");
-
-        Assert.Equal(0, result.ExitCode);
-        var prepareScript = File.ReadAllText(Path.Combine(outputDir, "stages", "prepare.sh"));
-        Assert.Contains("STARDEWMAPI_NX_GAME_DIR", prepareScript);
-        Assert.Contains("--game-dir ${STARDEWMAPI_NX_GAME_DIR:?", prepareScript);
-        Assert.DoesNotContain("--mods-dir", prepareScript);
-
-        using var document = JsonDocument.Parse(File.ReadAllText(Path.Combine(outputDir, "build-plan.json")));
-        var stage = document.RootElement.GetProperty("Stages").EnumerateArray()
-            .Single(static element => element.GetProperty("Name").GetString() == "prepare");
-        Assert.Contains(
-            stage.GetProperty("Arguments").EnumerateArray().Select(static argument => argument.GetString()!),
-            static argument => argument.Contains("STARDEWMAPI_NX_GAME_DIR", StringComparison.Ordinal));
-        Assert.Contains(stage.GetProperty("Notes").EnumerateArray().Select(static note => note.GetString()), static note => note!.Contains("STARDEWMAPI_NX_GAME_DIR", StringComparison.Ordinal));
-    }
-
-    [Fact]
-    public async Task Build_MissingOverlay_EmitsOverlayNotFoundWarning()
+    public async Task Build_DryRun_MissingOverlay_EmitsOverlayNotFoundWarning()
     {
         using var temp = new TemporaryDirectory();
         var game = TestFixtures.CreateGameInstall(temp, version: "1.6.15");
@@ -320,11 +172,17 @@ public sealed class PlanBuildTests
             "--output",
             outputDir,
             "--overlay",
-            missingOverlay);
+            missingOverlay,
+            "--dry-run",
+            "--no-docker",
+            "--no-content-readers",
+            "--json",
+            "-");
 
         Assert.Equal(0, result.ExitCode);
-        using var document = JsonDocument.Parse(File.ReadAllText(Path.Combine(outputDir, "build-plan.json")));
-        var warnings = document.RootElement.GetProperty("Warnings").EnumerateArray().ToArray();
+        Assert.False(Directory.Exists(outputDir));
+        using var document = result.ParseJson();
+        var warnings = document.RootElement.GetProperty("Plan").GetProperty("Warnings").EnumerateArray().ToArray();
         Assert.Contains(
             warnings,
             static warning => warning.GetProperty("Code").GetString() == "OVERLAY_NOT_FOUND");
