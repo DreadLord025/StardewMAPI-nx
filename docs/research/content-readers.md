@@ -19,6 +19,49 @@ AOT/link/NeXium end-to-end boot was **not** run in this task (exact steps + expe
 
 ---
 
+## Addendum (2026-12-20): DXT3 font atlases, `BakedDxt`, and end-to-end boot
+
+**Status: end-to-end boot works** (`docs/research/vanilla-nro-bringup-v5.md`). The first on-device boot
+with the initial `ContentReaders.dll` (`b8fcf29d…`, 173,568 B) passed `Data/Weapons.xnb` (the v3 trampoline
+wall) through the `AddTypeCreator` fast path and then failed on a SpriteFont atlas:
+
+```text
+System.NotSupportedException: BakedTexture2DReader supports only SurfaceFormat.Color (the format used by
+Stardew Valley content); the XNB requests Dxt3.
+```
+
+The XNB scan only counts **primary** Texture2D payloads (1,019 files, all Color); a SpriteFont XNB embeds
+its atlas as a nested Texture2D object. A probe of `Content/Fonts/*.xnb` showed **23 SpriteFont XNBs embed
+`Dxt3`** (`SmallFont*`, `SpriteFont1*`, `tinyFont`; the four shared-resource `Chinese/Japanese/Korean/Russian.xnb`
+start with a null texture index).
+
+Changes:
+
+* `BakedTexture2DReader` accepts `SurfaceFormat.Color`, `Dxt1`, `Dxt3`, `Dxt5` (other formats throw a clear
+  `NotSupportedException`); DXT levels are decoded to `Color` (RGBA8) by a generated `BakedDxt` helper
+  (`DecompressDxt1/3/5` + `ConvertRgb565ToRgb888`, mirroring MonoGame's internal `DxtUtil`, Ms-PL). The
+  Switch Vulkan backend exposes no BC texture compression, so fonts are always decoded.
+* Generator warning now only lists formats outside Color/Dxt1/Dxt3/Dxt5.
+* Test `Generate_TextureFormats_ColorAndDxtAreSupported_OthersWarn` (replaces the old Color-only test);
+  `ContentReaders.Tests` still 64 passing.
+* Parity: `BakedDxt.DecompressDxt1/3/5` vs MonoGame compat DLL's internal `DxtUtil` on random data
+  (sizes 4x4, 13x7, 256x260, 512x272, 1024x1108, 2048x2236; 3 trials each; 54 comparisons) — all
+  byte-identical.
+* Regenerated `ContentReaders.dll`: **176,640 B, SHA-256
+  `f5387c8f0810dea3ddad6168c7fe6a37c81fc912416d4e79f8ca2f599ba62022`** (0 warnings/0 errors; 333 reader
+  strings, 323 registered, 10 pre-registered, 0 unmapped). `scripts/stage_patch.sh --content-readers PATH`
+  wires it into GamePatcher + `<patch>/game/managed/`.
+* E2E: `stage_aot.sh` (15 roots, 72 modules, 235,556/236,352 methods, `ntrampolines=65536`) -> `stage_link.sh`
+  -> NRO 229,931,816 B SHA-256 `f4effed3…c07d5` -> NeXium 0.1.0 (patched heap 1632+1632 MB and stock
+  1024+512 MB): no trampoline abort, fonts + all content load, steady 60 Hz present loop for 4+ minutes,
+  0 errors, no `ErrorLogs/`.
+* Note: ILLink rewrites the MVID of the trimmed `ContentReaders.dll` (raw `09f01ee2-9918-4f48-bbe7-b9372e1c7741`
+  -> trimmed `eb96a648-f2a3-4b95-8292-9dee415bef4a`); AOT and RomFS are produced from the same trimmed file.
+  When booting in NeXium, delete the stale `<homebrew_dir>/<name>.nro` copy first (otherwise `romfsInit`
+  serves the previous run's trimmed DLLs and Mono aborts with `doesn't match assembly`).
+
+---
+
 ## 1. How MonoGame's `ContentTypeReaderManager` lookup works (source evidence)
 
 Source: `native/monogame-compat/.cache/src/MonoGame-3.8.6.1/MonoGame.Framework/Content/ContentTypeReaderManager.cs`
@@ -284,7 +327,7 @@ dotnet src\StardewMAPI.Nx.GamePatcher\Cli\bin\Release\net11.0\StardewMAPI.Nx.Gam
 
 ## 5. End-to-end AOT / NeXium boot
 
-**Not run in this task.** The pipeline scripts that would carry `ContentReaders.dll` into the patched
+**Done in the v5 bring-up (see the addendum and `vanilla-nro-bringup-v5.md`):** 72 AOT modules, NRO 229,931,816 B, steady 60 Hz render loop in NeXium. Original note (now superseded): The pipeline scripts that would carry `ContentReaders.dll` into the patched
 managed set (`scripts/stage_patch.sh`) and the AOT stage are owned by other tasks/agents (and were being
 modified concurrently during this work); no repository script was changed here. Exact steps for the
 coordinator are in §7.
@@ -359,15 +402,16 @@ coordinator are in §7.
   invokes `PropertyInfo.SetValue`/`FieldInfo.SetValue`/`ConstructorInfo.Invoke` per member. That is the
   remaining AOT reflection/trampoline consumer on the Data path; a follow-up could generate direct readers
   for the 167 GameData types. The probe confirms this path works on a JIT runtime.
-* **Baked Texture2D reader supports `SurfaceFormat.Color` only.** All 1,019 primary + 25 SpriteFont textures
-  in PC content are `SurfaceFormat.Color` (audit §2.5); the generator emits a warning if a scan reports other
-  formats, and `BakedTexture2DReader.Read` throws `NotSupportedException` for them. MonoGame's DXT/NormalizedByte4
-  conversion branches (which need internal `GraphicsCapabilities`) are not replicated; a mod XNB with DXT
-  textures would fail in the baked reader instead of converting.
-* **Baked Texture2D/SpriteFont/Effect `Read` methods were not executed on a real `GraphicsDevice`** in this
-  task (desktop probe has no device; NeXium boot not run). They compile against the compat DLL and mirror
-  MonoGame 3.8.6.1's source using public APIs; `Texture2D.SetData(level, null, data, 0, size)`,
-  `SpriteFont` ctor and `Effect` ctor/`Name` are all public in the compat assembly.
+* **Baked Texture2D reader decodes `Color`, `Dxt1`, `Dxt3`, `Dxt5`** (see the addendum): DXT blocks are
+  always decoded to `Color` because the Switch Vulkan backend (NVK on Tegra) has no BC texture compression
+  (MonoGame's `SupportsDxt1`/`SupportsS3tc` check needs the internal `GraphicsCapabilities` and is not
+  replicated). Any other surface format still throws `NotSupportedException`; the generator warns for
+  formats other than Color/Dxt1/Dxt3/Dxt5.
+* **Baked Texture2D/SpriteFont/Effect `Read` methods on a real `GraphicsDevice`**: exercised on device in
+  NeXium in the v5 boot (all content including the 23 Dxt3 SpriteFont atlases loaded with 0 errors; see
+  `docs/research/vanilla-nro-bringup-v5.md`). They compile against the compat DLL and mirror MonoGame
+  3.8.6.1's source using public APIs; `Texture2D.SetData(level, null, data, 0, size)`, `SpriteFont` ctor
+  and `Effect` ctor/`Name` are all public in the compat assembly.
 * **Effect content format is unchanged.** `Effects/ShadowRemoveMG3.8.0.xnb` (MGFX v9 profile 0) still fails
   `Effect.ReadHeader` under DesktopVK 3.8.6.1; the rebuilt-effect work in `xnb-effects-audit.md` §4 is
   separate from reader registration.

@@ -262,15 +262,25 @@ public sealed class ContentReadersGeneratorTests
     }
 
     [Fact]
-    public void Generate_TextureFormatsOtherThanColor_ProducesWarning()
+    public void Generate_TextureFormats_ColorAndDxtAreSupported_OthersWarn()
     {
         using var workspace = new TestWorkspace();
-        IReadOnlyList<XnbCountEntry> formats = [new XnbCountEntry("Color", 10), new XnbCountEntry("Dxt1", 2)];
+        IReadOnlyList<XnbCountEntry> supported = [new XnbCountEntry("Color", 10), new XnbCountEntry("Dxt1", 2), new XnbCountEntry("Dxt3", 23), new XnbCountEntry("Dxt5", 1)];
 
-        ContentReadersGenerationResult withNonColor = ContentReadersGenerator.Generate(CreateOptions(workspace, [Texture2DReader], textureFormats: formats));
-        Assert.True(withNonColor.Success);
-        Assert.Contains(withNonColor.Warnings, warning => warning.Contains("BakedTexture2DReader supports SurfaceFormat.Color only", StringComparison.Ordinal));
-        Assert.Contains(withNonColor.Report!.Warnings, warning => warning.Contains("Dxt1 (2)", StringComparison.Ordinal));
+        ContentReadersGenerationResult withDxt = ContentReadersGenerator.Generate(CreateOptions(workspace, [Texture2DReader], textureFormats: supported));
+        Assert.True(withDxt.Success);
+        Assert.Empty(withDxt.Warnings);
+        Assert.Contains("BakedDxt.DecompressDxt1", withDxt.Source!, StringComparison.Ordinal);
+        Assert.Contains("BakedDxt.DecompressDxt3", withDxt.Source!, StringComparison.Ordinal);
+        Assert.Contains("BakedDxt.DecompressDxt5", withDxt.Source!, StringComparison.Ordinal);
+        Assert.Contains("SurfaceFormat.Color, Dxt1, Dxt3 and Dxt5", withDxt.Source!, StringComparison.Ordinal);
+
+        IReadOnlyList<XnbCountEntry> unsupported = [new XnbCountEntry("Color", 10), new XnbCountEntry("Bgra4444", 2)];
+        ContentReadersGenerationResult withUnsupported = ContentReadersGenerator.Generate(
+            CreateOptions(workspace, [Texture2DReader], outputRelativePath: "out-unsupported", textureFormats: unsupported));
+        Assert.True(withUnsupported.Success);
+        Assert.Contains(withUnsupported.Warnings, warning => warning.Contains("BakedTexture2DReader does not decode", StringComparison.Ordinal));
+        Assert.Contains(withUnsupported.Report!.Warnings, warning => warning.Contains("Bgra4444 (2)", StringComparison.Ordinal));
 
         ContentReadersGenerationResult colorOnly = ContentReadersGenerator.Generate(
             CreateOptions(workspace, [Texture2DReader], outputRelativePath: "out-color", textureFormats: [new XnbCountEntry("Color", 10)]));

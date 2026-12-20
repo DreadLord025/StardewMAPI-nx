@@ -19,6 +19,14 @@
 #      <patch>/game/managed. When unset the game's MonoGame is kept and a
 #      warning is logged (recorded as "monogame": {"mode": "skipped"}).
 #
+#   2b. Optional ContentReaders.dll (baked XNB content reader activation):
+#      when --content-readers PATH or STARDEWMAPI_NX_CONTENT_READERS is set,
+#      that ContentReaders.dll (built by stardewmapi-nx-content-readers) is
+#      on GamePatcher's apply command line, which enables the
+#      register-baked-content-readers pass (Game1::.ctor calls
+#      ContentReaderRegistration.Register()), and the DLL is copied into
+#      <patch>/game/managed/ContentReaders.dll so the AOT stage compiles it.
+#
 #   3. StardewMAPI.Nx.Patcher.Cli (mod Harmony patcher, only when mod DLLs are
 #      staged under <prepare>/mods):
 #        apply --mod <mod.dll...> --target-dir <patch>/game/managed \
@@ -42,6 +50,8 @@
 #
 # Outputs under <patch>:
 #   game/managed/*.dll                 complete patched managed set
+#   game/managed/ContentReaders.dll    baked XNB content reader activation
+#                                      (only when --content-readers is set)
 #   gamepatcher-output/                raw GamePatcher outputs (patched targets)
 #   game-patch-report.json             GamePatcher JSON report (when written)
 #   gamepatcher.log                    GamePatcher stdout/stderr (when run)
@@ -89,6 +99,13 @@ Options:
                         Native) to swap into the patched managed set (default:
                         $STARDEWMAPI_NX_MONOGAME_DLL; when unset the game's
                         MonoGame.Framework.dll is kept with a warning)
+  --content-readers PATH
+                        Optional ContentReaders.dll built by
+                        stardewmapi-nx-content-readers; passed to GamePatcher
+                        (--content-readers, enables the
+                        register-baked-content-readers pass) and copied into
+                        <patch>/game/managed (default:
+                        $STARDEWMAPI_NX_CONTENT_READERS)
   --nativestubs-policy PATH
                         Optional stardewmapi-nx-native-stubs policy JSON
                         (default: $STARDEWMAPI_NX_NATIVESTUBS_POLICY, else
@@ -104,6 +121,7 @@ Environment:
   STARDEWMAPI_NX_GAMEPATCHER_DLL  Path to StardewMAPI.Nx.GamePatcher.Cli.dll
   STARDEWMAPI_NX_NATIVESTUBS_DLL  Path to stardewmapi-nx-native-stubs.dll
   STARDEWMAPI_NX_MONOGAME_DLL     Optional MonoGame.Framework.dll to swap in
+  STARDEWMAPI_NX_CONTENT_READERS  Optional ContentReaders.dll to wire in
   STARDEWMAPI_NX_NATIVESTUBS_POLICY
                                   Optional native-stubs policy JSON file
   DOTNET                          dotnet executable to use (.NET 11 runtime for
@@ -128,6 +146,7 @@ PATCHER_DLL=""
 GAMEPATCHER_DLL=""
 NATIVESTUBS_DLL=""
 MONOGAME_DLL=""
+CONTENT_READERS=""
 NATIVESTUBS_POLICY=""
 DOTNET_BIN="${DOTNET:-dotnet}"
 DRY_RUN=0
@@ -170,6 +189,11 @@ while [[ $# -gt 0 ]]; do
             MONOGAME_DLL="$2"; shift 2 ;;
         --monogame-dll=*)
             MONOGAME_DLL="${1#*=}"; shift ;;
+        --content-readers)
+            [[ $# -ge 2 ]] || die "--content-readers requires a path"
+            CONTENT_READERS="$2"; shift 2 ;;
+        --content-readers=*)
+            CONTENT_READERS="${1#*=}"; shift ;;
         --nativestubs-policy)
             [[ $# -ge 2 ]] || die "--nativestubs-policy requires a path"
             NATIVESTUBS_POLICY="$2"; shift 2 ;;
@@ -209,6 +233,13 @@ MONOGAME_DLL="${MONOGAME_DLL:-${STARDEWMAPI_NX_MONOGAME_DLL:-}}"
 if [[ -n "$MONOGAME_DLL" ]]; then
     MONOGAME_DLL="$(abspath "$MONOGAME_DLL")"
     require_file "$MONOGAME_DLL" "MonoGame.Framework.dll swap requested but file not found"
+fi
+
+# Optional baked XNB content reader activation (explicit option wins over env).
+CONTENT_READERS="${CONTENT_READERS:-${STARDEWMAPI_NX_CONTENT_READERS:-}}"
+if [[ -n "$CONTENT_READERS" ]]; then
+    CONTENT_READERS="$(abspath "$CONTENT_READERS")"
+    require_file "$CONTENT_READERS" "ContentReaders.dll requested but file not found"
 fi
 
 # Optional native-stubs policy override (explicit option wins over the env var).
@@ -429,6 +460,9 @@ gamepatcher_cmd=(
     --output-dir "$GAMEPATCHER_RAW"
     --json "$GAMEPATCHER_REPORT"
 )
+if [[ -n "$CONTENT_READERS" ]]; then
+    gamepatcher_cmd+=(--content-readers "$CONTENT_READERS")
+fi
 
 if (( ${#mod_dlls[@]} > 0 )); then
     patcher_cmd=(
@@ -471,6 +505,9 @@ if (( DRY_RUN )); then
         log "dry-run: would swap MonoGame.Framework.dll <- $MONOGAME_DLL"
     else
         warn "No --monogame-dll / STARDEWMAPI_NX_MONOGAME_DLL provided; would keep the game's MonoGame.Framework.dll (the Switch link expects the mgruntime 3.8.6.1 Native build)."
+    fi
+    if [[ -n "$CONTENT_READERS" ]]; then
+        log "dry-run: would register ContentReaders.dll <- $CONTENT_READERS and copy it into game/managed"
     fi
     if [[ "$patch_mode" == "patcher-cli" ]]; then
         log "dry-run: would execute mod patcher on the game-patched managed set:"
@@ -596,6 +633,20 @@ if [[ -d "$PREPARE_DIR/overlay/managed" ]]; then
     cp -a "$PREPARE_DIR/overlay/managed/." "$PATCHED_MANAGED/"
 fi
 
+# --- 3b. Optional ContentReaders.dll ---------------------------------------
+content_readers_mode="skipped"
+content_readers_source=""
+content_readers_sha=""
+content_readers_bytes=""
+if [[ -n "$CONTENT_READERS" ]]; then
+    cp -f "$CONTENT_READERS" "$PATCHED_MANAGED/ContentReaders.dll"
+    content_readers_sha="$(sha256 "$PATCHED_MANAGED/ContentReaders.dll")"
+    content_readers_bytes="$(file_size "$PATCHED_MANAGED/ContentReaders.dll")"
+    content_readers_source="$CONTENT_READERS"
+    content_readers_mode="installed"
+    log "Installed ContentReaders.dll <- $CONTENT_READERS ($content_readers_bytes bytes, sha256 $content_readers_sha)"
+fi
+
 managed_dll_count="$(find "$PATCHED_MANAGED" -maxdepth 1 -type f -name '*.dll' | wc -l | tr -d ' ')"
 if [[ "$managed_dll_count" == "0" ]]; then
     error "managed assembly set is empty: $PATCHED_MANAGED"
@@ -716,6 +767,18 @@ log "Writing $SUMMARY_PATH"
         printf '    "installedBytes": null\n'
     fi
     printf '  },\n'
+    printf '  "contentReaders": {\n'
+    printf '    "mode": "%s",\n' "$content_readers_mode"
+    if [[ -n "$content_readers_source" ]]; then
+        printf '    "source": "%s",\n' "$(json_escape "$content_readers_source")"
+        printf '    "installedSha256": "%s",\n' "$content_readers_sha"
+        printf '    "installedBytes": %s\n' "$content_readers_bytes"
+    else
+        printf '    "source": null,\n'
+        printf '    "installedSha256": null,\n'
+        printf '    "installedBytes": null\n'
+    fi
+    printf '  },\n'
     printf '  "managedDir": "game/managed",\n'
     printf '  "stardewValleyDll": {"path": "game/managed/Stardew Valley.dll", "bytes": %s, "sha256": "%s"},\n' \
         "$(file_size "$PATCHED_MANAGED/Stardew Valley.dll")" "$(sha256 "$PATCHED_MANAGED/Stardew Valley.dll")"
@@ -780,7 +843,8 @@ log "Writing $SUMMARY_PATH"
     printf '    "The mod Harmony patcher (when mod DLLs are staged) runs on the game-patched managed set; assemblies with no applied patches are copied through unchanged.",\n'
     printf '    "native-stubs/pinvoke_stubs.c is generated from the final patched managed set for the link stage (EXTRA_SOURCES); its stubs return 0 and are not runnable implementations.",\n'
     printf '    "When the mgruntime MonoGame.Framework.dll is swapped in, native-stubs-policy.json lists mgruntime as a real library so its 172 P/Invokes resolve against libmgruntime.a instead of being stubbed.",\n'
-    printf '    "If monogame.mode is skipped the game desktop MonoGame.Framework.dll is kept; pass --monogame-dll with the mgruntime 3.8.6.1 Native build for the Switch link."\n'
+    printf '    "If monogame.mode is skipped the game desktop MonoGame.Framework.dll is kept; pass --monogame-dll with the mgruntime 3.8.6.1 Native build for the Switch link.",\n'
+    printf '    "When --content-readers is set, GamePatcher runs the register-baked-content-readers pass (Game1::.ctor calls ContentReaderRegistration.Register()) and ContentReaders.dll is added to the patched managed set for the AOT stage."\n'
     printf '  ]\n'
     printf '}\n'
 } > "$SUMMARY_PATH"

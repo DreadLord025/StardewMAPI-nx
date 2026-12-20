@@ -27,6 +27,16 @@ public static class ContentReadersGenerator
     public const string ReportFileName = "content-readers.json";
 
     /// <summary>
+    /// Returns whether <c>BakedTexture2DReader</c> can read a surface format (Color passes through; Dxt1/Dxt3/Dxt5 are
+    /// decoded to Color). Font atlas textures in Stardew Valley content are Dxt3.
+    /// </summary>
+    private static bool IsDecodedTextureFormat(string formatName) => formatName.ToLowerInvariant() switch
+    {
+        "color" or "dxt1" or "dxt3" or "dxt5" => true,
+        _ => false,
+    };
+
+    /// <summary>
     /// Maps every distinct reader string in <paramref name="options"/>, validates the referenced types against the
     /// reference assemblies, writes <c>GeneratedContentReaders.g.cs</c> and <c>ContentReaders.csproj</c> into
     /// <see cref="ContentReaderGenerationOptions.OutputDirectory"/> and returns the generation report.
@@ -111,14 +121,14 @@ public static class ContentReadersGenerator
 
         if (map.RequiredBakedReaders.Contains("Texture2D") && options.TextureFormats is { Count: > 0 })
         {
-            string[] nonColorFormats = options.TextureFormats
-                .Where(static entry => entry.Count > 0 && !string.Equals(entry.Key, "Color", StringComparison.OrdinalIgnoreCase))
+            string[] unsupportedFormats = options.TextureFormats
+                .Where(static entry => entry.Count > 0 && !IsDecodedTextureFormat(entry.Key))
                 .Select(static entry => $"{entry.Key} ({entry.Count})")
                 .ToArray();
-            if (nonColorFormats.Length > 0)
+            if (unsupportedFormats.Length > 0)
             {
                 warnings.Add(
-                    $"Content scan reports texture surface formats other than Color ({string.Join(", ", nonColorFormats)}); the baked Texture2D reader is registered because the content uses Texture2DReader, but BakedTexture2DReader supports SurfaceFormat.Color only.");
+                    $"Content scan reports texture surface formats BakedTexture2DReader does not decode ({string.Join(", ", unsupportedFormats)}); BakedTexture2DReader supports SurfaceFormat.Color, Dxt1, Dxt3 and Dxt5.");
             }
         }
 
