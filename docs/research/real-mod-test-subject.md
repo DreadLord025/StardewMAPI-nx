@@ -60,3 +60,14 @@ GenericModConfigMenu **optionally** through `Helper.ModRegistry.GetApi<T>`.
 3. Later, add a Harmony-using mod as the second subject (exercises the offline
    `Patcher` + `0Harmony` facade + `HarmonyPlanRegistry` path; note the
    `0Harmony 2.3.3` version-reference redirect caveat in `harmony-stub-facade.md`).
+
+## Proxy scan (2026-12-20, `stardewmapi-nx-proxies`)
+
+`stardewmapi-nx-proxies scan NPCMapLocations.dll` → 0 diagnostics, **2 `GetApi<T>` requests / 2 generated proxies**:
+
+| Requested interface | Target mod UniqueID | Members |
+|---|---|---|
+| `Bouhm.Shared.Integrations.GenericModConfigMenu.IGenericModConfigMenuApi` | `spacechase0.GenericModConfigMenu` | 10 (`AddBoolOption`, `AddKeybind`, `AddKeybindList`, `AddNumberOption` ×2, `AddSectionTitle`, `AddTextOption`, `OpenModMenuAsChildMenu`, `Register`, `Unregister`) |
+| `Bouhm.Shared.Integrations.BetterGameMenu.IBetterGameMenuApi` | `leclair.bettergamemenu` | 1 (`RegisterImplementation` with `IClickableMenu`, optional delegates) |
+
+`generate` produced 304 lines / 22,476 B (`GeneratedApiProxies.g.cs`), compiled with 0 warnings / 0 errors against the real no-JIT `StardewModdingAPI.dll`, toolkit DLLs, `Stardew Valley.dll`, `MonoGame.Framework.dll`, `StardewValley.GameData.dll` and `NPCMapLocations.dll`. With neither GMCM nor BetterGameMenu installed, `GetApi<T>` returns `null` (desktop SMAPI semantics; no null proxy registered) and NPCMapLocations continues without those optional integrations. Details: `getapi-proxies.md`.
