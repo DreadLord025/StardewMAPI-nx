@@ -1,4 +1,4 @@
-using StardewMAPI.Nx.GamePatcher;
+﻿using StardewMAPI.Nx.GamePatcher;
 using Xunit;
 
 namespace StardewMAPI.Nx.GamePatcher.Tests;
@@ -17,6 +17,7 @@ public sealed class CatalogAndJsonTests
         "noop-screenshot",
         "disable-lz4-compression",
         "disable-newtonsoft-dynamic-delegates",
+        "add-item-should-serialize-overrides",
         "register-baked-content-readers",
     ];
 
@@ -119,7 +120,7 @@ public sealed class CatalogAndJsonTests
         Assert.Equal(2, roundTripped.Summary.AssembliesTargeted);
         Assert.Equal(2, roundTripped.Summary.AssembliesPresent);
         Assert.Equal(0, roundTripped.Summary.AssembliesWritten);
-        Assert.Equal(10, roundTripped.Summary.PassesAvailable);
+        Assert.Equal(11, roundTripped.Summary.PassesAvailable);
         Assert.Equal(0, roundTripped.Summary.PassesSkipped);
         Assert.True(roundTripped.Succeeded);
         Assert.DoesNotContain("\"succeeded\"", json, StringComparison.Ordinal);
@@ -140,6 +141,6 @@ public sealed class CatalogAndJsonTests
         GamePatchReport? loaded = GamePatcherJson.Deserialize<GamePatchReport>(File.ReadAllText(path));
         Assert.NotNull(loaded);
         Assert.Equal("scan", loaded.Operation);
-        Assert.Equal(9, loaded.Passes.Count);
+        Assert.Equal(10, loaded.Passes.Count);
     }
 }

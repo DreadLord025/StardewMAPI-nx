@@ -29,6 +29,7 @@
     <ProjectReference Include="Fixtures\FixtureGame\FixtureGame.csproj" />
     <ProjectReference Include="Fixtures\FixtureNewtonsoft\FixtureNewtonsoft.csproj" />
     <ProjectReference Include="Fixtures\FixtureContentReaders\FixtureContentReaders.csproj" />
+    <ProjectReference Include="Fixtures\FixtureSystemPrivateXml\FixtureSystemPrivateXml.csproj" />
   </ItemGroup>
 
   <!-- Fixture projects live under Fixtures\; they are built through the ProjectReferences

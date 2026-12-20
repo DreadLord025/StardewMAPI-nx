@@ -19,6 +19,8 @@ internal sealed class TestWorkspace : IDisposable
 
     public static string ContentReadersFixtureAssemblyPath => Path.Combine(AppContext.BaseDirectory, "ContentReaders.dll");
 
+    public static string SystemPrivateXmlFixtureAssemblyPath => Path.Combine(AppContext.BaseDirectory, "FixtureSystemPrivateXml.dll");
+
     public static string LibraryAssemblyPath => typeof(GamePatcher).Assembly.Location;
 
     public string PathOf(string relativePath) => Path.Combine(Root, relativePath.Replace('/', Path.DirectorySeparatorChar));

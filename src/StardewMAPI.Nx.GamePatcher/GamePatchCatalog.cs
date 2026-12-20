@@ -36,6 +36,9 @@ public static class GamePatchCatalog
     /// <summary>Forces Newtonsoft.Json to use late-bound reflection delegates instead of compiled expressions or dynamic methods.</summary>
     public const string DisableNewtonsoftDynamicDelegatesId = "disable-newtonsoft-dynamic-delegates";
 
+    /// <summary>Adds <c>ShouldSerializeparentSheetIndex()</c> overrides to concrete <c>Item</c>-derived types so the .NET 9 reflection XML writer does not throw when saving items.</summary>
+    public const string AddItemShouldSerializeOverridesId = "add-item-should-serialize-overrides";
+
     /// <summary>Simple assembly name of the generated content-reader registration assembly.</summary>
     public const string ContentReadersAssemblyName = "ContentReaders";
 

@@ -267,3 +267,34 @@ public class GameRunner
         System.Diagnostics.Process.GetCurrentProcess().Kill();
     }
 }
+
+/// <summary>Synthetic mirror of StardewValley.Item (1.6.15 shape: inherited virtual ShouldSerialize{field}).</summary>
+public abstract class Item
+{
+    public int parentSheetIndex = -1;
+
+    /// <summary>Mirrors StardewValley.Item.ShouldSerializeparentSheetIndex.</summary>
+    public virtual bool ShouldSerializeparentSheetIndex() => parentSheetIndex != -1;
+}
+
+/// <summary>Concrete Item-derived fixture type that inherits ShouldSerializeparentSheetIndex.</summary>
+public class FixtureObject : Item
+{
+}
+
+/// <summary>Abstract intermediate Tool-shaped fixture type.</summary>
+public abstract class FixtureTool : Item
+{
+}
+
+/// <summary>Concrete depth-2 Item-derived fixture type (Tool-shaped) that inherits ShouldSerializeparentSheetIndex.</summary>
+public class FixtureAxe : FixtureTool
+{
+}
+
+/// <summary>Concrete Item-derived fixture type that already overrides ShouldSerializeparentSheetIndex and must be left unchanged.</summary>
+public class FixtureSpecialItem : Item
+{
+    /// <inheritdoc />
+    public override bool ShouldSerializeparentSheetIndex() => true;
+}

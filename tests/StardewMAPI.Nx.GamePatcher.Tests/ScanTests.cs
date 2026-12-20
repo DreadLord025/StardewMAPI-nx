@@ -1,4 +1,4 @@
-using StardewMAPI.Nx.GamePatcher;
+﻿using StardewMAPI.Nx.GamePatcher;
 using Xunit;
 
 namespace StardewMAPI.Nx.GamePatcher.Tests;
@@ -19,7 +19,7 @@ public sealed class ScanTests
         Assert.Empty(report.Errors);
         Assert.Empty(report.Warnings);
         Assert.Null(report.Output);
-        Assert.Equal(9, report.Passes.Count);
+        Assert.Equal(10, report.Passes.Count);
         Assert.All(report.Passes, pass =>
         {
             Assert.Equal(GamePatchStatus.Available, pass.Status);
@@ -29,10 +29,10 @@ public sealed class ScanTests
             {
                 Assert.False(string.IsNullOrWhiteSpace(change.Method));
                 Assert.False(string.IsNullOrWhiteSpace(change.Edit));
-                Assert.True(change.InstructionsBefore > 0);
+                Assert.True(change.InstructionsBefore > 0 || change.Before == "(method not present)");
                 Assert.True(change.InstructionsAfter > 0);
                 Assert.True(change.InstructionsChanged > 0);
-                Assert.Equal(64, change.BeforeHash.Length);
+                Assert.True(change.BeforeHash.Length is 64 or 0);
                 Assert.Equal(64, change.AfterHash.Length);
                 Assert.False(string.IsNullOrWhiteSpace(change.Before));
                 Assert.False(string.IsNullOrWhiteSpace(change.After));
@@ -85,7 +85,7 @@ public sealed class ScanTests
         Assert.Empty(report.Errors);
         Assert.NotNull(report.Game);
         Assert.Equal("StardewMAPI.Nx.GamePatcher", report.Game!.AssemblyName);
-        Assert.Equal(9, report.Passes.Count);
+        Assert.Equal(10, report.Passes.Count);
         Assert.All(report.Passes, pass =>
         {
             Assert.Equal(GamePatchStatus.Skipped, pass.Status);

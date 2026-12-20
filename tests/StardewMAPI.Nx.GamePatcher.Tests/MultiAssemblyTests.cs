@@ -1,4 +1,4 @@
-using System.Text;
+﻿using System.Text;
 using StardewMAPI.Nx.GamePatcher;
 using Xunit;
 
@@ -29,7 +29,7 @@ public sealed class MultiAssemblyTests
         Assert.True(main.Present);
         Assert.Equal(Path.Combine(gameDirectory, "Stardew Valley.dll"), main.AssemblyPath);
         Assert.Equal("FixtureGame", main.Report.Game!.AssemblyName);
-        Assert.Equal(9, main.Report.Passes.Count);
+        Assert.Equal(10, main.Report.Passes.Count);
         Assert.All(main.Report.Passes, pass => Assert.Equal(GamePatchStatus.Available, pass.Status));
 
         GameAssemblyPatchReport newtonsoft = report.Assemblies[1];
@@ -42,7 +42,7 @@ public sealed class MultiAssemblyTests
         Assert.Equal(GamePatchStatus.Available, newtonsoftPass.Status);
         Assert.Equal(5, newtonsoftPass.Changes.Count);
 
-        Assert.Equal(new GamePatchSummary(2, 2, 0, 10, 0, 0, 0), report.Summary);
+        Assert.Equal(new GamePatchSummary(2, 2, 0, 11, 0, 0, 0), report.Summary);
     }
 
     [Fact]
@@ -63,7 +63,7 @@ public sealed class MultiAssemblyTests
         GamePatchResult skipped = Assert.Single(newtonsoft.Report.Passes);
         Assert.Equal(GamePatchStatus.Skipped, skipped.Status);
         Assert.Contains("Target assembly 'Newtonsoft.Json' was not found", skipped.Reason, StringComparison.Ordinal);
-        Assert.Equal(new GamePatchSummary(2, 1, 0, 9, 0, 1, 0), report.Summary);
+        Assert.Equal(new GamePatchSummary(2, 1, 0, 10, 0, 1, 0), report.Summary);
     }
 
     [Fact]
@@ -107,11 +107,11 @@ public sealed class MultiAssemblyTests
             Assert.Equal(assembly.Report.Game!.ModuleVersionId, assembly.Report.Output.ModuleVersionId);
             Assert.Equal(TestWorkspace.Sha256OfFile(assembly.Report.Output.AssemblyPath), assembly.Report.Output.Sha256);
         });
-        Assert.Equal(9, report.Assemblies[0].Report.Passes.Count);
+        Assert.Equal(10, report.Assemblies[0].Report.Passes.Count);
         Assert.All(report.Assemblies[0].Report.Passes, pass => Assert.Equal(GamePatchStatus.Applied, pass.Status));
         GamePatchResult newtonsoftPass = Assert.Single(report.Assemblies[1].Report.Passes);
         Assert.Equal(GamePatchStatus.Applied, newtonsoftPass.Status);
-        Assert.Equal(new GamePatchSummary(2, 2, 2, 0, 10, 0, 0), report.Summary);
+        Assert.Equal(new GamePatchSummary(2, 2, 2, 0, 11, 0, 0), report.Summary);
 
         Assert.Equal(
             ["Newtonsoft.Json.dll", "Stardew Valley.dll"],
@@ -152,7 +152,7 @@ public sealed class MultiAssemblyTests
             Assert.Equal(GamePatchStatus.Skipped, pass.Status);
             Assert.Contains("already patched", pass.Reason, StringComparison.OrdinalIgnoreCase);
         }));
-        Assert.Equal(new GamePatchSummary(2, 2, 2, 0, 0, 10, 0), third.Summary);
+        Assert.Equal(new GamePatchSummary(2, 2, 2, 0, 0, 11, 0), third.Summary);
         foreach (string fileName in new[] { "Stardew Valley.dll", "Newtonsoft.Json.dll" })
         {
             Assert.Equal(
@@ -231,7 +231,7 @@ public sealed class MultiAssemblyTests
             Directory.GetFiles(outputDirectory).Select(file => Path.GetFileName(file)!).OrderBy(name => name, StringComparer.Ordinal).ToArray());
         Assert.Equal(gameHashBefore, TestWorkspace.Sha256OfFile(gameInput));
         Assert.Equal(corruptHashBefore, TestWorkspace.Sha256OfFile(corruptCompanion));
-        Assert.Equal(new GamePatchSummary(2, 2, 1, 0, 9, 0, 0), report.Summary);
+        Assert.Equal(new GamePatchSummary(2, 2, 1, 0, 10, 0, 0), report.Summary);
     }
 
     [Fact]
@@ -333,7 +333,7 @@ public sealed class MultiAssemblyTests
         Assert.NotNull(companion.Report.Output);
         Assert.Equal(GamePatchStatus.Applied, Assert.Single(companion.Report.Passes).Status);
         Assert.Equal(["Newtonsoft.Json.dll"], Directory.GetFiles(outputDirectory).Select(file => Path.GetFileName(file)!).ToArray());
-        Assert.Equal(new GamePatchSummary(2, 1, 1, 0, 1, 9, 0), report.Summary);
+        Assert.Equal(new GamePatchSummary(2, 1, 1, 0, 1, 10, 0), report.Summary);
     }
 
     [Fact]
@@ -356,6 +356,6 @@ public sealed class MultiAssemblyTests
         Assert.Equal(GamePatchStatus.Skipped, skipped.Status);
         Assert.Contains("Target assembly 'Newtonsoft.Json' was not found", skipped.Reason, StringComparison.Ordinal);
         Assert.Equal(["Stardew Valley.dll"], Directory.GetFiles(outputDirectory).Select(file => Path.GetFileName(file)!).ToArray());
-        Assert.Equal(new GamePatchSummary(2, 1, 1, 0, 9, 1, 0), report.Summary);
+        Assert.Equal(new GamePatchSummary(2, 1, 1, 0, 10, 1, 0), report.Summary);
     }
 }

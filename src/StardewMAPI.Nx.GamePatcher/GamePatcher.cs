@@ -34,6 +34,7 @@ public static class GamePatcher
         new NoopScreenshotPass(),
         new DisableLz4CompressionPass(),
         new DisableNewtonsoftDynamicDelegatesPass(),
+        new AddItemShouldSerializeOverridesPass(),
         new RegisterBakedContentReadersPass(),
     ];
 

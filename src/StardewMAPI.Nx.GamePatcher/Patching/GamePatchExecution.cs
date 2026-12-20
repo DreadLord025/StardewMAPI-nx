@@ -97,6 +97,55 @@ public sealed class GamePatchExecution
             AfterHash: afterHash));
     }
 
+    /// <summary>
+    /// Adds <paramref name="method"/> to <paramref name="type"/>, verifies its IL and records the addition as a
+    /// <see cref="GamePatchChange"/>. A verification failure throws before the method is attached, which aborts the
+    /// whole apply so no broken output is written. The recorded metadata token is <c>0</c> because the input
+    /// assembly has no token for a newly added method; output verification matches the method by display name.
+    /// </summary>
+    public void CommitMethodAddition(TypeDefinition type, MethodDefinition method, string edit)
+    {
+        ArgumentNullException.ThrowIfNull(type);
+        ArgumentNullException.ThrowIfNull(method);
+        ArgumentException.ThrowIfNullOrWhiteSpace(edit);
+        if (!ReferenceEquals(type.Module, Module))
+        {
+            throw new InvalidOperationException($"Cannot add method '{method.Name}' to type '{type.FullName}': the type is not part of the assembly being patched.");
+        }
+
+        if (!method.HasBody)
+        {
+            throw new InvalidOperationException($"Cannot add method '{type.FullName}::{method.Name}': it has no IL body.");
+        }
+
+        if (type.Methods.Contains(method))
+        {
+            throw new InvalidOperationException($"Method '{type.FullName}::{method.Name}' is already part of the type.");
+        }
+
+        IReadOnlyList<string> afterLines = IlFormatting.FormatBody(method);
+        IReadOnlyList<string> verificationErrors = IlVerifier.Verify(method);
+        if (verificationErrors.Count > 0)
+        {
+            throw new InvalidOperationException(
+                $"IL verification failed for added method '{type.FullName}::{method.Name}' with edit '{edit}': {string.Join("; ", verificationErrors)}");
+        }
+
+        type.Methods.Add(method);
+        string afterHash = IlFormatting.HashLines(afterLines);
+        _changes.Add(new GamePatchChange(
+            Method: IlFormatting.MethodDisplayName(method),
+            MetadataToken: 0,
+            Edit: edit,
+            InstructionsBefore: 0,
+            InstructionsAfter: afterLines.Count,
+            InstructionsChanged: afterLines.Count,
+            Before: "(method not present)",
+            After: IlFormatting.Summarize(afterLines),
+            BeforeHash: string.Empty,
+            AfterHash: afterHash));
+    }
+
     /// <summary>Creates an <see cref="GamePatchStatus.Applied"/> result for this pass.</summary>
     public GamePatchResult Applied(string reason)
     {

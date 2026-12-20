@@ -1,4 +1,5 @@
 using System.Globalization;
+using StardewMAPI.Nx.GamePatcher.Bcl;
 
 namespace StardewMAPI.Nx.GamePatcher.Cli;
 
@@ -38,6 +39,7 @@ public static class CliApplication
             "list" => RunList(args[1..], stdout, stderr),
             "scan" => RunScan(args[1..], stdout, stderr),
             "apply" => RunApply(args[1..], stdout, stderr),
+            "patch-bcl" => RunPatchBcl(args[1..], stdout, stderr),
             _ => UsageError(stderr, $"Unknown command '{args[0]}'."),
         };
     }
@@ -346,6 +348,76 @@ public static class CliApplication
         return ReportDiagnostics(report, stderr) ? ExitError : ExitSuccess;
     }
 
+    private static int RunPatchBcl(string[] args, TextWriter stdout, TextWriter stderr)
+    {
+        string? input = null;
+        string? output = null;
+        for (int i = 0; i < args.Length; i++)
+        {
+            string arg = args[i];
+            if (arg == "--input")
+            {
+                if (!TryReadOptionValue(args, ref i, arg, stderr, out string value))
+                {
+                    return ExitUsage;
+                }
+
+                input = value;
+            }
+            else if (arg.StartsWith("--input=", StringComparison.Ordinal))
+            {
+                input = arg["--input=".Length..];
+            }
+            else if (arg == "--output")
+            {
+                if (!TryReadOptionValue(args, ref i, arg, stderr, out string value))
+                {
+                    return ExitUsage;
+                }
+
+                output = value;
+            }
+            else if (arg.StartsWith("--output=", StringComparison.Ordinal))
+            {
+                output = arg["--output=".Length..];
+            }
+            else
+            {
+                return UsageError(stderr, $"Unknown option '{arg}' for patch-bcl.");
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(input))
+        {
+            return UsageError(stderr, "patch-bcl requires --input <System.Private.Xml.dll>.");
+        }
+
+        if (string.IsNullOrWhiteSpace(output))
+        {
+            return UsageError(stderr, "patch-bcl requires --output <System.Private.Xml.dll>.");
+        }
+
+        BclPatchReport report = SystemPrivateXmlBclPatch.Apply(input, output);
+        stdout.WriteLine(Invariant($"Patch-BCL: {report.InputPath}"));
+        stdout.WriteLine(Invariant($"Status: {report.Status}, verified={report.Verified}"));
+        foreach (BclPatchChange change in report.Changes)
+        {
+            stdout.WriteLine(Invariant($"  {change.Method}: {change.Edit} ({change.Detail})"));
+        }
+
+        foreach (string error in report.Errors)
+        {
+            stderr.WriteLine(Invariant($"error: {error}"));
+        }
+
+        if (report is { Status: not BclPatchStatus.Failed, OutputPath: not null, OutputSha256: not null })
+        {
+            stdout.WriteLine(Invariant($"Output: {report.OutputPath} ({report.OutputSizeBytes} bytes, SHA-256 {report.OutputSha256})"));
+        }
+
+        return report.Succeeded ? ExitSuccess : ExitError;
+    }
+
     private static bool TryReadOptionValue(string[] args, ref int index, string option, TextWriter stderr, out string value)
     {
         if (index + 1 >= args.Length || args[index + 1].StartsWith('-'))
@@ -551,6 +623,7 @@ public static class CliApplication
         writer.WriteLine("  StardewMAPI.Nx.GamePatcher.Cli list");
         writer.WriteLine("  StardewMAPI.Nx.GamePatcher.Cli scan <gameDir|assembly.dll> [--json <out.json>]");
         writer.WriteLine("  StardewMAPI.Nx.GamePatcher.Cli apply --game-dir <dir|dll> --output-dir <dir> [--pass <id>...] [--content-readers <ContentReaders.dll>] [--json <report.json>]");
+        writer.WriteLine("  StardewMAPI.Nx.GamePatcher.Cli patch-bcl --input <System.Private.Xml.dll> --output <System.Private.Xml.dll>");
         writer.WriteLine();
         writer.WriteLine("Commands:");
         writer.WriteLine("  list    List the available game patch passes and the target assembly of each pass.");
@@ -563,6 +636,10 @@ public static class CliApplication
         writer.WriteLine("          atomically and independently; an absent additional target is reported as skipped, never as an error.");
         writer.WriteLine("          --content-readers <ContentReaders.dll> enables the register-baked-content-readers pass (selected by");
         writer.WriteLine("          default when this option is supplied) and adds a ContentReaders assembly reference/call to Game1..ctor.");
+        writer.WriteLine("  patch-bcl");
+        writer.WriteLine("          Patches an IL-only System.Private.Xml.dll (mono-nx SDK net9.0-libnx copy) so the .NET 9 reflection XML");
+        writer.WriteLine("          serializer resolves inherited ShouldSerialize methods and collection Add methods unambiguously (Stardew");
+        writer.WriteLine("          1.6 saves under reflection-only XmlSerializer). The input file is never modified.");
         writer.WriteLine();
         writer.WriteLine("Exit codes: 0 success (skipped/unsupported passes included), 1 I/O, validation or apply error, 2 usage error.");
     }
