@@ -3,12 +3,7 @@
 **Date:** 2026-12-20
 **Phase:** 2 (MonoGame DesktopVK `mgruntime` bring-up ladder, rung 2 after the clear-only
 `mg-smoke.nro` of `docs/research/monogame-mgruntime-build.md`)
-**Status: PASS in NeXium 0.1.0; hardware run 1 passed input/audio/exit but exposed
-corrupted/flickering rendering → root-caused and fixed; hardware retest pending** —
-`out/mg-smoke2.nro` (77,723,956 B, SHA-256
-`329c811cc013a331cc60f71d58973e8e607958c34ecf1a5671c2e331859b74c6`, rebuilt with
-`patches/monogame-buffer-sync.patch`) is deployed to the Switch SD card as
-`/switch/StardewMAPI-nx/mg-smoke2.nro` for the user's retest (see §10).
+**Status: PASS in NeXium 0.1.0 and VERIFIED on real Switch V2 hardware (Mariko, HOS 23.6.0, UltraNX 3.1 R4)** — hardware run 1 confirmed input/audio/exit but exposed torn/flickering rendering; root-caused and fixed in `patches/monogame-buffer-sync.patch`; the rebuilt `out/mg-smoke2.nro` (77,723,956 B, SHA-256 `329c811c…74c6`) was **retested on hardware: PASS** (§10.8) — 4 steady corner sprites, correct gradient rectangle, movable centre sprite, short 440 Hz beep, 50 input events (A/B/X/Y, triggers, shoulders, D-pad, sticks), `PASSED managed Main end rc=0`; the SD payload was removed after the test.
 NeXium 0.1.0: `mg-smoke2: PASSED managed Main end rc=0` after
 300 frames, 600 `mw3d` draw calls (SpriteBatch + BasicEffect), 300 presents,
 SpriteEffect + BasicEffect SPIR-V translated (`all ops covered`),
@@ -774,3 +769,31 @@ suspects would then be swapchain presentation timing (`MGVK_Present` /
 `imageAcquiredSemaphore` / `completedFence`) or pipeline/descriptor caching
 rather than buffer upload; the buffer writes themselves are now flushed and
 frame-aged.
+
+### 10.8 Hardware retest — PASS (2026-12-20)
+
+The user launched the fixed `mg-smoke2.nro` (77,723,956 B, SHA-256
+`329c811c…74c6`) from hbmenu in title-takeover mode on Switch V2 (Mariko,
+HOS 23.6.0, UltraNX 3.1 R4):
+
+* four steady corner quadrant sprites (red/green/blue/yellow), the gradient quad
+  as a correct rectangle at top centre, and the movable centre sprite — no
+  tearing, skew, flicker or missing frames ("4 квадрата по бокам, вытянутый
+  прямоугольник сверху, квадрат посередине, который можно двигать");
+* the short 440 Hz FAudio beep was audible;
+* gamepad: A/B/X/Y, triggers (LT/RT), shoulder buttons (LB/RB), D-pad,
+  left/right sticks and stick clicks all reported —
+  `sdmc:/switch/StardewMAPI-nx/mg-smoke2.log` (10,341 B, two runs appended):
+  **50 input events observed**, e.g. `pressed=A (buttons=A,B,X,Y)`,
+  `pressed=RightTrigger`, `pressed=LeftShoulder`, `pressed=DPadDown`,
+  `leftStick=(0.64, -0.39)`, `pressed=LeftStick`, ending
+  `mg-smoke2: PASSED managed Main end rc=0`;
+* clean auto-exit after 300 frames back to the console menu.
+
+The SD payload (`mg-smoke2.nro`, `mg-smoke2.log`) was deleted with
+`tools/mtp-tool` after the test; `/switch/StardewMAPI-nx/` is empty.
+
+**Rung 2 is verified on hardware.** Remaining ladder notes: `TMPDIR`/stdout
+rarely needed, audio wraps are the minimal subset (no audrenWaitFrame/audout),
+ZL/ZR not exposed as MonoGame triggers, custom XNB effects still need Vulkan
+recompiles for Stardew.
