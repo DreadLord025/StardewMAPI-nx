@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>ConsumerMod</AssemblyName>
+    <RootNamespace>FixtureConsumerMod</RootNamespace>
+    <IsPackable>false</IsPackable>
+    <Deterministic>true</Deterministic>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\StubSmapi\StubSmapi.csproj" />
+    <ProjectReference Include="..\FixtureContracts\FixtureContracts.csproj" />
+  </ItemGroup>
+
+</Project>

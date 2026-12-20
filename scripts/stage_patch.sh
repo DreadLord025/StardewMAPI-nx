@@ -1,33 +1,63 @@
 #!/usr/bin/env bash
-# stage_patch.sh - run the offline managed patcher over the prepared game.
+# stage_patch.sh - patch the prepared game/managed set for the Switch pipeline.
 #
-# STATUS: scaffold-orchestration. The repository's Patcher CLI is an early
-# offline Harmony scan/apply prototype (src/StardewMAPI.Nx.Patcher/Cli). This
-# script locates its built DLL when present and invokes it with its real CLI;
-# if the DLL has not been built it logs how to build/supply it and exits 3.
-# Desktop-API stubbing and full game coverage remain TODO in the Patcher.
+# STATUS: implemented (v2). The patch stage runs three offline .NET CLIs over
+# the prepared game:
 #
-# Patcher CLI contract (src/StardewMAPI.Nx.Patcher/Cli/Program.cs):
-#   dotnet StardewMAPI.Nx.Patcher.Cli.dll apply \
-#       --target-dir <prepare>/game/managed \
-#       --output-dir <patch>/patcher-output \
-#       --report     <patch>/patch-application-report.json \
-#       --mod        <mod.dll> [<mod.dll> ...]
+#   1. StardewMAPI.Nx.GamePatcher.Cli (offline game IL patcher, 10 passes):
+#        apply --game-dir <prepare>/game/managed \
+#              --output-dir <patch>/gamepatcher-output \
+#              --json <patch>/game-patch-report.json
+#      Patches Stardew Valley.dll and, when present, the companion
+#      Newtonsoft.Json.dll (absent companion = skipped pass, not an error).
+#      The patched assemblies are overlaid onto a copy of the prepared managed
+#      set at <patch>/game/managed.
 #
-# The patcher writes only the target assemblies it modified (flat files) into
-# <patch>/patcher-output. This script then produces:
-#   <patch>/game/managed/*.dll   complete managed set: prepared assemblies,
-#                                patched outputs overwriting them, then
-#                                optional overlay/managed files
-#   <patch>/patcher-output/      raw patcher outputs (when the patcher ran)
-#   <patch>/patch-application-report.json  patcher JSON report (when it ran)
-#   <patch>/patcher.log          patcher stdout/stderr (when it ran)
-#   <patch>/patch.json           stage summary consumed by later stages/docs
+#   2. Optional MonoGame.Framework.dll swap: when --monogame-dll PATH or
+#      STARDEWMAPI_NX_MONOGAME_DLL is set, that Switch (mgruntime 3.8.6.1
+#      Native) MonoGame.Framework.dll replaces the desktop one in
+#      <patch>/game/managed. When unset the game's MonoGame is kept and a
+#      warning is logged (recorded as "monogame": {"mode": "skipped"}).
 #
-# When there are no mod DLLs in <prepare>/mods the patcher is not invoked and
-# the prepared assemblies are copied through unchanged (passthrough-no-mods).
+#   3. StardewMAPI.Nx.Patcher.Cli (mod Harmony patcher, only when mod DLLs are
+#      staged under <prepare>/mods):
+#        apply --mod <mod.dll...> --target-dir <patch>/game/managed \
+#              --output-dir <patch>/patcher-output \
+#              --report <patch>/patch-application-report.json
+#      With no mod DLLs the mod patcher is not invoked (mode
+#      passthrough-no-mods) and the game-patched managed set is used as-is.
+#      Any <prepare>/overlay/managed files are merged last.
 #
-# Exit status 3 means the managed patcher CLI DLL is not available yet.
+#   4. stardewmapi-nx-native-stubs (P/Invoke scanner + C stub generator):
+#        generate --game-dir <patch>/game/managed \
+#                 --output-dir <patch>/native-stubs [--policy <file>]
+#      Writes pinvoke_stubs.c, pinvoke_stubs.h and pinvoke-report.json so the
+#      link stage can compile <patch>/native-stubs/pinvoke_stubs.c. When the
+#      MonoGame.Framework.dll swap is active, the script writes
+#      <patch>/native-stubs-policy.json (default realLibraries + "mgruntime")
+#      and passes it as --policy so the 172 mgruntime P/Invokes are left for
+#      the real linked libmgruntime.a instead of being stubbed with zero
+#      stubs; --nativestubs-policy / STARDEWMAPI_NX_NATIVESTUBS_POLICY
+#      overrides the policy file.
+#
+# Outputs under <patch>:
+#   game/managed/*.dll                 complete patched managed set
+#   gamepatcher-output/                raw GamePatcher outputs (patched targets)
+#   game-patch-report.json             GamePatcher JSON report (when written)
+#   gamepatcher.log                    GamePatcher stdout/stderr (when run)
+#   patcher-output/                    raw mod patcher outputs (when mods exist)
+#   patch-application-report.json      mod patcher JSON report (when it ran)
+#   patcher.log                        mod patcher stdout/stderr (when it ran)
+#   native-stubs/pinvoke_stubs.c|.h    generated P/Invoke stubs
+#   native-stubs/pinvoke-report.json   stub generation report
+#   native-stubs-policy.json           generated stub policy (MonoGame swap only)
+#   native-stubs.log                   native stubs stdout/stderr
+#   patch.json                         stage summary consumed by later stages/docs
+#
+# Exit status:
+#   0  patch stage completed (or --dry-run)
+#   1  runtime/user error or a CLI failed
+#   3  a required CLI DLL (Patcher, GamePatcher, NativeStubs) is not available
 
 set -euo pipefail
 
@@ -44,26 +74,50 @@ Options:
                         ~/.cache/stardewmapi-nx)
   --prepare-dir PATH    Prepare stage (default: <workdir>/build/prepare)
   --output-dir PATH     Patch stage output (default: <workdir>/build/patch)
-  --patcher-dll PATH    Built StardewMAPI.Nx.Patcher.Cli.dll (default:
-                        $STARDEWMAPI_NX_PATCHER_DLL, then
+  --patcher-dll PATH    Built StardewMAPI.Nx.Patcher.Cli.dll (mod Harmony
+                        patcher; default: $STARDEWMAPI_NX_PATCHER_DLL, then
                         src/StardewMAPI.Nx.Patcher/Cli/bin/Release/*/...)
+  --gamepatcher-dll PATH
+                        Built StardewMAPI.Nx.GamePatcher.Cli.dll (offline game
+                        IL patcher; default: $STARDEWMAPI_NX_GAMEPATCHER_DLL,
+                        then src/StardewMAPI.Nx.GamePatcher/Cli/bin/Release/*/...)
+  --nativestubs-dll PATH
+                        Built stardewmapi-nx-native-stubs.dll (NativeStubs CLI;
+                        default: $STARDEWMAPI_NX_NATIVESTUBS_DLL, then
+                        src/StardewMAPI.Nx.NativeStubs/Cli/bin/Release/*/...)
+  --monogame-dll PATH   Optional mgruntime-built MonoGame.Framework.dll (3.8.6.1
+                        Native) to swap into the patched managed set (default:
+                        $STARDEWMAPI_NX_MONOGAME_DLL; when unset the game's
+                        MonoGame.Framework.dll is kept with a warning)
+  --nativestubs-policy PATH
+                        Optional stardewmapi-nx-native-stubs policy JSON
+                        (default: $STARDEWMAPI_NX_NATIVESTUBS_POLICY, else
+                        when --monogame-dll is swapped a generated policy with
+                        "mgruntime" in realLibraries)
   --dotnet PATH         dotnet executable (default: $DOTNET or "dotnet")
-  --dry-run             Resolve inputs and print the command without running it
+  --dry-run             Resolve inputs and print planned commands without running
   --clean               Remove the patch stage directory before running
   -h, --help            Show this help
 
 Environment:
-  STARDEWMAPI_NX_PATCHER_DLL   Path to StardewMAPI.Nx.Patcher.Cli.dll
-  DOTNET                       dotnet executable to use (.NET 11 runtime for the
-                               current patcher CLI; .NET 11 SDK to build it)
+  STARDEWMAPI_NX_PATCHER_DLL      Path to StardewMAPI.Nx.Patcher.Cli.dll
+  STARDEWMAPI_NX_GAMEPATCHER_DLL  Path to StardewMAPI.Nx.GamePatcher.Cli.dll
+  STARDEWMAPI_NX_NATIVESTUBS_DLL  Path to stardewmapi-nx-native-stubs.dll
+  STARDEWMAPI_NX_MONOGAME_DLL     Optional MonoGame.Framework.dll to swap in
+  STARDEWMAPI_NX_NATIVESTUBS_POLICY
+                                  Optional native-stubs policy JSON file
+  DOTNET                          dotnet executable to use (.NET 11 runtime for
+                                  the CLIs; .NET 11 SDK to build them)
 
-Build the patcher once with:
+Build the CLIs once with:
+  dotnet build src/StardewMAPI.Nx.GamePatcher/Cli/StardewMAPI.Nx.GamePatcher.Cli.csproj -c Release
+  dotnet build src/StardewMAPI.Nx.NativeStubs/Cli/StardewMAPI.Nx.NativeStubs.Cli.csproj -c Release
   dotnet build src/StardewMAPI.Nx.Patcher/Cli/StardewMAPI.Nx.Patcher.Cli.csproj -c Release
 
 Exit status:
-  0  patcher ran, or passthrough-no-mods completed (or --dry-run)
-  1  runtime/user error or patcher failure
-  3  managed patcher CLI DLL is not available (scaffold placeholder)
+  0  patch stage completed (or --dry-run); includes passthrough-no-mods
+  1  runtime/user error or a patcher/generator CLI failed
+  3  a required Patcher, GamePatcher or NativeStubs CLI DLL is not available
 EOF
 }
 
@@ -71,6 +125,10 @@ WORKDIR=""
 PREPARE_DIR=""
 OUTPUT_DIR=""
 PATCHER_DLL=""
+GAMEPATCHER_DLL=""
+NATIVESTUBS_DLL=""
+MONOGAME_DLL=""
+NATIVESTUBS_POLICY=""
 DOTNET_BIN="${DOTNET:-dotnet}"
 DRY_RUN=0
 CLEAN=0
@@ -97,6 +155,26 @@ while [[ $# -gt 0 ]]; do
             PATCHER_DLL="$2"; shift 2 ;;
         --patcher-dll=*)
             PATCHER_DLL="${1#*=}"; shift ;;
+        --gamepatcher-dll)
+            [[ $# -ge 2 ]] || die "--gamepatcher-dll requires a path"
+            GAMEPATCHER_DLL="$2"; shift 2 ;;
+        --gamepatcher-dll=*)
+            GAMEPATCHER_DLL="${1#*=}"; shift ;;
+        --nativestubs-dll)
+            [[ $# -ge 2 ]] || die "--nativestubs-dll requires a path"
+            NATIVESTUBS_DLL="$2"; shift 2 ;;
+        --nativestubs-dll=*)
+            NATIVESTUBS_DLL="${1#*=}"; shift ;;
+        --monogame-dll)
+            [[ $# -ge 2 ]] || die "--monogame-dll requires a path"
+            MONOGAME_DLL="$2"; shift 2 ;;
+        --monogame-dll=*)
+            MONOGAME_DLL="${1#*=}"; shift ;;
+        --nativestubs-policy)
+            [[ $# -ge 2 ]] || die "--nativestubs-policy requires a path"
+            NATIVESTUBS_POLICY="$2"; shift 2 ;;
+        --nativestubs-policy=*)
+            NATIVESTUBS_POLICY="${1#*=}"; shift ;;
         --dotnet)
             [[ $# -ge 2 ]] || die "--dotnet requires a path"
             DOTNET_BIN="$2"; shift 2 ;;
@@ -125,6 +203,20 @@ ensure_outside_repo "$OUTPUT_DIR" "patch stage directory" STARDEWMAPI_NX_ALLOW_W
 require_dir "$PREPARE_DIR" "prepare stage not found; run scripts/stage_prepare.sh first"
 require_dir "$PREPARE_DIR/game/managed" "prepared managed assemblies directory not found"
 require_file "$PREPARE_DIR/prepare.json" "prepare manifest missing; run scripts/stage_prepare.sh first"
+
+# Optional MonoGame.Framework.dll swap (explicit option wins over the env var).
+MONOGAME_DLL="${MONOGAME_DLL:-${STARDEWMAPI_NX_MONOGAME_DLL:-}}"
+if [[ -n "$MONOGAME_DLL" ]]; then
+    MONOGAME_DLL="$(abspath "$MONOGAME_DLL")"
+    require_file "$MONOGAME_DLL" "MonoGame.Framework.dll swap requested but file not found"
+fi
+
+# Optional native-stubs policy override (explicit option wins over the env var).
+NATIVESTUBS_POLICY="${NATIVESTUBS_POLICY:-${STARDEWMAPI_NX_NATIVESTUBS_POLICY:-}}"
+if [[ -n "$NATIVESTUBS_POLICY" ]]; then
+    NATIVESTUBS_POLICY="$(abspath "$NATIVESTUBS_POLICY")"
+    require_file "$NATIVESTUBS_POLICY" "native-stubs policy file not found"
+fi
 
 find_patcher_dll() {
     local explicit="$1"
@@ -168,16 +260,103 @@ find_patcher_dll() {
     return 1
 }
 
+find_gamepatcher_dll() {
+    local explicit="$1"
+    if [[ -n "$explicit" ]]; then
+        abspath "$explicit"
+        return 0
+    fi
+    if [[ -n "${STARDEWMAPI_NX_GAMEPATCHER_DLL:-}" ]]; then
+        abspath "$STARDEWMAPI_NX_GAMEPATCHER_DLL"
+        return 0
+    fi
+
+    local cli_dir="$STARDEWMAPI_NX_REPO_ROOT/src/StardewMAPI.Nx.GamePatcher/Cli"
+    local candidates=(
+        "$cli_dir/bin/Release/net11.0/StardewMAPI.Nx.GamePatcher.Cli.dll"
+        "$cli_dir/bin/Release/net11.0/publish/StardewMAPI.Nx.GamePatcher.Cli.dll"
+        "$(toolchain_dir_for "$WORKDIR")/gamepatcher/StardewMAPI.Nx.GamePatcher.Cli.dll"
+    )
+    local candidate
+    for candidate in "${candidates[@]}"; do
+        if [[ -f "$candidate" ]]; then
+            abspath "$candidate"
+            return 0
+        fi
+    done
+
+    shopt -s nullglob
+    local globbed=(
+        "$cli_dir"/bin/Release/*/StardewMAPI.Nx.GamePatcher.Cli.dll
+        "$cli_dir"/bin/Release/*/publish/StardewMAPI.Nx.GamePatcher.Cli.dll
+        "$cli_dir"/bin/Debug/*/StardewMAPI.Nx.GamePatcher.Cli.dll
+        "$cli_dir"/bin/Debug/*/publish/StardewMAPI.Nx.GamePatcher.Cli.dll
+    )
+    shopt -u nullglob
+    if (( ${#globbed[@]} > 0 )); then
+        abspath "${globbed[0]}"
+        return 0
+    fi
+    return 1
+}
+
+find_nativestubs_dll() {
+    local explicit="$1"
+    if [[ -n "$explicit" ]]; then
+        abspath "$explicit"
+        return 0
+    fi
+    if [[ -n "${STARDEWMAPI_NX_NATIVESTUBS_DLL:-}" ]]; then
+        abspath "$STARDEWMAPI_NX_NATIVESTUBS_DLL"
+        return 0
+    fi
+
+    # The CLI assembly is named stardewmapi-nx-native-stubs.dll
+    # (AssemblyName in Cli/StardewMAPI.Nx.NativeStubs.Cli.csproj); the project-
+    # named StardewMAPI.Nx.NativeStubs.Cli.dll is accepted as an alternate.
+    local cli_dir="$STARDEWMAPI_NX_REPO_ROOT/src/StardewMAPI.Nx.NativeStubs/Cli"
+    local candidates=(
+        "$cli_dir/bin/Release/net11.0/stardewmapi-nx-native-stubs.dll"
+        "$cli_dir/bin/Release/net11.0/StardewMAPI.Nx.NativeStubs.Cli.dll"
+        "$cli_dir/bin/Release/net11.0/publish/stardewmapi-nx-native-stubs.dll"
+        "$(toolchain_dir_for "$WORKDIR")/native-stubs/stardewmapi-nx-native-stubs.dll"
+    )
+    local candidate
+    for candidate in "${candidates[@]}"; do
+        if [[ -f "$candidate" ]]; then
+            abspath "$candidate"
+            return 0
+        fi
+    done
+
+    shopt -s nullglob
+    local globbed=(
+        "$cli_dir"/bin/Release/*/stardewmapi-nx-native-stubs.dll
+        "$cli_dir"/bin/Release/*/StardewMAPI.Nx.NativeStubs.Cli.dll
+        "$cli_dir"/bin/Release/*/publish/stardewmapi-nx-native-stubs.dll
+        "$cli_dir"/bin/Release/*/publish/StardewMAPI.Nx.NativeStubs.Cli.dll
+        "$cli_dir"/bin/Debug/*/stardewmapi-nx-native-stubs.dll
+        "$cli_dir"/bin/Debug/*/StardewMAPI.Nx.NativeStubs.Cli.dll
+        "$cli_dir"/bin/Debug/*/publish/stardewmapi-nx-native-stubs.dll
+        "$cli_dir"/bin/Debug/*/publish/StardewMAPI.Nx.NativeStubs.Cli.dll
+    )
+    shopt -u nullglob
+    if (( ${#globbed[@]} > 0 )); then
+        abspath "${globbed[0]}"
+        return 0
+    fi
+    return 1
+}
+
 log "Work directory: $WORKDIR"
 log "Prepare stage: $PREPARE_DIR"
 log "Patch stage: $OUTPUT_DIR"
 
 if ! RESOLVED_PATCHER="$(find_patcher_dll "$PATCHER_DLL")"; then
-    error "Managed patcher CLI DLL not found; the patch stage is not implemented yet."
+    error "Managed patcher CLI DLL not found (mod Harmony patcher); the patch stage needs it."
     log "Expected DLL: $STARDEWMAPI_NX_REPO_ROOT/src/StardewMAPI.Nx.Patcher/Cli/bin/Release/net11.0/StardewMAPI.Nx.Patcher.Cli.dll"
     log "Build it with: dotnet build src/StardewMAPI.Nx.Patcher/Cli/StardewMAPI.Nx.Patcher.Cli.csproj -c Release"
     log "Or override with --patcher-dll PATH / STARDEWMAPI_NX_PATCHER_DLL (must be the CLI DLL, not StardewMAPI.Nx.Patcher.dll)."
-    log "TODO: desktop-API stubbing and full offline Harmony coverage live in src/StardewMAPI.Nx.Patcher."
     exit 3
 fi
 if [[ ! -f "$RESOLVED_PATCHER" ]]; then
@@ -186,10 +365,46 @@ fi
 if [[ "$(basename "$RESOLVED_PATCHER")" == "StardewMAPI.Nx.Patcher.dll" ]]; then
     die "that is the patcher library, not the CLI entry point: $RESOLVED_PATCHER (use StardewMAPI.Nx.Patcher.Cli.dll)"
 fi
-log "Patcher CLI DLL: $RESOLVED_PATCHER"
+log "Patcher CLI DLL (mods): $RESOLVED_PATCHER"
 
-# Collect mod entry assemblies. The current Patcher prototype scans every DLL
-# under the staged mods tree; non-managed content packs simply contribute none.
+if ! RESOLVED_GAMEPATCHER="$(find_gamepatcher_dll "$GAMEPATCHER_DLL")"; then
+    error "GamePatcher CLI DLL not found; the offline game IL patcher is required by the patch stage."
+    log "Expected DLL: $STARDEWMAPI_NX_REPO_ROOT/src/StardewMAPI.Nx.GamePatcher/Cli/bin/Release/net11.0/StardewMAPI.Nx.GamePatcher.Cli.dll"
+    log "Build it with: dotnet build src/StardewMAPI.Nx.GamePatcher/Cli/StardewMAPI.Nx.GamePatcher.Cli.csproj -c Release"
+    log "Or override with --gamepatcher-dll PATH / STARDEWMAPI_NX_GAMEPATCHER_DLL (must be the CLI DLL, not StardewMAPI.Nx.GamePatcher.dll)."
+    exit 3
+fi
+if [[ ! -f "$RESOLVED_GAMEPATCHER" ]]; then
+    die "gamepatcher CLI DLL not found: $RESOLVED_GAMEPATCHER"
+fi
+if [[ "$(basename "$RESOLVED_GAMEPATCHER")" == "StardewMAPI.Nx.GamePatcher.dll" ]]; then
+    die "that is the game patcher library, not the CLI entry point: $RESOLVED_GAMEPATCHER (use StardewMAPI.Nx.GamePatcher.Cli.dll)"
+fi
+log "GamePatcher CLI DLL: $RESOLVED_GAMEPATCHER"
+
+if ! RESOLVED_NATIVESTUBS="$(find_nativestubs_dll "$NATIVESTUBS_DLL")"; then
+    error "NativeStubs CLI DLL not found; P/Invoke stub generation is required by the patch stage."
+    log "Expected DLL: $STARDEWMAPI_NX_REPO_ROOT/src/StardewMAPI.Nx.NativeStubs/Cli/bin/Release/net11.0/stardewmapi-nx-native-stubs.dll"
+    log "Build it with: dotnet build src/StardewMAPI.Nx.NativeStubs/Cli/StardewMAPI.Nx.NativeStubs.Cli.csproj -c Release"
+    log "Or override with --nativestubs-dll PATH / STARDEWMAPI_NX_NATIVESTUBS_DLL (must be the CLI DLL, not StardewMAPI.Nx.NativeStubs.dll)."
+    exit 3
+fi
+if [[ ! -f "$RESOLVED_NATIVESTUBS" ]]; then
+    die "native stubs CLI DLL not found: $RESOLVED_NATIVESTUBS"
+fi
+if [[ "$(basename "$RESOLVED_NATIVESTUBS")" == "StardewMAPI.Nx.NativeStubs.dll" ]]; then
+    die "that is the native stubs library, not the CLI entry point: $RESOLVED_NATIVESTUBS (use stardewmapi-nx-native-stubs.dll)"
+fi
+log "NativeStubs CLI DLL: $RESOLVED_NATIVESTUBS"
+
+if [[ "$DOTNET_BIN" == */* || "$DOTNET_BIN" == *\\* ]]; then
+    [[ -x "$DOTNET_BIN" ]] || die "dotnet executable is not executable: $DOTNET_BIN"
+else
+    require "$DOTNET_BIN" "Install the .NET 11 SDK or pass --dotnet PATH / set DOTNET."
+fi
+
+# Collect mod entry assemblies. The Patcher prototype scans every DLL under the
+# staged mods tree; non-managed content packs simply contribute none.
 mod_dlls=()
 if [[ -d "$PREPARE_DIR/mods" ]]; then
     while IFS= read -r -d '' _mod_dll; do
@@ -198,39 +413,73 @@ if [[ -d "$PREPARE_DIR/mods" ]]; then
 fi
 
 PATCHED_MANAGED="$OUTPUT_DIR/game/managed"
+GAMEPATCHER_RAW="$OUTPUT_DIR/gamepatcher-output"
+GAMEPATCHER_REPORT="$OUTPUT_DIR/game-patch-report.json"
+GAMEPATCHER_LOG="$OUTPUT_DIR/gamepatcher.log"
 PATCHER_RAW="$OUTPUT_DIR/patcher-output"
 REPORT_PATH="$OUTPUT_DIR/patch-application-report.json"
 PATCH_LOG="$OUTPUT_DIR/patcher.log"
+NATIVE_STUBS_DIR="$OUTPUT_DIR/native-stubs"
+NATIVE_STUBS_LOG="$OUTPUT_DIR/native-stubs.log"
 SUMMARY_PATH="$OUTPUT_DIR/patch.json"
 
+gamepatcher_cmd=(
+    "$DOTNET_BIN" "$RESOLVED_GAMEPATCHER" apply
+    --game-dir "$PREPARE_DIR/game/managed"
+    --output-dir "$GAMEPATCHER_RAW"
+    --json "$GAMEPATCHER_REPORT"
+)
+
 if (( ${#mod_dlls[@]} > 0 )); then
-    if [[ "$DOTNET_BIN" == */* || "$DOTNET_BIN" == *\\* ]]; then
-        [[ -x "$DOTNET_BIN" ]] || die "dotnet executable is not executable: $DOTNET_BIN"
-    else
-        require "$DOTNET_BIN" "Install the .NET 11 SDK or pass --dotnet PATH / set DOTNET."
-    fi
     patcher_cmd=(
         "$DOTNET_BIN" "$RESOLVED_PATCHER" apply
-        --target-dir "$PREPARE_DIR/game/managed"
+        --mod "${mod_dlls[@]}"
+        --target-dir "$PATCHED_MANAGED"
         --output-dir "$PATCHER_RAW"
         --report "$REPORT_PATH"
-        --mod "${mod_dlls[@]}"
     )
     patch_mode="patcher-cli"
     log "Mod assemblies to patch: ${#mod_dlls[@]}"
 else
     patcher_cmd=()
     patch_mode="passthrough-no-mods"
-    log "No mod DLLs found under $PREPARE_DIR/mods; patcher will not be invoked"
+    log "No mod DLLs found under $PREPARE_DIR/mods; mod patcher will not be invoked"
+fi
+
+nativestubs_cmd=(
+    "$DOTNET_BIN" "$RESOLVED_NATIVESTUBS" generate
+    --game-dir "$PATCHED_MANAGED"
+    --output-dir "$NATIVE_STUBS_DIR"
+)
+# The mgruntime MonoGame.Framework.dll P/Invokes library "mgruntime" (172
+# entry points exported by libmgruntime.a). Treat it as real-linked so the
+# generated stubs do not shadow the archive at link time.
+GENERATED_NATIVE_STUBS_POLICY="$OUTPUT_DIR/native-stubs-policy.json"
+native_stubs_policy_source="default"
+if [[ -n "$NATIVESTUBS_POLICY" ]]; then
+    nativestubs_cmd+=(--policy "$NATIVESTUBS_POLICY")
+    native_stubs_policy_source="explicit"
+elif [[ -n "$MONOGAME_DLL" ]]; then
+    nativestubs_cmd+=(--policy "$GENERATED_NATIVE_STUBS_POLICY")
+    native_stubs_policy_source="generated-mgruntime"
 fi
 
 if (( DRY_RUN )); then
+    log "dry-run: would execute game patcher:"
+    printf '  %q' "${gamepatcher_cmd[@]}"; printf '\n'
+    if [[ -n "$MONOGAME_DLL" ]]; then
+        log "dry-run: would swap MonoGame.Framework.dll <- $MONOGAME_DLL"
+    else
+        warn "No --monogame-dll / STARDEWMAPI_NX_MONOGAME_DLL provided; would keep the game's MonoGame.Framework.dll (the Switch link expects the mgruntime 3.8.6.1 Native build)."
+    fi
     if [[ "$patch_mode" == "patcher-cli" ]]; then
-        log "dry-run: would execute:"
+        log "dry-run: would execute mod patcher on the game-patched managed set:"
         printf '  %q' "${patcher_cmd[@]}"; printf '\n'
     else
-        log "dry-run: would copy $PREPARE_DIR/game/managed into $PATCHED_MANAGED (passthrough-no-mods)"
+        log "dry-run: would skip the mod patcher (passthrough-no-mods)"
     fi
+    log "dry-run: would execute native stubs generator (policy: $native_stubs_policy_source):"
+    printf '  %q' "${nativestubs_cmd[@]}"; printf '\n'
     exit 0
 fi
 
@@ -238,11 +487,82 @@ if (( CLEAN )); then
     rm -rf "$OUTPUT_DIR"
 fi
 # Remove prior stage outputs so stale DLLs cannot leak into later stages.
-rm -rf "$PATCHED_MANAGED" "$PATCHER_RAW" "$REPORT_PATH" "$PATCH_LOG" "$OUTPUT_DIR/patch.log" "$SUMMARY_PATH"
+rm -rf "$PATCHED_MANAGED" "$GAMEPATCHER_RAW" "$GAMEPATCHER_REPORT" "$GAMEPATCHER_LOG" \
+    "$PATCHER_RAW" "$REPORT_PATH" "$PATCH_LOG" \
+    "$NATIVE_STUBS_DIR" "$NATIVE_STUBS_LOG" \
+    "$GENERATED_NATIVE_STUBS_POLICY" \
+    "$OUTPUT_DIR/patch.log" "$SUMMARY_PATH"
 mkdir -p "$OUTPUT_DIR"
 
+# --- 1. Offline game IL patching -------------------------------------------
+log "Running offline game patcher CLI..."
+set +e
+DOTNET_NOLOGO=1 DOTNET_CLI_TELEMETRY_OPTOUT=1 "${gamepatcher_cmd[@]}" 2>&1 | tee "$GAMEPATCHER_LOG"
+gamepatcher_status="${PIPESTATUS[0]}"
+set -e
+if (( gamepatcher_status != 0 )); then
+    error "game patcher failed with exit code $gamepatcher_status (log: $GAMEPATCHER_LOG)"
+    if [[ -f "$GAMEPATCHER_REPORT" ]]; then
+        log "game patch report: $GAMEPATCHER_REPORT"
+    fi
+    exit "$gamepatcher_status"
+fi
+if [[ ! -f "$GAMEPATCHER_REPORT" ]]; then
+    warn "game patcher succeeded but did not write the expected report: $GAMEPATCHER_REPORT"
+fi
+
+# Seed the complete managed set with the prepared assemblies, then overlay the
+# game-patched target assemblies (Stardew Valley.dll + companion assemblies).
+mkdir -p "$PATCHED_MANAGED"
+cp -a "$PREPARE_DIR/game/managed/." "$PATCHED_MANAGED/"
+
+game_raw_dlls=()
+gamepatched_assembly_count=0
+if [[ -d "$GAMEPATCHER_RAW" ]]; then
+    shopt -s nullglob
+    game_raw_dlls=("$GAMEPATCHER_RAW"/*.dll)
+    shopt -u nullglob
+    gamepatched_assembly_count=${#game_raw_dlls[@]}
+fi
+if [[ ! -f "$GAMEPATCHER_RAW/Stardew Valley.dll" ]]; then
+    error "game patcher did not write Stardew Valley.dll to $GAMEPATCHER_RAW"
+    log "See $GAMEPATCHER_LOG and $GAMEPATCHER_REPORT."
+    exit 1
+fi
+cp -a "$GAMEPATCHER_RAW/Stardew Valley.dll" "$PATCHED_MANAGED/"
+for _patched_dll in "${game_raw_dlls[@]}"; do
+    if [[ "$(basename "$_patched_dll")" != "Stardew Valley.dll" ]]; then
+        cp -a "$_patched_dll" "$PATCHED_MANAGED/"
+    fi
+done
+log "Overlaid $gamepatched_assembly_count game-patched assembly(ies) from $GAMEPATCHER_RAW"
+
+# --- 2. Optional MonoGame.Framework.dll swap -------------------------------
+monogame_mode="skipped"
+monogame_source=""
+monogame_original_sha=""
+monogame_original_bytes=""
+monogame_installed_sha=""
+monogame_installed_bytes=""
+if [[ -n "$MONOGAME_DLL" ]]; then
+    if [[ -f "$PATCHED_MANAGED/MonoGame.Framework.dll" ]]; then
+        monogame_original_sha="$(sha256 "$PATCHED_MANAGED/MonoGame.Framework.dll")"
+        monogame_original_bytes="$(file_size "$PATCHED_MANAGED/MonoGame.Framework.dll")"
+    fi
+    cp -f "$MONOGAME_DLL" "$PATCHED_MANAGED/MonoGame.Framework.dll"
+    monogame_installed_sha="$(sha256 "$PATCHED_MANAGED/MonoGame.Framework.dll")"
+    monogame_installed_bytes="$(file_size "$PATCHED_MANAGED/MonoGame.Framework.dll")"
+    monogame_source="$MONOGAME_DLL"
+    monogame_mode="replaced"
+    log "Swapped MonoGame.Framework.dll <- $MONOGAME_DLL ($monogame_installed_bytes bytes, sha256 $monogame_installed_sha)"
+else
+    warn "No --monogame-dll / STARDEWMAPI_NX_MONOGAME_DLL provided; keeping the game's MonoGame.Framework.dll (the Switch link expects the mgruntime 3.8.6.1 Native build)."
+fi
+
+# --- 3. Mod Harmony patching (only when mod DLLs are staged) ---------------
+patched_target_count=0
 if [[ "$patch_mode" == "patcher-cli" ]]; then
-    log "Running managed patcher CLI..."
+    log "Running managed mod patcher CLI on the game-patched managed set..."
     set +e
     DOTNET_NOLOGO=1 DOTNET_CLI_TELEMETRY_OPTOUT=1 "${patcher_cmd[@]}" 2>&1 | tee "$PATCH_LOG"
     patcher_status="${PIPESTATUS[0]}"
@@ -257,24 +577,17 @@ if [[ "$patch_mode" == "patcher-cli" ]]; then
     if [[ ! -f "$REPORT_PATH" ]]; then
         warn "patcher succeeded but did not write the expected report: $REPORT_PATH"
     fi
-fi
-
-# Seed the complete managed set with the prepared assemblies, then overlay raw
-# patched targets, then overlay any Switch-specific managed files.
-mkdir -p "$PATCHED_MANAGED"
-cp -a "$PREPARE_DIR/game/managed/." "$PATCHED_MANAGED/"
-
-patched_target_count=0
-if [[ "$patch_mode" == "patcher-cli" && -d "$PATCHER_RAW" ]]; then
-    shopt -s nullglob
-    raw_dlls=("$PATCHER_RAW"/*.dll)
-    shopt -u nullglob
-    patched_target_count=${#raw_dlls[@]}
-    if (( patched_target_count > 0 )); then
-        cp -a "${raw_dlls[@]}" "$PATCHED_MANAGED/"
-        log "Overlaid $patched_target_count patched target assembly(ies) from $PATCHER_RAW"
-    else
-        log "Patcher emitted no modified target assemblies (no patches applied)"
+    if [[ -d "$PATCHER_RAW" ]]; then
+        shopt -s nullglob
+        raw_dlls=("$PATCHER_RAW"/*.dll)
+        shopt -u nullglob
+        patched_target_count=${#raw_dlls[@]}
+        if (( patched_target_count > 0 )); then
+            cp -a "${raw_dlls[@]}" "$PATCHED_MANAGED/"
+            log "Overlaid $patched_target_count mod-patched target assembly(ies) from $PATCHER_RAW"
+        else
+            log "Mod patcher emitted no modified target assemblies (no patches applied)"
+        fi
     fi
 fi
 
@@ -293,19 +606,84 @@ if [[ ! -f "$PATCHED_MANAGED/Stardew Valley.dll" ]]; then
     exit 1
 fi
 
+# --- 4. Native P/Invoke stubs ----------------------------------------------
+if [[ "$native_stubs_policy_source" == "generated-mgruntime" ]]; then
+    log "Writing native-stubs policy $GENERATED_NATIVE_STUBS_POLICY (realLibraries default + mgruntime; resolved by libmgruntime.a)"
+    cat > "$GENERATED_NATIVE_STUBS_POLICY" <<'JSON'
+{
+  "realLibraries": ["__Internal", "nx", "SDL2", "EGL", "GLESv2", "vulkan", "m", "c", "mgruntime"]
+}
+JSON
+fi
+log "Running native stubs generator over the final patched managed set (policy: $native_stubs_policy_source)..."
+set +e
+DOTNET_NOLOGO=1 DOTNET_CLI_TELEMETRY_OPTOUT=1 "${nativestubs_cmd[@]}" 2>&1 | tee "$NATIVE_STUBS_LOG"
+nativestubs_status="${PIPESTATUS[0]}"
+set -e
+if (( nativestubs_status != 0 )); then
+    error "native stubs generator failed with exit code $nativestubs_status (log: $NATIVE_STUBS_LOG)"
+    exit "$nativestubs_status"
+fi
+if [[ ! -f "$NATIVE_STUBS_DIR/pinvoke_stubs.c" ]]; then
+    error "native stubs generator did not write $NATIVE_STUBS_DIR/pinvoke_stubs.c (log: $NATIVE_STUBS_LOG)"
+    exit 1
+fi
+if [[ ! -f "$NATIVE_STUBS_DIR/pinvoke_stubs.h" ]]; then
+    warn "native stubs generator did not write $NATIVE_STUBS_DIR/pinvoke_stubs.h"
+fi
+if [[ ! -f "$NATIVE_STUBS_DIR/pinvoke-report.json" ]]; then
+    warn "native stubs generator did not write $NATIVE_STUBS_DIR/pinvoke-report.json"
+fi
+
+# Best-effort counts from the stub report (works for pretty or compact JSON).
+stub_count=""
+stub_library_count=""
+if [[ -f "$NATIVE_STUBS_DIR/pinvoke-report.json" ]]; then
+    stub_count="$(grep -o '"stubCount": *[0-9][0-9]*' "$NATIVE_STUBS_DIR/pinvoke-report.json" 2>/dev/null | head -n 1 | grep -o '[0-9][0-9]*$' || true)"
+    stub_library_count="$(grep -o '"stubLibraryCount": *[0-9][0-9]*' "$NATIVE_STUBS_DIR/pinvoke-report.json" 2>/dev/null | head -n 1 | grep -o '[0-9][0-9]*$' || true)"
+fi
+log "Native stubs: $NATIVE_STUBS_DIR/pinvoke_stubs.c ($(file_size "$NATIVE_STUBS_DIR/pinvoke_stubs.c") bytes, sha256 $(sha256 "$NATIVE_STUBS_DIR/pinvoke_stubs.c"))"
+log "Native stubs: stubCount=${stub_count:-unknown}, stubLibraryCount=${stub_library_count:-unknown} (report: $NATIVE_STUBS_DIR/pinvoke-report.json)"
+
 log "Writing $SUMMARY_PATH"
 {
     printf '{\n'
-    printf '  "schema": "stardewmapi-nx.patch/1",\n'
+    printf '  "schema": "stardewmapi-nx.patch/2",\n'
     printf '  "status": "complete",\n'
     printf '  "generatedAt": "%s",\n' "$(utc_now)"
     printf '  "mode": "%s",\n' "$(json_escape "$patch_mode")"
     printf '  "patcherDll": "%s",\n' "$(json_escape "$RESOLVED_PATCHER")"
+    printf '  "gamePatcherDll": "%s",\n' "$(json_escape "$RESOLVED_GAMEPATCHER")"
+    printf '  "nativeStubsDll": "%s",\n' "$(json_escape "$RESOLVED_NATIVESTUBS")"
     printf '  "prepareDir": "%s",\n' "$(json_escape "$PREPARE_DIR")"
     printf '  "outputDir": "%s",\n' "$(json_escape "$OUTPUT_DIR")"
     printf '  "modDllCount": %s,\n' "${#mod_dlls[@]}"
     printf '  "patchedTargetOutputs": %s,\n' "$patched_target_count"
+    printf '  "gamePatchedAssemblyCount": %s,\n' "$gamepatched_assembly_count"
     printf '  "managedDllCount": %s,\n' "$managed_dll_count"
+    if [[ -f "$GAMEPATCHER_REPORT" ]]; then
+        printf '  "gamePatcherReport": "game-patch-report.json",\n'
+    else
+        printf '  "gamePatcherReport": null,\n'
+    fi
+    if [[ -f "$GAMEPATCHER_LOG" ]]; then
+        printf '  "gamePatcherLog": "gamepatcher.log",\n'
+    else
+        printf '  "gamePatcherLog": null,\n'
+    fi
+    printf '  "gamePatcherOutputs": ['
+    if (( ${#game_raw_dlls[@]} > 0 )); then
+        printf '\n'
+        _first=1
+        for _out_dll in "${game_raw_dlls[@]}"; do
+            if (( _first == 0 )); then printf ',\n'; fi
+            _first=0
+            printf '    {"name": "%s", "bytes": %s, "sha256": "%s"}' \
+                "$(json_escape "$(basename "$_out_dll")")" "$(file_size "$_out_dll")" "$(sha256 "$_out_dll")"
+        done
+        printf '\n  '
+    fi
+    printf '],\n'
     if [[ -f "$REPORT_PATH" ]]; then
         printf '  "patcherReport": "patch-application-report.json",\n'
     else
@@ -316,15 +694,97 @@ log "Writing $SUMMARY_PATH"
     else
         printf '  "patcherLog": null,\n'
     fi
+    printf '  "monogame": {\n'
+    printf '    "mode": "%s",\n' "$monogame_mode"
+    if [[ -n "$monogame_source" ]]; then
+        printf '    "source": "%s",\n' "$(json_escape "$monogame_source")"
+    else
+        printf '    "source": null,\n'
+    fi
+    if [[ -n "$monogame_original_sha" ]]; then
+        printf '    "originalSha256": "%s",\n' "$monogame_original_sha"
+        printf '    "originalBytes": %s,\n' "$monogame_original_bytes"
+    else
+        printf '    "originalSha256": null,\n'
+        printf '    "originalBytes": null,\n'
+    fi
+    if [[ -n "$monogame_installed_sha" ]]; then
+        printf '    "installedSha256": "%s",\n' "$monogame_installed_sha"
+        printf '    "installedBytes": %s\n' "$monogame_installed_bytes"
+    else
+        printf '    "installedSha256": null,\n'
+        printf '    "installedBytes": null\n'
+    fi
+    printf '  },\n'
     printf '  "managedDir": "game/managed",\n'
+    printf '  "stardewValleyDll": {"path": "game/managed/Stardew Valley.dll", "bytes": %s, "sha256": "%s"},\n' \
+        "$(file_size "$PATCHED_MANAGED/Stardew Valley.dll")" "$(sha256 "$PATCHED_MANAGED/Stardew Valley.dll")"
+    if [[ -f "$PATCHED_MANAGED/MonoGame.Framework.dll" ]]; then
+        printf '  "monogameDll": {"path": "game/managed/MonoGame.Framework.dll", "bytes": %s, "sha256": "%s"},\n' \
+            "$(file_size "$PATCHED_MANAGED/MonoGame.Framework.dll")" "$(sha256 "$PATCHED_MANAGED/MonoGame.Framework.dll")"
+    else
+        printf '  "monogameDll": null,\n'
+    fi
+    printf '  "nativeStubs": {\n'
+    printf '    "dir": "native-stubs",\n'
+    printf '    "cSource": "native-stubs/pinvoke_stubs.c",\n'
+    printf '    "cBytes": %s,\n' "$(file_size "$NATIVE_STUBS_DIR/pinvoke_stubs.c")"
+    printf '    "cSha256": "%s",\n' "$(sha256 "$NATIVE_STUBS_DIR/pinvoke_stubs.c")"
+    if [[ -f "$NATIVE_STUBS_DIR/pinvoke_stubs.h" ]]; then
+        printf '    "header": "native-stubs/pinvoke_stubs.h",\n'
+        printf '    "headerBytes": %s,\n' "$(file_size "$NATIVE_STUBS_DIR/pinvoke_stubs.h")"
+        printf '    "headerSha256": "%s",\n' "$(sha256 "$NATIVE_STUBS_DIR/pinvoke_stubs.h")"
+    else
+        printf '    "header": null,\n'
+        printf '    "headerBytes": null,\n'
+        printf '    "headerSha256": null,\n'
+    fi
+    if [[ -f "$NATIVE_STUBS_DIR/pinvoke-report.json" ]]; then
+        printf '    "report": "native-stubs/pinvoke-report.json",\n'
+        printf '    "reportBytes": %s,\n' "$(file_size "$NATIVE_STUBS_DIR/pinvoke-report.json")"
+        printf '    "reportSha256": "%s",\n' "$(sha256 "$NATIVE_STUBS_DIR/pinvoke-report.json")"
+    else
+        printf '    "report": null,\n'
+        printf '    "reportBytes": null,\n'
+        printf '    "reportSha256": null,\n'
+    fi
+    if [[ -n "$stub_count" ]]; then
+        printf '    "stubCount": %s,\n' "$stub_count"
+    else
+        printf '    "stubCount": null,\n'
+    fi
+    if [[ -n "$stub_library_count" ]]; then
+        printf '    "stubLibraryCount": %s,\n' "$stub_library_count"
+    else
+        printf '    "stubLibraryCount": null,\n'
+    fi
+    if [[ "$native_stubs_policy_source" == "generated-mgruntime" ]]; then
+        printf '    "policy": "native-stubs-policy.json",\n'
+        printf '    "policySource": "generated-mgruntime",\n'
+        printf '    "policySha256": "%s",\n' "$(sha256 "$GENERATED_NATIVE_STUBS_POLICY")"
+    elif [[ "$native_stubs_policy_source" == "explicit" ]]; then
+        printf '    "policy": "%s",\n' "$(json_escape "$NATIVESTUBS_POLICY")"
+        printf '    "policySource": "explicit",\n'
+        printf '    "policySha256": "%s",\n' "$(sha256 "$NATIVESTUBS_POLICY")"
+    else
+        printf '    "policy": null,\n'
+        printf '    "policySource": "default",\n'
+        printf '    "policySha256": null,\n'
+    fi
+    printf '    "log": "native-stubs.log"\n'
+    printf '  },\n'
     printf '  "overlayManagedMerged": %s,\n' "$( [[ -d "$PREPARE_DIR/overlay/managed" ]] && printf 'true' || printf 'false' )"
     printf '  "notes": [\n'
-    printf '    "Offline Harmony patch coverage and desktop-API stubs are implemented only partially by the prototype Patcher; unsupported patches are reported, not magically fixed.",\n'
-    printf '    "Assemblies with no applied patches are copied through unchanged from the prepare stage."\n'
+    printf '    "Game assembly patches are applied by StardewMAPI.Nx.GamePatcher.Cli to a copy of the prepared managed set; unmodified assemblies are carried through unchanged.",\n'
+    printf '    "Newtonsoft.Json.dll is an optional companion target: it is patched only when present in the prepared managed set (the 1.6.15 desktop game ships none).",\n'
+    printf '    "The mod Harmony patcher (when mod DLLs are staged) runs on the game-patched managed set; assemblies with no applied patches are copied through unchanged.",\n'
+    printf '    "native-stubs/pinvoke_stubs.c is generated from the final patched managed set for the link stage (EXTRA_SOURCES); its stubs return 0 and are not runnable implementations.",\n'
+    printf '    "When the mgruntime MonoGame.Framework.dll is swapped in, native-stubs-policy.json lists mgruntime as a real library so its 172 P/Invokes resolve against libmgruntime.a instead of being stubbed.",\n'
+    printf '    "If monogame.mode is skipped the game desktop MonoGame.Framework.dll is kept; pass --monogame-dll with the mgruntime 3.8.6.1 Native build for the Switch link."\n'
     printf '  ]\n'
     printf '}\n'
 } > "$SUMMARY_PATH"
 
-log "Patched managed set: $PATCHED_MANAGED ($managed_dll_count DLLs, $patched_target_count modified target(s))"
+log "Patched managed set: $PATCHED_MANAGED ($managed_dll_count DLLs, $gamepatched_assembly_count game-patched, $patched_target_count mod-patched target(s))"
 log "patch stage complete: $OUTPUT_DIR"
 log "manifest: $SUMMARY_PATH"

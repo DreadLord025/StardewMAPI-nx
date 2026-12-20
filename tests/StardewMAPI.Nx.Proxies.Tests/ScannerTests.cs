@@ -1,0 +1,298 @@
+using Xunit;
+
+namespace StardewMAPI.Nx.Proxies.Tests;
+
+public sealed class ScannerTests
+{
+    [Fact]
+    public void Scan_ConsumerMod_FindsAllRequestsWithInterfaceAndUniqueId()
+    {
+        ApiScanResult result = ProxyTestData.ScanConsumer();
+        ApiScanReport report = result.Report;
+
+        Assert.True(report.Success, string.Join("\n", report.Diagnostics));
+        Assert.Equal(ApiScanReport.CurrentSchema, report.Schema);
+        Assert.Empty(report.Diagnostics);
+        Assert.Equal(5, report.Requests.Count);
+
+        ApiRequestInfo gmcm = Assert.Single(report.Requests, request => request.InterfaceFullName == "FixtureConsumerMod.IGenericModConfigMenuApi");
+        Assert.Equal("ConsumerMod", gmcm.ConsumerAssembly);
+        Assert.Equal("spacechase0.GenericModConfigMenu", gmcm.RequestedUniqueId);
+        Assert.Equal("FixtureConsumerMod.ModEntry::Entry", gmcm.CallSite);
+        Assert.True(gmcm.InterfaceResolved);
+        Assert.Equal("ConsumerMod", gmcm.InterfaceAssembly);
+        Assert.Null(gmcm.ConsumerModUniqueId);
+
+        ApiRequestInfo complex = Assert.Single(report.Requests, request => request.InterfaceFullName == "FixtureConsumerMod.IComplexApi");
+        Assert.Equal("fixture.complex", complex.RequestedUniqueId);
+
+        ApiRequestInfo generic = Assert.Single(report.Requests, request => request.InterfaceFullName == "FixtureConsumerMod.IGenericApi<string>");
+        Assert.Equal("fixture.generic", generic.RequestedUniqueId);
+        Assert.Equal("FixtureConsumerMod.IGenericApi`1<System.String>", generic.InterfaceMetadataName);
+
+        ApiRequestInfo defaults = Assert.Single(report.Requests, request => request.InterfaceFullName == "FixtureConsumerMod.IDefaultMemberApi");
+        Assert.Equal("fixture.defaults", defaults.RequestedUniqueId);
+
+        ApiRequestInfo shared = Assert.Single(report.Requests, request => request.InterfaceFullName == "FixtureContracts.ISharedContractApi");
+        Assert.Equal("fixture.shared", shared.RequestedUniqueId);
+        Assert.Equal("FixtureContracts", shared.InterfaceAssembly);
+    }
+
+    [Fact]
+    public void Scan_ConsumerMod_ReportsAssemblyAndSortedPlan()
+    {
+        ApiScanResult result = ProxyTestData.ScanConsumer();
+
+        ApiScannedAssembly assembly = Assert.Single(result.Report.Assemblies);
+        Assert.Equal("ConsumerMod", assembly.AssemblyName);
+        Assert.True(assembly.HasModEntryType);
+        Assert.Equal(5, assembly.RequestCount);
+        Assert.Equal(0, assembly.ProviderCount);
+        Assert.Null(assembly.ModUniqueId);
+
+        ApiProxyPlan plan = result.Plan;
+        Assert.Equal(ApiProxyPlan.CurrentSchema, plan.Schema);
+        Assert.Equal("StardewMAPI.Nx.Baked", plan.Namespace);
+        Assert.Equal("GeneratedApiProxyRegistry", plan.RegistryClassName);
+        Assert.Equal(
+            [
+                "FixtureConsumerMod.IComplexApi",
+                "FixtureConsumerMod.IDefaultMemberApi",
+                "FixtureConsumerMod.IGenericApi<string>",
+                "FixtureConsumerMod.IGenericModConfigMenuApi",
+                "FixtureContracts.ISharedContractApi",
+            ],
+            plan.Interfaces.Select(entry => entry.InterfaceFullName).ToArray());
+
+        ApiProxyPlanEntry complex = plan.Interfaces[0];
+        Assert.Equal("ConsumerMod", complex.DeclaringAssembly);
+        Assert.Equal("StardewMAPI.Nx.Baked", complex.ProxyNamespace);
+        Assert.Equal(ProxyTestData.ComplexProxyClassName, complex.ProxyClassName);
+        Assert.Equal("StardewMAPI.Nx.Baked.GeneratedApiProxy_FixtureConsumerMod_IComplexApi", complex.ProxyFullName);
+        Assert.Equal(["ConsumerMod"], complex.RequestedBy);
+        Assert.Equal(["fixture.complex"], complex.RequestedUniqueIds);
+        Assert.Equal("global::FixtureConsumerMod.IComplexApi", complex.InterfaceType);
+
+        ApiProxyPlanEntry generic = plan.Interfaces[2];
+        Assert.Equal(ProxyTestData.GenericStringProxyClassName, generic.ProxyClassName);
+        Assert.Equal("global::FixtureConsumerMod.IGenericApi<string>", generic.InterfaceType);
+
+        ApiProxyPlanEntry shared = plan.Interfaces[4];
+        Assert.Equal(ProxyTestData.SharedContractProxyClassName, shared.ProxyClassName);
+        Assert.Equal("FixtureContracts", shared.DeclaringAssembly);
+        Assert.Equal("global::FixtureContracts.ISharedContractApi", shared.InterfaceType);
+    }
+
+    [Fact]
+    public void Scan_ProviderMod_FindsGetApiProviderAndInterface()
+    {
+        ApiScanResult result = ApiProxyScanner.Scan(
+            [ProxyTestData.ProviderModPath],
+            new ApiScanOptions { SearchDirectories = [ProxyTestData.TestBinDirectory] });
+
+        Assert.True(result.Report.Success, string.Join("\n", result.Report.Diagnostics));
+        Assert.Empty(result.Report.Requests);
+        Assert.Empty(result.Plan.Interfaces);
+
+        ApiProviderInfo provider = Assert.Single(result.Report.Providers);
+        Assert.Equal("ProviderMod", provider.ProviderAssembly);
+        Assert.Equal("FixtureProviderMod.ModEntry", provider.EntryType);
+        Assert.Equal("GetApi()", provider.GetApiMethod);
+        Assert.Equal(["FixtureProviderMod.ModApi"], provider.ApiImplementationTypes);
+        Assert.Equal(["FixtureProviderMod.IProviderApi"], provider.ApiInterfaces);
+        Assert.Null(provider.ProviderModUniqueId);
+
+        ApiScannedAssembly assembly = Assert.Single(result.Report.Assemblies);
+        Assert.True(assembly.HasModEntryType);
+        Assert.Equal(0, assembly.RequestCount);
+        Assert.Equal(1, assembly.ProviderCount);
+    }
+
+    [Fact]
+    public void Scan_ProviderModPerMod_FindsPerModProvider()
+    {
+        ApiScanResult result = ApiProxyScanner.Scan(
+            [ProxyTestData.ProviderModPerModPath],
+            new ApiScanOptions { SearchDirectories = [ProxyTestData.TestBinDirectory] });
+
+        Assert.True(result.Report.Success, string.Join("\n", result.Report.Diagnostics));
+        ApiProviderInfo provider = Assert.Single(result.Report.Providers);
+        Assert.Equal("FixtureProviderModPerMod.ModEntry", provider.EntryType);
+        Assert.Equal("GetApi(IModInfo)", provider.GetApiMethod);
+        Assert.Equal(["FixtureProviderModPerMod.PerModApi"], provider.ApiImplementationTypes);
+        Assert.Equal(["FixtureProviderModPerMod.IPerModApi"], provider.ApiInterfaces);
+    }
+
+    [Fact]
+    public void Scan_WithSiblingManifest_AssociatesModUniqueId()
+    {
+        using var temp = new TempDirectory("manifest");
+        string dllPath = temp.CopyFile("Consumer/ConsumerMod.dll", ProxyTestData.ConsumerModPath);
+        temp.CreateFile(
+            "Consumer/manifest.json",
+            """
+            {
+              "Name": "Fixture Consumer",
+              "Author": "Tests",
+              "Version": "1.0.0",
+              "UniqueID": "fixture.consumer",
+              "EntryDll": "ConsumerMod.dll"
+            }
+            """);
+
+        ApiScanResult result = ApiProxyScanner.Scan(
+            [dllPath],
+            new ApiScanOptions { SearchDirectories = [ProxyTestData.TestBinDirectory] });
+
+        Assert.True(result.Report.Success, string.Join("\n", result.Report.Diagnostics));
+        ApiScannedAssembly assembly = Assert.Single(result.Report.Assemblies);
+        Assert.Equal("fixture.consumer", assembly.ModUniqueId);
+        Assert.All(result.Report.Requests, request => Assert.Equal("fixture.consumer", request.ConsumerModUniqueId));
+    }
+
+    [Fact]
+    public void Scan_WithMismatchedManifestEntryDll_DoesNotAssociateModUniqueId()
+    {
+        using var temp = new TempDirectory("manifest-mismatch");
+        string dllPath = temp.CopyFile("ConsumerMod.dll", ProxyTestData.ConsumerModPath);
+        temp.CreateFile(
+            "manifest.json",
+            """
+            {
+              "UniqueID": "fixture.consumer",
+              "EntryDll": "SomeOtherMod.dll"
+            }
+            """);
+
+        ApiScanResult result = ApiProxyScanner.Scan(
+            [dllPath],
+            new ApiScanOptions { SearchDirectories = [ProxyTestData.TestBinDirectory] });
+
+        ApiScannedAssembly assembly = Assert.Single(result.Report.Assemblies);
+        Assert.Null(assembly.ModUniqueId);
+        Assert.All(result.Report.Requests, request => Assert.Null(request.ConsumerModUniqueId));
+    }
+
+    [Fact]
+    public void Scan_WithoutContractAssembly_ReportsUnresolvedInterface()
+    {
+        using var temp = new TempDirectory("unresolved");
+        string dllPath = temp.CopyFile("ConsumerMod.dll", ProxyTestData.ConsumerModPath);
+
+        ApiScanResult result = ApiProxyScanner.Scan([dllPath]);
+
+        Assert.False(result.Report.Success);
+        ProxyDiagnostic diagnostic = Assert.Single(result.Report.Diagnostics, item => item.Code == "INTERFACE_NOT_RESOLVED");
+        Assert.Equal(ProxySeverity.Error, diagnostic.Severity);
+        Assert.Equal("FixtureContracts.ISharedContractApi", diagnostic.Interface);
+        Assert.Equal("ConsumerMod", diagnostic.Assembly);
+
+        ApiRequestInfo shared = Assert.Single(result.Report.Requests, request => request.InterfaceFullName == "FixtureContracts.ISharedContractApi");
+        Assert.False(shared.InterfaceResolved);
+        Assert.Null(shared.InterfaceAssembly);
+        Assert.Equal(4, result.Report.Requests.Count(request => request.InterfaceResolved));
+        Assert.Equal(4, result.Plan.Interfaces.Count);
+        Assert.DoesNotContain(result.Plan.Interfaces, entry => entry.InterfaceFullName == "FixtureContracts.ISharedContractApi");
+    }
+
+    [Fact]
+    public void Scan_MissingAndInvalidAssemblies_ReportDiagnostics()
+    {
+        using var temp = new TempDirectory("invalid");
+        string missingPath = temp.PathOf("missing.dll");
+        string invalidPath = temp.PathOf("broken.dll");
+        File.WriteAllText(invalidPath, "this is not a managed assembly");
+
+        ApiScanResult result = ApiProxyScanner.Scan([missingPath, invalidPath]);
+
+        Assert.False(result.Report.Success);
+        Assert.Empty(result.Report.Assemblies);
+        Assert.Empty(result.Report.Requests);
+        Assert.Contains(result.Report.Diagnostics, item => item.Code == "ASSEMBLY_NOT_FOUND" && item.Severity == ProxySeverity.Error);
+        Assert.Contains(result.Report.Diagnostics, item => item.Code == "ASSEMBLY_INVALID" && item.Severity == ProxySeverity.Error);
+        Assert.Empty(result.Plan.Interfaces);
+    }
+
+    [Fact]
+    public void Scan_MultipleAssemblies_AggregatesProvidersAndRequests()
+    {
+        ApiScanResult result = ApiProxyScanner.Scan(
+            [ProxyTestData.ConsumerModPath, ProxyTestData.ProviderModPath, ProxyTestData.ProviderModPerModPath],
+            new ApiScanOptions { SearchDirectories = [ProxyTestData.TestBinDirectory] });
+
+        Assert.True(result.Report.Success, string.Join("\n", result.Report.Diagnostics));
+        Assert.Equal(["ConsumerMod", "ProviderMod", "ProviderModPerMod"], result.Report.Assemblies.Select(assembly => assembly.AssemblyName).ToArray());
+        Assert.Equal(5, result.Report.Requests.Count);
+        Assert.Equal(2, result.Report.Providers.Count);
+        Assert.Equal(5, result.Plan.Interfaces.Count);
+    }
+
+    [Fact]
+    public void Scan_InvalidNamespaceAndRegistryClass_ReportErrors()
+    {
+        ApiScanResult result = ApiProxyScanner.Scan(
+            [ProxyTestData.ConsumerModPath],
+            new ApiScanOptions
+            {
+                SearchDirectories = [ProxyTestData.TestBinDirectory],
+                Namespace = "Bad Namespace!",
+                RegistryClassName = "class",
+            });
+
+        Assert.False(result.Report.Success);
+        Assert.Contains(result.Report.Diagnostics, item => item.Code == "INVALID_NAMESPACE" && item.Severity == ProxySeverity.Error);
+        Assert.Contains(result.Report.Diagnostics, item => item.Code == "INVALID_REGISTRY_CLASS" && item.Severity == ProxySeverity.Error);
+        // Resolved proxies are still planned with the fallback namespace/registry so diagnostics stay actionable.
+        Assert.Equal(5, result.Plan.Interfaces.Count);
+    }
+
+    [Fact]
+    public void Scan_UnsupportedShapes_ReportsStaticAbstractErrorAndRefReturnWarning()
+    {
+        string path = Path.Combine(ProxyTestData.TestBinDirectory, "UnsupportedShapeMod.dll");
+        ApiScanResult result = ApiProxyScanner.Scan(
+            [path],
+            new ApiScanOptions { SearchDirectories = [ProxyTestData.TestBinDirectory] });
+
+        Assert.False(result.Report.Success);
+        ProxyDiagnostic error = Assert.Single(result.Report.Diagnostics, item => item.Code == "UNSUPPORTED_INTERFACE_SHAPE");
+        Assert.Equal(ProxySeverity.Error, error.Severity);
+        Assert.Equal("FixtureUnsupportedShapeMod.IUnsafePointerApi", error.Interface);
+        Assert.DoesNotContain(result.Plan.Interfaces, entry => entry.InterfaceFullName == "FixtureUnsupportedShapeMod.IUnsafePointerApi");
+
+        ProxyDiagnostic warning = Assert.Single(result.Report.Diagnostics, item => item.Code == "UNSUPPORTED_MEMBER");
+        Assert.Equal(ProxySeverity.Warning, warning.Severity);
+        Assert.Equal("FixtureUnsupportedShapeMod.IRefReturnApi", warning.Interface);
+
+        ApiProxyPlanEntry refEntry = Assert.Single(result.Plan.Interfaces);
+        ApiMemberPlan getSlot = Assert.Single(refEntry.Members, member => member.Name == "GetSlot");
+        Assert.Equal(ApiMemberKind.Method, getSlot.Kind);
+        Assert.True(getSlot.ReturnsByRef);
+        Assert.Equal("ref int", "ref " + getSlot.ReturnType);
+    }
+
+    [Fact]
+    public void Scan_RealSmapiDll_FindsGmcmGetApiRequest()
+    {
+        string? smapiPath = ProxyTestData.TryFindRealNoJitSmapiPath();
+        if (smapiPath is null)
+            return;
+
+        ApiScanResult result = ApiProxyScanner.Scan([smapiPath]);
+
+        Assert.True(result.Report.Success, string.Join("\n", result.Report.Diagnostics));
+        ApiRequestInfo request = Assert.Single(result.Report.Requests);
+        Assert.Equal("StardewModdingAPI", request.ConsumerAssembly);
+        Assert.Equal("StardewModdingAPI.Integrations.GenericModConfigMenu.IGenericModConfigMenuApi", request.InterfaceFullName);
+        Assert.Equal("spacechase0.GenericModConfigMenu", request.RequestedUniqueId);
+        Assert.True(request.InterfaceResolved);
+        Assert.Equal("StardewModdingAPI", request.InterfaceAssembly);
+
+        ApiProxyPlanEntry entry = Assert.Single(result.Plan.Interfaces);
+        Assert.Equal(5, entry.Members.Count);
+        Assert.Equal(
+            ["AddBoolOption", "AddParagraph", "AddSectionTitle", "AddTextOption", "Register"],
+            entry.Members.Select(member => member.Name).OrderBy(name => name, StringComparer.Ordinal).ToArray());
+        Assert.Contains(entry.Members, member => member.Name == "Register" && member.Signature.Contains("titleScreenOnly = default", StringComparison.Ordinal));
+    }
+}

@@ -12,7 +12,7 @@ Bash scaffolding for the offline `prepare → patch → aot → link → package
 | --- | --- |
 | `scripts/common.sh` | Helpers (`log`, `warn`, `die`, `require`, `sha256`, path/workdir helpers) |
 | `scripts/stage_prepare.sh` | Implemented; validates args, copies Content/assemblies/mods/overlay, writes `prepare.json` |
-| `scripts/stage_patch.sh` | Invokes the real `StardewMAPI.Nx.Patcher.Cli` when built (or pass `--patcher-dll`); exit 3 with build instructions when the DLL is missing; passthrough when there are no mod DLLs |
+| `scripts/stage_patch.sh` | v2: game IL patching via `StardewMAPI.Nx.GamePatcher.Cli` (`Stardew Valley.dll` + optional `Newtonsoft.Json.dll`), optional MonoGame 3.8.6.1 Native swap (`--monogame-dll`), mod Harmony patching via `StardewMAPI.Nx.Patcher.Cli` (only when mod DLLs exist), P/Invoke stub generation via `stardewmapi-nx-native-stubs`; exit 3 with build instructions when a required CLI DLL is missing |
 | `scripts/stage_aot.sh` | Baseline mono-nx flow inside the toolchain image: ILLink trim → `mono-aot-cross` → header/manifest/RomFS; Stardew-specific descriptors/MVID checks/LLVM are TODO; exit 3 if SDK/devkitA64/dotnet are missing |
 | `scripts/stage_link.sh` | Implemented: verifies devkitPro/SDK/AOT inputs (incl. AOT RomFS `icudt77l.dat`), stages RomFS, builds the `src/native` launcher (compile + static link + `nacptool`/`elf2nro`), validates `NRO0` and writes `link-manifest.json`; validated end-to-end with `hello.dll` (NeXium boot) |
 | `scripts/stage_package.sh` | Implemented; assembles `sdcard/` (`switch/StardewMAPI-nx.nro`, `stardew/Content`, `stardew/mods-builtin.json`, mods, metadata), optional `--zip` |
@@ -22,7 +22,7 @@ Bash scaffolding for the offline `prepare → patch → aot → link → package
 ## Prerequisites
 
 - Linux or WSL2 (recommended) with Docker or Podman; Docker Desktop on Windows works too.
-- **.NET 11 SDK** (`11.0.101` per `global.json`) for the CLI and the Patcher CLI (`src/StardewMAPI.Nx.Patcher/Cli` targets `net11.0`).
+- **.NET 11 SDK** (`11.0.101` per `global.json`) for the CLI and the Patcher / GamePatcher / NativeStubs CLIs (`src/StardewMAPI.Nx.{Patcher,GamePatcher,NativeStubs}/Cli` all target `net11.0`).
 - **.NET 9 SDK** only for mono-nx ILLink (`illink.dll` targets `net9.0`); it is already installed inside the toolchain image.
 - A legal desktop Stardew Valley install (`Stardew Valley.dll`, `MonoGame.Framework.dll`, `Content/`).
 - Optional: a mods folder and/or a local Switch assets overlay (`assets/switch` or `--overlay`).
@@ -58,9 +58,12 @@ bash scripts/stage_prepare.sh \
   --overlay "$REPO/assets/switch" \
   --workdir "$WORKDIR" --version "$VERSION"
 
-# 2. patch (host; build the Patcher CLI first)
+# 2. patch (host; build the CLIs first)
+dotnet build src/StardewMAPI.Nx.GamePatcher/Cli/StardewMAPI.Nx.GamePatcher.Cli.csproj -c Release
+dotnet build src/StardewMAPI.Nx.NativeStubs/Cli/StardewMAPI.Nx.NativeStubs.Cli.csproj -c Release
 dotnet build src/StardewMAPI.Nx.Patcher/Cli/StardewMAPI.Nx.Patcher.Cli.csproj -c Release
-bash scripts/stage_patch.sh --workdir "$WORKDIR"
+bash scripts/stage_patch.sh --workdir "$WORKDIR" \
+  --monogame-dll "/path/to/mgruntime/MonoGame.Framework.dll"
 
 # 3. aot (toolchain image; repo read-only, workdir rw)
 docker run --rm --platform linux/amd64 \
@@ -100,20 +103,33 @@ scripts/stage_prepare.sh --game-dir PATH [--content-dir PATH] [--assemblies-dir 
 ### `stage_patch.sh`
 
 ```sh
-scripts/stage_patch.sh --workdir PATH [--patcher-dll PATH] [--dry-run] [--clean]
+scripts/stage_patch.sh --workdir PATH [options]
+    [--patcher-dll PATH] [--gamepatcher-dll PATH] [--nativestubs-dll PATH]
+    [--monogame-dll PATH] [--nativestubs-policy PATH] [--dotnet PATH]
+    [--dry-run] [--clean]
 ```
 
-Searches for `StardewMAPI.Nx.Patcher.Cli.dll` in `src/StardewMAPI.Nx.Patcher/Cli/bin/{Release,Debug}/*/`, then `$STARDEWMAPI_NX_PATCHER_DLL` / `--patcher-dll`, then `<workdir>/toolchain/patcher/`. It invokes the Patcher CLI's real `apply` contract:
+Runs the three offline .NET CLIs over `<prepare>/game/managed`. Each CLI DLL is located in `src/StardewMAPI.Nx.{GamePatcher,NativeStubs,Patcher}/Cli/bin/{Release,Debug}/*/`, then `<workdir>/toolchain/{gamepatcher,native-stubs,patcher}/`, or via `--gamepatcher-dll`/`--patcher-dll`/`--nativestubs-dll` and `STARDEWMAPI_NX_{GAMEPATCHER,NATIVESTUBS,PATCHER}_DLL`. The NativeStubs CLI assembly is `stardewmapi-nx-native-stubs.dll` (project `StardewMAPI.Nx.NativeStubs.Cli.csproj`); the Patcher CLI is the mod Harmony patcher.
 
 ```text
-dotnet StardewMAPI.Nx.Patcher.Cli.dll apply \
-  --target-dir <prepare>/game/managed \
-  --output-dir <patch>/patcher-output \
-  --report <patch>/patch-application-report.json \
-  --mod <mod.dll ...>
+dotnet StardewMAPI.Nx.GamePatcher.Cli.dll apply \
+  --game-dir <prepare>/game/managed --output-dir <patch>/gamepatcher-output \
+  --json <patch>/game-patch-report.json
+dotnet stardewmapi-nx-native-stubs.dll generate \
+  --game-dir <patch>/game/managed --output-dir <patch>/native-stubs [--policy <file>]
+# only when mod DLLs are staged under <prepare>/mods:
+dotnet StardewMAPI.Nx.Patcher.Cli.dll apply --mod <mod.dll ...> \
+  --target-dir <patch>/game/managed --output-dir <patch>/patcher-output \
+  --report <patch>/patch-application-report.json
 ```
 
-Outputs: `patch/game/managed/` (complete set), `patch/patcher-output/`, `patch/patch-application-report.json`, `patch/patcher.log`, `patch/patch.json`. With no mod DLLs, the prepared assemblies are copied through (`mode: passthrough-no-mods`). Missing Patcher CLI DLL exits **3** with build instructions. Desktop API stubs/full Harmony coverage are Patcher TODOs.
+- **Game IL patching** (`StardewMAPI.Nx.GamePatcher.Cli`, 10 passes, multi-assembly): patches `Stardew Valley.dll` and the optional `Newtonsoft.Json.dll` companion when present into `gamepatcher-output/`, then overlays them onto a copy of the prepared managed set at `patch/game/managed/` (unmodified assemblies are carried through unchanged). The directory report is `patch/game-patch-report.json`; stdout/stderr is `patch/gamepatcher.log`. A run that does not produce `gamepatcher-output/Stardew Valley.dll` fails the stage.
+- **MonoGame swap** (optional): `--monogame-dll` / `STARDEWMAPI_NX_MONOGAME_DLL` copies a mgruntime-built MonoGame 3.8.6.1 Native `MonoGame.Framework.dll` over the desktop 3.8.0.1641 file in `patch/game/managed/`. When unset the desktop MonoGame is kept and a warning is logged (`monogame.mode: skipped`); `patch.json` records `monogame.mode` (`replaced`/`skipped`), source, original/installed bytes and SHA-256.
+- **Mod patching** (`StardewMAPI.Nx.Patcher.Cli`): invoked only when `<prepare>/mods` contains DLLs (`mode: patcher-cli`); it now targets the game-patched `patch/game/managed` set so Harmony patches layer on top of the game IL patches, and its outputs are overlaid after them. With no mod DLLs the mod patcher is skipped (`mode: passthrough-no-mods`, report/log unchanged) and any `<prepare>/overlay/managed` files are merged last.
+- **Native stubs** (`stardewmapi-nx-native-stubs generate`): scans the final `patch/game/managed` and writes `patch/native-stubs/{pinvoke_stubs.c,pinvoke_stubs.h,pinvoke-report.json}` plus `patch/native-stubs.log`; `patch.json` records sizes/SHA-256 and `stubCount`/`stubLibraryCount`. When the MonoGame swap is active the script writes `patch/native-stubs-policy.json` (`realLibraries` = tool defaults + `mgruntime`) and passes it as `--policy`, so the 172 `mgruntime` P/Invokes of the mgruntime MonoGame stay un-stubbed and resolve against `libmgruntime.a` at link time. `--nativestubs-policy` / `STARDEWMAPI_NX_NATIVESTUBS_POLICY` overrides the policy file.
+- **Outputs:** `patch/game/managed/`, `patch/gamepatcher-output/`, `patch/game-patch-report.json`, `patch/gamepatcher.log`, `patch/patcher-output/`, `patch/patch-application-report.json`, `patch/patcher.log` (mod patcher only), `patch/native-stubs/`, `patch/native-stubs.log`, `patch/native-stubs-policy.json` (MonoGame swap only), `patch/patch.json` (`schema: stardewmapi-nx.patch/2`; existing keys kept, adds `gamePatcherDll`, `nativeStubsDll`, `gamePatchedAssemblyCount`, `gamePatcherReport`, `gamePatcherLog`, `gamePatcherOutputs[]`, `monogame`, `stardewValleyDll`, `monogameDll`, `nativeStubs` with policy/hashes/counts, plus the existing `mode`/`patcherDll`/`modDllCount`/`patchedTargetOutputs`/`managedDllCount`/`patcherReport`/`patcherLog`/`managedDir`/`overlayManagedMerged`/`notes`).
+- **Exit codes:** `0` success (or `--dry-run`), `1` runtime/user error or a CLI failure, `3` a required Patcher, GamePatcher or NativeStubs CLI DLL is missing (build hints are printed). Native stubs are required rather than optional because the generated stubs are a link-time precondition for the AOT objects.
+- Validated on the vanilla desktop game 1.6.15.24356: `Stardew Valley.dll` 9/9 main passes applied (output SHA-256 `98340d0f…a6e`, 5,390,848 B), Newtonsoft slot skipped (absent), MonoGame swapped 2,183,168 B → 762,368 B (`0883d1a2…2b95`), 2,963 stubs from 11 libraries (176 real-library symbols = 172 `mgruntime` + 4 game-side). See [docs/research/vanilla-nro-bringup.md](../docs/research/vanilla-nro-bringup.md).
 
 ### `stage_aot.sh`
 
@@ -205,7 +221,9 @@ tools/stardewmapi-nx.sh build --game "/path/to/Stardew Valley" --mods "/path/to/
 | `AOT_ASSEMBLIES`, `AOT_EXCLUDE`, `AOT_FLAGS`, `AOT_TOOL_PREFIX`, `MONO_AOT_CROSS` | AOT module selection/flags/compiler overrides |
 | `DEVKITPRO` | devkitPro root (sourced from `/etc/profile.d/devkit-env.sh` in the image) |
 | `DOTNET` | dotnet executable for patch/AOT stages |
-| `STARDEWMAPI_NX_PATCHER_DLL` | Explicit `StardewMAPI.Nx.Patcher.Cli.dll` path |
+| `STARDEWMAPI_NX_PATCHER_DLL` | Explicit `StardewMAPI.Nx.Patcher.Cli.dll` path (mod Harmony patcher) |
+| `STARDEWMAPI_NX_GAMEPATCHER_DLL`, `STARDEWMAPI_NX_NATIVESTUBS_DLL` | Explicit `StardewMAPI.Nx.GamePatcher.Cli.dll` / `stardewmapi-nx-native-stubs.dll` paths |
+| `STARDEWMAPI_NX_MONOGAME_DLL`, `STARDEWMAPI_NX_NATIVESTUBS_POLICY` | Optional MonoGame.Framework.dll swap and native-stubs policy override |
 | `STARDEWMAPI_NX_NATIVE_DIR` | Native launcher dir containing `Makefile` (default `<repo>/src/native`) |
 | `STARDEWMAPI_NX_OVERLAY_DIR` | Default overlay dir (default `<repo>/assets/switch`) |
 | `STARDEWMAPI_NX_ALLOW_WORKDIR_IN_REPO=1`, `STARDEWMAPI_NX_ALLOW_OUT_IN_REPO=1` | Opt out of repo-output guards (not recommended) |

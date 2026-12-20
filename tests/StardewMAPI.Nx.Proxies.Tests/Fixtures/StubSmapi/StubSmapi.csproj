@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Self-contained stub of the SMAPI 4.5.2 no-JIT contract used only by
+       StardewMAPI.Nx.Proxies.Tests. Type and member signatures mirror
+       external/Switch-Smapi/upstream/SMAPI/src/SMAPI/Hosting/BakedApiProxyRegistry.cs,
+       IBakedModCatalog.cs (IBakedProxyProvider), Mod.cs/IModRegistry.cs. -->
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>StardewModdingAPI</AssemblyName>
+    <RootNamespace>StardewModdingAPI</RootNamespace>
+    <IsPackable>false</IsPackable>
+    <Deterministic>true</Deterministic>
+  </PropertyGroup>
+
+</Project>

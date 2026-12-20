@@ -1,0 +1,41 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+    <RootNamespace>StardewMAPI.Nx.Proxies.Tests</RootNamespace>
+    <AssemblyName>StardewMAPI.Nx.Proxies.Tests</AssemblyName>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.13.0" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.5" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\StardewMAPI.Nx.Proxies\StardewMAPI.Nx.Proxies.csproj" />
+    <ProjectReference Include="..\..\src\StardewMAPI.Nx.Proxies\Cli\StardewMAPI.Nx.Proxies.Cli.csproj" />
+    <ProjectReference Include="Fixtures\StubSmapi\StubSmapi.csproj" />
+    <ProjectReference Include="Fixtures\FixtureContracts\FixtureContracts.csproj" />
+    <ProjectReference Include="Fixtures\ConsumerMod\ConsumerMod.csproj" />
+    <ProjectReference Include="Fixtures\ProviderMod\ProviderMod.csproj" />
+    <ProjectReference Include="Fixtures\ProviderModPerMod\ProviderModPerMod.csproj" />
+    <ProjectReference Include="Fixtures\UnsupportedShapeMod\UnsupportedShapeMod.csproj" />
+  </ItemGroup>
+
+  <!-- Fixture projects live under Fixtures\; they are built through the
+       ProjectReferences above and must not be compiled into the test project. -->
+  <ItemGroup>
+    <Compile Remove="Fixtures\**" />
+    <EmbeddedResource Remove="Fixtures\**" />
+    <None Remove="Fixtures\**" />
+  </ItemGroup>
+
+</Project>
