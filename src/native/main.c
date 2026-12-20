@@ -18,6 +18,7 @@
  * mono_aot_modules.h (scripts/stage_aot.sh), CoreLib first.
  */
 #include "core.h"
+#include "switch_saves.h"
 
 #include <sys/stat.h>
 #include <unistd.h>
@@ -252,6 +253,13 @@ int main(int argc, char *argv[])
 
     /* NSP builds: romfs:/Content -> STARDEWMAPI_NX_CONTENT_ROOT + SD manifest mirror. */
     launcher_mirror_romfs_content_manifest();
+
+    /*
+     * Read-only import of the official Stardew Valley save data into the
+     * desktop-layout Saves folder (sdmc:/stardew/home/.config/StardewValley/Saves)
+     * before Mono starts. Logs to launcher.log via io_debugf(); never fatal.
+     */
+    switch_saves_import();
 
     /*
      * Make the trimmed RomFS DLLs resolvable after the cwd moves to the SD

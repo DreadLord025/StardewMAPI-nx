@@ -82,7 +82,7 @@ public sealed class BootstrapTests
         Assert.Contains("public const string DataPath = \"/stardew/home/.local/share/StardewValley\";", hostPathsSource);
         Assert.Contains("public const string LogDir = \"/stardew/logs\";", hostPathsSource);
         Assert.Contains("public const string ModsPath = \"/stardew/Mods\";", hostPathsSource);
-        Assert.Contains("public const string SavesPath = \"/stardew/home/.local/share/StardewValley/Saves\";", hostPathsSource);
+        Assert.Contains("public const string SavesPath = \"/stardew/home/.config/StardewValley/Saves\";", hostPathsSource);
         Assert.DoesNotContain("\"sdmc:", hostPathsSource);
         Assert.DoesNotContain("\r\n", hostPathsSource);
 
@@ -255,7 +255,7 @@ public sealed class BootstrapTests
             Assert.Equal("/stardew/home/.local/share/StardewValley", host.DataPath);
             Assert.Equal("/stardew/logs", host.LogDir);
             Assert.Equal("/stardew/Mods", host.ModsPath);
-            Assert.Equal("/stardew/home/.local/share/StardewValley/Saves", host.SavesPath);
+            Assert.Equal("/stardew/home/.config/StardewValley/Saves", host.SavesPath);
             Assert.False(host.WriteToConsole);
             Assert.False(host.ListenForConsoleInput);
             Assert.NotNull(host.LogSink);
@@ -300,7 +300,7 @@ public sealed class BootstrapTests
             ("DataPath", "/stardew/home/.local/share/StardewValley"),
             ("LogDir", "/stardew/logs"),
             ("ModsPath", "/stardew/Mods"),
-            ("SavesPath", "/stardew/home/.local/share/StardewValley/Saves"),
+            ("SavesPath", "/stardew/home/.config/StardewValley/Saves"),
         ];
         foreach ((string field, string expected) in constants)
         {
@@ -322,7 +322,7 @@ public sealed class BootstrapTests
         Assert.Equal("/stardew/home/.local/share/StardewValley", host.DataPath);
         Assert.Equal("/stardew/logs", host.LogDir);
         Assert.Equal("/stardew/Mods", host.ModsPath);
-        Assert.Equal("/stardew/home/.local/share/StardewValley/Saves", host.SavesPath);
+        Assert.Equal("/stardew/home/.config/StardewValley/Saves", host.SavesPath);
         Assert.False(host.WriteToConsole);
         Assert.False(host.ListenForConsoleInput);
         Assert.Null(host.LogSink);

@@ -1,11 +1,13 @@
 # Official Nintendo Switch Stardew Valley saves: compatibility research + launcher import design
 
-**Status (2026-12-20).** Research + design complete; **no repo code changed** (this file only). The proposed
-launcher module (`switch_saves.c` / `switch_saves.h`) and its `main.c` call site compile warning-free
-(`-Wall -Wextra -Wpedantic -Werror`) against the pinned toolchain image `stardewmapi-nx-toolchain:20260219-rel3`
-(devkitA64 15.2.0 + libnx), and every libnx symbol it calls is defined in that image's `libnx.a`.
-Hardware validation is still open (it needs the user's console; nothing in this design writes to the console
-save data).
+**Status (2026-12-20).** Research + design complete; **implemented in the repo and compile/link/NeXium-checked**
+(see §10: `src/native/switch_saves.{c,h}`, `main.c` call, `Makefile`, `SwitchHostPaths.SavesPath` fix, tests).
+The launcher module compiles warning-free (`-Wall -Wextra -Wpedantic -Werror`, `-std=gnu17` Makefile flags and
+`-std=gnu11`) against the pinned toolchain image `stardewmapi-nx-toolchain:20260219-rel3` (devkitA64 15.2.0 +
+libnx), links into an NRO in a temp copy of the v5 work dir (0 undefined symbols) and was exercised in NeXium
+(fallback import + idempotent skip). **Hardware validation of the console-save-data path (checks 0–5 of §6) is
+still open** and needs the user's console; nothing in this design writes to the console save data.
+Sections 1–9 are the research/design record as written before implementation; §10 lists what actually changed.
 
 **TL;DR recommendation.** Do the import in the **native launcher, in C, read-only, at every launch before Mono
 starts**:
@@ -158,13 +160,16 @@ From the decompiled PC 1.6.15 `Stardew Valley.dll` (`re/StardewValley.il`, UTF-1
   * `LocalApplicationData` → `$XDG_DATA_HOME` (if it starts with `/`) else `$HOME/.local/share` ⇒ `ErrorLogs` =
     `sdmc:/stardew/home/.local/share/StardewValley/ErrorLogs` — matches the observed hardware path
     (`docs/research/aot-runtime-hazards.md:768`).
-  * **Discrepancy to be aware of:** `src/StardewMAPI.Nx.Host/SwitchHostPaths.cs:60` (and
-    `smapi-bootstrap.md:62`, `nsp-packaging.md:102,565`) put `SavesPath` at
-    `/stardew/home/.local/share/StardewValley/Saves`. That is the SMAPI-host constant (`LocalApplicationData`);
-    the **game's own** `Program.GetSavesFolder()` goes through `SpecialFolder.ApplicationData`
-    (`XDG_CONFIG_HOME`) and therefore resolves to `.config/StardewValley/Saves`. The launcher import must target
-    the game's folder (`.config/StardewValley/Saves`). Hardware check 0 in §6 confirms it from the saves the
-    hardware run 2 already wrote (`qwert_457438077`, `asws_457438391`).
+  * **Discrepancy (resolved in the implementation, §10):** `src/StardewMAPI.Nx.Host/SwitchHostPaths.cs` (and
+    `smapi-bootstrap.md:62`, `nsp-packaging.md:102,565`) had `SavesPath` at
+    `/stardew/home/.local/share/StardewValley/Saves` — the SMAPI-host constant (`LocalApplicationData`).
+    The **game's own** `Program.GetSavesFolder()` goes through `SpecialFolder.ApplicationData`
+    (`XDG_CONFIG_HOME`) and therefore resolves to `.config/StardewValley/Saves`. The launcher import targets the
+    game's folder (`.config/StardewValley/Saves`), and `SwitchHostPaths.SavesPath` was changed to match
+    (`/stardew/home/.config/StardewValley/Saves`; `DataPath` stays `/stardew/home/.local/share/StardewValley` for
+    ErrorLogs/SMAPI data). Confirmed on the NeXium boot used for the implementation test: the game wrote
+    `startup_preferences` under `sdmc:/stardew/home/.config/StardewValley/`, the same `GetAppDataFolder` root;
+    hardware check 0 in §6 still records where hardware run 2's saves (`qwert_457438077`, `asws_457438391`) are.
 * Save folder (desktop): `Saves/<FilterFileName(farmName)>_<uniqueIDForThisGame>/` containing `SaveGameInfo`
   (XML `<Farmer …>`, written by `SaveGame.farmerSerializer`), the main save file **named exactly like the
   folder** (XML `<SaveGame …>`, `SaveGame.serializer`), plus optional backups/temps `SaveGameInfo_old`,
@@ -372,7 +377,7 @@ data not available (no matching save data or access denied)`, `mkdir(…) failed
 
 ---
 
-## 4. Proposed code (compile-checked, not yet added to the repo)
+## 4. Proposed code (implemented as `src/native/switch_saves.{c,h}`; see §10 for the final delta)
 
 New files: `src/native/switch_saves.h`, `src/native/switch_saves.c`. Edits: `src/native/Makefile`
 (`LAUNCHER_SOURCES := main.c switch_saves.c`), `src/native/main.c` (include + one call).
@@ -903,7 +908,7 @@ void switch_saves_import(void)
 -ffunction-sections -fdata-sections -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE -Wall -Wextra
 -Wpedantic`; `-I$(NATIVE_DIR)` lets `"shared/io_util.h"` and `"switch_saves.h"` resolve.)
 
-### 4.4 `src/native/main.c` change (current 343-line file)
+### 4.4 `src/native/main.c` change (343-line file at design time; 351 lines after the patch)
 
 ```diff
  #include "core.h"
@@ -1024,8 +1029,10 @@ a backup makes the test risk-free):
    save file — if for some reason it cannot be found, a `save_find_main_file` fallback picks the directory base
    name; for the root that would be `official-save-data` (still listed; rename later if cosmetic).
 3. **Saves path in our build** (`.config` vs `.local/share`): derived here from the decompiled game IL + mono-nx
-   BCL (`ApplicationData` → `XDG_CONFIG_HOME`); the repo's `SwitchHostPaths.SavesPath` uses `.local/share`
-   (SMAPI constant). Check 0 decides; a one-line constant change in `switch_saves.c` if needed.
+   BCL (`ApplicationData` → `XDG_CONFIG_HOME`) and confirmed on NeXium (`startup_preferences` is written under
+   `sdmc:/stardew/home/.config/StardewValley/`, §10). `SwitchHostPaths.SavesPath` was aligned to
+   `/stardew/home/.config/StardewValley/Saves`; hardware check 0 still records where hardware run 2's saves are
+   (if they turn out to be under `.local/share`, change `SD_APP_DIR` in `switch_saves.c`).
 4. **AOT `XmlSerializer` with real official save data**: `docs/research/xmlserializer-aot.md` proved the
    reflection serializer works for Stardew-shaped types and hardware run 2 listed saves written by our build, but
    saving crashed in `ReflectionXmlSerializationWriter.WriteStructMethod` → `Inventory.WriteXml` /
@@ -1057,15 +1064,21 @@ a backup makes the test risk-free):
 
 ## 8. Follow-up implementation checklist
 
-- [ ] Add `src/native/switch_saves.h` + `src/native/switch_saves.c` exactly as in §4.1–4.2.
-- [ ] `src/native/Makefile`: `LAUNCHER_SOURCES := main.c switch_saves.c`.
-- [ ] `src/native/main.c`: `#include "switch_saves.h"` and `switch_saves_import();` after
-      `launcher_mirror_romfs_content_manifest();` (line 254).
-- [ ] Update `src/native/README.md` (file list/contract note) and `scripts/README.md:233` ("compiles `main.c` +
-      `shared/`") if the wording should mention `switch_saves.c`; mention the import folder in the user-facing
-      README.
-- [ ] Re-link inside `stardewmapi-nx-toolchain:20260219-rel3` (`stage_link.sh` unchanged) and confirm 0 warnings,
-      0 undefined symbols, NRO boots in NeXium (fallback-folder test, Check 6).
+- [x] Add `src/native/switch_saves.h` + `src/native/switch_saves.c` (as in §4.1–4.2; the committed file adds a
+      reader-read error log line and `(void)fsdevUnmountDevice(...)`, see §10).
+- [x] `src/native/Makefile`: `LAUNCHER_SOURCES := main.c switch_saves.c`.
+- [x] `src/native/main.c`: `#include "switch_saves.h"` and `switch_saves_import();` after
+      `launcher_mirror_romfs_content_manifest();` (now line 262).
+- [x] `src/StardewMAPI.Nx.Host/SwitchHostPaths.cs`: `SavesPath` aligned to
+      `/stardew/home/.config/StardewValley/Saves` (+ `tests/StardewMAPI.Nx.Baking.Tests/BootstrapTests.cs`
+      expectations). SMAPI's `Constants.SavesPath` (save-folder lookup, SaveBackup mod) now follows the game's
+      folder; `DataPath` (`XDG_DATA_HOME`), `LogDir`, `ModsPath`, `ContentPath` unchanged.
+- [ ] Update `src/native/README.md` (file list/contract note), `scripts/README.md:233` ("compiles `main.c` +
+      `shared/`") and the user-facing README (import folder) — not part of the implementation scope; still open.
+- [x] Compile-check in `stardewmapi-nx-toolchain:20260219-rel3` (Makefile flags `-std=gnu17` and `-std=gnu11`,
+      `-Wall -Wextra -Wpedantic -Werror`): 0 warnings; libnx symbols present. Re-link of the bringup-v5 AOT set in
+      a temp copy: 0 warnings, 0 undefined symbols; NeXium boot with a fake fallback import folder: import +
+      idempotent skip work, game reaches the title loop (§10).
 - [ ] Hardware run: Checks 0–5 of §6; record the `switch-saves:` log, the real `official-save-data/` layout, the
       load/save/reload result and any `ErrorLogs` in `docs/research/switch-save-compat.md` (append a results
       section) — and fix `SD_APP_DIR` if Check 0 shows `.local/share`.
@@ -1090,5 +1103,111 @@ a backup makes the test risk-free):
 | Decompiled mono-nx BCL | `saves-research\ilspy-Environment.cs` (`ilspycmd 11.2` on `temp\opencode\xml-probe\sdk-dlls\System.Private.CoreLib.libnx.dll`) |
 | Desktop game decompile | `temp\opencode\re\StardewValley.il` (UTF-16LE), `temp\opencode\nsp\decomp\StardewValley.Program.cs`, `temp\opencode\re\type_StardewValley_SaveSerialization_SaveSerializer.cs` |
 | Repo docs used | `docs\research\xmlserializer-aot.md`, `vanilla-nro-bringup-v5.md`, `nexium.md` §4.3, `switch-assets-input.md` §3, `nsp-implementation.md`, `nsp-packaging.md`, `smapi-bootstrap.md`, `aot-runtime-hazards.md`, `docs\plans\2026-12-19-initial-plan.md` |
-| Repo files referenced | `src\native\main.c` (current 343-line version), `src\native\Makefile:194`, `src\native\shared\io_util.h`, `src\StardewMAPI.Nx.Host\SwitchHostPaths.cs:60`, `README.md:138`, `external\Switch-Smapi\tools\install.py:36,73`, `package_mod.py:50-51` |
+| Repo files referenced | `src\native\main.c` (343-line design-time version; 351 lines with the call), `src\native\Makefile:194`, `src\native\shared\io_util.h`, `src\StardewMAPI.Nx.Host\SwitchHostPaths.cs` (`SavesPath`, line 60 before / 66 after the fix), `README.md:138`, `external\Switch-Smapi\tools\install.py:36,73`, `package_mod.py:50-51` |
 | Hardware baseline | `temp\opencode\bringup-hw1\sd\launcher.log`, `sd\startup_preferences`, `sd2\launcher.log`, `sd2\asdfg_457438077_142000.txt` |
+
+
+---
+
+## 10. Implementation (2026-12-20)
+
+**Status: implemented in the repo, compile-checked and linked in the pinned toolchain, exercised in NeXium
+(fallback path and idempotent re-run); hardware checks 0–5 pending.** No commit/push; no SD/MTP access; no game
+files added to the repo.
+
+### 10.1 Changes
+
+| File | Change |
+|---|---|
+| `src/native/switch_saves.h` (new) | declares `void switch_saves_import(void);` |
+| `src/native/switch_saves.c` (new) | the launcher import module (same logic as §4.2; the committed file is the final code): info reader (`All`, then `User`) → official title match (`0100E65002BB8000` Global, `01009DF004CBC000` Japan — base application ids, not the `…BB8800` update id) → `fsOpenReadOnlySaveDataFileSystem` (fallback `fsOpenSaveDataFileSystem`) → `fsdevMountDevice("stardofficial", fs)` → fresh mirror to `sdmc:/stardew/official-save-data/` → `fsdevUnmountDevice`; scan mirror + `sdmc:/switch/StardewMAPI-nx/saves-import/` for directories containing `SaveGameInfo`; copy each into `Saves/.import-<name>/` then `rename` to `sdmc:/stardew/home/.config/StardewValley/Saves/<name>/` (existing target kept); logs `switch-saves: …` via `io_debugf`; every `Result` logged, never aborts; the mounted official save data is only read. Delta vs the §4.2 listing: a failed `fsSaveDataInfoReaderRead` is logged (`switch-saves: fsSaveDataInfoReaderRead -> %08X`), `fsdevUnmountDevice` result explicitly discarded (`(void)`), title-id variants documented in the file header |
+| `src/native/main.c` | `#include "switch_saves.h"` after `#include "core.h"`; `switch_saves_import();` right after `launcher_mirror_romfs_content_manifest();` (now line 262; file 351 lines), before `mono_set_assemblies_path` / `mono_jit_init`; the NSP content-root hook is preserved |
+| `src/native/Makefile` | `LAUNCHER_SOURCES := main.c switch_saves.c` (line 194) |
+| `src/StardewMAPI.Nx.Host/SwitchHostPaths.cs` | `SavesPath` = `/stardew/home/.config/StardewValley/Saves` (was `.local/share/…`); remarks/XmlDoc updated (`ApplicationData`/`XDG_CONFIG_HOME` = the game's `Saves` + `startup_preferences`; `DataPath` = `LocalApplicationData`/`XDG_DATA_HOME` for ErrorLogs/SMAPI data); `DataPath`, `LogDir`, `ModsPath`, `ContentPath` logic unchanged |
+| `tests/StardewMAPI.Nx.Baking.Tests/BootstrapTests.cs` | 4 `SavesPath` expectations updated to `/stardew/home/.config/StardewValley/Saves` (lines 85, 258, 303, 325) |
+| `docs/research/switch-save-compat.md` | this section; §1.4, §7 item 3 and §8 updated |
+
+`SwitchHostPaths.SavesPath` feeds `SwitchPlatformHost.SavesPath` → `IPlatformHost.SavesPath` → SMAPI's
+`Constants.SavesPath` (save-folder lookup in `Constants.GetSaveFolder()` and the SaveBackup mod); the host now
+reports the folder the game itself scans, while `DataPath` stays the `XDG_DATA_HOME` folder used for ErrorLogs and
+SMAPI data.
+
+### 10.2 Compile check (pinned toolchain image)
+
+Scratch `saves-research\impl\` (`compile-check.sh`, `compile-check.log`, `out\*.o`, `stub\mono_aot_modules.h` =
+empty stub for the generated AOT header). Command (repo read-only, objects written to `/work/out`):
+
+```powershell
+docker run --rm --platform linux/amd64 --entrypoint /bin/bash `
+  -v "C:/Users/DreadLord/Downloads/Nintendo/StardewMAPI-nx:/repo:ro" `
+  -v "C:/Users/DreadLord/AppData/Local/Temp/opencode/saves-research/impl:/work" `
+  stardewmapi-nx-toolchain:20260219-rel3 /work/compile-check.sh
+```
+
+`aarch64-none-elf-gcc (devkitA64) 15.2.0`, flags `-g -O2 -ffunction-sections -fdata-sections
+-march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE -D__SWITCH__ -DU_DISABLE_RENAMING=1
+-DDLSHIM_DISABLE=1 -Wall -Wextra -Wpedantic -Werror` plus the Makefile include paths (`-I/repo/src/native
+-I/repo/src/native/shared -I/repo/src/native/shared/third_party/ini`, mono, libnx, portlibs):
+
+| Pass | Result |
+|---|---|
+| `switch_saves.c`, `-std=gnu17` (Makefile flags) | **rc=0**, 0 warnings; `.text` 6,542 B, `.data` 0, `.bss` 32,768 B |
+| `main.c`, `-std=gnu17` | **rc=0**, 0 warnings; `.text` 3,217 B, `.data` 80 B |
+| `switch_saves.c`, `-std=gnu11` | **rc=0**, 0 warnings |
+| `main.c`, `-std=gnu11` | **rc=0**, 0 warnings |
+
+Undefined symbols of `switch_saves.o`: newlib/stdio + `io_debugf` + `fsOpenSaveDataInfoReader`,
+`fsSaveDataInfoReaderRead`, `fsSaveDataInfoReaderClose`, `fsOpenReadOnlySaveDataFileSystem`,
+`fsOpenSaveDataFileSystem`, `fsdevMountDevice`, `fsdevUnmountDevice` — all 7 FS symbols are defined in the image's
+`libnx.a` (`/opt/devkitpro/libnx/lib/libnx.a`, 26,759,124 B, 2026-02-04); `main.o` only adds `switch_saves_import`
+(defined in `switch_saves.o`).
+
+### 10.3 Link + NeXium boot (temp copy of `bringup-v5`; nothing in `bringup-v5` or repo outputs touched)
+
+* `saves-research\linktest\work` = copy of `bringup-v5\work` (v5 AOT/patch/prepare/link inputs); `run-link.sh` runs
+  `scripts/stage_link.sh` in the toolchain image with the v5 env (`MGRUNTIME_LIB_DIR=/inputs/mgruntime`,
+  `MGRUNTIME_INCLUDE_DIR=/inputs/mgruntime/include`, `VULKAN_LIB_DIR=/inputs/turbo/lib`,
+  `VULKAN_HEADERS_DIR=/inputs/vulkan-headers`, `DEFAULT_ASSEMBLY="/Stardew Valley.dll"`,
+  `LAUNCHER_LOG=sdmc:/stardew/logs/launcher.log`, `EXTRA_SOURCES=/inputs/turbo/stubs/switch_elf_stubs.c`,
+  `--version 0.1.0-save-import-linktest`; inputs mounted read-only from `bringup-v5\inputs`).
+* Result (`saves-research\linktest\link.log`): `stage_link rc=0`; `switch_saves.o` compiled and linked next to
+  `main.o` (`/workdir/build/link/build/obj/switch_saves.o`), 0 compiler warnings; the ELF exports
+  `000000000009b860 T switch_saves_import`, `nm -u` = 0 undefined; **NRO 234,909,392 B, SHA-256
+  `ede62052a1ff1730b066ecad8fa82a362e13b96ad1d9babe0d3b6a584e261fe0`** (this link uses the v5 `work` inputs with the
+  current launcher; it is a link test, not a release artifact).
+* NeXium 0.1.0 (patched `nexium-mem\nexium-patched-dynarmic.exe`, isolated data root
+  `saves-research\linktest\nexium-data` = copy of `bringup-v5\nexium-data` with a synthetic fallback export added,
+  harness `bringup-v5\scripts\boot_v5.ps1`, logs `saves-research\linktest\boot\nexium-saveimport*.log` and
+  `launcher-saveimport*.log`):
+  * **Run 1** (`-Tag saveimport -WaitSeconds 100`; fake export at
+    `sdmc/switch/StardewMAPI-nx/saves-import/JKSV/Stardew Valley/Profile0/20261220-120000/Farm_457438077/` with
+    `SaveGameInfo`, `Farm_457438077`, `Farm_457438077_old`): `switch-saves: fsOpenSaveDataInfoReader(-1) ->
+    00000000` → `fsSaveDataInfoReaderRead -> 00000001` (NeXium's synthetic NAND has no save entries; logged and
+    handled) → `reader -1: 0 entries, 0 official-title candidate(s)` → same for space `1` →
+    `imported save 'Farm_457438077' (3 files, 78 bytes) from sdmc:/switch/StardewMAPI-nx/saves-import/JKSV/…` →
+    `done (console mirror=no, imported=1, kept=0, failed=0)`. SD afterwards:
+    `sdmc/stardew/home/.config/StardewValley/Saves/Farm_457438077/{SaveGameInfo, Farm_457438077,
+    Farm_457438077_old}` (no `.import-*` left, no `official-save-data/` created); the game wrote
+    `startup_preferences` into the same `.config/StardewValley` folder; game reached the title loop (4,500 presents
+    at 60 Hz over 100 s, 0 error-ish lines, no `ErrorLogs/`).
+  * **Run 2** (`-Tag saveimport2 -WaitSeconds 25`, same SD): `Saves/Farm_457438077 already exists, kept (source …)`
+    → `done (console mirror=no, imported=0, kept=1, failed=0)`; Saves tree unchanged.
+  * The real console save-data path (`fsp-srv`, official title) is **not** exercised by NeXium; that stays on
+    hardware Checks 0–5 of §6.
+
+### 10.4 Tests
+
+| Check | Result |
+|---|---|
+| `dotnet test tests\StardewMAPI.Nx.Baking.Tests\StardewMAPI.Nx.Baking.Tests.csproj -c Release` | **77 passed, 0 failed, 0 skipped** |
+| `dotnet build src\StardewMAPI.Nx.Host\StardewMAPI.Nx.Host.csproj -c Release` (real no-JIT SMAPI DLL present) | **0 warnings, 0 errors** (`TreatWarningsAsErrors`, XML docs generated) |
+
+### 10.5 Remaining (hardware + optional)
+
+* Hardware Checks 0–5 of §6 (back up via DBI first; confirm the saves path, read the `switch-saves:` block in
+  `sdmc:/stardew/logs/launcher.log`, record the real `official-save-data/` layout, load/save/reload, official save
+  unchanged, fallback folder). Append a results subsection here.
+* Out of scope of the implementation, still open: README / `scripts/README.md:233` wording for `switch_saves.c`
+  and the `saves-import/` folder; optional two-way export / `startup_preferences` import.
+* Link/NeXium evidence: `saves-research\impl\compile-check.log`, `saves-research\linktest\link.log`,
+  `saves-research\linktest\boot\nexium-saveimport.log`, `saves-research\linktest\nexium-data\sdmc\stardew\logs\launcher.log`.

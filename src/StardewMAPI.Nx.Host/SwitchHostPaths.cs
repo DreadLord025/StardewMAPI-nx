@@ -12,7 +12,9 @@ namespace StardewMAPI.Nx.Host;
 /// newlib resolves device-less rooted paths on the current directory's device (the SD card). .NET's Unix
 /// <c>Path.GetFullPath</c> treats <c>sdmc:/...</c> strings as relative paths and mangles them, so the host uses
 /// <c>/stardew/...</c> strings: the game root is <c>/stardew</c>, the game's <c>LocalApplicationData</c>
-/// directory is <c>/stardew/home/.local/share/StardewValley</c>, the launcher log and SMAPI log directory is
+/// directory (<c>XDG_DATA_HOME</c>) is <c>/stardew/home/.local/share/StardewValley</c> (ErrorLogs, SMAPI data), the
+/// game's <c>ApplicationData</c> directory (<c>XDG_CONFIG_HOME</c>) is <c>/stardew/home/.config/StardewValley</c>
+/// (the game's <c>Saves</c> folder and <c>startup_preferences</c>), the launcher log and SMAPI log directory is
 /// <c>/stardew/logs</c>, SMAPI's internal files are <c>/stardew/smapi-internal</c> and baked mod data directories
 /// live under <c>/stardew/Mods/&lt;folder&gt;</c>.
 /// </para>
@@ -56,8 +58,12 @@ public static class SwitchHostPaths
     /// <summary>The root of the baked mod data directories referenced by <c>BakedModEntry.DirectoryPath</c>.</summary>
     public const string ModsPath = "/stardew/Mods";
 
-    /// <summary>The game's saves directory.</summary>
-    public const string SavesPath = "/stardew/home/.local/share/StardewValley/Saves";
+    /// <summary>
+    /// The game's saves directory: <c>Program.GetSavesFolder()</c> resolves <c>SpecialFolder.ApplicationData</c>
+    /// on Unix to <c>XDG_CONFIG_HOME</c> (<c>/stardew/home/.config</c>), so saves live in the config folder next
+    /// to <c>startup_preferences</c>, not under <see cref="DataPath"/> (<c>XDG_DATA_HOME</c>, used for ErrorLogs).
+    /// </summary>
+    public const string SavesPath = "/stardew/home/.config/StardewValley/Saves";
 
     /// <summary>Resolve the content root: the launcher's RomFS override, a <c>romfs:/Content/ContentHashes.json</c> probe, or <see cref="SdContentPath"/>.</summary>
     /// <returns><see cref="RomfsContentPath"/> when the launcher reported NSP RomFS Content (or the manifest exists on <c>romfs:</c>), otherwise <see cref="SdContentPath"/>.</returns>
