@@ -34,6 +34,20 @@
 #   AOT_ASSEMBLIES   optional comma-separated root DLL file names (explicit
 #                    selection bypasses auto-filtering)
 #   AOT_EXCLUDE      optional comma-separated DLL file names to skip
+#   AOT_EXTRA_DIRS   optional comma-separated list of extra directories with
+#                    managed DLLs to AOT as extra roots (same as repeating
+#                    --extra-assemblies-dir; e.g. <bake>/aot-inputs written by
+#                    scripts/stage_bake.sh). Extras are validated as managed PE
+#                    files, deduped by file name against the game roots (game
+#                    roots win), staged into inputs/ and recorded with source
+#                    "extra" in aot-manifest.json. When extras are present the
+#                    ILLink invocation adds --disable-opt ipconstprop (the
+#                    mono-nx SDK's Debug ILLink 9.0.0 hits Debug.Fail("Invalid
+#                    IL or a bug in the scanner") on valid SMAPI/Formatting IL
+#                    after ipconstprop rewrites) and extra modules are AOT'd
+#                    after the non-extra modules (CoreLib first, both sorted
+#                    C-locale). Note: extras grow .text, and the src/native
+#                    aot-method-tables.ld CALL26 window is +/-128 MiB.
 #   AOT_FLAGS        --aot= flags without outfile/tool-prefix/trampoline pools
 #                    (default: full,static,direct-icalls,direct-pinvoke)
 #   AOT_TRAMPOLINES  specific-trampoline pool size (ntrampolines=<N>), emitted
@@ -85,18 +99,33 @@ Options:
   --assemblies LIST       Comma-separated root DLL names to pass to ILLink
                           (explicit selection bypasses automatic filtering)
   --exclude LIST          Comma-separated DLL names to exclude
+  --extra-assemblies-dir PATH
+                          Additional directory of managed DLLs to AOT as extra
+                          roots (repeatable; e.g. <workdir>/build/bake/aot-inputs
+                          written by scripts/stage_bake.sh). Managed DLLs there
+                          are validated, deduped by file name against the game
+                          roots (an existing game root wins), staged into
+                          inputs/ and recorded with source "extra". Native DLLs
+                          are skipped. Env: AOT_EXTRA_DIRS (comma-separated).
   --dotnet PATH           dotnet executable (default: $DOTNET or "dotnet")
   --dry-run               Validate prerequisites, print selection and commands
   --clean                 Accepted for symmetry (the AOT stage is always rebuilt)
   -h, --help              Show this help
 
 Environment:
-  MONO_NX_SDK, GAME_DIR, GAME_ASSEMBLIES, AOT_ASSEMBLIES, AOT_EXCLUDE, AOT_FLAGS,
-  AOT_TOOL_PREFIX (default: aarch64-none-elf-), MONO_AOT_CROSS, DOTNET,
+  MONO_NX_SDK, GAME_DIR, GAME_ASSEMBLIES, AOT_ASSEMBLIES, AOT_EXCLUDE,
+  AOT_EXTRA_DIRS (comma-separated extra managed DLL directories, same as
+                  --extra-assemblies-dir),
+  AOT_FLAGS, AOT_TOOL_PREFIX (default: aarch64-none-elf-), MONO_AOT_CROSS, DOTNET,
   AOT_TRAMPOLINES (type 0 / MONO_AOT_TRAMP_SPECIFIC pool size -> ntrampolines=<N>;
                   default 65536; set empty to omit it and use mono's default 4096),
   AOT_TRAMPOLINE_OPTIONS (extra comma-separated pool sizes, e.g.
                   nrgctx-trampolines=8192,nimt-trampolines=1024)
+
+Module registration/AOT order: System.Private.CoreLib.dll first, then all
+non-extra (game/framework) trimmed modules sorted C-locale, then extra trimmed
+modules sorted C-locale. Without --extra-assemblies-dir/AOT_EXTRA_DIRS the
+selection, trimming and AOT flow are unchanged.
 
 Trampoline options may also be written directly in AOT_FLAGS (ntrampolines=...);
 they are validated here (positive integer 1..1048576, known pool name) because
@@ -121,6 +150,7 @@ AOT_DIR=""
 SDK_ARG=""
 DOTNET_BIN="${DOTNET:-dotnet}"
 DRY_RUN=0
+declare -a EXTRA_DIRS_ARGS=()
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -164,6 +194,11 @@ while [[ $# -gt 0 ]]; do
             EXCLUDE_ARG="$2"; shift 2 ;;
         --exclude=*)
             EXCLUDE_ARG="${1#*=}"; shift ;;
+        --extra-assemblies-dir)
+            [[ $# -ge 2 ]] || die "--extra-assemblies-dir requires a path"
+            EXTRA_DIRS_ARGS+=("$2"); shift 2 ;;
+        --extra-assemblies-dir=*)
+            EXTRA_DIRS_ARGS+=("${1#*=}"); shift ;;
         --dotnet)
             [[ $# -ge 2 ]] || die "--dotnet requires a path"
             DOTNET_BIN="$2"; shift 2 ;;
@@ -237,6 +272,33 @@ else
     INPUT_MODE="assemblies-dir"
 fi
 export GAME_ASSEMBLIES="$SOURCE_DIR"
+
+# Extra managed DLL directories (--extra-assemblies-dir, repeatable; env
+# AOT_EXTRA_DIRS comma-separated). Order is preserved and deterministic: the
+# first directory providing a file name wins (after game roots).
+declare -a EXTRA_DIRS_RESOLVED=()
+declare -A EXTRA_DIR_SEEN=()
+if [[ -n "${AOT_EXTRA_DIRS:-}" ]]; then
+    IFS=',' read -r -a _raw_extra_dirs <<< "$AOT_EXTRA_DIRS"
+    for _extra_dir in "${_raw_extra_dirs[@]}"; do
+        _extra_dir="$(trim "$_extra_dir")"
+        [[ -n "$_extra_dir" ]] || continue
+        EXTRA_DIRS_ARGS+=("$_extra_dir")
+    done
+fi
+for _extra_dir in "${EXTRA_DIRS_ARGS[@]}"; do
+    [[ -n "$_extra_dir" ]] || continue
+    _extra_abs="$(abspath "$_extra_dir")"
+    if [[ ! -d "$_extra_abs" ]]; then
+        error "extra assemblies directory not found: $_extra_abs"
+        log "Pass --extra-assemblies-dir PATH (repeatable) or set AOT_EXTRA_DIRS (comma-separated); e.g. --extra-assemblies-dir <workdir>/build/bake/aot-inputs (output of scripts/stage_bake.sh)."
+        exit 3
+    fi
+    if [[ -z "${EXTRA_DIR_SEEN[$_extra_abs]:-}" ]]; then
+        EXTRA_DIR_SEEN["$_extra_abs"]=1
+        EXTRA_DIRS_RESOLVED+=("$_extra_abs")
+    fi
+done
 
 # Validate AOT flags before doing any work. mono-aot-cross silently emits an
 # empty 0/0 object with `interp` when `full` is absent, and rejects direct-*
@@ -876,6 +938,45 @@ else
     done
 fi
 
+# Extra managed roots (--extra-assemblies-dir / AOT_EXTRA_DIRS). Game roots win
+# on a duplicate file name; extras are validated as managed PE files and skipped
+# as non-managed otherwise. Extras are appended after the game roots.
+declare -A SELECTED_LOWER=()
+for _name in "${SELECTED[@]}"; do
+    SELECTED_LOWER["${_name,,}"]="$_name"
+done
+declare -a EXTRA_SELECTED=() SKIP_EXTRA_NONMANAGED=() SKIP_EXTRA_DUPLICATE=()
+declare -A EXTRA_SOURCE_DIR=()
+for _extra_dir in "${EXTRA_DIRS_RESOLVED[@]}"; do
+    _extra_scan_out="$(python_pe_scan "$_extra_dir")"
+    while IFS=$'\x1f' read -r _name _managed _mvid _mdefs _mbody _perr; do
+        [[ -n "$_name" ]] || continue
+        if [[ "$_managed" != "1" ]]; then
+            SKIP_EXTRA_NONMANAGED+=("$_name")
+            continue
+        fi
+        _lower="${_name,,}"
+        if [[ -n "${SELECTED_LOWER[$_lower]:-}" ]]; then
+            SKIP_EXTRA_DUPLICATE+=("$_name")
+            warn "extra DLL skipped (duplicate file name, keeping ${SELECTED_LOWER[$_lower]}): $_extra_dir/$_name"
+            continue
+        fi
+        if [[ -n "${EXCLUDE_SET[$_name]:-}" ]]; then
+            SKIP_USER+=("$_name")
+            continue
+        fi
+        SRC_MANAGED["$_name"]="$_managed"
+        SRC_MVID["$_name"]="$_mvid"
+        SRC_MDEFS["$_name"]="$_mdefs"
+        SRC_MBODY["$_name"]="$_mbody"
+        SRC_PEERR["$_name"]="$_perr"
+        SELECTED+=("$_name")
+        SELECTED_LOWER["$_lower"]="$_name"
+        EXTRA_SELECTED+=("$_name")
+        EXTRA_SOURCE_DIR["$_name"]="$_extra_dir"
+    done <<< "$_extra_scan_out"
+done
+
 for _name in "${SKIP_DEFAULT[@]}"; do
     warn "excluding $_name by default: it references MonoGame.Framework.Content.Pipeline (Content Pipeline build-time assembly, not shipped with the game); pass it explicitly via --assemblies/AOT_ASSEMBLIES to override"
 done
@@ -892,12 +993,30 @@ log "Work directory: $WORKDIR"
 log "mono-nx SDK: $SDK_DIR"
 log "Input source: $SOURCE_DIR (mode: $INPUT_MODE, explicit roots: $( (( FILTER_EXPLICIT )) && printf 'yes' || printf 'no' ))"
 log "Input filter: ${#ALL_DLLS[@]} DLL(s) scanned, ${#SELECTED[@]} selected, skipped non-managed=${#SKIP_NONMANAGED[@]} runtime=${#SKIP_RUNTIME[@]} default-excluded=${#SKIP_DEFAULT[@]} user-excluded=${#SKIP_USER[@]}"
+if (( ${#EXTRA_DIRS_RESOLVED[@]} > 0 )); then
+    log "Extra assembly dirs (${#EXTRA_DIRS_RESOLVED[@]}): ${EXTRA_DIRS_RESOLVED[*]}"
+    log "Extra roots: ${#EXTRA_SELECTED[@]} selected, skipped non-managed=${#SKIP_EXTRA_NONMANAGED[@]} duplicate=${#SKIP_EXTRA_DUPLICATE[@]}"
+fi
 log "Selected roots (${#SELECTED[@]}): ${SELECTED[*]}"
 log "AOT stage: $AOT_DIR"
 log "AOT flags: $AOT_FLAGS"
 log "AOT trampoline pools (--aot): $TRAMP_SUMMARY"
 log "AOT flags effective: $AOT_EFFECTIVE_FLAGS"
 log "BCL search paths: CoreLib=$MONO_DLL_DIR framework=$RUNTIME_DLL_DIR"
+
+# Extra roots bring real-world assemblies (no-JIT SMAPI, SMAPI.Toolkit,
+# System.Net.Http.Formatting, Mono.Cecil, ...) whose valid IL makes the mono-nx
+# SDK's Debug ILLink (9.0.0) hit Debug.Fail("Invalid IL or a bug in the
+# scanner") in MethodBodyScanner.Scan's ret stack check after ipconstprop
+# rewrites constant-return call sites. Disabling the ipconstprop optimization
+# for extra runs avoids the Debug-only assert without changing link semantics
+# (trimming keeps a little more code). Runs without extras keep the default
+# ILLink options unchanged.
+declare -a ILLINK_EXTRA_ARGS=()
+if (( ${#EXTRA_DIRS_RESOLVED[@]} > 0 )); then
+    ILLINK_EXTRA_ARGS+=(--disable-opt ipconstprop)
+    log "ILLink extra args (extras present): ${ILLINK_EXTRA_ARGS[*]}"
+fi
 
 if (( DRY_RUN )); then
     illink_cmd=(
@@ -906,6 +1025,7 @@ if (( DRY_RUN )); then
         --feature System.Resources.UseSystemResourceKeys true
         -d "$INPUT_DIR" -d "$MONO_DLL_DIR" -d "$RUNTIME_DLL_DIR"
         --trim-mode link
+        "${ILLINK_EXTRA_ARGS[@]}"
         -out "$TRIMMED_DIR"
     )
     for _name in "${SELECTED[@]}"; do
@@ -917,7 +1037,7 @@ if (( DRY_RUN )); then
     printf '%q ' "${illink_cmd[@]}"
     printf '\n'
     log "dry-run: then mono-aot-cross --path=${TRIMMED_DIR} --path=${MONO_DLL_DIR} --path=${RUNTIME_DLL_DIR} --aot=${AOT_EFFECTIVE_FLAGS},outfile=<obj>.pending,tool-prefix=${AOT_TOOL_PREFIX} <trimmed-dll> for every trimmed DLL ($CORELIB_NAME first)"
-    log "dry-run: skipped details would be written to $AOT_LOG_DIR/input-filter.log and aot-manifest.json (skipped non-managed=${#SKIP_NONMANAGED[@]}, runtime=${#SKIP_RUNTIME[@]}, default-excluded=${#SKIP_DEFAULT[@]}, user-excluded=${#SKIP_USER[@]})"
+    log "dry-run: skipped details would be written to $AOT_LOG_DIR/input-filter.log and aot-manifest.json (skipped non-managed=${#SKIP_NONMANAGED[@]}, runtime=${#SKIP_RUNTIME[@]}, default-excluded=${#SKIP_DEFAULT[@]}, user-excluded=${#SKIP_USER[@]}${EXTRA_DIRS_RESOLVED:+; extra selected=${#EXTRA_SELECTED[@]}, extra non-managed=${#SKIP_EXTRA_NONMANAGED[@]}, extra duplicate=${#SKIP_EXTRA_DUPLICATE[@]}})"
     exit 0
 fi
 
@@ -929,8 +1049,12 @@ mkdir -p "$INPUT_DIR" "$TRIMMED_DIR" "$AOT_OBJ_DIR" "$ROMFS_DIR" "$AOT_LOG_DIR"
 # never contains the game's .NET 6 runtime DLLs or native DLLs.
 declare -A RAW_SHA=() RAW_BYTES=()
 for _name in "${SELECTED[@]}"; do
-    cp -p "$SOURCE_DIR/$_name" "$INPUT_DIR/$_name"
-    _sha_src="$(sha256 "$SOURCE_DIR/$_name")"
+    _input_src="$SOURCE_DIR/$_name"
+    if [[ -n "${EXTRA_SOURCE_DIR[$_name]:-}" ]]; then
+        _input_src="${EXTRA_SOURCE_DIR[$_name]}/$_name"
+    fi
+    cp -p "$_input_src" "$INPUT_DIR/$_name"
+    _sha_src="$(sha256 "$_input_src")"
     _sha_dst="$(sha256 "$INPUT_DIR/$_name")"
     if [[ "$_sha_src" != "$_sha_dst" ]]; then
         error "staged input differs from source after copy: $_name ($_sha_src != $_sha_dst)"
@@ -942,11 +1066,19 @@ done
 
 FILTER_TSV="$AOT_DIR/input-filter.tsv"
 : > "$FILTER_TSV"
-for _name in "${SELECTED[@]}"; do printf '%s\tselected\n' "$_name" >> "$FILTER_TSV"; done
+for _name in "${SELECTED[@]}"; do
+    if [[ -n "${EXTRA_SOURCE_DIR[$_name]:-}" ]]; then
+        printf '%s\textra\n' "$_name" >> "$FILTER_TSV"
+    else
+        printf '%s\tselected\n' "$_name" >> "$FILTER_TSV"
+    fi
+done
 for _name in "${SKIP_NONMANAGED[@]}"; do printf '%s\tnonManaged\n' "$_name" >> "$FILTER_TSV"; done
 for _name in "${SKIP_RUNTIME[@]}"; do printf '%s\truntime\n' "$_name" >> "$FILTER_TSV"; done
 for _name in "${SKIP_DEFAULT[@]}"; do printf '%s\tdefaultExcluded\n' "$_name" >> "$FILTER_TSV"; done
 for _name in "${SKIP_USER[@]}"; do printf '%s\tuserExcluded\n' "$_name" >> "$FILTER_TSV"; done
+for _name in "${SKIP_EXTRA_NONMANAGED[@]}"; do printf '%s\textraNonManaged\n' "$_name" >> "$FILTER_TSV"; done
+for _name in "${SKIP_EXTRA_DUPLICATE[@]}"; do printf '%s\textraDuplicate\n' "$_name" >> "$FILTER_TSV"; done
 
 FILTER_LOG="$AOT_LOG_DIR/input-filter.log"
 {
@@ -964,6 +1096,16 @@ FILTER_LOG="$AOT_LOG_DIR/input-filter.log"
     for _name in "${SKIP_DEFAULT[@]}"; do printf '  - %s\n' "$_name"; done
     printf 'skipped user-excluded (%d):\n' "${#SKIP_USER[@]}"
     for _name in "${SKIP_USER[@]}"; do printf '  - %s\n' "$_name"; done
+    if (( ${#EXTRA_DIRS_RESOLVED[@]} > 0 )); then
+        printf 'extra assembly dirs (%d):\n' "${#EXTRA_DIRS_RESOLVED[@]}"
+        for _extra_dir in "${EXTRA_DIRS_RESOLVED[@]}"; do printf '  = %s\n' "$_extra_dir"; done
+        printf 'selected extra roots (%d):\n' "${#EXTRA_SELECTED[@]}"
+        for _name in "${EXTRA_SELECTED[@]}"; do printf '  + %s (%s)\n' "$_name" "${EXTRA_SOURCE_DIR[$_name]}"; done
+        printf 'skipped extra non-managed (%d):\n' "${#SKIP_EXTRA_NONMANAGED[@]}"
+        for _name in "${SKIP_EXTRA_NONMANAGED[@]}"; do printf '  - %s\n' "$_name"; done
+        printf 'skipped extra duplicate (%d):\n' "${#SKIP_EXTRA_DUPLICATE[@]}"
+        for _name in "${SKIP_EXTRA_DUPLICATE[@]}"; do printf '  - %s\n' "$_name"; done
+    fi
 } > "$FILTER_LOG"
 
 # --- ILLink trim ------------------------------------------------------------
@@ -973,6 +1115,7 @@ illink_cmd=(
     --feature System.Resources.UseSystemResourceKeys true
     -d "$INPUT_DIR" -d "$MONO_DLL_DIR" -d "$RUNTIME_DLL_DIR"
     --trim-mode link
+    "${ILLINK_EXTRA_ARGS[@]}"
     -out "$TRIMMED_DIR"
 )
 for _name in "${SELECTED[@]}"; do
@@ -1039,18 +1182,33 @@ while IFS=$'\x1f' read -r _name _managed _mvid _mdefs _mbody _perr; do
 done <<< "$_scan_out"
 
 declare -a ORDERED_MODULES=()
+declare -a NON_EXTRA_MODULES=() EXTRA_MODULES=()
 if [[ -f "$TRIMMED_DIR/$CORELIB_NAME" ]]; then
     ORDERED_MODULES+=("$CORELIB_NAME")
 else
     warn "trimmed output has no $CORELIB_NAME; cannot put CoreLib first in the registration order"
 fi
+# Deterministic order: CoreLib first, then non-extra (game/framework) trimmed
+# modules sorted C-locale, then extra (--extra-assemblies-dir) trimmed modules
+# sorted C-locale. Without extras this is identical to the previous CoreLib +
+# C-locale sort order.
 while IFS= read -r _name; do
     [[ -n "$_name" ]] || continue
     if [[ "$_name" == "$CORELIB_NAME" ]]; then
         continue
     fi
-    ORDERED_MODULES+=("$_name")
+    if [[ -n "${EXTRA_SOURCE_DIR[$_name]:-}" ]]; then
+        EXTRA_MODULES+=("$_name")
+    else
+        NON_EXTRA_MODULES+=("$_name")
+    fi
 done < <(for _dll in "${aot_dlls[@]}"; do basename "$_dll"; done | LC_ALL=C sort)
+if (( ${#NON_EXTRA_MODULES[@]} > 0 )); then
+    ORDERED_MODULES+=("${NON_EXTRA_MODULES[@]}")
+fi
+if (( ${#EXTRA_MODULES[@]} > 0 )); then
+    ORDERED_MODULES+=("${EXTRA_MODULES[@]}")
+fi
 
 # --- Raw (pre-trim) metadata for framework/CoreLib DLLs ---------------------
 declare -A SDK_MVID=() SDK_MDEFS=() SDK_MBODY=()
@@ -1195,7 +1353,11 @@ for _base in "${ORDERED_MODULES[@]}"; do
     _raw_mdefs=""
     _raw_mbody=""
     if [[ -f "$INPUT_DIR/$_base" ]]; then
-        _raw_source="game-input"
+        if [[ -n "${EXTRA_SOURCE_DIR[$_base]:-}" ]]; then
+            _raw_source="extra"
+        else
+            _raw_source="game-input"
+        fi
         _raw_path="inputs/${_base}"
         _raw_bytes="${RAW_BYTES[$_base]:-}"
         _raw_sha="${RAW_SHA[$_base]:-}"
@@ -1416,6 +1578,25 @@ export M_TSV_INPUTS="$RICH_TSV"
 export M_TSV_FILTER="$FILTER_TSV"
 export M_FILTER_EXPLICIT="$FILTER_EXPLICIT"
 export M_SCANNED_DLLS="${#ALL_DLLS[@]}"
+export M_ILLINK_EXTRA_ARGS="${ILLINK_EXTRA_ARGS[*]:-}"
+export M_EXTRA_DIRS=""
+for _extra_dir in "${EXTRA_DIRS_RESOLVED[@]}"; do
+    if [[ -z "$M_EXTRA_DIRS" ]]; then
+        M_EXTRA_DIRS="$_extra_dir"
+    else
+        M_EXTRA_DIRS="$M_EXTRA_DIRS"$'\n'"$_extra_dir"
+    fi
+done
+export M_EXTRA_DIRS
+export M_EXTRA_SOURCES=""
+for _name in "${EXTRA_SELECTED[@]}"; do
+    if [[ -z "$M_EXTRA_SOURCES" ]]; then
+        M_EXTRA_SOURCES="$_name"$'\t'"${EXTRA_SOURCE_DIR[$_name]}"
+    else
+        M_EXTRA_SOURCES="$M_EXTRA_SOURCES"$'\n'"$_name"$'\t'"${EXTRA_SOURCE_DIR[$_name]}"
+    fi
+done
+export M_EXTRA_SOURCES
 export M_SYMBOLS_TXT="$SYMBOLS_TXT"
 export M_MVID_CHECKED="$_mvid_checked"
 export M_MVID_MATCHED="$_mvid_matched"
@@ -1483,6 +1664,7 @@ for parts in read_tsv(env("M_TSV_INPUTS"), sep):
      status, romfs_mvid, mvid_match, sha_match) = parts[:29]
     inputs.append({
         "name": name,
+        "source": opt(raw_source),
         "rawSource": opt(raw_source),
         "rawPath": opt(raw_path),
         "rawBytes": as_int(raw_bytes, nullable=True),
@@ -1531,20 +1713,37 @@ for parts in read_tsv(env("M_TSV_INPUTS"), sep):
     })
 
 trim_roots = [
-    {"name": item["name"], "sha256": item["rawSha256"],
+    {"name": item["name"], "source": item["rawSource"], "sha256": item["rawSha256"],
      "bytes": item["rawBytes"], "mvid": item["rawMvid"]}
-    for item in inputs if item["rawSource"] == "game-input"
+    for item in inputs if item["rawSource"] in ("game-input", "extra")
 ]
 
 filter_rows = []
 for parts in read_tsv(env("M_TSV_FILTER"), "\t"):
     if len(parts) >= 2:
         filter_rows.append((parts[0], parts[1]))
-selected = [name for name, cat in filter_rows if cat == "selected"]
-skipped = {"nonManaged": [], "runtime": [], "defaultExcluded": [], "userExcluded": []}
+selected_game = [name for name, cat in filter_rows if cat == "selected"]
+extra_selected = [name for name, cat in filter_rows if cat == "extra"]
+selected = selected_game + extra_selected
+skipped = {
+    "nonManaged": [],
+    "runtime": [],
+    "defaultExcluded": [],
+    "userExcluded": [],
+    "extraNonManaged": [],
+    "extraDuplicate": [],
+}
 for name, cat in filter_rows:
     if cat in skipped:
         skipped[cat].append(name)
+extra_dirs = [item for item in env("M_EXTRA_DIRS").splitlines() if item]
+extra_sources = {}
+for row in env("M_EXTRA_SOURCES").splitlines():
+    if not row:
+        continue
+    parts = row.split("\t", 1)
+    if len(parts) == 2:
+        extra_sources[parts[0]] = parts[1]
 input_filter = {
     "mode": env("M_INPUT_MODE"),
     "explicitRoots": env("M_FILTER_EXPLICIT") == "1",
@@ -1557,6 +1756,16 @@ input_filter = {
     "skippedCount": sum(len(value) for value in skipped.values()),
     "counts": {key: len(value) for key, value in skipped.items()},
     "selected": selected,
+    "extra": extra_selected,
+    "extraAssemblies": {
+        "dirs": extra_dirs,
+        "count": len(extra_selected),
+        "names": extra_selected,
+        "sources": [
+            {"name": name, "dir": extra_sources.get(name, "")}
+            for name in extra_selected
+        ],
+    },
     "skipped": skipped,
 }
 
@@ -1571,6 +1780,7 @@ illink = {
     "trimMode": "link",
     "descriptors": ["ILLink.Descriptors.xml", "ILLink.LinkAttributes.xml"],
     "feature": "System.Resources.UseSystemResourceKeys=true",
+    "extraArgs": env("M_ILLINK_EXTRA_ARGS").split() if env("M_ILLINK_EXTRA_ARGS") else [],
     "outputDllCount": as_int(env("M_ILLINK_OUT_COUNT")),
     "outputBytes": as_int(env("M_ILLINK_OUT_BYTES")),
     "warnings": as_int(env("M_ILLINK_WARNINGS")),
@@ -1653,8 +1863,12 @@ trampolines = {
 }
 
 aot_ok = sum(1 for item in inputs if item["status"] == "ok")
+extra_inputs = [item for item in inputs if item["rawSource"] == "extra"]
+game_inputs = [item for item in inputs if item["rawSource"] == "game-input"]
 totals = {
     "inputRoots": len(trim_roots),
+    "gameInputRoots": len(game_inputs),
+    "extraInputRoots": len(extra_inputs),
     "trimmedDlls": len(inputs),
     "modulesOk": aot_ok,
     "modulesFailed": len(inputs) - aot_ok,
@@ -1663,11 +1877,17 @@ totals = {
     "skippedMethods": sum(item["skipped"] for item in inputs),
     "gameInputBytes": sum(item["rawBytes"] or 0 for item in inputs
                           if item["rawSource"] == "game-input"),
+    "extraInputBytes": sum(item["rawBytes"] or 0 for item in extra_inputs),
     "rawBytesAllInputs": sum(item["rawBytes"] or 0 for item in inputs),
     "trimmedBytes": sum(item["trimmedBytes"] for item in inputs),
     "romfsDllBytes": sum(item["trimmedBytes"] for item in inputs),
     "objectBytes": sum(item["objectBytes"] for item in inputs),
     "textBytes": sum(item["textBytes"] or 0 for item in inputs),
+    "extraCompiledMethods": sum(item["compiled"] for item in extra_inputs),
+    "extraTotalMethods": sum(item["total"] for item in extra_inputs),
+    "extraSkippedMethods": sum(item["skipped"] for item in extra_inputs),
+    "extraObjectBytes": sum(item["objectBytes"] for item in extra_inputs),
+    "extraTextBytes": sum(item["textBytes"] or 0 for item in extra_inputs),
     "illinkMillis": as_int(env("M_ILLINK_MS")),
     "aotMillis": as_int(env("M_AOT_MS")),
     "stageMillis": as_int(env("M_STAGE_MS")),
@@ -1697,6 +1917,13 @@ if tramp_pools:
         for key in tramp_pools
     ) + ". Pools are emitted into the corlib AOT image (System.Private.CoreLib) only; ntrampolines costs ~28 B .text and ~124 B object per trampoline (65536 vs mono's 4096: +1.72 MB .text, +7.62 MB objects)."
     notes.insert(0, tramp_note)
+if extra_dirs:
+    notes.insert(0, "Extra AOT roots from --extra-assemblies-dir/AOT_EXTRA_DIRS (%d): %s. Staged from %s; recorded with source \"extra\" (game roots win on duplicate file names). Module order: CoreLib first, non-extra modules sorted C-locale, extra modules sorted C-locale." % (
+        len(extra_selected), ", ".join(extra_selected) if extra_selected else "(none selected)",
+        ", ".join(extra_dirs)))
+    notes.append("CALL26 budget: the linked ELF .text plus .mono_aot_method_tables must stay within the +/-128 MiB AArch64 CALL26 reach of early AOT methods (src/native/aot-method-tables.ld only moves the AOT method tables before .rodata). Extra roots grow .text; check link stage headroom (baseline 71-module AOT .text is ~98.3 MB, ELF .text ~109 MB).")
+if env("M_ILLINK_EXTRA_ARGS"):
+    notes.append("ILLink ran with extra args '%s': --disable-opt ipconstprop works around the mono-nx SDK Debug ILLink 9.0.0 Debug.Fail(\"Invalid IL or a bug in the scanner\") in MethodBodyScanner.Scan's ret stack check on valid IL (SMAPI / SMAPI.Toolkit / System.Net.Http.Formatting) after ipconstprop rewrites; link semantics are unchanged (less constant propagation)." % env("M_ILLINK_EXTRA_ARGS"))
 
 manifest = {
     "schema": env("M_SCHEMA"),
