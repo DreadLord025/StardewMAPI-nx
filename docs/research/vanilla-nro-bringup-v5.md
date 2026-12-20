@@ -158,6 +158,23 @@ messages appear in the NeXium log (`enabled print to svc redirection`, `stardewm
 `launcher.log` unbuffered-write fix from bring-up v4 remains in `src/native/shared/io_util.c` for the
 `file_io_redirect` configuration.
 
+### 2.3 Hardware-configuration NRO (`file_io_redirect`)
+
+Re-linking the same AOT with the temporary `prepare/overlay/romfs/aot_config.ini` moved aside lets
+`stage_link.sh` install the repo template `src/native/aot_config.ini` (`file_io_redirect =
+sdmc:/stardew/logs/launcher.log`, `exit_process_on_end = true`):
+
+| Artifact | Bytes | SHA-256 |
+| --- | ---: | --- |
+| `StardewMAPI-nx-vanilla-hw.nro` | **229,932,752** | **`899d7709b026173f8971488b7704aefab1180ffd22a8eee08ab2023872035435`** |
+
+Run6 (patched NeXium, 45 s): no error lines, `presented=1500` (60 Hz), and `sdmc:/stardew/logs/launcher.log`
+is created (**2,040 B**, complete: `--- starting log ---`, heap lines 1632+1632 MB, ICU/CLDR,
+`registering AOT modules`, `managed HOME=/stardew/home`, `mono_jit_init`, `Loading assembly /Stardew
+Valley.dll`, `mono_jit_exec`, SDL gamepad mapping, Vulkan/NVK init lines) — the v4 unbuffered log fix
+keeps the entire log on disk. This is the NRO to copy to a Switch SD card
+(`bringup-v5/StardewMAPI-nx-vanilla-hw.nro`, not in the repository).
+
 ### 2.2 Traps found
 
 1. **Stale NeXium homebrew NRO copy (critical for emulator testing).** NeXium finds `romfs` for the
@@ -184,11 +201,10 @@ messages appear in the NeXium log (`enabled print to svc redirection`, `stardewm
   upload meta shader, an emulator limitation): the boot reaches a steady 60 Hz present loop with game
   state files written and accepts injected input without errors, but the title screen itself and
   rendering correctness need a real Switch test (`tools/mtp-tool copy
-  bringup-v5/work/build/link/StardewMAPI-nx.nro switch/StardewMAPI-nx`, launch via hbmenu title takeover,
-  read `sdmc:/stardew/logs/launcher.log` or `ErrorLogs/`, then delete the NRO/logs from the SD card).
-  Note the v5 NRO was built with `svc_io_redirect = true` (from the v3 temp overlay); for hardware,
-  rebuild with a `file_io_redirect` `aot_config.ini` (`LAUNCHER_LOG=sdmc:/stardew/logs/launcher.log`) so
-  the launcher log lands on the SD card (the stock hardware recipe).
+  bringup-v5/StardewMAPI-nx-vanilla-hw.nro switch/StardewMAPI-nx StardewMAPI-nx.nro`, launch via hbmenu
+  title takeover, read `sdmc:/stardew/logs/launcher.log` or `ErrorLogs/`, then delete the NRO/logs from
+  the SD card). Use the hardware-configuration NRO (`file_io_redirect`, §2.3); the `svc_io_redirect`
+  variant (`f4effed3…`) only logs into the emulator console.
 * **Hardware memory**: the OOM at `pants.xnb` is a NeXium 1.5 GiB heap artefact (`newlib` half too small
   for 466 MiB FAudio XACT copies + NVK memory); hardware has ~3.1 GiB total (1574 MB newlib / 1570 MB
   mono with the 50/50 split) so it should fit, but the FAudio copy remains the biggest consumer in both
