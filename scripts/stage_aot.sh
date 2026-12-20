@@ -48,6 +48,18 @@
 #                    after the non-extra modules (CoreLib first, both sorted
 #                    C-locale). Note: extras grow .text, and the src/native
 #                    aot-method-tables.ld CALL26 window is +/-128 MiB.
+#                    --extra-library-trim (AOT_EXTRA_LIBRARY_TRIM=1) trims the
+#                    SMAPI core/dependency extras by reachability instead of
+#                    rooting every extra: the DLLs listed in
+#                    scripts/aot-trim/mod-extras-library.txt are staged as
+#                    reference libraries (not -a roots), ILLink gets
+#                    -x scripts/aot-trim/mod-extras-roots.xml (roots
+#                    EmbeddedEntry.Run) and --substitutions
+#                    scripts/aot-trim/mod-extras-substitutions.xml, and only
+#                    BakedMods.dll + mod DLLs stay -a roots. This drops
+#                    unreachable SMAPI subsystems/optional dependencies and
+#                    keeps the extras AOT inside the CALL26 budget
+#                    (docs/research/mods-link-budget.md).
 #   AOT_FLAGS        --aot= flags without outfile/tool-prefix/trampoline pools
 #                    (default: full,static,direct-icalls,direct-pinvoke)
 #   AOT_TRAMPOLINES  specific-trampoline pool size (ntrampolines=<N>), emitted

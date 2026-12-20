@@ -1,0 +1,21 @@
+# Extra DLLs treated as reference libraries (not ILLink root assemblies) by
+# scripts/stage_aot.sh --extra-library-trim. One file name per line; '#' starts
+# a comment. Any extra DLL not listed here (BakedMods.dll, mod DLLs) stays an
+# ILLink root assembly (all members kept). Matched case-insensitively.
+#
+# SMAPI no-JIT core
+StardewModdingAPI.dll
+SMAPI.Toolkit.dll
+SMAPI.Toolkit.CoreInterfaces.dll
+Newtonsoft.Json.dll
+# SMAPI runtime dependency needed at runtime (SCore registers TMXTile.TMXFormat)
+TMXTile.dll
+# AOT-safe Harmony facade (only kept when a mod root references it)
+0Harmony.dll
+# Optional SMAPI runtime dependencies (only present in full aot-inputs sets)
+Mono.Cecil.dll
+Mono.Cecil.Pdb.dll
+Pathoschild.Http.Client.dll
+Markdig.dll
+System.Net.Http.Formatting.dll
+Newtonsoft.Json.Bson.dll

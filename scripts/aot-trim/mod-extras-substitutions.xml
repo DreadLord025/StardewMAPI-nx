@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- ILLink body substitutions used by the stage_aot.sh extra library trim option.
+     Stubs Newtonsoft.Json 13's optional DataSet/DataTable, System.Xml.Linq
+     (XDocument/XElement) and dynamic (Microsoft.CSharp binder) support so the
+     AOT set does not pull System.Data.Common, System.Private.Xml.Linq,
+     System.ComponentModel.TypeConverter growth, System.Net.Http growth and
+     Microsoft.CSharp (CALL26 .text budget; see docs/research/mods-link-budget.md).
+     JSON serialization of POCOs, primitives, collections, enums and byte[]
+     is unchanged (BinaryConverter's SqlBinary branch is left intact). -->
+<linker>
+  <assembly fullname="Newtonsoft.Json">
+    <type fullname="Newtonsoft.Json.Utilities.DynamicUtils/BinderWrapper">
+      <method signature="System.Void Init()" body="stub" />
+    </type>
+    <type fullname="Newtonsoft.Json.Converters.DataSetConverter">
+      <method signature="System.Boolean CanConvert(System.Type)" body="stub" />
+      <method signature="System.Object ReadJson(Newtonsoft.Json.JsonReader,System.Type,System.Object,Newtonsoft.Json.JsonSerializer)" body="stub" />
+      <method signature="System.Void WriteJson(Newtonsoft.Json.JsonWriter,System.Object,Newtonsoft.Json.JsonSerializer)" body="stub" />
+    </type>
+    <type fullname="Newtonsoft.Json.Converters.DataTableConverter">
+      <method signature="System.Boolean CanConvert(System.Type)" body="stub" />
+      <method signature="System.Object ReadJson(Newtonsoft.Json.JsonReader,System.Type,System.Object,Newtonsoft.Json.JsonSerializer)" body="stub" />
+      <method signature="System.Void WriteJson(Newtonsoft.Json.JsonWriter,System.Object,Newtonsoft.Json.JsonSerializer)" body="stub" />
+      <method signature="System.Void CreateRow(Newtonsoft.Json.JsonReader,System.Data.DataTable,Newtonsoft.Json.JsonSerializer)" body="stub" />
+      <method signature="System.Type GetColumnDataType(Newtonsoft.Json.JsonReader)" body="stub" />
+    </type>
+    <type fullname="Newtonsoft.Json.Converters.XmlNodeConverter">
+      <method signature="System.Boolean CanConvert(System.Type)" body="stub" />
+      <method signature="System.Boolean IsXObject(System.Type)" body="stub" />
+      <method signature="Newtonsoft.Json.Converters.IXmlNode WrapXml(System.Object)" body="stub" />
+      <method signature="System.Object ReadJson(Newtonsoft.Json.JsonReader,System.Type,System.Object,Newtonsoft.Json.JsonSerializer)" body="stub" />
+      <method signature="System.Void WriteJson(Newtonsoft.Json.JsonWriter,System.Object,Newtonsoft.Json.JsonSerializer)" body="stub" />
+    </type>
+  </assembly>
+</linker>

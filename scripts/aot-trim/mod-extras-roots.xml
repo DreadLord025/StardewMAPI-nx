@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- ILLink root descriptor used by the stage_aot.sh extra library trim option.
+     The no-JIT SMAPI embedded entry point is the only managed entry into the
+     extra (mod-side) SMAPI runtime. Mod assemblies (BakedMods.dll and every
+     mod DLL) stay ILLink root assemblies (all members kept); the SMAPI core
+     and runtime-dependency assemblies (scripts/aot-trim/mod-extras-library.txt)
+     are staged as reference libraries and trimmed by reachability from this
+     entry point and the mod roots, so unreachable SMAPI subsystems (offline
+     rewriters/Mono.Cecil, update checks/Pathoschild.Http.Client + Markdig,
+     reflection-emit and HTTP/3 paths) and their BCL dependencies are dropped
+     instead of being AOT-compiled. See docs/research/mods-link-budget.md. -->
+<linker>
+  <assembly fullname="StardewModdingAPI">
+    <type fullname="StardewModdingAPI.Hosting.EmbeddedEntry">
+      <method name="Run" />
+    </type>
+  </assembly>
+</linker>

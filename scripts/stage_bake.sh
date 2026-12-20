@@ -129,6 +129,20 @@ Options:
   --no-compile            Pass no --compile to the baking CLI (catalog sources
                           only; BakedMods.dll is not produced and is not added
                           to aot-inputs)
+  --minimal-aot-inputs    Collect only the minimal runtime set into aot-inputs:
+                          BakedMods.dll, SMAPI core (StardewModdingAPI.dll,
+                          SMAPI.Toolkit.dll, SMAPI.Toolkit.CoreInterfaces.dll,
+                          Newtonsoft.Json.dll), TMXTile.dll (required by
+                          SCore's TMX format registration), 0Harmony.dll and
+                          the mod DLLs. The other optional SMAPI dependencies
+                          (Mono.Cecil.dll, Mono.Cecil.Pdb.dll,
+                          Pathoschild.Http.Client.dll, Markdig.dll,
+                          System.Net.Http.Formatting.dll,
+                          Newtonsoft.Json.Bson.dll) are not copied; use with
+                          scripts/stage_aot.sh --extra-library-trim to fit
+                          the +/-128 MiB CALL26 .text budget
+                          (docs/research/mods-link-budget.md). Default: full
+                          dependency closure.
   --dotnet PATH           dotnet executable (default: $DOTNET or "dotnet")
   --dry-run               Validate prerequisites and print the planned commands
                           without writing anything
@@ -187,6 +201,7 @@ SMAPI_INTERNAL_DIR_ARG="${STARDEWMAPI_NX_SMAPI_INTERNAL_DIR:-}"
 DOTNET_BIN="${DOTNET:-dotnet}"
 VERSION_ARG=""
 NO_COMPILE=0
+MINIMAL_AOT_INPUTS=0
 BUILD_HARMONY=0
 DRY_RUN=0
 CLEAN=0
@@ -267,6 +282,15 @@ while [[ $# -gt 0 ]]; do
             BUILD_HARMONY=1; shift ;;
         --no-compile)
             NO_COMPILE=1; shift ;;
+        --minimal-aot-inputs)
+            MINIMAL_AOT_INPUTS=1; shift ;;
+        --minimal-aot-inputs=*)
+            case "${1#*=}" in
+                1|true|yes) MINIMAL_AOT_INPUTS=1 ;;
+                0|false|no) MINIMAL_AOT_INPUTS=0 ;;
+                *) die "--minimal-aot-inputs takes no value (or 1/0): $1" ;;
+            esac
+            shift ;;
         --dotnet)
             [[ $# -ge 2 ]] || die "--dotnet requires a path"
             DOTNET_BIN="$2"; shift 2 ;;
@@ -421,6 +445,10 @@ if (( ${#SMAPI_MISSING_CORE[@]} > 0 )); then
 fi
 # Additional non-game SMAPI runtime dependencies shipped in the SMAPI bin folder.
 SMAPI_DEPENDENCY_DLLS=(Mono.Cecil.dll Mono.Cecil.Pdb.dll Pathoschild.Http.Client.dll TMXTile.dll Markdig.dll System.Net.Http.Formatting.dll Newtonsoft.Json.Bson.dll)
+# Minimal runtime subset (--minimal-aot-inputs): TMXTile.dll is referenced by
+# SCore's TMX format registration; the rest are only pulled in by unreachable
+# SMAPI subsystems once stage_aot.sh --extra-library-trim trims by reachability.
+SMAPI_MINIMAL_DEPENDENCY_DLLS=(TMXTile.dll)
 
 # Optional explicit SMAPI internal files directory (--smapi-internal-dir).
 if [[ -n "$SMAPI_INTERNAL_DIR_ARG" ]]; then
@@ -1340,7 +1368,11 @@ if (( DRY_RUN )); then
     fi
     log "dry-run: would run baking generate:"
     print_cmd "${_bake_cmd[@]}"
-    log "dry-run: would collect AOT extra inputs in $OUTPUT_DIR/aot-inputs (BakedMods.dll[ + SMAPI + dependencies, 0Harmony facade], ${#MOD_DLL_PATHS[@]} mod DLL(s))"
+    _aot_mode="full"
+    if (( MINIMAL_AOT_INPUTS )); then
+        _aot_mode="minimal, optional SMAPI dependencies excluded"
+    fi
+    log "dry-run: would collect AOT extra inputs in $OUTPUT_DIR/aot-inputs (mode: $_aot_mode; BakedMods.dll[ + SMAPI + dependencies, 0Harmony facade], ${#MOD_DLL_PATHS[@]} mod DLL(s))"
     log "dry-run: baking emits BakedModBootstrap.g.cs + Switch host sources; BakedMods.dll is an Exe entry assembly (default_assembly = /BakedMods.dll)"
     log "dry-run: would stage SMAPI internal files into $OUTPUT_DIR/smapi-internal (config.json, metadata.json, blacklist.json, i18n/*.json -> sdmc:/stardew/smapi-internal)"
     log "dry-run: stage_link should set DEFAULT_ASSEMBLY=/BakedMods.dll (bake.json.bootstrap.defaultAssembly)"
@@ -1689,7 +1721,7 @@ fi
 AOT_INPUTS_DIR="$OUTPUT_DIR/aot-inputs"
 mkdir -p "$AOT_INPUTS_DIR"
 declare -A AOT_BY_LOWER=()
-declare -a AOT_TSV_LINES=() AOT_SKIPPED_LINES=() AOT_MISSING_LINES=()
+declare -a AOT_TSV_LINES=() AOT_SKIPPED_LINES=() AOT_MISSING_LINES=() AOT_EXCLUDED_OPTIONAL=()
 declare -A GAME_DLL_NAMES=()
 if [[ -d "$AOT_GAME_DIR" ]]; then
     while IFS= read -r -d '' _gfile; do
@@ -1738,7 +1770,12 @@ fi
 for _dep in "${SMAPI_CORE_DLLS[@]}"; do
     aot_add_file "$SMAPI_DIR/$_dep" "smapi" "smapi"
 done
-for _dep in "${SMAPI_DEPENDENCY_DLLS[@]}"; do
+if (( MINIMAL_AOT_INPUTS )); then
+    AOT_DEP_LIST=("${SMAPI_MINIMAL_DEPENDENCY_DLLS[@]}")
+else
+    AOT_DEP_LIST=("${SMAPI_DEPENDENCY_DLLS[@]}")
+fi
+for _dep in "${AOT_DEP_LIST[@]}"; do
     if [[ -f "$SMAPI_DIR/$_dep" ]]; then
         aot_add_file "$SMAPI_DIR/$_dep" "smapi-dependency" "smapi"
     else
@@ -1746,6 +1783,17 @@ for _dep in "${SMAPI_DEPENDENCY_DLLS[@]}"; do
         AOT_MISSING_LINES+=("$_dep"$'\x1f'"smapi-dependency"$'\x1f'"$SMAPI_DIR/$_dep")
     fi
 done
+if (( MINIMAL_AOT_INPUTS )); then
+    for _dep in "${SMAPI_DEPENDENCY_DLLS[@]}"; do
+        if [[ " ${SMAPI_MINIMAL_DEPENDENCY_DLLS[*]} " == *" $_dep "* ]]; then
+            continue
+        fi
+        if [[ -f "$SMAPI_DIR/$_dep" ]]; then
+            log "AOT input excluded (--minimal-aot-inputs, optional SMAPI dependency): $_dep"
+            AOT_EXCLUDED_OPTIONAL+=("$_dep")
+        fi
+    done
+fi
 if [[ -n "$HARMONY_DLL" ]]; then
     aot_add_file "$HARMONY_DLL" "harmony" "$HARMONY_SOURCE"
 fi
@@ -1852,6 +1900,19 @@ export BAKE_AOT_TSV="$AOT_TSV_TMP"
 export BAKE_AOT_SKIPPED_TSV="$AOT_SKIPPED_TMP"
 export BAKE_AOT_MISSING_TSV="$AOT_MISSING_TMP"
 export BAKE_AOT_DIR_REL="aot-inputs"
+export BAKE_AOT_MODE="full"
+if (( MINIMAL_AOT_INPUTS )); then
+    export BAKE_AOT_MODE="minimal"
+fi
+export BAKE_AOT_EXCLUDED_OPTIONAL=""
+for _dep in "${AOT_EXCLUDED_OPTIONAL[@]}"; do
+    if [[ -z "$BAKE_AOT_EXCLUDED_OPTIONAL" ]]; then
+        BAKE_AOT_EXCLUDED_OPTIONAL="$_dep"
+    else
+        BAKE_AOT_EXCLUDED_OPTIONAL="$BAKE_AOT_EXCLUDED_OPTIONAL"$'\n'"$_dep"
+    fi
+done
+export BAKE_AOT_EXCLUDED_OPTIONAL
 export BAKE_MODS_JSON="$OUTPUT_DIR/mods.json"
 
 log "Writing $OUTPUT_DIR/bake.json"
@@ -2137,11 +2198,13 @@ for parts in read_tsv(env("BAKE_AOT_MISSING_TSV"), "\x1f"):
     missing_inputs.append({"name": parts[0], "role": parts[1], "source": parts[2]})
 aot_inputs = {
     "dir": env("BAKE_AOT_DIR_REL"),
+    "mode": env("BAKE_AOT_MODE", "full"),
     "count": len(aot_files),
     "totalBytes": sum(item["bytes"] for item in aot_files),
     "files": aot_files,
     "skipped": skipped,
     "missing": missing_inputs,
+    "excludedOptional": [item for item in env("BAKE_AOT_EXCLUDED_OPTIONAL").splitlines() if item],
     "harmony": {
         "found": env("BAKE_HARMONY_FOUND") == "1",
         "path": opt(env("BAKE_HARMONY_PATH")),
@@ -2251,6 +2314,8 @@ if env("BAKE_HARMONY_FOUND") != "1":
     notes.append("0Harmony facade DLL was not found; build it with `dotnet build external/Switch-Smapi/upstream/SMAPI/src/0Harmony/0Harmony.csproj -c Release` (or pass --build-harmony) before AOT for Harmony-using mods.")
 if env("BAKE_BAKING_MODE") == "generate-only":
     notes.append("Baking ran with --no-compile: BakedMods.dll (the executable bootstrap entry assembly) was not built and is absent from aot-inputs/.")
+if env("BAKE_AOT_MODE") == "minimal":
+    notes.append("aot-inputs mode is minimal (--minimal-aot-inputs): optional SMAPI dependencies excluded from aot-inputs: %s. Use with scripts/stage_aot.sh --extra-library-trim to fit the CALL26 .text budget (see docs/research/mods-link-budget.md)." % (", ".join(item for item in env("BAKE_AOT_EXCLUDED_OPTIONAL").splitlines() if item) or "(none present)"))
 if env("BAKE_SMAPI_INTERNAL_STATUS") != "staged":
     notes.append("smapi-internal staging is '%s': copy smapi-internal/ to sdmc:/stardew/smapi-internal; missing config.json falls back to no-JIT defaults, missing i18n logs a warning." % env("BAKE_SMAPI_INTERNAL_STATUS", "missing"))
 
@@ -2329,7 +2394,7 @@ log "patch application: mode=$APPLY_MODE ran=$APPLIER_RAN patchedGameDiffers=$PA
 log "baking: mode=$BAKING_MODE catalog=$CATALOG_DIR${BAKED_MODS_REL:+ assembly=$BAKED_MODS_REL}"
 log "bootstrap: entry=${BOOTSTRAP_ENTRY_TYPE:-BakedModBootstrap}::${BOOTSTRAP_ENTRY_POINT:-Main} default_assembly=$BOOTSTRAP_DEFAULT_ASSEMBLY"
 log "smapi-internal: $OUTPUT_DIR/smapi-internal (status=$SMAPI_INTERNAL_STATUS) -> copy to sdmc:/stardew/smapi-internal"
-log "aot inputs: ${#AOT_TSV_LINES[@]} file(s) in $AOT_INPUTS_DIR ($(dir_byte_count "$AOT_INPUTS_DIR") B)"
+log "aot inputs: ${#AOT_TSV_LINES[@]} file(s) in $AOT_INPUTS_DIR (mode=${BAKE_AOT_MODE}, $(dir_byte_count "$AOT_INPUTS_DIR") B)"
 if (( PATCHED_GAME_DIFFERS )); then
     log "  next stage_aot: --extra-assemblies-dir $AOT_INPUTS_DIR --game-dir $AOT_GAME_DIR"
 else
