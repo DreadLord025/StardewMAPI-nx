@@ -35,4 +35,13 @@ public static class GamePatchCatalog
 
     /// <summary>Forces Newtonsoft.Json to use late-bound reflection delegates instead of compiled expressions or dynamic methods.</summary>
     public const string DisableNewtonsoftDynamicDelegatesId = "disable-newtonsoft-dynamic-delegates";
+
+    /// <summary>Simple assembly name of the generated content-reader registration assembly.</summary>
+    public const string ContentReadersAssemblyName = "ContentReaders";
+
+    /// <summary>Full type name of the generated registration class inside <see cref="ContentReadersAssemblyName"/>.</summary>
+    public const string ContentReaderRegistrationTypeName = "StardewMAPI.Nx.ContentReaders.ContentReaderRegistration";
+
+    /// <summary>Calls <c>ContentReaderRegistration.Register()</c> in <c>StardewValley.Game1..ctor()</c> so baked XNB readers are registered before content loads.</summary>
+    public const string RegisterBakedContentReadersId = "register-baked-content-readers";
 }

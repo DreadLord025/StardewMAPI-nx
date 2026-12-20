@@ -7,7 +7,7 @@ namespace StardewMAPI.Nx.GamePatcher.Cli;
 /// <code>
 /// list
 /// scan &lt;gameDir|assembly.dll&gt; [--json &lt;out.json&gt;]
-/// apply --game-dir &lt;dir|dll&gt; --output-dir &lt;dir&gt; [--pass &lt;id&gt;...] [--json &lt;report.json&gt;]
+/// apply --game-dir &lt;dir|dll&gt; --output-dir &lt;dir&gt; [--pass &lt;id&gt;...] [--content-readers &lt;ContentReaders.dll&gt;] [--json &lt;report.json&gt;]
 /// </code>
 /// </summary>
 public static class CliApplication
@@ -165,6 +165,7 @@ public static class CliApplication
         string? gameDir = null;
         string? outputDir = null;
         string? reportPath = null;
+        string? contentReadersPath = null;
         var passIds = new List<string>();
 
         for (int i = 0; i < args.Length; i++)
@@ -195,6 +196,23 @@ public static class CliApplication
             else if (arg.StartsWith("--output-dir=", StringComparison.Ordinal))
             {
                 outputDir = arg["--output-dir=".Length..];
+            }
+            else if (arg == "--content-readers")
+            {
+                if (!TryReadOptionValue(args, ref i, arg, stderr, out string value))
+                {
+                    return ExitUsage;
+                }
+
+                contentReadersPath = value;
+            }
+            else if (arg.StartsWith("--content-readers=", StringComparison.Ordinal))
+            {
+                contentReadersPath = arg["--content-readers=".Length..];
+                if (string.IsNullOrWhiteSpace(contentReadersPath))
+                {
+                    return UsageError(stderr, "--content-readers requires a non-empty path.");
+                }
             }
             else if (arg == "--pass")
             {
@@ -265,7 +283,11 @@ public static class CliApplication
             return UsageError(stderr, "apply requires --output-dir <dir>.");
         }
 
-        var options = new GamePatcherApplyOptions { PassIds = passIds.Count == 0 ? null : passIds };
+        var options = new GamePatcherApplyOptions
+        {
+            PassIds = passIds.Count == 0 ? null : passIds,
+            ContentReadersPath = contentReadersPath,
+        };
         if (Directory.Exists(gameDir))
         {
             if (!TryResolveGameAssemblyPath(gameDir, out _, out string? resolveError))
@@ -528,7 +550,7 @@ public static class CliApplication
         writer.WriteLine("Usage:");
         writer.WriteLine("  StardewMAPI.Nx.GamePatcher.Cli list");
         writer.WriteLine("  StardewMAPI.Nx.GamePatcher.Cli scan <gameDir|assembly.dll> [--json <out.json>]");
-        writer.WriteLine("  StardewMAPI.Nx.GamePatcher.Cli apply --game-dir <dir|dll> --output-dir <dir> [--pass <id>...] [--json <report.json>]");
+        writer.WriteLine("  StardewMAPI.Nx.GamePatcher.Cli apply --game-dir <dir|dll> --output-dir <dir> [--pass <id>...] [--content-readers <ContentReaders.dll>] [--json <report.json>]");
         writer.WriteLine();
         writer.WriteLine("Commands:");
         writer.WriteLine("  list    List the available game patch passes and the target assembly of each pass.");
@@ -539,6 +561,8 @@ public static class CliApplication
         writer.WriteLine("          to --json or <output-dir>/game-patch-report.json. For a directory, every target assembly required by the");
         writer.WriteLine("          selected passes (Stardew Valley.dll plus e.g. Newtonsoft.Json.dll when present) is copied and patched");
         writer.WriteLine("          atomically and independently; an absent additional target is reported as skipped, never as an error.");
+        writer.WriteLine("          --content-readers <ContentReaders.dll> enables the register-baked-content-readers pass (selected by");
+        writer.WriteLine("          default when this option is supplied) and adds a ContentReaders assembly reference/call to Game1..ctor.");
         writer.WriteLine();
         writer.WriteLine("Exit codes: 0 success (skipped/unsupported passes included), 1 I/O, validation or apply error, 2 usage error.");
     }

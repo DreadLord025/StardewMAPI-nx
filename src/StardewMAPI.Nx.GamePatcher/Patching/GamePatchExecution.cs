@@ -11,13 +11,14 @@ public sealed class GamePatchExecution
     private readonly List<GamePatchChange> _changes = [];
     private readonly List<string> _details = [];
 
-    internal GamePatchExecution(AssemblyDefinition assembly, GamePatchDefinition definition)
+    internal GamePatchExecution(AssemblyDefinition assembly, GamePatchDefinition definition, ContentReadersReference? contentReaders = null)
     {
         ArgumentNullException.ThrowIfNull(assembly);
         ArgumentNullException.ThrowIfNull(definition);
         Assembly = assembly;
         Module = assembly.MainModule;
         Definition = definition;
+        ContentReaders = contentReaders;
     }
 
     /// <summary>Gets the assembly being patched (in memory; never the input file).</summary>
@@ -28,6 +29,9 @@ public sealed class GamePatchExecution
 
     /// <summary>Gets the definition of the pass being executed.</summary>
     public GamePatchDefinition Definition { get; }
+
+    /// <summary>Gets the verified <c>ContentReaders.dll</c> reference supplied through <see cref="GamePatcherApplyOptions.ContentReadersPath"/>, or <see langword="null"/> when none was supplied.</summary>
+    public ContentReadersReference? ContentReaders { get; }
 
     /// <summary>Gets the verified edits committed so far by this pass.</summary>
     public IReadOnlyList<GamePatchChange> Changes => _changes;

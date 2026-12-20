@@ -28,6 +28,7 @@
     <ProjectReference Include="..\..\src\StardewMAPI.Nx.GamePatcher\Cli\StardewMAPI.Nx.GamePatcher.Cli.csproj" />
     <ProjectReference Include="Fixtures\FixtureGame\FixtureGame.csproj" />
     <ProjectReference Include="Fixtures\FixtureNewtonsoft\FixtureNewtonsoft.csproj" />
+    <ProjectReference Include="Fixtures\FixtureContentReaders\FixtureContentReaders.csproj" />
   </ItemGroup>
 
   <!-- Fixture projects live under Fixtures\; they are built through the ProjectReferences

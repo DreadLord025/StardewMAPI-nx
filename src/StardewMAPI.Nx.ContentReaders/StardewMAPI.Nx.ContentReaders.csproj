@@ -1,0 +1,37 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <RootNamespace>StardewMAPI.Nx.ContentReaders</RootNamespace>
+    <AssemblyName>StardewMAPI.Nx.ContentReaders</AssemblyName>
+    <IsPackable>false</IsPackable>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <Description>Generates baked MonoGame content type reader registrations (ContentReaders.dll) for Stardew Valley XNB content so AOT builds avoid the reflection-based reader activation path.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Mono.Cecil" Version="0.11.6" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\StardewMAPI.Nx.Xnb\StardewMAPI.Nx.Xnb.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="StardewMAPI.Nx.ContentReaders.Tests" />
+  </ItemGroup>
+
+  <!-- The CLI lives in a nested project folder so all library code stays under
+       src/StardewMAPI.Nx.ContentReaders. Keep its sources and build output out of this project. -->
+  <ItemGroup>
+    <Compile Remove="Cli\**" />
+    <EmbeddedResource Remove="Cli\**" />
+    <None Remove="Cli\**" />
+    <Content Remove="Cli\**" />
+  </ItemGroup>
+
+</Project>

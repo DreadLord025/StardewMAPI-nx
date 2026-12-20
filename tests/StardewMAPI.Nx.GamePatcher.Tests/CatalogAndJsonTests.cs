@@ -17,6 +17,7 @@ public sealed class CatalogAndJsonTests
         "noop-screenshot",
         "disable-lz4-compression",
         "disable-newtonsoft-dynamic-delegates",
+        "register-baked-content-readers",
     ];
 
     [Fact]
@@ -60,7 +61,9 @@ public sealed class CatalogAndJsonTests
         Assert.Equal("scan", roundTripped.Operation);
         Assert.NotNull(roundTripped.Game);
         Assert.Equal(report.Game!.Sha256, roundTripped.Game!.Sha256);
-        Assert.Equal(ExpectedPassIds.Where(id => id != "disable-newtonsoft-dynamic-delegates").ToArray(), roundTripped.Passes.Select(pass => pass.Id).ToArray());
+        Assert.Equal(
+            ExpectedPassIds.Where(id => id is not ("disable-newtonsoft-dynamic-delegates" or "register-baked-content-readers")).ToArray(),
+            roundTripped.Passes.Select(pass => pass.Id).ToArray());
         Assert.All(roundTripped.Passes, pass => Assert.Equal(GamePatchStatus.Available, pass.Status));
         Assert.All(roundTripped.Passes, pass => Assert.NotEmpty(pass.Changes));
         Assert.Null(roundTripped.Output);

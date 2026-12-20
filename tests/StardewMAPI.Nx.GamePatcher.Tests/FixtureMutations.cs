@@ -149,6 +149,17 @@ internal static class FixtureMutations
         });
     }
 
+    /// <summary>Adds a parameter to StardewValley.Game1's constructor so the content-readers pass must report Skipped.</summary>
+    public static void AddGame1ConstructorParameter(string destinationPath)
+    {
+        MutateGame(destinationPath, assembly =>
+        {
+            TypeDefinition game1 = GetType(assembly, "StardewValley.Game1");
+            MethodDefinition constructor = game1.Methods.Single(method => method.Name == ".ctor" && method.Parameters.Count == 0);
+            constructor.Parameters.Add(new ParameterDefinition("extra", ParameterAttributes.None, assembly.MainModule.TypeSystem.Int32));
+        });
+    }
+
     private static TypeDefinition GetType(AssemblyDefinition assembly, string fullName) =>
         assembly.MainModule.GetType(fullName)
         ?? throw new InvalidOperationException($"Fixture type '{fullName}' was not found.");

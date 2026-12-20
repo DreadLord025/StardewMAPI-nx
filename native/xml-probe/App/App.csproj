@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net9.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>xml-probe</AssemblyName>
+    <RootNamespace>XmlProbe</RootNamespace>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Silences platform-compatibility warnings for the libnx platform that mono-nx targets. -->
+    <SupportedPlatform Include="libnx" />
+  </ItemGroup>
+
+</Project>

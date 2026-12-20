@@ -1,0 +1,10 @@
+<linker>
+  <!-- Preserve the probe's serialized type graph. XmlSerializer discovers members through
+       reflection (and in SerializationMode.ReflectionOnly there is no static reference to
+       them), so ILLink would otherwise trim fields/properties of the probe types.
+       Stardew Valley.dll and its dependencies are baked (not trimmed), so preserving the
+       whole probe assembly mirrors that better than relying on annotations. -->
+  <assembly fullname="xml-probe">
+    <type fullname="XmlProbe.*" preserve="all" />
+  </assembly>
+</linker>

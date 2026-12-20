@@ -21,7 +21,7 @@ public sealed class CliTests
 
         Assert.Equal(0, exitCode);
         Assert.Equal(string.Empty, stderr);
-        Assert.Contains("Available game patch passes (10):", stdout, StringComparison.Ordinal);
+        Assert.Contains("Available game patch passes (11):", stdout, StringComparison.Ordinal);
         foreach (GamePatchDefinition definition in GamePatcher.Passes)
         {
             Assert.Contains(definition.Id, stdout, StringComparison.Ordinal);
@@ -428,6 +428,61 @@ public sealed class CliTests
     }
 
     [Fact]
+    public void Apply_WithContentReadersOption_PatchesGame1CtorWithRegisterCall()
+    {
+        using var workspace = new TestWorkspace();
+        workspace.CopyFixtureToGameDirectory("Stardew Valley.dll");
+        string outputDirectory = workspace.PathOf("out");
+        string reportPath = workspace.PathOf("reports/apply-content-readers.json");
+
+        (int exitCode, string stdout, string stderr) = Run(
+            "apply",
+            "--game-dir",
+            workspace.PathOf("game"),
+            "--output-dir",
+            outputDirectory,
+            "--pass",
+            "register-baked-content-readers",
+            "--content-readers",
+            TestWorkspace.ContentReadersFixtureAssemblyPath,
+            "--json",
+            reportPath);
+
+        Assert.Equal(0, exitCode);
+        Assert.Equal(string.Empty, stderr);
+        Assert.Contains("[Applied] register-baked-content-readers", stdout, StringComparison.Ordinal);
+        GamePatchSetReport? report = GamePatcherJson.Deserialize<GamePatchSetReport>(File.ReadAllText(reportPath));
+        Assert.NotNull(report);
+        Assert.Empty(report!.Errors);
+        GamePatchResult pass = Assert.Single(Assert.Single(report.Assemblies).Report.Passes);
+        Assert.Equal(GamePatchStatus.Applied, pass.Status);
+        string outputPath = Path.Combine(outputDirectory, "Stardew Valley.dll");
+        Assert.Contains(
+            TestAssert.ReadMethodBody(outputPath, "StardewValley.Game1", ".ctor", 0),
+            line => line.Contains("ContentReaderRegistration::Register()", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Apply_RegisterPassWithoutContentReadersOption_Returns1WithoutWritingGameAssembly()
+    {
+        using var workspace = new TestWorkspace();
+        workspace.CopyFixtureToGameDirectory("Stardew Valley.dll");
+
+        (int exitCode, string stdout, string stderr) = Run(
+            "apply",
+            "--game-dir",
+            workspace.PathOf("game"),
+            "--output-dir",
+            workspace.PathOf("out"),
+            "--pass",
+            "register-baked-content-readers");
+
+        Assert.Equal(1, exitCode);
+        Assert.Contains("requires --content-readers", stderr, StringComparison.Ordinal);
+        Assert.False(File.Exists(Path.Combine(workspace.PathOf("out"), "Stardew Valley.dll")));
+    }
+
+    [Fact]
     public void Help_PrintsUsageAndReturns0()
     {
         (int exitCode, string stdout, string stderr) = Run("--help");
@@ -437,6 +492,7 @@ public sealed class CliTests
         Assert.Contains("Usage:", stdout, StringComparison.Ordinal);
         Assert.Contains("apply --game-dir", stdout, StringComparison.Ordinal);
         Assert.Contains("Newtonsoft.Json.dll", stdout, StringComparison.Ordinal);
+        Assert.Contains("--content-readers", stdout, StringComparison.Ordinal);
         Assert.Contains("Exit codes: 0 success", stdout, StringComparison.Ordinal);
     }
 
@@ -451,6 +507,7 @@ public sealed class CliTests
     [InlineData("scan", "x", "--unknown")]
     [InlineData("apply", "--game-dir", "x", "--output-dir", "y", "--unknown")]
     [InlineData("apply", "--game-dir", "x", "--output-dir", "y", "--pass")]
+    [InlineData("apply", "--game-dir", "x", "--output-dir", "y", "--content-readers")]
     [InlineData("apply", "positional")]
     public void UsageErrors_Return2(params string[] args)
     {
