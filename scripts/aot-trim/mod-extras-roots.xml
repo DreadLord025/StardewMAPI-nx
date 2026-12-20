@@ -8,11 +8,39 @@
      entry point and the mod roots, so unreachable SMAPI subsystems (offline
      rewriters/Mono.Cecil, update checks/Pathoschild.Http.Client + Markdig,
      reflection-emit and HTTP/3 paths) and their BCL dependencies are dropped
-     instead of being AOT-compiled. See docs/research/mods-link-budget.md. -->
+     instead of being AOT-compiled. See docs/research/mods-link-budget.md.
+
+     Harmony plan keep: the Harmony bridge is reflection-only, so ILLink
+     cannot see these members from the reachable SMAPI entry point:
+       - 0Harmony.dll HarmonyPlanReflectionFallback looks up
+         HarmonyPlanRegistry.CheckRuntimePatch (via Type.GetMethods),
+         HarmonyPlanRegistry.Entries (via Type.GetProperty),
+         HarmonyPatchStatus (via Assembly.GetType, Enum.Parse "Applied") and
+         the HarmonyPatchPlanEntry properties/fields EffectiveOwner, Owner,
+         ModId and Status;
+       - HarmonyPlanRegistry.CheckRuntimePatch/TryGetEntry take a
+         HarmonyPatchKind and return a HarmonyRuntimePatchResult; TryGetEntry
+         also reads Target, PatchMethod and Kind;
+       - Newtonsoft.Json deserializes List<HarmonyPatchPlanEntry> in
+         HarmonyPlanRegistry.LoadFromJson and needs the parameterless ctor and
+         all init setters (ModId, Owner, Target, TargetAssembly, Kind,
+         PatchMethod, Priority, Before, After, Category, Discovery, Status,
+         Reason), including the HarmonyPatchKind/HarmonyPatchStatus names;
+       - the current source HarmonyRuntimeIntegration.ConfigureBridge (not
+         present in every no-JIT SMAPI build; statically called from
+         EmbeddedEntry.Run when present) uses the same members plus
+         HarmonyPatchPlanEntry.EffectiveOwner/ModId/Status.
+     Keep-all on these five types (descriptor-only; no SMAPI source change)
+     preserves them and their reachable compiler-generated helpers. -->
 <linker>
   <assembly fullname="StardewModdingAPI">
     <type fullname="StardewModdingAPI.Hosting.EmbeddedEntry">
       <method name="Run" />
     </type>
+    <type fullname="StardewModdingAPI.Hosting.HarmonyPlanRegistry" preserve="all" />
+    <type fullname="StardewModdingAPI.Hosting.HarmonyPatchPlanEntry" preserve="all" />
+    <type fullname="StardewModdingAPI.Hosting.HarmonyPatchKind" preserve="all" />
+    <type fullname="StardewModdingAPI.Hosting.HarmonyPatchStatus" preserve="all" />
+    <type fullname="StardewModdingAPI.Hosting.HarmonyRuntimePatchResult" preserve="all" />
   </assembly>
 </linker>

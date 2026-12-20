@@ -29,9 +29,16 @@
 #      BakedMods.dll (baked catalog + executable bootstrap), the no-JIT SMAPI
 #      assemblies + runtime dependency closure, the AOT-safe 0Harmony facade
 #      (when found/built) and every managed mod DLL;
-#   7. writes <bake>/bake.json (stardewmapi-nx.bake/1) with mods, plan/apply
+#   7. patches <bake>/aot-inputs/Newtonsoft.Json.dll with StardewMAPI.Nx.GamePatcher's
+#      disable-newtonsoft-dynamic-delegates pass (on by default; needs the built
+#      GamePatcher CLI; --no-patch-newtonsoft leaves the stock copy) so JSON
+#      serialization always selects LateBoundReflectionDelegateFactory /
+#      ReflectionValueProvider instead of RuntimeFeature-gated dynamic code;
+#      the report is <bake>/newtonsoft-patch.json (verified output, updated
+#      aotInputs file hash);
+#   8. writes <bake>/bake.json (stardewmapi-nx.bake/1) with mods, plan/apply
 #      counts, baking result, bootstrap info, files with SHA-256 and the
-#      aotInputs list/count.
+#      aotInputs list/count (plus newtonsoftPatch).
 #
 # The input game directory is never modified. <bake>/bake.json records
 # `aotGameDir`: the complete managed directory downstream AOT should use
@@ -61,6 +68,8 @@
 #   baking.log                         baking CLI stdout/stderr
 #   mods.json                          mod discovery record
 #   aot-inputs/*.dll                   extra managed AOT input directory
+#   newtonsoft-patch.json              GamePatcher apply report for the aot-inputs Newtonsoft pass
+#   newtonsoft-patch.log               GamePatcher apply stdout/stderr
 #   bake.json                          stage manifest (stardewmapi-nx.bake/1)
 #
 # Exit status:
@@ -113,6 +122,15 @@ Options:
   --patcher-cli PATH      Built StardewMAPI.Nx.Patcher.Cli.dll (default:
                           $STARDEWMAPI_NX_PATCHER_DLL, then
                           src/StardewMAPI.Nx.Patcher/Cli/bin/Release/net11.0/...)
+  --gamepatcher-dll PATH  Built StardewMAPI.Nx.GamePatcher.Cli.dll used for
+                          --patch-newtonsoft (default:
+                          $STARDEWMAPI_NX_GAMEPATCHER_DLL, then
+                          src/StardewMAPI.Nx.GamePatcher/Cli/bin/Release/...)
+  --patch-newtonsoft      Apply GamePatcher's disable-newtonsoft-dynamic-delegates
+                          pass to aot-inputs/Newtonsoft.Json.dll (default:
+                          on when the GamePatcher CLI is found). Requires the
+                          GamePatcher CLI (exit 3 when missing).
+  --no-patch-newtonsoft   Keep the staged Newtonsoft.Json.dll unpatched.
   --harmony-dll PATH      Explicit AOT-safe 0Harmony facade DLL (default:
                           $STARDEWMAPI_NX_HARMONY_DLL, then <smapi-dir>/0Harmony.dll,
                           then external/Switch-Smapi/upstream/SMAPI/src/0Harmony/bin/Release/0Harmony.dll)
@@ -153,6 +171,7 @@ Options:
 
 Environment:
   STARDEWMAPI_NX_BAKING_DLL, STARDEWMAPI_NX_PATCHER_DLL,
+  STARDEWMAPI_NX_GAMEPATCHER_DLL,
   STARDEWMAPI_NX_SMAPI_DLL, STARDEWMAPI_NX_SMAPI_DIR,
   STARDEWMAPI_NX_HARMONY_DLL, STARDEWMAPI_NX_SMAPI_INTERNAL_DIR,
   STARDEWMAPI_NX_BAKE_MONOGAME_DLL,
@@ -196,12 +215,15 @@ PATCH_PLAN=""
 OUTPUT_DIR=""
 BAKING_CLI=""
 PATCHER_CLI=""
+GAMEPATCHER_CLI=""
 HARMONY_DLL_ARG=""
 SMAPI_INTERNAL_DIR_ARG="${STARDEWMAPI_NX_SMAPI_INTERNAL_DIR:-}"
 DOTNET_BIN="${DOTNET:-dotnet}"
 VERSION_ARG=""
 NO_COMPILE=0
 MINIMAL_AOT_INPUTS=0
+PATCH_NEWTONSOFT=1
+PATCH_NEWTONSOFT_EXPLICIT=0
 BUILD_HARMONY=0
 DRY_RUN=0
 CLEAN=0
@@ -268,6 +290,15 @@ while [[ $# -gt 0 ]]; do
             PATCHER_CLI="$2"; shift 2 ;;
         --patcher-cli=*)
             PATCHER_CLI="${1#*=}"; shift ;;
+        --gamepatcher-dll)
+            [[ $# -ge 2 ]] || die "--gamepatcher-dll requires a path"
+            GAMEPATCHER_CLI="$2"; shift 2 ;;
+        --gamepatcher-dll=*)
+            GAMEPATCHER_CLI="${1#*=}"; shift ;;
+        --patch-newtonsoft)
+            PATCH_NEWTONSOFT=1; PATCH_NEWTONSOFT_EXPLICIT=1; shift ;;
+        --no-patch-newtonsoft)
+            PATCH_NEWTONSOFT=0; PATCH_NEWTONSOFT_EXPLICIT=1; shift ;;
         --harmony-dll)
             [[ $# -ge 2 ]] || die "--harmony-dll requires a path"
             HARMONY_DLL_ARG="$2"; shift 2 ;;
@@ -546,6 +577,61 @@ find_patcher_cli() {
     fi
     return 1
 }
+
+find_gamepatcher_cli() {
+    local explicit="$1"
+    if [[ -n "$explicit" ]]; then
+        abspath "$explicit"
+        return 0
+    fi
+    if [[ -n "${STARDEWMAPI_NX_GAMEPATCHER_DLL:-}" ]]; then
+        abspath "$STARDEWMAPI_NX_GAMEPATCHER_DLL"
+        return 0
+    fi
+    local cli_dir="$STARDEWMAPI_NX_REPO_ROOT/src/StardewMAPI.Nx.GamePatcher/Cli"
+    local candidates=(
+        "$cli_dir/bin/Release/net11.0/StardewMAPI.Nx.GamePatcher.Cli.dll"
+        "$cli_dir/bin/Release/net11.0/publish/StardewMAPI.Nx.GamePatcher.Cli.dll"
+        "$(toolchain_dir_for "$WORKDIR")/gamepatcher/StardewMAPI.Nx.GamePatcher.Cli.dll"
+    )
+    local candidate
+    for candidate in "${candidates[@]}"; do
+        if [[ -f "$candidate" ]]; then
+            abspath "$candidate"
+            return 0
+        fi
+    done
+    shopt -s nullglob
+    local globbed=(
+        "$cli_dir"/bin/Release/*/StardewMAPI.Nx.GamePatcher.Cli.dll
+        "$cli_dir"/bin/Release/*/publish/StardewMAPI.Nx.GamePatcher.Cli.dll
+        "$cli_dir"/bin/Debug/*/StardewMAPI.Nx.GamePatcher.Cli.dll
+        "$cli_dir"/bin/Debug/*/publish/StardewMAPI.Nx.GamePatcher.Cli.dll
+    )
+    shopt -u nullglob
+    if (( ${#globbed[@]} > 0 )); then
+        abspath "${globbed[0]}"
+        return 0
+    fi
+    return 1
+}
+
+# Optional: GamePatcher CLI for the aot-inputs Newtonsoft.Json pass (default on).
+RESOLVED_GAMEPATCHER=""
+if (( PATCH_NEWTONSOFT )); then
+    if RESOLVED_GAMEPATCHER="$(find_gamepatcher_cli "$GAMEPATCHER_CLI")" && [[ -f "$RESOLVED_GAMEPATCHER" ]]; then
+        :
+    else
+        RESOLVED_GAMEPATCHER=""
+        if (( PATCH_NEWTONSOFT_EXPLICIT )); then
+            error "GamePatcher CLI DLL not found; --patch-newtonsoft needs it."
+            log "Build it with: dotnet build src/StardewMAPI.Nx.GamePatcher/Cli/StardewMAPI.Nx.GamePatcher.Cli.csproj -c Release"
+            log "Or pass --gamepatcher-dll PATH / set STARDEWMAPI_NX_GAMEPATCHER_DLL."
+            missing_prereq "GamePatcher CLI DLL not found"
+        fi
+        warn "GamePatcher CLI DLL not found; aot-inputs/Newtonsoft.Json.dll will stay unpatched (build StardewMAPI.Nx.GamePatcher.Cli or pass --gamepatcher-dll / --no-patch-newtonsoft)."
+    fi
+fi
 
 if ! RESOLVED_BAKING_CLI="$(find_baking_cli "$BAKING_CLI")"; then
     error "Baking CLI DLL not found (stardewmapi-nx-baking); stage_bake needs it."
@@ -1323,6 +1409,11 @@ fi
 log "SMAPI dir: $SMAPI_DIR"
 log "SMAPI DLL: $SMAPI_DLL"
 log "Baking CLI: $RESOLVED_BAKING_CLI"
+if (( PATCH_NEWTONSOFT )); then
+    log "Newtonsoft patch: enabled (pass disable-newtonsoft-dynamic-delegates; GamePatcher CLI: ${RESOLVED_GAMEPATCHER:-not found})"
+else
+    log "Newtonsoft patch: disabled (--no-patch-newtonsoft)"
+fi
 if (( BUILD_HARMONY )); then
     log "Harmony facade: will build $HARMONY_PROJECT"
 elif [[ -n "$HARMONY_DLL" ]]; then
@@ -1373,6 +1464,16 @@ if (( DRY_RUN )); then
         _aot_mode="minimal, optional SMAPI dependencies excluded"
     fi
     log "dry-run: would collect AOT extra inputs in $OUTPUT_DIR/aot-inputs (mode: $_aot_mode; BakedMods.dll[ + SMAPI + dependencies, 0Harmony facade], ${#MOD_DLL_PATHS[@]} mod DLL(s))"
+    if (( PATCH_NEWTONSOFT )); then
+        if [[ -n "$RESOLVED_GAMEPATCHER" ]]; then
+            log "dry-run: would patch aot-inputs/Newtonsoft.Json.dll with GamePatcher:"
+            print_cmd "$DOTNET_BIN" "$RESOLVED_GAMEPATCHER" apply --game-dir "$OUTPUT_DIR/aot-inputs/Newtonsoft.Json.dll" --output-dir "$OUTPUT_DIR/.stage_bake-newtonsoft-out" --pass disable-newtonsoft-dynamic-delegates --json "$OUTPUT_DIR/newtonsoft-patch.json"
+        else
+            log "dry-run: GamePatcher CLI not found; aot-inputs/Newtonsoft.Json.dll would stay unpatched"
+        fi
+    else
+        log "dry-run: Newtonsoft patch disabled (--no-patch-newtonsoft); aot-inputs/Newtonsoft.Json.dll would stay as staged"
+    fi
     log "dry-run: baking emits BakedModBootstrap.g.cs + Switch host sources; BakedMods.dll is an Exe entry assembly (default_assembly = /BakedMods.dll)"
     log "dry-run: would stage SMAPI internal files into $OUTPUT_DIR/smapi-internal (config.json, metadata.json, blacklist.json, i18n/*.json -> sdmc:/stardew/smapi-internal)"
     log "dry-run: stage_link should set DEFAULT_ASSEMBLY=/BakedMods.dll (bake.json.bootstrap.defaultAssembly)"
@@ -1399,9 +1500,12 @@ rm -f \
     "$OUTPUT_DIR/baking-result.json" \
     "$OUTPUT_DIR/baking.log" \
     "$OUTPUT_DIR/harmony-build.log" \
+    "$OUTPUT_DIR/newtonsoft-patch.json" \
+    "$OUTPUT_DIR/newtonsoft-patch.log" \
     "$OUTPUT_DIR/mods.json" \
     "$OUTPUT_DIR/.stage_bake-smapi-internal.tsv" \
     "$OUTPUT_DIR/bake.json"
+rm -rf "$OUTPUT_DIR/.stage_bake-newtonsoft-out"
 mkdir -p "$OUTPUT_DIR"
 
 if ! run_mod_discovery "$OUTPUT_DIR/mods.json" >/dev/null; then
@@ -1718,6 +1822,147 @@ if (( BOOTSTRAP_ENABLED == 0 )); then
 fi
 
 # --- Step e: collect AOT extra inputs --------------------------------------
+NEWTONSOFT_PATCH_MODE="disabled"
+NEWTONSOFT_PATCH_STATUS=""
+NEWTONSOFT_PATCH_INPUT_SHA=""
+NEWTONSOFT_PATCH_OUTPUT_SHA=""
+NEWTONSOFT_PATCH_OUTPUT_BYTES=""
+NEWTONSOFT_PATCH_VERIFIED=""
+NEWTONSOFT_PATCH_REASON=""
+NEWTONSOFT_JSON_PASS="disable-newtonsoft-dynamic-delegates"
+
+apply_newtonsoft_patch() {
+    if (( PATCH_NEWTONSOFT == 0 )); then
+        NEWTONSOFT_PATCH_MODE="disabled"
+        NEWTONSOFT_PATCH_REASON="disabled by --no-patch-newtonsoft"
+        log "Newtonsoft patch: disabled (--no-patch-newtonsoft); aot-inputs/Newtonsoft.Json.dll stays as staged"
+        return 0
+    fi
+    if [[ ! -f "$AOT_INPUTS_DIR/Newtonsoft.Json.dll" ]]; then
+        NEWTONSOFT_PATCH_MODE="skipped"
+        NEWTONSOFT_PATCH_REASON="Newtonsoft.Json.dll is not in aot-inputs"
+        log "Newtonsoft patch: skipped (Newtonsoft.Json.dll is not in aot-inputs)"
+        return 0
+    fi
+    if [[ -z "$RESOLVED_GAMEPATCHER" ]]; then
+        NEWTONSOFT_PATCH_MODE="skipped"
+        NEWTONSOFT_PATCH_REASON="GamePatcher CLI not found"
+        warn "GamePatcher CLI not found; leaving aot-inputs/Newtonsoft.Json.dll unpatched"
+        return 0
+    fi
+
+    local report="$OUTPUT_DIR/newtonsoft-patch.json"
+    local patch_log="$OUTPUT_DIR/newtonsoft-patch.log"
+    local outdir="$OUTPUT_DIR/.stage_bake-newtonsoft-out"
+    rm -rf "$outdir" "$report" "$patch_log"
+    mkdir -p "$outdir"
+    local input_sha
+    input_sha="$(sha256 "$AOT_INPUTS_DIR/Newtonsoft.Json.dll")"
+    NEWTONSOFT_PATCH_INPUT_SHA="$input_sha"
+    local patch_cmd=(
+        "$DOTNET_BIN" "$RESOLVED_GAMEPATCHER" apply
+        --game-dir "$AOT_INPUTS_DIR/Newtonsoft.Json.dll"
+        --output-dir "$outdir"
+        --pass "$NEWTONSOFT_JSON_PASS"
+        --json "$report"
+    )
+    log "Patching aot-inputs/Newtonsoft.Json.dll with GamePatcher ($NEWTONSOFT_JSON_PASS)..."
+    local patch_status
+    set +e
+    DOTNET_NOLOGO=1 DOTNET_CLI_TELEMETRY_OPTOUT=1 "${patch_cmd[@]}" >"$patch_log" 2>&1
+    patch_status=$?
+    set -e
+    if (( patch_status != 0 )); then
+        error "GamePatcher Newtonsoft apply failed (exit $patch_status, log: $patch_log, report: $report)"
+        tail -n 25 "$patch_log" >&2 || true
+        exit 1
+    fi
+
+    local parsed
+    parsed="$(python3 - "$report" "$outdir/Newtonsoft.Json.dll" "$NEWTONSOFT_JSON_PASS" <<'PY'
+import hashlib
+import json
+import os
+import sys
+
+report_path, out_path, pass_id = sys.argv[1], sys.argv[2], sys.argv[3]
+try:
+    with open(report_path, "r", encoding="utf-8-sig") as handle:
+        report = json.load(handle)
+except Exception as exc:  # noqa: BLE001
+    print("ERROR\tinvalid report JSON: %s" % exc)
+    sys.exit(0)
+errors = report.get("errors") or []
+if errors:
+    print("ERROR\t" + "; ".join(str(item) for item in errors))
+    sys.exit(0)
+passes = [p for p in (report.get("passes") or []) if isinstance(p, dict) and p.get("id") == pass_id]
+if not passes:
+    print("ERROR\tpass %s is not in the GamePatcher report" % pass_id)
+    sys.exit(0)
+result = passes[0]
+status = str(result.get("status") or "")
+output = report.get("output") or {}
+verified = bool(output.get("verified"))
+if status not in ("Applied", "Skipped"):
+    print("ERROR\tpass status %s: %s" % (status, result.get("reason") or ""))
+    sys.exit(0)
+if status == "Applied" and not (result.get("changes") or []):
+    print("ERROR\tpass reported Applied with no changes")
+    sys.exit(0)
+if not verified or not os.path.isfile(out_path):
+    print("ERROR\tGamePatcher output missing or not verified (verified=%s, exists=%s)" % (verified, os.path.isfile(out_path)))
+    sys.exit(0)
+with open(out_path, "rb") as handle:
+    data = handle.read()
+digest = hashlib.sha256(data).hexdigest()
+want = str(output.get("sha256") or "")
+if want and want.lower() != digest:
+    print("ERROR\toutput SHA-256 %s does not match report %s" % (digest, want))
+    sys.exit(0)
+print("OK\t%s\t%s\t%d\t%s" % (status, digest, len(data), "1" if verified else "0"))
+PY
+)"
+    if [[ "$parsed" != OK$'\t'* ]]; then
+        error "Newtonsoft patch verification failed: ${parsed#ERROR$'\t'}"
+        log "Report: $report; log: $patch_log"
+        exit 1
+    fi
+    local _tag pstatus psha pbytes pverified
+    IFS=$'\t' read -r _tag pstatus psha pbytes pverified <<< "$parsed"
+    local staged="$AOT_INPUTS_DIR/.Newtonsoft.Json.dll.tmp"
+    cp -f "$outdir/Newtonsoft.Json.dll" "$staged"
+    if [[ "$(sha256 "$staged")" != "$psha" ]]; then
+        rm -f "$staged"
+        error "patched Newtonsoft.Json.dll copy hash mismatch"
+        exit 1
+    fi
+    mv -f "$staged" "$AOT_INPUTS_DIR/Newtonsoft.Json.dll"
+    rm -rf "$outdir"
+
+    NEWTONSOFT_PATCH_STATUS="$pstatus"
+    NEWTONSOFT_PATCH_OUTPUT_SHA="$psha"
+    NEWTONSOFT_PATCH_OUTPUT_BYTES="$pbytes"
+    NEWTONSOFT_PATCH_VERIFIED="$pverified"
+    if [[ "$pstatus" == "Applied" ]]; then
+        NEWTONSOFT_PATCH_MODE="applied"
+        NEWTONSOFT_PATCH_REASON=""
+    else
+        NEWTONSOFT_PATCH_MODE="already-patched"
+        NEWTONSOFT_PATCH_REASON="pass status $pstatus"
+    fi
+
+    # Keep bake.json's aotInputs entry in sync with the patched file.
+    local _i _name _role _kind _src _bytes _sha
+    for _i in "${!AOT_TSV_LINES[@]}"; do
+        IFS=$'\x1f' read -r _name _role _kind _src _bytes _sha <<< "${AOT_TSV_LINES[$_i]}"
+        if [[ "$_name" == "Newtonsoft.Json.dll" ]]; then
+            AOT_TSV_LINES[$_i]="$_name"$'\x1f'"$_role"$'\x1f'"$_kind"$'\x1f'"$_src"$'\x1f'"$NEWTONSOFT_PATCH_OUTPUT_BYTES"$'\x1f'"$NEWTONSOFT_PATCH_OUTPUT_SHA"
+        fi
+    done
+    log "Newtonsoft patch: $pstatus, verified=$pverified, $pbytes B, sha256 ${psha:0:12}... (input ${input_sha:0:12}...)"
+}
+
 AOT_INPUTS_DIR="$OUTPUT_DIR/aot-inputs"
 mkdir -p "$AOT_INPUTS_DIR"
 declare -A AOT_BY_LOWER=()
@@ -1821,6 +2066,8 @@ if (( ${#AOT_TSV_LINES[@]} == 0 )); then
     warn "no AOT extra inputs were collected in $AOT_INPUTS_DIR"
 fi
 
+apply_newtonsoft_patch
+
 # Write temporary TSVs for the manifest writer (removed after bake.json).
 AOT_TSV_TMP="$OUTPUT_DIR/.stage_bake-aot-inputs.tsv"
 AOT_SKIPPED_TMP="$OUTPUT_DIR/.stage_bake-aot-skipped.tsv"
@@ -1913,6 +2160,15 @@ for _dep in "${AOT_EXCLUDED_OPTIONAL[@]}"; do
     fi
 done
 export BAKE_AOT_EXCLUDED_OPTIONAL
+export BAKE_GAMEPATCHER_CLI="${RESOLVED_GAMEPATCHER:-}"
+export BAKE_NS_PATCH_MODE="$NEWTONSOFT_PATCH_MODE"
+export BAKE_NS_PATCH_STATUS="$NEWTONSOFT_PATCH_STATUS"
+export BAKE_NS_PATCH_REASON="$NEWTONSOFT_PATCH_REASON"
+export BAKE_NS_PATCH_INPUT_SHA="$NEWTONSOFT_PATCH_INPUT_SHA"
+export BAKE_NS_PATCH_OUTPUT_SHA="$NEWTONSOFT_PATCH_OUTPUT_SHA"
+export BAKE_NS_PATCH_OUTPUT_BYTES="$NEWTONSOFT_PATCH_OUTPUT_BYTES"
+export BAKE_NS_PATCH_VERIFIED="$NEWTONSOFT_PATCH_VERIFIED"
+export BAKE_NS_PATCH_PASS="$NEWTONSOFT_JSON_PASS"
 export BAKE_MODS_JSON="$OUTPUT_DIR/mods.json"
 
 log "Writing $OUTPUT_DIR/bake.json"
@@ -2213,6 +2469,23 @@ aot_inputs = {
     },
 }
 
+# Newtonsoft dynamic-delegate patch applied to aot-inputs/Newtonsoft.Json.dll
+ns_patch_report_path = os.path.join(out_dir, "newtonsoft-patch.json")
+ns_patch_log_path = os.path.join(out_dir, "newtonsoft-patch.log")
+newtonsoft_patch = {
+    "pass": env("BAKE_NS_PATCH_PASS"),
+    "mode": env("BAKE_NS_PATCH_MODE", "disabled"),
+    "status": opt(env("BAKE_NS_PATCH_STATUS")),
+    "reason": opt(env("BAKE_NS_PATCH_REASON")),
+    "gamePatcherCli": opt(env("BAKE_GAMEPATCHER_CLI")),
+    "inputSha256": opt(env("BAKE_NS_PATCH_INPUT_SHA")),
+    "outputSha256": opt(env("BAKE_NS_PATCH_OUTPUT_SHA")),
+    "outputBytes": as_int(env("BAKE_NS_PATCH_OUTPUT_BYTES"), None) if env("BAKE_NS_PATCH_OUTPUT_BYTES") else None,
+    "verified": (env("BAKE_NS_PATCH_VERIFIED") == "1") if env("BAKE_NS_PATCH_VERIFIED") else None,
+    "report": "newtonsoft-patch.json" if os.path.isfile(ns_patch_report_path) else None,
+    "log": "newtonsoft-patch.log" if os.path.isfile(ns_patch_log_path) else None,
+}
+
 # bootstrap
 bootstrap_enabled = env("BAKE_BOOTSTRAP_ENABLED") == "1"
 bootstrap_host_sources = [item for item in env("BAKE_BOOTSTRAP_HOST_SOURCES").split(",") if item]
@@ -2316,6 +2589,12 @@ if env("BAKE_BAKING_MODE") == "generate-only":
     notes.append("Baking ran with --no-compile: BakedMods.dll (the executable bootstrap entry assembly) was not built and is absent from aot-inputs/.")
 if env("BAKE_AOT_MODE") == "minimal":
     notes.append("aot-inputs mode is minimal (--minimal-aot-inputs): optional SMAPI dependencies excluded from aot-inputs: %s. Use with scripts/stage_aot.sh --extra-library-trim to fit the CALL26 .text budget (see docs/research/mods-link-budget.md)." % (", ".join(item for item in env("BAKE_AOT_EXCLUDED_OPTIONAL").splitlines() if item) or "(none present)"))
+if env("BAKE_NS_PATCH_MODE") == "applied":
+    notes.append("aot-inputs/Newtonsoft.Json.dll is patched with GamePatcher pass %s (verified output, SHA-256 %s): JSON serialization always uses LateBoundReflectionDelegateFactory/ReflectionValueProvider and does not depend on RuntimeFeature.IsDynamicCodeCompiled." % (env("BAKE_NS_PATCH_PASS"), env("BAKE_NS_PATCH_OUTPUT_SHA")))
+elif env("BAKE_NS_PATCH_MODE") == "skipped":
+    notes.append("aot-inputs/Newtonsoft.Json.dll was left unpatched: %s. Apply GamePatcher pass %s before AOT if the runtime-flag dependency must not be relied on." % (env("BAKE_NS_PATCH_REASON") or "unknown reason", env("BAKE_NS_PATCH_PASS")))
+elif env("BAKE_NS_PATCH_MODE") == "disabled":
+    notes.append("aot-inputs/Newtonsoft.Json.dll was left unpatched (--no-patch-newtonsoft).")
 if env("BAKE_SMAPI_INTERNAL_STATUS") != "staged":
     notes.append("smapi-internal staging is '%s': copy smapi-internal/ to sdmc:/stardew/smapi-internal; missing config.json falls back to no-JIT defaults, missing i18n logs a warning." % env("BAKE_SMAPI_INTERNAL_STATUS", "missing"))
 
@@ -2357,6 +2636,7 @@ manifest = {
         "dotnet": env("BAKE_DOTNET"),
         "bakingCli": env("BAKE_BAKING_CLI"),
         "patcherCli": opt(env("BAKE_PATCHER_CLI")),
+        "gamePatcherCli": opt(env("BAKE_GAMEPATCHER_CLI")),
         "smapi": smapi_info,
         "monogame": monogame_info,
     },
@@ -2369,6 +2649,7 @@ manifest = {
     "patchApplication": patch_application,
     "baking": baking,
     "bootstrap": bootstrap,
+    "newtonsoftPatch": newtonsoft_patch,
     "aotInputs": aot_inputs,
     "files": files,
     "notes": notes,
@@ -2394,6 +2675,7 @@ log "patch application: mode=$APPLY_MODE ran=$APPLIER_RAN patchedGameDiffers=$PA
 log "baking: mode=$BAKING_MODE catalog=$CATALOG_DIR${BAKED_MODS_REL:+ assembly=$BAKED_MODS_REL}"
 log "bootstrap: entry=${BOOTSTRAP_ENTRY_TYPE:-BakedModBootstrap}::${BOOTSTRAP_ENTRY_POINT:-Main} default_assembly=$BOOTSTRAP_DEFAULT_ASSEMBLY"
 log "smapi-internal: $OUTPUT_DIR/smapi-internal (status=$SMAPI_INTERNAL_STATUS) -> copy to sdmc:/stardew/smapi-internal"
+log "newtonsoft patch: mode=$NEWTONSOFT_PATCH_MODE status=${NEWTONSOFT_PATCH_STATUS:-none} verified=${NEWTONSOFT_PATCH_VERIFIED:-none}${NEWTONSOFT_PATCH_OUTPUT_SHA:+ sha256=${NEWTONSOFT_PATCH_OUTPUT_SHA}}"
 log "aot inputs: ${#AOT_TSV_LINES[@]} file(s) in $AOT_INPUTS_DIR (mode=${BAKE_AOT_MODE}, $(dir_byte_count "$AOT_INPUTS_DIR") B)"
 if (( PATCHED_GAME_DIFFERS )); then
     log "  next stage_aot: --extra-assemblies-dir $AOT_INPUTS_DIR --game-dir $AOT_GAME_DIR"

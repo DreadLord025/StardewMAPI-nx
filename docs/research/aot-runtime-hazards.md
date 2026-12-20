@@ -775,3 +775,197 @@ ever enabled; 23 skipped AOT targets in `Stardew Valley.dll` (798 total) whose i
 | Source (read-only) | `external\Switch-Smapi\upstream\SMAPI\src\0Harmony\HarmonyRuntimeBridge.cs` (`HarmonyPlanReflectionFallback`), `HarmonyRuntimePatcher.cs`; `src\StardewMAPI.Nx.GamePatcher\GamePatchCatalog.cs`; `scripts\aot-trim\mod-extras-{roots.xml,substitutions.xml,library.txt}`; `scripts\stage_aot.sh`, `scripts\stage_bake.sh` |
 
 No commit/push; the only repository file created is this document.
+
+---
+
+## 9. Mitigation addendum (2026-12-20): Harmony keep, Newtonsoft patch, ContentReaders extras AOT
+
+Status: **three of the SS0.7 / SS5.4 / SS5.6 mitigation gaps are closed and verified end-to-end with
+a real ILLink + AOT + link + NeXium boot run**; the save-XML and gameplay-delegate risks remain as
+listed in SS7. Scope: `scripts/aot-trim/mod-extras-roots.xml`, `scripts/stage_bake.sh`,
+`scripts/stage_aot.sh` (docs/notes only), `scripts/README.md`, `docs/research/mods-link-budget.md`
+(SS7), this addendum. Scratch: `C:\Users\DreadLord\AppData\Local\Temp\opencode\hazard-fix\`. No
+`src/` changes; no commit/push.
+
+### 9.1 Harmony bridge: kept by descriptor (descriptor-only fix)
+
+`scripts/aot-trim/mod-extras-roots.xml` now contains, next to the `EmbeddedEntry.Run` root, ILLink
+`preserve="all"` entries for:
+
+- `StardewModdingAPI.Hosting.HarmonyPlanRegistry`
+- `StardewModdingAPI.Hosting.HarmonyPatchPlanEntry`
+- `StardewModdingAPI.Hosting.HarmonyPatchKind`
+- `StardewModdingAPI.Hosting.HarmonyPatchStatus`
+- `StardewModdingAPI.Hosting.HarmonyRuntimePatchResult`
+
+Why these five (checked against the real no-JIT `StardewModdingAPI.dll`, SHA-256 `a82cce6e…`, and
+the `0Harmony.dll` facade IL, not only the C# source):
+
+- **`0Harmony.dll` `HarmonyLib.HarmonyPlanReflectionFallback`** resolves
+  `StardewModdingAPI.Hosting.HarmonyPlanRegistry` via `Type.GetType(name + ", StardewModdingAPI")`,
+  enumerates `Type.GetMethods(Public|Static)` for `CheckRuntimePatch` (3+ parameters),
+  `GetProperty("Entries", Public|Static)`, `Assembly.GetType("...HarmonyPatchStatus")` +
+  `Enum.Parse(..., "Applied")`, and reads public instance properties/fields `EffectiveOwner`,
+  `Owner`, `ModId`, `Status` on each entry. `CheckPatch` parses the `kind` string into
+  `HarmonyPatchKind` (`Enum.Parse(parameters[2].ParameterType, kind, ignoreCase: true)`) and
+  converts the `HarmonyRuntimePatchResult` return value to `int` (`AlreadyApplied=0`, `Skipped=1`,
+  `Unsupported=2`, `NotPlanned=3`).
+- **Newtonsoft deserialization in `HarmonyPlanRegistry.LoadFromJson`**
+  (`JsonConvert.DeserializeObject<List<HarmonyPatchPlanEntry>>(json, JsonSettings)`) constructs
+  `HarmonyPatchPlanEntry` via its parameterless ctor and sets the 13 init properties (`ModId`,
+  `Owner`, `Target`, `TargetAssembly`, `Kind`, `PatchMethod`, `Priority`, `Before`, `After`,
+  `Category`, `Discovery`, `Status`, `Reason`) and needs `HarmonyPatchKind`/`HarmonyPatchStatus`
+  names (including the `StringEnumConverter` string forms); `Before`/`After` are typed
+  `IReadOnlyList<string>` and round-trip as JSON arrays.
+- **`HarmonyRuntimeIntegration.ConfigureBridge`** (current source
+  `src/SMAPI/Hosting/HarmonyRuntimeIntegration.cs`, `#if SMAPI_NO_JIT`): **not present in the
+  shipped no-JIT `StardewModdingAPI.dll` used by this build** (the input's `StardewModdingAPI.Hosting`
+  types are only the five kept types + `<>c`; no `HarmonyRuntimeIntegration` type exists in the
+  input or the 81-module trimmed DLL). It was added to the
+  source after that SMAPI build. If a rebuilt SMAPI contains it, `EmbeddedEntry.Run` calls it
+  statically so ILLink keeps it, and its static calls (`Enum.TryParse<HarmonyPatchKind>`,
+  `HarmonyPlanRegistry.CheckRuntimePatch`, `HarmonyPlanRegistry.Entries`, `entry.Status`,
+  `entry.EffectiveOwner`, `entry.ModId`, `HarmonyPatchStatus`) are all satisfied by the same five
+  kept types. This addendum did not rebuild SMAPI to test that variant.
+
+Trimmed-member check on the actual 82-module run (`work/build/aot/trimmed/StardewModdingAPI.dll`,
+648,192 B vs 642,048 B before; ILLink warnings unchanged at 206, errors 0; SMAPI AOT `.text`
+4,779,968 B, +17,680 B):
+
+- `HarmonyPlanRegistry`: `get_Entries`, `get_CountApplied`, `get_CountUnsupported`,
+  `get_CountSkipped`, `Reset`, `TryGetEntry(..., out HarmonyPatchPlanEntry, string)`,
+  `CheckRuntimePatch(string, string, HarmonyPatchKind, string)` (plus `SetDiagnosticSink`, `Load`,
+  `LoadFromJson`, `GetSummary`, `WriteDiagnostic`, `.cctor`, fields) and the compiler helpers
+  `HarmonyPlanRegistry/<>c` (new lambdas `<get_CountApplied>b__8_0`, `<get_CountUnsupported>b__10_0`,
+  `<get_CountSkipped>b__12_0`, `<TryGetEntry>b__17_2`) and `<>c__DisplayClass17_0`;
+- `HarmonyPatchPlanEntry`: all 14 properties (`get_`/`set_`, 13 `init` setters with
+  `modreq(IsExternalInit)`), parameterless ctor and copy ctor, `<Clone>$`, `Equals`, `GetHashCode`,
+  `ToString`, `PrintMembers`, `op_Equality`/`op_Inequality`, `get_EffectiveOwner`, backing fields;
+- `HarmonyPatchKind` (Prefix, Postfix, Transpiler, Finalizer), `HarmonyPatchStatus` (Applied,
+  Skipped, Unsupported), `HarmonyRuntimePatchResult` (AlreadyApplied, Skipped, Unsupported,
+  NotPlanned) with `value__` and all literal fields.
+
+`0Harmony.dll` is still dropped when no mod root references it (the 82-module set; NPCMapLocations
+has no Harmony usage). An ILLink-only test adding a synthetic `SyntheticHarmonyMod.dll` root
+referencing `HarmonyLib.Harmony`/`PatchAll` produced 83 DLLs including `0Harmony.dll` (18,040,832 B
+total, 219 warnings, 0 errors) with `HarmonyRuntimeBridge` (`CheckPatch`, `CheckPatchCore`,
+`Report`) and `HarmonyPlanReflectionFallback` (`CheckPatch`, `GetCheckRuntimePatchMethod`,
+`FindRegistryType`) kept.
+
+Behavioural probe (desktop .NET 11, loading the **trimmed** `StardewModdingAPI.dll`, the **patched**
+`Newtonsoft.Json.dll` and `0Harmony.dll`): `HarmonyPlanRegistry.LoadFromJson` on a 2-entry plan
+(Applied prefix, Skipped postfix with `Before`/`After` arrays) produced 2 entries, summary
+"Pre-applied 1 Harmony patch from 1 mod; 1 skipped.", no diagnostic; `CheckRuntimePatch` returned
+`AlreadyApplied` for the applied prefix and `NotPlanned` for missing kind/unknown targets;
+`TryGetEntry` returned the entry; the 0Harmony `HarmonyRuntimeBridge.CheckPatchCore` reflection
+fallback returned 0 (`AlreadyApplied`) / 1 (`Skipped`) / 3 (`NotPlanned`) for plan-hit /
+skipped-owner / unknown requests with `usedBridge=false`, and `HasAnyPatchesCore` returned
+true/false for known/unknown owners. (The reflection fallback is the path in this binary, because
+the shipped SMAPI has no `HarmonyRuntimeIntegration`; the 0Harmony bridge static `CheckPatch`
+property stayed null as expected.)
+
+### 9.2 Newtonsoft dynamic delegates: patched in `stage_bake.sh`
+
+`stage_bake.sh` now applies GamePatcher's `disable-newtonsoft-dynamic-delegates` pass to
+`<bake>/aot-inputs/Newtonsoft.Json.dll` **by default when the GamePatcher CLI is found**
+(`--patch-newtonsoft` / `--no-patch-newtonsoft` / `--gamepatcher-dll PATH` /
+`STARDEWMAPI_NX_GAMEPATCHER_DLL`; missing CLI warns and records `mode: "skipped"`, explicit
+`--patch-newtonsoft` exits 3). The pass runs single-file with
+`StardewMAPI.Nx.GamePatcher.Cli apply --game-dir <bake>/aot-inputs/Newtonsoft.Json.dll --output-dir
+<bake>/.stage_bake-newtonsoft-out --pass disable-newtonsoft-dynamic-delegates --json
+<bake>/newtonsoft-patch.json`; the staged file is replaced only after the report has the pass
+`Applied` (5 edits) or `Skipped`, `output.verified: true` and a matching output SHA-256; the
+`aotInputs` file entry is updated and `newtonsoftPatch` is recorded in `bake.json`
+(`mode: "applied"`, `status: "Applied"`, `inputSha256 a28c251d…e05b`, `outputSha256 84608be2…7ae1`,
+`outputBytes 708096`, `verified: true`).
+
+Verification:
+
+- Real SMAPI `Newtonsoft.Json.dll` (13.0.4, net6.0, 723,368 B `a28c251d…e05b`): GamePatcher CLI
+  reported `[Applied] disable-newtonsoft-dynamic-delegates: 5 edit(s)` and `verified=True`; output
+  708,096 B SHA-256 `84608be2…7ae1` (MVID unchanged `00b3a5ef…`). Edits:
+  `JsonTypeReflector.get_ReflectionDelegateFactory` → `LateBoundReflectionDelegateFactory.Instance`;
+  `JsonTypeReflector.get_DynamicCodeGeneration` → `return false`; `DefaultContractResolver.CreateMemberValueProvider`
+  → `new ReflectionValueProvider`; `ExpressionValueProvider.GetValue/SetValue` →
+  `LateBoundReflectionDelegateFactory.Instance`.
+- Runtime probe with the patched DLL: `JsonConvert.DeserializeObject<Dictionary<string,int>>`
+  `{"a":1}` OK, POCO round-trip `{"Name":"n","Count":7}` OK, plus the plan deserialization in
+  SS9.1 — i.e. the patched build works with the no-JIT SMAPI path; the selection no longer depends
+  on `RuntimeFeature.IsDynamicCodeCompiled` (net6.0 `get_DynamicCodeGeneration` now unconditionally
+  false, the old flag read removed from the default path).
+- Trim/AOT effect: ILLink trimmed `Newtonsoft.Json.dll` 351,232 → 345,600 B; compiled 6,947/6,947
+  (was 6,984/6,984); AOT `.text` 2,527,760 → 2,511,984 B (−15,776 B). `mod-extras-substitutions.xml`
+  is unchanged (DataSet/XML/dynamic converters still stubbed; `BinaryConverter` intact).
+- Note: the GamePatcher CLI binary used from `src/StardewMAPI.Nx.GamePatcher/Cli/bin/Release/net11.0`
+  was the build current at run time (it lists 12 passes including the other agent's
+  `add-item-should-serialize-overrides`); `src/StardewMAPI.Nx.GamePatcher/*` was not modified or
+  rebuilt here. A future rebuild without this pass would make `stage_bake.sh` fail with the report
+  error (exit 1) rather than silently staging stock.
+
+### 9.3 ContentReaders in the mod extras AOT + budget + boot
+
+No script change was required for `ContentReaders.dll`: with the bringup-v5 10-pass
+`patch/game/managed` directory (contains `ContentReaders.dll` 176,640 B `f5387c8f…2022` and the
+pass-10 `Stardew Valley.dll` 5,390,848 B `013d50cf…7592`), `stage_aot.sh
+--extra-library-trim` selected **23 staged roots** (15 game roots incl. `ContentReaders.dll` + 8
+extras: 2 `-a` roots `BakedMods.dll`, `NPCMapLocations.dll`; 6 reference libraries) and produced
+**82 trimmed DLLs / 17,540,096 B / 206 warnings / 0 errors**; `trimRoots` marks
+`ContentReaders.dll` `root: true`. `stage_bake.sh`'s default `--game-dir` is `<patch>/game/managed`
+and the CLI orchestrator's `stage_aot.sh --game-dir <patch>/game/managed` includes it as well.
+
+- AOT: **82/82 modules, 285,732/286,530 methods** (798 skipped), objects 455,804,688 B,
+  **`.text` 122,776,960 B** (previous 81-module set: 121,296,128 B; +1,480,832 B = +ContentReaders
+  1,478,448 B − Newtonsoft 15,776 + SMAPI 17,680 + BakedMods 928 + Stardew Valley 16 − CoreLib 464).
+  `ContentReaders.dll` 3,739/3,739 compiled, 1,478,448 B `.text`; `StardewModdingAPI.dll`
+  12,886/12,888 (2 skipped; was 12,842/12,844), 4,779,968 B `.text`; `Newtonsoft.Json.dll`
+  6,947/6,947, 2,511,984 B; `Stardew Valley.dll` 46,423/46,446 (23 skipped, unchanged);
+  `BakedMods.dll` 2,766/2,766, 1,138,088 B (re-baked by current built baking CLI, 27,648 B
+  `adb16cc1…0715` vs 26,624 B in the earlier snapshot). 82/82 MVID + SHA-256 matched to RomFS.
+- Link (stock GNU ld hooks, `stage_link.sh`, `DEFAULT_ASSEMBLY=/BakedMods.dll`, overlay
+  `aot_config.ini` pins `/Stardew Valley.dll`): exit 0; `StardewMAPI-nx.nro` **268,237,676 B**
+  SHA-256 `147a40dad7ea54bc7e362b2883a9f48fb19abf7b330398e046836891fa18511e`; ELF 427,131,128 B
+  `d2c01c96…8a30`; map 17,541,854 B `1c2452e7…7e89`; `nm -u` 0; 82 module symbols; RomFS 84 files /
+  49,435,671 B. ELF `.text` 133,518,480 B (`0x7f55490`), `.mono_aot_method_tables` 1,229,324 B
+  (`0x12c20c`) at `0x7f58d00` ending `0x8084f0c` (nominal `0x8000000` boundary exceeded by
+  544,524 B). **CALL26 check:** decoding the BL-encoded words in `.mono_aot_method_tables`
+  (307,300 words; the section also holds non-call data words, so this is an upper bound) gives a
+  max displacement of **132,839,568 B (126.686 MiB)** (first table entry `0x7f58d00` → `0xa9470`,
+  the first AOT method; the native launcher `.text` prefix is 693,360 B), so the real margin is
+  at least **1,378,156 B (1.31 MiB)** below the ±128 MiB BL limit, and GNU ld's exit 0 confirms
+  0 out-of-range `R_AARCH64_CALL26` relocations. The naive `0x8000000 - tables_end` metric is
+  negative because it assumes a method target at address 0; the first AOT method sits at `0xa9470`.
+- Boot (patched NeXium `nexium-patched-dynarmic.exe`, 1632+1632 MB heap, isolated data root with
+  the 3,561-file Content tree, stale `<root>/NRO/*.nro` deleted, 60 s): NRO image size
+  `0xd57f000` (223,866,880 B) fits the 256 MiB code region; `presented=300 … 1800` steady at 60 Hz;
+  **83 Content opens** (Data/Objects, BigCraftables, Crops, Characters, Pants, XACT, …); **0 error
+  lines**; no `ErrorLogs/`; no AOT mismatch/trampoline abort.
+
+### 9.4 Remaining risks / follow-ups
+
+1. **Save XML graphs (`Serialize<Farmer>` / `Deserialize<Farmer>`, `Deserialize<SaveGame>`,
+   title-screen `LoadGameMenu`) are untouched here** — the xml-save agent is still editing
+   GamePatcher (pass `add-item-should-serialize-overrides` + `patch-bcl` for the .NET 9 reflection
+   writer); SS7 risks #1–#3 stand until that lands and a save/load hardware run passes.
+2. **Gameplay `Delegate.CreateDelegate` registries** (`TokenParser`, `GameStateQuery`, `Event`,
+   `ItemQueryResolver`, `TriggerActionManager`) remain untested on hardware (SS7 #4–#6); nothing in
+   this mitigation changes them.
+3. **Budget is tight:** the 82-module NRO (268,237,676 B) is only **197,780 B (0.19 MiB)** under
+   NeXium 0.1.0's fixed 268,435,456 B NRO loader region, and the measured CALL26 headroom is
+   **1.31 MiB**. Adding another module/mod will need lower default trampoline pools
+   (`AOT_TRAMPOLINE_OPTIONS`/defaults; ~4.4 MB of `.text` is in the extra default pools per
+   `mods-link-budget.md` SS1) or further trimming. Only the patched NeXium binary was booted here;
+   stock NeXium was not re-tested (file size is under its cap).
+4. **CLI orchestrator flags:** `src/StardewMAPI.Nx.Cli/BuildOrchestrator.cs` (out of scope) still
+   invokes `stage_bake.sh` without `--minimal-aot-inputs` and `stage_aot.sh` without
+   `--extra-library-trim`, so that path stages the full extras closure rather than the 82-module
+   set; its `stage_aot` command does pass `--game-dir <patch>/game/managed` (ContentReaders
+   included) and `stage_bake.sh` now patches Newtonsoft by default there.
+5. **Other trimmed SMAPI/Newtonsoft exposures unchanged:** `TMXTile` is still a reference library
+   with `TMXParser`/`TMXTileset` IL2026 warnings (TMX mods only); Newtonsoft `DataSet`/XML/dynamic
+   converters are still stubbed; `GeneratedApiProxyRuntime.InvokeMethod` `MakeGenericMethod` for
+   generic proxied API calls remains latent (unreachable with current mods); `0Harmony.dll` is
+   only kept when a mod root references it; `HarmonyRuntimeIntegration` (source-only in this
+   binary) was not built/tested.
+6. **The Harmony keep is descriptor-only and reflection-visible:** if SMAPI renames/removes any of
+   the five types or their members, `mod-extras-roots.xml` must be updated; ILLink may then warn
+   IL2008/IL2075 (this run: 206 warnings, the same set as the 81-module run, 0 errors).

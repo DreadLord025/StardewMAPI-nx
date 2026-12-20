@@ -378,3 +378,86 @@ If the project ever wants the full 105-module AOT linked, the changes would be:
   Repository changes: `scripts/stage_aot.sh`, `scripts/stage_bake.sh`,
   `scripts/aot-trim/{mod-extras-roots.xml,mod-extras-substitutions.xml,mod-extras-library.txt}`,
   `scripts/README.md`, `docs/research/mods-link-budget.md`, `docs/research/mod-bake-stage.md`.
+
+---
+
+## 7. Mitigation re-stage (2026-12-20): ContentReaders + Harmony keep + patched Newtonsoft
+
+Status: **verified end-to-end (ILLink → AOT → link → NeXium boot).** Follow-up to
+`docs/research/aot-runtime-hazards.md` (SS1.4 snapshot caveat, SS5.4 Harmony trim finding, SS5.6
+Newtonsoft gap). Scratch: `C:\Users\DreadLord\AppData\Local\Temp\opencode\hazard-fix\` (`work/`,
+`inputs/` copied from `bringup-v5/inputs`, `nexium-data/` copied from `mod-link/nexium-data`,
+`illink-test/`, `probe/`, `boot/`).
+
+### 7.1 What changed
+
+- **`scripts/aot-trim/mod-extras-roots.xml`** — the `EmbeddedEntry.Run` root descriptor now also
+  keeps (`preserve="all"`) the five reflection-only Harmony plan bridge types:
+  `StardewModdingAPI.Hosting.HarmonyPlanRegistry`, `HarmonyPatchPlanEntry`, `HarmonyPatchKind`,
+  `HarmonyPatchStatus`, `HarmonyRuntimePatchResult`. Descriptor-only fix: no SMAPI source or
+  `stage_aot.sh` flag change. Trimmed `StardewModdingAPI.dll` grows 642,048 → 648,192 B and keeps
+  `Entries`, `CountApplied/CountUnsupported/CountSkipped`, `Reset`, `TryGetEntry`,
+  `CheckRuntimePatch`, the `<>c__DisplayClass17_0` closure, all 13 `HarmonyPatchPlanEntry` init
+  setters + `get_EffectiveOwner`/`Target`/`PatchMethod`/`Kind` etc. + parameterless/copy ctors +
+  record members, and the full enum fields. ILLink warnings stay 206, errors 0; SMAPI AOT `.text`
+  +17,680 B (4,762,288 → 4,779,968 B, compiled 12,886/12,888).
+- **`scripts/stage_bake.sh`** — new `--patch-newtonsoft`, `--no-patch-newtonsoft`,
+  `--gamepatcher-dll PATH` / `STARDEWMAPI_NX_GAMEPATCHER_DLL`. Default is on when the GamePatcher
+  CLI is found (the CLI orchestrator calls `stage_bake.sh` without extra flags, so this closes the
+  gap on the default path). The pass runs single-file on `<bake>/aot-inputs/Newtonsoft.Json.dll`
+  (`apply --game-dir ... --output-dir <bake>/.stage_bake-newtonsoft-out --pass
+  disable-newtonsoft-dynamic-delegates --json <bake>/newtonsoft-patch.json`); the staged copy is
+  replaced only after the report shows the pass `Applied` (or `Skipped` for an already-patched
+  input), `output.verified: true` and a matching SHA-256; `aotInputs` bytes/SHA-256 are updated and
+  `bake.json.newtonsoftPatch` + `tools.gamePatcherCli` + `newtonsoft-patch.{json,log}` are written.
+  Missing GamePatcher CLI warns and records `mode: "skipped"` (exit 3 only for an explicit
+  `--patch-newtonsoft`). No filename/order change: still 8 inputs in `--minimal-aot-inputs` mode.
+- **`ContentReaders.dll`** — no script change needed: a `ContentReaders.dll` in the game managed dir
+  (`stage_patch.sh --content-readers` / the CLI orchestrator) is auto-selected by `stage_aot.sh` as
+  a 15th game root (15 game + 8 extra = 23 staged roots; 2 extra `-a` roots + 6 reference
+  libraries), trimmed/rooted intact (`trimRoots[].root: true`), AOT-compiled and staged to RomFS.
+  `stage_bake.sh`'s default `--game-dir` is `<patch>/game/managed` (contains it).
+- **`scripts/stage_aot.sh` / `scripts/README.md`** — header/usage/manifest-note text updated for the
+  Harmony keep and the Newtonsoft patch; no AOT flags/trampoline/selection changes.
+
+### 7.2 Bake + trim + AOT
+
+| Step | Result |
+|---|---|
+| `stage_bake.sh --minimal-aot-inputs --clean` (bringup-v5 10-pass `patch/game/managed`, NPCMapLocations 3.5.2) | 8 inputs / 2,231,808 B; `newtonsoftPatch`: `mode: "applied"`, `status: "Applied"`, `verified: true`, input `a28c251d…e05b` 723,368 B → output `84608be2…7ae1` 708,096 B (5 edits); `BakedMods.dll` 27,648 B `adb16cc1…0715`; `bake.json` + `newtonsoft-patch.json` validated |
+| `stage_aot.sh --extra-assemblies-dir <bake>/aot-inputs --extra-library-trim` | 244 DLLs scanned → **23 selected** (15 game incl. `ContentReaders.dll` + 8 extra); ILLink **82 DLLs / 17,540,096 B / 206 warnings / 0 errors** (27.3 s); AOT **82/82 modules, 285,732/286,530 methods** (798 skipped), objects **455,804,688 B**, **`.text` 122,776,960 B** (180.3 s); 82/82 MVID + SHA-256 matched to RomFS |
+| Per-module changes vs the 81-module set (§2.3) | `ContentReaders.dll` **new** 1,478,448 B `.text` (3,739/3,739; trimmed 176,640 B); `StardewModdingAPI` 4,762,288 → 4,779,968 (+17,680; 12,886/12,888; trimmed 648,192 B); `Newtonsoft.Json` 2,527,760 → 2,511,984 (−15,776; 6,947/6,947; trimmed 345,600 B from patched input 708,096 B); `BakedMods` 1,137,160 → 1,138,088 (+928; 2,766/2,766; 27,648 B); `Stardew Valley` +16; `System.Private.CoreLib` −464 |
+
+`0Harmony.dll` is still omitted from the 82-module set because NPCMapLocations does not reference
+it; an ILLink-only test with a synthetic mod root referencing `HarmonyLib.Harmony`/`PatchAll`
+(17 roots) produced 83 DLLs including `0Harmony.dll` (18,040,832 B total, 219 warnings, 0 errors)
+with `HarmonyRuntimeBridge`/`HarmonyPlanReflectionFallback` kept. The patched Newtonsoft +
+trimmed SMAPI + `0Harmony.dll` were also loaded together in a desktop .NET probe: `JsonConvert`
+round-trip OK (the patched `JsonTypeReflector.get_DynamicCodeGeneration()` returns false and
+`get_ReflectionDelegateFactory()` returns `LateBoundReflectionDelegateFactory`), a 2-entry
+`HarmonyPlanRegistry.LoadFromJson` plan parsed (`Before`/`After` `IReadOnlyList<string>` included),
+`CheckRuntimePatch` returned `AlreadyApplied`/`Skipped`/`NotPlanned`, and the 0Harmony facade
+reflection fallback returned 0/1/3 with `HasAnyPatches` true/false.
+
+### 7.3 Link + boot
+
+| Artifact | Value |
+|---|---|
+| Link (`stage_link.sh` stock GNU ld hooks, `DEFAULT_ASSEMBLY=/BakedMods.dll`, overlay `aot_config.ini` pins `/Stardew Valley.dll`) | exit 0; `aotObjects 82`, `romfsFiles 84`, `romfsBytes 49,435,671`, AOT manifest SHA-256 `7a7ca62c…2d2` |
+| `StardewMAPI-nx.nro` | **268,237,676 B**, SHA-256 `147a40dad7ea54bc7e362b2883a9f48fb19abf7b330398e046836891fa18511e`; `nm -u` 0, 82 `mono_aot_module_*_info` |
+| `StardewMAPI-nx.elf` / `.map` | 427,131,128 B `d2c01c96…8a30` / 17,541,854 B `1c2452e7…7e89`; `.text` 133,518,480 B (`0x7f55490`); `.mono_aot_method_tables` 1,229,324 B (`0x12c20c`) at `0x7f58d00`, ends `0x8084f0c`; `.rodata` 81,934,880 B (`0x4e23a20`); 3 PT_LOAD |
+| CALL26 range | tables end 544,524 B past the nominal `0x8000000` boundary, but the maximum displacement over all BL-encoded words in `.mono_aot_method_tables` (307,300 words; includes non-call data words, so this is an upper bound for every real `R_AARCH64_CALL26` entry) is **132,839,568 B = 126.686 MiB** (first table entry `0x7f58d00` → 0xa9470, the first AOT method; the native launcher `.text` prefix is 693,360 B), leaving **1,378,156 B (1.31 MiB)** below the ±128 MiB limit; GNU ld exit 0 confirms 0 out-of-range relocations. |
+| NeXium boot (patched `nexium-patched-dynarmic.exe`, 1632+1632 MB heap, isolated data root, stale `<root>/NRO/*.nro` deleted, 60 s) | NRO image size `0xd57f000` (223,866,880 B) fits the 256 MiB code region; `presented=300 … 1800` steady at 60 Hz, **83 Content opens**, **0 error lines**, no `ErrorLogs/`, no AOT/trampoline failure |
+
+Caveats:
+- The NRO is only **197,780 B (0.19 MiB)** below NeXium 0.1.0's fixed 268,435,456 B (256 MiB)
+  NRO loader region; the CALL26 headroom is 1.31 MiB (measured, not the naive `0x8000000 −
+  tables_end` which is now negative). Adding another module/mod will need lowering the default
+  trampoline pools (`AOT_TRAMPOLINE_OPTIONS`/defaults) or further trimming.
+- `BakedMods.dll` in this run is 27,648 B (`adb16cc1…0715`, 2,766 methods, +928 B `.text`) vs
+  26,624 B in §2.3; it was re-baked by the current built baking CLI, not changed by this scope.
+- The CLI orchestrator (`src/StardewMAPI.Nx.Cli/BuildOrchestrator.cs`, out of scope here) still
+  calls `stage_bake.sh` without `--minimal-aot-inputs` and `stage_aot.sh` without
+  `--extra-library-trim`, so its path stages the full extras closure; the 82-module budget result
+  applies to the `--minimal-aot-inputs` + `--extra-library-trim` script flow. Its AOT command does
+  pass `--game-dir <patch>/game/managed`, so ContentReaders is included there too.

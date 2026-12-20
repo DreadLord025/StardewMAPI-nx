@@ -54,7 +54,11 @@
 #                    scripts/aot-trim/mod-extras-library.txt are staged as
 #                    reference libraries (not -a roots), ILLink gets
 #                    -x scripts/aot-trim/mod-extras-roots.xml (roots
-#                    EmbeddedEntry.Run) and --substitutions
+#                    EmbeddedEntry.Run and keeps the reflection-only Harmony
+#                    plan bridge types: HarmonyPlanRegistry,
+#                    HarmonyPatchPlanEntry, HarmonyPatchKind,
+#                    HarmonyPatchStatus, HarmonyRuntimePatchResult) and
+#                    --substitutions
 #                    scripts/aot-trim/mod-extras-substitutions.xml, and only
 #                    BakedMods.dll + mod DLLs stay -a roots. This drops
 #                    unreachable SMAPI subsystems/optional dependencies and
@@ -128,7 +132,12 @@ Options:
                           passed to ILLink as -a roots; only mod roots
                           (BakedMods.dll, mod DLLs) stay -a roots and the
                           descriptor scripts/aot-trim/mod-extras-roots.xml
-                          roots StardewModdingAPI.Hosting.EmbeddedEntry.Run.
+                          roots StardewModdingAPI.Hosting.EmbeddedEntry.Run and
+                          keeps the Harmony plan bridge types
+                          (HarmonyPlanRegistry, HarmonyPatchPlanEntry,
+                          HarmonyPatchKind, HarmonyPatchStatus,
+                          HarmonyRuntimePatchResult) used via reflection by the
+                          0Harmony facade and Newtonsoft.
                           ILLink also applies the body substitutions in
                           scripts/aot-trim/mod-extras-substitutions.xml
                           (stubs Newtonsoft.Json DataSet/DataTable, Xml.Linq
@@ -2086,7 +2095,7 @@ if extra_dirs:
 if env("M_ILLINK_EXTRA_ARGS"):
     notes.append("ILLink ran with extra args '%s': --disable-opt ipconstprop works around the mono-nx SDK Debug ILLink 9.0.0 Debug.Fail(\"Invalid IL or a bug in the scanner\") in MethodBodyScanner.Scan's ret stack check on valid IL (SMAPI / SMAPI.Toolkit / System.Net.Http.Formatting) after ipconstprop rewrites; link semantics are unchanged (less constant propagation)." % env("M_ILLINK_EXTRA_ARGS"))
 if env("M_EXTRA_LIBRARY_TRIM") == "1":
-    notes.append("Extra library trim (--extra-library-trim): extra root assemblies (-a): %s; reference libraries (staged in inputs/, resolved via -d inputs, not -a roots): %s. ILLink root descriptor mod-extras-roots.xml roots StardewModdingAPI.Hosting.EmbeddedEntry.Run; body substitutions mod-extras-substitutions.xml stub Newtonsoft.Json's DataSet/DataTable, Xml.Linq and dynamic (Microsoft.CSharp) converters so System.Data.Common, System.Private.Xml.Linq, Microsoft.CSharp, System.Net.Quic and most of System.ComponentModel.TypeConverter/System.Net.Http are not reachable and are dropped from the trimmed/AOT output. Surviving library assemblies are still trimmed by reachability, AOT-compiled and staged to RomFS; optional deps that nothing references (e.g. 0Harmony when no mod uses Harmony, Mono.Cecil, Markdig, Pathoschild.Http.Client, System.Net.Http.Formatting, Newtonsoft.Json.Bson) are omitted." % (
+    notes.append("Extra library trim (--extra-library-trim): extra root assemblies (-a): %s; reference libraries (staged in inputs/, resolved via -d inputs, not -a roots): %s. ILLink root descriptor mod-extras-roots.xml roots StardewModdingAPI.Hosting.EmbeddedEntry.Run and keeps (preserve=all) the reflection-only Harmony plan bridge types StardewModdingAPI.Hosting.HarmonyPlanRegistry, HarmonyPatchPlanEntry, HarmonyPatchKind, HarmonyPatchStatus and HarmonyRuntimePatchResult that 0Harmony/Newtonsoft reach via reflection; body substitutions mod-extras-substitutions.xml stub Newtonsoft.Json's DataSet/DataTable, Xml.Linq and dynamic (Microsoft.CSharp) converters so System.Data.Common, System.Private.Xml.Linq, Microsoft.CSharp, System.Net.Quic and most of System.ComponentModel.TypeConverter/System.Net.Http are not reachable and are dropped from the trimmed/AOT output. Surviving library assemblies are still trimmed by reachability, AOT-compiled and staged to RomFS; optional deps that nothing references (e.g. 0Harmony when no mod uses Harmony, Mono.Cecil, Markdig, Pathoschild.Http.Client, System.Net.Http.Formatting, Newtonsoft.Json.Bson) are omitted." % (
         ", ".join(extra_roots_list) if extra_roots_list else "(none)",
         ", ".join(extra_library_list) if extra_library_list else "(none)"))
 
