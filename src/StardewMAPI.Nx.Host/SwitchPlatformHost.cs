@@ -8,9 +8,11 @@ namespace StardewMAPI.Nx.Host;
 /// <summary>The <see cref="IPlatformHost"/> implementation for the StardewMAPI-nx Switch/AOT launcher.</summary>
 /// <remarks>
 /// <para>
-/// The default paths are the documented SD layout in <see cref="SwitchHostPaths"/>. <see cref="WriteToConsole"/> and
+/// The default paths are the documented host layout in <see cref="SwitchHostPaths"/> (POSIX-rooted SD paths; for NSP
+/// builds <see cref="ContentPath"/> resolves to <c>romfs:/Content</c> when the launcher set
+/// <see cref="SwitchHostPaths.ContentRootEnvVar"/>). <see cref="WriteToConsole"/> and
 /// <see cref="ListenForConsoleInput"/> stay <see langword="false"/> (there is no terminal; SMAPI writes its log file to
-/// <c>sdmc:/stardew/logs/SMAPI-latest.txt</c> and mirrors every fully formatted line to <see cref="LogSink"/>).
+/// <c>/stardew/logs/SMAPI-latest.txt</c> and mirrors every fully formatted line to <see cref="LogSink"/>).
 /// </para>
 /// <para>
 /// The optional <see cref="IPlatformHost.GamePadStateProvider"/> and <see cref="IPlatformHost.Rumble"/> hooks are not

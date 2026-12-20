@@ -58,7 +58,7 @@ public static class SwitchHostBootstrap
 {
     /// <summary>Run SMAPI with the default Switch host and return the exit code requested by SMAPI.</summary>
     /// <param name="catalog">The baked mod catalog (for example the generated <c>GeneratedBakedModCatalog</c>).</param>
-    /// <param name="args">The command-line arguments passed by the launcher (currently unused; the embedded host takes its paths from <see cref="SwitchHostPaths"/>).</param>
+    /// <param name="args">The command-line arguments passed by the launcher (currently unused; the embedded host takes its paths from <see cref="SwitchHostPaths"/>, including the NSP RomFS content root from <see cref="SwitchHostPaths.ContentRootEnvVar"/>).</param>
     /// <returns>The exit code requested through <see cref="IPlatformHost.Exit"/> (<c>0</c> when none was requested; <c>1</c> when the bootstrap caught an exception).</returns>
     /// <exception cref="ArgumentNullException"><paramref name="catalog"/> is <see langword="null"/>.</exception>
     public static int Run(IBakedModCatalog catalog, string[]? args = null)

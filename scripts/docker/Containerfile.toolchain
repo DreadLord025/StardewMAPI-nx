@@ -24,6 +24,8 @@
 #   - .NET SDK 11.0.101 (repo CLI + Patcher target net11.0; global.json pin)
 #   - .NET SDK 9.0.102 (mono-nx ILLink and toolchain; terrabuilder-nx pin)
 #   - extracted mono-nx SDK rel-3 at /opt/mono-nx-sdk (SHA-256 verified below)
+#   - hacbrewpack v3.05 at /opt/devkitpro/tools/bin/hacbrewpack (pinned commit +
+#     tarball SHA-256, GPL-2.0, for the NSP packaging stage)
 #
 # No game files and no StardewMAPI-nx repo sources are baked into this image.
 
@@ -33,6 +35,9 @@ ARG DOTNET_CLI_SDK_VERSION=11.0.101
 ARG DOTNET_ILLINK_SDK_VERSION=9.0.102
 ARG MONO_NX_SDK_URL=https://github.com/exelix11/mono-nx/releases/download/rel-3/mono-nx-sdk-linux-x64.zip
 ARG MONO_NX_SDK_SHA256=3248d136503e50af337b0ba373771d471fb48a85bf777b5010e570f47de2c098
+ARG HACBREWPACK_COMMIT=745b16ecfc9ce055743067d200572204cb2aac6c
+ARG HACBREWPACK_URL=https://github.com/rlaphoenix/hacBrewPack/archive/745b16ecfc9ce055743067d200572204cb2aac6c.tar.gz
+ARG HACBREWPACK_SHA256=73e1d7473ec7a744f2b39425392bad6de64d725f8bbbe6671f7c5ed2d1eb6817
 
 LABEL org.opencontainers.image.title="StardewMAPI-nx toolchain" \
       org.opencontainers.image.description="devkitA64 20260219 + .NET SDK 11.0.101/.NET SDK 9.0.102 + mono-nx SDK rel-3 for StardewMAPI-nx AOT and NRO linking" \
@@ -86,6 +91,29 @@ RUN set -eux; \
     test -f "${MONO_NX_SDK}/dotnet_runtime/artifacts/bin/Mono.Linker/Debug/net9.0/illink.dll"; \
     test -f "${MONO_NX_SDK}/dotnet_runtime/src/mono/System.Private.CoreLib/src/ILLink/ILLink.Descriptors.xml"; \
     rm -f /tmp/mono-nx-sdk.zip
+
+# Build hacbrewpack v3.05 (homebrew NSP packer used by scripts/stage_nsp.sh) from
+# the pinned rlaphoenix/hacBrewPack mirror commit and source tarball SHA-256.
+# hacbrewpack is GPL-2.0 (vendored mbedtls); the license texts and README are
+# installed under /usr/share/doc/hacbrewpack for redistribution notices and the
+# exact source is the pinned tarball URL above (also recorded in
+# THIRD_PARTY_NOTICES.md). scripts/build_hacbrewpack.sh builds the same source
+# into <workdir>/toolchain/hacbrewpack for images that predate this layer.
+RUN set -eux; \
+    curl -fsSL "${HACBREWPACK_URL}" -o /tmp/hacbrewpack.tar.gz; \
+    echo "${HACBREWPACK_SHA256}  /tmp/hacbrewpack.tar.gz" | sha256sum -c -; \
+    mkdir -p /tmp/hacbrewpack-src; \
+    tar -xzf /tmp/hacbrewpack.tar.gz -C /tmp/hacbrewpack-src --strip-components=1; \
+    cd /tmp/hacbrewpack-src; \
+    cp config.mk.template config.mk; \
+    make -j"$(nproc)"; \
+    install -m 0755 hacbrewpack "${DEVKITPRO}/tools/bin/hacbrewpack"; \
+    mkdir -p /usr/share/doc/hacbrewpack; \
+    cp LICENSE README.md /usr/share/doc/hacbrewpack/; \
+    cp -r LICENSES /usr/share/doc/hacbrewpack/; \
+    test -x "${DEVKITPRO}/tools/bin/hacbrewpack"; \
+    cd /; \
+    rm -rf /tmp/hacbrewpack-src /tmp/hacbrewpack.tar.gz
 
 WORKDIR /workdir
 

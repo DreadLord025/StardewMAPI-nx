@@ -586,3 +586,16 @@ Content through cwd → SD, so:
 * Homebrew title IDs / hacbrewpack range: https://wiki.gbatemp.net/wiki/List_of_Switch_homebrew_titleID
 * hbloader-based NSP forwarder (fallback): https://gamebrew.org/wiki/Homebrew_Menu_Loader_Switch , https://github.com/Lesking72/HBMenu-Forwarder , forwarder `nextNroPath`: https://gbatemp.net/threads/generate-retroarch-nsp-forwarders-with-proper-icon-and-title.528775
 * Project docs referenced: `vanilla-nro-bringup-v2.md` §2.4 (HOME/chdir evidence), `vanilla-nro-bringup-v3.md` §2/§3 (content opens at `/stardew//Content/…`), `vanilla-nro-bringup-v5.md`, `mod-bake-stage.md`, `native-launcher.md`.
+
+---
+
+## 12. Implementation
+
+Implemented and validated on 2026-12-20: `scripts/stage_nsp.sh` (new stage), `scripts/build_hacbrewpack.sh` +
+`scripts/docker/Containerfile.toolchain` (hacbrewpack v3.05), `scripts/nsp/{npdm.json,icon-256.jpg}`,
+`src/native/main.c` (`ContentHashes.json` RomFS→SD mirror + `STARDEWMAPI_NX_CONTENT_ROOT`), the SMAPI host path
+fixes (`src/StardewMAPI.Nx.Host`), README/notices updates and an end-to-end NSP build (678,531,800 B, SHA-256
+`3d966dd34aed94d4803f3f78200291afa38b269f3b4075fedb6212cdbe9e077b`, hactool validation passed). The GamePatcher
+`nsp-content-root` pass + `stage_patch.sh --content-root`, CLI `nsp` stage and the hardware test remain follow-ups;
+see [nsp-implementation.md](nsp-implementation.md) for the stage contract, outputs, tooling, host/launcher
+changes, e2e results and remaining gaps.

@@ -1,6 +1,6 @@
 # StardewMAPI-nx build scripts
 
-Bash scaffolding for the offline `prepare → patch → bake → aot → link → package` pipeline, plus PowerShell/bash wrappers for the .NET CLI in `tools/`.
+Bash scaffolding for the offline `prepare → patch → bake → aot → link → package` pipeline (plus `nsp` packaging of the linked runtime + Content into an installable homebrew NSP), plus PowerShell/bash wrappers for the .NET CLI in `tools/`.
 
 **Design document:** [docs/research/toolchain-layout.md](../docs/research/toolchain-layout.md) — pins, stage contracts, work-directory layout, CLI integration and Windows/WSL/Docker notes.
 
@@ -16,8 +16,10 @@ Bash scaffolding for the offline `prepare → patch → bake → aot → link �
 | `scripts/stage_bake.sh` | Implemented (host-side, container-compatible): discovers prepared mods (`manifest.json` `EntryDll` + mod `*.dll`, skips content packs), runs `StardewMAPI.Nx.Patcher.Cli plan` → `patch-plan.json`/`patch-plan-full.json`, runs `Patcher apply` into `<bake>/patched-game` only when the plan has ≥1 supported non-dynamic patch (else passthrough copy), runs `stardewmapi-nx-baking generate` against the no-JIT `StardewModdingAPI.dll` (`--compile`, 3 proxies / `BakedMods.dll` on NPCMapLocations 3.5.2), collects `<bake>/aot-inputs/` (BakedMods, no-JIT SMAPI + dependency closure, 0Harmony facade, managed mod DLLs; `--minimal-aot-inputs` collects the minimal runtime set only) and writes `bake.json` (`stardewmapi-nx.bake/1`); exit 3 when tools/CLIs/SMAPI/game inputs are missing |
 | `scripts/stage_aot.sh` | Baseline mono-nx flow inside the toolchain image: ILLink trim → `mono-aot-cross` → header/manifest/RomFS; default trampoline pool `ntrampolines=65536` (`AOT_TRAMPOLINES`, `AOT_TRAMPOLINE_OPTIONS`); `--extra-assemblies-dir` / `AOT_EXTRA_DIRS` adds managed extra roots from `<bake>/aot-inputs` (dedupe by file name, native skipped, `inputs[].source=extra`, recorded in `inputFilter.extra`/`extraAssemblies`), adds `--disable-opt ipconstprop` only on extra runs (mono-nx SDK Debug ILLink assert workaround), AOT's extra modules after non-extra modules; `--extra-library-trim` / `AOT_EXTRA_LIBRARY_TRIM=1` trims SMAPI-core extras by reachability (`scripts/aot-trim/mod-extras-roots.xml` + `mod-extras-substitutions.xml` + `mod-extras-library.txt`) so the baked extras AOT fits the CALL26 `.text` budget and links with GNU ld; Stardew-specific descriptors/MVID checks/LLVM are TODO; exit 3 if SDK/devkitA64/dotnet are missing |
 | `scripts/stage_link.sh` | Implemented: verifies devkitPro/SDK/AOT inputs (incl. AOT RomFS `icudt77l.dat`), stages RomFS, builds the `src/native` launcher (compile + static link with the AOT method-table script and checked-in BCL stubs + `nacptool`/`elf2nro`), auto-adds `<patch>/native-stubs/pinvoke_stubs.c` (and `-I`) when present, forwards hook env vars (`EXTRA_SOURCES`, `EXTRA_LDFLAGS`, `EXTRA_LIBS`, `MGRUNTIME_*`, `VULKAN_*`, ...), validates `NRO0` and writes `link-manifest.json`; validated end-to-end with `hello.dll` (NeXium boot) and the full vanilla Stardew 1.6.15 AOT set (225,352,060 B NRO, 0 undefined) |
-| `scripts/stage_package.sh` | Implemented; assembles `sdcard/` (`switch/StardewMAPI-nx.nro`, `stardew/Content`, `stardew/mods-builtin.json`, mods, metadata), optional `--zip` |
-| `scripts/docker/Containerfile.toolchain` | Pinned devkitA64 20260219 + .NET SDK 11.0.101 + .NET SDK 9.0.102 + SHA-256-verified mono-nx SDK `rel-3` |
+| `scripts/stage_package.sh` | Implemented; assembles `sdcard/` (`switch/StardewMAPI-nx.nro`, `stardew/Content`, `stardew/mods-builtin.json`, mods, metadata), optional `--zip`. Baked-mod mode (`<bake>/bake.json` present): stages `stardew/smapi-internal/` from `<bake>/smapi-internal`, stages mod folders as data only (compiled `*.dll`/`*.pdb` stay in the AOT RomFS) and derives `mods-builtin.json` from `bake.json` |
+| `scripts/stage_nsp.sh` | Implemented (unsigned homebrew NSP, needs sys-patch/sigpatches): `elf2nso` + `npdmtool` + `nacptool` + `hacbrewpack` + `hactool` verification; embeds link `romfs/` + Content (+ overlays, optional `smapi-internal/`/`Mods/` data) in the Program NCA RomFS; publishes `<out>/StardewMAPI-nx-<version>.nsp` + `nsp-manifest.json`; keys read-only (`--keys`/`STARDEWMAPI_NX_PROD_KEYS`, never copied or printed). Validated: 678,531,800 B NSP from bringup-v5 link + 3,561 Content files, hactool NPDM/IVFC GOOD |
+| `scripts/build_hacbrewpack.sh` | Implemented: builds pinned hacBrewPack v3.05 (`745b16ec…`, tarball SHA-256 verified) into `<workdir>/toolchain/hacbrewpack` inside the toolchain image (host with Docker re-execs itself; `--source-dir` for offline builds) |
+| `scripts/docker/Containerfile.toolchain` | Pinned devkitA64 20260219 + .NET SDK 11.0.101 + .NET SDK 9.0.102 + SHA-256-verified mono-nx SDK `rel-3` + hacbrewpack v3.05 (pinned commit/tarball, GPL-2.0) at `/opt/devkitpro/tools/bin/hacbrewpack` |
 | `tools/stardewmapi-nx.sh`, `tools/stardewmapi-nx.ps1` | Launch the .NET 11 CLI (built `stardewmapi-nx.dll` or `dotnet run`), forwarding all arguments |
 
 ## Prerequisites
@@ -92,9 +94,30 @@ docker run --rm --platform linux/amd64 \
 
 # 6. package (host; output is forced outside the repo by default)
 bash scripts/stage_package.sh --workdir "$WORKDIR" --out-dir "$WORKDIR/out" --version "$VERSION" --zip
+
+# 7. nsp (toolchain image; keys mounted read-only, output outside the repo).
+#    Needs hacbrewpack at /opt/devkitpro/tools/bin/hacbrewpack (rebuilt image) or
+#    in <workdir>/toolchain/hacbrewpack (scripts/build_hacbrewpack.sh).
+#    hacbrewpack reads prod.keys in place: the file is never copied or printed.
+docker run --rm --platform linux/amd64 \
+  -v "$REPO:/repo:ro" -v "$WORKDIR:/workdir" -v "/path/to/keys-dir:/keys:ro" \
+  -e STARDEWMAPI_NX_WORKDIR=/workdir \
+  stardewmapi-nx-toolchain:20260219-rel3 \
+  /bin/bash /repo/scripts/stage_nsp.sh --workdir /workdir --keys /keys/prod.keys
 ```
 
-Every script supports `-h`/`--help`. Use `--dry-run` on `stage_patch.sh`, `stage_bake.sh`, `stage_aot.sh` and `stage_link.sh` to print commands after preflight checks; `stage_bake.sh --version` prints the script version (with a value, `--version VER` records it in `bake.json`).
+Or run the whole chain from the CLI (optionally generates `ContentReaders.dll`, logs every stage and writes `build-manifest.json`; see [docs/research/cli-build-pipeline.md](../docs/research/cli-build-pipeline.md)):
+
+```sh
+tools/stardewmapi-nx.sh build \
+  --game-dir "/path/to/Stardew Valley" \
+  --mods-dir "/path/to/Mods" \
+  --monogame-dll native/monogame-compat/out/MonoGame.Framework.dll \
+  --inputs-dir "$WORKDIR/link-inputs" \
+  --workdir "$WORKDIR" --output "$WORKDIR/out" --version "$VERSION" --dry-run
+```
+
+Every script supports `-h`/`--help`. Use `--dry-run` on `stage_patch.sh`, `stage_bake.sh`, `stage_aot.sh`, `stage_link.sh` and `stage_nsp.sh` to print commands after preflight checks; `stage_bake.sh --version` prints the script version (with a value, `--version VER` records it in `bake.json`).
 
 ## Stage details
 
@@ -231,7 +254,8 @@ Environment: `MONO_NX_SDK` (default `<workdir>/toolchain/mono-nx-sdk`, then `/op
 
 ```sh
 scripts/stage_package.sh --workdir PATH [--out-dir PATH] [--nro PATH] [--version VER]
-    [--user-content PATH ...] [--user-mods PATH ...] [--zip | --no-zip]
+    [--bake-dir PATH] [--user-content PATH ...] [--user-mods PATH ...]
+    [--mods-dir PATH ...] [--zip | --no-zip]
 ```
 
 Assembles `<out-dir>/sdcard/`:
@@ -239,19 +263,63 @@ Assembles `<out-dir>/sdcard/`:
 ```text
 switch/StardewMAPI-nx.nro
 stardew/Content/...            # prepared Content, overlay/content, patch/content-overlay, --user-content
-stardew/mods-builtin.json      # overlay/sdcard/stardew/mods-builtin.json, or generated placeholder
-stardew/Mods/...               # prepared mods + --user-mods (only when present)
+stardew/mods-builtin.json      # overlay manifest, or derived from <bake>/bake.json in baked-mod mode, or placeholder
+stardew/Mods/...               # prepared mods / --mods-dir / --user-mods (see below)
+stardew/smapi-internal/...     # <bake>/smapi-internal when present (config.json, metadata.json, blacklist.json, i18n/*.json)
 stardew/version.json           # generated metadata/hashes
 ...                            # any other overlay/sdcard files
 ```
 
-Also writes `<out-dir>/package-manifest.json`; `--zip` creates `<out-dir>/StardewMAPI-nx-<version>.zip` (requires `zip`). Refuses an out-dir inside the repo unless `STARDEWMAPI_NX_ALLOW_OUT_IN_REPO=1`. The NRO input must have `NRO0` at offset `0x10` (offset 0 accepted with a warning). Naming matches the sibling `StardewMAPI.Nx.Packaging` layout (`stardew/mods-builtin.json`, `stardew/version.json`); the script additionally stages `stardew/Mods/` when mod folders are supplied.
+- **Baked-mod mode** (`<bake-dir>/bake.json` exists; `--bake-dir` defaults to `<workdir>/build/bake`): mod folders are staged as **data only** — `manifest.json`, `assets/`, `i18n/`, content and config files are copied and compiled `*.dll`/`*.pdb` are excluded because the mod assemblies are AOT-compiled into the NRO RomFS (SMAPI's `BakedModEntry.DirectoryPath` is `sdmc:/stardew/Mods/<folder>`). The data source is the first `--mods-dir` when supplied, otherwise `<prepare>/mods`. `<bake>/smapi-internal` is copied to `stardew/smapi-internal` (host `InternalFilesPath` = `sdmc:/stardew/smapi-internal`). Without an overlay manifest, `stardew/mods-builtin.json` is generated from `bake.json` (requires `python3`; fields `uniqueId`, `name`, `version`, `entryDll`, `entryDllSha256`, `orderIndex`, `contentPack`, `contentPackFor`, `hostDirectory`); a missing `smapi-internal` warns.
+- **Vanilla mode** (no `bake.json`): unchanged — `<prepare>/mods` and `--mods-dir` data dirs are copied (data-only for `--mods-dir`), `--user-mods` copies folders raw including DLLs, and `mods-builtin.json` falls back to a clearly marked placeholder.
+- **Metadata:** `version.json` and `package-manifest.json` now also record `modStaging` (`baked-data-only`/`vanilla-raw`), `builtinMods.source` (`overlay`/`bake.json`/`placeholder`), `smapiInternal` (`{path, files, bytes}` or `null`) and `bakeManifestSha256` (or `null`); notes describe the baked layout.
+- Also writes `<out-dir>/package-manifest.json`; `--zip` creates `<out-dir>/StardewMAPI-nx-<version>.zip` (requires `zip`). Refuses an out-dir inside the repo unless `STARDEWMAPI_NX_ALLOW_OUT_IN_REPO=1`. The NRO input must have `NRO0` at offset `0x10` (offset 0 accepted with a warning). Naming matches the sibling `StardewMAPI.Nx.Packaging` layout (`stardew/mods-builtin.json`, `stardew/version.json`); the script additionally stages `stardew/Mods/` when mod folders are supplied.
+
+### `stage_nsp.sh`
+
+```sh
+# inside toolchain image (repo read-only, workdir rw, keys read-only)
+/repo/scripts/stage_nsp.sh --workdir /workdir --keys /keys/prod.keys [options]
+
+scripts/stage_nsp.sh --workdir PATH [options]
+    [--link-dir PATH] [--prepare-dir PATH] [--patch-dir PATH] [--bake-dir PATH]
+    [--content-dir PATH] [--no-content] [--user-content PATH ...]
+    [--smapi-internal-dir PATH] [--mods-dir PATH] [--no-mod-data]
+    [--keys PATH] [--title-id HEX] [--title NAME] [--author AUTHOR]
+    [--version VERSION] [--icon PATH] [--key-generation 1..32]
+    [--hacbrewpack PATH] [--hactool PATH] [--out-dir PATH]
+    [--keep-work] [--dry-run] [--clean] [-h | --help]
+```
+
+Packages the link stage into a single installable **unsigned homebrew NSP** (PFS0 with Program + Control + Meta NCAs, no ticket, no cert, `--nologo`; installing/launching requires ES/FS/loader signature patches such as the UltraNX sys-patch module). Full design and evidence: [docs/research/nsp-packaging.md](../docs/research/nsp-packaging.md) and [docs/research/nsp-implementation.md](../docs/research/nsp-implementation.md).
+
+- **Inputs.** `--link-dir` (default `<workdir>/build/link`): `StardewMAPI-nx.elf`, `romfs/`, `build/StardewMAPI-nx.nacp`, optional `link-manifest.json` (title/author/version defaults). `--content-dir` (default `<prepare-dir>/game/Content`, required unless `--no-content`) must contain `ContentHashes.json`; Content overlays merge in `stage_package.sh` order: `prepare/game/Content` → `<prepare>/overlay/content` → `<patch>/content-overlay` → repeated `--user-content`. Optional mod data: `<bake>/smapi-internal/` (or `--smapi-internal-dir`) is embedded at `romfs:/smapi-internal/`, and non-DLL/non-PDB files from `<prepare>/mods/` (or `--mods-dir`) at `romfs:/Mods/<folder>/`; `--no-mod-data` skips both. These embedded data trees are dormant for now (SMAPI still reads SD `/stardew/smapi-internal` and `/stardew/Mods`; the launcher only mirrors `ContentHashes.json`).
+- **Keys (`--keys` / `STARDEWMAPI_NX_PROD_KEYS` / `STARDEWMAPI_NX_KEYS` / `~/.switch/prod.keys`).** Required; a path inside the repo is refused. Only **key names** are checked and logged: `header_key` (or `header_kek_source` + `header_key_source`) and `key_area_key_application_XX` for `--key-generation N` (default 1 → `_00`; or the `key_area_key_application_source` + `aes_kek_generation_source` + `aes_key_generation_source` derivation triple). The key file is read in place by hacbrewpack and nowhere copied; missing/unreadable/missing-name exits **1** with a hint. `hactool` is always called with `--disablekeywarns` (hactool 1.4.0 otherwise echoes unknown-key values).
+- **Staging (`<workdir>/build/nsp`).** `elf2nso <elf> exefs/main` (NSO0); `npdmtool npdm.json exefs/main.npdm` from `<repo>/scripts/nsp/npdm.json` with `--title-id` substituted (Application, pool 0, 3 cores `highest_cpu_id 2`, 1 MiB stack, FS permissions all, service `*`, syscalls 0x00–0x78, `allow_debug`); `nacptool --create <title> <author> <version> control.nacp --titleid=<id>` (falls back to the link NACP if `nacptool` is absent); icon copied as `control/icon_AmericanEnglish.dat` (default `<repo>/scripts/nsp/icon-256.jpg`, a generated 256×256 no-EXIF JPEG; `--icon` overrides; non-256×256 is rejected, EXIF warns). RomFS = link `romfs/` + `Content/` + optional `smapi-internal/`/`Mods/`. Title id is validated as 16 hex digits in `0100000000000000`–`01ffffffffffffff` (default `0100535444570000`); free space is preflighted (~2.5× staged tree under the workdir, ~1.5× for the output). A leftover `*.svc-bak` in the link RomFS only warns.
+- **Packaging + verification.** `hacbrewpack -k <keys> --exefsdir … --romfsdir … --controldir … --nologo --keygeneration N --titleid <id> --nspdir … --ncadir … --tempdir … --backupdir …`; then a python3 PFS0 check (exactly 3 `.nca` entries incl. `.cnmt.nca`, header + entry sizes == file size) and, when `hactool` is found (it is in the toolchain image), extraction + `hactool --disablekeywarns -k <keys> -t nca -i/-y` on every NCA: NCA3 magic, title id, NPDM Signature `(GOOD)`, IVFC levels 0–5 `(GOOD)`, Hash Table `(GOOD)`; `Fixed-Key Signature (FAIL)` / ACID `Signature (FAIL)` are expected for the self-signed NSP. Missing hactool warns and records `validation.status: "skipped"`.
+- **Outputs.** `<out-dir>/StardewMAPI-nx-<version>.nsp` (raw hacbrewpack `<title-id>.nsp` is published under the same `StardewMAPI-nx-<version>.*` naming as `stage_package.sh`), `<out-dir>/nsp-manifest.json` (same as `<workdir>/build/nsp/nsp-manifest.json`, schema `stardewmapi-nx.nsp/1`: `titleId`, `title`, `author`, `version`, `keyGeneration`, `keys.namesUsed` (names only), `content` {embedded, files, bytes, `contentHashesJsonSha256`}, `modData`, `romfs`, `nsp` {path, bytes, sha256}, `pfs0`, `ncas` (role/bytes), `inputs` hashes (ELF, NACP, link/prepare/bake manifests, icon), `tools` (hacbrewpack version/sha256, elf2nso/npdmtool/nacptool/hactool sha256), `validation`, `timings`, `installHint`). No key material is written. `--keep-work` keeps `npdm.json`, `exefs/`, `control/`, `romfs/`, `nca/`, `temp/`, `backup/`, `out/`, `hacbrewpack.log`; otherwise only `validation/` logs and the manifest remain.
+- **Tooling.** `hacbrewpack` is looked up via `--hacbrewpack`, `STARDEWMAPI_NX_HACBREWPACK`, `PATH`, `<workdir>/toolchain/hacbrewpack`, `/opt/devkitpro/tools/bin/hacbrewpack`; missing → exit **3** with build instructions. The updated `scripts/docker/Containerfile.toolchain` builds hacBrewPack v3.05 (`rlaphoenix/hacBrewPack` commit `745b16ecfc9ce055743067d200572204cb2aac6c`, tarball SHA-256 `73e1d7473ec7a744f2b39425392bad6de64d725f8bbbe6671f7c5ed2d1eb6817`, GPL-2.0) into `/opt/devkitpro/tools/bin/hacbrewpack`; for the existing image `scripts/build_hacbrewpack.sh --workdir <workdir>` builds the same source into `<workdir>/toolchain/hacbrewpack`.
+- **Exit codes.** `0` success (or `--dry-run`); `1` invalid input, missing/invalid keys, tool failure or failed validation; `3` missing `elf2nso`/`npdmtool`/`python3`/`hacbrewpack`.
+- **Validated end-to-end (2026-12-20, toolchain image, bringup-v5 link + 3,561 Content files):** `StardewMAPI-nx-0.1.0-bringup-v5-hw2.nsp` 678,531,800 B, SHA-256 `3d966dd34aed94d4803f3f78200291afa38b269f3b4075fedb6212cdbe9e077b`; 118 s stage build (hacbrewpack 37 s), hactool validation passed (Program 678,409,728 B / Control 117,760 B / Meta 4,096 B; NPDM Signature GOOD, IVFC levels 0–5 GOOD, Title ID `0100535444570000`). NCA names/hash vary per run because hacbrewpack signs the NPDM/NCA header with a fresh RSA keypair each build. `--no-content` smoke: 115,577,560 B, 19 s, validation passed. `--dry-run`, missing-keys (exit 1) and missing-content (exit 1) paths checked.
+- **Not yet wired:** the NSP currently embeds Content but the game still resolves Content from SD (`/stardew/Content`) until the GamePatcher `nsp-content-root` pass + `stage_patch.sh --content-root romfs:/Content` lands (the launcher `main.c` mirror + host `ContentPath` fixes are in the tree but the link ELF used for the e2e NSP predates them); CLI `nsp` stage/doctor/`build --nsp`; launcher mirroring of `smapi-internal/` + `Mods/`; `.nsz`.
+
+### `build_hacbrewpack.sh`
+
+```sh
+# inside the toolchain image (repo read-only, workdir rw)
+/repo/scripts/build_hacbrewpack.sh --workdir /workdir [--out PATH] [--source-dir PATH] [--force] [--dry-run]
+# on a host with Docker (re-executes itself in the toolchain image)
+scripts/build_hacbrewpack.sh --workdir "$WORKDIR"
+```
+
+Builds hacBrewPack v3.05 from the pinned commit `745b16ecfc9ce055743067d200572204cb2aac6c` (`https://github.com/rlaphoenix/hacBrewPack/archive/745b16ecfc9ce055743067d200572204cb2aac6c.tar.gz`, SHA-256 `73e1d7473ec7a744f2b39425392bad6de64d725f8bbbe6671f7c5ed2d1eb6817`; `--source-dir` accepts an existing checkout/tree of that version) with `gcc`/`make` and installs `<workdir>/toolchain/hacbrewpack` (392,120 B, SHA-256 `c1845e2d3161c16e5781363004ad32154c6478d5ae3ff18fd7d0c55933aaafea` for this image). GPL-2.0 build tooling; not redistributed by this repo. Already-present output is kept unless `--force`. Exit `0` success, `1` checksum/build failure, `3` missing gcc/make/curl/tar/docker.
 
 ## CLI wrappers
 
 ```sh
 tools/stardewmapi-nx.sh --help
-tools/stardewmapi-nx.sh build --game "/path/to/Stardew Valley" --mods "/path/to/Mods" --output ./stardewmapi-workspace
+tools/stardewmapi-nx.sh build --game-dir "/path/to/Stardew Valley" --mods-dir "/path/to/Mods" --workdir ./work --output ./dist
+tools/stardewmapi-nx.sh build --game-dir "/path/to/Stardew Valley" --mods-dir "/path/to/Mods" --workdir ./work --output ./dist --dry-run --json -
 ```
 
 ```powershell
@@ -259,6 +327,7 @@ tools/stardewmapi-nx.sh build --game "/path/to/Stardew Valley" --mods "/path/to/
 .\tools\stardewmapi-nx.ps1 doctor --game "C:\Program Files (x86)\Steam\steamapps\common\Stardew Valley"
 ```
 
+- **`build` is the pipeline orchestrator:** it runs `stage_prepare.sh` (skipped when `<workdir>/build/prepare/prepare.json` exists; `--fresh` reruns with `--clean`) → `stage_patch.sh` (`--clean`, `--monogame-dll`, `--content-readers`) → `stage_bake.sh` (only when mods are present and `--no-bake` is not set) → `stage_aot.sh --game-dir <patch>/game/managed [--extra-assemblies-dir <bake>/aot-inputs]` → `stage_link.sh` (`DEFAULT_ASSEMBLY=/BakedMods.dll` when baked) → `stage_package.sh --nro <link>/StardewMAPI-nx.nro --out-dir <output> [--zip] [--bake-dir ... --mods-dir ...]` through `bash`. ContentReaders.dll is generated automatically (into `<workdir>/build/content-readers`) unless `--content-readers` or `--no-content-readers` is given. `--inputs-dir` supplies the `stage_link.sh` `MGRUNTIME_*`/`VULKAN_*`/`EXTRA_SOURCES` hook paths; on Windows/macOS `aot`/`link` run in Docker (`--docker-image`, default `stardewmapi-nx-toolchain:20260219-rel3`) unless `--no-docker`. Logs go to `<workdir>/logs/<stage>.log`, failures stop the pipeline with the log tail and propagate the stage exit code, and `<output>/build-manifest.json` records stages, durations, logs and key artifact SHA-256 hashes. `--dry-run` prints the planned commands. Full reference: [docs/research/cli-build-pipeline.md](../docs/research/cli-build-pipeline.md).
 - Wrappers export `STARDEWMAPI_NX_ROOT` (CLI) and `STARDEWMAPI_NX_REPO_ROOT` (scripts), preserve the caller's cwd, forward all arguments and exit with the CLI's code.
 - Built DLL search: `src/StardewMAPI.Nx.Cli/bin/{Release,Debug}/*/stardewmapi-nx.dll` (plus `publish/` and project-name fallback). If none exists, they run `dotnet run --project src/StardewMAPI.Nx.Cli/StardewMAPI.Nx.Cli.csproj --configuration Release -- <args>`.
 - Overrides: `STARDEWMAPI_NX_CLI_DLL`, `STARDEWMAPI_NX_CLI_PROJECT`, `STARDEWMAPI_NX_CONFIGURATION`, `STARDEWMAPI_NX_USE_DOTNET_RUN=1`, `STARDEWMAPI_NX_DOTNET` / `DOTNET`.
@@ -284,6 +353,8 @@ tools/stardewmapi-nx.sh build --game "/path/to/Stardew Valley" --mods "/path/to/
 | `STARDEWMAPI_NX_NATIVE_DIR` | Native launcher dir containing `Makefile` (default `<repo>/src/native`) |
 | `STARDEWMAPI_NX_PINVOKE_STUBS` | `stage_link.sh`: set `0` to stop auto-adding `<patch>/native-stubs/pinvoke_stubs.c` (+ `-I`) to `EXTRA_SOURCES`/`EXTRA_CFLAGS` |
 | `STARDEWMAPI_NX_OVERLAY_DIR` | Default overlay dir (default `<repo>/assets/switch`) |
+| `STARDEWMAPI_NX_PROD_KEYS`, `STARDEWMAPI_NX_KEYS` | `stage_nsp.sh`: read-only `prod.keys` path when `--keys` is omitted (then `~/.switch/prod.keys`); the file is never copied into the repo/workdir and values are never logged |
+| `STARDEWMAPI_NX_HACBREWPACK`, `STARDEWMAPI_NX_HACTOOL` | `stage_nsp.sh`: explicit `hacbrewpack` / `hactool` binaries (also `--hacbrewpack` / `--hactool`; defaults: PATH, `<workdir>/toolchain/hacbrewpack`, `/opt/devkitpro/tools/bin/…`) |
 | `STARDEWMAPI_NX_ALLOW_WORKDIR_IN_REPO=1`, `STARDEWMAPI_NX_ALLOW_OUT_IN_REPO=1` | Opt out of repo-output guards (not recommended) |
 
 Full table with defaults: [docs/research/toolchain-layout.md §5.4](../docs/research/toolchain-layout.md#54-environment-variables).
@@ -291,9 +362,9 @@ Full table with defaults: [docs/research/toolchain-layout.md §5.4](../docs/rese
 ## Exit codes
 
 - `0` — success (or `--dry-run`).
-- `1` — invalid input, file error, or a child tool failed (ILLink, `mono-aot-cross`, patcher, baker, make, non-NRO input).
+- `1` — invalid input, file error, or a child tool failed (ILLink, `mono-aot-cross`, patcher, baker, make, non-NRO input; `stage_nsp.sh`: missing/unreadable `prod.keys`, missing key names, missing Content, hacbrewpack failure or failed PFS0/hactool validation).
 - `2` — usage error (Patcher/Baking CLI; `common.sh` direct-execution guard).
-- `3` — scaffold/unavailable prerequisite: missing mono-nx SDK/dotnet/devkitA64/python3, missing Patcher/Baking CLI DLL, missing no-JIT SMAPI build/toolkit/Newtonsoft siblings, missing AOT stage, or missing native launcher.
+- `3` — scaffold/unavailable prerequisite: missing mono-nx SDK/dotnet/devkitA64/python3, missing Patcher/Baking CLI DLL, missing no-JIT SMAPI build/toolkit/Newtonsoft siblings, missing AOT stage, missing native launcher, or (`stage_nsp.sh` / `build_hacbrewpack.sh`) missing `elf2nso`/`npdmtool`/`python3`/`hacbrewpack`/gcc/make/curl/tar/docker.
 
 ## Windows / WSL notes
 

@@ -66,6 +66,130 @@ static void launcher_ensure_sdmc_log_dirs(void)
 }
 
 /*
+ * NSP builds embed Content/ in the Program NCA RomFS (romfs:/Content).
+ * MonoGame's native asset opens (fopen) resolve the romfs: device directly,
+ * but Content/ContentHashes.json is read through .NET System.IO on the SD
+ * card (managed paths resolve on the cwd device sdmc:), and the embedded
+ * SMAPI host's ContentPath uses the same split. Advertise romfs:/Content to
+ * the managed host (STARDEWMAPI_NX_CONTENT_ROOT) and mirror that single
+ * manifest file to sdmc:/stardew/Content/ContentHashes.json when it is
+ * missing or differs. NRO/SD builds have no romfs:/Content, so this is a
+ * no-op there and the SD/NRO layout is unchanged.
+ */
+#define LAUNCHER_CONTENT_HASHES_ROMFS "romfs:/Content/ContentHashes.json"
+#define LAUNCHER_CONTENT_ROOT_ROMFS "romfs:/Content"
+#define LAUNCHER_CONTENT_ROOT_ENV "STARDEWMAPI_NX_CONTENT_ROOT"
+#define LAUNCHER_CONTENT_DIR_SD "sdmc:/stardew/Content"
+#define LAUNCHER_CONTENT_HASHES_SD LAUNCHER_CONTENT_DIR_SD "/ContentHashes.json"
+
+/* Return 1 when both files exist, have the same size and identical bytes. */
+static int launcher_files_equal(const char *a_path, const char *b_path)
+{
+    unsigned char ba[16384];
+    unsigned char bb[16384];
+    struct stat sa;
+    struct stat sb;
+
+    if (stat(a_path, &sa) != 0 || stat(b_path, &sb) != 0)
+        return 0;
+    if (sa.st_size != sb.st_size)
+        return 0;
+
+    FILE *a = fopen(a_path, "rb");
+    if (a == NULL)
+        return 0;
+    FILE *b = fopen(b_path, "rb");
+    if (b == NULL)
+    {
+        (void)fclose(a);
+        return 0;
+    }
+
+    int equal = 1;
+    for (;;)
+    {
+        size_t na = fread(ba, 1, sizeof(ba), a);
+        size_t nb = fread(bb, 1, sizeof(bb), b);
+        if (na != nb || (na > 0 && memcmp(ba, bb, na) != 0))
+        {
+            equal = 0;
+            break;
+        }
+        if (na < sizeof(ba))
+        {
+            if (ferror(a) || ferror(b))
+                equal = 0;
+            break;
+        }
+    }
+
+    (void)fclose(a);
+    (void)fclose(b);
+    return equal;
+}
+
+/* Copy src_path to dst_path (newlib stdio, 16 KiB chunks); return 0 on success. */
+static int launcher_copy_file(const char *src_path, const char *dst_path)
+{
+    unsigned char buf[16384];
+    FILE *in = fopen(src_path, "rb");
+    if (in == NULL)
+        return -1;
+    FILE *out = fopen(dst_path, "wb");
+    if (out == NULL)
+    {
+        (void)fclose(in);
+        return -1;
+    }
+
+    int ok = 1;
+    for (;;)
+    {
+        size_t n = fread(buf, 1, sizeof(buf), in);
+        if (n > 0 && fwrite(buf, 1, n, out) != n)
+        {
+            ok = 0;
+            break;
+        }
+        if (n < sizeof(buf))
+        {
+            if (ferror(in))
+                ok = 0;
+            break;
+        }
+    }
+
+    if (fclose(out) != 0)
+        ok = 0;
+    if (fclose(in) != 0)
+        ok = 0;
+    return ok ? 0 : -1;
+}
+
+static void launcher_mirror_romfs_content_manifest(void)
+{
+    if (access(LAUNCHER_CONTENT_HASHES_ROMFS, R_OK) != 0)
+        return;
+
+    (void)setenv(LAUNCHER_CONTENT_ROOT_ENV, LAUNCHER_CONTENT_ROOT_ROMFS, 1);
+    (void)mkdir(LAUNCHER_CONTENT_DIR_SD, 0777);
+
+    if (launcher_files_equal(LAUNCHER_CONTENT_HASHES_ROMFS, LAUNCHER_CONTENT_HASHES_SD))
+    {
+        io_debugf("stardewmapi-nx: NSP romfs Content detected, ContentHashes.json already up to date on SD");
+        return;
+    }
+    if (launcher_copy_file(LAUNCHER_CONTENT_HASHES_ROMFS, LAUNCHER_CONTENT_HASHES_SD) == 0)
+    {
+        io_debugf("stardewmapi-nx: NSP romfs Content detected, ContentHashes.json mirrored to SD");
+    }
+    else
+    {
+        io_debugf("stardewmapi-nx: NSP romfs Content detected, failed to mirror ContentHashes.json to SD");
+    }
+}
+
+/*
  * mono-nx CoreLib is a Debug build and has no /etc/passwd: without HOME,
  * Environment.GetFolderPath(SpecialFolder.LocalApplicationData) ->
  * PersistedFiles.GetHomeDirectory() -> TryGetHomeDirectoryFromPasswd() fails
@@ -125,6 +249,9 @@ int main(int argc, char *argv[])
         romfsExit();
         return 1;
     }
+
+    /* NSP builds: romfs:/Content -> STARDEWMAPI_NX_CONTENT_ROOT + SD manifest mirror. */
+    launcher_mirror_romfs_content_manifest();
 
     /*
      * Make the trimmed RomFS DLLs resolvable after the cwd moves to the SD

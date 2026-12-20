@@ -73,13 +73,17 @@ public sealed class BootstrapTests
         string hostPathsSource = File.ReadAllText(result.HostSourcePaths[0]);
         Assert.StartsWith("#nullable enable\n", hostPathsSource);
         Assert.Contains("namespace StardewMAPI.Nx.Host;", hostPathsSource);
-        Assert.Contains("public const string GamePath = \"sdmc:/stardew\";", hostPathsSource);
-        Assert.Contains("public const string ContentPath = \"sdmc:/stardew/Content\";", hostPathsSource);
-        Assert.Contains("public const string InternalFilesPath = \"sdmc:/stardew/smapi-internal\";", hostPathsSource);
-        Assert.Contains("public const string DataPath = \"sdmc:/stardew/home/.local/share/StardewValley\";", hostPathsSource);
-        Assert.Contains("public const string LogDir = \"sdmc:/stardew/logs\";", hostPathsSource);
-        Assert.Contains("public const string ModsPath = \"sdmc:/stardew/Mods\";", hostPathsSource);
-        Assert.Contains("public const string SavesPath = \"sdmc:/stardew/home/.local/share/StardewValley/Saves\";", hostPathsSource);
+        Assert.Contains("public const string GamePath = \"/stardew\";", hostPathsSource);
+        Assert.Contains("public const string SdContentPath = \"/stardew/Content\";", hostPathsSource);
+        Assert.Contains("public const string RomfsContentPath = \"romfs:/Content\";", hostPathsSource);
+        Assert.Contains("public const string ContentRootEnvVar = \"STARDEWMAPI_NX_CONTENT_ROOT\";", hostPathsSource);
+        Assert.Contains("public static string ContentPath => ResolveContentPath();", hostPathsSource);
+        Assert.Contains("public const string InternalFilesPath = \"/stardew/smapi-internal\";", hostPathsSource);
+        Assert.Contains("public const string DataPath = \"/stardew/home/.local/share/StardewValley\";", hostPathsSource);
+        Assert.Contains("public const string LogDir = \"/stardew/logs\";", hostPathsSource);
+        Assert.Contains("public const string ModsPath = \"/stardew/Mods\";", hostPathsSource);
+        Assert.Contains("public const string SavesPath = \"/stardew/home/.local/share/StardewValley/Saves\";", hostPathsSource);
+        Assert.DoesNotContain("\"sdmc:", hostPathsSource);
         Assert.DoesNotContain("\r\n", hostPathsSource);
 
         string hostSource = File.ReadAllText(result.HostSourcePaths[1]);
@@ -245,13 +249,13 @@ public sealed class BootstrapTests
 
             IPlatformHost host = EmbeddedEntry.LastHost!;
             Assert.Equal("StardewMAPI.Nx.Host.SwitchPlatformHost", host.GetType().FullName);
-            Assert.Equal("sdmc:/stardew", host.GamePath);
-            Assert.Equal("sdmc:/stardew/Content", host.ContentPath);
-            Assert.Equal("sdmc:/stardew/smapi-internal", host.InternalFilesPath);
-            Assert.Equal("sdmc:/stardew/home/.local/share/StardewValley", host.DataPath);
-            Assert.Equal("sdmc:/stardew/logs", host.LogDir);
-            Assert.Equal("sdmc:/stardew/Mods", host.ModsPath);
-            Assert.Equal("sdmc:/stardew/home/.local/share/StardewValley/Saves", host.SavesPath);
+            Assert.Equal("/stardew", host.GamePath);
+            Assert.Equal("/stardew/Content", host.ContentPath);
+            Assert.Equal("/stardew/smapi-internal", host.InternalFilesPath);
+            Assert.Equal("/stardew/home/.local/share/StardewValley", host.DataPath);
+            Assert.Equal("/stardew/logs", host.LogDir);
+            Assert.Equal("/stardew/Mods", host.ModsPath);
+            Assert.Equal("/stardew/home/.local/share/StardewValley/Saves", host.SavesPath);
             Assert.False(host.WriteToConsole);
             Assert.False(host.ListenForConsoleInput);
             Assert.NotNull(host.LogSink);
@@ -288,13 +292,15 @@ public sealed class BootstrapTests
         Type pathsType = compiled.Assembly.GetType("StardewMAPI.Nx.Host.SwitchHostPaths", throwOnError: true)!;
         (string Field, string Expected)[] constants =
         [
-            ("GamePath", "sdmc:/stardew"),
-            ("ContentPath", "sdmc:/stardew/Content"),
-            ("InternalFilesPath", "sdmc:/stardew/smapi-internal"),
-            ("DataPath", "sdmc:/stardew/home/.local/share/StardewValley"),
-            ("LogDir", "sdmc:/stardew/logs"),
-            ("ModsPath", "sdmc:/stardew/Mods"),
-            ("SavesPath", "sdmc:/stardew/home/.local/share/StardewValley/Saves"),
+            ("GamePath", "/stardew"),
+            ("SdContentPath", "/stardew/Content"),
+            ("RomfsContentPath", "romfs:/Content"),
+            ("ContentRootEnvVar", "STARDEWMAPI_NX_CONTENT_ROOT"),
+            ("InternalFilesPath", "/stardew/smapi-internal"),
+            ("DataPath", "/stardew/home/.local/share/StardewValley"),
+            ("LogDir", "/stardew/logs"),
+            ("ModsPath", "/stardew/Mods"),
+            ("SavesPath", "/stardew/home/.local/share/StardewValley/Saves"),
         ];
         foreach ((string field, string expected) in constants)
         {
@@ -305,18 +311,18 @@ public sealed class BootstrapTests
         }
 
         MethodInfo modDirectory = pathsType.GetMethod("ModDirectory", BindingFlags.Public | BindingFlags.Static)!;
-        Assert.Equal("sdmc:/stardew/Mods/NPCMapLocations", modDirectory.Invoke(null, ["NPCMapLocations"]));
-        Assert.Equal("sdmc:/stardew/Mods/Pack", modDirectory.Invoke(null, ["/Pack/"]));
+        Assert.Equal("/stardew/Mods/NPCMapLocations", modDirectory.Invoke(null, ["NPCMapLocations"]));
+        Assert.Equal("/stardew/Mods/Pack", modDirectory.Invoke(null, ["/Pack/"]));
 
         Type hostType = compiled.Assembly.GetType("StardewMAPI.Nx.Host.SwitchPlatformHost", throwOnError: true)!;
         var host = Assert.IsAssignableFrom<IPlatformHost>(Activator.CreateInstance(hostType));
-        Assert.Equal("sdmc:/stardew", host.GamePath);
-        Assert.Equal("sdmc:/stardew/Content", host.ContentPath);
-        Assert.Equal("sdmc:/stardew/smapi-internal", host.InternalFilesPath);
-        Assert.Equal("sdmc:/stardew/home/.local/share/StardewValley", host.DataPath);
-        Assert.Equal("sdmc:/stardew/logs", host.LogDir);
-        Assert.Equal("sdmc:/stardew/Mods", host.ModsPath);
-        Assert.Equal("sdmc:/stardew/home/.local/share/StardewValley/Saves", host.SavesPath);
+        Assert.Equal("/stardew", host.GamePath);
+        Assert.Equal("/stardew/Content", host.ContentPath);
+        Assert.Equal("/stardew/smapi-internal", host.InternalFilesPath);
+        Assert.Equal("/stardew/home/.local/share/StardewValley", host.DataPath);
+        Assert.Equal("/stardew/logs", host.LogDir);
+        Assert.Equal("/stardew/Mods", host.ModsPath);
+        Assert.Equal("/stardew/home/.local/share/StardewValley/Saves", host.SavesPath);
         Assert.False(host.WriteToConsole);
         Assert.False(host.ListenForConsoleInput);
         Assert.Null(host.LogSink);
@@ -341,6 +347,35 @@ public sealed class BootstrapTests
 
         var failingSink = (Action<string>)createWriterSink.Invoke(null, [new ThrowingWriter()])!;
         failingSink("must not throw");
+    }
+
+    [Fact]
+    public async Task Host_ContentPath_UsesLauncherRomfsEnvironment()
+    {
+        CompiledBootstrap compiled = await CompiledBootstrapCatalog.Value;
+        Type pathsType = compiled.Assembly.GetType("StardewMAPI.Nx.Host.SwitchHostPaths", throwOnError: true)!;
+        Type hostType = compiled.Assembly.GetType("StardewMAPI.Nx.Host.SwitchPlatformHost", throwOnError: true)!;
+        MethodInfo resolveContentPath = pathsType.GetMethod("ResolveContentPath", BindingFlags.Public | BindingFlags.Static)!;
+
+        string? saved = Environment.GetEnvironmentVariable("STARDEWMAPI_NX_CONTENT_ROOT");
+        try
+        {
+            Environment.SetEnvironmentVariable("STARDEWMAPI_NX_CONTENT_ROOT", null);
+            Assert.Equal("/stardew/Content", resolveContentPath.Invoke(null, null));
+            Assert.Equal("/stardew/Content", Assert.IsAssignableFrom<IPlatformHost>(Activator.CreateInstance(hostType)).ContentPath);
+
+            Environment.SetEnvironmentVariable("STARDEWMAPI_NX_CONTENT_ROOT", "romfs:/Content");
+            Assert.Equal("romfs:/Content", resolveContentPath.Invoke(null, null));
+            Assert.Equal("romfs:/Content", Assert.IsAssignableFrom<IPlatformHost>(Activator.CreateInstance(hostType)).ContentPath);
+            Assert.Equal("/stardew/Mods", Assert.IsAssignableFrom<IPlatformHost>(Activator.CreateInstance(hostType)).ModsPath);
+
+            Environment.SetEnvironmentVariable("STARDEWMAPI_NX_CONTENT_ROOT", "  ");
+            Assert.Equal("/stardew/Content", resolveContentPath.Invoke(null, null));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("STARDEWMAPI_NX_CONTENT_ROOT", saved);
+        }
     }
 
     [Fact]
