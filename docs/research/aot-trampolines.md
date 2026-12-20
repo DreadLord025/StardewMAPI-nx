@@ -276,3 +276,34 @@ The 51 opened files are: 20 `Data/*.xnb` (`BigCraftables, Objects, Crops, Charac
 `C:\Users\DreadLord\AppData\Local\Temp\opencode\trampolines\`: `inputs/` (copy of `bringup-v3/inputs`: mgruntime, turbo/libvulkan.a, vulkan-headers, cli), `work/` (`build/patch/game/managed` + `patch/native-stubs` copied from `bringup-v3`, `build/prepare/overlay/romfs/aot_config.ini` with `svc_io_redirect = true`, `build/aot` + `build/link-<N>/` per variant), `hello-work/` (hello AOT/link), `nexium-data/` (copied Content + isolated data root), `boot/` (`nexium-<N>.log` per variant + `nexium-hello.log`), `logs/` (`aot-<N>.log`, `link-<N>.log`, `stage_*`, `aot-manifest-<N>.json`, `boot-<N>.out.txt`, `smoke*-aot-manifest.json`), `scripts/` (`boot_nexium.ps1`, `test_aot_flags.sh`, `sections.sh`), `mono-src/` (fetched upstream `aot-runtime.c`, `aot-runtime.h`, `aot-compiler.c`, `main.c`).
 
 No `nexium` process was left running by these runs; the migrated `%APPDATA%\NeXium\NRO\StardewMAPI-nx.nro` was removed; no SD card/MTP path was touched; no game files were added to the repository.
+
+---
+
+## 9. Hardware follow-up: IMT pool exhausted at world creation (2026-12-20)
+
+First real-hardware run of the vanilla v5 NRO (Switch V2, HOS 23.6.0, handheld) booted to the title
+screen, then crashed when creating a new world (`ErrorLogs` absent; `launcher.log` line 49):
+
+```text
+Ran out of trampolines of type 2 in 'romfs:/System.Private.CoreLib.dll' (limit 512)
+```
+
+Type 2 is `MONO_AOT_TRAMP_IMT` -> `nimt-trampolines`, whose mono default is 512. `scripts/stage_aot.sh`
+now ships built-in defaults for every pool (explicit `AOT_FLAGS` tokens or `AOT_TRAMPOLINE_OPTIONS`
+still override them):
+
+| Pool | mono default | new default |
+| --- | ---: | ---: |
+| `ntrampolines` (type 0, specific) | 4096 | 65536 (unchanged) |
+| `nrgctx-trampolines` (type 1) | 4096 | 16384 |
+| `nimt-trampolines` (type 2) | 512 | 65536 |
+| `ngsharedvt-trampolines` (type 3) | 512 | 4096 |
+| `nftnptr-arg-trampolines` (type 4) | 128 | 2048 |
+| `nrgctx-fetch-trampolines` | 128 | 2048 |
+| `nunbox-arbitrary-trampolines` (type 5) | 256 | 4096 |
+
+Measured cost for the vanilla 72-module build (`stage_aot.sh`): objects 369,770,096 -> 380,645,736 B
+(+10.9 MB), AOT `.text` 99,793,016 -> 104,216,376 B (+4.42 MB), NRO 229,932,752 -> **234,897,104 B**
+(SHA-256 `18d79caa27c44f4f17c63bdea2faa7b7fb1fe938142fdbdbb1e2252b1d9ed8cd`, hardware config
+`file_io_redirect`). AOT methods unchanged (235,556/236,352). The manifest `trampolines.poolSizes` and
+`poolSources` record every pool as `default`. Hardware retest of world creation pending.

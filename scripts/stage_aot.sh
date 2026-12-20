@@ -107,6 +107,26 @@ Options:
                           roots (an existing game root wins), staged into
                           inputs/ and recorded with source "extra". Native DLLs
                           are skipped. Env: AOT_EXTRA_DIRS (comma-separated).
+  --extra-library-trim    Trim the extras by reachability instead of rooting
+                          every extra assembly (CALL26 .text budget; see
+                          docs/research/mods-link-budget.md). Extra DLLs listed
+                          in scripts/aot-trim/mod-extras-library.txt (SMAPI
+                          core + runtime dependencies) are staged as reference
+                          libraries (resolvable through -d inputs) but are NOT
+                          passed to ILLink as -a roots; only mod roots
+                          (BakedMods.dll, mod DLLs) stay -a roots and the
+                          descriptor scripts/aot-trim/mod-extras-roots.xml
+                          roots StardewModdingAPI.Hosting.EmbeddedEntry.Run.
+                          ILLink also applies the body substitutions in
+                          scripts/aot-trim/mod-extras-substitutions.xml
+                          (stubs Newtonsoft.Json DataSet/DataTable, Xml.Linq
+                          and dynamic/Microsoft.CSharp support). Unreachable
+                          SMAPI subsystems and optional dependencies are then
+                          dropped from the trimmed/AOT output. The surviving
+                          library assemblies are still AOT-compiled and staged
+                          to RomFS. Need at least one extra directory and
+                          StardewModdingAPI.dll among the extras. Env:
+                          AOT_EXTRA_LIBRARY_TRIM=1.
   --dotnet PATH           dotnet executable (default: $DOTNET or "dotnet")
   --dry-run               Validate prerequisites, print selection and commands
   --clean                 Accepted for symmetry (the AOT stage is always rebuilt)
@@ -116,6 +136,7 @@ Environment:
   MONO_NX_SDK, GAME_DIR, GAME_ASSEMBLIES, AOT_ASSEMBLIES, AOT_EXCLUDE,
   AOT_EXTRA_DIRS (comma-separated extra managed DLL directories, same as
                   --extra-assemblies-dir),
+  AOT_EXTRA_LIBRARY_TRIM=1 (same as --extra-library-trim),
   AOT_FLAGS, AOT_TOOL_PREFIX (default: aarch64-none-elf-), MONO_AOT_CROSS, DOTNET,
   AOT_TRAMPOLINES (type 0 / MONO_AOT_TRAMP_SPECIFIC pool size -> ntrampolines=<N>;
                   default 65536; set empty to omit it and use mono's default 4096),
@@ -150,6 +171,10 @@ AOT_DIR=""
 SDK_ARG=""
 DOTNET_BIN="${DOTNET:-dotnet}"
 DRY_RUN=0
+EXTRA_LIBRARY_TRIM=0
+if [[ "${AOT_EXTRA_LIBRARY_TRIM:-0}" == "1" ]]; then
+    EXTRA_LIBRARY_TRIM=1
+fi
 declare -a EXTRA_DIRS_ARGS=()
 
 while [[ $# -gt 0 ]]; do
@@ -199,6 +224,8 @@ while [[ $# -gt 0 ]]; do
             EXTRA_DIRS_ARGS+=("$2"); shift 2 ;;
         --extra-assemblies-dir=*)
             EXTRA_DIRS_ARGS+=("${1#*=}"); shift ;;
+        --extra-library-trim)
+            EXTRA_LIBRARY_TRIM=1; shift ;;
         --dotnet)
             [[ $# -ge 2 ]] || die "--dotnet requires a path"
             DOTNET_BIN="$2"; shift 2 ;;
@@ -314,7 +341,15 @@ done
 # Stardew 1.6.15 reflection-driven XNB content load exhausts 4096 after 8 Data
 # files, and 65536 is verified to pass the content load. Only CoreLib grows by
 # these pools (mono emits them only for the corlib AOT image).
+# The other pools also get raised defaults (see AOT_TRAMPOLINE_OPTIONS_DEFAULT):
+# on real Switch V2 hardware the first New Game / world creation exhausted the
+# 512-slot IMT pool ("Ran out of trampolines of type 2 in
+# 'romfs:/System.Private.CoreLib.dll' (limit 512)") about a minute into play;
+# mono's own defaults are nrgctx 4096, nimt 512, ngsharedvt 512, nftnptr-arg 128,
+# nrgctx-fetch 128, nunbox-arbitrary 256. Explicit AOT_FLAGS tokens or
+# AOT_TRAMPOLINE_OPTIONS entries override these built-in defaults.
 AOT_TRAMPOLINES_DEFAULT="65536"
+AOT_TRAMPOLINE_OPTIONS_DEFAULT="nrgctx-trampolines=16384 nimt-trampolines=65536 ngsharedvt-trampolines=4096 nftnptr-arg-trampolines=2048 nrgctx-fetch-trampolines=2048 nunbox-arbitrary-trampolines=4096"
 AOT_TRAMPOLINE_MAX="1048576"
 AOT_TRAMPOLINE_ALLOWED_KEYS="ntrampolines nrgctx-trampolines nimt-trampolines ngsharedvt-trampolines nftnptr-arg-trampolines nrgctx-fetch-trampolines nunbox-arbitrary-trampolines"
 declare -a AOT_TRAMPOLINE_CANONICAL_KEYS=(
@@ -448,6 +483,16 @@ else
         TRAMP_OPT_SOURCE["ntrampolines"]="default"
     fi
 fi
+# Built-in defaults for the remaining pools (only when not already set by an
+# explicit AOT_FLAGS token; AOT_TRAMPOLINE_OPTIONS below overrides them because
+# record_trampoline_option lets an explicit source replace a "default" one).
+for _default_opt in $AOT_TRAMPOLINE_OPTIONS_DEFAULT; do
+    parse_trampoline_option "$_default_opt" "default"
+    if [[ -z "${TRAMP_OPTS[${TRAMP_PARSE_KEY}]:-}" ]]; then
+        TRAMP_OPTS["$TRAMP_PARSE_KEY"]="$TRAMP_PARSE_VALUE"
+        TRAMP_OPT_SOURCE["$TRAMP_PARSE_KEY"]="default"
+    fi
+done
 if [[ -n "${AOT_TRAMPOLINE_OPTIONS:-}" ]]; then
     IFS=',' read -r -a _raw_tramp_opts <<< "$AOT_TRAMPOLINE_OPTIONS"
     for _token in "${_raw_tramp_opts[@]}"; do
@@ -977,6 +1022,59 @@ for _extra_dir in "${EXTRA_DIRS_RESOLVED[@]}"; do
     done <<< "$_extra_scan_out"
 done
 
+# --extra-library-trim: extra DLLs listed in scripts/aot-trim/mod-extras-library.txt
+# are staged into inputs/ as reference libraries (resolvable through -d inputs)
+# but are NOT passed to ILLink as -a root assemblies. Only the remaining extra
+# DLLs (mod roots: BakedMods.dll and mod DLLs) stay roots; a root descriptor
+# roots StardewModdingAPI.Hosting.EmbeddedEntry.Run and Newtonsoft.Json body
+# substitutions stub optional converters so ILLink drops unreachable SMAPI
+# subsystems and their BCL dependencies from the trimmed/AOT output.
+declare -a EXTRA_LIBRARY_SELECTED=() EXTRA_ROOT_SELECTED=()
+declare -A EXTRA_IS_LIBRARY=()
+AOT_TRIM_DIR="$STARDEWMAPI_NX_SCRIPTS_DIR/aot-trim"
+EXTRA_LIBRARY_ROOT_DESCRIPTOR="$AOT_TRIM_DIR/mod-extras-roots.xml"
+EXTRA_LIBRARY_SUBSTITUTIONS="$AOT_TRIM_DIR/mod-extras-substitutions.xml"
+EXTRA_LIBRARY_LIST="$AOT_TRIM_DIR/mod-extras-library.txt"
+if (( EXTRA_LIBRARY_TRIM )); then
+    if (( ${#EXTRA_DIRS_RESOLVED[@]} == 0 )); then
+        warn "--extra-library-trim has no effect without --extra-assemblies-dir/AOT_EXTRA_DIRS; ignoring"
+        EXTRA_LIBRARY_TRIM=0
+    else
+        for _trim_file in "$EXTRA_LIBRARY_ROOT_DESCRIPTOR" "$EXTRA_LIBRARY_SUBSTITUTIONS" "$EXTRA_LIBRARY_LIST"; do
+            if [[ ! -f "$_trim_file" ]]; then
+                die "--extra-library-trim: descriptor/config file not found: $_trim_file"
+            fi
+        done
+        declare -A EXTRA_LIBRARY_NAMES=()
+        while IFS= read -r _line || [[ -n "$_line" ]]; do
+            _line="${_line%%#*}"
+            _line="$(trim "$_line")"
+            [[ -n "$_line" ]] || continue
+            EXTRA_LIBRARY_NAMES["${_line,,}"]=1
+        done < "$EXTRA_LIBRARY_LIST"
+        for _name in "${EXTRA_SELECTED[@]}"; do
+            if [[ -n "${EXTRA_LIBRARY_NAMES[${_name,,}]:-}" ]]; then
+                EXTRA_IS_LIBRARY["$_name"]=1
+                EXTRA_LIBRARY_SELECTED+=("$_name")
+            else
+                EXTRA_ROOT_SELECTED+=("$_name")
+            fi
+        done
+        _has_smapi_root=0
+        for _name in "${EXTRA_LIBRARY_SELECTED[@]}"; do
+            if [[ "${_name,,}" == "stardewmoddingapi.dll" ]]; then
+                _has_smapi_root=1
+            fi
+        done
+        if (( _has_smapi_root == 0 )); then
+            die "--extra-library-trim requires StardewModdingAPI.dll among the extra roots (the root descriptor targets StardewModdingAPI.Hosting.EmbeddedEntry.Run)"
+        fi
+    fi
+fi
+if (( EXTRA_LIBRARY_TRIM == 0 )); then
+    EXTRA_ROOT_SELECTED=("${EXTRA_SELECTED[@]}")
+fi
+
 for _name in "${SKIP_DEFAULT[@]}"; do
     warn "excluding $_name by default: it references MonoGame.Framework.Content.Pipeline (Content Pipeline build-time assembly, not shipped with the game); pass it explicitly via --assemblies/AOT_ASSEMBLIES to override"
 done
@@ -996,6 +1094,10 @@ log "Input filter: ${#ALL_DLLS[@]} DLL(s) scanned, ${#SELECTED[@]} selected, ski
 if (( ${#EXTRA_DIRS_RESOLVED[@]} > 0 )); then
     log "Extra assembly dirs (${#EXTRA_DIRS_RESOLVED[@]}): ${EXTRA_DIRS_RESOLVED[*]}"
     log "Extra roots: ${#EXTRA_SELECTED[@]} selected, skipped non-managed=${#SKIP_EXTRA_NONMANAGED[@]} duplicate=${#SKIP_EXTRA_DUPLICATE[@]}"
+    if (( EXTRA_LIBRARY_TRIM )); then
+        log "Extra library trim: -a roots(${#EXTRA_ROOT_SELECTED[@]})=${EXTRA_ROOT_SELECTED[*]:-none}; reference libraries(${#EXTRA_LIBRARY_SELECTED[@]})=${EXTRA_LIBRARY_SELECTED[*]:-none}"
+        log "Extra library trim: descriptor=$EXTRA_LIBRARY_ROOT_DESCRIPTOR substitutions=$EXTRA_LIBRARY_SUBSTITUTIONS"
+    fi
 fi
 log "Selected roots (${#SELECTED[@]}): ${SELECTED[*]}"
 log "AOT stage: $AOT_DIR"
@@ -1017,6 +1119,10 @@ if (( ${#EXTRA_DIRS_RESOLVED[@]} > 0 )); then
     ILLINK_EXTRA_ARGS+=(--disable-opt ipconstprop)
     log "ILLink extra args (extras present): ${ILLINK_EXTRA_ARGS[*]}"
 fi
+declare -a ILLINK_TRIM_ARGS=()
+if (( EXTRA_LIBRARY_TRIM )); then
+    ILLINK_TRIM_ARGS+=(-x "$EXTRA_LIBRARY_ROOT_DESCRIPTOR" --substitutions "$EXTRA_LIBRARY_SUBSTITUTIONS")
+fi
 
 if (( DRY_RUN )); then
     illink_cmd=(
@@ -1025,10 +1131,14 @@ if (( DRY_RUN )); then
         --feature System.Resources.UseSystemResourceKeys true
         -d "$INPUT_DIR" -d "$MONO_DLL_DIR" -d "$RUNTIME_DLL_DIR"
         --trim-mode link
+        "${ILLINK_TRIM_ARGS[@]}"
         "${ILLINK_EXTRA_ARGS[@]}"
         -out "$TRIMMED_DIR"
     )
     for _name in "${SELECTED[@]}"; do
+        if [[ -n "${EXTRA_IS_LIBRARY[$_name]:-}" ]]; then
+            continue
+        fi
         illink_cmd+=(-a "$INPUT_DIR/$_name")
     done
     log "dry-run: selected managed inputs would be copied to $INPUT_DIR"
@@ -1115,10 +1225,14 @@ illink_cmd=(
     --feature System.Resources.UseSystemResourceKeys true
     -d "$INPUT_DIR" -d "$MONO_DLL_DIR" -d "$RUNTIME_DLL_DIR"
     --trim-mode link
+    "${ILLINK_TRIM_ARGS[@]}"
     "${ILLINK_EXTRA_ARGS[@]}"
     -out "$TRIMMED_DIR"
 )
 for _name in "${SELECTED[@]}"; do
+    if [[ -n "${EXTRA_IS_LIBRARY[$_name]:-}" ]]; then
+        continue
+    fi
     illink_cmd+=(-a "$INPUT_DIR/$_name")
 done
 
@@ -1597,6 +1711,33 @@ for _name in "${EXTRA_SELECTED[@]}"; do
     fi
 done
 export M_EXTRA_SOURCES
+export M_EXTRA_LIBRARY_TRIM="$EXTRA_LIBRARY_TRIM"
+export M_EXTRA_ROOTS=""
+for _name in "${EXTRA_ROOT_SELECTED[@]}"; do
+    if [[ -z "$M_EXTRA_ROOTS" ]]; then
+        M_EXTRA_ROOTS="$_name"
+    else
+        M_EXTRA_ROOTS="$M_EXTRA_ROOTS"$'\n'"$_name"
+    fi
+done
+export M_EXTRA_ROOTS
+export M_EXTRA_LIBRARY=""
+for _name in "${EXTRA_LIBRARY_SELECTED[@]}"; do
+    if [[ -z "$M_EXTRA_LIBRARY" ]]; then
+        M_EXTRA_LIBRARY="$_name"
+    else
+        M_EXTRA_LIBRARY="$M_EXTRA_LIBRARY"$'\n'"$_name"
+    fi
+done
+export M_EXTRA_LIBRARY
+export M_ILLINK_DESCRIPTORS_EXTRA=""
+export M_ILLINK_SUBSTITUTIONS=""
+if (( EXTRA_LIBRARY_TRIM )); then
+    M_ILLINK_DESCRIPTORS_EXTRA="mod-extras-roots.xml"
+    M_ILLINK_SUBSTITUTIONS="mod-extras-substitutions.xml"
+fi
+export M_ILLINK_DESCRIPTORS_EXTRA
+export M_ILLINK_SUBSTITUTIONS
 export M_SYMBOLS_TXT="$SYMBOLS_TXT"
 export M_MVID_CHECKED="$_mvid_checked"
 export M_MVID_MATCHED="$_mvid_matched"
@@ -1712,9 +1853,13 @@ for parts in read_tsv(env("M_TSV_INPUTS"), sep):
         "status": status,
     })
 
+extra_roots_list = [item for item in env("M_EXTRA_ROOTS").splitlines() if item]
+extra_library_list = [item for item in env("M_EXTRA_LIBRARY").splitlines() if item]
+extra_library_set = set(extra_library_list)
 trim_roots = [
     {"name": item["name"], "source": item["rawSource"], "sha256": item["rawSha256"],
-     "bytes": item["rawBytes"], "mvid": item["rawMvid"]}
+     "bytes": item["rawBytes"], "mvid": item["rawMvid"],
+     "root": not (item["rawSource"] == "extra" and env("M_EXTRA_LIBRARY_TRIM") == "1" and item["name"] in extra_library_set)}
     for item in inputs if item["rawSource"] in ("game-input", "extra")
 ]
 
@@ -1761,6 +1906,8 @@ input_filter = {
         "dirs": extra_dirs,
         "count": len(extra_selected),
         "names": extra_selected,
+        "roots": [name for name in extra_selected if name not in extra_library_set],
+        "library": [name for name in extra_selected if name in extra_library_set],
         "sources": [
             {"name": name, "dir": extra_sources.get(name, "")}
             for name in extra_selected
@@ -1778,7 +1925,9 @@ illink = {
     "exitCode": as_int(env("M_ILLINK_EXIT")),
     "log": "logs/illink.log",
     "trimMode": "link",
-    "descriptors": ["ILLink.Descriptors.xml", "ILLink.LinkAttributes.xml"],
+    "descriptors": ["ILLink.Descriptors.xml", "ILLink.LinkAttributes.xml"] + ([env("M_ILLINK_DESCRIPTORS_EXTRA")] if env("M_ILLINK_DESCRIPTORS_EXTRA") else []),
+    "substitutions": [env("M_ILLINK_SUBSTITUTIONS")] if env("M_ILLINK_SUBSTITUTIONS") else [],
+    "extraLibraryTrim": env("M_EXTRA_LIBRARY_TRIM") == "1",
     "feature": "System.Resources.UseSystemResourceKeys=true",
     "extraArgs": env("M_ILLINK_EXTRA_ARGS").split() if env("M_ILLINK_EXTRA_ARGS") else [],
     "outputDllCount": as_int(env("M_ILLINK_OUT_COUNT")),
@@ -1924,6 +2073,10 @@ if extra_dirs:
     notes.append("CALL26 budget: the linked ELF .text plus .mono_aot_method_tables must stay within the +/-128 MiB AArch64 CALL26 reach of early AOT methods (src/native/aot-method-tables.ld only moves the AOT method tables before .rodata). Extra roots grow .text; check link stage headroom (baseline 71-module AOT .text is ~98.3 MB, ELF .text ~109 MB).")
 if env("M_ILLINK_EXTRA_ARGS"):
     notes.append("ILLink ran with extra args '%s': --disable-opt ipconstprop works around the mono-nx SDK Debug ILLink 9.0.0 Debug.Fail(\"Invalid IL or a bug in the scanner\") in MethodBodyScanner.Scan's ret stack check on valid IL (SMAPI / SMAPI.Toolkit / System.Net.Http.Formatting) after ipconstprop rewrites; link semantics are unchanged (less constant propagation)." % env("M_ILLINK_EXTRA_ARGS"))
+if env("M_EXTRA_LIBRARY_TRIM") == "1":
+    notes.append("Extra library trim (--extra-library-trim): extra root assemblies (-a): %s; reference libraries (staged in inputs/, resolved via -d inputs, not -a roots): %s. ILLink root descriptor mod-extras-roots.xml roots StardewModdingAPI.Hosting.EmbeddedEntry.Run; body substitutions mod-extras-substitutions.xml stub Newtonsoft.Json's DataSet/DataTable, Xml.Linq and dynamic (Microsoft.CSharp) converters so System.Data.Common, System.Private.Xml.Linq, Microsoft.CSharp, System.Net.Quic and most of System.ComponentModel.TypeConverter/System.Net.Http are not reachable and are dropped from the trimmed/AOT output. Surviving library assemblies are still trimmed by reachability, AOT-compiled and staged to RomFS; optional deps that nothing references (e.g. 0Harmony when no mod uses Harmony, Mono.Cecil, Markdig, Pathoschild.Http.Client, System.Net.Http.Formatting, Newtonsoft.Json.Bson) are omitted." % (
+        ", ".join(extra_roots_list) if extra_roots_list else "(none)",
+        ", ".join(extra_library_list) if extra_library_list else "(none)"))
 
 manifest = {
     "schema": env("M_SCHEMA"),
