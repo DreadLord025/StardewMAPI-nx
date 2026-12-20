@@ -1,37 +1,41 @@
-**English** | **Русский** | [Українська](README.uk.md) | [中文](README.zh.md)
+[English](README.md) | **Русский** | [Українська](README.uk.md) | [中文](README.zh.md)
 
 <div align="center">
 
 # StardewMAPI-nx
 
-**Офлайн-инструмент AOT-сборки модов и порт среды выполнения, который превращает вашу собственную настольную копию Stardew Valley 1.6.15.x и моды SMAPI в homebrew-приложение NRO для Nintendo Switch.**
+**Офлайн-инструмент AOT-запекания модов и порт среды выполнения, превращающий вашу собственную настольную копию Stardew Valley 1.6.15.x и моды SMAPI в homebrew-сборку для Nintendo Switch (NRO с экспериментальным путём упаковки в NSP).**
 
 [![Status](https://img.shields.io/badge/status-early%20preview-F59E0B?style=for-the-badge)](#status)
 [![License](https://img.shields.io/badge/license-MIT-22C55E?style=for-the-badge)](LICENSE)
 [![Host](https://img.shields.io/badge/host-Windows%20%7C%20Linux-3B82F6?style=for-the-badge)](#requirements)
-[![Target](https://img.shields.io/badge/target-Switch%20homebrew%20NRO-E11D48?style=for-the-badge)](#how-it-works)
+[![Target](https://img.shields.io/badge/target-Switch%20homebrew-E11D48?style=for-the-badge)](#architecture)
 [![.NET](https://img.shields.io/badge/.NET-11-7C3AED?style=for-the-badge)](#requirements)
 [![Toolchain](https://img.shields.io/badge/toolchain-Docker%20%7C%20WSL2-0EA5E9?style=for-the-badge)](#requirements)
 
 </div>
 
 > [!IMPORTANT]
-> **Ранняя предварительная версия — хостовые инструменты реализованы, bring-up рантайма в процессе.** Solution собирается без предупреждений, **714 проходящих тестов** в `Core` (98), `Analyzer` (11), `Packaging` (29), `SwitchAssets` (61), `Patcher` (25), `GamePatcher` (104), `Baking` (76), `ContentReaders` (64), `NativeStubs` (70), `Xnb` (70), `Proxies` (53) и CLI `stardewmapi-nx` (53). Хостовые команды (`doctor`, `game inspect`, `mods inspect`, `mods validate`, `analyze`, `plugin list|probe`, `plan`, `build`-каркас, `version`) работают. **Mono AOT hello-world NRO** (`native/hello`) собран и проверен запуском в NeXium в режиме `MONO_AOT_MODE_FULL` и на реальной Switch V2 (Mariko, HOS 23.6.0, UltraNX 3.1 R4). **Сырой Vulkan NVK smoke NRO** (`native/vk-smoke`, `VK_NN_vi_surface`, 1280×720 RGBA8, FIFO, 3 образа swapchain) выдаёт 300 кадров и проходит PASS в NeXium и **на реальной Switch V2** (проверено на железе: чистый возврат в hbmenu). **MonoGame DesktopVK smoke NRO** (`mg-smoke.nro` — `libmgruntime.a`, патченый SDL2 Vulkan WSI, FAudio, NVK) выдаёт 300 кадров на 60 Гц и проходит PASS в NeXium и **на реальной Switch V2** (проверено на железе: сплошной CornflowerBlue ~5 с, чистый возврат в меню). Рендерер MonoGame DesktopVK / NVK, AOT-сборка Stardew и генерация реального Stardew-NRO **ещё не завершены**: команда `build` пока создаёт план сборки и заготовки stage-скриптов, а не играбельный NRO.
+> **Ранняя предварительная версия — состояние разработки на 2026-12-21 (`main` @ `bf78187`).** Хостовый сборщик/CLI и vanilla-рантайм Mono AOT реальны и пригодны к использованию, но порт ещё не завершён.
+>
+> **Что уже работает:** хостовый CLI `stardewmapi-nx` и оркестратор `build`; единый vanilla AOT NRO загружается на реальной Switch V2 до титульного экрана и заходит на новую ферму; звук исправлен и проверен на железе; масштабирование UI/мира исправлено для 3 из 4 режимов отображения; сохранение работает — исправлен баг writer'а `XmlSerializer` с рефлексией в .NET 9/BCL (проход GamePatcher + автоматический `patch-bcl` в `stage_aot.sh`); официальные сохранения Switch импортируются лаунчером только для чтения, а основные файлы сохранений, сжатые zlib, распаковываются; упаковка неподписанного homebrew NSP прототипирована; запекание модов, API-прокси и фасад `0Harmony` проверены на хосте, а 82-модульный NRO с модами загружается в NeXium.
+>
+> **Ещё в работе / известно сломано:** **загрузка** сохранений не работает ни для одного сохранения (исправление в работе); режим Fullscreen + HD и запланированный рендер по умолчанию 720p ещё внедряются; вибрация не работает (исправление в работе); выполнение модов на устройстве, загрузка NSP через content-root и установка/запуск NSP на железе ожидаются; GUI-сборщик с единой точкой входа ещё не в `main`. См. [Статус](#status) и [Дорожную карту](#roadmap).
 
 ---
 
 ## Содержание
 
 - [Обзор](#overview)
-- [Статус и план развития](#status)
-- [Как это работает](#how-it-works)
-- [Встроенный плагин Switch-Smapi](#switch-smapi)
-- [Требования](#requirements)
-- [Планируемый CLI](#planned-cli)
+- [Статус](#status)
+- [Архитектура](#architecture)
 - [Структура репозитория](#layout)
-- [Начало работы](#getting-started)
-- [Лицензия](#license)
+- [Требования](#requirements)
+- [Сборка и запуск](#building)
+- [Правовая информация и владение](#legal)
+- [Дорожная карта и известные ограничения](#roadmap)
 - [Документация](#docs)
+- [Лицензия](#license)
 - [Благодарности и отказ от ответственности](#credits)
 
 ---
@@ -40,147 +44,179 @@
 
 ## Обзор
 
-**StardewMAPI-nx** — открытый набор инструментов, цель которого — взять собственную настольную копию **Stardew Valley 1.6.15.x** (Steam, GOG или любая другая локальная установка) вместе с папкой **модов SMAPI** и собрать самодостаточный **homebrew NRO для Nintendo Switch**, в который моды заранее скомпилированы (AOT).
+**StardewMAPI-nx** берёт принадлежащую пользователю настольную установку **Stardew Valley 1.6.15.x** (Steam, GOG или эквивалентная локальная копия) и папку с **модами SMAPI** и собирает самодостаточный **homebrew-образ для Nintendo Switch**, в котором игра и поддерживаемые моды заранее скомпилированы (Mono AOT + LLVM) для ARM64 Horizon OS.
 
-Игра и моды обрабатываются **офлайн на хосте Windows или Linux**. Специфичные для Switch элементы оформления (например, значки кнопок геймпада) при желании можно наложить из собственного дампа Switch. Файлы игры не распространяются вместе с этим репозиторием.
+Конвейер работает **офлайн на хосте под Windows или Linux**. Файлы игры, бинарники модов, консольные ключи и дампы не распространяются вместе с этим репозиторием; все входные данные остаются на машине пользователя.
 
 | Это | Это не |
 | --- | --- |
-| Офлайн-сборщик AOT для вашей собственной настольной игры и модов SMAPI | Загрузчик модов для официальной игры из eShop на Switch |
-| Homebrew NRO на открытых компонентах (`mono-nx`, MonoGame DesktopVK, Mesa NVK, SDL2, FAudio, libnx) | Распространитель Stardew Valley, модов, консольных ключей или дампов игры |
-| Конвейер AOT-компиляции (Mono AOT + LLVM) для ARM64 / Horizon OS | Среда выполнения с JIT; чтобы добавить или изменить мод, нужно пересобрать NRO |
-| Homebrew-проект, который не использует официальную игру для Switch | Аффилирован с ConcernedApe, SMAPI, Nintendo или devkitPro либо одобрен ими |
+| Офлайн-сборщик AOT для вашей собственной настольной игры и модов SMAPI | Загрузчик модов для официальной игры Stardew Valley из eShop на Switch |
+| Homebrew-сборка на открытых компонентах (`mono-nx`, MonoGame DesktopVK, Mesa NVK, SDL2, FAudio, libnx) | Распространитель Stardew Valley, модов, консольных ключей или дампов игры |
+| Конвейер упреждающей компиляции (AOT) для ARM64 Horizon OS (без JIT и без интерпретатора) | Среда выполнения с JIT; изменение набора модов всегда требует пересборки |
+| Независимый исследовательский/homebrew-проект | Аффилирован с ConcernedApe, SMAPI, Nintendo или devkitPro либо одобрен ими |
 
-> **Весь конвейер в одной строке:** ваша игра + ваши моды → офлайн-перезапись IL для Harmony → Mono AOT + LLVM → NRO с Vulkan → набор для SD-карты.
+**Конвейер в одной строке:** ваша игра + ваши моды → офлайн-патчинг IL + запекание Harmony → Mono AOT + LLVM → Switch NRO с Vulkan (или неподписанный homebrew NSP) → payload для SD-карты.
 
 ---
 
 <a id="status"></a>
 
-## Статус и дорожная карта
+## Статус
 
-> **Текущий этап:** Фаза 1 — хостовые инструменты реализованы (ранняя предварительная версия); Фаза 2 — Mono AOT hello-world NRO загружается в NeXium, bring-up рендерера и игры продолжается.
+> **Текущий этап:** активно идут фаза 2 (bring-up рантайма) и фаза 3 (офлайн-запекание SMAPI); vanilla-рантайм прошёл первичный bring-up на железе, тогда как загрузка сохранений, один режим отображения, вибрация и сквозные моды/NSP остаются открытыми.
 
-| Фаза | Содержание | Статус |
+### Что уже работает
+
+| Область | Состояние | Примечания |
 | --- | --- | --- |
-| **0 — Каркас** | Настройка репозитория, submodule `external/Switch-Smapi`, дизайн/план, документация, CI | **Готово** |
-| **1 — Host builder MVP** | Валидация игры, граф модов, анализатор, прототип оффлайн-Harmony-патчера, плагины, CLI, упаковка, diff Switch-ассетов, тесты | **Реализовано** (CLI покрывает `game inspect`, `mods inspect`, `mods validate`, `analyze`, `plan`, `build`-каркас; связка stage-скриптов в процессе) |
-| **2 — Bring-up рантайма** | Mono AOT hello-world NRO, рендерер DesktopVK + NVK, запуск vanilla-игры | **В процессе** (libnx smoke NRO и Mono AOT hello-world NRO загружаются в NeXium; Mono AOT hello-world проверен на реальной Switch V2; сырой Vulkan NVK smoke NRO проходит PASS в NeXium и на реальной Switch V2; AOT-компиляция managed-сборок Stardew прошла — `Stardew Valley.dll` 53 976/53 999 методов за 28.5 с, trimmed-набор 71/72 DLL (см. `docs/research/stardew-aot-spike.md`); `stage_aot.sh` доработан и проверен end-to-end (14 входов игры → 71 trimmed → 71/71 AOT, 231 963/232 780 методов, 124.8 с); MonoGame DesktopVK `mgruntime` собран (`libmgruntime.a`, патченый `libSDL2.a` с Vulkan WSI, `libFAudio.a`), `mg-smoke.nro` (MonoGame clear-screen через Mono AOT + NVK) проходит в NeXium — 300 кадров CornflowerBlue на 60 Гц; **проверено на реальной Switch V2** — чистый возврат в меню; нативный лаунчер + `stage_link.sh` проверены end-to-end (`stage_aot` hello → NRO 61.5 МБ → загрузка в NeXium); XNB-аудит контента (3 550 файлов, 57 типов reader; все 1 019 текстур `Color`) + пересобранный Vulkan-эффект `ShadowRemove` XNB (1 486 Б, проверен офлайн) (`docs/research/xnb-effects-audit.md`); **полный vanilla-конвейер слинкован**: `stage_patch` v2 (GamePatcher 9/9 + замена MonoGame + NativeStubs 2 963 стаба) → `stage_aot` (71 DLL, 231 775/232 595 методов, `.text` 96.5 MiB) → `stage_link` → `StardewMAPI-nx.nro` 225 352 060 Б; загрузка в NeXium доходит до managed `Main`, первый отказ — попытка JIT `GameRunner..ctor` (13 недостающих API MonoGame) + `GetFolderPath` Debug.Fail (`docs/research/vanilla-nro-bringup.md`); фиксы в работе; **MonoGame smoke ladder rung 2 проходит в NeXium** — `SpriteBatch`/`SpriteEffect` + `BasicEffect` (`mw3d draws=600`), геймпад через SDL-маппинг, тон FAudio, 27/27 пиксельных снапшотов (`mg-smoke2.nro` 77.7 МБ на SD для проверки на железе); link-костыли (`.mono_aot_method_tables` linker script/specs + 105 weak BCL-native стабов) и HOME-фикс лаунчера внесены в репо — vanilla-линк только скриптами 225 352 060 Б (0 undefined), NeXium проходит `Program.WriteLog` и игра пишет `ErrorLogs/NullPlayer_*.txt` (первый отказ был `GameRunner..ctor` JIT); **собрана MonoGame managed compat DLL** (`native/monogame-compat`: 0 missing типов/членов против ссылок Stardew, 96 типов/454 члена; AOT `Stardew Valley.dll` 46 265/46 288, skipped 47→23, `GameRunner..ctor` скомпилирован; всего 231 833/232 629, `.text` 96.60 МБ); запуск `mg-smoke2` на железе подтвердил геймпад (10 событий стика) и писк FAudio, но спрайты рвались/мерцали — исправлено в `native/mgruntime/patches/monogame-buffer-sync.patch` (не хватало VMA flush для некогерентных mapped-буферов NVK + переиспользование in-flight discard-буферов; новый NRO **проверен на железе (PASS)**: ровные спрайты + градиентный квад, двигаемый квадрат, слышимый писк, 50 input-событий); **vanilla bring-up v3** (compat DLL + HOME + `sdmc:/stardew/Content`): boot проходит `GameRunner..ctor`, NVK/SDL init, XACT wave banks, `ContentHashes.json`, загрузку XNB с SD через reflection-readers, затем abort `Ran out of trampolines of type 0 ... (limit 4096)` на `Data/Weapons.xnb`; диагностический `ntrampolines=65536` грузит все `Data/*`, `LooseSprites`, `Maps`, `Lighting`, `Cursors`, `TileSheets`, `Characters/Farmer` и упирается в `VK_ERROR_OUT_OF_DEVICE_MEMORY` на текстуре `Characters/Farmer/pants.xnb` (память гостя NeXium; 96 живых GPU-аллокаций = 287 МБ, 0 free) (`docs/research/vanilla-nro-bringup-v3.md`); `stage_aot.sh` получил пулы трамплинов (`ntrampolines`, дефолт 65536, минимум рабочий 4608; `AOT_TRAMPOLINE_OPTIONS` для остальных пулов): с 65536 загружаются все 51 XNB (`Data/*`, `LooseSprites`, `Maps`, `TileSheets`, `Characters/Farmer/{hairstyles,shirts,pants}`), затем GPU OOM; +28 Б `.text` на трамплин, NRO +1.72 МБ относительно 4096; `docs/research/aot-trampolines.md`); **ContentReaders**: `StardewMAPI.Nx.ContentReaders` генерирует `ContentReaders.dll` (176 640 Б, SHA-256 `f5387c8f…2022`; исходная Color-only сборка 173 568 Б `b8fcf29d…8210`; декодирование Dxt1/3/5 для шрифтовых атласов добавлено в v5), регистрирующий все 333 строки XNB-reader'ов через `ContentTypeReaderManager.AddTypeCreator` (323 зарегистрировано — 317 MonoGame closed-generic, 4 baked-замены для internal-reader'ов, 2 прямых `xTile`/`BmFont` — плюс 10 уже pre-registered; 0 несопоставленных; 333/333 точных ключа проверены desktop-пробой; 10 реальных XNB грузятся через сгенерированные reader'ы) и проход GamePatcher `register-baked-content-readers` вставляет `ContentReaderRegistration.Register()` в `Game1::.ctor` (`--content-readers`; реальное применение проверено); on-device AOT/NeXium e2e пока не запускался (`docs/research/content-readers.md`); **проба `XmlSerializer`**: `native/xml-probe` (22 AOT-модуля, NRO 96 736 440 Б) PASS в NeXium — mono-nx full AOT сообщает `IsDynamicCodeSupported=false`, поэтому BCL `XmlSerializer` идёт по пути `ReflectionOnly` reader/writer и выдаёт байт-в-байт тот же XML, что desktop .NET 9, для всех stardew-паттернов (8/10 pass; 2 ожидаемых отказа BCL на `IDictionary`); обход не нужен (`docs/research/xmlserializer-aot.md`); **причина OOM в NeXium** (`docs/research/nexium-memory.md`): `VK_ERROR_OUT_OF_DEVICE_MEMORY` — это половина гостевой кучи libnx/newlib (768 МБ из жёстко заданной в NeXium кучи NRO 1.5 ГиБ) — NVK `memalign()`-ит из неё каждую GPU-аллокацию, а env/config/CLI-настройки нет; пересобранный NeXium с патчем памяти (куча `0xCC000000`, сплит 1632+1632 МБ) проходит `pants.xnb`, компилирует шейдеры и презентует первый кадр под Dynarmic (пик кучи 950.5 МБ; Rustarmic расходится в `nak_rs`; стоковый бинарь и `%APPDATA%\NeXium` пользователя не тронуты; на железе сплит ~3.1 ГБ 1574+1570 МБ, проблема не воспроизводится); **Vanilla bring-up v5 — достигнут render-loop титульного экрана**: `stage_patch --content-readers` (compat MonoGame + 10 проходов, вкл. `register-baked-content-readers`; Stardew Valley.dll 5 390 848 Б `013d50cf…`) → `stage_aot` (15 корней, 72 модуля вкл. `ContentReaders.dll` 3 723/3 723, 235 556/236 352 методов, `ntrampolines=65536`) → `stage_link` → **NRO 229 931 816 Б SHA-256 `f4effed3…c07d5`**; первый boot выявил 23 Dxt3-атласа SpriteFont → `BakedTexture2DReader` теперь декодирует Dxt1/3/5 (`BakedDxt`, паритет с MonoGame `DxtUtil` PASS; `ContentReaders.dll` 176 640 Б `f5387c8f…2022`); в NeXium 0.1.0 (патченый 1632+1632 МБ и **стоковый** сплит 1024+512 МБ) NRO крутит стабильный **60 Гц present-loop 4+ минуты** (13 200 кадров, 0 ошибок, нет `ErrorLogs/`, 3 000 кадров в прогоне с инжектированным вводом) — текстуры в NeXium невидимы (нет NVK compute texture upload); тест на железе впереди (`docs/research/vanilla-nro-bringup-v5.md`); OOM v4: половина libnx/newlib 768 МБ исчерпана 466 МиБ копий FAudio XACT + NVK; mgruntime проверки ошибок VMA/очистка staging + небуферизованный `launcher.log` + сплит 2/3–1/3 для куч ≤2 ГиБ (`docs/research/vanilla-nro-bringup-v4.md`); **прогоны на железе (Switch V2 Mariko, HOS 23.6.0, UltraNX 3.1 R4, full-memory title takeover)**: ванильный NRO доходит до **титульного экрана с графикой**, геймпад работает; в первом прогоне создание мира падало -> `Ran out of trampolines of type 2 ... (limit 512)` (IMT-пул) -> `stage_aot.sh` теперь поднимает дефолты всех пулов трамплинов (nimt 65536, nrgctx 16384, gsharedvt 4096 и т.д.); **hw2 NRO 234 897 104 Б** заходит на ферму (создание мира работает, скриптовые диалоги NPC работают). Открытые дефекты на железе: первое сохранение падает в `ReflectionXmlSerializationWriter.WriteStructMethod` NRE (reflection-only XmlSerializer, `WriteDerivedTypes` -> `Inventory.WriteXml`/`Serialize<Item>`), **нет звука в игре** (путь FAudio/XACT; в mg-smoke2 писк слышен, звуки Horizon OS слышны), **UI и мир увеличены ~1.5x** (авто `uiScale=-1`; игра видит 1920x1080 вместо панели 1280x720; оконный режим — маленький нерастянутый прямоугольник) — фиксы в работе; `docs/research/xml-save-crash.md`, `hw-defect-audio.md`, `hw-defect-ui-scaling.md`, `switch-save-compat.md` |
-| **3 — Оффлайн-запекание SMAPI** | SMAPI без JIT, оффлайн-применение Harmony-патчей, тестовые моды | **В процессе** — no-JIT слой SMAPI 4.5.2 влит (`nojit/switch-aot` → `076ffda`: `IPlatformHost`, контракт baked-mod каталога, динамический код отключён при `SMAPI_NO_JIT`, `HarmonyPlanRegistry`); `GamePatcher` — оффлайн IL-патчер игры реализован (8 проходов проверены на 1.6.15.24356, 55 тестов); `Patcher` v2: `__state`, finalizers, ref/out-аргументы и экспорт `patch-plan.json` в формате `HarmonyPlanRegistry` (25 тестов); `Baking` генерирует `BakedModCatalog.g.cs` + csproj под no-JIT контракт (50 тестов, компиляция проверена с реальной no-JIT DLL SMAPI); stub-фасад `0Harmony` добавлен в форк (`c3eaa12`: API Harmony 2.2.2.0, `AccessTools`/`Traverse` на чистой рефлексии, ноль динамического кода, патчи маршрутизируются в `HarmonyPlanRegistry`; 264/264 проверок); `GamePatcher` v2: `disable-lz4-compression` (`NullNetCompression`), `disable-newtonsoft-dynamic-delegates` (late-bound фабрика) и мульти-ассамблейный apply (104 теста); `Proxies` сканирует вызовы `GetApi<T>` и генерирует reflection-прокси, регистрируемые через `BakedApiProxyRegistry` (52 теста; прокси NPCMapLocations GMCM + BetterGameMenu компилируются с реальной no-JIT DLL SMAPI); `Baking` теперь интегрирует `Proxies` (`GeneratedApiProxies.g.cs` в `BakedMods.csproj`, `RegisterInterfaceProxies()` → `GeneratedApiProxyRegistry`), и **NPCMapLocations 3.5.2 запечён end-to-end** (`BakedMods.dll` 17 920 Б, 0 warnings; 3 интерфейса / 3 запроса; runtime-проба `TryCreate` форвардинг OK); новый проход GamePatcher `register-baked-content-readers` (`--content-readers`, проверен на реальной сборке: `Game1::.ctor` +1 вызов, ссылка на сборку `ContentReaders`) и активация reader'ов `ContentReaders` (333/333 строк XNB reader'ов, `ContentReaders.dll` 173 568 Б); дальше транспайлеры/динамические вызовы; **`stage_bake.sh` + `stage_aot.sh --extra-assemblies-dir`** (стадия запекания модов: Patcher `plan`/`apply`, `stardewmapi-nx-baking generate`, AOT-входы вкл. no-JIT SMAPI + фасад `0Harmony` + DLL модов): запекание NPCMapLocations 3.5.2 → 14 AOT-входов (3 517 200 Б), `BakedMods.dll` 17 920 Б `999eefb1…`; AOT с extras 28 корней → 105 модулей, 368 701/369 520 методов, `.text` 149 034 568 Б — **NRO с extras пока не линкуется** (CALL26 relocation truncated, `.text` за окном ~128 МиБ); лаунчер пока не вызывает `EmbeddedEntry.Run(host, catalog)`; Debug-assert ILLink обойдён `--disable-opt ipconstprop` только при наличии extras (`docs/research/mod-bake-stage.md`); **бюджет линковки модов решён** (`mods-link-budget.md`): `stage_bake.sh --minimal-aot-inputs` + `stage_aot.sh --extra-library-trim` -> 81 AOT-модуль, extras **NRO 265 459 488 Б** линкуется (ELF `.text` 132 030 608 Б, запас CALL26 0.91 МиБ, 0 undefined) и загружается в NeXium (60 Гц, 0 ошибок); оценка LLD (из коробки падает на CALL26; с правками линкует 105 модулей, но лоадер NeXium ограничен 256 МиБ; mono LLVM AOT недоступен); бутстрап `EmbeddedEntry.Run` доходит до `SCore..ctor` (нужны POSIX-пути хоста); **исследование NSP** (`nsp-packaging.md`): одиночный неподписанный homebrew NSP со встроенным Content собирается hacbrewpack/prod.keys (прототип 677 697 240 Б `32451f0b…`), ставится через DBI, запускается как полное Application; спроектирован набор правок content-root; CI починен (Host вне `.sln`, CI зелёный); `docs/research/ci.md` |
-| **4 — Ассеты и полировка** | Опциональный overlay Switch-глифов, маппинг ввода, упаковка, CI, проверка на железе | Запланировано |
+| **Хостовый сборщик и CLI** | ✅ Работает | Решение .NET 11 (`StardewMAPI-nx.sln`), CLI `stardewmapi-nx`, 12 тестовых проектов (700+ тестов). `build` выполняет реальную цепочку стадий с логами по каждой стадии, `build-manifest.json` и обёрнутыми в Docker AOT/link в Windows/macOS. CI (GitHub Actions) собирает и тестирует на Linux и проверяет скрипты; файлов игры и железа в CI нет. |
+| **Vanilla AOT NRO на железе** | ✅ Работает | Загружается на реальной **Switch V2 (Mariko, HOS 23.6.0, UltraNX 3.1 R4, портативный режим 1280×720)** до титульного экрана и заходит на новую ферму: работают графика, ввод с геймпада/D-pad, меню и скриптовые диалоги NPC. Единый vanilla NRO (`StardewMAPI-nx-vanilla-unified.nro`, 234 922 704 Б, SHA-256 `f9ad8d51…a27b4c6`) — текущая базовая сборка. |
+| **Звук** | ✅ Исправлено, проверено на железе | Причина была в бэкенде FAudio из MonoGame: `MGA_Buffer_InitializeXact` не заполняла `FAudioBuffer`, поэтому каждый звук из XACT wave-bank микшировался в тишину. `native/mgruntime/patches/monogame-faudio-xact.patch` заполняет её (а также исправляет длительность ADPCM и добавляет диагностику `mg-audio:`); `sdl2-audio.patch` задаёт период аудиоустройства в 1024 кадра и переносит SDL-микшер на ядро 2. Первый ненулевой микс проверен в NeXium; музыка титульного экрана и SFX проверены на железе. |
+| **Масштабирование UI/мира и оконные режимы** | 🟡 Исправлено 3 из 4 режимов | Фикс виртуального дисплея 1920×1080 влит (`sdl2-vulkan.patch`, `monogame-switch.patch`, `monogame-stardew-compat.patch`): Stardew рендерится в 1920×1080 логических пикселей, так что UI и мир имеют задуманные пропорции. Результаты на железе: **Windowed Full HD, Windowed HD и Fullscreen Full HD** работают корректно; **Fullscreen HD всё ещё сломан**. Решение пользователя: рендер по умолчанию **720p** с возможностью выбрать Full HD — этот дефолт 720p ещё реализуется. |
+| **Запись сохранений** | ✅ Исправлено в конвейере | Падение при первом сохранении было настоящим багом рефлексии `XmlSerializer` в BCL .NET 9 (`ReflectionXmlSerializationWriter.WriteStructMethod` искал `ShouldSerialize*` с `DeclaredOnly`, а `Item.ShouldSerializeparentSheetIndex` наследуется). Исправлено проходом GamePatcher `add-item-should-serialize-overrides` (46 конкретных типов `Item`) **и** `patch-bcl` для SDK-сборки `System.Private.Xml.dll` (флаги writer'а 62→60, `ResolveAddMethod` у reader'а). `stage_aot.sh` применяет BCL-патч автоматически в своём режиме по умолчанию `auto` и записывает его в `aot-manifest.json` (`bclPatch`). Проба на десктопе: 19/19 предметов сериализуются и проходят round-trip, XML идентичен динамическому сериализатору. |
+| **Загрузка сохранений** | ❌ Сломано; исправление в работе | Тест единого NRO на железе показал, что **загрузка сохранений не работает ни для одного сохранения**; причина расследуется (путь загрузки сохранений через рефлексию/`SaveGame` в mono-nx). Патч BCL-ридера от `AmbiguousMatchException` уже в конвейере, но полная загрузка сохранений на железе пока не проверена. |
+| **Импорт официальных сохранений Switch** | ✅ Импорт проверен на железе; zlib-дополнение ждёт повторной проверки на железе | Лаунчер открывает данные сохранений официальной игры **только для чтения**, зеркалирует их на SD и копирует `SaveGameInfo` + основное сохранение в папку сохранений игры (побеждает первый импорт; данные консоли никогда не записываются). Прогон на железе подтвердил монтирование только для чтения и импорт. Официальная Switch-версия 1.6.15.13 сжимает основной файл сохранения через zlib (`78 9C`), тогда как `SaveGameInfo` остаётся обычным XML; `switch_saves.c` теперь распознаёт zlib RFC 1950 и распаковывает его (лимит 64 MiB, откат на сырые данные, продвигается только XML-вывод). Проверено на хосте на реальных официальных файлах, проверено линковкой и загрузкой в NeXium; повторная проверка на железе ожидается. Резервная папка: `sdmc:/switch/StardewMAPI-nx/saves-import/`. |
+| **Упаковка NSP** | 🟡 Прототип проверен на хосте | `scripts/stage_nsp.sh` собирает неподписанный homebrew NSP со встроенным Content через hacbrewpack v3.05 (`elf2nso` → `npdmtool` → `nacptool` → RomFS → `hacbrewpack` → валидация PFS0/hactool). Сквозная сборка на хосте: NSP 678 531 800 Б, NPDM/IVFC GOOD; предназначен для установки через DBI на консоли с CFW и патчами подписи (на железе ещё не устанавливался и не запускался). Ещё ожидается: IL-проход игры `nsp-content-root` + `--content-root`, подключение `nsp`/`build --nsp` в CLI, выравнивание RomFS `smapi-internal`/`Mods`, установка и запуск на железе. |
+| **Запекание модов, прокси, Harmony** | 🟡 Проверено на хосте; запуск на устройстве ожидается | No-JIT форк SMAPI, офлайн-патчер Patcher (prefix/postfix/finalizer), проходы GamePatcher (12), `Baking` (`BakedModCatalog.g.cs`, `BakedMods.csproj`, исполняемый bootstrap), `Proxies` (прокси `GetApi<T>`), `ContentReaders` (333/333 строк XNB-reader'ов; шрифтовые атласы DXT1/3/5) и AOT-безопасный stub-фасад `0Harmony` — всё работает на хосте. NPCMapLocations 3.5.2 запечён end-to-end. Extras + ContentReaders через AOT линкуются в **82-модульный NRO** (268 237 676 Б, SHA-256 `147a40da…511e`), который загружается в NeXium (бинарник с пропатченной кучей) на 60 Гц с 0 ошибок. Реальная загрузка и работа модов на железе пока не проверены; бюджет линковки напряжённый. |
+| **Вибрация (rumble)** | ❌ Молчит; исправление в работе | Вибрация Switch/SDL2 неактивна (штатный Switch-драйвер SDL2 не сообщает о поддержке вибрации, а SMAPI-хост оставляет хук вибрации незаданным). Сейчас ведётся работа над нативным мостом вибрации. |
+| **GUI / единая точка входа** | ⏳ В работе | Удобный пользовательский GUI/точка входа (выбор игры, модов, ключей, опций; запуск preflight; отображение прогресса стадий; выпуск одного пакета NSP/SD) — заявленное требование, над которым идёт работа, но в `main` его ещё нет. Текущая точка входа — CLI. |
+| **Экранная клавиатура (OSK)** | ❌ Не реализовано | Ввод текста в игре работает; системная программная клавиатура не подключена (низкий приоритет). |
 
-**Что уже есть:** решение .NET 11 с `StardewMAPI.Nx.Core` (98 тестов), `Analyzer` (11), `Packaging` (29), `SwitchAssets` (61), `Patcher` (25 тестов: `__state`, finalizers, ref/out-аргументы, экспорт `patch-plan.json` для `HarmonyPlanRegistry`), `GamePatcher` (104 теста: 10 офлайн IL-проходов, проверенных на реальной сборке 1.6.15.24356: мульти-ассамблейный apply, LZ4→`NullNetCompression`, Newtonsoft→late-bound фабрика, `register-baked-content-readers`), `ContentReaders` (64 теста: генератор активации XNB-reader'ов + проход GamePatcher — 333/333 строк reader'ов сопоставлены, `ContentReaders.dll` 173 568 Б, 10 реальных XNB грузятся на десктопе), `Baking` (65 тестов: генерирует `BakedModCatalog.g.cs` + `GeneratedApiProxies.g.cs` + csproj, компилируемый против SMAPI no-JIT контракта; NPCMapLocations 3.5.2 запечён end-to-end с 3 API-прокси), `NativeStubs` (70 тестов: сканер P/Invoke + генератор `pinvoke_stubs.c/h` — 2 974 уникальных символа игры, 2 969 C-заглушек, собираются devkitA64 GCC без предупреждений), `Xnb` (70 тестов: парсер XNB v5 + LZX/LZ4, сканер 3 550 файлов контента, аудит reader/MGFX; пересобранный Vulkan-эффект `ShadowRemove` XNB проверен), `Proxies` (53 теста: сканер `GetApi<T>` + генератор reflection-прокси — 2 API-прокси NPCMapLocations компилируются с реальной no-JIT DLL SMAPI), плагинами и CLI `stardewmapi-nx` с 53 тестами (`doctor`, `game inspect`, `mods inspect`, `mods validate`, `analyze`, `plugin list|probe`, `plan`, `build`-каркас, `version`), собираемый libnx smoke NRO, Mono AOT hello-world NRO (проверен запуск в NeXium и на реальной Switch V2 — Mariko, HOS 23.6.0, UltraNX 3.1 R4; `native/hello`, 61.5 МБ, без JIT/интерпретатора), сырой Vulkan NVK smoke NRO (`native/vk-smoke`, `VK_NN_vi_surface`, 300 кадров) проходит в NeXium и проверен на реальном железе Switch V2, исследования в `docs/research/`, CI и submodule `Switch-Smapi`. Vanilla **StardewMAPI-nx.nro/hw2** (234 897 104 Б) загружается на **реальном Switch V2** до титульного экрана и заходит на новую ферму (графика, ввод, диалоги); extras-NRO с NPCMapLocations/SMAPI линкуется (265 459 488 Б); упаковка в один NSP прототипирована (NSP 677 МБ со встроенным Content); **чего ещё нет:** звука, правильного масштаба UI/мира, записи сохранений (фикс XmlSerializer NRE в работе), импорта официальных сохранений Switch, модов end-to-end, завершённой команды `build`. См. [начальный план](docs/plans/2026-12-19-initial-plan.md).
+### Проверенная базовая конфигурация
+
+- **Эталонное железо:** Nintendo Switch V2 (Mariko), HOS 23.6.0, CFW UltraNX 3.1 R4 (на базе Atmosphere), портативный режим 1280×720; официальная Stardew Valley 1.6.15.13 (Global `0100E65002BB8000`, Japan `01009DF004CBC000`).
+- **Единый vanilla NRO:** 72 AOT-модуля, 235 603/236 399 методов, AOT `.text` 104 222 256 Б, BCL-патч применён, NRO 234 922 704 Б; загружается в NeXium на 60 Гц с 0 ошибок и проверен на железе на Switch V2.
+- **Доказательства по сохранениям/импорту:** `launcher.log` с железа показывает старт `mg-audio:`, монтирование/импорт официального сохранения только для чтения (`switch-saves:`) и цели глубины 1920×1080; загрузка сохранений в том же прогоне всё ещё падает.
+- **Цикл разработки:** NeXium 0.1.0 под Windows (только NRO, без ключей/прошивки; удаляйте устаревший `<homebrew_dir>/<name>.nro` перед каждой загрузкой) и реальное железо через MTP (`tools/mtp-tool`).
 
 ---
 
-<a id="how-it-works"></a>
+<a id="architecture"></a>
 
-## Как это работает
+## Архитектура
 
-Планируемый сборщик — это хостовое приложение на .NET 11. Оно проверяет входные данные на хосте, выполняет статический анализ, офлайн применяет поддерживаемые патчи Harmony к IL и управляет закреплённым тулчейном devkitA64 (через Docker Desktop или WSL2), чтобы получить NRO и набор файлов для SD-карты.
+В StardewMAPI-nx есть **офлайн-сборка на хосте** (`.NET 11` на Windows/Linux) и **homebrew-рантайм**, слинкованный в NRO/NSP.
+
+### Конвейер сборки
 
 ```mermaid
 flowchart LR
-    subgraph Inputs["Входные данные (предоставляет пользователь)"]
-        G["Настольная игра<br/>Stardew Valley 1.6.15.x"]
-        M["Моды SMAPI"]
-        S["Опционально: ресурсы из<br/>вашего дампа Switch"]
+    subgraph Inputs["User-owned inputs"]
+        G["Desktop game<br/>Stardew Valley 1.6.15.x"]
+        M["SMAPI mods"]
+        S["Optional Switch asset overlay"]
+        K["prod.keys<br/>(NSP only, never copied)"]
     end
 
-    subgraph Host["Офлайн-сборка в Windows / Linux (.NET 11)"]
-        V["Поиск и<br/>проверка игры"] --> A["Проверка модов и<br/>зависимостей"] --> X["Статический анализ<br/>совместимости"] --> P["Офлайн-перезапись<br/>IL для Harmony"]
-        P --> C["Mono AOT + LLVM"] --> L["Линковка NRO<br/>Vulkan / NVK"] --> K["Упаковка для SD"]
+    subgraph Host["Host pipeline — stardewmapi-nx CLI / scripts/stage_*.sh"]
+        P0["stage_prepare<br/>validate · stage · prepare.json"]
+        P1["stage_patch<br/>GamePatcher IL · compat MonoGame<br/>ContentReaders · mod Harmony · P/Invoke stubs"]
+        P2["stage_bake<br/>Harmony plan/apply · BakedMods + proxies + bootstrap<br/>no-JIT SMAPI · 0Harmony · patched Newtonsoft"]
+        P3["stage_aot<br/>auto BCL patch · ILLink trim · trampoline pools<br/>mono-aot-cross · RomFS"]
+        P4["stage_link<br/>src/native launcher · Mono runtime · mgruntime/SDL2/FAudio<br/>NVK Vulkan · stubs · ELF → NRO"]
+        P5["stage_package<br/>sdcard/ layout · smapi-internal · mod data · zip"]
+        P6["stage_nsp<br/>elf2nso · npdmtool · nacptool · RomFS+Content<br/>hacbrewpack → unsigned NSP"]
+        P0 --> P1 --> P2 --> P3 --> P4 --> P5
+        P4 --> P6
     end
 
-    G --> V
-    M --> A
-    S -.->|опционально| K
-    L --> O["Homebrew NRO<br/>StardewMAPI-nx.nro"]
-    K --> D["Набор для SD-карты"]
+    G --> P0
+    M --> P0
+    S -.-> P0
+    K -.-> P6
+    P5 --> O1["SD payload<br/>NRO + Content + mods"]
+    P6 --> O2["Homebrew NSP<br/>(experimental)"]
 ```
 
-| Этап | Что он должен делать | Планируемый результат |
+| Стадия | Что делает | Основные результаты |
 | --- | --- | --- |
-| **Поиск и проверка** | Находит настольную установку `Stardew Valley 1.6.15.x` из Steam, GOG или по любому локальному пути; проверяет версию, файлы и управляемые сборки. Проверка DRM или лицензии не выполняется. | Проверенный манифест игры |
-| **Проверка модов** | Сканирует моды SMAPI, проверяет `manifest.json`, зависимости, версии и порядок загрузки, выдаёт понятные диагностические сообщения. | Упорядоченный список модов |
-| **Анализ** | Статически исследует DLL модов через Mono.Cecil на патчи Harmony, рефлексию, динамический код, P/Invoke и API, доступные только на настольных ОС; сообщает о пригодности для AOT и блокерах. | Отчёт о совместимости |
-| **Офлайн-патчинг** | По возможности заменяет заглушками неподдерживаемые настольные API и применяет поддерживаемые патчи Harmony из SMAPI и модов к IL до компиляции. | Пропатченный IL / сборки |
-| **AOT-компиляция** | Компилирует игру, MonoGame, слой совместимости SMAPI и моды через **Mono AOT + LLVM** для ARM64. | ARM64-объекты + регистрация AOT |
-| **Линковка** | Связывает лаунчер libnx, среду выполнения Mono, MonoGame DesktopVK, Mesa NVK Vulkan, SDL2, FAudio и AOT-модули. | `StardewMAPI-nx.nro` |
-| **Упаковка** | Собирает раскладку для SD-карты, метаданные и отчёты сборки. Файлы игры никогда не коммитятся и не попадают в релизные архивы. | Набор для SD + отчёты |
+| **`stage_prepare.sh`** | Проверяет каталог игры (`Content/`, `Stardew Valley.dll`, `MonoGame.Framework.dll`), копирует Content/сборки/моды/overlay в рабочий каталог вне репозитория. | `prepare.json`, подготовленные `game/`, `mods/`, `overlay/` |
+| **`stage_patch.sh`** | Запускает офлайн IL-проходы `GamePatcher` для `Stardew Valley.dll` (+ опционально `Newtonsoft.Json.dll`), при необходимости подставляет совместимую DLL MonoGame 3.8.6.1 и `ContentReaders.dll` (`--content-readers`), запускает Harmony-`Patcher` для модов, если есть DLL модов, и генерирует P/Invoke-заглушки (`NativeStubs`). Среди проходов — заглушки настольных сервисов (`stub-sdk`, буфер обмена, завершение процессов, клавиатура, локальный мультиплеер, deep cloner, скриншоты), переключение глифов контроллера, удаление динамического кода LZ4/Newtonsoft, `register-baked-content-readers` и `add-item-should-serialize-overrides`. | `patch/game/managed/`, `game-patch-report.json`, `native-stubs/pinvoke_stubs.c`, `patch.json` |
+| **`stage_bake.sh`** | На стороне хоста (при наличии модов): планирует/применяет поддерживаемые Harmony-патчи модов, генерирует и компилирует `BakedMods.dll` (каталог + API-прокси + исполняемый bootstrap), раскладывает no-JIT `StardewModdingAPI.dll` + замыкание, фасад `0Harmony` и DLL модов в `aot-inputs/` и по умолчанию патчит динамические делегаты `Newtonsoft.Json.dll`. `--minimal-aot-inputs` уменьшает набор рантайма. | `catalog/`, `BakedMods.dll`, `aot-inputs/`, `bake.json`, `smapi-internal/` |
+| **`stage_aot.sh`** | Автоматически патчит SDK-сборку `System.Private.Xml.dll` для net9.0-libnx через `GamePatcher.Cli patch-bcl` (если не отключено), обрезает ILLink, увеличивает пулы трамплинов mono (например, `ntrampolines=65536`, `nimt-trampolines=65536`), компилирует каждый модуль через `mono-aot-cross` (`full,static,direct-icalls,direct-pinvoke`), сверяет MVID/SHA-256 trimmed↔RomFS. Поддерживает дополнительные корни модов и `--extra-library-trim`, чтобы уложиться в бюджет AOT `.text`. | AOT-объекты, `romfs/` (trimmed DLL + `icudt77l.dat`), `mono_aot_modules.h`, `aot-manifest.json` |
+| **`stage_link.sh`** | Собирает нативный лаунчер (`src/native`) и статически линкует AOT-объекты, рантайм mono-nx, ICU, libnx, libmgruntime/SDL2/FAudio, NVK `libvulkan.a`, P/Invoke-заглушки, BCL-native-заглушки и линкер-скрипт таблицы методов AOT. | `StardewMAPI-nx.elf`, `StardewMAPI-nx.nro`, `.map`, `.nacp`, `link-manifest.json` |
+| **`stage_package.sh`** | Собирает `sdcard/` (`switch/StardewMAPI-nx.nro`, `stardew/Content`, `mods-builtin.json`, опциональный zip; раскладка SD описана ниже). В режиме запечённых модов раскладывает `smapi-internal/`, папки модов только с данными (DLL остаются AOT-скомпилированными в RomFS) и `mods-builtin.json`, полученный из `bake.json`. | `sdcard/`, `package-manifest.json`, опциональный `.zip` |
+| **`stage_nsp.sh`** | Отдельная стадия (CLI её пока не вызывает): собирает неподписанный homebrew NSP со встроенным `Content/` в RomFS `/Content`, опциональными `smapi-internal/` и данными модов, проверяет парсером PFS0 + `hactool`, записывает `nsp-manifest.json`. Ключи монтируются только для чтения, в лог попадают только имена ключей. | `StardewMAPI-nx-<version>.nsp`, `nsp-manifest.json` |
 
-**Целевой рендерер.** Путь по умолчанию — **Vulkan**: бэкенд `DesktopVK` из MonoGame (SDL2 + Vulkan + FAudio) в паре с homebrew-драйвером Vulkan для Switch на базе **Mesa NVK** (статическая `libvulkan.a` с `VK_NN_vi_surface`). Реализация не использует проприетарный NVN, официальную игру для Switch, Sickhead BRUTE или NintendoSDK. В качестве запасного варианта для отладки позже может исследоваться OpenGL/Mesa.
+`stardewmapi-nx build` оркестрирует `prepare → patch → [bake] → aot → link → package` (стадия `nsp` по-прежнему запускается отдельно). Хостовые стадии выполняются через bash (в Windows — Git for Windows/MSYS2 bash; WSL-заглушка `System32` пропускается); `aot` и `link` по умолчанию обёрнуты в контейнер закреплённого тулчейна в Windows/macOS. Каждая стадия пишет лог в `<workdir>/logs/<stage>.log`; запуск создаёт `<output>/build-manifest.json` (статусы стадий, длительности, аргументы, логи, SHA-256 артефактов).
 
-**Ограничение AOT.** В homebrew для Horizon нет практичной JIT-среды выполнения для такой нагрузки, поэтому профиль по умолчанию — статический AOT без интерпретатора. Моды, которые полагаются на генерацию кода во время выполнения (`Reflection.Emit`), произвольные динамические патчи Harmony, нативные библиотеки только для настольных ОС или неподдерживаемые системные API, будут помечены как несовместимые, а не молча скомпилированы неправильно.
+### CLI (`stardewmapi-nx`)
 
----
-
-<a id="switch-smapi"></a>
-
-## Встроенный плагин Switch-Smapi
-
-[`Switch-Smapi`](https://github.com/DreadLord025/Switch-Smapi) подключён как git-сабмодуль в [`external/Switch-Smapi`](external/Switch-Smapi) и рассматривается как **встроенный плагин** конвейера сборки. Он больше не используется как загрузчик Atmosphere `exefs/subsdk9` для официальной игры.
-
-| Используется StardewMAPI-nx | Остаётся неактивным в этом конвейере |
+| Команда | Назначение |
 | --- | --- |
-| Шим совместимости публичного API SMAPI 4.5.2 (`StardewModdingAPI.dll`, `SMAPI.Toolkit.CoreInterfaces.dll`) | Загрузочный модуль Atmosphere `exefs/subsdk9` |
-| Семантика манифестов, семантического версионирования и загрузки модов | Патчинг разрешений `main.npdm` |
-| Ресурсы зависимостей Harmony/JSON и вклад в офлайн-патчи | Генерация IPS/exefs-патчей и загрузочный логгер на SD-карту |
+| `doctor` | Проверяет .NET, Docker/WSL, образ тулчейна, stage-скрипты, сабмодуль, NeXium, тестовые NRO, `mtp-tool` и опциональный путь к игре. |
+| `game inspect` / `inspect` | Проверяет настольную установку игры и сканирует манифесты модов. |
+| `mods inspect`, `mods validate` | Сканирует папки модов, разрешает зависимости/порядок загрузки, анализирует DLL модов. |
+| `analyze` | Статический анализ Mono.Cecil: использование Harmony, динамический код/`Reflection.Emit`, P/Invoke, неподдерживаемые настольные API, совместимость (Green/Amber/Red). |
+| `plugin list` / `plugin probe` | Просмотр встроенного плагина `Switch-Smapi` и пометка частей, работающих только в Atmosphere, как неактивных. |
+| `plan` | План сборки только для чтения (разрешение зависимостей + анализ + вклад плагинов). |
+| `build` | Запускает реальный офлайн-конвейер (см. опции ниже): `--game-dir`, `--mods-dir`, `--workdir`, `--output`, `--overlay`, `--monogame-dll`, `--content-readers`/`--no-content-readers`, `--smapi-dll`/`--smapi-dir`, `--build-harmony`, `--no-bake`, `--fresh`, `--from-stage`, `--skip`, `--inputs-dir`, `--docker`/`--no-docker`, `--docker-image`, `--zip`, `--dry-run`, `--json`. |
+| `version`, `help` | Информация о версии и использовании. |
 
-Ожидается, что адаптер будет помечать компоненты, относящиеся только к Atmosphere, как неактивные и указывать их замены на стороне хоста (лаунчер libnx, перенаправление логов Mono и т. д.). Автономная упаковка для Atmosphere остаётся в отдельном репозитории форка; сам StardewMAPI-nx не изменяет официальную игру для Switch и не загружается в неё.
+Авто-ContentReaders: когда выполняется стадия патчинга и явно не заданы `--content-readers`/`--no-content-readers`, CLI сначала запускает `stardewmapi-nx-content-readers generate … --compile` и передаёт результат в `stage_patch.sh`.
 
----
+### Стек рантайма
 
-<a id="requirements"></a>
-
-## Требования
-
-**Целевая конфигурация и тестовый стенд:** Nintendo Switch V2 (Mariko), прошивка **HOS 23.6.0**, CFW **UltraNX 3.1 R4** (на базе Atmosphere 1.12.3), **Stardew Valley 1.6.15.13** (Global `0100E65002BB8000` / Japan `01009DF004CBC000`). Цикл разработки и тестирования использует эмулятор **NeXium** под Windows с собственными дампами пользователя.
-
-Целевые требования для разработки и (в будущем) запуска сборщика:
-
-| Требование | Подробности |
-| --- | --- |
-| **.NET 11 SDK** | Нужен для планируемого хоста на C#, библиотек и тестов. В `global.json` сейчас закреплён SDK `11.0.101` с переходом вперёд в пределах feature band. |
-| **Git** | Нужен для клонирования репозитория и инициализации сабмодуля `external/Switch-Smapi`. |
-| **Docker Desktop или WSL2** | Планируемая среда для Linux-контейнера с тулчейном devkitA64 / mono-nx, используемым при сборке полного NRO. |
-| **Python 3** | Опционально — для вспомогательных скриптов и утилит, где это удобно. |
-| **Своя игра и свои моды** | Легально полученная настольная установка Stardew Valley `1.6.15.x` и моды SMAPI, которые вы хотите встроить. |
-| **Опциональные цели тестирования** | Switch с CFW для проверки на реальном железе; запуск в эмуляторе — планируемый цикл разработки. |
-
----
-
-<a id="planned-cli"></a>
-
-## CLI
-
-CLI `stardewmapi-nx` реализован в `src/StardewMAPI.Nx.Cli` и работает на .NET 11:
-
-```bash
-stardewmapi-nx doctor
-stardewmapi-nx game inspect --path "<путь-к-Stardew-Valley>" --mods "<путь-к-модам>" --json
-stardewmapi-nx mods inspect --mods "<путь-к-модам>"
-stardewmapi-nx mods validate --mods "<путь-к-модам>" [--game "<путь-к-Stardew-Valley>"] [--json]
-stardewmapi-nx analyze --mods "<путь-к-модам>" [--assembly <mod.dll>] [--json]
-stardewmapi-nx plugin list
-stardewmapi-nx plugin probe switch-smapi --switch-smapi-bin "<папка-с-DLL-совместимости>"
-stardewmapi-nx plan --game "<путь-к-Stardew-Valley>" --mods "<путь-к-модам>" --renderer vulkan [--json]
-stardewmapi-nx build --game "<путь-к-Stardew-Valley>" --mods "<путь-к-модам>" --output ./stardewmapi-workspace --renderer vulkan [--dry-run]
+```mermaid
+flowchart TB
+    NRO["NRO entry (libnx) — src/native/main.c<br/>romfsInit · AOT modules · mono_jit_exec (MONO_AOT_MODE_FULL)"]
+    SAVES["switch_saves.c<br/>read-only official save import + zlib inflate"]
+    NRO --> SAVES --> MONO
+    MONO["mono-nx Mono runtime — static AOT, no JIT"]
+    MONO --> GAME["Stardew Valley.dll (AOT, GamePatcher-patched)<br/>+ ContentReaders.dll + BCL System.Private.Xml patched"]
+    MONO --> HOST["No-JIT SMAPI host (mod builds)<br/>BakedModBootstrap.Main → SwitchPlatformHost → EmbeddedEntry.Run → SCore.RunEmbedded"]
+    HOST --> MODS["Baked mods (AOT): BakedMods, mod DLLs, 0Harmony facade, patched Newtonsoft"]
+    GAME --> MG["MonoGame DesktopVK — libmgruntime.a + patched SDL2 + FAudio"]
+    MG --> NVK["Mesa NVK — static libvulkan.a, VK_NN_vi_surface"]
+    NVK --> GPU["Tegra X1 GPU via Horizon OS"]
+    GAME --> SD["sdmc: storage — Content, saves, logs, mods"]
+    HOST --> SD
 ```
 
-| Команда | Назначение | Статус |
-| --- | --- | --- |
-| `doctor` | Проверка .NET, Docker/WSL2, закреплённых образов тулчейна, канонических stage-скриптов, submodule, эмулятора NeXium, тестовых NRO, mtp-tool, опционального пути к игре | Реализовано |
-| `game inspect` / `inspect` | Валидация десктопной папки игры, версии и файлов; скан манифестов модов (Core `StardewNxInspector`) | Реализовано |
-| `mods inspect` | Скан корней модов на `manifest.json`, подсчёт модов/контент-паков (Core `ModDiscovery`) | Реализовано |
-| `mods validate` | Разрешение графа зависимостей модов: отсутствующие обязательные зависимости, несовпадения версий, циклы, предупреждения; опциональный анализ | Реализовано |
-| `analyze` | Статический Cecil-анализ DLL модов: Harmony, динамический код, P/Invoke, неподдерживаемые десктопные API, уровень совместимости (JSON-отчёт) | Реализовано |
-| `plugin list` / `plugin probe` | Просмотр и проба встроенного embedded-плагина `Switch-Smapi` | Реализовано |
-| `plan` | Read-only план сборки с разрешением зависимостей (Core) и сводкой анализа (Analyzer) (`--json`) | Реализовано |
-| `build` | Генерация `build-plan.json` (сводка модов/анализа, `--workdir`, `--overlay`, `--zip`, путь к Patcher DLL) и тонких обёрток `stages/*.sh`, вызывающих канонические `scripts/stage_{prepare,patch,aot,link,package}.sh` | Каркас реализован; стадии AOT/link в процессе |
-| `version`, `help` | Версия и справка (включая версии библиотек Core/Analyzer) | Реализовано |
+- **Лаунчер (`src/native/`)**: точка входа NRO на libnx. Создаёт каталоги на SD, задаёт POSIX-корневые `HOME`/`XDG_*`/`TMPDIR`, инициализирует RomFS и mono-nx (`aot_config.ini`, ICU, небуферизованный `sdmc:/stardew/logs/launcher.log`, разделение ограниченной кучи в `shared/heap.c`), регистрирует AOT-модули (CoreLib первым), опционально зеркалирует `romfs:/Content/ContentHashes.json` и задаёт `STARDEWMAPI_NX_CONTENT_ROOT` для NSP-сборок, выполняет импорт сохранений только для чтения, открывает настроенную входную сборку (`/Stardew Valley.dll` или `/BakedMods.dll` для запечённых модов) в режиме `MONO_AOT_MODE_FULL`, а затем корректно выходит в hbmenu.
+- **Нативные патчи рантайма (`native/mgruntime/patches/`)**:
 
-Моды вшиваются на этапе сборки: изменение набора модов всегда означает сборку нового NRO.
+  | Патч | Назначение |
+  | --- | --- |
+  | `sdl2-vulkan.patch` | Драйвер SDL2 для Switch: поддержка окна Vulkan WSI, фиксированный виртуальный дисплей 1920×1080, хук `SetWindowResizable`, отсутствие сброса на 1280×720 при отстыковке. |
+  | `sdl2-audio.patch` | Период аудиоустройства в 1024 кадра, SDL-микшер на ядре 2, изменение аудиопараметров с ограниченным ожиданием. |
+  | `monogame-switch.patch` | Адаптация MonoGame DesktopVK Native/SDL для Switch (dlshim `"mgruntime"`, маппинг контроллера Switch, `SDL_GetDesktopDisplayMode` как `CurrentDisplayMode`). |
+  | `monogame-buffer-sync.patch` | VMA flush для некогерентных буферов CPU→GPU и безопасный discard буферов «в полёте» (исправляет рваные/мерцающие спрайты на NVK). |
+  | `monogame-vma-errors.patch` | Проверки/диагностика ошибок VMA, очистка staging, меньше утечек памяти. |
+  | `monogame-faudio-xact.patch` | Заполняет `FAudioBuffer` в `MGA_Buffer_InitializeXact` (музыка/SFX XACT), корректная длительность ADPCM, диагностика `mg-audio:`. |
+
+- **Managed-совместимость MonoGame (`native/monogame-compat/`)**: собирает `MonoGame.Framework.dll` на базе MonoGame 3.8.6.1 с устаревшей поверхностью API 3.8.0.1641, на которую ссылается Stardew 1.6.15 (96 типов / 454 члена), плюс исправление дисплея в `patches/monogame-stardew-compat.patch`.
+- **No-JIT SMAPI (`external/Switch-Smapi`, встроенный плагин)**: форк SMAPI 4.5.2 с режимом сборки `SMAPI_NO_JIT`, `IPlatformHost`/`IBakedModCatalog`/`EmbeddedEntry.Run`, `HarmonyPlanRegistry` и AOT-безопасным stub-фасадом `0Harmony`. Хостовый адаптер (`src/StardewMAPI.Nx.Host`) реализует POSIX-корневые пути на SD и оставляет опциональные хуки геймпада/вибрации незаданными. Atmosphere `exefs/subsdk9`, патчинг `main.npdm`, генерация IPS и загрузочный SD-логгер здесь неактивны.
+- **Офлайн-конвейер модов**: анализатор → `Patcher` (атрибутные prefix/postfix/finalizer, `__state`, ref/out-аргументы, `__instance`/`__result`/`__N`/`___field`; транспайлеры, динамические вызовы `Harmony.Patch`, instance-патчи и цели с EH не поддерживаются) → каталог/прокси/bootstrap `Baking` → фасад `0Harmony` + `HarmonyPlanRegistry` + патченый `Newtonsoft.Json` → AOT. `ContentReaders` отображает все 333 строки XNB-reader'ов (323 регистрации + 10 предрегистрированных) и декодирует шрифтовые атласы DXT1/3/5.
+- **Инструменты XNB/контента (`StardewMAPI.Nx.Xnb`, `StardewMAPI.Nx.SwitchAssets`)**: парсер XNB v5 (LZX/LZ4), аудит reader'ов/эффектов, diff Content PC-vs-Switch и планировщик опционального overlay.
+
+### Раскладка SD-карты и сохранений
+
+Managed-пути POSIX-корневые и находятся под `/stardew/...`; после загрузки сборок из RomFS лаунчер меняет текущий каталог на `sdmc:/stardew`, поэтому они разрешаются на SD-карте:
+
+```text
+sd root (sdmc:)
+├── switch/
+│   ├── StardewMAPI-nx.nro          # packaged layout (stage_package.sh: sdcard/switch/StardewMAPI-nx.nro)
+│   └── StardewMAPI-nx/
+│       ├── StardewMAPI-nx.nro      # NRO deployment path used in hardware tests
+│       └── saves-import/           # optional fallback folder for official saves (e.g. DBI/JKSV backups)
+└── stardew/
+    ├── Content/                    # game Content (NRO/SD mode; NSP mode also mirrors ContentHashes.json here)
+    ├── Mods/<folder>/              # mod data files (manifest, assets, i18n); DLLs are AOT-compiled
+    ├── smapi-internal/             # SMAPI config/metadata/blacklist/i18n for baked-mod builds
+    ├── logs/launcher.log           # launcher/runtime log (hardware config)
+    ├── official-save-data/         # read-only mirror of the official title's save data
+    └── home/
+        ├── .config/StardewValley/
+        │   ├── Saves/              # game saves: <farm>_<id>/{SaveGameInfo, <farm>_<id>}
+        │   └── startup_preferences
+        └── .local/share/StardewValley/ErrorLogs/
+```
+
+**Импорт официальных сохранений Switch.** До запуска Mono `src/native/switch_saves.c` перечисляет пользовательские данные сохранений Stardew на консоли (`0100E65002BB8000` Global, `01009DF004CBC000` Japan), открывает их только для чтения, зеркалирует в `sdmc:/stardew/official-save-data/` и импортирует папки, содержащие `SaveGameInfo`. Основной файл сохранения официальной Switch-версии 1.6.15.13 сжат zlib (`78 9C`); импортёр распознаёт zlib RFC 1950, потоково считывает его в буфер с лимитом 64 MiB, продвигает только прошедший проверку XML (`SaveGameInfo` + основное сохранение) и при любой ошибке распаковки/формата откатывается на сырую копию. Существующие сохранения сохраняются (побеждает первый импорт); данные сохранений консоли никогда не записываются, а экспорт обратно на консоль не реализован.
+
+**Работы по content-root для NSP.** `stage_nsp.sh` встраивает `Content/` в Program NCA по пути `romfs:/Content`; лаунчер обнаруживает `romfs:/Content/ContentHashes.json`, задаёт `STARDEWMAPI_NX_CONTENT_ROOT=romfs:/Content` и зеркалирует манифест на SD. Пути SMAPI-хоста POSIX-корневые и проверяют RomFS на наличие Content. Для самодостаточного NSP ещё ожидаются: IL-проход GamePatcher `nsp-content-root` и `stage_patch.sh --content-root romfs:/Content`, чтобы игра сама загружала Content из RomFS (а не с SD); выравнивание `BakingOptions.HostModsPath`/`BakedModEntry.DirectoryPath` на `/stardew/Mods`; зеркалирование данных модов в ROMFS; интеграция `nsp` в CLI и реальный тест установки/запуска через DBI.
 
 ---
 
@@ -188,96 +224,224 @@ stardewmapi-nx build --game "<путь-к-Stardew-Valley>" --mods "<путь-к-
 
 ## Структура репозитория
 
-Текущая структура (подробности — в [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)):
-
 ```text
 StardewMAPI-nx/
 ├── README.md · README.ru.md · README.uk.md · README.zh.md
-├── LICENSE                              # MIT
-├── THIRD_PARTY_NOTICES.md
-├── global.json                          # фиксация .NET 11 SDK
-├── StardewMAPI-nx.sln
+├── LICENSE · THIRD_PARTY_NOTICES.md · global.json · StardewMAPI-nx.sln
 ├── src/
-│   ├── Directory.Build.props
-│   ├── StardewMAPI.Nx.Cli/              # хост CLI (stardewmapi-nx)
-│   ├── StardewMAPI.Nx.Core/             # поиск и валидация игры, разрешение модов
-│   ├── StardewMAPI.Nx.Analyzer/         # статический анализ совместимости IL (+ Analyzer.Cli)
-│   ├── StardewMAPI.Nx.Packaging/        # упаковка SD-payload / NRO (+ Cli)
-│   ├── StardewMAPI.Nx.SwitchAssets/     # diff Switch-ассетов и планирование overlay (+ Cli)
-│   ├── StardewMAPI.Nx.Patcher/          # прототип оффлайн Harmony-сканера/патчера (+ Cli)
-│   └── StardewMAPI.Nx.Plugins.*/        # хост плагинов + адаптер SwitchSmapi
-├── tests/                               # тестовые проекты xUnit / NUnit
+│   ├── StardewMAPI.Nx.Cli/              # `stardewmapi-nx` CLI + real build orchestrator
+│   ├── StardewMAPI.Nx.Core/             # game discovery/validation, mod graph, manifest parsing
+│   ├── StardewMAPI.Nx.Analyzer/ (+ .Cli) # Cecil static AOT-compatibility analysis
+│   ├── StardewMAPI.Nx.Patcher/ (+ .Cli)  # offline Harmony scanner/plan/IL applier
+│   ├── StardewMAPI.Nx.GamePatcher/ (+ .Cli) # game/Newtonsoft IL passes + BCL patch-bcl
+│   ├── StardewMAPI.Nx.Baking/ (+ .Cli)  # BakedMods catalog, proxies integration, bootstrap, host sources
+│   ├── StardewMAPI.Nx.Proxies/ (+ .Cli) # GetApi<T> scanner + reflection proxy generator
+│   ├── StardewMAPI.Nx.ContentReaders/ (+ .Cli) # XNB reader activation + DXT decoders (ContentReaders.dll)
+│   ├── StardewMAPI.Nx.Xnb/ (+ .Cli)     # XNB v5/LZX/LZ4 parser, content/effect audit
+│   ├── StardewMAPI.Nx.NativeStubs/ (+ .Cli) # P/Invoke scanner + C stub generator
+│   ├── StardewMAPI.Nx.Packaging/        # SD payload / NRO packaging helpers
+│   ├── StardewMAPI.Nx.SwitchAssets/ (+ .Cli) # PC-vs-Switch Content diff + overlay planning
+│   ├── StardewMAPI.Nx.Plugins.Abstractions/ · StardewMAPI.Nx.Plugins.SwitchSmapi/ # plugin host + adapter
+│   ├── StardewMAPI.Nx.Host/             # Switch AOT platform host (not in .sln; needs real no-JIT SMAPI)
+│   └── native/                          # native launcher: main.c, switch_saves.c, Makefile, aot_config.ini, shared/, stubs/
+├── tests/                               # 12 xUnit test projects (+ fixtures/StubSmapi, no game files)
+├── scripts/                             # stage_{prepare,patch,bake,aot,link,package,nsp}.sh, build_hacbrewpack.sh,
+│                                        # common.sh, aot-trim/, docker/Containerfile.toolchain, nsp/
+├── native/                              # mgruntime (DesktopVK+SDL2+FAudio), monogame-compat, smoke, vk-smoke, hello, xml-probe
+├── external/Switch-Smapi/               # git submodule — SMAPI 4.5.2 no-JIT fork + 0Harmony facade (pinned c3eaa12)
+├── tools/                               # stardewmapi-nx.{sh,ps1} wrappers, mtp-tool (Windows Switch MTP helper)
 ├── docs/
-│   ├── ARCHITECTURE.md                  # подробная архитектура
-│   ├── research/                        # исследования тулчейна и рантайма
-│   ├── plans/
-│   └── superpowers/specs/
-├── scripts/                             # stage-скрипты (prepare/patch/aot/link/package) + контейнер тулчейна
-├── tools/                               # обёртки запуска CLI (bash/PowerShell)
-├── native/                              # исходники Switch homebrew (smoke NRO, Mono AOT hello NRO, будущий launcher)
-└── external/
-    └── Switch-Smapi/                    # git-submodule — встраиваемый плагин
+│   ├── ARCHITECTURE.md                  # architecture and component responsibilities
+│   ├── research/                        # research notes and evidence (indexed in README Documentation)
+│   ├── plans/2026-12-19-initial-plan.md # implementation checklist and bring-up log
+│   └── superpowers/specs/               # design specification
+└── .github/workflows/ci.yml             # Linux build/test, script syntax and --help smoke, submodule check
 ```
+
+| Путь | Содержимое |
+| --- | --- |
+| `src/` | Хостовые библиотеки и CLI .NET 11: `Cli`, `Core`, `Analyzer`, `Patcher`, `GamePatcher`, `Baking`, `Proxies`, `ContentReaders`, `Xnb`, `NativeStubs`, `Packaging`, `SwitchAssets`, `Plugins.*`, `Host`, а также `src/native/` (лаунчер для Switch). |
+| `tests/` | 12 тестовых проектов xUnit для библиотек/CLI, пробы сгенерированного кода и рантайма и фикстуры (без файлов игры). |
+| `scripts/` | Канонические stage-скрипты (`stage_prepare`, `stage_patch`, `stage_bake`, `stage_aot`, `stage_link`, `stage_package`, `stage_nsp`), `common.sh`, `build_hacbrewpack.sh`, `aot-trim/`, `docker/Containerfile.toolchain`, `nsp/`. |
+| `native/` | Нативные компоненты bring-up рантайма: `mgruntime` (DesktopVK + патченый SDL2 + FAudio), `monogame-compat`, `hello`, `smoke`, `vk-smoke`, `xml-probe`. |
+| `external/` | Git-сабмодуль `Switch-Smapi` (no-JIT форк SMAPI 4.5.2 + фасад `0Harmony`, закреплён `c3eaa12`). |
+| `tools/` | Обёртки запуска CLI (`stardewmapi-nx.sh`/`.ps1`) и `mtp-tool` (хелпер копирования/удаления по MTP для Switch в Windows). |
+| `docs/` | `ARCHITECTURE.md`, заметки и доказательства в `research/`, чек-лист/журнал bring-up в `plans/`, дизайн-спецификация в `superpowers/specs/`. |
 
 ---
 
-<a id="getting-started"></a>
+<a id="requirements"></a>
 
-## Начало работы
+## Требования
+
+**Эталонное железо:** Nintendo Switch V2 (Mariko), прошивка HOS 23.6.0, CFW UltraNX 3.1 R4 (на базе Atmosphere 1.12.3), портативный режим 1280×720; Stardew Valley 1.6.15.13 (Global `0100E65002BB8000` / Japan `01009DF004CBC000`). В разработке и тестировании также используется эмулятор **NeXium** под Windows с собственными дампами пользователя.
+
+| Требование | Подробности |
+| --- | --- |
+| **.NET 11 SDK** | `11.0.101` согласно `global.json` (`rollForward: latestFeature`). Используется для CLI, библиотек, тестов и хостовых CLI. .NET 9 SDK (`9.0.102`) есть только внутри образа тулчейна для ILLink из mono-nx. |
+| **Git + сабмодуль** | Клонируйте с `--recurse-submodules` или выполните `git submodule update --init --recursive` внутри `external/Switch-Smapi`. |
+| **Bash на хосте** | Хостовые стадии (`prepare`, `patch`, `bake`, `package`) — это bash-скрипты. В Windows используйте Git for Windows/MSYS2 (CLI пропускает WSL-заглушку `System32`) или задайте `STARDEWMAPI_NX_BASH`. Для `stage_bake.sh` / запечённого `mods-builtin.json` нужен Python 3. |
+| **Тулчейн в Docker** | Docker Desktop/Engine с контейнерами `linux/amd64`. Соберите `stardewmapi-nx-toolchain:20260219-rel3` из `scripts/docker/Containerfile.toolchain`: devkitA64 20260219 + тулчейн devkitPro, .NET SDK 11.0.101 + 9.0.102, закреплённый по SHA-256 mono-nx SDK `rel-3`, hacbrewpack v3.05. Используется для `aot`, `link`, `nsp` (и опционально `bake`). |
+| **Своя игра и свои моды** | Легально полученная настольная установка Stardew Valley `1.6.15.x` (`Stardew Valley.dll`, `MonoGame.Framework.dll`, `Content/`) и моды, которые вы хотите запечь. Проверок DRM/лицензий нет. |
+| **Входные данные для линковки (developer bring-up)** | Раскладка `--inputs-dir`: `mgruntime/{libmgruntime.a,libSDL2.a,libFAudio.a,include/}` (собирается `native/mgruntime/build.sh`), `turbo/{lib/libvulkan.a,stubs/switch_elf_stubs.c}` (Mesa NVK Switch WSI из turbo-switch-vulkan v2.0) и `vulkan-headers/`. Эти собранные артефакты локальные и не коммитятся. |
+| **`prod.keys` (только NSP)** | Предоставленные пользователем консольные `prod.keys` Switch (монтирование только для чтения) вне репозитория; проверяются/логируются только имена ключей. Никогда не коммитятся, не копируются и не печатаются. |
+| **Опциональное железо / эмулятор** | Switch с CFW (title takeover в hbmenu, DBI для установки NSP) для проверки на железе; NeXium 0.1.0 под Windows для быстрого NRO-цикла разработки (без ключей/прошивки). `tools/mtp-tool` (Windows) копирует/удаляет файлы через MTP-устройство Switch без участия пользователя. |
+
+---
+
+<a id="building"></a>
+
+## Сборка и запуск
+
+> **Экспериментально.** Хостовые инструменты и путь vanilla NRO работают, но сквозной пользовательский сценарий всё ещё ориентирован на разработчика: нужно собрать хостовые CLI/библиотеки, собрать образ тулчейна, предоставить локальные входные данные для линковки и запускать Docker в Windows/macOS. Запланированный GUI и подключение `build --nsp` ещё не в `main`.
+
+### 1. Сборка хоста и тесты
 
 ```bash
-# Клонирование с embedded-submodule Switch-Smapi
 git clone --recurse-submodules https://github.com/DreadLord025/StardewMAPI-nx.git
 cd StardewMAPI-nx
 git submodule update --init --recursive
 
-# Сборка и тесты .NET 11 solution
 dotnet build StardewMAPI-nx.sln --configuration Release
 dotnet test StardewMAPI-nx.sln --configuration Release --no-build
 
-# Запуск CLI
+# Probe your machine, game install and tools
 dotnet run --project src/StardewMAPI.Nx.Cli -- doctor
-dotnet run --project src/StardewMAPI.Nx.Cli -- game inspect --path "C:\Program Files (x86)\Steam\steamapps\common\Stardew Valley"
+dotnet run --project src/StardewMAPI.Nx.Cli -- game inspect \
+  --path "C:\Program Files (x86)\Steam\steamapps\common\Stardew Valley"
 ```
 
-Smoke NRO из `native/smoke` собирается через Docker и запускается в NeXium:
+`src/StardewMAPI.Nx.Host` намеренно исключён из решения; собирайте его явно, только когда есть настоящая no-JIT `StardewModdingAPI.dll`:
 
 ```bash
-bash native/smoke/build.sh
-"C:\Users\DreadLord\Downloads\nexium-windows-x86_64\nexium.exe" native/smoke/out/stardewmapi-smoke.nro
+dotnet build src/StardewMAPI.Nx.Host/StardewMAPI.Nx.Host.csproj -c Release
 ```
 
-Mono AOT hello-world NRO в `native/hello` собирается в закреплённом образе тулчейна и загружается в NeXium и на реальной Switch V2 (проверено; см. `docs/research/hello-aot-nro.md`):
+### 2. Сборка образа закреплённого тулчейна
 
 ```bash
-bash native/hello/build.sh
+docker build --platform linux/amd64 \
+  -f scripts/docker/Containerfile.toolchain \
+  -t stardewmapi-nx-toolchain:20260219-rel3 scripts/docker
 ```
 
-Сырой Vulkan NVK smoke NRO в `native/vk-smoke` (`VK_NN_vi_surface`) собирается в образе devkitA64 и проходит PASS в NeXium (см. `docs/research/vk-smoke-nro.md`):
+У образа нет entrypoint; стадии вызываются как `/bin/bash /repo/scripts/stage_<name>.sh --workdir /workdir`. `hacbrewpack` собирается из закреплённых исходников v3.05 внутри образа; если используется старый образ, `bash scripts/build_hacbrewpack.sh --workdir "$WORKDIR"` соберёт его в `<workdir>/toolchain/hacbrewpack`.
+
+### 3. Сборка vanilla- или модифицированного NRO через оркестратор CLI
+
+Пример (bash в Windows/WSL/Linux; `$WORKDIR` находится вне репозитория):
 
 ```bash
-bash native/vk-smoke/build.sh
+REPO="$PWD"
+WORKDIR="${XDG_CACHE_HOME:-$HOME/.cache}/stardewmapi-nx"
+VERSION="0.1.0-dev"
+
+# Read-only plan first: validates tools/game/mods and prints stage commands
+dotnet run --project src/StardewMAPI.Nx.Cli -- build \
+  --game-dir "/path/to/Stardew Valley" \
+  --mods-dir "/path/to/Mods" \
+  --inputs-dir "$WORKDIR/link-inputs" \
+  --workdir "$WORKDIR" \
+  --output "$WORKDIR/out" \
+  --version "$VERSION" \
+  --dry-run
+
+# Real run: prepare -> patch -> [bake] -> aot -> link -> package
+dotnet run --project src/StardewMAPI.Nx.Cli -- build \
+  --game-dir "/path/to/Stardew Valley" \
+  --mods-dir "/path/to/Mods" \
+  --inputs-dir "$WORKDIR/link-inputs" \
+  --workdir "$WORKDIR" \
+  --output "$WORKDIR/out" \
+  --version "$VERSION" \
+  --zip
 ```
 
-Полная генерация Stardew-NRO (Mono AOT + MonoGame DesktopVK/NVK) ещё в процессе — см. `docs/research/` и `docs/plans/`.
+Ключевые моменты:
+
+- Собранные вспомогательные CLI автоматически находятся в `src/*/Cli/bin/{Release,Debug}/` (сначала соберите решение). Совместимая DLL MonoGame по умолчанию берётся из `native/monogame-compat/out/MonoGame.Framework.dll` (если её нет, выполните `native/monogame-compat/build.sh`); `ContentReaders.dll` генерируется автоматически, если не передан `--content-readers` или `--no-content-readers`.
+- В Windows/macOS `aot` и `link` выполняются в Docker (`--docker-image stardewmapi-nx-toolchain:20260219-rel3`); в Linux — на хосте, если тулчейн установлен (переопределяется `--docker`/`--no-docker`). `stage_aot.sh` автоматически применяет BCL-исправление `patch-bcl` (`--bcl-patch`/`--no-bcl-patch` в скрипте; `bclPatch` в `aot-manifest.json`).
+- `stage_bake.sh` требует no-JIT `StardewModdingAPI.dll` (собирается из `external/Switch-Smapi` с `-p:SMAPI_NO_JIT=true`; `--build-harmony` собирает фасад `0Harmony`) и включается автоматически при указании `--mods-dir`.
+- Результаты: NRO в `<workdir>/build/link/StardewMAPI-nx.nro`, SD-payload в `<output>/sdcard/`, `build-manifest.json`/`package-manifest.json` в `<output>`, логи стадий в `<workdir>/logs/`.
+- Для ручного запуска по стадиям, точных опций и переменных окружения см. [`scripts/README.md`](scripts/README.md) и [`docs/research/cli-build-pipeline.md`](docs/research/cli-build-pipeline.md). `stage_nsp.sh` сейчас запускается отдельно (см. ниже).
+
+### 4. Сборка неподписанного homebrew NSP (экспериментально)
+
+```bash
+# Once: make hacbrewpack available inside the container workdir (or rebuild the image)
+bash scripts/build_hacbrewpack.sh --workdir "$WORKDIR"
+
+docker run --rm --platform linux/amd64 \
+  -v "$REPO:/repo:ro" -v "$WORKDIR:/workdir" -v "/path/to/keys-dir:/keys:ro" \
+  -e STARDEWMAPI_NX_WORKDIR=/workdir \
+  stardewmapi-nx-toolchain:20260219-rel3 \
+  /bin/bash /repo/scripts/stage_nsp.sh --workdir /workdir --keys /keys/prod.keys \
+    --version "$VERSION" --out-dir /workdir/dist
+```
+
+Это создаёт `<out-dir>/StardewMAPI-nx-<version>.nsp` + `nsp-manifest.json` (title id по умолчанию `0100535444570000`, иконка по умолчанию `scripts/nsp/icon-256.jpg`). `--no-content` собирает небольшой NSP для проверки структуры/отладки; `--keys` должен указывать вне репозитория (`--help` перечисляет все опции). **Текущее ограничение:** NSP встраивает Content по пути `romfs:/Content`, но игра по-прежнему ищет Content в `/stardew/Content`, пока патч `nsp-content-root` не подключён и NRO не перелинкован, поэтому NSP — это прототип упаковки, а не самостоятельная установка.
+
+### 5. Развёртывание и запуск
+
+**NRO (текущий проверенный путь):**
+
+1. Скопируйте SD-payload (`<output>/sdcard/` → корень SD) с помощью `tools/mtp-tool` или кардридера. Упакованная раскладка кладёт NRO в `/switch/StardewMAPI-nx.nro`, а данные — в `/stardew/...`; тестовые сборки для железа также запускались из **`/switch/StardewMAPI-nx/StardewMAPI-nx.nro`**. Держите `stardew/Content/` (3 561 файл, ~561 МБ) на SD-карте.
+2. На Switch запускайте из **hbmenu в режиме title-takeover / full-memory** (удерживайте **R**, выбирая hbmenu / пункт title takeover). NRO нужен полный профиль памяти приложения; режима applet недостаточно.
+3. Умеренный первый запуск: Content загружается с SD, лаунчер создаёт `/stardew/home`, выполняется импорт сохранений, и игра стартует с титульного экрана. Логи: `sdmc:/stardew/logs/launcher.log`; ошибки игры: `sdmc:/stardew/home/.local/share/StardewValley/ErrorLogs/`.
+4. По завершении удалите тестовые сборки/логи с SD-карты. Для цикла разработки в NeXium перед каждой загрузкой удаляйте устаревший кэшированный `<homebrew_dir>/<name>.nro` (`<NEXIUM_DATA_ROOT>/NRO/<name>.nro` для патченого бинарника, `%APPDATA%\NeXium\NRO\<name>.nro` для стокового 0.1.0), иначе будет подставлена старая копия RomFS.
+
+**NSP (экспериментально):**
+
+1. На Switch с CFW откройте **DBI** и используйте его MTP-responder: `5: SD Card install` или `6: NAND install`, затем перетащите `.nsp` в окно DBI Explorer (или скопируйте его на SD-карту и установите через DBI → Browse SD Card). UltraNX 3.1 R4 поставляется с патчами подписи (`sys-patch`); для запуска неподписанного homebrew NSP нужны патчи подписи. Не устанавливайте на консоль без CFW.
+2. Установленный title запускается из главного меню как полноценное Application. Когда появится проход content-root, проверьте в `launcher.log` строку о Content из RomFS; сохранения/логи остаются на SD в `/stardew/home/...` и `/stardew/logs/`.
+
+**Короткие примеры CLI:**
+
+```bash
+# Read-only inspection
+stardewmapi-nx doctor --game "<path-to-Stardew-Valley>"
+stardewmapi-nx game inspect --path "<path-to-Stardew-Valley>" --mods "<path-to-Mods>" --json
+stardewmapi-nx mods validate --mods "<path-to-Mods>"
+stardewmapi-nx analyze --mods "<path-to-Mods>" --assembly "<mod.dll>" --json
+stardewmapi-nx plugin probe switch-smapi --switch-smapi-bin "<dir-with-compat-dlls>"
+stardewmapi-nx plan --game "<path-to-Stardew-Valley>" --mods "<path-to-Mods>" --renderer vulkan --json
+```
 
 ---
 
-<a id="license"></a>
+<a id="legal"></a>
 
-## Лицензия
+## Правовая информация и владение
 
-StardewMAPI-nx распространяется по лицензии **[MIT License](LICENSE)** (Copyright © 2026 DreadLord025).
+- **В репозитории нет проприетарных материалов.** StardewMAPI-nx не включает и не распространяет файлы/ресурсы игры Stardew Valley, бинарники модов, Nintendo SDK, Sickhead BRUTE, NVN, консольные ключи (`prod.keys`/`title.keys`), прошивку или дампы игры/NSP. `.gitignore` блокирует дампы, ключи, NSP, NRO и результаты сборки.
+- **Только предоставленные пользователем входные данные.** Вы должны предоставить собственную легально полученную настольную копию Stardew Valley 1.6.15.x, собственные моды, любой overlay ресурсов Switch из собственного дампа и — для упаковки NSP — собственные `prod.keys` (хранятся вне репозитория и монтируются только для чтения). Инструмент не выполняет проверок DRM или лицензий.
+- **Личное использование.** Собранные NRO/NSP содержат контент вашей игры и остаются вашей ответственностью; не распространяйте их. Проект предназначен для законного личного использования с принадлежащей вам игрой.
+- **Для NSP требуется homebrew-окружение.** Неподписанные NSP запускаются только на консоли с CFW/homebrew (проверенная база: UltraNX 3.1 R4 с патчами подписи); `prod.keys` используются только для сборки/проверки контейнера NSP и никогда не копируются и не печатаются.
+- **Лицензии.** Оригинальный код и документация распространяются по MIT (см. [`LICENSE`](LICENSE)). Сторонние компоненты сохраняют свои лицензии: вендоренный снимок upstream SMAPI в сабмодуле — LGPL-3.0, `0Harmony`/Harmony — MIT, хелперы mono-nx — MIT, inih — BSD-3-Clause, hacbrewpack — GPL-2.0, остальные перечислены в [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md). Это не юридическая консультация.
+- **Без модификации официальной игры.** Проект собирает отдельный homebrew-исполняемый файл из настольной игры; он не изменяет официальную игру для Switch, не внедряется в неё и не загружает в неё моды.
 
-**Почему MIT?**
+---
 
-- **Простая и разрешительная.** Любой может изучать, изменять и распространять сборщик и патчи среды выполнения при условии сохранения атрибуции и текста лицензии.
-- **Подходит для homebrew-стека.** Хорошо сочетается с открытыми компонентами, на которых строится проект (`mono-nx`, MonoGame, Mesa/NVK, SDL2, FAudio, libnx), и с форком Switch-Smapi под MIT.
-- **Удобна для участников.** Короткая и понятная лицензия упрощает участие и эксперименты.
+<a id="roadmap"></a>
 
-Лицензия MIT распространяется **только на оригинальный код и документацию этого репозитория**. Сторонние компоненты сохраняют собственные лицензии; в частности, вендоренные исходники upstream SMAPI в сабмодуле распространяются по LGPL-3.0. Перед распространением собранных бинарников ознакомьтесь с [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md). Это не юридическая консультация.
+## Дорожная карта и известные ограничения
 
-Лицензия **не предоставляет** никаких прав на Stardew Valley, сторонние моды, ПО Nintendo, консольные ключи или дампы игр. Вам необходимо использовать собственную легально полученную копию игры.
+**В работе / далее:**
+
+1. **Загрузка сохранений** — сейчас загрузка сохранений не работает ни для одного сохранения на едином NRO (подтверждено на железе). Найдите и исправьте оставшийся сбой пути загрузки через рефлексию `XmlSerializer`/`SaveGame`, затем проверьте на железе цепочку новая игра → сохранение → выход → загрузка → повторное сохранение, включая полный граф `Farmer`/`GameLocation`. Также: вывод сохранений, сжатых zlib, и ускорение сохранения.
+2. **Доработка дисплея** — исправьте **Fullscreen HD** (сейчас сломан), чтобы работали все четыре режима; реализуйте выбранный **рендер по умолчанию 720p** с возможностью выбрать Full HD; проверьте на железе масштабирование VI в доке/портативном режиме и качество картинки.
+3. **Вибрация** — реализуйте мост вибрации Switch HID/SDL (и хук SMAPI-хоста); сейчас вибрация не работает. Проверьте поведение ввода/вибрации Joy-Con.
+4. **NSP end-to-end** — проход GamePatcher `nsp-content-root` + `stage_patch.sh --content-root romfs:/Content`, обработка лаунчером/ROMFS `smapi-internal` и данных модов, выравнивание `BakingOptions.HostModsPath`/`BakedModEntry.DirectoryPath` на `/stardew/Mods`, стадия `nsp`/doctor/`build --nsp` в CLI, перелинковка NSP, в котором игра читает Content из RomFS без Content на SD, затем установка через DBI и запуск из главного меню на железе. Опционально `.nsz`.
+5. **Моды на устройстве** — 82-модульный extras NRO загружается в NeXium, но загрузка/работа модов на железе не проверена (пути SMAPI-хоста, `smapi-internal`, данные модов на SD, вход `BakedMods.dll`). Проверьте NPCMapLocations 3.5.2 на устройстве, затем мод, использующий Harmony; расширьте `Patcher` за пределы атрибутных prefix/postfix/finalizer до транспайлеров, динамического `Harmony.Patch` и instance/EH-целей. Бюджет линковки напряжённый (запас CALL26 1,31 МиБ, на 0,19 МиБ ниже лимита загрузчика NeXium в 256 МиБ для 82-модульного NRO), поэтому большему числу модов потребуется обрезка или работа с бюджетом.
+6. **GUI / единая точка входа** — одно пользовательское приложение для выбора игры, модов, `prod.keys`, title id/имени/иконки и опций, запуска preflight/doctor, отображения прогресса/логов стадий и выпуска одного пакета NSP или SD с манифестом.
+7. **Оставшееся укрепление рантайма** — места `Delegate.CreateDelegate`/`MakeGenericMethod` в сохранениях, BmFont `XmlSerializer`, детали рефлексии в рантайме из `aot-runtime-hazards.md`; **системная экранная клавиатура** (ввод текста в игре работает); визуальная проверка в NeXium ограничена (NVK compute texture upload там не поддерживается), поэтому проверки графики/FPS требуют железа; проверки масштабирования VI в доке; версионирование/документация релиза и более широкий CI.
+
+**Известные ограничения по дизайну:**
+
+- Нет JIT/интерпретатора: моды, полагающиеся на `Reflection.Emit`, динамические Harmony-патчи, неподдерживаемые настольные API или нативные настольные библиотеки, помечаются/отклоняются; изменение модов требует пересборки.
+- Поддерживается только тщательно отобранное подмножество паттернов SMAPI/Harmony; NPCMapLocations 3.5.2 (чистый SMAPI, без Harmony) — первый реальный испытуемый мод.
+- Файлы NRO/NSP содержат игровой контент, собранный из копии пользователя, и не являются релизными артефактами.
+- Официальная сборка для Switch использует sgen XML-сериализаторы; наш порт идёт по пути рефлексионного сериализатора и поэтому нуждается в исправлении BCL `System.Private.Xml.dll` для полной поддержки сохранения/загрузки.
 
 ---
 
@@ -285,34 +449,59 @@ StardewMAPI-nx распространяется по лицензии **[MIT Lic
 
 ## Документация
 
-- [Архитектура](docs/ARCHITECTURE.md) — конвейер сборки, стек среды выполнения, граница встроенного плагина и риски.
-- [Уведомления о сторонних компонентах](THIRD_PARTY_NOTICES.md) — компоненты, статус лицензий и ссылки на исходники.
-- [Системный дизайн](docs/superpowers/specs/2026-12-19-stardewmapi-nx-design.md) — цели, что не входит в проект, и ограничения.
-- [Первоначальный план](docs/plans/2026-12-19-initial-plan.md) — пошаговый список задач по этапам.
-- [Заметки исследований](docs/research/) — планируемые исследования тулчейна, среды выполнения и ресурсов.
-- [Switch-Smapi](https://github.com/DreadLord025/Switch-Smapi) — форк со встроенным слоем совместимости.
+**Документация проекта**
+
+- [Архитектура](docs/ARCHITECTURE.md) — компоненты, конвейер, стек рантайма, ограничения.
+- [Первоначальный план и журнал bring-up](docs/plans/2026-12-19-initial-plan.md) — чек-лист по фазам и последние проверенные результаты на железе.
+- [Системный дизайн](docs/superpowers/specs/2026-12-19-stardewmapi-nx-design.md) — цели, не-цели, ограничения.
+- [Уведомления о сторонних компонентах](THIRD_PARTY_NOTICES.md) — лицензии и ссылки на upstream.
+- [README скриптов сборки](scripts/README.md) — каждый stage-скрипт, опции, манифесты и коды выхода.
+- [README нативного лаунчера](src/native/README.md) · [README mgruntime](native/mgruntime/README.md) · [README monogame-compat](native/monogame-compat/README.md) · [README mtp-tool](tools/mtp-tool/README.md)
+
+**Заметки исследований (`docs/research/`) — ключевые документы**
+
+- **Bring-up рантайма:** [`vanilla-nro-bringup-v5.md`](docs/research/vanilla-nro-bringup-v5.md) (цикл рендера титульного экрана, ContentReaders, шрифты DXT) · [`vanilla-nro-bringup-v4.md`](docs/research/vanilla-nro-bringup-v4.md) · [`aot-trampolines.md`](docs/research/aot-trampolines.md) · [`aot-stage-hardening.md`](docs/research/aot-stage-hardening.md) · [`stardew-aot-spike.md`](docs/research/stardew-aot-spike.md)
+- **Дефекты на железе:** [`hw-defect-audio.md`](docs/research/hw-defect-audio.md) · [`hw-defect-ui-scaling.md`](docs/research/hw-defect-ui-scaling.md) · [`aot-runtime-hazards.md`](docs/research/aot-runtime-hazards.md)
+- **Сохранения:** [`xml-save-crash.md`](docs/research/xml-save-crash.md) (NRE в writer'е + AmbiguousMatch в reader'е + BCL-патч + автоматический `patch-bcl`) · [`switch-save-compat.md`](docs/research/switch-save-compat.md) (раскладка официальных сохранений, импорт только для чтения, дополнение о zlib-распаковке) · [`xmlserializer-aot.md`](docs/research/xmlserializer-aot.md)
+- **Моды и SMAPI:** [`mod-bake-stage.md`](docs/research/mod-bake-stage.md) · [`baked-mod-catalog.md`](docs/research/baked-mod-catalog.md) · [`mods-link-budget.md`](docs/research/mods-link-budget.md) · [`getapi-proxies.md`](docs/research/getapi-proxies.md) · [`harmony-stub-facade.md`](docs/research/harmony-stub-facade.md) · [`smapi-nojit-implementation.md`](docs/research/smapi-nojit-implementation.md) · [`smapi-bootstrap.md`](docs/research/smapi-bootstrap.md) · [`real-mod-test-subject.md`](docs/research/real-mod-test-subject.md)
+- **Патчинг и контент:** [`game-patcher-v2.md`](docs/research/game-patcher-v2.md) · [`content-readers.md`](docs/research/content-readers.md) · [`native-stubs.md`](docs/research/native-stubs.md) · [`xnb-effects-audit.md`](docs/research/xnb-effects-audit.md) · [`switch-assets-input.md`](docs/research/switch-assets-input.md)
+- **Рендеринг и платформа:** [`monogame-mgruntime-build.md`](docs/research/monogame-mgruntime-build.md) · [`monogame-managed-compat.md`](docs/research/monogame-managed-compat.md) · [`monogame-smoke-ladder.md`](docs/research/monogame-smoke-ladder.md) · [`monogame-vulkan.md`](docs/research/monogame-vulkan.md) · [`vk-smoke-nro.md`](docs/research/vk-smoke-nro.md) · [`hello-aot-nro.md`](docs/research/hello-aot-nro.md) · [`native-launcher.md`](docs/research/native-launcher.md) · [`mono-nx.md`](docs/research/mono-nx.md) · [`nexium.md`](docs/research/nexium.md) · [`nexium-memory.md`](docs/research/nexium-memory.md)
+- **Упаковка и конвейер:** [`nsp-packaging.md`](docs/research/nsp-packaging.md) · [`nsp-implementation.md`](docs/research/nsp-implementation.md) · [`cli-build-pipeline.md`](docs/research/cli-build-pipeline.md) · [`toolchain-layout.md`](docs/research/toolchain-layout.md) · [`ci.md`](docs/research/ci.md)
+
+---
+
+<a id="license"></a>
+
+## Лицензия
+
+StardewMAPI-nx распространяется по **[MIT License](LICENSE)** (Copyright © 2026 DreadLord025).
+
+Лицензия MIT распространяется **только на оригинальный код и документацию этого репозитория**. Сторонние компоненты сохраняют собственные лицензии — в частности, вендоренные исходники upstream SMAPI в сабмодуле распространяются по LGPL-3.0. Перед распространением собранных бинарников см. [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md). Это не юридическая консультация.
+
+Лицензия **не предоставляет** никаких прав на Stardew Valley, сторонние моды, ПО Nintendo, консольные ключи или дампы игр. Вы должны предоставить собственную легально полученную копию игры.
 
 ---
 
 <a id="credits"></a>
 
-## Благодарности, авторы и отказ от ответственности
+## Благодарности и отказ от ответственности
 
-StardewMAPI-nx существует благодаря труду многих людей и сообществ. **Особая благодарность всем оригинальным авторам:**
+**Особая благодарность всем оригинальным авторам:**
 
 - **Эрику «ConcernedApe» Барону** и команде Stardew Valley — за создание Stardew Valley.
-- **Pathoschild и контрибьюторам SMAPI** — за оригинальный Stardew Modding API, его тулкит, документацию и экосистему модов.
+- **Pathoschild и контрибьюторам SMAPI** — за SMAPI, его тулкит, документацию и экосистему модов.
 - **jackson-72811** — за оригинальный проект Switch-Smapi, с которого начался этот порт.
-- **Sickhead Games** — за консольные порты MonoGame и BRUTE (официальная Switch-сборка Stardew Valley скомпилирована BRUTE; наш проект не использует их проприетарные инструменты).
-- **Команде MonoGame** — за открытый фреймворк и бэкенд DesktopVK/Vulkan.
-- **Команде Atmosphere-NX и UltraNX (redraz)** — за кастомную прошивку и homebrew-экосистему, благодаря которым возможно это исследование.
+- **Sickhead Games** — за консольные порты MonoGame и BRUTE (официальная сборка для Switch использует BRUTE; этот проект не использует их проприетарные инструменты).
+- **Команде MonoGame** — за MonoGame и бэкенд DesktopVK/Vulkan.
+- **Atmosphere-NX и UltraNX (redraz)** — за экосистему CFW/homebrew, использованную для проверки на железе.
 - **devkitPro, libnx, switch-tools, Mesa / NVK, SDL2 и FAudio** — за открытый homebrew-тулчейн.
-- **Andreas Pardeike (pardeike) и контрибьюторам Harmony / MonoMod** — за патчинг в рантайме.
-- **exelix11 (mono-nx) и JohnUzoka (mono-nx / terrabuilder-nx)** — за доказательство, что .NET-игры можно запускать на Switch homebrew через Mono AOT.
-- **StardewModders (mod-reference-assemblies)** — за публичные reference-сборки для сборки проекта.
-- **Разработчикам эмулятора NeXium** — за открытый эмулятор Switch, используемый в нашем тестовом цикле.
-- Всем авторам модов, тестерам и контрибьюторам в сообществах Stardew Valley и Nintendo Switch homebrew.
+- **Andreas Pardeike (pardeike) и контрибьюторам Harmony / MonoMod** — за Harmony и патчинг в рантайме.
+- **exelix11 (mono-nx) и JohnUzoka (mono-nx / terrabuilder-nx)** — за доказательство, что .NET-игры могут работать в homebrew на Switch через Mono AOT.
+- **StardewModders (mod-reference-assemblies)** — за публикуемые reference-сборки.
+- **Разработчикам эмулятора NeXium** — за open-source эмулятор Switch, используемый в цикле разработки.
+- **rlaphoenix (hacBrewPack)** и **SciresM (hactool)** — за инструменты упаковки и проверки NSP.
+- Всем авторам модов, тестерам и контрибьюторам в сообществах Stardew Valley и Switch homebrew.
 
-**Форк Switch-Smapi**, подключённый здесь как git-submodule, изначально создавался для Nintendo Switch V2 (Mariko) на HOS 23.6.0 / UltraNX 3.1 R4 и был специально переработан для StardewMAPI-nx как встраиваемый плагин (слой совместимости SMAPI 4.5.2 и семантика загрузки модов, а не только Atmosphere-бутстрап).
+**Форк Switch-Smapi** в [`external/Switch-Smapi`](external/Switch-Smapi) закреплён на [`DreadLord025/Switch-Smapi`](https://github.com/DreadLord025/Switch-Smapi) (`c3eaa12`) и используется как встроенный плагин (слой совместимости SMAPI 4.5.2 без JIT, фасад `0Harmony`, семантика модов), а не как загрузчик Atmosphere.
 
-**Отказ от ответственности:** Stardew Valley — товарный знак соответствующих правообладателей. Nintendo Switch — товарный знак Nintendo. StardewMAPI-nx **не связан, не спонсируется и не одобряется** ConcernedApe, командой SMAPI, Sickhead Games, Nintendo или devkitPro. Инструмент не содержит и не поддерживает проприетарные SDK, утёкшее ПО, файлы игры или обход лицензий. Вы должны использовать собственную легально приобретённую копию игры; распространение файлов игры или пересобранных бинарников запрещено.
+**Отказ от ответственности:** Stardew Valley — товарный знак соответствующих правообладателей. Nintendo Switch — товарный знак Nintendo. StardewMAPI-nx **не связан, не спонсируется и не одобряется** ConcernedApe, командой SMAPI, Sickhead Games, Nintendo или devkitPro. Инструмент не содержит и не поддерживает проприетарные SDK, утёкшее ПО, файлы игры или обход лицензий. Вы должны предоставить собственную легально полученную копию игры; распространение файлов игры или пересобранных бинарников игры запрещено.
