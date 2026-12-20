@@ -1,0 +1,980 @@
+diff --strip-trailing-cr -ruN a/MonoGame.Framework/Audio/OggStreamSoundEffect.cs b/MonoGame.Framework/Audio/OggStreamSoundEffect.cs
+--- a/MonoGame.Framework/Audio/OggStreamSoundEffect.cs	1970-01-01 02:00:00.000000000 +0200
++++ b/MonoGame.Framework/Audio/OggStreamSoundEffect.cs	2026-12-20 02:55:02.994605500 +0200
+@@ -0,0 +1,35 @@
++// MonoGame - Copyright (C) MonoGame Foundation, Inc
++// This file is subject to the terms and conditions defined in
++// file 'LICENSE.txt', which is part of this source code package.
++
++using System;
++
++namespace Microsoft.Xna.Framework.Audio
++{
++    /// <summary>
++    /// A streamed Ogg Vorbis sound effect (MonoGame 3.8.0.1641 DesktopGL API).
++    /// </summary>
++    /// <remarks>
++    /// StardewMAPI-nx compatibility type: Stardew Valley 1.6.15 references
++    /// <c>OggStreamSoundEffect(string)</c> from
++    /// <c>AudioCueModificationManager.ApplyCueModification</c> for
++    /// <c>Data/AudioChanges</c> entries with <c>StreamedVorbis = true</c>.
++    /// MonoGame 3.8.6.1 removed the class and the Native/DesktopVK backend has
++    /// no Ogg Vorbis decoder, so constructing it throws
++    /// <see cref="NotSupportedException"/> (which the game's per-file error
++    /// handler catches; it does not affect the XACT sound bank). Use
++    /// non-streamed WAV or XACT cues instead.
++    /// </remarks>
++    public class OggStreamSoundEffect : SoundEffect
++    {
++        /// <summary>
++        /// Creates a streamed Ogg Vorbis sound effect from a file. Not supported by
++        /// the Native/DesktopVK backend; always throws <see cref="NotSupportedException"/>.
++        /// </summary>
++        /// <param name="oggFileName">Path to the .ogg file.</param>
++        public OggStreamSoundEffect(string oggFileName)
++        {
++            throw new NotSupportedException("OggStreamSoundEffect (streamed Vorbis cues) is not supported by the MonoGame Native/DesktopVK backend.");
++        }
++    }
++}
+diff --strip-trailing-cr -ruN a/MonoGame.Framework/Audio/SoundEffect.cs b/MonoGame.Framework/Audio/SoundEffect.cs
+--- a/MonoGame.Framework/Audio/SoundEffect.cs	2026-11-04 00:11:56.000000000 +0200
++++ b/MonoGame.Framework/Audio/SoundEffect.cs	2026-12-20 02:57:27.620598600 +0200
+@@ -13,7 +13,7 @@
+     /// <para>The only limit on the number of loaded SoundEffects is restricted by available memory. When a SoundEffect is disposed, all SoundEffectInstances created from it will become invalid.</para>
+     /// <para>SoundEffect.Play() can be used for 'fire and forget' sounds. If advanced playback controls like volume or pitch is required, use SoundEffect.CreateInstance().</para>
+     /// </remarks>
+-    public sealed partial class SoundEffect : IDisposable
++    public partial class SoundEffect : IDisposable
+     {
+         #region Internal Audio Data
+ 
+@@ -26,6 +26,15 @@
+ 
+         #region Internal Constructors
+ 
++        // StardewMAPI-nx compatibility: lets compatibility subclasses
++        // (OggStreamSoundEffect) derive from SoundEffect.
++        /// <summary>
++        /// Creates an uninitialized sound effect for compatibility subclasses.
++        /// </summary>
++        protected SoundEffect()
++        {
++        }
++
+         // Only used from SoundEffect.FromStream.
+         private SoundEffect(Stream stream)
+         {
+@@ -236,7 +245,7 @@
+ 
+         /// <summary>
+         /// Creates a new SoundEffect object based on the specified data stream.
+-        /// This internally calls <see cref="FromStream"/>.
++        /// This internally calls <see cref="FromStream(Stream)"/>.
+         /// </summary>
+         /// <param name="path">The path to the audio file.</param>
+         /// <returns>The <see cref="SoundEffect"/> loaded from the given file.</returns>
+@@ -285,6 +294,26 @@
+ 
+             return new SoundEffect(stream);
+         }
++
++        /// <summary>
++        /// Creates a new SoundEffect object based on the specified data stream
++        /// (MonoGame 3.8.0.1641 overload; Stardew Valley 1.6.15 calls this).
++        /// </summary>
++        /// <param name="stream">A stream containing the wave data.</param>
++        /// <param name="vorbis">Whether the stream is an Ogg Vorbis file.</param>
++        /// <returns>A new SoundEffect object.</returns>
++        /// <exception cref="NotSupportedException">Thrown when <paramref name="vorbis"/> is true:
++        /// the MonoGame Native/DesktopVK backend has no Ogg Vorbis decoder.</exception>
++        public static SoundEffect FromStream(Stream stream, bool vorbis = false)
++        {
++            if (stream == null)
++                throw new ArgumentNullException("stream");
++
++            if (vorbis)
++                throw new NotSupportedException("Vorbis sound effect decoding is not supported by the MonoGame Native/DesktopVK backend.");
++
++            return new SoundEffect(stream);
++        }
+ 
+         /// <summary>
+         /// Returns the duration for 16-bit PCM audio.
+diff --strip-trailing-cr -ruN a/MonoGame.Framework/Audio/Xact/AudioCategory.cs b/MonoGame.Framework/Audio/Xact/AudioCategory.cs
+--- a/MonoGame.Framework/Audio/Xact/AudioCategory.cs	2026-11-04 00:11:56.000000000 +0200
++++ b/MonoGame.Framework/Audio/Xact/AudioCategory.cs	2026-12-20 02:50:08.559295500 +0200
+@@ -12,17 +12,18 @@
+     /// <summary>
+     /// Provides functionality for manipulating multiple sounds at a time.
+     /// </summary>
+-    public struct AudioCategory : IEquatable<AudioCategory>
++    // StardewMAPI-nx compatibility: MonoGame 3.8.0.1641 declared AudioCategory as
++    // a reference type (class); 3.8.6.1 changed it to a struct, which breaks
++    // precompiled callers (Stardew Valley 1.6.15 stores it in a field and passes
++    // it by reference). Restored to a class.
++    public class AudioCategory : IEquatable<AudioCategory>
+     {
+         readonly string _name;
+         readonly AudioEngine _engine;
+         readonly List<XactSound> _sounds;
+ 
+-        // This is a bit gross, but we use an array here
+-        // instead of a field since AudioCategory is a struct
+-        // This allows us to save _volume when the user
+-        // holds onto a reference of AudioCategory, or when a cue
+-        // is created/loaded after the volume's already been set.
++        // Kept as a one-element array from the 3.8.6.1 struct implementation so
++        // existing volume-sharing code (XactSound.UpdateState) keeps working.
+         internal float[] _volume;
+ 
+         internal bool isBackgroundMusic;
+diff --strip-trailing-cr -ruN a/MonoGame.Framework/Audio/Xact/AudioEngine.cs b/MonoGame.Framework/Audio/Xact/AudioEngine.cs
+--- a/MonoGame.Framework/Audio/Xact/AudioEngine.cs	2026-11-04 00:11:56.000000000 +0200
++++ b/MonoGame.Framework/Audio/Xact/AudioEngine.cs	2026-12-20 02:50:08.559798700 +0200
+@@ -314,6 +314,31 @@
+             }
+         }
+         
++        /// <summary>
++        /// Gets the reverb settings parsed from the XACT settings file, or
++        /// <see langword="null"/> if the file has no DSP preset.
++        /// (MonoGame 3.8.0.1641 API; Stardew Valley 1.6.15 calls this.)
++        /// </summary>
++        public ReverbSettings GetReverbSettings()
++        {
++            return _reverbSettings;
++        }
++
++        /// <summary>
++        /// Gets the index of the audio category with the given name, or -1 if
++        /// no category matches. (MonoGame 3.8.0.1641 API.)
++        /// </summary>
++        public int GetCategoryIndex(string name)
++        {
++            for (var i = 0; i < _categories.Length; i++)
++            {
++                if (_categories[i].Name == name)
++                    return i;
++            }
++
++            return -1;
++        }
++
+         /// <summary>Returns an audio category by name.</summary>
+         /// <param name="name">Friendly name of the category to get.</param>
+         /// <returns>The AudioCategory with a matching name. Throws an exception if not found.</returns>
+diff --strip-trailing-cr -ruN a/MonoGame.Framework/Audio/Xact/Cue.cs b/MonoGame.Framework/Audio/Xact/Cue.cs
+--- a/MonoGame.Framework/Audio/Xact/Cue.cs	2026-11-04 00:11:56.000000000 +0200
++++ b/MonoGame.Framework/Audio/Xact/Cue.cs	2026-12-20 02:51:52.178685500 +0200
+@@ -26,6 +26,76 @@
+         private bool _applied3D;
+         private bool _played;
+ 
++        // StardewMAPI-nx compatibility: MonoGame 3.8.0.1641 exposed cue-level
++        // Volume/Pitch/IsPitchBeingControlledByRPC (Stardew Valley 1.6.15 uses them).
++        private float _cueVolume = 1.0f;
++        private float _cuePitch = 0.0f;
++        private float _rpcVolume = 1.0f;
++        private float _rpcPitch = 0.0f;
++        private float _rpcReverbMix = 1.0f;
++        private float? _rpcFilterFrequency;
++        private float? _rpcFilterQFactor;
++
++        /// <summary>Gets or sets the cue volume multiplier.</summary>
++        public float Volume
++        {
++            get { return _cueVolume; }
++            set
++            {
++                if (_cueVolume != value)
++                {
++                    _cueVolume = value;
++                    UpdateSoundParameters();
++                }
++            }
++        }
++
++        /// <summary>Gets or sets the cue pitch offset.</summary>
++        public float Pitch
++        {
++            get { return _cuePitch; }
++            set
++            {
++                if (_cuePitch != value)
++                {
++                    _cuePitch = value;
++                    UpdateSoundParameters();
++                }
++            }
++        }
++
++        /// <summary>Gets whether the cue's pitch is controlled by an RPC curve.</summary>
++        public bool IsPitchBeingControlledByRPC
++        {
++            get
++            {
++                var sound = _curSound;
++                if (sound == null && _sounds != null && _sounds.Length > 0)
++                    sound = _sounds[0];
++                if (sound == null)
++                    return false;
++
++                var rpcCurves = sound.RpcCurves;
++                for (var i = 0; i < rpcCurves.Length; i++)
++                {
++                    var index = rpcCurves[i];
++                    if (index >= 0 && index < _engine.RpcCurves.Length
++                        && _engine.RpcCurves[index].Parameter == RpcParameter.Pitch)
++                        return true;
++                }
++
++                return false;
++            }
++        }
++
++        private void UpdateSoundParameters()
++        {
++            if (_curSound == null)
++                return;
++
++            _curSound.UpdateState(_engine, _cueVolume * _rpcVolume, _cuePitch + _rpcPitch, _rpcReverbMix, _rpcFilterFrequency, _rpcFilterQFactor);
++        }
++
+         /// <summary>Indicates whether or not the cue is currently paused.</summary>
+         /// <remarks>IsPlaying and IsPaused both return true if a cue is paused while playing.</remarks>
+         public bool IsPaused
+@@ -295,15 +365,15 @@
+         private float UpdateRpcCurves()
+         {
+             var volume = 1.0f;
++            var pitch = 0.0f;
++            var reverbMix = 1.0f;
++            float? filterFrequency = null;
++            float? filterQFactor = null;
+ 
+             // Evaluate the runtime parameter controls.
+             var rpcCurves = _curSound.RpcCurves;
+             if (rpcCurves.Length > 0)
+             {
+-                var pitch = 0.0f;
+-                var reverbMix = 1.0f;
+-                float? filterFrequency = null;
+-                float? filterQFactor = null;
+ 
+                 for (var i = 0; i < rpcCurves.Length; i++)
+                 {
+@@ -347,11 +417,18 @@
+                 pitch = MathHelper.Clamp(pitch, -1.0f, 1.0f);
+                 if (volume < 0.0f)
+                     volume = 0.0f;
+-
+-                _curSound.UpdateState(_engine, volume, pitch, reverbMix, filterFrequency, filterQFactor);
+             }
+ 
+-            return volume;
++            _rpcVolume = volume;
++            _rpcPitch = pitch;
++            _rpcReverbMix = reverbMix;
++            _rpcFilterFrequency = filterFrequency;
++            _rpcFilterQFactor = filterQFactor;
++
++            // Apply the RPC curves combined with the cue-level volume and pitch.
++            _curSound.UpdateState(_engine, _cueVolume * volume, _cuePitch + pitch, reverbMix, filterFrequency, filterQFactor);
++
++            return _cueVolume * volume;
+         }
+         
+         /// <summary>
+diff --strip-trailing-cr -ruN a/MonoGame.Framework/Audio/Xact/CueDefinition.cs b/MonoGame.Framework/Audio/Xact/CueDefinition.cs
+--- a/MonoGame.Framework/Audio/Xact/CueDefinition.cs	1970-01-01 02:00:00.000000000 +0200
++++ b/MonoGame.Framework/Audio/Xact/CueDefinition.cs	2026-12-20 02:54:11.821847100 +0200
+@@ -0,0 +1,128 @@
++// MonoGame - Copyright (C) MonoGame Foundation, Inc
++// This file is subject to the terms and conditions defined in
++// file 'LICENSE.txt', which is part of this source code package.
++
++using System;
++
++namespace Microsoft.Xna.Framework.Audio
++{
++    /// <summary>
++    /// Describes a cue in a sound bank: its name, the sounds it can play and
++    /// the category those sounds belong to.
++    /// </summary>
++    /// <remarks>
++    /// StardewMAPI-nx compatibility type: MonoGame 3.8.0.1641 exposed
++    /// <c>CueDefinition</c> (Stardew Valley 1.6.15 calls
++    /// <see cref="SoundBank.AddCue"/>/<see cref="SoundBank.GetCueDefinition"/>
++    /// with it for the <c>Data/AudioChanges</c> feature); MonoGame 3.8.6.1
++    /// removed it.
++    /// </remarks>
++    public class CueDefinition
++    {
++        /// <summary>How a cue behaves when its instance limit is reached.</summary>
++        public enum LimitBehavior
++        {
++            /// <summary>Do not start a new instance when the limit is reached.</summary>
++            FailToPlay = 0,
++            /// <summary>Stop the oldest instance when the limit is reached.</summary>
++            ReplaceOldest = 2,
++        }
++
++        /// <summary>The friendly name of the cue.</summary>
++        public string name;
++
++        /// <summary>Invoked by the game after this definition has been modified.</summary>
++        public Action OnModified;
++
++        /// <summary>The maximum number of simultaneous instances of this cue.</summary>
++        public int instanceLimit = 255;
++
++        /// <summary>How the cue behaves when the instance limit is reached.</summary>
++        public LimitBehavior limitBehavior;
++
++        // Set by SoundBank.AddCue/GetCueDefinition (MonoGame 3.8.6.1 adaptation).
++        internal SoundBank _soundBank;
++        internal SoundEffect[] _soundEffects;
++        internal int _categoryId;
++        internal bool _loop;
++        internal bool _useReverb;
++        internal bool _hasSound;
++
++        /// <summary>
++        /// Creates an empty cue definition. Call <see cref="SetSound(SoundEffect[], int, bool, bool)"/>
++        /// and <see cref="SoundBank.AddCue"/> to make it playable.
++        /// </summary>
++        public CueDefinition()
++        {
++        }
++
++        /// <summary>
++        /// Creates a cue definition that plays a single sound effect.
++        /// </summary>
++        /// <param name="cue_name">The friendly name of the cue.</param>
++        /// <param name="sound_effect">The sound effect to play.</param>
++        /// <param name="category_id">The index of the audio category the cue belongs to.</param>
++        /// <param name="loop">Whether the sound should loop.</param>
++        /// <param name="use_reverb">Whether the sound should use the reverb DSP.</param>
++        public CueDefinition(string cue_name, SoundEffect sound_effect, int category_id, bool loop = false, bool use_reverb = false)
++        {
++            name = cue_name;
++            SetSound(sound_effect, category_id, loop, use_reverb);
++        }
++
++        /// <summary>
++        /// Creates a cue definition that plays one of the given sound effects.
++        /// </summary>
++        /// <param name="cue_name">The friendly name of the cue.</param>
++        /// <param name="sound_effects">The sound effects to pick from.</param>
++        /// <param name="category_id">The index of the audio category the cue belongs to.</param>
++        /// <param name="loop">Whether the sound should loop.</param>
++        /// <param name="use_reverb">Whether the sound should use the reverb DSP.</param>
++        public CueDefinition(string cue_name, SoundEffect[] sound_effects, int category_id, bool loop = false, bool use_reverb = false)
++        {
++            name = cue_name;
++            SetSound(sound_effects, category_id, loop, use_reverb);
++        }
++
++        /// <summary>
++        /// Sets the sound played by this cue.
++        /// </summary>
++        /// <param name="sound_effect">The sound effect to play.</param>
++        /// <param name="category_id">The index of the audio category the cue belongs to.</param>
++        /// <param name="loop">Whether the sound should loop.</param>
++        /// <param name="use_reverb">Whether the sound should use the reverb DSP.</param>
++        public virtual void SetSound(SoundEffect sound_effect, int category_id, bool loop = false, bool use_reverb = false)
++        {
++            if (sound_effect == null)
++                throw new ArgumentNullException("sound_effect");
++
++            SetSound(new SoundEffect[] { sound_effect }, category_id, loop, use_reverb);
++        }
++
++        /// <summary>
++        /// Sets the sounds played by this cue. One of the sound effects is picked
++        /// randomly each time the cue is played.
++        /// </summary>
++        /// <param name="sound_effects">The sound effects to pick from.</param>
++        /// <param name="category_id">The index of the audio category the cue belongs to.</param>
++        /// <param name="loop">Whether the sound should loop.</param>
++        /// <param name="use_reverb">Whether the sound should use the reverb DSP.</param>
++        public virtual void SetSound(SoundEffect[] sound_effects, int category_id, bool loop = false, bool use_reverb = false)
++        {
++            if (sound_effects == null)
++                throw new ArgumentNullException("sound_effects");
++
++            _soundEffects = sound_effects;
++            _categoryId = category_id;
++            _loop = loop;
++            _useReverb = use_reverb;
++            _hasSound = true;
++
++            // If this definition is already owned by a sound bank (for example
++            // SoundBank.GetCueDefinition(name).SetSound(...)), update the bank's
++            // playable cue immediately.
++            if (_soundBank != null)
++                _soundBank.ApplyCueDefinition(this);
++        }
++    }
++}
+diff --strip-trailing-cr -ruN a/MonoGame.Framework/Audio/Xact/ReverbSettings.cs b/MonoGame.Framework/Audio/Xact/ReverbSettings.cs
+--- a/MonoGame.Framework/Audio/Xact/ReverbSettings.cs	2026-11-04 00:11:56.000000000 +0200
++++ b/MonoGame.Framework/Audio/Xact/ReverbSettings.cs	2026-12-20 02:57:27.625116200 +0200
+@@ -7,7 +7,15 @@
+ 
+ namespace Microsoft.Xna.Framework.Audio
+ {
+-    class ReverbSettings
++    // StardewMAPI-nx compatibility: public in MonoGame 3.8.0.1641 (returned by
++    // AudioEngine.GetReverbSettings); 3.8.6.1 made the class internal.
++    // The public surface was already implemented and documented upstream for
++    // 3.8.0.1641; suppress CS1591 for the members made public by the change.
++#pragma warning disable CS1591
++    /// <summary>
++    /// The reverb DSP parameters of an XACT settings file.
++    /// </summary>
++    public class ReverbSettings
+     {
+         private readonly DspParameter[] _parameters = new DspParameter[22];
+ 
+@@ -66,4 +74,5 @@
+         public float RoomSizeFeet { get { return _parameters[20].Value; } }
+         public float WetDryMixPct { get { return _parameters[21].Value; } }
+     }
++#pragma warning restore CS1591
+ }
+\ No newline at end of file
+diff --strip-trailing-cr -ruN a/MonoGame.Framework/Audio/Xact/SoundBank.cs b/MonoGame.Framework/Audio/Xact/SoundBank.cs
+--- a/MonoGame.Framework/Audio/Xact/SoundBank.cs	2026-11-04 00:11:56.000000000 +0200
++++ b/MonoGame.Framework/Audio/Xact/SoundBank.cs	2026-12-20 02:54:11.821847100 +0200
+@@ -20,6 +20,9 @@
+         readonly float [] defaultProbability = new float [1] { 1.0f };
+         readonly Dictionary<string, XactSound[]> _sounds = new Dictionary<string, XactSound[]>();
+         readonly Dictionary<string, float []> _probabilities = new Dictionary<string, float []> ();
++        // StardewMAPI-nx compatibility: MonoGame 3.8.0.1641 exposed
++        // CueDefinition based AddCue/GetCueDefinition/Exists (Stardew Valley 1.6.15 uses them).
++        readonly Dictionary<string, CueDefinition> _cueDefinitions = new Dictionary<string, CueDefinition>();
+ 
+         /// <summary>
+         /// Is true if the SoundBank has any live Cues in use.
+@@ -107,6 +110,7 @@
+ 
+                         _sounds.Add(cueNames [i], new XactSound [] { sound } );
+                         _probabilities.Add (cueNames [i], defaultProbability);  
++                        RegisterCueDefinition(cueNames [i]);
+                     }
+                 }
+                     
+@@ -129,6 +133,7 @@
+ 
+                             _sounds.Add (cueNames [numSimpleCues + i], new XactSound [] { sound });
+                             _probabilities.Add (cueNames [numSimpleCues + i], defaultProbability);
++                            RegisterCueDefinition(cueNames [numSimpleCues + i]);
+                         }
+                         else
+                         {
+@@ -204,6 +209,7 @@
+ 
+                             _sounds.Add (cueNames [numSimpleCues + i], cueSounds);
+                             _probabilities.Add (cueNames [numSimpleCues + i], probs);
++                            RegisterCueDefinition(cueNames [numSimpleCues + i]);
+                         }
+ 
+                         // Instance limiting
+@@ -216,6 +222,80 @@
+             }
+         }
+ 
++        // StardewMAPI-nx compatibility: MonoGame 3.8.0.1641 CueDefinition API.
++        private void RegisterCueDefinition(string cueName)
++        {
++            var definition = new CueDefinition();
++            definition.name = cueName;
++            definition._soundBank = this;
++            _cueDefinitions[cueName] = definition;
++        }
++
++        internal void ApplyCueDefinition(CueDefinition definition)
++        {
++            if (definition == null || string.IsNullOrEmpty(definition.name))
++                return;
++
++            if (!definition._hasSound)
++            {
++                // A definition without sounds cannot be played; keep the cue name
++                // visible to Exists/GetCueDefinition without replacing a playable cue.
++                if (!_cueDefinitions.ContainsKey(definition.name))
++                    _cueDefinitions[definition.name] = definition;
++                return;
++            }
++
++            var sound = new XactSound(definition._soundEffects, definition._categoryId, definition._loop, definition._useReverb);
++            _sounds[definition.name] = new XactSound[] { sound };
++            _probabilities[definition.name] = defaultProbability;
++            _cueDefinitions[definition.name] = definition;
++        }
++
++        /// <summary>
++        /// Adds or replaces a cue in the sound bank.
++        /// </summary>
++        /// <param name="cue_definition">The cue definition to add.</param>
++        public void AddCue(CueDefinition cue_definition)
++        {
++            if (cue_definition == null)
++                throw new ArgumentNullException("cue_definition");
++            if (string.IsNullOrEmpty(cue_definition.name))
++                throw new ArgumentNullException("cue_definition");
++
++            cue_definition._soundBank = this;
++            _cueDefinitions[cue_definition.name] = cue_definition;
++            ApplyCueDefinition(cue_definition);
++        }
++
++        /// <summary>
++        /// Gets whether the sound bank contains a cue with the given name.
++        /// </summary>
++        /// <param name="name">The cue name to find.</param>
++        public bool Exists(string name)
++        {
++            if (string.IsNullOrEmpty(name))
++                throw new ArgumentNullException("name");
++
++            return _cueDefinitions.ContainsKey(name);
++        }
++
++        /// <summary>
++        /// Gets the definition for the cue with the given name.
++        /// </summary>
++        /// <param name="name">The cue name to load.</param>
++        /// <exception cref="ArgumentException">There is no cue named <paramref name="name"/>.</exception>
++        public CueDefinition GetCueDefinition(string name)
++        {
++            if (string.IsNullOrEmpty(name))
++                throw new ArgumentNullException("name");
++
++            CueDefinition definition;
++            if (!_cueDefinitions.TryGetValue(name, out definition))
++                throw new ArgumentException("There's no audio cue with ID '" + name + "'.", "name");
++
++            return definition;
++        }
++
+         internal SoundEffectInstance GetSoundEffectInstance(int waveBankIndex, int trackIndex, out bool streaming)
+         {
+             var waveBank = _waveBanks[waveBankIndex];
+diff --strip-trailing-cr -ruN a/MonoGame.Framework/Audio/Xact/XactSound.cs b/MonoGame.Framework/Audio/Xact/XactSound.cs
+--- a/MonoGame.Framework/Audio/Xact/XactSound.cs	2026-11-04 00:11:56.000000000 +0200
++++ b/MonoGame.Framework/Audio/Xact/XactSound.cs	2026-12-20 02:52:38.236873900 +0200
+@@ -22,6 +22,12 @@
+         private SoundEffectInstance _wave;
+         private bool _streaming;
+ 
++        // StardewMAPI-nx compatibility: direct SoundEffect[] cue definitions
++        // (MonoGame 3.8.0.1641 CueDefinition.SetSound path).
++        private readonly SoundEffect[] _soundEffects;
++        private readonly bool _loop;
++        private bool _categoryRegistered;
++
+         private float _cueVolume = 1;
+         private float _cuePitch = 0;
+         private float _cueReverbMix = 0;
+@@ -40,6 +46,21 @@
+             RpcCurves = new int[0];
+         }
+ 
++        // StardewMAPI-nx compatibility: a cue definition created from in-memory
++        // SoundEffects (MonoGame 3.8.0.1641 CueDefinition.SetSound).
++        public XactSound(SoundEffect[] soundEffects, int categoryId, bool loop, bool useReverb)
++        {
++            _complexSound = false;
++
++            _soundEffects = soundEffects;
++            _categoryID = (uint)categoryId;
++            _volume = 1.0f;
++            _pitch = 0.0f;
++            _loop = loop;
++            _useReverb = useReverb;
++            RpcCurves = new int[0];
++        }
++
+         public XactSound(AudioEngine engine, SoundBank soundBank, BinaryReader soundReader)
+         {
+             _soundBank = soundBank;
+@@ -127,6 +148,12 @@
+             _cueVolume = volume;
+             var category = engine.Categories[_categoryID];
+ 
++            if (_soundEffects != null && !_categoryRegistered)
++            {
++                category.AddSound(this);
++                _categoryRegistered = true;
++            }
++
+             var curInstances = category.GetPlayingInstanceCount();
+             if (curInstances >= category.maxInstances)
+             {
+@@ -144,6 +171,39 @@
+             float finalPitch = _pitch + _cuePitch;
+             float finalMix = _useReverb ? _cueReverbMix : 0.0f;
+ 
++            if (_soundEffects != null)
++            {
++                if (_wave != null)
++                {
++                    _wave.Stop();
++                    if (_streaming)
++                        _wave.Dispose();
++                    else
++                        _wave._isXAct = false;
++                    _wave = null;
++                }
++
++                if (_soundEffects.Length == 0)
++                    return;
++
++                var effect = _soundEffects.Length == 1
++                    ? _soundEffects[0]
++                    : _soundEffects[XactHelpers.Random.Next(_soundEffects.Length)];
++                if (effect == null)
++                    return;
++
++                var instance = effect.CreateInstance();
++                instance._isXAct = true;
++                instance.IsLooped = _loop;
++                instance.Pitch = finalPitch;
++                instance.Volume = finalVolume;
++                instance.PlatformSetReverbMix(finalMix);
++                _wave = instance;
++                _streaming = true;
++                instance.Play();
++                return;
++            }
++
+             if (_complexSound) 
+             {
+                 foreach (XactClip clip in _soundClips)
+diff --strip-trailing-cr -ruN a/MonoGame.Framework/Game.cs b/MonoGame.Framework/Game.cs
+--- a/MonoGame.Framework/Game.cs	2026-11-04 00:11:56.000000000 +0200
++++ b/MonoGame.Framework/Game.cs	2026-12-20 02:45:36.363027900 +0200
+@@ -379,7 +379,9 @@
+         /// <summary>
+         /// Raised when this game is exiting.
+         /// </summary>
+-        public event EventHandler<ExitingEventArgs> Exiting;
++        // StardewMAPI-nx compatibility: MonoGame 3.8.0.1641 declared this as
++        // EventHandler&lt;EventArgs&gt;; Stardew Valley 1.6.15 was compiled against that.
++        public event EventHandler<EventArgs> Exiting;
+ 
+         #endregion
+ 
+@@ -611,16 +613,13 @@
+ 
+             if (_shouldExit)
+             {
+-                var exitingEventArgs = new ExitingEventArgs();
+-
+-                OnExiting(this, exitingEventArgs);
+-
+-                if (!exitingEventArgs.Cancel)
+-                {
+-                    UnloadContent();
+-                    Platform.Exit();
+-                    EndRun();
+-                }
++                // StardewMAPI-nx compatibility: MonoGame 3.8.0.1641 raised Exiting
++                // with EventArgs and had no cancellation.
++                OnExiting(this, EventArgs.Empty);
++
++                UnloadContent();
++                Platform.Exit();
++                EndRun();
+ 
+                 _shouldExit = false;
+             }
+@@ -733,7 +732,7 @@
+         /// </summary>
+         /// <param name="sender">This <see cref="Game"/>.</param>
+         /// <param name="args">The arguments to the <see cref="Exiting"/> event.</param>
+-        protected virtual void OnExiting(object sender, ExitingEventArgs args)
++        protected virtual void OnExiting(object sender, EventArgs args)
+         {
+             EventHelpers.Raise(sender, Exiting, args);
+         }
+diff --strip-trailing-cr -ruN a/MonoGame.Framework/GameWindow.cs b/MonoGame.Framework/GameWindow.cs
+--- a/MonoGame.Framework/GameWindow.cs	2026-11-04 00:11:56.000000000 +0200
++++ b/MonoGame.Framework/GameWindow.cs	2026-12-20 02:46:24.990830800 +0200
+@@ -58,7 +58,36 @@
+ 	    /// <summary>
+ 	    /// The name of the screen the window is currently on.
+ 	    /// </summary>
+-		public abstract string ScreenDeviceName { get; }
++	    public abstract string ScreenDeviceName { get; }
++
++        /// <summary>
++        /// Gets the bounds of the display with the given index.
++        /// </summary>
++        /// <param name="index">The display index.</param>
++        /// <returns>The display bounds, or <see cref="Rectangle.Empty"/> if the display does not exist.</returns>
++        public virtual Rectangle GetDisplayBounds(int index)
++        {
++            return Rectangle.Empty;
++        }
++
++        /// <summary>
++        /// Moves the window to the center of the display with the given index.
++        /// </summary>
++        /// <param name="index">The display index.</param>
++        /// <returns>True if the display exists and the window was centered; otherwise false.</returns>
++        public virtual bool CenterOnDisplay(int index)
++        {
++            return false;
++        }
++
++        /// <summary>
++        /// Gets the index of the display that currently contains this window.
++        /// </summary>
++        /// <returns>The display index.</returns>
++        public virtual int GetDisplayIndex()
++        {
++            return 0;
++        }
+ 
+ 		private string _title;
+         /// <summary>
+diff --strip-trailing-cr -ruN a/MonoGame.Framework/Graphics/SpriteBatch.cs b/MonoGame.Framework/Graphics/SpriteBatch.cs
+--- a/MonoGame.Framework/Graphics/SpriteBatch.cs	2026-11-04 00:11:56.000000000 +0200
++++ b/MonoGame.Framework/Graphics/SpriteBatch.cs	2026-12-20 02:49:15.521513900 +0200
+@@ -31,6 +31,26 @@
+ 		Vector2 _texCoordBR = new Vector2 (0,0);
+         #endregion
+ 
++        // StardewMAPI-nx compatibility: MonoGame 3.8.0.1641 exposed
++        // SpriteBatch.TextureTuckAmount and tucked sprite/glyph texture
++        // coordinates by this many texels to avoid bleeding between atlas
++        // sprites. Stardew Valley 1.6.15 sets it to 0.001f.
++        /// <summary>
++        /// The amount of texels to tuck in the texture in order to avoid artifacts.
++        /// </summary>
++        public static float TextureTuckAmount;
++
++        private void _TuckTextureCoordinates(Texture2D texture, ref Vector2 tl, ref Vector2 br)
++        {
++            if (TextureTuckAmount == 0f)
++                return;
++
++            tl.X += TextureTuckAmount * texture.TexelWidth;
++            br.X -= TextureTuckAmount * texture.TexelWidth;
++            tl.Y += TextureTuckAmount * texture.TexelHeight;
++            br.Y -= TextureTuckAmount * texture.TexelHeight;
++        }
++
+         /// <summary>
+         /// Constructs a <see cref="SpriteBatch"/>.
+         /// </summary>
+@@ -220,6 +240,7 @@
+                 _texCoordTL.Y = srcRect.Y * texture.TexelHeight;
+                 _texCoordBR.X = (srcRect.X + srcRect.Width) * texture.TexelWidth;
+                 _texCoordBR.Y = (srcRect.Y + srcRect.Height) * texture.TexelHeight;
++                _TuckTextureCoordinates(texture, ref _texCoordTL, ref _texCoordBR);
+             }
+             else
+             {
+@@ -347,6 +368,7 @@
+                 _texCoordTL.Y = srcRect.Y * texture.TexelHeight;
+                 _texCoordBR.X = (srcRect.X + srcRect.Width) * texture.TexelWidth;
+                 _texCoordBR.Y = (srcRect.Y + srcRect.Height) * texture.TexelHeight;
++                _TuckTextureCoordinates(texture, ref _texCoordTL, ref _texCoordBR);
+ 
+                 if(srcRect.Width != 0)
+                     origin.X = origin.X * (float)destinationRectangle.Width / (float)srcRect.Width;
+@@ -445,6 +467,7 @@
+                 _texCoordTL.Y = srcRect.Y * texture.TexelHeight;
+                 _texCoordBR.X = (srcRect.X + srcRect.Width)  * texture.TexelWidth;
+                 _texCoordBR.Y = (srcRect.Y + srcRect.Height) * texture.TexelHeight;
++                _TuckTextureCoordinates(texture, ref _texCoordTL, ref _texCoordBR);
+             }
+             else
+             {
+@@ -489,6 +512,7 @@
+                 _texCoordTL.Y = srcRect.Y * texture.TexelHeight;
+                 _texCoordBR.X = (srcRect.X + srcRect.Width) * texture.TexelWidth;
+                 _texCoordBR.Y = (srcRect.Y + srcRect.Height) * texture.TexelHeight;
++                _TuckTextureCoordinates(texture, ref _texCoordTL, ref _texCoordBR);
+             }
+             else
+             {
+@@ -625,6 +649,7 @@
+                 _texCoordTL.Y = pCurrentGlyph->BoundsInTexture.Y * spriteFont.Texture.TexelHeight;
+                 _texCoordBR.X = (pCurrentGlyph->BoundsInTexture.X + pCurrentGlyph->BoundsInTexture.Width) * spriteFont.Texture.TexelWidth;
+                 _texCoordBR.Y = (pCurrentGlyph->BoundsInTexture.Y + pCurrentGlyph->BoundsInTexture.Height) * spriteFont.Texture.TexelHeight;
++                _TuckTextureCoordinates(spriteFont.Texture, ref _texCoordTL, ref _texCoordBR);
+ 
+                 item.Set(p.X,
+                          p.Y,
+@@ -799,6 +824,7 @@
+                 _texCoordTL.Y = pCurrentGlyph->BoundsInTexture.Y * spriteFont.Texture.TexelHeight;
+                 _texCoordBR.X = (pCurrentGlyph->BoundsInTexture.X + pCurrentGlyph->BoundsInTexture.Width) * spriteFont.Texture.TexelWidth;
+                 _texCoordBR.Y = (pCurrentGlyph->BoundsInTexture.Y + pCurrentGlyph->BoundsInTexture.Height) * spriteFont.Texture.TexelHeight;
++                _TuckTextureCoordinates(spriteFont.Texture, ref _texCoordTL, ref _texCoordBR);
+                             
+                 if ((effects & SpriteEffects.FlipVertically) != 0)
+                 {
+@@ -984,6 +1010,7 @@
+                     _texCoordTL.Y = pCurrentGlyph->BoundsInTexture.Y * spriteFont.Texture.TexelHeight;
+                     _texCoordBR.X = (pCurrentGlyph->BoundsInTexture.X + pCurrentGlyph->BoundsInTexture.Width) * spriteFont.Texture.TexelWidth;
+                     _texCoordBR.Y = (pCurrentGlyph->BoundsInTexture.Y + pCurrentGlyph->BoundsInTexture.Height) * spriteFont.Texture.TexelHeight;
++                    _TuckTextureCoordinates(spriteFont.Texture, ref _texCoordTL, ref _texCoordBR);
+ 
+                     if ((effects & SpriteEffects.FlipVertically) != 0)
+                     {
+@@ -1093,6 +1120,7 @@
+                 _texCoordTL.Y = pCurrentGlyph->BoundsInTexture.Y * spriteFont.Texture.TexelHeight;
+                 _texCoordBR.X = (pCurrentGlyph->BoundsInTexture.X + pCurrentGlyph->BoundsInTexture.Width) * spriteFont.Texture.TexelWidth;
+                 _texCoordBR.Y = (pCurrentGlyph->BoundsInTexture.Y + pCurrentGlyph->BoundsInTexture.Height) * spriteFont.Texture.TexelHeight;
++                _TuckTextureCoordinates(spriteFont.Texture, ref _texCoordTL, ref _texCoordBR);
+ 
+                 item.Set(p.X,
+                          p.Y,
+@@ -1266,6 +1294,7 @@
+                 _texCoordTL.Y = pCurrentGlyph->BoundsInTexture.Y * (float)spriteFont.Texture.TexelHeight;
+                 _texCoordBR.X = (pCurrentGlyph->BoundsInTexture.X + pCurrentGlyph->BoundsInTexture.Width) * (float)spriteFont.Texture.TexelWidth;
+                 _texCoordBR.Y = (pCurrentGlyph->BoundsInTexture.Y + pCurrentGlyph->BoundsInTexture.Height) * (float)spriteFont.Texture.TexelHeight;
++                _TuckTextureCoordinates(spriteFont.Texture, ref _texCoordTL, ref _texCoordBR);
+                             
+                 if ((effects & SpriteEffects.FlipVertically) != 0)
+                 {
+@@ -1451,6 +1480,7 @@
+                     _texCoordTL.Y = pCurrentGlyph->BoundsInTexture.Y * spriteFont.Texture.TexelHeight;
+                     _texCoordBR.X = (pCurrentGlyph->BoundsInTexture.X + pCurrentGlyph->BoundsInTexture.Width) * spriteFont.Texture.TexelWidth;
+                     _texCoordBR.Y = (pCurrentGlyph->BoundsInTexture.Y + pCurrentGlyph->BoundsInTexture.Height) * spriteFont.Texture.TexelHeight;
++                    _TuckTextureCoordinates(spriteFont.Texture, ref _texCoordTL, ref _texCoordBR);
+ 
+                     if ((effects & SpriteEffects.FlipVertically) != 0)
+                     {
+diff --strip-trailing-cr -ruN a/MonoGame.Framework/Graphics/Texture2D.cs b/MonoGame.Framework/Graphics/Texture2D.cs
+--- a/MonoGame.Framework/Graphics/Texture2D.cs	2026-11-04 00:11:56.000000000 +0200
++++ b/MonoGame.Framework/Graphics/Texture2D.cs	2026-12-20 02:47:29.216064300 +0200
+@@ -50,6 +50,18 @@
+         internal float TexelHeight { get; private set; }
+ 
+         /// <summary>
++        /// Gets the width of the allocated texture data in pixels (which may differ from
++        /// <see cref="Width"/> after <see cref="SetImageSize"/>; MonoGame 3.8.0.1641 API).
++        /// </summary>
++        public int ActualWidth { get; private set; }
++
++        /// <summary>
++        /// Gets the height of the allocated texture data in pixels (which may differ from
++        /// <see cref="Height"/> after <see cref="SetImageSize"/>; MonoGame 3.8.0.1641 API).
++        /// </summary>
++        public int ActualHeight { get; private set; }
++
++        /// <summary>
+         /// Gets the dimensions of the texture
+         /// </summary>
+         public Rectangle Bounds
+@@ -227,8 +239,8 @@
+                 throw new ArgumentException("Texture arrays are not supported on this graphics device", "arraySize");
+ 
+             this.GraphicsDevice = graphicsDevice;
+-            this.width = width;
+-            this.height = height;
++            this.width = ActualWidth = width;
++            this.height = ActualHeight = height;
+             this.TexelWidth = 1f / (float)width;
+             this.TexelHeight = 1f / (float)height;
+ 
+@@ -266,6 +278,20 @@
+         }
+ 
+         /// <summary>
++        /// Gets the image data size of the texture, which may be smaller than the
++        /// allocated texture data size (MonoGame 3.8.0.1641 API).
++        /// </summary>
++        /// <param name="width">The image width, in pixels.</param>
++        /// <param name="height">The image height, in pixels.</param>
++        public void SetImageSize(int width, int height)
++        {
++            ActualWidth = this.width;
++            ActualHeight = this.height;
++            this.width = width;
++            this.height = height;
++        }
++
++        /// <summary>
+         /// Copies an array of data to the texture.
+         /// </summary>
+         /// <typeparam name="T">The type of the elements in the array.</typeparam>
+@@ -788,7 +814,7 @@
+         private void CommonValidations<T>(int level, int arraySlice, Rectangle? rect,
+              int elementCount, out Rectangle checkedRect) where T : struct
+         {
+-            var textureBounds = new Rectangle(0, 0, Math.Max(width >> level, 1), Math.Max(height >> level, 1));
++            var textureBounds = new Rectangle(0, 0, Math.Max(ActualWidth >> level, 1), Math.Max(ActualHeight >> level, 1));
+             checkedRect = rect ?? textureBounds;
+             if (level < 0 || level >= LevelCount)
+                 throw new ArgumentException("level must be smaller than the number of levels in this texture.", "level");
+diff --strip-trailing-cr -ruN a/MonoGame.Framework/Platform/Native/GameWindow.Native.cs b/MonoGame.Framework/Platform/Native/GameWindow.Native.cs
+--- a/MonoGame.Framework/Platform/Native/GameWindow.Native.cs	2026-11-04 00:11:56.000000000 +0200
++++ b/MonoGame.Framework/Platform/Native/GameWindow.Native.cs	2026-12-20 02:46:46.699489600 +0200
+@@ -447,6 +447,33 @@
+             MGP.Window_SetTitle(_handle, title);
+     }
+ 
++    // StardewMAPI-nx compatibility: MonoGame 3.8.0.1641 exposed the display API
++    // on GameWindow; Stardew Valley 1.6.15 calls these. The Native backend drives
++    // a single logical display (the default NWindow), so display 0 is the only one.
++    public override int GetDisplayIndex()
++    {
++        return 0;
++    }
++
++    public override Rectangle GetDisplayBounds(int index)
++    {
++        if (index != 0)
++            return Rectangle.Empty;
++
++        var adapter = GraphicsAdapter.DefaultAdapter;
++        var mode = adapter != null ? adapter.CurrentDisplayMode : null;
++        if (mode != null)
++            return new Rectangle(0, 0, mode.Width, mode.Height);
++
++        return new Rectangle(0, 0, _width, _height);
++    }
++
++    public override bool CenterOnDisplay(int index)
++    {
++        // Single display: there is no other monitor to move the full-screen window to.
++        return index == 0;
++    }
++
+     internal unsafe void Show(bool show)
+     {
+         _visible = show;
+diff --strip-trailing-cr -ruN a/MonoGame.Framework/Platform/Native/SoundEffect.Native.cs b/MonoGame.Framework/Platform/Native/SoundEffect.Native.cs
+--- a/MonoGame.Framework/Platform/Native/SoundEffect.Native.cs	2026-11-04 00:11:56.000000000 +0200
++++ b/MonoGame.Framework/Platform/Native/SoundEffect.Native.cs	2026-12-20 02:55:39.419224600 +0200
+@@ -9,7 +9,7 @@
+ 
+ namespace Microsoft.Xna.Framework.Audio;
+ 
+-public sealed partial class SoundEffect
++public partial class SoundEffect
+ {
+     internal static readonly int MAX_PLAYING_INSTANCES = MGA.System_GetMaxInstances();
+ 
+diff --strip-trailing-cr -ruN a/MonoGame.Framework/Platform/Native/Texture2D.Native.cs b/MonoGame.Framework/Platform/Native/Texture2D.Native.cs
+--- a/MonoGame.Framework/Platform/Native/Texture2D.Native.cs	2026-11-04 00:11:56.000000000 +0200
++++ b/MonoGame.Framework/Platform/Native/Texture2D.Native.cs	2026-12-20 02:47:29.173454300 +0200
+@@ -21,8 +21,8 @@
+         this.GraphicsDevice = graphicsDevice;
+         this.Handle = handle;
+         this.Owned = false;
+-        this.width = width;
+-        this.height = height;
++        this.width = ActualWidth = width;
++        this.height = ActualHeight = height;
+         this.TexelWidth = 1f / (float)width;
+         this.TexelHeight = 1f / (float)height;
+         this._format = format;

@@ -1,0 +1,151 @@
+--- a/native/monogame/vulkan/MGG_Vulkan.cpp
++++ b/native/monogame/vulkan/MGG_Vulkan.cpp
+@@ -21,6 +21,12 @@
+ 
+ #if defined(__APPLE__)
+ #include <MoltenVK/mvk_vulkan.h>
++#elif defined(__SWITCH__)
++/* The loaderless NVK libvulkan.a exports every entry point as a strong symbol.
++ * Call them directly (no prototypes): volk's global function pointers would
++ * collide with libvulkan.a's vulkan-dispatch.o at static link time and volk's
++ * loader path needs dlopen(), which Horizon does not have. */
++#include <vulkan/vulkan.h>
+ #else
+ #define VK_NO_PROTOTYPES
+ #include <vulkan/vulkan.h>
+@@ -33,7 +39,7 @@
+ #endif
+ #endif
+ 
+-#ifndef __APPLE__
++#if !defined(__APPLE__) && !defined(__SWITCH__)
+ #define VOLK_IMPLEMENTATION
+ #include <volk.h>
+ #endif
+@@ -780,7 +786,7 @@
+ 
+ MGG_GraphicsSystem* MGG_GraphicsSystem_Create()
+ {
+-#ifndef __APPLE__
++#if !defined(__APPLE__) && !defined(__SWITCH__)
+ 	printf("Initializing volk.\n");
+ 	auto err = volkInitialize();
+ 	if (err != VK_SUCCESS)
+@@ -933,7 +939,7 @@
+ 		return nullptr;
+ 	}
+ 
+-#ifndef __APPLE__
++#if !defined(__APPLE__) && !defined(__SWITCH__)
+ 	volkLoadInstance(instance);
+ #endif
+ 
+--- a/native/monogame/common/MG_Storage.cpp
++++ b/native/monogame/common/MG_Storage.cpp
+@@ -15,12 +15,15 @@
+ #else
+ #include <sys/stat.h>
+ #include <sys/types.h>
+-#include <sys/statvfs.h>
+ #include <dirent.h>
+ #include <unistd.h>
+ #include <errno.h>
++#ifndef __SWITCH__
++/* Newlib/libnx has no <fts.h>/<ftw.h>; MG_Storage only uses opendir/readdir. */
++#include <sys/statvfs.h>
+ #include <fts.h>
+ #include <ftw.h>
++#endif
+ #define FILE_PERMISSIONS 0755
+ #endif
+ 
+@@ -391,6 +394,10 @@
+         info.SectorsPerAllocationUnit);
+ 
+     return total;
++#elif defined(__SWITCH__)
++    /* Horizon homebrew has no statvfs(); report 0 (unknown). */
++    (void)device;
++    return 0;
+ #else
+ 
+     struct statvfs s;
+@@ -420,6 +427,10 @@
+         info.SectorsPerAllocationUnit);
+ 
+     return free;
++#elif defined(__SWITCH__)
++    /* Horizon homebrew has no statvfs(); report 0 (unknown). */
++    (void)device;
++    return 0;
+ #else
+     struct statvfs s;
+     int ok = statvfs(device->root.c_str(), &s);
+--- a/native/monogame/sdl/MGP_sdl.cpp
++++ b/native/monogame/sdl/MGP_sdl.cpp
+@@ -210,6 +210,47 @@
+     //_CrtSetBreakAlloc(327);
+ 
+ 	if (SDL_WasInit(0) == 0) {
++#if defined(__SWITCH__)
++		// devkitPro SDL2's Switch joystick driver (src/joystick/switch/
++		// SDL_sysjoystick.c) exposes raw "Switch Controller" joysticks only:
++		// SWITCH_JoystickGetGamepadMapping() returns SDL_FALSE, so SDL never
++		// treats them as game controllers and MonoGame's GamePad (which is
++		// driven by SDL_GameController events) never sees the pad.
++		// Bring the joystick subsystem up first, register a Switch-label
++		// mapping for the driver's name-derived GUID, then let the main
++		// SDL_Init() below run SDL_GameControllerInit(), which queues
++		// SDL_CONTROLLERDEVICEADDED for the already-present mapped joysticks.
++		// Mapping labels (Switch positions): a:b0 (Switch A), b:b1 (B),
++		// x:b3 (Switch Y), y:b2 (Switch X), back:b11 (Minus), start:b10 (Plus),
++		// leftshoulder:b6 (L), rightshoulder:b7 (R), leftstick:b4 (L3),
++		// rightstick:b5 (R3), lefttrigger:b8 (ZL), righttrigger:b9 (ZR),
++		// dpad b13/b15/b12/b14 = Up/Down/Left/Right, axes a0/a1 = left stick,
++		// a2/a3 = right stick (driver pads 0-7 = No1..No8; pad 0 is
++		// No1+Handheld).
++		if (SDL_Init(SDL_INIT_JOYSTICK) < 0)
++		{
++			printf("SDL_Init(SDL_INIT_JOYSTICK) failed: %s\n", SDL_GetError());
++		}
++		else if (SDL_NumJoysticks() > 0)
++		{
++			char guid[33];
++			char mapping[512];
++			SDL_JoystickGUID deviceGuid = SDL_JoystickGetDeviceGUID(0);
++			SDL_JoystickGetGUIDString(deviceGuid, guid, sizeof(guid));
++			int n = SDL_snprintf(mapping, sizeof(mapping),
++				"%s,Switch Controller,a:b0,b:b1,x:b3,y:b2,back:b11,start:b10,"
++				"leftshoulder:b6,rightshoulder:b7,leftstick:b4,rightstick:b5,"
++				"lefttrigger:b8,righttrigger:b9,dpup:b13,dpdown:b15,dpleft:b12,dpright:b14,"
++				"leftx:a0,lefty:a1,rightx:a2,righty:a3,",
++				guid);
++			if (n > 0 && (size_t)n < sizeof(mapping))
++			{
++				int added = SDL_GameControllerAddMapping(mapping);
++				printf("Switch GameController mapping %s: %s (%d)\n", guid, added > 0 ? "added" : (added == 0 ? "updated" : "FAILED"), added);
++				fflush(stdout);
++			}
++		}
++#endif
+ 		if (SDL_Init(
+ 			SDL_INIT_VIDEO |
+ 			SDL_INIT_JOYSTICK |
+@@ -245,6 +286,17 @@
+ 	delete platform;
+ }
+ 
++void MGP_Platform_StartRunLoop(MGP_Platform* platform)
++{
++	// Declared in api_MGP.h and P/Invoked by GamePlatform.StartRunLoop() for the
++	// asynchronous run behavior, but MGP_Platform_Create() always forces
++	// MGGameRunBehavior::Synchronous (the managed Game.Run() then drives the
++	// loop through Platform.RunLoop()). The function was not implemented in
++	// v3.8.6.1; define it as a no-op so direct-pinvoke AOT links.
++	assert(platform != nullptr);
++	(void)platform;
++}
++
+ void* MGP_Platform_MakePath(const char* location, const char* path)
+ {
+     assert(location != nullptr);

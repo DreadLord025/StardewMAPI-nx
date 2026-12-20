@@ -1,0 +1,124 @@
+# `native/monogame-compat` — Stardew Valley 1.6.15-compatible `MonoGame.Framework.dll`
+
+**Status: DONE (2026-12-20).** Builds a managed `MonoGame.Framework.dll` from pinned MonoGame
+**v3.8.6.1** sources with the 3.8.0.1641 API surface that Stardew Valley 1.6.15.24356 was compiled
+against. `Stardew Valley.dll` now resolves **100 %** of its MonoGame references (96 types /
+454 members, 0 missing, 0 class-vs-valuetype mismatches), `mono-aot-cross` compiles
+**46,265 / 46,288** Stardew methods (was 46,241 / 46,288; skipped 47 → 23) with **0**
+MonoGame-related skips and `StardewValley.GameRunner..ctor` compiled, and a re-link with the same
+temp link hooks succeeds with **0 undefined symbols**.
+
+Full report: [`docs/research/monogame-managed-compat.md`](../../docs/research/monogame-managed-compat.md).
+
+No `libmgruntime.a` rebuild is needed: every added API is implemented on top of the existing 172
+`mgruntime` P/Invoke entry points (the patch adds **no** `[DllImport]`).
+
+---
+
+## Contents
+
+| Path | Purpose |
+| --- | --- |
+| `build.sh` | Host re-exec in `stardewmapi-nx-toolchain:20260219-rel3`; downloads + SHA-256-verifies MonoGame v3.8.6.1 and the two StbSharp submodule sources, stages into `build/src/`, applies the patches, runs `dotnet build MonoGame.Framework.Native.csproj -c Release` → `out/MonoGame.Framework.dll` + `.sha256`. |
+| `patches/monogame-stardew-compat.patch` | **The compatibility patch** (44,162 B, SHA-256 `0cc868b3…20d9e4`): 13 modified + 2 new files under `MonoGame.Framework/`. |
+| `patches/mgruntime/monogame-switch.patch` | Vendored snapshot (5,007 B, SHA-256 `4a4df192…db862f`, 2026-12-20) of `native/mgruntime/patches/monogame-switch.patch` (MonoGame Ms-PL, native Switch fixes). Applied for parity with the `mgruntime` staged tree; it touches only `native/monogame/**` and does **not** affect the managed DLL. **Sync note:** `build.sh` prints a NOTE on the host when the live `native/mgruntime/patches/monogame-switch.patch` differs from this snapshot. The SDL2 patches (`sdl2-vulkan.patch`, `sdl2-audio.patch`) apply to the SDL2 tree and are not needed by this managed-only build. |
+| `verify-refs.sh` | Host-only verification: builds `tools/RefCheck` and resolves all MonoGame references of `Stardew Valley.dll`, `StardewValley.GameData.dll`, `xTile.dll`, `BmFont.dll` against `out/MonoGame.Framework.dll` (or `--dll PATH`). |
+| `tools/RefCheck/` | Small Mono.Cecil 0.11.6 console tool (net11.0) that performs the reference resolution + class/valuetype kind check. |
+| `.gitignore` | Ignores `.cache/`, `build/`, `out/`, `tools/RefCheck/{bin,obj}/`. |
+
+## Build
+
+```bash
+bash native/monogame-compat/build.sh
+```
+
+* Output: `native/monogame-compat/out/MonoGame.Framework.dll` —
+  **766,976 B**, SHA-256 **`497b6c590c80095e09ed6a0af2b947822b5c597761889f5abc09dcee695e5d4d`**,
+  assembly `MonoGame.Framework, Version=3.8.3.1` (MonoGame tag 3.8.6.1), MVID `ff0324aa-9fb9-4e55-98b0-dcae02c73214`.
+* Build result: **0 errors, 29 unique warnings** — identical to the unpatched v3.8.6.1 baseline
+  (documentation-only warnings from upstream; no new warnings from the patch).
+* Pinned inputs (SHA-256 verified): MonoGame v3.8.6.1 `dac6605f…7c925`, StbImageSharp
+  `0ec6394b…` `24cfef12…`, StbImageWriteSharp `c14f96af…` `bbd51c9f…`.
+* Reproducibility: `MONOGAME_COMPAT_CLEAN_SRC=1 bash native/monogame-compat/build.sh` twice in the
+  container produced the identical SHA-256 above (clean rebuild ≈ 20 s with warm `.cache/dl`). The
+  hash is path-dependent (PE debug directory stores the PDB path), so a host-direct build of the
+  same sources has the same size but a different SHA-256.
+* Note: the GitHub v3.8.6.1 tarball mixes CRLF and LF files, so `build.sh` normalizes staged
+  `MonoGame.Framework/**/*.cs` to LF before applying patches; this is what lets the LF unified diff
+  apply cleanly with both Debian GNU patch 2.7.6 (container) and MSYS2 patch 2.8.1 (host).
+
+## Verification
+
+```bash
+bash native/monogame-compat/verify-refs.sh
+# 96 MonoGame type refs and 454 MonoGame member refs across 4 assemblies;
+# missing: 0 types, 0 kind mismatches, 0 members.   (exit 0)
+```
+
+* Baseline (the previous `mgruntime` 3.8.6.1 DLL, `0883d1a2…`): **2 missing types**
+  (`CueDefinition`, `OggStreamSoundEffect`), **1 kind mismatch** (`AudioCategory`: referenced as
+  class, target is valuetype), **24 missing members**. Desktop MonoGame 3.8.0.1641 resolves the
+  same 96 types / 454 members with 0 missing, proving the checker.
+* Real AOT stage (`scripts/stage_aot.sh`, container, patched `Stardew Valley.dll` + this DLL):
+  `Stardew Valley.dll` **46,265/46,288 (skipped 23)** vs 46,241/46,288 (skipped 47) before; 0
+  `Unable to compile method` / `Could not load signature` lines (was 19 + repeated signature
+  errors); `StardewValley_GameRunner__ctor` is a real AOT symbol (`0x389d80`); totals
+  **231,833/232,629 (skipped 796)** vs 231,775/232,595 (skipped 820); `.text` 96,597,280 B vs
+  96,534,144 B. See the research report for the full table.
+* Re-link with the temp `vanilla-e2e` hooks (method-table script/specs + BCL stubs):
+  `StardewMAPI-nx.nro` 225,442,684 B, SHA-256 `541d8914…638e5e`, **0 undefined symbols**,
+  `.text` 107,345,456 B (102.37 MiB, ~25.63 MiB CALL26 headroom).
+* Optional NeXium 0.1.0 boot of that NRO: reaches SDL/Vulkan device init (previously failed at
+  `GameRunner..ctor`), then stops in the known `Program.handleException` → `GetLocalAppDataFolder`
+  → `Environment.GetFolderPath` Debug.Fail (`src/native` HOME issue, owned elsewhere); **0**
+  `ExecutionEngineException` lines.
+
+## How to use it in the vanilla pipeline
+
+```bash
+bash scripts/stage_patch.sh --workdir <work> ... \
+    --monogame-dll "C:/Users/DreadLord/Downloads/Nintendo/StardewMAPI-nx/native/monogame-compat/out/MonoGame.Framework.dll"
+```
+
+`stage_patch.sh` replaces the desktop 3.8.0.1641 `MonoGame.Framework.dll` with this DLL, generates
+the same 172-`mgruntime`-real-library native-stub policy, and the existing `stage_aot.sh` /
+`stage_link.sh` run unchanged. `libmgruntime.a`/`libSDL2.a`/`libFAudio.a` from `native/mgruntime`
+stay as they are. Next: re-run the full vanilla prepare → patch → AOT → link → NeXium boot after
+the `src/native` HOME fix lands.
+
+## Patch summary (which source files change)
+
+MonoGame 3.8.6.1 → Stardew 1.6.15 (3.8.0.1641) compatibility; all paths under `MonoGame.Framework/`:
+
+| File | Change |
+| --- | --- |
+| `Game.cs` | `Exiting` event back to `EventHandler<EventArgs>` (3.8.0.1641); `OnExiting(object, EventArgs)`; exit path raises `Exiting(this, EventArgs.Empty)` without cancellation. |
+| `GameWindow.cs`, `Platform/Native/GameWindow.Native.cs` | `GetDisplayIndex()` (0), `GetDisplayBounds(int)` (display 0 → adapter current mode, else `Empty`), `CenterOnDisplay(int)` (true iff index 0) — virtual on `GameWindow`, overridden in `NativeGameWindow`. |
+| `Graphics/Texture2D.cs`, `Platform/Native/Texture2D.Native.cs` | Public `ActualWidth`/`ActualHeight`, `SetImageSize(int,int)` (3.8.0.1641 semantics: save allocated size, set content size), initialized in both constructors; data validation bounds use `ActualWidth/ActualHeight`. |
+| `Graphics/SpriteBatch.cs` | Public static field `TextureTuckAmount` and `_TuckTextureCoordinates` applied at all 10 sprite/glyph texcoord sites (before flips), matching 3.8.0.1641. Stardew sets `0.001f` in `GameRunner..ctor`. |
+| `Audio/SoundEffect.cs`, `Platform/Native/SoundEffect.Native.cs` | Unsealed `SoundEffect` + protected parameterless ctor; added `FromStream(Stream, bool vorbis = false)` overload (`vorbis=true` throws `NotSupportedException` — no Vorbis decoder in the Native backend). |
+| `Audio/OggStreamSoundEffect.cs` **(new)** | Public `OggStreamSoundEffect : SoundEffect` with `(string)` ctor; throws `NotSupportedException` (caught by the game's per-file handler; mod-only `Data/AudioChanges` OGG path, no vanilla `.ogg` assets). |
+| `Audio/Xact/AudioCategory.cs` | **`struct` → `class`** (3.8.0.1641 was a reference type; 3.8.6.1's struct breaks precompiled field/by-ref callers — the `Expected reference type but got type kind 17` AOT error). Members/volume array kept. |
+| `Audio/Xact/ReverbSettings.cs` | Made `public` (3.8.0.1641 public; returned by `AudioEngine.GetReverbSettings`). |
+| `Audio/Xact/AudioEngine.cs` | Added `GetReverbSettings()` and `GetCategoryIndex(string)`. |
+| `Audio/Xact/Cue.cs` | Added cue-level `Volume`, `Pitch`, `IsPitchBeingControlledByRPC`, RPC state fields and `UpdateSoundParameters()`; `UpdateRpcCurves()` now combines cue+RPC volume/pitch and applies `UpdateState` (also for 0-RPC cues). |
+| `Audio/Xact/XactSound.cs` | Added direct `SoundEffect[]` construction path (`CueDefinition.SetSound`): picks an effect, `CreateInstance()`, `_isXAct=true`, loop/volume/pitch/reverb, lazy category registration, disposal via `_streaming`. |
+| `Audio/Xact/SoundBank.cs` | Added `Dictionary<string,CueDefinition>`, registration for parsed cues, `AddCue(CueDefinition)`, `GetCueDefinition(string)`, `Exists(string)`, `ApplyCueDefinition`; direct cues replace `_sounds`/`_probabilities`. |
+| `Audio/Xact/CueDefinition.cs` **(new)** | Public `CueDefinition` (`name`, `OnModified`, `instanceLimit`, `limitBehavior`, `LimitBehavior`, ctors, virtual `SetSound(SoundEffect, int, bool, bool)` / `SetSound(SoundEffect[], int, bool, bool)`). |
+
+## Known gaps / notes
+
+* `OggStreamSoundEffect` and `SoundEffect.FromStream(stream, vorbis: true)` are present for AOT
+  and API compatibility but throw `NotSupportedException`: MonoGame 3.8.6.1 Native has no Vorbis
+  decoder (no vanilla `Content` uses `.ogg`; only modded `Data/AudioChanges` with `StreamedVorbis`
+  or `.ogg` file paths would hit it, and the game catches per-file load failures).
+* `Game.Exiting` no longer supports 3.8.6.1's `ExitingEventArgs.Cancel` (the 3.8.0.1641 event is
+  `EventHandler<EventArgs>`). `ExitingEventArgs` type itself is still present.
+* `GameWindow` display API models the single Switch display (index 0).
+* Not addressed here (other research items): XNB reader type-creator activation, effect XNB
+  rebuild (`Effects/ShadowRemoveMG3.8.0.xnb`), dynamic `XmlSerializer`, `NetRefTypes` /
+  `Expression.Compile`, `src/native` HOME fix, the 105 BCL-native link stubs and the CALL26
+  method-table linker script (still temp-only in `vanilla-e2e`).
+* Licences: MonoGame (Ms-PL, `LICENSE.txt` in the MonoGame tree), StbImageSharp /
+  StbImageWriteSharp (MIT/public domain per upstream), Mono.Cecil (MIT, NuGet package for
+  RefCheck), vendored `monogame-switch.patch` from `native/mgruntime` (MonoGame Ms-PL).
