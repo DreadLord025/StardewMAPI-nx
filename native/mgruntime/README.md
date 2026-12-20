@@ -32,6 +32,21 @@ BasicEffect, GamePad/Keyboard input and FAudio playback.
   (`compute-unsupported program=0xed80`); the in-guest texture readback is
   `(ok)`. See `docs/research/monogame-smoke-ladder.md` (§10) for the hardware
   run, root cause and retest checklist.
+* **Bring-up hardening (`patches/monogame-vma-errors.patch`, v4)**: a failed
+  `vmaCreateBuffer`/`vmaCreateImage` (or any `VK_CHECK_RESULT` failure) now
+  logs a newline-terminated, flushed message naming the VkResult and function
+  (plus VMA block/allocation/heap statistics for VMA create failures) and
+  aborts cleanly instead of continuing into a NULL `VmaAllocation`; the
+  `VK_CHECK_RESULT` macro no longer compiles the check out under `NDEBUG`.
+  `MGG_Texture_SetData` also reclaims completed transfer staging buffers
+  (`MGVK_CleanupPendingTransfers`) before allocating the next staging buffer,
+  so a long content-load burst (no `Present` in between) no longer keeps every
+  upload's staging buffer alive until the first frame. `MGRUNTIME_VMA_TRACE=1`
+  adds compile-time allocation tracing (`-DMGRUNTIME_VMA_TRACE=1`). Rebuilt
+  outputs: `out/libmgruntime.a` 10,378,494 B `d5cf996d…796b`,
+  `out/mg-smoke2.nro` 77,723,956 B `0cfe5e93…8379` (NeXium PASS: 600 `mw3d`
+  draws, 300 presents, 0 error lines). See
+  [`docs/research/vanilla-nro-bringup-v4.md`](../../docs/research/vanilla-nro-bringup-v4.md).
 
 Everything is reproducible from pinned, SHA-256-verified upstream sources. See
 [`docs/research/monogame-mgruntime-build.md`](../../docs/research/monogame-mgruntime-build.md)
@@ -67,16 +82,17 @@ Environment overrides:
 | `MGRUNTIME_TOOLCHAIN_IMAGE` | host | `stardewmapi-nx-toolchain:20260219-rel3` | Docker image |
 | `MGRUNTIME_BUILD_SMOKE` | host/container | `1` | `0` builds only the native libraries (skips the smoke NRO) |
 | `MGRUNTIME_CLEAN_SRC` | host/container | `0` | `1` forces re-copy + re-patch of `build/src` from `.cache/src` (otherwise automatic when a patch hash stamp changes) |
+| `MGRUNTIME_VMA_TRACE` | host/container | `0` | `1` compiles `MGG_Vulkan.cpp` with `-DMGRUNTIME_VMA_TRACE=1` (stderr trace of memory heaps/memory types, every `vmaCreateImage`/`vmaCreateBuffer`, and every staging transfer freed) |
 
 Outputs (all git-ignored; final build):
 
 | File | Size (this build) | SHA-256 |
 |---|---|---|
-| `out/libmgruntime.a` | 10,348,718 B | `da307a49c3e83ff84b27c913524b83d4119c41701cac78139d9212ce5d1b19d4` |
+| `out/libmgruntime.a` | 10,378,494 B | `d5cf996d6ba789ad3babb084a7b1a7d65b9b5cc3bf3c3c2df765a0e00dbc796b` |
 | `out/libSDL2.a` | 9,493,806 B | `b2e6f37eb60037dfbdd7705b080e22a80aeadb8d84782cf32bde87db8fc271a2` |
 | `out/libFAudio.a` | 1,771,018 B | `5ce9607cc69140e201fea22332c5c2e637a9cb698a08920c3b5822165804e88b` |
-| `out/mg-smoke2.nro` | 77,723,956 B | `329c811cc013a331cc60f71d58973e8e607958c34ecf1a5671c2e331859b74c6` |
-| `build/smoke/mg-smoke2.elf` | 122,200,856 B (text 42,531,438 / data 740,008 / bss 656,600) | `ee300b92903a215e37a28dac9c85b78a5009f3393c0ab3923ede7f39b5b573ef` |
+| `out/mg-smoke2.nro` | 77,723,956 B | `0cfe5e931c29e65c784a0e737b1cb4254649e4b191aff5c383569c56b0f48379` |
+| `build/smoke/mg-smoke2.elf` | 122,208,024 B (text 42,535,862 / data 740,008 / bss 656,600) | `9ff059923b36077e0f5ae1eceb1aaf946a574574f0cc393a01ca69bdc2ae0fe2` |
 
 `out/mg-smoke.nro` (rung 1, 75,252,016 B, SHA-256 `b977476a…ef0e3`) is left
 from the rung-1 build and is not rebuilt by the current scripts.
@@ -89,10 +105,11 @@ from the rung-1 build and is not rebuilt by the current scripts.
    revisions: volk, VMA, Vulkan-Headers, FAudio, stb, StbImageSharp,
    StbImageWriteSharp; plus devkitPro/SDL branch `switch-sdl-2.28`).
 2. Stages `build/src/` and applies `patches/sdl2-vulkan.patch`,
-   `patches/sdl2-audio.patch`, `patches/monogame-switch.patch` and
-   `patches/monogame-buffer-sync.patch`. The staged trees are stamped with the
-   patch hashes, so changing a patch re-stages (and drops `build/sdl2-install`
-   so SDL2 rebuilds) without manual clean-up.
+   `patches/sdl2-audio.patch`, `patches/monogame-switch.patch`,
+   `patches/monogame-buffer-sync.patch` and `patches/monogame-vma-errors.patch`.
+   The staged trees are stamped with the patch hashes, so changing a patch
+   re-stages (and drops `build/sdl2-install` so SDL2 rebuilds) without manual
+   clean-up.
 3. Builds SDL2 static (Switch video/audio/joystick drivers, `SDL_VIDEO_VULKAN`
    enabled, `SDL_SWITCH_VULKAN_ONLY` so no Mesa 20.1 EGL symbols are referenced,
    bounded `SWITCHAUDIO_PlayDevice` waits) → `out/libSDL2.a`.
@@ -127,6 +144,7 @@ from the rung-1 build and is not rebuilt by the current scripts.
 | `patches/sdl2-audio.patch` | SDL2 2.28.5 Switch audio: bounded wave-buffer waits + out-of-bounds guard in `SWITCHAUDIO_PlayDevice` |
 | `patches/monogame-switch.patch` | MonoGame native runtime fixes (no volk on Switch, `MG_Storage`, `MGP_Platform_StartRunLoop`, Switch GameController mapping in `MGP_Platform_Create`) |
 | `patches/monogame-buffer-sync.patch` | `MGG_Vulkan.cpp` buffer coherency/frame-safety fix: `vmaFlushAllocation()` after mapped dynamic buffer/uniform/staging writes; frame-age check before reusing discarded dynamic buffers (in-flight frame safety) |
+| `patches/monogame-vma-errors.patch` | `MGG_Vulkan.cpp` VMA error handling + staging memory: `VK_CHECK_RESULT` prints result name/function with newline + `fflush` and aborts (no longer compiled out under `NDEBUG`); `MGVK_BufferCreate`/`mggCreateImage` log size/usage + `vmaCalculateStatistics`/`vmaGetHeapBudgets` totals before aborting (never map a NULL `VmaAllocation`); `MGG_Texture_SetData` calls `MGVK_CleanupPendingTransfers()` before allocating the next staging buffer; optional `MGRUNTIME_VMA_TRACE=1` allocation trace |
 | `smoke/` | MonoGame Vulkan rung-2 smoke NRO: `App/` (C# `Game`, nullable, `mg-smoke2`), `main.c`, `nx_audio_wrap.c`, `aot_config.ini`, `global.json`, `shared/` (mono-nx launcher subset), `build_smoke.sh` |
 | `.cache/` | Downloads + extracted pinned sources + mgfxc tool (git-ignored) |
 | `build/` | Staged/patch trees, SDL2/FAudio install prefixes, objects, smoke trim/AOT/romfs (git-ignored) |

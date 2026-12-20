@@ -1,0 +1,293 @@
+--- a/native/monogame/vulkan/MGG_Vulkan.cpp
++++ b/native/monogame/vulkan/MGG_Vulkan.cpp
+@@ -5,6 +5,7 @@
+ #include "api_MGG.h"
+ 
+ #include "mg_common.h"
++#include <stdlib.h>
+ 
+ #include "AlphaTestEffect.vk.mgfxo.h"
+ #include "BasicEffect.vk.mgfxo.h"
+@@ -63,13 +64,38 @@
+ #include <vulkan/vulkan_macos.h>
+ #endif
+ 
++// Short name for the VkResult values that matter in failure logs.
++static const char* MGVK_ResultName(VkResult result)
++{
++	switch (result)
++	{
++	case VK_SUCCESS: return "VK_SUCCESS";
++	case VK_NOT_READY: return "VK_NOT_READY";
++	case VK_TIMEOUT: return "VK_TIMEOUT";
++	case VK_ERROR_OUT_OF_HOST_MEMORY: return "VK_ERROR_OUT_OF_HOST_MEMORY";
++	case VK_ERROR_OUT_OF_DEVICE_MEMORY: return "VK_ERROR_OUT_OF_DEVICE_MEMORY";
++	case VK_ERROR_INITIALIZATION_FAILED: return "VK_ERROR_INITIALIZATION_FAILED";
++	case VK_ERROR_DEVICE_LOST: return "VK_ERROR_DEVICE_LOST";
++	case VK_ERROR_MEMORY_MAP_FAILED: return "VK_ERROR_MEMORY_MAP_FAILED";
++	case VK_ERROR_SURFACE_LOST_KHR: return "VK_ERROR_SURFACE_LOST_KHR";
++	case VK_ERROR_OUT_OF_DATE_KHR: return "VK_ERROR_OUT_OF_DATE_KHR";
++	case VK_SUBOPTIMAL_KHR: return "VK_SUBOPTIMAL_KHR";
++	default: return "VkResult";
++	}
++}
++
+ #define VK_CHECK_RESULT(vkr)															\
+ {																						\
+ 	VkResult _vkr = vkr;																\
+ 	if (_vkr < VK_SUCCESS)																\
+ 	{																					\
+-		fprintf(stderr, "Fatal : VkResult is %x in %s:%d", _vkr, __FILE__, __LINE__);	\
+-		assert(_vkr == VK_SUCCESS);														\
++		/* Stop on a failed Vulkan call: with NDEBUG the old assert compiled out and	\
++		 * callers continued into NULL allocations (e.g. a failed staging buffer		\
++		 * map). Newline + fflush so the message reaches the log / svc debug output. */	\
++		fprintf(stderr, "Fatal : VkResult is %x (%s) in %s:%d (%s)\n", (unsigned)_vkr,	\
++			MGVK_ResultName(_vkr), __FILE__, __LINE__, __func__);						\
++		fflush(stderr);																	\
++		abort();																		\
+ 	}																					\
+ }
+ 
+@@ -1086,12 +1112,89 @@
+ 	info.DisplayModes = adapter->modes.data();
+ }
+ 
++// Log a failed VMA allocation (size/usage, VMA block/allocation totals and
++// per-heap budgets) to stderr and flush it. The caller then stops instead of
++// dereferencing the NULL VmaAllocation that vmaCreate* leaves behind.
++static void MGVK_LogVmaFailure(MGG_GraphicsDevice* device, const char* operation, VkResult result, VkDeviceSize sizeBytes, VkFlags usage)
++{
++	fprintf(stderr, "mgruntime: %s failed: VkResult=0x%x (%s) size=%llu (0x%llx) usage=0x%x\n",
++		operation, (unsigned)result, MGVK_ResultName(result),
++		(unsigned long long)sizeBytes, (unsigned long long)sizeBytes,
++		(unsigned)usage);
++
++	if (device != nullptr && device->allocator != nullptr)
++	{
++		VmaTotalStatistics stats;
++		memset(&stats, 0, sizeof(stats));
++		vmaCalculateStatistics(device->allocator, &stats);
++		fprintf(stderr,
++			"mgruntime: VMA totals: blocks=%u blockBytes=%llu (%llu MiB) allocations=%u allocationBytes=%llu (%llu MiB)\n",
++			(unsigned)stats.total.statistics.blockCount,
++			(unsigned long long)stats.total.statistics.blockBytes,
++			(unsigned long long)(stats.total.statistics.blockBytes >> 20),
++			(unsigned)stats.total.statistics.allocationCount,
++			(unsigned long long)stats.total.statistics.allocationBytes,
++			(unsigned long long)(stats.total.statistics.allocationBytes >> 20));
++
++		VkPhysicalDeviceMemoryProperties memProps;
++		memset(&memProps, 0, sizeof(memProps));
++		vkGetPhysicalDeviceMemoryProperties(device->physicalDevice, &memProps);
++		uint32_t typeCount = memProps.memoryTypeCount;
++		if (typeCount > VK_MAX_MEMORY_TYPES)
++			typeCount = VK_MAX_MEMORY_TYPES;
++		for (uint32_t t = 0; t < typeCount; t++)
++		{
++			const VmaStatistics& s = stats.memoryType[t].statistics;
++			if (s.blockCount != 0 || s.allocationCount != 0)
++			{
++				fprintf(stderr,
++					"mgruntime: VMA memoryType[%u]: blocks=%u blockBytes=%llu allocations=%u allocationBytes=%llu\n",
++					t, (unsigned)s.blockCount, (unsigned long long)s.blockBytes,
++					(unsigned)s.allocationCount, (unsigned long long)s.allocationBytes);
++			}
++		}
++
++		VmaBudget budgets[VK_MAX_MEMORY_HEAPS];
++		memset(budgets, 0, sizeof(budgets));
++		vmaGetHeapBudgets(device->allocator, budgets);
++		uint32_t heapCount = memProps.memoryHeapCount;
++		if (heapCount > VK_MAX_MEMORY_HEAPS)
++			heapCount = VK_MAX_MEMORY_HEAPS;
++		for (uint32_t h = 0; h < heapCount; h++)
++		{
++			fprintf(stderr,
++				"mgruntime: VMA heap[%u] size=%llu MiB: blocks=%u blockBytes=%llu usage=%llu budget=%llu\n",
++				h, (unsigned long long)(memProps.memoryHeaps[h].size >> 20),
++				(unsigned)budgets[h].statistics.blockCount,
++				(unsigned long long)budgets[h].statistics.blockBytes,
++				(unsigned long long)budgets[h].usage,
++				(unsigned long long)budgets[h].budget);
++		}
++	}
++	fflush(stderr);
++}
++
+ static void mggCreateImage(MGG_GraphicsDevice* device, VkImageCreateInfo* info, MGG_Texture* texture)
+ {
+ 	VmaAllocationCreateInfo allocInfo = {};
+ 	allocInfo.usage = VMA_MEMORY_USAGE_GPU_ONLY;
+-	VkResult res = vmaCreateImage(device->allocator, info, &allocInfo, &texture->image, &texture->allocation, nullptr);
+-	VK_CHECK_RESULT(res);
++	VmaAllocationInfo vmaAllocInfo = {};
++	VkResult res = vmaCreateImage(device->allocator, info, &allocInfo, &texture->image, &texture->allocation, &vmaAllocInfo);
++#ifdef MGRUNTIME_VMA_TRACE
++	fprintf(stderr, "mgruntime: trace: vmaCreateImage %ux%ux%u fmt=%d mips=%u layers=%u res=0x%x alloc=%llu off=%llu memType=%u\n",
++		info->extent.width, info->extent.height, info->extent.depth, (int)info->format,
++		info->mipLevels, info->arrayLayers, (unsigned)res,
++		(unsigned long long)vmaAllocInfo.size, (unsigned long long)vmaAllocInfo.offset, (unsigned)vmaAllocInfo.memoryType);
++#endif
++	if (res != VK_SUCCESS)
++	{
++		MGVK_LogVmaFailure(device, "vmaCreateImage", res, (VkDeviceSize)0, info->usage);
++		fprintf(stderr, "mgruntime: vmaCreateImage parameters: %ux%ux%u format=%d mipLevels=%u arrayLayers=%u usage=0x%x\n",
++			info->extent.width, info->extent.height, info->extent.depth, (int)info->format,
++			info->mipLevels, info->arrayLayers, (unsigned)info->usage);
++		fflush(stderr);
++		abort();
++	}
+ }
+ 
+ static MGG_Texture* CreateDepthTexture(MGG_GraphicsDevice* device, VkFormat format, uint32_t width, uint32_t height, mgint multiSampleCount)
+@@ -1212,7 +1315,7 @@
+ 	vkDestroyFence(device->device, renderFence, nullptr);
+ }
+ 
+-static void MGVK_BufferCreate(MGG_GraphicsDevice* device, int sizeInBytes, VkBufferUsageFlags usage, VmaMemoryUsage flags, MGG_Buffer* buffer)
++static VkResult MGVK_BufferCreate(MGG_GraphicsDevice* device, int sizeInBytes, VkBufferUsageFlags usage, VmaMemoryUsage flags, MGG_Buffer* buffer)
+ {
+ 	VkBufferCreateInfo bufferInfo = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
+ 	bufferInfo.size = sizeInBytes;
+@@ -1222,9 +1325,27 @@
+ 	VmaAllocationCreateInfo allocInfo = {};
+ 	allocInfo.usage = flags;
+ 
+-	VkResult res = vmaCreateBuffer(device->allocator, &bufferInfo, &allocInfo, &buffer->buffer, &buffer->allocation, nullptr);
+-	VK_CHECK_RESULT(res);
++	buffer->buffer = VK_NULL_HANDLE;
++	buffer->allocation = VK_NULL_HANDLE;
++	buffer->dataSize = sizeInBytes;
++	buffer->actualSize = sizeInBytes;
++
++	VmaAllocationInfo vmaAllocInfo = {};
++	VkResult res = vmaCreateBuffer(device->allocator, &bufferInfo, &allocInfo, &buffer->buffer, &buffer->allocation, &vmaAllocInfo);
++#ifdef MGRUNTIME_VMA_TRACE
++	fprintf(stderr, "mgruntime: trace: vmaCreateBuffer size=%d usage=0x%x vmaUsage=%d res=0x%x alloc=%llu off=%llu memType=%u\n",
++		sizeInBytes, (unsigned)usage, (int)flags, (unsigned)res,
++		(unsigned long long)vmaAllocInfo.size, (unsigned long long)vmaAllocInfo.offset, (unsigned)vmaAllocInfo.memoryType);
++#endif
++	if (res != VK_SUCCESS)
++	{
++		buffer->buffer = VK_NULL_HANDLE;
++		buffer->allocation = VK_NULL_HANDLE;
++		MGVK_LogVmaFailure(device, "vmaCreateBuffer", res, (VkDeviceSize)sizeInBytes, (VkFlags)usage);
++		return res;
++	}
+ 	VK_SET_OBJECT_NAME(device->device, buffer->buffer, VK_OBJECT_TYPE_BUFFER, "MGG_Buffer.buffer");
++	return res;
+ }
+ 
+ static VkBufferUsageFlags ToUsage(MGBufferType type)
+@@ -1467,6 +1588,20 @@
+ 	allocatorInfo.physicalDevice = device->physicalDevice;
+ 	allocatorInfo.device = device->device;
+ 	vmaCreateAllocator(&allocatorInfo, &device->allocator);
++#ifdef MGRUNTIME_VMA_TRACE
++	{
++		VkPhysicalDeviceMemoryProperties memProps;
++		memset(&memProps, 0, sizeof(memProps));
++		vkGetPhysicalDeviceMemoryProperties(device->physicalDevice, &memProps);
++		for (uint32_t h = 0; h < memProps.memoryHeapCount && h < VK_MAX_MEMORY_HEAPS; h++)
++			fprintf(stderr, "mgruntime: trace: memoryHeap[%u] size=%llu MiB flags=0x%x\n",
++				h, (unsigned long long)(memProps.memoryHeaps[h].size >> 20), (unsigned)memProps.memoryHeaps[h].flags);
++		for (uint32_t t = 0; t < memProps.memoryTypeCount && t < VK_MAX_MEMORY_TYPES; t++)
++			fprintf(stderr, "mgruntime: trace: memoryType[%u] heap=%u flags=0x%x\n",
++				t, (unsigned)memProps.memoryTypes[t].heapIndex, (unsigned)memProps.memoryTypes[t].propertyFlags);
++		fflush(stderr);
++	}
++#endif
+ 
+ 	vkGetDeviceQueue(device->device, device->graphicsQueueFamily, 0, &device->queue);
+ 
+@@ -2580,6 +2715,9 @@
+ 
+ 		vkFreeCommandBuffers(device->device, device->transferPool, 1, &pending.cmd);
+ 		vmaDestroyBuffer(device->allocator, pending.staging.buffer, pending.staging.allocation);
++#ifdef MGRUNTIME_VMA_TRACE
++		fprintf(stderr, "mgruntime: trace: WaitPendingTransfers freed staging buffer (%d bytes)\n", pending.staging.dataSize);
++#endif
+ 		vkDestroyFence(device->device, pending.done, nullptr);
+ 
+ 		transfers[i] = transfers.back();
+@@ -2604,6 +2742,9 @@
+ 
+ 		vkFreeCommandBuffers(device->device, device->transferPool, 1, &pending.cmd);
+ 		vmaDestroyBuffer(device->allocator, pending.staging.buffer, pending.staging.allocation);
++#ifdef MGRUNTIME_VMA_TRACE
++		fprintf(stderr, "mgruntime: trace: CleanupPendingTransfers freed staging buffer (%d bytes)\n", pending.staging.dataSize);
++#endif
+ 		vkDestroyFence(device->device, pending.done, nullptr);
+ 
+ 		transfers[i] = transfers.back();
+@@ -4986,7 +5127,7 @@
+ 	}
+ 	else
+ 	{
+-		VkBufferUsageFlags usage;
++		VkBufferUsageFlags usage = 0;
+ 		switch (type)
+ 		{
+ 		case MGBufferType::Index:
+@@ -5002,7 +5143,13 @@
+ 			assert(0);
+ 		}
+ 
+-		MGVK_BufferCreate(device, sizeInBytes, usage, VMA_MEMORY_USAGE_CPU_TO_GPU, buffer);
++		VkResult bufferRes = MGVK_BufferCreate(device, sizeInBytes, usage, VMA_MEMORY_USAGE_CPU_TO_GPU, buffer);
++		if (bufferRes != VK_SUCCESS)
++		{
++			fprintf(stderr, "mgruntime: MGG_Buffer_Create: %d-byte buffer allocation failed; aborting\n", sizeInBytes);
++			fflush(stderr);
++			abort();
++		}
+ 
+ 		// TODO: We could lazy map on first write/read... then
+ 		// unmap it if we haven't accessed it in a while.  This
+@@ -5562,8 +5709,28 @@
+ 
+ 	// TODO: Pool staging buffers or used discarded ones?
+ 
++	// Reclaim completed staging uploads first. During a long asset-load burst
++	// no Present happens between uploads, so every texture would otherwise keep
++	// its staging buffer alive until the first frame (doubling peak memory).
++	{
++		std::lock_guard lock(device->transferMutex);
++		MGVK_CleanupPendingTransfers(device);
++	}
++#ifdef MGRUNTIME_VMA_TRACE
++	fprintf(stderr, "mgruntime: trace: SetData tex=%ux%u fmt=%d level=%d region=%dx%dx%d bytes=%d pending=%zu\n",
++		texture->info.extent.width, texture->info.extent.height, (int)texture->info.format,
++		level, width, height, depth, dataBytes, device->pendingTransfers.size());
++#endif
++
+ 	MGG_Buffer buffer;
+-	MGVK_BufferCreate(device, dataBytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VMA_MEMORY_USAGE_CPU_ONLY, &buffer);
++	VkResult bufferRes = MGVK_BufferCreate(device, dataBytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VMA_MEMORY_USAGE_CPU_ONLY, &buffer);
++	if (bufferRes != VK_SUCCESS)
++	{
++		fprintf(stderr, "mgruntime: MGG_Texture_SetData: staging buffer allocation failed for texture %ux%u (format %d, level %d, %d bytes); aborting\n",
++			texture->info.extent.width, texture->info.extent.height, (int)texture->info.format, level, dataBytes);
++		fflush(stderr);
++		abort();
++	}
+ 	VK_SET_OBJECT_NAME(device->device, buffer.buffer, VK_OBJECT_TYPE_BUFFER, "MGG_Texture_SetData::stagingBuffer");
+ 
+ 	void* dest;
+@@ -5642,7 +5809,14 @@
+ 	}
+ 
+ 	MGG_Buffer buffer;
+-	MGVK_BufferCreate(device, dataBytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, VMA_MEMORY_USAGE_CPU_ONLY, &buffer);
++	VkResult bufferRes = MGVK_BufferCreate(device, dataBytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, VMA_MEMORY_USAGE_CPU_ONLY, &buffer);
++	if (bufferRes != VK_SUCCESS)
++	{
++		fprintf(stderr, "mgruntime: MGG_Texture_GetData: staging buffer allocation failed for texture %ux%u (level %d, %d bytes); aborting\n",
++			texture->info.extent.width, texture->info.extent.height, level, dataBytes);
++		fflush(stderr);
++		abort();
++	}
+ 	VK_SET_OBJECT_NAME(device->device, buffer.buffer, VK_OBJECT_TYPE_BUFFER, "MGG_Texture_GetData::stagingBuffer");
+ 
+ 	VkImageLayout originalLayout = texture->layouts[level];

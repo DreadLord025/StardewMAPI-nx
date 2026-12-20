@@ -25,6 +25,8 @@
 # Environment overrides (container side):
 #   MGRUNTIME_BUILD_SMOKE       1 (default) / 0 to skip the smoke NRO
 #   MGRUNTIME_CLEAN_SRC         1 to re-copy + re-patch build/src (default auto)
+#   MGRUNTIME_VMA_TRACE         1 to compile MGG_Vulkan.cpp with VMA allocation
+#                               trace logging (-DMGRUNTIME_VMA_TRACE=1)
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -83,6 +85,9 @@ if [ "${MGRUNTIME_IN_CONTAINER:-0}" != "1" ]; then
     fi
     if [ -n "${MGRUNTIME_CLEAN_SRC:-}" ]; then
         DOCKER_ENV+=(-e "MGRUNTIME_CLEAN_SRC=$MGRUNTIME_CLEAN_SRC")
+    fi
+    if [ -n "${MGRUNTIME_VMA_TRACE:-}" ]; then
+        DOCKER_ENV+=(-e "MGRUNTIME_VMA_TRACE=$MGRUNTIME_VMA_TRACE")
     fi
     echo "[mgruntime] host: launching $IMAGE with $HOST_DIR mounted at /work"
     MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' docker run --rm --platform linux/amd64 \
@@ -202,16 +207,17 @@ SDL_PREFIX="$BUILD/sdl2-install"
 # Stamp the staged trees with the patch hashes so that editing a patch in
 # patches/ re-stages (and rebuilds the affected library) even without
 # MGRUNTIME_CLEAN_SRC=1.
-MG_PATCH_HASH="$(cat "$PATCHES/monogame-switch.patch" "$PATCHES/monogame-buffer-sync.patch" | sha256sum | awk '{print $1}')"
+MG_PATCH_HASH="$(cat "$PATCHES/monogame-switch.patch" "$PATCHES/monogame-buffer-sync.patch" "$PATCHES/monogame-vma-errors.patch" | sha256sum | awk '{print $1}')"
 SDL_PATCH_HASH="$(cat "$PATCHES/sdl2-vulkan.patch" "$PATCHES/sdl2-audio.patch" | sha256sum | awk '{print $1}')"
 if [ "${MGRUNTIME_CLEAN_SRC:-0}" = "1" ] || [ ! -f "$STAGE_MG/native/monogame/premake5.lua" ] \
     || [ "$(cat "$STAGE_MG/.mgruntime-patch" 2>/dev/null || true)" != "$MG_PATCH_HASH" ]; then
     rm -rf "$STAGE_MG"
     mkdir -p "$BUILD/src"
     cp -a "$SRC/MonoGame-$MONOGAME_VERSION" "$STAGE_MG"
-    echo "[mgruntime] patching MonoGame (patches/monogame-switch.patch, patches/monogame-buffer-sync.patch)"
+    echo "[mgruntime] patching MonoGame (patches/monogame-switch.patch, patches/monogame-buffer-sync.patch, patches/monogame-vma-errors.patch)"
     ( cd "$STAGE_MG" && patch -p1 --no-backup-if-mismatch < "$PATCHES/monogame-switch.patch" )
     ( cd "$STAGE_MG" && patch -p1 --no-backup-if-mismatch < "$PATCHES/monogame-buffer-sync.patch" )
+    ( cd "$STAGE_MG" && patch -p1 --no-backup-if-mismatch < "$PATCHES/monogame-vma-errors.patch" )
     printf '%s\n' "$MG_PATCH_HASH" > "$STAGE_MG/.mgruntime-patch"
 fi
 if [ "${MGRUNTIME_CLEAN_SRC:-0}" = "1" ] || [ ! -f "$STAGE_SDL/src/video/switch/SDL_switchvulkan.c" ] \
@@ -302,6 +308,10 @@ MGRUNTIME_FLAGS=(
     -I"$FAUDIO_PREFIX/include"
     -I"$STAGE_MG/external/stb"
 )
+if [ "${MGRUNTIME_VMA_TRACE:-0}" = "1" ]; then
+    MGRUNTIME_FLAGS+=(-DMGRUNTIME_VMA_TRACE=1)
+    echo "[mgruntime] VMA allocation trace enabled (-DMGRUNTIME_VMA_TRACE=1)"
+fi
 MGRUNTIME_SRCS=(
     common/MGI.cpp common/MGM.cpp common/MG_Asset.cpp common/mg_audio.cpp
     common/mg_hash.cpp common/mg_library.cpp common/MG_Storage.cpp

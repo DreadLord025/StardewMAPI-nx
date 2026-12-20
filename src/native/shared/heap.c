@@ -48,7 +48,17 @@ void __libnx_initheap(void)
 
 	// Give libnx half the heap and mono the other half, Align the mono side to 4MB because we know that's the biggest granularity it needs.
     // TODO: Consider a better split for this. In practice it's compilcated because mono might allocate internal data structures via malloc, any mesa/opengl allocations are also handled by libnx.
-	size_t newlib_size = size / 2;
+	// Split sizes are aligned below (libnx side to 4MB). NVK's Horizon backend
+	// allocates all GPU/device memory (VMA blocks, swapchain images) with
+	// memalign() from the newlib heap, and MonoGame's XACT wave-bank import
+	// keeps ~466 MiB of native FAudio copies there too, while the mono heap
+	// holds only managed state. On a full-memory Horizon heap (~3.1 GiB) keep
+	// the 50/50 split (hardware: ~1574 MB libnx + ~1570 MB mono); on a
+	// constrained heap (NeXium's 1.5 GiB OverrideHeap, applet-sized heaps)
+	// give libnx 2/3 (1 GiB libnx / 512 MB mono) so device memory/audio fit.
+	// Verified in NeXium: 50/50 OOMs at the first swapchain recreation,
+	// 2/3 reaches the Stardew title-screen render loop.
+	size_t newlib_size = (size <= 0x80000000ull) ? (size * 2) / 3 : size / 2;
 	mono_heap_start = (((intptr_t)addr + newlib_size) + (0x400000 - 1)) & ~(0x400000 - 1);
 	mono_heap_end   = (intptr_t)addr + size;
 

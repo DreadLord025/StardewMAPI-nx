@@ -15,7 +15,9 @@ src/native/
   aot-method-tables.ld augmenting GNU ld script: AOT method tables before .rodata (READONLY)
   aot-method-tables.specs  -specs wrapper template (Makefile substitutes the absolute .ld path)
   stubs/bcl_native_stubs.c checked-in weak zero-return stubs for BCL-native symbols the mono-nx SDK omits
-  shared/              verbatim copy of native/hello/shared (exelix11/mono-nx MIT + inih BSD-3-Clause)
+  shared/              copy of native/hello/shared (exelix11/mono-nx MIT + inih BSD-3-Clause) with two
+                       documented StardewMAPI-nx deltas: unbuffered launcher.log in io_util.c and the
+                       constrained-heap split in heap.c (see "Bring-up v4" below)
   README.md            this file
 ```
 
@@ -54,6 +56,31 @@ src/native/
 Launcher markers are logged with the `stardewmapi-nx:` prefix (the hello
 bring-up launcher used `hello-aot:`); the shared helper prints
 `Terminating application`.
+
+### Bring-up v4: launcher.log tail + constrained-heap split
+
+Two small deltas from the verbatim `native/hello/shared/` copy, both verified in
+NeXium (see `docs/research/vanilla-nro-bringup-v4.md`):
+
+- **`shared/io_util.c` — unbuffered file log.** `io_stdio_to_file()` calls
+  `setvbuf(file_log_handle, NULL, _IONBF, 0)` right after `fopen()`. Previously
+  the log was a default-buffered `FILE*` (1 KiB) and libnx's exit path
+  (`svcExitProcess` / `__libnx_exit`), `abort()` and Mono's `g_error()` do not
+  flush stdio streams, so `launcher.log` silently lost its last partial block —
+  including the game's fatal error text — on every abnormal exit. With
+  write-through the complete tail (e.g. `Fatal : VkResult is ...` from
+  mgruntime) reaches the SD card log.
+- **`shared/heap.c` — 2/3 libnx split on constrained heaps.** `__libnx_initheap`
+  gives libnx/newlib 2/3 and mono 1/3 when the guest heap is at most 2 GiB
+  (`size <= 0x80000000`), and keeps the original 50/50 split above that:
+  - NeXium's 1.5 GiB `OverrideHeap`: 1024 MB libnx + 512 MB mono. NVK's Horizon
+    backend allocates **all** GPU/device memory (VMA blocks, swapchain images)
+    with `memalign()` from the newlib heap, and MonoGame's XACT wave-bank import
+    keeps ~466 MiB of native FAudio copies there too. The old 768 MB newlib half
+    ran out during content load; the 2/3 split reaches the Stardew title-screen
+    render loop (60 Hz, no errors).
+  - Real hardware full-memory heap (~3.14 GiB): unchanged 50/50 (1574 MB libnx +
+    1570 MB mono, as verified in the mg-smoke hardware logs).
 
 ### Managed home / `HOME` environment (Debug CoreLib fix)
 
@@ -243,7 +270,10 @@ EXTRA_SOURCES="/inputs/turbo/stubs/switch_elf_stubs.c" \
 BCL stubs and the method-table script come from this Makefile. Result with the
 retained vanilla AOT set (71 objects): `StardewMAPI-nx.nro` 225,352,060 B,
 0 undefined symbols, 71 AOT modules, `build.log` 0 warning/error lines (see
-`docs/research/vanilla-nro-bringup-v2.md`).
+`docs/research/vanilla-nro-bringup-v2.md`). The v4 hardened link (71-object
+`ntrampolines=65536` AOT set + `libmgruntime.a` `d5cf996d…`): 227,166,460 B,
+0 undefined symbols, 71 modules, 0 link warnings (see
+`docs/research/vanilla-nro-bringup-v4.md`).
 
 The link order inside `--start-group` is: AOT objects → `libSystem.IO.Compression.Native.a`,
 `libSystem.Globalization.Native.a`, `libSystem.Native.a` → `libicui18n.a`,

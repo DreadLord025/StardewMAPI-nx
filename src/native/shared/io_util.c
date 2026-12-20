@@ -228,6 +228,12 @@ int io_stdio_to_file(const char* filename)
     if (!file_log_handle)
         return -1;
 
+    // StardewMAPI-nx: unbuffered log file. The libnx exit path (svcExitProcess
+    // / __libnx_exit), abort() and Mono's g_error() do not flush stdio streams,
+    // so a default-buffered FILE* lost the last partial block (1 KiB) of
+    // launcher.log on every abnormal exit. Write-through keeps the tail.
+    (void)setvbuf(file_log_handle, NULL, _IONBF, 0);
+
     fprintf(file_log_handle, "--- starting log ---\n");
 
     if (redirect_newlib_io(file_log_write) < 0)
