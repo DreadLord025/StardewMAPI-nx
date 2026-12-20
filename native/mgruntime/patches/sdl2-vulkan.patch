@@ -81,7 +81,27 @@
  #include "SDL_switchtouch.h"
  #include "SDL_switchkeyboard.h"
  #include "SDL_switchmouse_c.h"
-@@ -90,6 +91,7 @@
+@@ -38,7 +39,6 @@
+ 
+ /* Currently only one window */
+ static SDL_Window *switch_window = NULL;
+-static AppletOperationMode operationMode;
+ 
+ static void
+ SWITCH_Destroy(SDL_VideoDevice *device)
+@@ -80,6 +80,11 @@
+     device->SetWindowIcon = SWITCH_SetWindowIcon;
+     device->SetWindowPosition = SWITCH_SetWindowPosition;
+     device->SetWindowSize = SWITCH_SetWindowSize;
++    /* SDL_SetWindowResizable() only updates SDL_WINDOW_RESIZABLE when the
++     * driver provides this hook (SDL 2.28 SDL_video.c); without it
++     * Window.AllowUserResizing always reads back false. The Switch window
++     * always covers the virtual display, so the hook itself is a no-op. */
++    device->SetWindowResizable = SWITCH_SetWindowResizable;
+     device->ShowWindow = SWITCH_ShowWindow;
+     device->HideWindow = SWITCH_HideWindow;
+     device->RaiseWindow = SWITCH_RaiseWindow;
+@@ -90,6 +95,7 @@
      //device->SetWindowKeyboardGrab = SWITCH_SetWindowGrab; // SDL 2.0.16
      device->DestroyWindow = SWITCH_DestroyWindow;
  
@@ -89,7 +109,7 @@
      device->GL_LoadLibrary = SWITCH_GLES_LoadLibrary;
      device->GL_GetProcAddress = SWITCH_GLES_GetProcAddress;
      device->GL_UnloadLibrary = SWITCH_GLES_UnloadLibrary;
-@@ -100,6 +102,14 @@
+@@ -100,6 +106,14 @@
      device->GL_SwapWindow = SWITCH_GLES_SwapWindow;
      device->GL_DeleteContext = SWITCH_GLES_DeleteContext;
      device->GL_DefaultProfileConfig = SWITCH_GLES_DefaultProfileConfig;
@@ -104,7 +124,21 @@
  
      device->StartTextInput = SWITCH_StartTextInput;
      device->StopTextInput = SWITCH_StopTextInput;
-@@ -156,12 +166,16 @@
+@@ -126,6 +140,13 @@
+     SDL_VideoDisplay display;
+     SDL_DisplayMode current_mode;
+ 
++    /* The console output is modelled as a fixed 1920x1080 virtual display in
++     * both handheld and docked mode (like the official console build): the
++     * libnx default NWindow layer is created with ViScalingMode_FitToLayer,
++     * so the compositor scales the 1920x1080 NWindow buffer down to the
++     * 1280x720 handheld panel and shows it 1:1 on a 1080p docked output.
++     * Reporting the panel size instead would change the layout scale of games
++     * whose UI/world zoom is fixed per window pixel (Stardew Valley 1.6). */
+     SDL_zero(current_mode);
+     current_mode.w = 1920;
+     current_mode.h = 1080;
+@@ -156,12 +177,16 @@
  void
  SWITCH_VideoQuit(_THIS)
  {
@@ -121,7 +155,7 @@
  
      // exit touch
      SWITCH_QuitTouch();
-@@ -196,6 +210,8 @@
+@@ -196,6 +221,8 @@
  SWITCH_SetDisplayMode(_THIS, SDL_VideoDisplay *display, SDL_DisplayMode *mode)
  {
      SDL_WindowData *data = (SDL_WindowData *) SDL_GetFocusWindow()->driverdata;
@@ -130,7 +164,7 @@
      SDL_GLContext ctx = SDL_GL_GetCurrentContext();
      NWindow *nWindow = nwindowGetDefault();
  
-@@ -206,6 +222,12 @@
+@@ -206,6 +233,12 @@
          data->egl_surface = SDL_EGL_CreateSurface(_this, nWindow);
          SDL_EGL_MakeCurrent(_this, data->egl_surface, ctx);
      }
@@ -143,7 +177,7 @@
  
      return 0;
  }
-@@ -216,31 +238,48 @@
+@@ -216,39 +249,53 @@
      Result rc;
      SDL_WindowData *window_data = NULL;
      NWindow *nWindow = NULL;
@@ -184,7 +218,6 @@
 -    window_data->egl_surface = SDL_EGL_CreateSurface(_this, nWindow);
 -    if (window_data->egl_surface == EGL_NO_SURFACE) {
 -        return SDL_SetError("Could not create GLES window surface");
--    }
 +#ifndef SDL_SWITCH_VULKAN_ONLY
 +    if (!is_vulkan) {
 +        window_data->egl_surface = SDL_EGL_CreateSurface(_this, nWindow);
@@ -192,12 +225,20 @@
 +            SDL_free(window_data);
 +            return SDL_SetError("Could not create GLES window surface");
 +        }
-+    }
+     }
 +#endif
  
      /* Setup driver data for this window */
      window->driverdata = window_data;
-@@ -261,13 +300,18 @@
+     switch_window = window;
+ 
+-    /* starting operation mode */
+-    operationMode = appletGetOperationMode();
+-
+     /* One window, it always has focus */
+     SDL_SetMouseFocus(window);
+     SDL_SetKeyboardFocus(window);
+@@ -261,13 +308,18 @@
  SWITCH_DestroyWindow(_THIS, SDL_Window *window)
  {
      SDL_WindowData *data = (SDL_WindowData *) window->driverdata;
@@ -216,7 +257,7 @@
              if(window->driverdata != NULL) {
                  SDL_free(window->driverdata);
                  window->driverdata = NULL;
-@@ -297,6 +341,7 @@
+@@ -297,6 +349,7 @@
  void
  SWITCH_SetWindowSize(_THIS, SDL_Window *window)
  {
@@ -224,7 +265,7 @@
      u32 w = 0, h = 0;
      SDL_WindowData *data = (SDL_WindowData *) window->driverdata;
      SDL_GLContext ctx = SDL_GL_GetCurrentContext();
-@@ -311,6 +356,10 @@
+@@ -311,6 +364,19 @@
              SDL_EGL_MakeCurrent(_this, data->egl_surface, ctx);
          }
      }
@@ -232,9 +273,64 @@
 +    (void)_this;
 +    (void)window;
 +#endif
++}
++void
++SWITCH_SetWindowResizable(_THIS, SDL_Window *window, SDL_bool resizable)
++{
++    /* No-op hook: SDL_SetWindowResizable() already updated the
++     * SDL_WINDOW_RESIZABLE flag before calling this. */
++    (void)_this;
++    (void)window;
++    (void)resizable;
  }
  void
  SWITCH_ShowWindow(_THIS, SDL_Window *window)
+@@ -344,8 +410,6 @@
+ void
+ SWITCH_PumpEvents(_THIS)
+ {
+-    AppletOperationMode om;
+-
+     if (!appletMainLoop()) {
+         SDL_Event ev;
+         ev.type = SDL_QUIT;
+@@ -361,20 +425,11 @@
+     }
+     SWITCH_PollSwkb();
+ 
+-    // handle docked / un-docked modes
+-    // note that SDL_WINDOW_RESIZABLE is only possible in windowed mode,
+-    // so we don't care about current fullscreen/windowed status
+-    if(switch_window != NULL && switch_window->flags & SDL_WINDOW_RESIZABLE) {
+-        om = appletGetOperationMode();
+-        if(om != operationMode) {
+-            operationMode = om;
+-            if(operationMode == AppletOperationMode_Handheld) {
+-                SDL_SetWindowSize(switch_window, 1280, 720);
+-            } else {
+-                SDL_SetWindowSize(switch_window, 1920, 1080);
+-            }
+-        }
+-    }
++    /* Docking / undocking needs no SDL window resize: the window keeps the
++     * fixed 1920x1080 virtual display size and the VI layer (FitToLayer)
++     * rescales the NWindow to the new panel/output. The previous
++     * appletGetOperationMode() handler called SDL_SetWindowSize(1280, 720)
++     * on undock, which shrank the game's layout/zoom to 720p proportions. */
+ }
+ 
+ #endif /* SDL_VIDEO_DRIVER_SWITCH */
+\ No newline at end of file
+--- a/src/video/switch/SDL_switchvideo.h
++++ b/src/video/switch/SDL_switchvideo.h
+@@ -46,6 +46,7 @@
+ void SWITCH_SetWindowIcon(_THIS, SDL_Window *window, SDL_Surface *icon);
+ void SWITCH_SetWindowPosition(_THIS, SDL_Window *window);
+ void SWITCH_SetWindowSize(_THIS, SDL_Window *window);
++void SWITCH_SetWindowResizable(_THIS, SDL_Window *window, SDL_bool resizable);
+ void SWITCH_ShowWindow(_THIS, SDL_Window *window);
+ void SWITCH_HideWindow(_THIS, SDL_Window *window);
+ void SWITCH_RaiseWindow(_THIS, SDL_Window *window);
 --- /dev/null
 +++ b/src/video/switch/SDL_switchvulkan.c
 @@ -0,0 +1,121 @@

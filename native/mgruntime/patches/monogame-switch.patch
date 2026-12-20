@@ -40,6 +40,27 @@
  	volkLoadInstance(instance);
  #endif
  
+@@ -1052,7 +1058,19 @@
+ 
+ 	// Get current display mode
+ 	SDL_DisplayMode currentMode;
+-	if (SDL_GetCurrentDisplayMode(displayIndex, &currentMode) == 0)
++#if defined(__SWITCH__)
++	// The Switch SDL video driver models the console output as a fixed
++	// 1920x1080 virtual display (the VI layer scales the NWindow to the
++	// handheld 1280x720 panel or to the docked 1080p output). SDL's *current*
++	// display mode can be overwritten by SDL_SetDisplayModeForDisplay() on an
++	// exclusive-fullscreen request, so report the desktop mode instead:
++	// GraphicsAdapter.CurrentDisplayMode (and Stardew Valley's
++	// GameWindow.GetDisplayBounds()) must stay at the console resolution.
++	const bool haveCurrentMode = SDL_GetDesktopDisplayMode(displayIndex, &currentMode) == 0;
++#else
++	const bool haveCurrentMode = SDL_GetCurrentDisplayMode(displayIndex, &currentMode) == 0;
++#endif
++	if (haveCurrentMode)
+ 	{
+ 		info.CurrentDisplayMode.width = currentMode.w;
+ 		info.CurrentDisplayMode.height = currentMode.h;
 --- a/native/monogame/common/MG_Storage.cpp
 +++ b/native/monogame/common/MG_Storage.cpp
 @@ -15,12 +15,15 @@

@@ -978,3 +978,56 @@ diff --strip-trailing-cr -ruN a/MonoGame.Framework/Platform/Native/Texture2D.Nat
          this.TexelWidth = 1f / (float)width;
          this.TexelHeight = 1f / (float)height;
          this._format = format;
+--- a/MonoGame.Framework/Platform/Native/GameWindow.Native.cs
++++ b/MonoGame.Framework/Platform/Native/GameWindow.Native.cs
+@@ -395,14 +395,35 @@
+                 MGP.Window_ExitFullScreen(_handle);
+         }
+ 
+-        if (_width == pp.BackBufferWidth && _height == pp.BackBufferHeight)
++        int clientWidth = pp.BackBufferWidth;
++        int clientHeight = pp.BackBufferHeight;
++#if STARDEWMAPI_NX
++        // StardewMAPI-nx: the Switch has no window manager. The single NWindow is
++        // presented by the VI layer (ViScalingMode_FitToLayer), which scales the
++        // 1920x1080 virtual console output to the handheld 1280x720 panel (and
++        // shows it 1:1 when docked). Stardew Valley's UI scale and world zoom are
++        // fixed per window pixel (uiScale = -1 resolves to zoomLevel = 1), so the
++        // official console layout corresponds to the 1920x1080 display mode:
++        // keep the client size at the display bounds in every window mode instead
++        // of falling back to GameRunner's 1280x720 desktop defaults or a stale
++        // 1280x720 PreferredBackBuffer (which made the borderless toggle render a
++        // 1280x720 image inside a 1920x1080 swapchain, letterboxed on screen).
++        var displayBounds = GetDisplayBounds(GetDisplayIndex());
++        if (displayBounds.Width > 0 && displayBounds.Height > 0)
++        {
++            clientWidth = displayBounds.Width;
++            clientHeight = displayBounds.Height;
++        }
++#endif
++
++        if (_width == clientWidth && _height == clientHeight)
+             return;
+ 
+-        _width = pp.BackBufferWidth;
+-        _height = pp.BackBufferHeight;
++        _width = clientWidth;
++        _height = clientHeight;
+ 
+         if (HasCreatedWindow)
+-            MGP.Window_SetClientSize(_handle, pp.BackBufferWidth, pp.BackBufferHeight);
++            MGP.Window_SetClientSize(_handle, clientWidth, clientHeight);
+     }
+ 
+     public unsafe void ClientResize(int width, int height)
+--- a/MonoGame.Framework/MonoGame.Framework.Native.csproj
++++ b/MonoGame.Framework/MonoGame.Framework.Native.csproj
+@@ -3,7 +3,7 @@
+   <PropertyGroup>
+     <TargetFramework>netstandard2.1</TargetFramework>
+     <LangVersion>12.0</LangVersion>
+-    <DefineConstants>XNADESIGNPROVIDED;NATIVE;NETSTANDARD;STBSHARP_INTERNAL</DefineConstants>
++    <DefineConstants>XNADESIGNPROVIDED;NATIVE;NETSTANDARD;STBSHARP_INTERNAL;STARDEWMAPI_NX</DefineConstants>
+     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+     <Description>The MonoGame Native platform.</Description>
+     <PackageTags>monogame;.net core;core;.net standard;standard;native</PackageTags>
