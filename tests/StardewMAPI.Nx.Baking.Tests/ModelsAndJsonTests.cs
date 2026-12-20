@@ -71,6 +71,68 @@ public sealed class ModelsAndJsonTests
     }
 
     [Fact]
+    public void ManifestJson_WithApiProxies_RoundTripsSummary()
+    {
+        var manifest = new BakedCatalogManifest
+        {
+            Namespace = "StardewMAPI.Nx.Baked",
+            CatalogClass = "GeneratedBakedModCatalog",
+            ApiProxies = new BakedCatalogApiProxySummary
+            {
+                SourceFile = "GeneratedApiProxies.g.cs",
+                ReportFile = "api-proxies.json",
+                Namespace = "StardewMAPI.Nx.Baked",
+                RegistryClass = "GeneratedApiProxyRegistry",
+                RequestCount = 2,
+                SourceHash = new string('b', 64),
+                Interfaces =
+                [
+                    new BakedCatalogApiProxyRecord
+                    {
+                        Interface = "Ns.IGmcmApi",
+                        InterfaceType = "global::Ns.IGmcmApi",
+                        ProxyType = "StardewMAPI.Nx.Baked.GeneratedApiProxy_Ns_IGmcmApi",
+                        DeclaringAssembly = "Mod",
+                        RequestedBy = ["Mod"],
+                        RequestedUniqueIds = ["provider.mod"],
+                        MemberCount = 3,
+                    },
+                ],
+            },
+            GeneratedFiles = ["BakedModCatalog.g.cs", "GeneratedApiProxies.g.cs", "api-proxies.json", "BakedMods.csproj", "baked-catalog.json"],
+        };
+
+        string json = BakingJson.SerializeManifest(manifest);
+        Assert.DoesNotContain("\r\n", json);
+        Assert.Contains("\"apiProxies\": {", json);
+        Assert.Contains("\"sourceFile\": \"GeneratedApiProxies.g.cs\"", json);
+        Assert.Contains("\"reportFile\": \"api-proxies.json\"", json);
+        Assert.Contains("\"requestCount\": 2", json);
+        Assert.Contains("\"requestedUniqueIds\": [", json);
+        Assert.Contains("\"memberCount\": 3", json);
+        Assert.Contains("\"sourceHash\": \"bbbb", json);
+
+        BakedCatalogManifest? roundTripped = BakingJson.DeserializeManifest(json);
+        Assert.NotNull(roundTripped);
+        BakedCatalogApiProxySummary proxies = Assert.IsType<BakedCatalogApiProxySummary>(roundTripped!.ApiProxies);
+        Assert.Equal("GeneratedApiProxies.g.cs", proxies.SourceFile);
+        Assert.Equal("api-proxies.json", proxies.ReportFile);
+        Assert.Equal("StardewMAPI.Nx.Baked", proxies.Namespace);
+        Assert.Equal("GeneratedApiProxyRegistry", proxies.RegistryClass);
+        Assert.Equal(2, proxies.RequestCount);
+        Assert.Equal(manifest.ApiProxies!.SourceHash, proxies.SourceHash);
+        BakedCatalogApiProxyRecord record = Assert.Single(proxies.Interfaces);
+        Assert.Equal("Ns.IGmcmApi", record.Interface);
+        Assert.Equal("global::Ns.IGmcmApi", record.InterfaceType);
+        Assert.Equal("StardewMAPI.Nx.Baked.GeneratedApiProxy_Ns_IGmcmApi", record.ProxyType);
+        Assert.Equal("Mod", record.DeclaringAssembly);
+        Assert.Equal(["Mod"], record.RequestedBy);
+        Assert.Equal(["provider.mod"], record.RequestedUniqueIds);
+        Assert.Equal(3, record.MemberCount);
+        Assert.Equal(json, BakingJson.SerializeManifest(roundTripped));
+    }
+
+    [Fact]
     public void ResultJson_UsesSourceGeneratedContextAndStringSeverities()
     {
         var result = new BakingResult

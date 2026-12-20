@@ -1,21 +1,22 @@
 # Baked mod catalog generator (`StardewMAPI.Nx.Baking`)
 
-Status: **Implemented and host-verified (50/50 xUnit tests, CLI end-to-end, generated catalog compiles with 0 warnings/0 errors against both the stub contract and the real no-JIT `StardewModdingAPI.dll` 4.5.2.0).** Not yet wired into the Switch launcher/NRO build or run under mono-nx/Switch hardware.
+Status: **Implemented and host-verified (65/65 xUnit tests, CLI end-to-end, generated catalog compiles with 0 warnings/0 errors against both the stub contract and the real no-JIT `StardewModdingAPI.dll` 4.5.2.0; `GetApi<T>` proxy generation from `StardewMAPI.Nx.Proxies` is integrated and verified end-to-end on real NPCMapLocations 3.5.2 — 3 generated proxies, compiled `BakedMods.dll`, runtime-loaded and forwarding through `BakedApiProxyRegistry`).** Not yet wired into the Switch launcher/NRO build or run under mono-nx/Switch hardware.
 
 Date: 2026-12-20
-Scope: host-side baker that turns a resolved mod set (Core discovery/dependency resolver or an explicit mod list) into the C# source + project + manifest consumed by the SMAPI 4.5.2 no-JIT hosting contract from [`smapi-nojit-implementation.md`](smapi-nojit-implementation.md) §3 (`external/Switch-Smapi` @ `076ffda`). Creates only `src/StardewMAPI.Nx.Baking/` (library + nested `Cli/`), `tests/StardewMAPI.Nx.Baking.Tests/` and this document; `.sln`/READMEs/other projects untouched.
+Scope: host-side baker that turns a resolved mod set (Core discovery/dependency resolver or an explicit mod list) into the C# source + project + manifest consumed by the SMAPI 4.5.2 no-JIT hosting contract from [`smapi-nojit-implementation.md`](smapi-nojit-implementation.md) §3 (`external/Switch-Smapi` @ `076ffda`). Touches `src/StardewMAPI.Nx.Baking/` (library + nested `Cli/`), `tests/StardewMAPI.Nx.Baking.Tests/`, `src/StardewMAPI.Nx.Proxies/` (one-line keyword-namespace fix in `Internal/CSharpTypeRenderer.cs`) + one regression test in `tests/StardewMAPI.Nx.Proxies.Tests/`, and this doc plus `getapi-proxies.md`/`real-mod-test-subject.md`; `.sln`/READMEs/other projects untouched.
 
 ---
 
 ## 0. TL;DR
 
-- **Library** `src/StardewMAPI.Nx.Baking/StardewMAPI.Nx.Baking.csproj` (net11.0, Mono.Cecil 0.11.6, references `StardewMAPI.Nx.Core`; XML docs + `TreatWarningsAsErrors=true`, 0 warnings).
-- **Generation** (`BakedModCatalogGenerator`): resolves specs from `BakingOptions.ModRoots` via Core `ModDiscovery` + `DependencyResolver` (or uses explicit `BakingOptions.Mods` in the given order), locates each assembly mod's `StardewModdingAPI.Mod` subclass with Cecil, hashes the entry DLL (`sha256`), validates/normalizes an optional `patch-plan.json`, and renders a deterministic `BakedModCatalog.g.cs` implementing `IBakedModCatalog` (+ optional `IBakedProxyProvider` / `IBakedHarmonyPlanProvider`) with direct `typeof(global::<EntryType>)` roots and manifest data as `StardewModdingAPI.Toolkit.Serialization.Models.Manifest` constructor arguments.
-- **Project emission + compile** (`BakedCatalogProjectBuilder`): emits `BakedMods.csproj` (default TFM `net8.0`, `HintPath` references with `Private=false` for the no-JIT `StardewModdingAPI.dll`, auto-resolved sibling `SMAPI.Toolkit.dll` / `SMAPI.Toolkit.CoreInterfaces.dll` / `Newtonsoft.Json.dll`, each mod entry DLL and optional extra references) and can invoke `dotnet build` with output capture and cancellation.
-- **Builder** (`BakedCatalogBuilder.Generate` / `BuildAsync` / `Build`): writes `BakedModCatalog.g.cs`, `<ProjectName>.csproj`, optional `patch-plan.json`, and `baked-catalog.json`; optional compile produces the catalog assembly path in `BakingResult.Compile.AssemblyPath`.
-- **CLI** `src/StardewMAPI.Nx.Baking/Cli/StardewMAPI.Nx.Baking.Cli.csproj` (assembly `stardewmapi-nx-baking`): `generate --mods <dir> [...] --output <dir> [--smapi-dll <path>] [--patch-plan <json>] [--compile] [--json <out>]`, exit codes `0`/`1`/`2`.
-- **Tests** `tests/StardewMAPI.Nx.Baking.Tests`: xUnit 2.9.3 / runner 3.1.5 / Test.Sdk 18.13.0, 50 tests; self-contained stub `StardewModdingAPI` contract assembly (net8.0) mirroring the fork signatures plus compiled fixture mod assemblies (normal, abstract-base chain, no entry, two entries, private ctor).
-- **Verification**: `dotnet test` → **50 passed / 0 failed**; CLI run on fixture mods → exit 0, compile succeeded; generated project compiled against the **real no-JIT `StardewModdingAPI.dll`** built from `external/Switch-Smapi/upstream/SMAPI` with `-p:SMAPI_NO_JIT=true` → **0 warnings / 0 errors**.
+- **Library** `src/StardewMAPI.Nx.Baking/StardewMAPI.Nx.Baking.csproj` (net11.0, Mono.Cecil 0.11.6, references `StardewMAPI.Nx.Core` and `StardewMAPI.Nx.Proxies`; XML docs + `TreatWarningsAsErrors=true`, 0 warnings).
+- **Generation** (`BakedModCatalogGenerator`): resolves specs from `BakingOptions.ModRoots` via Core `ModDiscovery` + `DependencyResolver` (or uses explicit `BakingOptions.Mods` in the given order), locates each assembly mod's `StardewModdingAPI.Mod` subclass with Cecil, hashes the entry DLL (`sha256`), validates/normalizes an optional `patch-plan.json`, scans/generates `GetApi<T>` proxies through `StardewMAPI.Nx.Proxies` (`ApiProxyScanner`/`ApiProxyGenerator`) when `EnableApiProxies` (default `true`), and renders a deterministic `BakedModCatalog.g.cs` implementing `IBakedModCatalog` (+ optional `IBakedProxyProvider` / `IBakedHarmonyPlanProvider`) with direct `typeof(global::<EntryType>)` roots and manifest data as `StardewModdingAPI.Toolkit.Serialization.Models.Manifest` constructor arguments.
+- **Project emission + compile** (`BakedCatalogProjectBuilder`): emits `BakedMods.csproj` (default TFM `net8.0`, `HintPath` references with `Private=false` for the no-JIT `StardewModdingAPI.dll`, auto-resolved sibling `SMAPI.Toolkit.dll` / `SMAPI.Toolkit.CoreInterfaces.dll` / `Newtonsoft.Json.dll`, each mod entry DLL, optional extra references, and the game/contract references required by generated proxies) and can invoke `dotnet build` with output capture and cancellation.
+- **Proxies integration** (`Internal/ApiProxyIntegration`): scans every assembly-mod entry DLL + the no-JIT `StardewModdingAPI.dll` (+ `ProxySearchDirectories`, game dir, MonoGame override), maps proxy diagnostics to `API_PROXY_*`, emits `GeneratedApiProxies.g.cs` + `api-proxies.json`, adds the proxy source as a `Compile` item and required references to the emitted project, makes `GeneratedBakedModCatalog.RegisterInterfaceProxies()` delegate to `new global::<ns>.GeneratedApiProxyRegistry().RegisterInterfaceProxies()`, and records an `apiProxies` summary (with `sourceHash`) in `baked-catalog.json`. Disabled with `--no-api-proxies` / `EnableApiProxies = false` (old catalog-only output).
+- **Builder** (`BakedCatalogBuilder.Generate` / `BuildAsync` / `Build`): writes `BakedModCatalog.g.cs`, optional `GeneratedApiProxies.g.cs` + `api-proxies.json`, `<ProjectName>.csproj`, optional `patch-plan.json`, and `baked-catalog.json`; optional compile produces the catalog assembly path in `BakingResult.Compile.AssemblyPath`.
+- **CLI** `src/StardewMAPI.Nx.Baking/Cli/StardewMAPI.Nx.Baking.Cli.csproj` (assembly `stardewmapi-nx-baking`): `generate --mods <dir> [...] --output <dir> [--smapi-dll <path>] [--patch-plan <json>] [--compile] [--json <out>] [--api-proxies|--no-api-proxies] [--game-dir <dir>] [--monogame-dll <path>] [--search-dir <dir>]...`, exit codes `0`/`1`/`2`.
+- **Tests** `tests/StardewMAPI.Nx.Baking.Tests`: xUnit 2.9.3 / runner 3.1.5 / Test.Sdk 18.13.0, **65 tests**; self-contained stub `StardewModdingAPI` contract assembly (net8.0) mirroring the fork signatures (including `IModRegistry.GetApi<T>`, `Mod.GetApi`, `NoJitInterfaceProxyFactory`, `BakedApiProxyRegistry`) plus compiled fixture mod assemblies (normal, abstract-base chain, no entry, two entries, private ctor, GMCM-like consumer, shared-contract consumer, game-typed consumer).
+- **Verification**: `dotnet test` → **65 passed / 0 failed**; `StardewMAPI.Nx.Proxies.Tests` → **53 passed / 0 failed**; CLI run on fixture mods → exit 0, compile succeeded; generated project compiled against the **real no-JIT `StardewModdingAPI.dll`** built from `external/Switch-Smapi/upstream/SMAPI` with `-p:SMAPI_NO_JIT=true` → **0 warnings / 0 errors**; real NPCMapLocations 3.5.2 bake → exit 0, 3 proxies, `BakedMods.dll` compiled 0 warnings/0 errors and runtime-loaded in a net8.0 probe (catalog entry + `RegisterInterfaceProxies()` + forwarding verified).
 
 ---
 
@@ -43,22 +44,24 @@ Source inspected: `upstream/SMAPI/src/SMAPI/Hosting/{IBakedModCatalog,BakedApiPr
 
 | File | Public surface / role |
 |---|---|
-| `StardewMAPI.Nx.Baking.csproj` | net11.0 library, `Mono.Cecil` 0.11.6, `ProjectReference` Core, excludes `Cli/**`, `GenerateDocumentationFile=true`, `TreatWarningsAsErrors=true`. |
-| `BakingOptions.cs` | `record BakingOptions`: `ModRoots`, `Mods`, `OutputDirectory`, `Namespace` (`StardewMAPI.Nx.Baked`), `CatalogClassName` (`GeneratedBakedModCatalog`), `ProjectName` (`BakedMods`), `TargetFramework` (`net8.0`), `SmapiAssemblyPath`, `AdditionalReferences`, `PatchPlanPath`, `EnableProxyProvider`, `EnableHarmonyPlanProvider`, `ProxyRegistrations`, `HostModsPath` (`sdmc:/stardew/Mods`), `Compile`, `Configuration` (`Release`). |
+| `StardewMAPI.Nx.Baking.csproj` | net11.0 library, `Mono.Cecil` 0.11.6, `ProjectReference` Core + Proxies, excludes `Cli/**`, `GenerateDocumentationFile=true`, `TreatWarningsAsErrors=true`. |
+| `BakingOptions.cs` | `record BakingOptions`: `ModRoots`, `Mods`, `OutputDirectory`, `Namespace` (`StardewMAPI.Nx.Baked`), `CatalogClassName` (`GeneratedBakedModCatalog`), `ProjectName` (`BakedMods`), `TargetFramework` (`net8.0`), `SmapiAssemblyPath`, `AdditionalReferences`, `PatchPlanPath`, `EnableProxyProvider`, `EnableHarmonyPlanProvider`, `ProxyRegistrations`, `EnableApiProxies` (`true`), `GameDirectory`, `MonoGameAssemblyPath`, `ProxySearchDirectories`, `HostModsPath` (`sdmc:/stardew/Mods`), `Compile`, `Configuration` (`Release`). |
 | `BakedModSpec.cs` | `record BakedModSpec` (UniqueID, Name, Author, Version, Description, Directory, ManifestPath, EntryDll, EntryDllPath, EntryType, MinimumApiVersion, MinimumGameVersion, ContentPackFor, ContentPackForMinimumVersion, Dependencies (`BakedModDependency`), UpdateKeys, HostDirectory; computed `IsContentPack`), `FromManifest`, `FromCandidate`, `FromLoadedMod`; `BakedModDependency`, `BakedProxyRegistration`. |
-| `BakedCatalogManifest.cs` | `record BakedCatalogManifest` (`Schema = "stardewmapi-nx.baked-catalog/1"`, `Namespace`, `CatalogClass`, `Mods`, `PatchPlanPath`, `PatchPlanEntryCount`, `GeneratedFiles`) and `BakedCatalogModRecord` (`uniqueId`, `name`, `version`, `directory`, `hostDirectory`, `isContentPack`, `entryType`, `assemblyName`, `entryDll`, `hash`, `contentPackFor`). |
-| `BakingResult.cs` | `BakedResolvedMod`, `BakedCatalogGenerationResult` (in-memory source/manifest/patch plan/diagnostics), `BakedCatalogCompileResult` (`Success`, `ExitCode`, `Output`, `AssemblyPath`), `BakingResult` (`Success`, `OutputDirectory`, `FilesWritten`, `Diagnostics`, `Manifest`, `CatalogSourcePath`, `ProjectPath`, `ManifestPath`, `PatchPlanPath`, `Compile`, `HasErrors`). |
-| `BakingDiagnostic.cs` | `BakingDiagnostic` (Severity/Code/Message/ModId), `BakingSeverity { Info, Warning, Error }`. Stable codes include `NO_MODS`, `MOD_DISCOVERY`, `MOD_RESOLUTION`, `MOD_INVALID`, `MOD_INVALID_VERSION`, `MOD_NONSTANDARD_VERSION`, `DUPLICATE_MOD_ID`, `ENTRY_DLL_NOT_FOUND`, `ENTRY_DLL_INVALID`, `ENTRY_DLL_OUTSIDE_MOD`, `ENTRY_TYPE_NOT_FOUND`, `ENTRY_TYPE_AMBIGUOUS`, `ENTRY_TYPE_NOT_PUBLIC`, `ENTRY_TYPE_NO_DEFAULT_CTOR`, `HARMONY_PLAN_INVALID`, `HARMONY_PLAN_NOT_FOUND`, `SMAPI_ASSEMBLY_NOT_FOUND`, `SMAPI_ASSEMBLY_REQUIRED`, `SMAPI_REFERENCE_OMITTED`, `OUTPUT_REQUIRED`, `OUTPUT_WRITE_FAILED`, `COMPILE_FAILED`, `HOST_DIRECTORY_COLLISION`. |
+| `BakedCatalogManifest.cs` | `record BakedCatalogManifest` (`Schema = "stardewmapi-nx.baked-catalog/1"`, `Namespace`, `CatalogClass`, `Mods`, `PatchPlanPath`, `PatchPlanEntryCount`, `ApiProxies`, `GeneratedFiles`) and `BakedCatalogModRecord` (`uniqueId`, `name`, `version`, `directory`, `hostDirectory`, `isContentPack`, `entryType`, `assemblyName`, `entryDll`, `hash`, `contentPackFor`). |
+| `BakedApiProxySummary.cs` | `BakedCatalogApiProxySummary` (`sourceFile`, `reportFile`, `namespace`, `registryClass`, `requestCount`, `interfaces`, `sourceHash`) and `BakedCatalogApiProxyRecord` (`interface`, `interfaceType`, `proxyType`, `declaringAssembly`, `requestedBy`, `requestedUniqueIds`, `memberCount`). |
+| `BakingResult.cs` | `BakedResolvedMod`, `BakedCatalogGenerationResult` (in-memory source/manifest/patch plan/diagnostics + `ApiProxySource`, `ApiProxyGeneration`, `ApiProxyReferences`), `BakedCatalogCompileResult` (`Success`, `ExitCode`, `Output`, `AssemblyPath`), `BakingResult` (`Success`, `OutputDirectory`, `FilesWritten`, `Diagnostics`, `Manifest`, `CatalogSourcePath`, `ProjectPath`, `ManifestPath`, `PatchPlanPath`, `ApiProxySourcePath`, `ApiProxyReportPath`, `Compile`, `HasErrors`). |
+| `BakingDiagnostic.cs` | `BakingDiagnostic` (Severity/Code/Message/ModId), `BakingSeverity { Info, Warning, Error }`. Stable codes include `NO_MODS`, `MOD_DISCOVERY`, `MOD_RESOLUTION`, `MOD_INVALID`, `MOD_INVALID_VERSION`, `MOD_NONSTANDARD_VERSION`, `DUPLICATE_MOD_ID`, `ENTRY_DLL_NOT_FOUND`, `ENTRY_DLL_INVALID`, `ENTRY_DLL_OUTSIDE_MOD`, `ENTRY_TYPE_NOT_FOUND`, `ENTRY_TYPE_AMBIGUOUS`, `ENTRY_TYPE_NOT_PUBLIC`, `ENTRY_TYPE_NO_DEFAULT_CTOR`, `HARMONY_PLAN_INVALID`, `HARMONY_PLAN_NOT_FOUND`, `SMAPI_ASSEMBLY_NOT_FOUND`, `SMAPI_ASSEMBLY_REQUIRED`, `SMAPI_REFERENCE_OMITTED`, `OUTPUT_REQUIRED`, `OUTPUT_WRITE_FAILED`, `COMPILE_FAILED`, `HOST_DIRECTORY_COLLISION`, and `API_PROXY_*` (see §7). |
 | `BakingJson.cs` | Source-generated JSON (`BakingJsonContext` with `[JsonSerializable]` for `BakedCatalogManifest` and `BakingResult`; camelCase, indented, `WhenWritingNull`, `\n` line endings). `SerializeManifest`, `DeserializeManifest`, `SerializeResult`. No reflection serializer. |
 | `Internal/CSharpText.cs` | Identifier/namespace/type rendering with keyword escaping (`@`), C# literal/verbatim literal quoting, XML escaping, host path normalization, file-component sanitization. |
 | `Internal/EntryTypeResolver.cs` | Cecil scan: concrete `Mod` subclasses (walking base chains across same-assembly intermediate classes and the `StardewModdingAPI` assembly reference), explicit `EntryType` validation, public type + public parameterless ctor checks, ambiguity/missing diagnostics. |
 | `Internal/BakedModSetResolver.cs` | Explicit mods win (with `MOD_ROOTS_IGNORED` warning if roots also given); otherwise `ModDiscovery.Discover` → `DependencyResolver.Resolve` and maps errors/warnings to diagnostics. Discovery/resolution errors fail the bake. |
 | `Internal/HarmonyPlanValidator.cs` | Shape validation + normalization of patch-plan JSON (see §5). |
-| `BakedCatalogSourceWriter.cs` | Deterministic `BakedModCatalog.g.cs` emitter (internal; `BakedCatalogFiles` name constants). |
-| `BakedModCatalogGenerator.cs` | `static BakedCatalogGenerationResult Generate(BakingOptions, CancellationToken = default)` — in-memory pipeline (option validation → spec resolution → entry resolution/hash → host directories → patch plan → manifest + source). |
-| `BakedCatalogProjectBuilder.cs` | `GetProjectFileName`, `RenderProject`, `GetExpectedAssemblyPath`, `CompileAsync` (`dotnet build`, captured stdout/stderr, kill on cancellation). |
-| `BakedCatalogBuilder.cs` | `Generate` (write files only when generation has no errors), `BuildAsync` (generate + optional compile), `Build` (sync wrapper). |
-| `Cli/Program.cs` + `Cli/StardewMAPI.Nx.Baking.Cli.csproj` | `stardewmapi-nx-baking generate ...`; `Program.RunAsync(args, output, error, ct)` is testable in-process. |
+| `Internal/ApiProxyIntegration.cs` | Proxy step: option validation, `ApiProxyScanner.Scan` over mod entry DLLs + no-JIT SMAPI DLL, `ApiProxyGenerator.Generate`, `API_PROXY_*` diagnostic mapping, game/declaring-assembly reference resolution, `apiProxies` summary + `sourceHash`, game-reference skip/error policy (see §7). |
+| `BakedCatalogSourceWriter.cs` | Deterministic `BakedModCatalog.g.cs` emitter (internal; `BakedCatalogFiles` name constants including `GeneratedApiProxies.g.cs`); `RegisterInterfaceProxies()` delegates to `GeneratedApiProxyRegistry` when proxies were generated. |
+| `BakedModCatalogGenerator.cs` | `static BakedCatalogGenerationResult Generate(BakingOptions, CancellationToken = default)` — in-memory pipeline (option validation → spec resolution → entry resolution/hash → host directories → patch plan → proxies → manifest + source). |
+| `BakedCatalogProjectBuilder.cs` | `GetProjectFileName`, `RenderProject` (includes `GeneratedApiProxies.g.cs` compile item + proxy references), `GetExpectedAssemblyPath`, `CompileAsync` (`dotnet build` captured stdout/stderr, kill on cancellation). |
+| `BakedCatalogBuilder.cs` | `Generate` (write files only when generation has no errors; writes `GeneratedApiProxies.g.cs` + `api-proxies.json` when proxies exist), `BuildAsync` (generate + optional compile), `Build` (sync wrapper). |
+| `Cli/Program.cs` + `Cli/StardewMAPI.Nx.Baking.Cli.csproj` | `stardewmapi-nx-baking generate ...` incl. `--api-proxies`/`--no-api-proxies`, `--game-dir`, `--monogame-dll`, `--search-dir`; `Program.RunAsync(args, output, error, ct)` is testable in-process. |
 
 ### Load order, entry type and host directory rules
 
@@ -76,10 +79,12 @@ Source inspected: `upstream/SMAPI/src/SMAPI/Hosting/{IBakedModCatalog,BakedApiPr
 
 | File | Content |
 |---|---|
-| `BakedModCatalog.g.cs` | `// <auto-generated/>` header, `#nullable enable`, file-scoped namespace, `[GeneratedCode("StardewMAPI.Nx.Baking", "0.1.0")] public sealed class <CatalogClassName> : IBakedModCatalog[, IBakedProxyProvider][, IBakedHarmonyPlanProvider]`, `Mods` array of `BakedModEntry`, `HarmonyPlanJson` verbatim literal, `RegisterInterfaceProxies()`. |
-| `<ProjectName>.csproj` (default `BakedMods.csproj`) | `OutputType=Library`, `TargetFramework` (default `net8.0`), `LangVersion=latest`, `Nullable=enable`, `ImplicitUsings=disable`, `EnableDefaultCompileItems=false`, `GenerateAssemblyInfo=false`, `Deterministic=true`, `AssemblyName=<ProjectName>`, `RootNamespace=<Namespace>`, `TreatWarningsAsErrors=true`; `<Compile Include="BakedModCatalog.g.cs" />`; `Reference` items with `HintPath` + `Private=false` for `StardewModdingAPI`, sibling `SMAPI.Toolkit.dll` / `SMAPI.Toolkit.CoreInterfaces.dll` / `Newtonsoft.Json.dll` when present next to it, `AdditionalReferences`, and each mod entry DLL. |
+| `BakedModCatalog.g.cs` | `// <auto-generated/>` header, `#nullable enable`, file-scoped namespace, `[GeneratedCode("StardewMAPI.Nx.Baking", "0.1.0")] public sealed class <CatalogClassName> : IBakedModCatalog[, IBakedProxyProvider][, IBakedHarmonyPlanProvider]`, `Mods` array of `BakedModEntry`, `HarmonyPlanJson` verbatim literal, `RegisterInterfaceProxies()` (delegates to `new global::<ns>.GeneratedApiProxyRegistry().RegisterInterfaceProxies()` when proxies exist). |
+| `GeneratedApiProxies.g.cs` | Present when at least one `GetApi<T>` interface was planned; deterministic `StardewMAPI.Nx.Proxies` output: `GeneratedApiProxyDiagnostics`, `GeneratedApiProxyRuntime`, `GeneratedApiProxyRegistry : IBakedProxyProvider` and one explicit-interface proxy class per requested interface. |
+| `api-proxies.json` | Present with `GeneratedApiProxies.g.cs`; `ProxiesJson` generation result (`stardewmapi-nx.api-proxies/1`: scan report, plan, diagnostics, `sourcePath`, `reportPath`, `filesWritten`). Like `baked-catalog.json`, it records build-machine absolute paths. |
+| `<ProjectName>.csproj` (default `BakedMods.csproj`) | `OutputType=Library`, `TargetFramework` (default `net8.0`), `LangVersion=latest`, `Nullable=enable`, `ImplicitUsings=disable`, `EnableDefaultCompileItems=false`, `GenerateAssemblyInfo=false`, `Deterministic=true`, `AssemblyName=<ProjectName>`, `RootNamespace=<Namespace>`, `TreatWarningsAsErrors=true`; `<Compile Include="BakedModCatalog.g.cs" />` (+ `GeneratedApiProxies.g.cs` when present); `Reference` items with `HintPath` + `Private=false` for `StardewModdingAPI`, sibling `SMAPI.Toolkit.dll` / `SMAPI.Toolkit.CoreInterfaces.dll` / `Newtonsoft.Json.dll` when present next to it, `AdditionalReferences`, each mod entry DLL, and proxy-required references (game assemblies / interface-declaring contract assemblies). |
 | `patch-plan.json` | Present when `PatchPlanPath` is supplied; normalized registry-shaped JSON array (entries only, `\n` line endings, trailing newline). |
-| `baked-catalog.json` | Source-generated JSON manifest (`schema`, `namespace`, `catalogClass`, `mods` with `uniqueId`/`name`/`version`/`directory`/`hostDirectory`/`isContentPack`/`entryType`/`assemblyName`/`entryDll`/`hash`/`contentPackFor`, `patchPlanPath`, `patchPlanEntryCount`, `generatedFiles`). |
+| `baked-catalog.json` | Source-generated JSON manifest (`schema`, `namespace`, `catalogClass`, `mods` with `uniqueId`/`name`/`version`/`directory`/`hostDirectory`/`isContentPack`/`entryType`/`assemblyName`/`entryDll`/`hash`/`contentPackFor`, `patchPlanPath`, `patchPlanEntryCount`, optional `apiProxies` summary, `generatedFiles`). |
 
 `BakedCatalogBuilder.Generate` writes nothing when generation has any `Error` diagnostic. `BuildAsync` returns `Success = compile.Success` when `Compile` is set and adds a `COMPILE_FAILED` diagnostic on failure.
 
@@ -113,9 +118,11 @@ stardewmapi-nx-baking generate --mods <dir> [--mods <dir>...] --output <dir>
     [--smapi-dll <path>] [--patch-plan <json>] [--compile] [--json <out>]
     [--reference <path>]... [--namespace <name>] [--catalog-class <name>]
     [--project-name <name>] [--tfm <tfm>] [--host-mods-path <path>] [--configuration <name>]
+    [--api-proxies | --no-api-proxies] [--game-dir <dir>] [--monogame-dll <path>]
+    [--search-dir <dir>]...
 ```
 
-Exit codes: `0` success (and compile success when `--compile`), `1` baking/compilation/IO error (including missing mod roots), `2` usage error. `--compile` without `--smapi-dll` fails with `SMAPI_ASSEMBLY_REQUIRED`. Human summary lists the status, output directory, mod count split (assembly mods vs content packs), each resolved entry type (or content-pack target), patch plan entry count, written files, compile result/output, and warnings/errors (warnings/errors go to stderr).
+Exit codes: `0` success (and compile success when `--compile`), `1` baking/compilation/IO error (including missing mod roots), `2` usage error. `--compile` without `--smapi-dll` fails with `SMAPI_ASSEMBLY_REQUIRED`. Proxy generation is on by default (`--api-proxies` explicitly enables, `--no-api-proxies` disables). Human summary lists the status, output directory, mod count split (assembly mods vs content packs), each resolved entry type (or content-pack target), patch plan entry count, an `API proxies: N interfaces, M requests -> GeneratedApiProxies.g.cs` section with each interface/proxy class/member count when proxies were generated, written files, compile result/output, and warnings/errors (warnings/errors go to stderr).
 
 ### 6.1 Exact CLI run on fixture mods (stub contract, with `--compile`)
 
@@ -360,24 +367,152 @@ public sealed class GeneratedBakedModCatalog
 
 ---
 
-## 7. Verification evidence
+## 7. Proxies integration
 
-### 7.1 Build
+`StardewMAPI.Nx.Baking` references `StardewMAPI.Nx.Proxies` and runs the proxy scan/generation as step 5 of `BakedModCatalogGenerator.Generate` (after mod resolution and Harmony plan validation, before manifest/source emission). This implements the wiring contract from [`getapi-proxies.md`](getapi-proxies.md) §8.
+
+### 7.1 New options and CLI flags
+
+| `BakingOptions` property | Default | CLI flag | Meaning |
+|---|---|---|---|
+| `EnableApiProxies` | `true` | `--api-proxies` / `--no-api-proxies` | Scan mods + SMAPI for `GetApi<T>` calls, generate `GeneratedApiProxies.g.cs` + `api-proxies.json`, add them to the emitted project and delegate `RegisterInterfaceProxies()`. `false` restores the exact pre-integration catalog-only output. |
+| `GameDirectory` | `null` | `--game-dir <dir>` | Directory with `Stardew Valley.dll`, `StardewValley.GameData.dll`, `MonoGame.Framework.dll`, `xTile.dll`, `BmFont.dll`; used as a scan search directory and to reference the game assemblies from the emitted project. |
+| `MonoGameAssemblyPath` | `null` | `--monogame-dll <path>` | Explicit `MonoGame.Framework.dll` override (replaces the copy in `GameDirectory`). |
+| `ProxySearchDirectories` | `[]` | `--search-dir <dir>` (repeatable) | Extra scan search directories for shared contract assemblies; an assembly found there that declares a proxied interface is also referenced by the emitted project. |
+
+### 7.2 Pipeline behavior
+
+1. **Skip guards.** With `EnableApiProxies = false` the proxy step returns immediately (no scan, no diagnostics, no files, catalog source unchanged). With `EnableApiProxies = true` and `EnableProxyProvider = false` → warning `API_PROXY_PROVIDER_DISABLED`, proxies skipped. Without `SmapiAssemblyPath` → warning `API_PROXIES_SMAPI_REQUIRED`, proxies skipped (the catalog still generates; `--compile` without `--smapi-dll` already fails earlier with `SMAPI_ASSEMBLY_REQUIRED`).
+2. **Scan inputs.** Every assembly-mod entry DLL in bake-time load order plus the no-JIT `StardewModdingAPI.dll` (which has its own `GetApi<IGenericModConfigMenuApi>` call site in `GenericModConfigMenuIntegration.cs:93`). The scanner's search path is the input directories (mod directories + SMAPI directory) plus `ProxySearchDirectories`, `GameDirectory` and the directory of `MonoGameAssemblyPath`.
+3. **Diagnostics.** `ApiProxyScanner.Scan` + `ApiProxyGenerator.Generate` diagnostics are mapped 1:1 to `BakingDiagnostic` with code `API_PROXY_<ProxyCode>` (for example `API_PROXY_INTERFACE_NOT_RESOLVED`, `API_PROXY_SEARCH_DIRECTORY_NOT_FOUND`, `API_PROXY_UNSUPPORTED_MEMBER`, `API_PROXY_DUPLICATE_INTERFACE_NAME`), severity preserved, `ModId` resolved from the diagnostic's assembly when it is a baked mod, and the interface name prefixed to the message when present. Any mapped `Error` fails the bake (no files written, consistent with the rest of the generator). The step adds `API_PROXY_GAME_DIRECTORY_INVALID`, `API_PROXY_GAME_DIRECTORY_NOT_FOUND`, `API_PROXY_MONOGAME_INVALID_PATH`, `API_PROXY_MONOGAME_NOT_FOUND`, `API_PROXY_GAME_REFERENCES_MISSING`, `API_PROXY_CLASS_NAME_CONFLICT` and `API_PROXY_REFERENCE_NOT_FOUND`.
+4. **No requests / no interfaces.** If the plan has zero interfaces (for example fixture mods with no `GetApi` calls), no proxy source/summary is produced and the generated files, csproj, catalog source and manifest are unchanged from the pre-proxy behavior. When `Namespace` equals the catalog namespace and `CatalogClassName` equals `GeneratedApiProxyRegistry`, generation fails with `API_PROXY_CLASS_NAME_CONFLICT`.
+5. **Game references.** All existing known game DLLs in `GameDirectory` are referenced (`Stardew Valley.dll` → `Stardew Valley`, `StardewValley.GameData.dll`, `xTile.dll`, `BmFont.dll`, `MonoGame.Framework.dll`; `MonoGameAssemblyPath` replaces MonoGame). The *required* set is derived from the rendered proxy plan types: `global::StardewValley.*` needs `Stardew Valley.dll` + `StardewValley.GameData.dll` + `MonoGame.Framework.dll`; `global::StardewValley.GameData.*` needs `StardewValley.GameData.dll`; `global::Microsoft.Xna.Framework*` needs `MonoGame.Framework.dll`; `global::xTile.*` needs `xTile.dll`; `global::BmFont.*` needs `BmFont.dll`. Missing required game assemblies: with `Compile = true` → **Error** `API_PROXY_GAME_REFERENCES_MISSING` (fail with a hint for `--game-dir`/`--monogame-dll`); without `Compile` → **Warning** `API_PROXY_GAME_REFERENCES_MISSING` and proxies are skipped (catalog-only output stays compilable). A configured but non-existent `GameDirectory` yields warning `API_PROXY_GAME_DIRECTORY_NOT_FOUND`.
+6. **Interface-declaring assemblies.** If a plan entry's `DeclaringAssembly` is not already referenced (SMAPI, a mod assembly, `AdditionalReferences` by file name, or a game reference), the assembly is located in the candidate directories (mod directories, SMAPI directory, `GameDirectory`, MonoGame directory, existing `ProxySearchDirectories`) by `<Name>.dll/.exe`, then by `AdditionalReferences` file name, then by an assembly-name metadata scan; it is added to `BakedCatalogGenerationResult.ApiProxyReferences` and the csproj. Not found → Error `API_PROXY_REFERENCE_NOT_FOUND`.
+7. **Generated catalog.** When proxies exist, `RegisterInterfaceProxies()` emits `new global::<ProxyNamespace>.GeneratedApiProxyRegistry().RegisterInterfaceProxies();` (in addition to any manual `BakedProxyRegistration` calls). This avoids the `CSharpText.RenderFullName` limitation for closed generic interfaces noted in `getapi-proxies.md` §8.
+8. **Files.** `GeneratedApiProxies.g.cs` (source from `ApiProxyGenerator`) and `api-proxies.json` (`ProxiesJson.SerializeGenerationResult` with `sourcePath`/`reportPath`/`filesWritten` set) are written after `BakedModCatalog.g.cs` and before the project file; both are listed in `baked-catalog.json.generatedFiles` and `BakingResult.FilesWritten` (`BakingResult.ApiProxySourcePath` / `ApiProxyReportPath`). `BakedMods.csproj` gains `<Compile Include="GeneratedApiProxies.g.cs" />` and the proxy references.
+9. **Manifest summary.** `baked-catalog.json` gains `apiProxies`: `sourceFile`, `reportFile`, `namespace`, `registryClass`, `requestCount`, `interfaces` (each with `interface`, `interfaceType`, `proxyType`, `declaringAssembly`, `requestedBy`, `requestedUniqueIds`, `memberCount`) and `sourceHash` (lowercase SHA-256 of the `GeneratedApiProxies.g.cs` UTF-8 bytes). `apiProxies` is omitted when no proxies were generated.
+10. **Determinism.** `GeneratedApiProxies.g.cs` is deterministic (no timestamps/paths), and `sourceHash`/the summary records are stable across runs and cloned mod roots. `BakedMods.csproj` and `api-proxies.json` contain absolute build paths by design (like `baked-catalog.json`).
+
+### 7.3 Stub contract and fixtures extended
+
+`Fixtures/StubSmapi/Contract.cs` now also mirrors the fork's `IModRegistry.GetApi<T>`, `IModHelper.ModRegistry`, `IModInfo`/`IMod`/`Mod.GetApi()`/`GetApi(IModInfo)`, `IMonitor`/`LogLevel`, `IInterfaceProxyFactory` and `NoJitInterfaceProxyFactory` (direct cast → `BakedApiProxyRegistry.TryCreate` → warn + `null!`). New fixture projects: `FixtureModConsumer` (mod-embedded GMCM-like `IGenericModConfigMenuApi` with 3 members and a `GetApi<IGenericModConfigMenuApi>("spacechase0.GenericModConfigMenu")` call), `FixtureContracts` + `FixtureModSharedConsumer` (interface in a separate contract assembly found via search dir), `FixtureModGameConsumer` (interface using a `StardewValley.Menus.FakeMenu` stand-in type to exercise game-reference rules).
+
+### 7.4 Tests added
+
+| Test | Coverage |
+|---|---|
+| `ApiProxyTests.Generate_ConsumerMod_GeneratesProxyFilesManifestAndCatalogDelegation` | Generated proxy source/catalog delegation, csproj compile item + refs, manifest `apiProxies` summary incl. `sourceHash`, `api-proxies.json` content. |
+| `ApiProxyTests.Generate_ConsumerMod_WithApiProxiesDisabled_KeepsCatalogOnlyOutput` | `EnableApiProxies = false` → 3 files, empty registration comment, no `apiProxies`. |
+| `ApiProxyTests.Generate_ConsumerMod_WithoutSmapiReference_WarnsAndSkipsProxies` | `API_PROXIES_SMAPI_REQUIRED` warning, skipped proxies. |
+| `ApiProxyTests.Generate_WithInvalidProxySearchDirectory_WarnsAndContinues` | `API_PROXY_SEARCH_DIRECTORY_NOT_FOUND` warning mapped from scanner. |
+| `ApiProxyTests.Generate_SharedContractMod_WithoutSearchDirectory_FailsWithInterfaceNotResolved` | `API_PROXY_INTERFACE_NOT_RESOLVED` error + `ModId`, no files. |
+| `ApiProxyTests.Generate_SharedContractMod_WithSearchDirectory_GeneratesProxyReferenceAndCompiles` | `--search-dir` resolution, `FixtureContracts` reference, compile 0 warnings/errors. |
+| `ApiProxyTests.Generate_GameConsumer_WithoutGameDirectory_WarnsAndSkipsProxies` | `API_PROXY_GAME_REFERENCES_MISSING` warning + skip. |
+| `ApiProxyTests.Generate_GameConsumer_WithCompileAndMissingGameReferences_Fails` | Same with `Compile = true` → Error, bake fails. |
+| `ApiProxyTests.Generate_GameConsumer_WithGameDirectory_AddsGameReferencesAndMonoGameOverride` | Game refs added from `GameDirectory`; `MonoGameAssemblyPath` replaces the game dir MonoGame reference. |
+| `ApiProxyTests.Generate_ConsumerMod_ProxySourceAndManifestHashAreDeterministic` | Same inputs/cloned roots/repeated writes → identical proxy source, catalog source, project and manifest; stable `sourceHash`. |
+| `ApiProxyTests.BuildAsync_ConsumerMod_CompilesAndRegistersForwardingProxyAtRuntime` | Compiles `BakedMods.dll`, loads it, checks catalog entry, calls `RegisterInterfaceProxies()`, `BakedApiProxyRegistry.TryCreate<IGenericModConfigMenuApi>` and forwarding of `Register`/`AddBoolOption`/`AddSectionTitle` (incl. optional defaults). |
+| `ApiProxyTests.NoJitInterfaceProxyFactory_UsesDirectCastForMatchingInterfaceAndBakedProxyOtherwise` | Stub `NoJitInterfaceProxyFactory`: direct cast pass-through, baked proxy fallback, warning + `null` for unregistered interfaces. |
+| `CliTests.Cli_Generate_NoApiProxies_SkipsProxyFiles` | `--no-api-proxies` CLI end-to-end. |
+| `CliTests.Cli_Generate_ApiProxiesWithSearchDirectory_GeneratesProxyFilesAndSummary` | `--api-proxies --search-dir` CLI end-to-end, summary + csproj ref. |
+| `ModelsAndJsonTests.ManifestJson_WithApiProxies_RoundTripsSummary` | Source-generated JSON round-trip of `apiProxies`. |
+
+The stub-backed runtime tests live in the `BakedApiProxyRegistry` xUnit collection (`DisableParallelization = true`) together with `CompileAndRunTests` so the process-wide static registry is never raced.
+
+### 7.5 Real NPCMapLocations 3.5.2 bake (temp workspace `C:\Users\DreadLord\AppData\Local\Temp\opencode\npcml-bake`)
+
+Mod copy: `mods\NPCMapLocations\` (manifest, `NPCMapLocations.dll` SHA-256 `5198a381238f10e991da70a9a06e730541711c9945e6d866b35d8dca5921b5cb` — identical to the desktop original, which was not modified, plus `assets\` and `i18n\`).
+
+```powershell
+dotnet src\StardewMAPI.Nx.Baking\Cli\bin\Release\net11.0\stardewmapi-nx-baking.dll generate `
+  --mods C:\Users\DreadLord\AppData\Local\Temp\opencode\npcml-bake\mods `
+  --output C:\Users\DreadLord\AppData\Local\Temp\opencode\npcml-bake\out `
+  --smapi-dll C:\Users\DreadLord\Downloads\Nintendo\StardewMAPI-nx\external\Switch-Smapi\upstream\SMAPI\src\SMAPI\bin\Release\StardewModdingAPI.dll `
+  --game-dir "C:\Program Files (x86)\Steam\steamapps\common\Stardew Valley" `
+  --compile --json C:\Users\DreadLord\AppData\Local\Temp\opencode\npcml-bake\result.json
+```
+
+Exit code `0`; output files:
+
+| File | Size | Notes |
+|---|---|---|
+| `BakedModCatalog.g.cs` | 2,476 B | `Bouhm.NPCMapLocations` v3.5.2 → `NPCMapLocations.ModEntry`, `DirectoryPath: "sdmc:/stardew/Mods/NPCMapLocations"`, `RegisterInterfaceProxies()` → `new global::StardewMAPI.Nx.Baked.GeneratedApiProxyRegistry().RegisterInterfaceProxies();` |
+| `GeneratedApiProxies.g.cs` | 28,158 B (361 lines) | 3 proxy classes + registry + runtime + diagnostics; `sourceHash a6e1db87b03c8d41d0fd6dfbbb5a8e6e9834dd6d654440b9f1aa5c7d0fe99bee` |
+| `api-proxies.json` | 35,254 B | scan report (3 requests), plan (3 interfaces), diagnostics (0) |
+| `BakedMods.csproj` | 3,028 B | compile items for both `.g.cs`; 10 references |
+| `baked-catalog.json` | 2,915 B | catalog mod hash + `apiProxies` summary |
+| `bin\Release\net8.0\BakedMods.dll` | 17,920 B | SHA-256 `2ce220ea30589471d90f8654a095627928b3bcc3914c8dd72f825940aa925655`; compiled with **0 warnings / 0 errors** |
+
+Generated proxies (3 interfaces, 3 requests):
+
+| Interface | Declaring assembly | Requested by / unique ID | Members |
+|---|---|---|---|
+| `Bouhm.Shared.Integrations.BetterGameMenu.IBetterGameMenuApi` | `NPCMapLocations` | `NPCMapLocations` / `leclair.bettergamemenu` | 1 (`RegisterImplementation` with `IClickableMenu`) |
+| `Bouhm.Shared.Integrations.GenericModConfigMenu.IGenericModConfigMenuApi` | `NPCMapLocations` | `NPCMapLocations` / `spacechase0.GenericModConfigMenu` | 10 |
+| `StardewModdingAPI.Integrations.GenericModConfigMenu.IGenericModConfigMenuApi` | `StardewModdingAPI` | `StardewModdingAPI` / `spacechase0.GenericModConfigMenu` | 5 |
+
+The first two are NPCMapLocations's interfaces (the "both proxies" target); the third comes from scanning the real no-JIT `StardewModdingAPI.dll` itself (its own GMCM integration `GetApi` call, `GenericModConfigMenuIntegration.cs:93`), as planned in `getapi-proxies.md` §7.3/§8. `BakedMods.csproj` references `StardewModdingAPI`, `SMAPI.Toolkit`, `SMAPI.Toolkit.CoreInterfaces`, `Newtonsoft.Json`, `NPCMapLocations`, `Stardew Valley`, `StardewValley.GameData`, `xTile`, `BmFont` and `MonoGame.Framework` (all `Private=false`). The installed game's **MonoGame 3.8.0.1641** compiled cleanly, so the compatible 3.8.6.1 build was not needed.
+
+**Determinism check.** A second bake into `out2` produced byte-identical `BakedModCatalog.g.cs` (`76982fe3…`), `GeneratedApiProxies.g.cs` (`a6e1db87…`), `BakedMods.csproj` (`ace75de1…`) and `baked-catalog.json` (`8fb55609…`). The compiled `BakedMods.dll` hashes differ between `out`/`out2` because the SDK MVID includes the compile-time source path even with `Deterministic=true`.
+
+**Cecil inspection of compiled `BakedMods.dll`** (Mono.Cecil 0.11.6, temp inspector project):
+
+```text
+GeneratedApiProxy_Bouhm_Shared_Integrations_BetterGameMenu_IBetterGameMenuApi
+  implements Bouhm.Shared.Integrations.BetterGameMenu.IBetterGameMenuApi (5 methods)
+GeneratedApiProxy_Bouhm_Shared_Integrations_GenericModConfigMenu_IGenericModConfigMenuApi
+  implements Bouhm.Shared.Integrations.GenericModConfigMenu.IGenericModConfigMenuApi (14 methods)
+GeneratedApiProxy_StardewModdingAPI_Integrations_GenericModConfigMenu_IGenericModConfigMenuApi
+  implements StardewModdingAPI.Integrations.GenericModConfigMenu.IGenericModConfigMenuApi (9 methods)
+GeneratedBakedModCatalog.RegisterInterfaceProxies:
+  newobj StardewMAPI.Nx.Baked.GeneratedApiProxyRegistry::.ctor()
+  call   StardewMAPI.Nx.Baked.GeneratedApiProxyRegistry::RegisterInterfaceProxies()
+GeneratedApiProxyRegistry.RegisterInterfaceProxies:
+  3 × ldtoken <interface> + BakedApiProxyRegistry.Register(Type, Func<object,string,string,object>)
+```
+
+**Runtime probe** (net8.0 console referencing the compiled `BakedMods.dll` + real no-JIT `StardewModdingAPI.dll` + `SMAPI.Toolkit(.CoreInterfaces).dll` + `Newtonsoft.Json.dll` + `NPCMapLocations.dll` + game/MonoGame DLLs, all copied locally):
+
+```text
+Mods=1
+Mod=Bouhm.NPCMapLocations Version=3.5.2 EntryDll=NPCMapLocations.dll Dir=sdmc:/stardew/Mods/NPCMapLocations ModType=NPCMapLocations.ModEntry ModTypeAssembly=NPCMapLocations
+HarmonyPlanJson=[]
+ProxyRegistryCount=3
+TryCreateNPCMapGmcm=True ProxyType=StardewMAPI.Nx.Baked.GeneratedApiProxy_Bouhm_Shared_Integrations_GenericModConfigMenu_IGenericModConfigMenuApi
+FakeRegisterCalls=1 LastMod=Bouhm.NPCMapLocations
+TryCreateSmapiGmcm=True ProxyType=StardewMAPI.Nx.Baked.GeneratedApiProxy_StardewModdingAPI_Integrations_GenericModConfigMenu_IGenericModConfigMenuApi
+FakeSmapiRegisterCalls=1
+TryCreateBetterGameMenu=True ProxyType=StardewMAPI.Nx.Baked.GeneratedApiProxy_Bouhm_Shared_Integrations_BetterGameMenu_IBetterGameMenuApi
+PROBE_EXIT=0
+```
+
+The probe constructs `GeneratedBakedModCatalog` from the compiled assembly, checks the single `BakedModEntry`, calls `RegisterInterfaceProxies()` without exception (3 registrations), and creates all three proxies through `BakedApiProxyRegistry.TryCreate<T>` with fake providers that only expose matching public methods; calling `Register` on the NPCMapLocations GMCM proxy and the SMAPI GMCM proxy forwards to those fake providers. This runs on the Windows .NET 8 runtime, not mono-nx/Switch and without booting the game.
+
+### 7.6 Proxies keyword-namespace fix
+
+Enabling the proxy step exposed that `StardewMAPI.Nx.Proxies`'s `CSharpTypeRenderer.RenderNamespace` rejected C# keyword segments (`Custom.event.Ns`) even though its contract says "with keyword escaping" (the escaping line was unreachable because `IsValidIdentifier` rejects keywords). That broke the existing `Generate_CustomNamespaceAndKeywordClass_EscapeIdentifiers` Baking test as soon as the scanner validated the namespace. Fixed in one line (accept `Keywords.Contains(segment)` and escape it with `@`) and covered by `Proxies.Tests.GeneratorTests.Generate_KeywordNamespaceSegments_AreEscaped`; `StardewMAPI.Nx.Proxies.Tests` → **53 passed / 0 failed**.
+
+---
+
+## 8. Verification evidence
+
+### 8.1 Build
 
 ```powershell
 dotnet build src\StardewMAPI.Nx.Baking\Cli\StardewMAPI.Nx.Baking.Cli.csproj -nologo -v:minimal
 # StardewMAPI.Nx.Core -> ...\StardewMAPI.Nx.Core.dll
+# StardewMAPI.Nx.Proxies -> ...\StardewMAPI.Nx.Proxies.dll
 # StardewMAPI.Nx.Baking -> ...\StardewMAPI.Nx.Baking.dll
 # StardewMAPI.Nx.Baking.Cli -> ...\stardewmapi-nx-baking.dll
 # Предупреждений: 0
 # Ошибок: 0
 ```
 
-### 7.2 Tests (50 passed / 0 failed)
+### 8.2 Tests (65 passed / 0 failed)
 
 ```powershell
 dotnet test tests\StardewMAPI.Nx.Baking.Tests\StardewMAPI.Nx.Baking.Tests.csproj -nologo --logger "console;verbosity=minimal"
-# Пройден! : не пройдено 0, пройдено 50, пропущено 0, всего 50, длительность 3 s. - StardewMAPI.Nx.Baking.Tests.dll (net11.0)
+# Пройден! : не пройдено 0, пройдено 65, пропущено 0, всего 65, длительность 10 s. - StardewMAPI.Nx.Baking.Tests.dll (net11.0)
 ```
 
 | Test class | Coverage |
@@ -385,14 +520,15 @@ dotnet test tests\StardewMAPI.Nx.Baking.Tests\StardewMAPI.Nx.Baking.Tests.csproj
 | `GeneratorTests` (14) | root discovery + dependency order + content pack; explicit mods + explicit entry type; empty root warning/empty catalog; no mods; missing root; no-SMAPI warning + project reference omission; compile without SMAPI error; missing SMAPI DLL; invalid options; host directory collision; 4-part version warning; output required; render project failure guard; duplicate IDs. |
 | `EntryTypeResolutionTests` (9) | no `Mod` subclass; two subclasses; private default ctor; explicit type missing; explicit type derived through an abstract intermediate base; corrupt DLL; manifest `EntryDll` missing; explicit spec missing file; entry DLL outside mod directory. |
 | `HarmonyPlanTests` (9) | PascalCase array copy/normalize/embed; camelCase plan object with `dynamicCalls` extraction; numeric enum values; empty array; invalid kind (no files written); malformed JSON; object without `entries`; missing file; wrong field types (>=3 errors). |
-| `ModelsAndJsonTests` (8) | manifest JSON round-trip stability; source-generated result JSON with string severities; `FromLoadedMod` content pack/assembly mapping; `FromManifest` dependency flags/versions; content pack entry type ignored; proxy registrations emitted; invalid proxy registration; keyword namespace/class escaping. |
+| `ModelsAndJsonTests` (9) | manifest JSON round-trip stability; **manifest JSON with `apiProxies` summary round-trip**; source-generated result JSON with string severities; `FromLoadedMod` content pack/assembly mapping; `FromManifest` dependency flags/versions; content pack entry type ignored; proxy registrations emitted; invalid proxy registration; keyword namespace/class escaping. |
 | `DeterminismTests` (3) | same inputs identical source + manifest; cloned mods root identical source independent of build path; repeated output writes byte-identical. |
 | `CompileAndRunTests` (3) | **emitted project compiled with `dotnet build` against the stub contract (net8.0), loaded in-process, and the catalog instance inspected via `IBakedModCatalog`/`IBakedHarmonyPlanProvider`/`IBakedProxyProvider` (3 entries, entry types, dependency/min-version/required flags, content pack `ModType == null` and `ContentPackFor`, update keys, embedded plan JSON, proxy registration no-op)**; compile failure path (`net99.0` → `COMPILE_FAILED`, files still written); expected output path layout. |
-| `CliTests` (4) | generate e2e summary + files + `--json` report; `--compile` e2e (exit 0, compiled assembly exists); missing root exit 1 + failure report; usage errors exit 2 / help exit 0. |
+| `CliTests` (6) | generate e2e summary + files + `--json` report; `--compile` e2e (exit 0, compiled assembly exists); missing root exit 1 + failure report; usage errors exit 2 / help exit 0; **`--no-api-proxies` skips proxy files; `--api-proxies --search-dir` writes proxy files + summary + csproj reference**. |
+| `ApiProxyTests` (12) | proxy generation/disable/warnings/errors/shared-contract/game-reference/determinism/compiled-runtime/`NoJitInterfaceProxyFactory` — listed in §7.4. |
 
-Fixtures (`tests/StardewMAPI.Nx.Baking.Tests/Fixtures/`): `StubSmapi` (assembly `StardewModdingAPI`, net8.0) mirrors the contract signatures copied from the fork (`IManifest`, `ISemanticVersion`, `SemanticVersion`, `Mod`/`IModHelper`, `Manifest`/`ManifestDependency`/`ManifestContentPackFor`, `BakedModEntry`, `IBakedModCatalog`/`IBakedProxyProvider`/`IBakedHarmonyPlanProvider`, `BakedApiProxyRegistry`); `FixtureModAlpha`, `FixtureModZulu` (derives from `Mod` through an abstract intermediate base), `FixtureModNoEntry`, `FixtureModMulti`, `FixtureModPrivateCtor`. The fixture mods were compiled against the stub contract, not the real SMAPI DLL.
+Fixtures (`tests/StardewMAPI.Nx.Baking.Tests/Fixtures/`): `StubSmapi` (assembly `StardewModdingAPI`, net8.0) mirrors the contract signatures copied from the fork (`IManifest`, `ISemanticVersion`, `SemanticVersion`, `Mod`/`IModHelper`/`IModRegistry.GetApi<T>`/`IMod`/`IModInfo`, `Manifest`/`ManifestDependency`/`ManifestContentPackFor`, `BakedModEntry`, `IBakedModCatalog`/`IBakedProxyProvider`/`IBakedHarmonyPlanProvider`, `BakedApiProxyRegistry`, `IMonitor`/`LogLevel`, `NoJitInterfaceProxyFactory`); `FixtureModAlpha`, `FixtureModZulu` (derives from `Mod` through an abstract intermediate base), `FixtureModNoEntry`, `FixtureModMulti`, `FixtureModPrivateCtor`, plus (proxies) `FixtureModConsumer`, `FixtureContracts` + `FixtureModSharedConsumer`, `FixtureModGameConsumer`. The fixture mods were compiled against the stub contract, not the real SMAPI DLL.
 
-### 7.3 Real no-JIT `StardewModdingAPI.dll` build
+### 8.3 Real no-JIT `StardewModdingAPI.dll` build
 
 ```powershell
 dotnet build external\Switch-Smapi\upstream\SMAPI\src\SMAPI\SMAPI.csproj -c Release `
@@ -406,7 +542,7 @@ dotnet build external\Switch-Smapi\upstream\SMAPI\src\SMAPI\SMAPI.csproj -c Rele
 
 Matches `smapi-nojit-implementation.md` §4.1 (13 pre-existing warnings). No source files in the submodule changed (`git -C external/Switch-Smapi status --short` empty; `bin`/`obj` ignored).
 
-### 7.4 Generated project compiled against the real no-JIT SMAPI DLL
+### 8.4 Generated project compiled against the real no-JIT SMAPI DLL
 
 ```powershell
 dotnet src\StardewMAPI.Nx.Baking\Cli\bin\Debug\net11.0\stardewmapi-nx-baking.dll generate `
@@ -430,16 +566,16 @@ Compile output:
       Ошибок: 0
 ```
 
-The emitted `BakedModsRealSmapi.csproj` referenced `StardewModdingAPI.dll`, the auto-resolved sibling `SMAPI.Toolkit.dll`, `SMAPI.Toolkit.CoreInterfaces.dll` and `Newtonsoft.Json.dll` from the SMAPI `bin\Release` directory plus the two fixture mod DLLs (all `Private=false`). This proves the generated `BakedModCatalog.g.cs` compiles with `TreatWarningsAsErrors=true` against the **real** no-JIT 4.5.2.0 contract, not only the stub. Caveat: the fixture mod DLLs were compiled against the stub `StardewModdingAPI` (1.0.0.0); the .NET Core compiler unified the assembly by name, so real mods compiled against the true SMAPI DLL should be used in the actual pipeline. The compiled real-SMAPI catalog was not executed (it would require the real SMAPI assembly graph and game references at runtime); runtime semantics were exercised with the stub contract in `CompileAndRunTests`.
+The emitted `BakedModsRealSmapi.csproj` referenced `StardewModdingAPI.dll`, the auto-resolved sibling `SMAPI.Toolkit.dll`, `SMAPI.Toolkit.CoreInterfaces.dll` and `Newtonsoft.Json.dll` from the SMAPI `bin\Release` directory plus the two fixture mod DLLs (all `Private=false`). This proves the generated `BakedModCatalog.g.cs` compiles with `TreatWarningsAsErrors=true` against the **real** no-JIT 4.5.2.0 contract, not only the stub. Caveat: the fixture mod DLLs were compiled against the stub `StardewModdingAPI` (1.0.0.0); the .NET Core compiler unified the assembly by name, so real mods compiled against the true SMAPI DLL should be used in the actual pipeline. The real-mod catalog (NPCMapLocations) **was** loaded at runtime against the real no-JIT SMAPI DLL and game assemblies in the §7.5 probe; full game boot under mono-nx is still pending.
 
 ---
 
-## 8. Limitations and next steps
+## 9. Limitations and next steps
 
 1. **Host/NRO integration is not done here.** `EmbeddedEntry.Run(host, new GeneratedBakedModCatalog())` must still be called from the libnx launcher after Mono/game/SD initialization; the generated assembly, mod assemblies and their entry types must be linked/AOT-compiled (with `typeof(...)` roots and metadata preserved for `Activator.CreateInstance`, Json.NET and reflection helpers), and `smapi-internal/config.json`/`i18n/` shipped. The NRO/ILLink step is outside this project.
 2. **Mod data files / SD layout.** `DirectoryPath` is a logical `sdmc:` host path; this tool does not copy mod non-DLL files (`manifest.json`, `i18n/`, content, config defaults) or the DLLs. A packaging step must map each mod's source `directory` to its `hostDirectory` from `baked-catalog.json` (and ship content-pack files at the same path). Host directories derive from source folder leaf names; colliding leaf names fall back to sanitized `UniqueID` with a warning.
 3. **Content pack runtime.** Content packs are emitted as `BakedModEntry` with `ModType = null` and a `ContentPackFor` manifest; SMAPI's `ContentPack` construction from `DirectoryPath` and the pack's files on SD still need end-to-end verification under no-JIT (and Core's resolver requires the parent framework mod to be in the baked set).
-4. **`GetApi<T>` proxies (M4).** Only an optional `ProxyRegistrations` list is emitted into `RegisterInterfaceProxies()`; there is no call-site scan or Cecil proxy generation yet, and no compile test with real proxy types (assumed constructor `(object instance, string sourceModId, string targetModId)`). With no registrations, `NoJitInterfaceProxyFactory` returns `null` unless the API object directly implements `TInterface`.
+4. **`GetApi<T>` proxies.** Integrated: call-site scan, Cecil proxy generation, `GeneratedApiProxies.g.cs`/`api-proxies.json` emission, csproj compile item + references, `GeneratedBakedModCatalog.RegisterInterfaceProxies()` delegation and `baked-catalog.json.apiProxies` summary (§7). Remaining limits: (a) the generated sink `GeneratedApiProxyDiagnostics.Sink` is not wired in Baking (the host bootstrap must set it to `PlatformHost.Current.LogSink` as described in `getapi-proxies.md` §8.4); (b) proxies were executed on the Windows .NET 8 runtime, not under mono-nx full-AOT (reflection `MethodInfo.Invoke`/`MakeGenericMethod` metadata preservation remains an AOT/packaging task); (c) a provider with an explicit interface implementation or consumer-local copies of non-BCL parameter types still relies on reflection member matching (`getapi-proxies.md` §9); (d) two consumers declaring the same interface full name in different assemblies fail with `API_PROXY_DUPLICATE_INTERFACE_NAME`; (e) scanning the SMAPI DLL also generates SMAPI's own GMCM proxy (3 interfaces for the single-mod NPCMapLocations bake).
 5. **Harmony plan.** Validation, normalization, copy and embedding (`IBakedHarmonyPlanProvider.HarmonyPlanJson`) are implemented; offline IL application and the stub `0Harmony` facade (M3) are separate work. The Patcher project is not referenced, so the two sides share only the JSON contract (tests cover both Patcher v2 shapes: registry array and `{ entries, dynamicCalls }`).
 6. **Target framework.** Default generated TFM is `net8.0` (available local ref pack; verified against the net6.0 SMAPI DLL). `--tfm net6.0` is supported but was not tested on this host because no net6.0 targeting pack is installed in `C:\Program Files\dotnet\packs`.
 7. **Manifest fidelity.** `ExtraFields` from unknown `manifest.json` properties are not carried into the generated `Manifest` (the public constructor does not accept them). Dependent mods that read another mod's custom manifest fields via `IManifest.ExtraFields` would not see them; a future revision can populate the get-only `ExtraFields` dictionary after construction or emit an `IManifest` implementation.
@@ -447,19 +583,24 @@ The emitted `BakedModsRealSmapi.csproj` referenced `StardewModdingAPI.dll`, the 
 9. **DLL identity/version checks.** The baker hashes entry DLLs for the manifest but does not verify strong names/versions or references between mods; duplicate mod assembly simple names are deduplicated in the emitted project by first occurrence (a duplicate-name mod would need renaming or merging). No signature/trust validation.
 10. **Solution/CI wiring.** Per scope, `.sln`, READMEs and other projects were not modified; the new library/CLI/tests are built and tested directly and are not yet part of `StardewMAPI-nx.sln` or CI.
 11. **Determinism caveat.** `BakedModCatalog.g.cs` and the csproj content (modulo absolute HintPaths) are deterministic; `baked-catalog.json` contains build-time `directory` paths and DLL hashes, so it changes with checkout location and any mod DLL rebuild. `BakedMods.csproj` contains absolute `HintPath`s by design (build-machine local), so it is not byte-stable across machines.
-12. **Real-SMAPI runtime.** The generated catalog compiled against the real no-JIT SMAPI DLL but was not loaded against it; that plus mono-nx AOT behavior (generics, `Activator.CreateInstance` metadata, Json.NET G11 patch) remain M2/M5 runtime checks.
+12. **Real-SMAPI runtime.** The NPCMapLocations catalog + proxies were loaded and exercised against the real no-JIT SMAPI DLL and game assemblies in a net8.0 process (§7.5), including `BakedApiProxyRegistry.TryCreate<T>` + forwarding with fake providers; a full SMAPI/game boot under mono-nx (generics, `Activator.CreateInstance` metadata, Json.NET G11 patch, real GMCM/BetterGameMenu providers) remains an M2/M5 runtime check.
+13. **Proxy faithful-match limits.** The scanner resolves proxy interfaces and their base interfaces through its strict resolver (input dirs + `ProxySearchDirectories` + `GameDirectory`/MonoGame dir); a shared contract assembly that is neither next to a mod/SMAPI nor supplied with `--search-dir`/`--game-dir` fails with `API_PROXY_INTERFACE_NOT_RESOLVED` (error, no files), and a game-typed proxy without `--game-dir` warns and skips (or errors when `--compile`). Interface-declaring assemblies are looked up by file name first and by assembly-name metadata scan second; a renamed contract DLL far from the search dirs fails with `API_PROXY_REFERENCE_NOT_FOUND`.
+14. **`api-proxies.json` path content.** Like `baked-catalog.json`, `api-proxies.json` records absolute input/output paths (`report.assemblies[].path`, `sourcePath`, `reportPath`, `filesWritten`), so it is not byte-stable across machines/output directories; `GeneratedApiProxies.g.cs`, the catalog source, the csproj and the manifest summary are deterministic for the same inputs.
+15. **`MonoGameAssemblyPath` file name.** The emitted csproj derives the `Reference Include` from the override file name (`MonoGame.Framework` for `MonoGame.Framework.dll`); pointing it at a differently named file of a different assembly would need an `AdditionalReferences` entry.
 
 ---
 
-## 9. Files added
+## 10. Files added / changed
 
-- `src/StardewMAPI.Nx.Baking/StardewMAPI.Nx.Baking.csproj`
-- `src/StardewMAPI.Nx.Baking/BakingOptions.cs`, `BakedModSpec.cs`, `BakedCatalogManifest.cs`, `BakingResult.cs`, `BakingDiagnostic.cs`, `BakingJson.cs`, `BakedCatalogSourceWriter.cs`, `BakedModCatalogGenerator.cs`, `BakedCatalogProjectBuilder.cs`, `BakedCatalogBuilder.cs`
-- `src/StardewMAPI.Nx.Baking/Internal/CSharpText.cs`, `EntryTypeResolver.cs`, `BakedModSetResolver.cs`, `HarmonyPlanValidator.cs`
+- `src/StardewMAPI.Nx.Baking/StardewMAPI.Nx.Baking.csproj` (added `StardewMAPI.Nx.Proxies` ProjectReference)
+- `src/StardewMAPI.Nx.Baking/BakingOptions.cs`, `BakedModSpec.cs`, `BakedCatalogManifest.cs`, `BakedApiProxySummary.cs` (new), `BakingResult.cs`, `BakingDiagnostic.cs`, `BakingJson.cs`, `BakedCatalogSourceWriter.cs`, `BakedModCatalogGenerator.cs`, `BakedCatalogProjectBuilder.cs`, `BakedCatalogBuilder.cs`
+- `src/StardewMAPI.Nx.Baking/Internal/CSharpText.cs`, `EntryTypeResolver.cs`, `BakedModSetResolver.cs`, `HarmonyPlanValidator.cs`, `ApiProxyIntegration.cs` (new)
 - `src/StardewMAPI.Nx.Baking/Cli/StardewMAPI.Nx.Baking.Cli.csproj`, `Cli/Program.cs`
+- `src/StardewMAPI.Nx.Proxies/Internal/CSharpTypeRenderer.cs` (keyword namespace segment fix)
 - `tests/StardewMAPI.Nx.Baking.Tests/StardewMAPI.Nx.Baking.Tests.csproj`
-- `tests/StardewMAPI.Nx.Baking.Tests/{GeneratorTests,EntryTypeResolutionTests,HarmonyPlanTests,ModelsAndJsonTests,DeterminismTests,CompileAndRunTests,CliTests}.cs`
-- `tests/StardewMAPI.Nx.Baking.Tests/TestHelpers/{TempDirectory,BakingTestData}.cs`
+- `tests/StardewMAPI.Nx.Baking.Tests/{GeneratorTests,EntryTypeResolutionTests,HarmonyPlanTests,ModelsAndJsonTests,DeterminismTests,CompileAndRunTests,CliTests,ApiProxyTests}.cs`
+- `tests/StardewMAPI.Nx.Baking.Tests/TestHelpers/{TempDirectory,BakingTestData,BakedApiProxyRegistryCollection}.cs`
 - `tests/StardewMAPI.Nx.Baking.Tests/Fixtures/StubSmapi/{StubSmapi.csproj,Contract.cs}`
-- `tests/StardewMAPI.Nx.Baking.Tests/Fixtures/FixtureModAlpha/*`, `FixtureModZulu/*`, `FixtureModNoEntry/*`, `FixtureModMulti/*`, `FixtureModPrivateCtor/*`
-- `docs/research/baked-mod-catalog.md` (this file)
+- `tests/StardewMAPI.Nx.Baking.Tests/Fixtures/FixtureModAlpha/*`, `FixtureModZulu/*`, `FixtureModNoEntry/*`, `FixtureModMulti/*`, `FixtureModPrivateCtor/*`, `FixtureModConsumer/*`, `FixtureContracts/*`, `FixtureModSharedConsumer/*`, `FixtureModGameConsumer/*`
+- `tests/StardewMAPI.Nx.Proxies.Tests/GeneratorTests.cs` (keyword namespace regression test)
+- `docs/research/baked-mod-catalog.md` (this file), `docs/research/getapi-proxies.md`, `docs/research/real-mod-test-subject.md`

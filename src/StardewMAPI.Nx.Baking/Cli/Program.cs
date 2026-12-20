@@ -46,6 +46,7 @@ public static class Program
 
         var modRoots = new List<string>();
         var additionalReferences = new List<string>();
+        var proxySearchDirectories = new List<string>();
         string? outputDirectory = null;
         string? smapiDll = null;
         string? patchPlan = null;
@@ -55,8 +56,11 @@ public static class Program
         string? targetFramework = null;
         string? hostModsPath = null;
         string? configuration = null;
+        string? gameDirectory = null;
+        string? monoGameDll = null;
         string? jsonPath = null;
         bool compile = false;
+        bool enableApiProxies = true;
 
         for (int i = 1; i < args.Length; i++)
         {
@@ -70,6 +74,18 @@ public static class Program
             if (arg == "--compile")
             {
                 compile = true;
+                continue;
+            }
+
+            if (arg == "--api-proxies")
+            {
+                enableApiProxies = true;
+                continue;
+            }
+
+            if (arg == "--no-api-proxies")
+            {
+                enableApiProxies = false;
                 continue;
             }
 
@@ -150,6 +166,24 @@ public static class Program
                     configuration = configurationValue;
                     break;
 
+                case "--game-dir":
+                    if (!TryReadValue(args, ref i, inlineValue, option, error, out string? gameDirValue))
+                        return ExitUsage;
+                    gameDirectory = gameDirValue;
+                    break;
+
+                case "--monogame-dll":
+                    if (!TryReadValue(args, ref i, inlineValue, option, error, out string? monoGameValue))
+                        return ExitUsage;
+                    monoGameDll = monoGameValue;
+                    break;
+
+                case "--search-dir":
+                    if (!TryReadValue(args, ref i, inlineValue, option, error, out string? searchDirValue))
+                        return ExitUsage;
+                    proxySearchDirectories.Add(searchDirValue!);
+                    break;
+
                 default:
                     return UsageError(error, $"Unknown option '{option}' for generate.");
             }
@@ -174,6 +208,10 @@ public static class Program
             HostModsPath = hostModsPath ?? "sdmc:/stardew/Mods",
             Configuration = configuration ?? "Release",
             Compile = compile,
+            EnableApiProxies = enableApiProxies,
+            GameDirectory = gameDirectory,
+            MonoGameAssemblyPath = monoGameDll,
+            ProxySearchDirectories = proxySearchDirectories,
         };
 
         BakingResult result;
@@ -303,6 +341,19 @@ public static class Program
                 output.WriteLine(
                     $"Patch plan: {manifest.PatchPlanEntryCount} entr{(manifest.PatchPlanEntryCount == 1 ? "y" : "ies")} -> {manifest.PatchPlanPath}");
             }
+
+            if (manifest.ApiProxies is { } proxies)
+            {
+                int interfaceCount = proxies.Interfaces.Count;
+                int requestCount = proxies.RequestCount;
+                output.WriteLine(
+                    $"API proxies: {interfaceCount} interface{(interfaceCount == 1 ? string.Empty : "s")}, {requestCount} request{(requestCount == 1 ? string.Empty : "s")} -> {proxies.SourceFile}");
+                foreach (BakedCatalogApiProxyRecord proxy in proxies.Interfaces)
+                {
+                    output.WriteLine(
+                        $"  {proxy.Interface} -> {proxy.ProxyType} ({proxy.MemberCount} member{(proxy.MemberCount == 1 ? string.Empty : "s")})");
+                }
+            }
         }
 
         output.WriteLine("Files written:");
@@ -369,6 +420,11 @@ public static class Program
         writer.WriteLine("  --tfm <tfm>              Target framework of the emitted project (default: net8.0).");
         writer.WriteLine("  --host-mods-path <path>  Host mods root for DirectoryPath values (default: sdmc:/stardew/Mods).");
         writer.WriteLine("  --configuration <name>   Build configuration for --compile (default: Release).");
+        writer.WriteLine("  --api-proxies            Scan mods and SMAPI for GetApi<T> calls and generate interface proxies (default).");
+        writer.WriteLine("  --no-api-proxies         Disable GetApi<T> interface proxy generation.");
+        writer.WriteLine("  --game-dir <dir>         Stardew Valley game directory providing assembly references for generated proxies.");
+        writer.WriteLine("  --monogame-dll <path>    Explicit MonoGame.Framework.dll path overriding the copy in --game-dir.");
+        writer.WriteLine("  --search-dir <dir>       Additional directory searched for shared contract assemblies during proxy scanning (repeatable).");
         writer.WriteLine();
         writer.WriteLine("Exit codes: 0 success, 1 baking/compilation error, 2 usage error.");
     }

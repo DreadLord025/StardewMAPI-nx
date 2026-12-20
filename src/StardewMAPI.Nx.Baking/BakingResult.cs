@@ -1,3 +1,5 @@
+using StardewMAPI.Nx.Proxies;
+
 namespace StardewMAPI.Nx.Baking;
 
 /// <summary>One resolved mod ready for source and project emission.</summary>
@@ -45,6 +47,15 @@ public sealed record BakedCatalogGenerationResult
 
     /// <summary>The resolved mods in bake-time load order.</summary>
     public IReadOnlyList<BakedResolvedMod> ResolvedMods { get; init; } = [];
+
+    /// <summary>The generated <c>GeneratedApiProxies.g.cs</c> source text, or <c>null</c> when no proxies were generated.</summary>
+    public string? ApiProxySource { get; init; }
+
+    /// <summary>The full proxy scan/generation result (report, plan and diagnostics) when the proxy step ran; otherwise <c>null</c>.</summary>
+    public ApiProxyGenerationResult? ApiProxyGeneration { get; init; }
+
+    /// <summary>The absolute paths of additional assembly references required by the generated proxies (game assemblies and interface-declaring contract assemblies).</summary>
+    public IReadOnlyList<string> ApiProxyReferences { get; init; } = [];
 
     /// <summary>Whether any diagnostic has <see cref="BakingSeverity.Error"/> severity.</summary>
     public bool HasErrors => this.Diagnostics.Any(diagnostic => diagnostic.Severity == BakingSeverity.Error);
@@ -95,6 +106,12 @@ public sealed record BakingResult
 
     /// <summary>The absolute path of the copied patch plan, when one was supplied.</summary>
     public string? PatchPlanPath { get; init; }
+
+    /// <summary>The absolute path of the generated proxy source file (<c>GeneratedApiProxies.g.cs</c>), when written.</summary>
+    public string? ApiProxySourcePath { get; init; }
+
+    /// <summary>The absolute path of the generated proxy report (<c>api-proxies.json</c>), when written.</summary>
+    public string? ApiProxyReportPath { get; init; }
 
     /// <summary>The compilation result when <see cref="BakingOptions.Compile"/> was set; otherwise <c>null</c>.</summary>
     public BakedCatalogCompileResult? Compile { get; init; }

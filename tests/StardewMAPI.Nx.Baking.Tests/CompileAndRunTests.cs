@@ -6,6 +6,7 @@ using Xunit;
 
 namespace StardewMAPI.Nx.Baking.Tests;
 
+[Collection(BakedApiProxyRegistryCollection.Name)]
 public sealed class CompileAndRunTests
 {
     [Fact]

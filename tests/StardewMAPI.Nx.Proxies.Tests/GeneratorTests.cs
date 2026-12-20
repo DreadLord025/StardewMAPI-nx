@@ -221,6 +221,25 @@ public sealed class GeneratorTests
         Assert.Equal("Custom.Generated.Proxies.GeneratedApiProxy_FixtureConsumerMod_IComplexApi", result.Plan.Interfaces.Single(entry => entry.InterfaceFullName == "FixtureConsumerMod.IComplexApi").ProxyFullName);
     }
 
+    [Fact]
+    public void Generate_KeywordNamespaceSegments_AreEscaped()
+    {
+        var options = new ApiScanOptions
+        {
+            SearchDirectories = [ProxyTestData.TestBinDirectory],
+            Namespace = "Custom.event.Ns",
+        };
+        ApiScanResult scan = ProxyTestData.ScanConsumer(options);
+        ApiProxyGenerationResult result = ApiProxyGenerator.Generate(scan);
+
+        Assert.True(result.Success, string.Join("\n", result.Diagnostics));
+        string source = result.Source!;
+        Assert.Contains("namespace Custom.@event.Ns;", source, StringComparison.Ordinal);
+        Assert.Contains("new global::Custom.@event.Ns.GeneratedApiProxy_FixtureConsumerMod_IComplexApi(instance, sourceModId, targetModId)", source, StringComparison.Ordinal);
+        Assert.Equal("Custom.@event.Ns", result.Plan.Namespace);
+        Assert.Equal("Custom.@event.Ns.GeneratedApiProxy_FixtureConsumerMod_IComplexApi", result.Plan.Interfaces.Single(entry => entry.InterfaceFullName == "FixtureConsumerMod.IComplexApi").ProxyFullName);
+    }
+
     private static int CountOccurrences(string text, string value)
     {
         int count = 0;

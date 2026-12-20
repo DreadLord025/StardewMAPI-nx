@@ -91,7 +91,7 @@ internal static class CSharpTypeRenderer
         for (int i = 0; i < segments.Length; i++)
         {
             string segment = segments[i].Trim();
-            if (segment.Length == 0 || !IsValidIdentifier(segment))
+            if (segment.Length == 0 || !(IsValidIdentifier(segment) || Keywords.Contains(segment)))
                 return null;
             rendered[i] = Keywords.Contains(segment) ? "@" + segment : segment;
         }

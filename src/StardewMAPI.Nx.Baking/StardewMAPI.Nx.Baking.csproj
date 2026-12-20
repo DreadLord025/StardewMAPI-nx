@@ -18,6 +18,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\StardewMAPI.Nx.Core\StardewMAPI.Nx.Core.csproj" />
+    <ProjectReference Include="..\StardewMAPI.Nx.Proxies\StardewMAPI.Nx.Proxies.csproj" />
   </ItemGroup>
 
   <!-- The CLI project lives in a nested folder so that every file created for

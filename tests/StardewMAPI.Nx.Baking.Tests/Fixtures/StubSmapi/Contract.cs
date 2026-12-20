@@ -136,13 +136,94 @@ namespace StardewModdingAPI
         IDictionary<string, object> ExtraFields { get; }
     }
 
-    public interface IModHelper
+    public interface IModRegistry
     {
+        TInterface? GetApi<TInterface>(string uniqueID)
+            where TInterface : class;
     }
 
-    public abstract class Mod
+    public interface IModHelper
+    {
+        IModRegistry ModRegistry { get; }
+    }
+
+    public interface IModInfo
+    {
+        IManifest Manifest { get; }
+    }
+
+    public interface IMod
+    {
+        void Entry(IModHelper helper);
+
+        object? GetApi();
+
+        object? GetApi(IModInfo mod);
+    }
+
+    public abstract class Mod : IMod
     {
         public abstract void Entry(IModHelper helper);
+
+        public virtual object? GetApi() => null;
+
+        public virtual object? GetApi(IModInfo mod) => null;
+    }
+
+    public enum LogLevel
+    {
+        Trace,
+        Debug,
+        Info,
+        Warn,
+        Error,
+        Alert,
+    }
+
+    public interface IMonitor
+    {
+        void Log(string message, LogLevel level);
+    }
+}
+
+namespace StardewModdingAPI.Framework.Reflection
+{
+    using StardewModdingAPI;
+    using StardewModdingAPI.Hosting;
+
+    public interface IInterfaceProxyFactory
+    {
+        TInterface CreateProxy<TInterface>(object instance, string sourceModId, string targetModId)
+            where TInterface : class;
+    }
+
+    /// <summary>Mirror of the fork's no-JIT proxy factory: direct cast, then <see cref="BakedApiProxyRegistry"/>, else warn and return null.</summary>
+    public sealed class NoJitInterfaceProxyFactory : IInterfaceProxyFactory
+    {
+        private readonly IMonitor _monitor;
+
+        public NoJitInterfaceProxyFactory(IMonitor monitor)
+        {
+            ArgumentNullException.ThrowIfNull(monitor);
+            this._monitor = monitor;
+        }
+
+        public TInterface CreateProxy<TInterface>(object instance, string sourceModId, string targetModId)
+            where TInterface : class
+        {
+            ArgumentNullException.ThrowIfNull(instance);
+
+            if (instance is TInterface direct)
+                return direct;
+
+            if (BakedApiProxyRegistry.TryCreate(instance, sourceModId, targetModId, out TInterface? proxy))
+                return proxy!;
+
+            this._monitor.Log(
+                $"Can't map the API from mod '{targetModId}' to interface '{typeof(TInterface).FullName}' for mod '{sourceModId}': no baked proxy was generated for that interface and runtime proxy generation is disabled in this no-JIT build.",
+                LogLevel.Warn);
+            return null!;
+        }
     }
 }
 

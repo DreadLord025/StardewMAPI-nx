@@ -1,4 +1,6 @@
 using System.Text;
+using StardewMAPI.Nx.Baking.Internal;
+using StardewMAPI.Nx.Proxies;
 
 namespace StardewMAPI.Nx.Baking;
 
@@ -57,6 +59,28 @@ public static class BakedCatalogBuilder
             File.WriteAllText(sourcePath, generation.Source, Utf8NoBom);
             filesWritten.Add(sourcePath);
 
+            string? apiProxySourcePath = null;
+            string? apiProxyReportPath = null;
+            if (generation.ApiProxySource is not null)
+            {
+                apiProxySourcePath = Path.Combine(outputDirectory, BakedCatalogFiles.ApiProxySourceFileName);
+                File.WriteAllText(apiProxySourcePath, generation.ApiProxySource, Utf8NoBom);
+                filesWritten.Add(apiProxySourcePath);
+
+                if (generation.ApiProxyGeneration is { } proxyGeneration)
+                {
+                    apiProxyReportPath = Path.Combine(outputDirectory, ApiProxyIntegration.ReportFileName);
+                    ApiProxyGenerationResult reportResult = proxyGeneration with
+                    {
+                        SourcePath = apiProxySourcePath,
+                        ReportPath = apiProxyReportPath,
+                        FilesWritten = [apiProxySourcePath, apiProxyReportPath],
+                    };
+                    File.WriteAllText(apiProxyReportPath, ProxiesJson.SerializeGenerationResult(reportResult) + "\n", Utf8NoBom);
+                    filesWritten.Add(apiProxyReportPath);
+                }
+            }
+
             string projectPath = Path.Combine(outputDirectory, BakedCatalogProjectBuilder.GetProjectFileName(options));
             string projectText = BakedCatalogProjectBuilder.RenderProject(options, generation);
             File.WriteAllText(projectPath, projectText, Utf8NoBom);
@@ -85,6 +109,8 @@ public static class BakedCatalogBuilder
                 ProjectPath = projectPath,
                 ManifestPath = manifestPath,
                 PatchPlanPath = patchPlanPath,
+                ApiProxySourcePath = apiProxySourcePath,
+                ApiProxyReportPath = apiProxyReportPath,
             };
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException)

@@ -28,6 +28,10 @@
     <ProjectReference Include="Fixtures\FixtureModNoEntry\FixtureModNoEntry.csproj" />
     <ProjectReference Include="Fixtures\FixtureModMulti\FixtureModMulti.csproj" />
     <ProjectReference Include="Fixtures\FixtureModPrivateCtor\FixtureModPrivateCtor.csproj" />
+    <ProjectReference Include="Fixtures\FixtureContracts\FixtureContracts.csproj" />
+    <ProjectReference Include="Fixtures\FixtureModConsumer\FixtureModConsumer.csproj" />
+    <ProjectReference Include="Fixtures\FixtureModSharedConsumer\FixtureModSharedConsumer.csproj" />
+    <ProjectReference Include="Fixtures\FixtureModGameConsumer\FixtureModGameConsumer.csproj" />
   </ItemGroup>
 
   <!-- Fixture projects live under Fixtures\; they are built through the

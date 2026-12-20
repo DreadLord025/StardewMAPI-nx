@@ -1,9 +1,9 @@
 # GetApi\<T\> proxy generation (`StardewMAPI.Nx.Proxies`)
 
-Status: **Implemented and verified (52/52 xUnit tests in Debug and Release, CLI end-to-end, generated proxies compile with 0 warnings/0 errors against the stub contract and against the real no-JIT `StardewModdingAPI.dll` 4.5.2.0, and real-mod scan/generate/compile for NPCMapLocations 3.5.2).** Not yet wired into `StardewMAPI.Nx.Baking` / `BakedMods.csproj` or executed under mono-nx/Switch hardware (integration contract in §8).
+Status: **Implemented and verified (53/53 xUnit tests in Debug and Release, CLI end-to-end, generated proxies compile with 0 warnings/0 errors against the stub contract and against the real no-JIT `StardewModdingAPI.dll` 4.5.2.0, and real-mod scan/generate/compile for NPCMapLocations 3.5.2).** Integrated into `StardewMAPI.Nx.Baking` / `BakedMods.csproj` on 2026-12-20 (see [`baked-mod-catalog.md`](baked-mod-catalog.md) §7 and §8 below; real NPCMapLocations bake + net8.0 runtime probe in [`real-mod-test-subject.md`](real-mod-test-subject.md)). Not yet executed under mono-nx/Switch hardware.
 
 Date: 2026-12-20
-Scope: M4 slice of [`smapi-aot.md`](smapi-aot.md) ("generated `GetApi<T>` proxies"). Creates only `src/StardewMAPI.Nx.Proxies/` (library + nested `Cli/`), `tests/StardewMAPI.Nx.Proxies.Tests/` and this document; `.sln`, READMEs, `src/StardewMAPI.Nx.Baking` and other projects untouched. Fork inspected: `external/Switch-Smapi` (`main` @ `c3eaa12`).
+Scope: M4 slice of [`smapi-aot.md`](smapi-aot.md) ("generated `GetApi<T>` proxies"). Creates `src/StardewMAPI.Nx.Proxies/` (library + nested `Cli/`) and `tests/StardewMAPI.Nx.Proxies.Tests/`; the later Baking integration touched `src/StardewMAPI.Nx.Baking/` (see `baked-mod-catalog.md` §7) plus a one-line keyword-namespace fix in `Internal/CSharpTypeRenderer.cs` with a regression test in `GeneratorTests.cs`. Fork inspected: `external/Switch-Smapi` (`main` @ `c3eaa12`).
 
 ---
 
@@ -100,7 +100,7 @@ For each concrete class whose base chain reaches `StardewModdingAPI.Mod` (matche
 
 `GeneratedApiProxies.g.cs` (deterministic: no timestamps/paths, `\n` only, sorted interfaces/members, unique class names from the sanitized interface display name with `_2`, `_3`… on collision):
 
-1. Header comment + `#nullable enable` + `namespace StardewMAPI.Nx.Baked;` (configurable).
+1. Header comment + `#nullable enable` + `namespace StardewMAPI.Nx.Baked;` (configurable). Namespace segments that are C# keywords are escaped with `@` (`Custom.event.Ns` → `Custom.@event.Ns`; fixed 2026-12-20 while integrating with Baking).
 2. `public static class GeneratedApiProxyDiagnostics` — `public static Action<string>? Sink { get; set; }`, internal `Report(string)`.
 3. `internal static class GeneratedApiProxyRuntime` — `InvokeMethod(object? instance, string memberName, object?[]? arguments, Type[]? parameterTypes, Type[]? genericArguments, string interfaceName)`, method cache (`ConcurrentDictionary<string, MethodInfo?>`), lookup by name + generic arity + parameter count + parameter-type match score (exact `Type`/`FullName` first, then assignability or generic parameters, then first name match), `MakeGenericMethod` for generic methods, `MethodInfo.Invoke`, `TargetInvocationException` unwrapping via `ExceptionDispatchInfo` (original exception type/message rethrown), invocation-binding failures reported + default returned.
 4. `public sealed class <RegistryClassName> : global::StardewModdingAPI.Hosting.IBakedProxyProvider` — `RegisterInterfaceProxies()` with `BakedApiProxyRegistry.Register(typeof(<T>), static (instance, sourceModId, targetModId) => new <Proxy>(...))` per interface; empty body + comment when there are no interfaces.
@@ -303,7 +303,9 @@ Members: `AddBoolOption`, `AddParagraph`, `AddSectionTitle`, `AddTextOption`, `R
 
 ---
 
-## 8. Integration contract for Baking (not modified here)
+## 8. Integration contract for Baking (implemented 2026-12-20)
+
+**Status: implemented in `src/StardewMAPI.Nx.Baking` (`Internal/ApiProxyIntegration.cs` + `BakedCatalogBuilder`/`BakedCatalogProjectBuilder`/`BakedCatalogSourceWriter` and the CLI).** See [`baked-mod-catalog.md`](baked-mod-catalog.md) §7 for the exact behavior/options/diagnostics/real-NPCMapLocations bake; the contract below is the original design record. Summary of the implementation: proxies are on by default (`EnableApiProxies = true`, CLI `--api-proxies`/`--no-api-proxies`); `GameDirectory` (`--game-dir`), `MonoGameAssemblyPath` (`--monogame-dll`) and `ProxySearchDirectories` (`--search-dir`) feed scanning and references; the scanner gets every assembly mod entry DLL **and** the no-JIT `StardewModdingAPI.dll`; `BakedCatalogBuilder` writes `GeneratedApiProxies.g.cs` + `api-proxies.json`; the emitted csproj compiles the proxy file and references game/interface-declaring assemblies; `GeneratedBakedModCatalog.RegisterInterfaceProxies()` emits the delegation below; `baked-catalog.json.apiProxies` records the summary + `sourceHash`; proxy diagnostics are mapped to `API_PROXY_*`. Wiring `GeneratedApiProxyDiagnostics.Sink` remains host-bootstrap work (not possible inside Baking).
 
 The generated file is self-contained C# that only needs the SMAPI no-JIT contract types (`IBakedProxyProvider`, `BakedApiProxyRegistry`) and the types appearing in proxied interface signatures. Suggested wiring:
 
@@ -340,7 +342,7 @@ The generated file is self-contained C# that only needs the SMAPI no-JIT contrac
 - **Nullable generic warnings suppressed?** no: only the proxy class region is nullable-disabled; the runtime/diagnostics/registry compile under `#nullable enable` with zero warnings.
 - **Unique ID strings** are captured only from literals/const/static-readonly fields; dynamic/branch-computed IDs are reported as `null` in the scan report (interface, proxy plan and generated code are unaffected because the registry factory receives `targetModId` at runtime).
 - **Scanner strictness:** only input directories + `--search-dir` are searched; a shared contract assembly not next to the consumer must be supplied with `--search-dir` (otherwise `INTERFACE_NOT_RESOLVED`, exit 1).
-- **Not done:** actual mono-nx/Switch execution of the generated proxies, real provider-mod runtime test (only fake distinct-type providers in tests; GMCM itself is not installed here), and wiring into Baking/NRO (contract in §8).
+- **Done:** wiring into Baking (`baked-mod-catalog.md` §7; real NPCMapLocations bake, Cecil inspection of the compiled catalog, and a net8.0 runtime probe against the real no-JIT SMAPI DLL + game assemblies — 3 generated proxies registered and forwarding through `BakedApiProxyRegistry`, `real-mod-test-subject.md`). **Not done:** actual mono-nx/Switch execution of the generated proxies, real provider-mod runtime test (only fake distinct-type providers in tests/probe; GMCM itself is not installed here), and host-bootstrap wiring of `GeneratedApiProxyDiagnostics.Sink = PlatformHost.Current.LogSink`.
 
 ---
 
@@ -386,4 +388,9 @@ tests/StardewMAPI.Nx.Proxies.Tests/
 docs/research/getapi-proxies.md
 ```
 
-`.sln`, READMEs, `src/StardewMAPI.Nx.Baking` and all other projects were not modified (`.sln` entry for `StardewMAPI.Nx.Proxies`, `StardewMAPI.Nx.Proxies.Cli` and `StardewMAPI.Nx.Proxies.Tests` still to be added by the coordinator).
+`.sln`, READMEs, `src/StardewMAPI.Nx.Baking` and all other projects were not modified when the Proxies slice was delivered (`.sln` entry for `StardewMAPI.Nx.Proxies`, `StardewMAPI.Nx.Proxies.Cli` and `StardewMAPI.Nx.Proxies.Tests` still to be added by the coordinator).
+
+### Changes from the Baking integration (2026-12-20)
+
+- `src/StardewMAPI.Nx.Proxies/Internal/CSharpTypeRenderer.cs`: `RenderNamespace` now accepts C# keyword segments and escapes them with `@` (`Custom.event.Ns` → `Custom.@event.Ns`) instead of returning `null` (the escaping branch was unreachable before).
+- `tests/StardewMAPI.Nx.Proxies.Tests/GeneratorTests.cs`: added `Generate_KeywordNamespaceSegments_AreEscaped` (53/53 tests pass in Release).

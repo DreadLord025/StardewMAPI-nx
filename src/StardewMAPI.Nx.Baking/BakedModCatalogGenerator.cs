@@ -105,13 +105,33 @@ public static class BakedModCatalogGenerator
 
         cancellationToken.ThrowIfCancellationRequested();
 
-        // 5. Build the manifest and source text.
+        // 5. Scan and generate GetApi<T> interface proxies when enabled.
+        ApiProxyStepResult proxyResult = ApiProxyIntegration.Run(
+            options,
+            resolvedMods,
+            smapiPath,
+            renderedNamespace!,
+            renderedClassName!,
+            diagnostics,
+            cancellationToken);
+        if (proxyResult.Failed || HasErrors(diagnostics))
+            return Failed(diagnostics);
+
+        cancellationToken.ThrowIfCancellationRequested();
+
+        // 6. Build the manifest and source text.
         string projectFileName = BakedCatalogProjectBuilder.GetProjectFileName(options);
         var generatedFiles = new List<string>
         {
             BakedCatalogFiles.CatalogSourceFileName,
-            projectFileName,
         };
+        if (proxyResult.Source is not null)
+        {
+            generatedFiles.Add(BakedCatalogFiles.ApiProxySourceFileName);
+            generatedFiles.Add(ApiProxyIntegration.ReportFileName);
+        }
+
+        generatedFiles.Add(projectFileName);
         bool hasPatchPlan = planResult.HasPlan && planResult.NormalizedJson is not null;
         if (hasPatchPlan)
             generatedFiles.Add(BakedCatalogFiles.PatchPlanFileName);
@@ -125,6 +145,7 @@ public static class BakedModCatalogGenerator
             Mods = resolvedMods.Select(CreateModRecord).ToArray(),
             PatchPlanPath = hasPatchPlan ? BakedCatalogFiles.PatchPlanFileName : null,
             PatchPlanEntryCount = planResult.HasPlan ? planResult.EntryCount : 0,
+            ApiProxies = proxyResult.Summary,
             GeneratedFiles = generatedFiles,
         };
 
@@ -135,6 +156,7 @@ public static class BakedModCatalogGenerator
             options.EnableProxyProvider,
             options.EnableHarmonyPlanProvider,
             proxyRegistrations,
+            proxyResult.RegistryTypeName,
             planResult.NormalizedJson);
 
         return new BakedCatalogGenerationResult
@@ -145,6 +167,9 @@ public static class BakedModCatalogGenerator
             Manifest = manifest,
             PatchPlanJson = planResult.NormalizedJson,
             ResolvedMods = resolvedMods,
+            ApiProxySource = proxyResult.Source,
+            ApiProxyGeneration = proxyResult.Generation,
+            ApiProxyReferences = proxyResult.References,
         };
     }
 

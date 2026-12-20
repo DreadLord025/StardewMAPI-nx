@@ -95,6 +95,16 @@ public static class BakedCatalogProjectBuilder
             AddReference(include, fullPath);
         }
 
+        foreach (string reference in generation.ApiProxyReferences)
+        {
+            if (string.IsNullOrWhiteSpace(reference))
+                continue;
+
+            string fullPath = Path.GetFullPath(reference);
+            if (File.Exists(fullPath))
+                AddReference(Path.GetFileNameWithoutExtension(fullPath), fullPath);
+        }
+
         var builder = new StringBuilder();
         builder.Append("<Project Sdk=\"Microsoft.NET.Sdk\">\n\n");
         builder.Append("  <PropertyGroup>\n");
@@ -113,6 +123,8 @@ public static class BakedCatalogProjectBuilder
         builder.Append("  </PropertyGroup>\n\n");
         builder.Append("  <ItemGroup>\n");
         builder.Append("    <Compile Include=\"").Append(BakedCatalogFiles.CatalogSourceFileName).Append("\" />\n");
+        if (generation.ApiProxySource is not null)
+            builder.Append("    <Compile Include=\"").Append(BakedCatalogFiles.ApiProxySourceFileName).Append("\" />\n");
         builder.Append("  </ItemGroup>\n");
 
         if (references.Count > 0)

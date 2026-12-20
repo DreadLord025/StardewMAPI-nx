@@ -44,6 +44,29 @@ public sealed record BakingOptions
     /// <summary>Optional proxy factories emitted into <c>RegisterInterfaceProxies()</c>.</summary>
     public IReadOnlyList<BakedProxyRegistration> ProxyRegistrations { get; init; } = [];
 
+    /// <summary>
+    /// Whether <c>GetApi&lt;T&gt;</c> interface proxies are scanned from the mod entry DLLs (plus the no-JIT
+    /// <c>StardewModdingAPI.dll</c>) and generated into <c>GeneratedApiProxies.g.cs</c>. Defaults to <c>true</c>;
+    /// set to <c>false</c> to emit the catalog-only output even when mods call <c>GetApi&lt;T&gt;</c>.
+    /// </summary>
+    public bool EnableApiProxies { get; init; } = true;
+
+    /// <summary>
+    /// Directory containing the Stardew Valley game assemblies referenced by proxied interface signatures
+    /// (<c>Stardew Valley.dll</c>, <c>StardewValley.GameData.dll</c>, <c>MonoGame.Framework.dll</c>,
+    /// <c>xTile.dll</c>, <c>BmFont.dll</c>).
+    /// </summary>
+    public string? GameDirectory { get; init; }
+
+    /// <summary>Explicit path of <c>MonoGame.Framework.dll</c>; overrides the copy found in <see cref="GameDirectory"/>.</summary>
+    public string? MonoGameAssemblyPath { get; init; }
+
+    /// <summary>
+    /// Additional directories searched for contract assemblies shared between mods during proxy scanning.
+    /// When such an assembly declares a proxied interface it is also referenced by the emitted project.
+    /// </summary>
+    public IReadOnlyList<string> ProxySearchDirectories { get; init; } = [];
+
     /// <summary>The host (SD card) mods root used to derive each mod's <c>DirectoryPath</c> (for example <c>sdmc:/stardew/Mods</c>).</summary>
     public string HostModsPath { get; init; } = "sdmc:/stardew/Mods";
 

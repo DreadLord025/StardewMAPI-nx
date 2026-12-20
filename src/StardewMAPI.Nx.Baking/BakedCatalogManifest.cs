@@ -80,6 +80,10 @@ public sealed record BakedCatalogManifest
     [JsonPropertyName("patchPlanEntryCount")]
     public int PatchPlanEntryCount { get; init; }
 
+    /// <summary>The generated <c>GetApi&lt;T&gt;</c> interface proxy summary, or <c>null</c> when no proxies were generated.</summary>
+    [JsonPropertyName("apiProxies")]
+    public BakedCatalogApiProxySummary? ApiProxies { get; init; }
+
     /// <summary>The manifest-relative paths of the generated files, in write order.</summary>
     [JsonPropertyName("generatedFiles")]
     public IReadOnlyList<string> GeneratedFiles { get; init; } = [];

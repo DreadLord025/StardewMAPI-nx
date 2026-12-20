@@ -139,6 +139,9 @@ public sealed class CliTests
             (["generate", "--output", "out"], 2),
             (["generate", "--mods", "mods", "--output", "out", "--bogus"], 2),
             (["generate", "--mods", "mods", "--output", "out", "--smapi-dll"], 2),
+            (["generate", "--mods", "mods", "--output", "out", "--game-dir"], 2),
+            (["generate", "--mods", "mods", "--output", "out", "--monogame-dll"], 2),
+            (["generate", "--mods", "mods", "--output", "out", "--search-dir"], 2),
             (["help"], 0),
             (["--help"], 0),
             (["generate", "--help"], 0),
@@ -156,5 +159,68 @@ public sealed class CliTests
         int errorCode = await Program.RunAsync(["generate", "--mods", "mods"], new StringWriter(), usageErrorWriter);
         Assert.Equal(2, errorCode);
         Assert.Contains("error: generate requires --output <dir>.", usageErrorWriter.ToString());
+    }
+
+    [Fact]
+    public async Task Cli_Generate_NoApiProxies_SkipsProxyFiles()
+    {
+        using var temp = new TempDirectory("cli-no-proxies");
+        string modsRoot = BakingTestData.CreateSingleModRoot(temp, "fixture.consumer", "FixtureModConsumer.dll");
+        string output = temp.PathOf("out");
+        var stdout = new StringWriter();
+        var stderr = new StringWriter();
+
+        int exitCode = await Program.RunAsync(
+            [
+                "generate",
+                "--mods", modsRoot,
+                "--output", output,
+                "--smapi-dll", BakingTestData.StubSmapiPath,
+                "--no-api-proxies",
+            ],
+            stdout,
+            stderr);
+
+        Assert.Equal(0, exitCode);
+        Assert.Equal(string.Empty, stderr.ToString());
+        Assert.False(File.Exists(Path.Combine(output, "GeneratedApiProxies.g.cs")));
+        Assert.False(File.Exists(Path.Combine(output, "api-proxies.json")));
+        Assert.DoesNotContain("API proxies:", stdout.ToString());
+    }
+
+    [Fact]
+    public async Task Cli_Generate_ApiProxiesWithSearchDirectory_GeneratesProxyFilesAndSummary()
+    {
+        using var temp = new TempDirectory("cli-proxies");
+        string modsRoot = BakingTestData.CreateSingleModRoot(temp, "fixture.shared", "FixtureModSharedConsumer.dll");
+        string smapiDirectory = temp.CreateDirectory("smapi");
+        string smapiPath = Path.Combine(smapiDirectory, "StardewModdingAPI.dll");
+        File.Copy(BakingTestData.StubSmapiPath, smapiPath, overwrite: true);
+        string output = temp.PathOf("out");
+        var stdout = new StringWriter();
+        var stderr = new StringWriter();
+
+        int exitCode = await Program.RunAsync(
+            [
+                "generate",
+                "--mods", modsRoot,
+                "--output", output,
+                "--smapi-dll", smapiPath,
+                "--api-proxies",
+                "--search-dir", AppContext.BaseDirectory,
+            ],
+            stdout,
+            stderr);
+
+        Assert.Equal(0, exitCode);
+        Assert.Equal(string.Empty, stderr.ToString());
+        string summary = stdout.ToString();
+        Assert.Contains("API proxies: 1 interface, 1 request -> GeneratedApiProxies.g.cs", summary);
+        Assert.Contains("FixtureContracts.ISharedContractApi -> StardewMAPI.Nx.Baked.GeneratedApiProxy_FixtureContracts_ISharedContractApi (2 members)", summary);
+        Assert.True(File.Exists(Path.Combine(output, "GeneratedApiProxies.g.cs")));
+        Assert.True(File.Exists(Path.Combine(output, "api-proxies.json")));
+        string projectXml = File.ReadAllText(Path.Combine(output, "BakedMods.csproj"));
+        Assert.Contains("<Compile Include=\"GeneratedApiProxies.g.cs\" />", projectXml);
+        Assert.Contains("<Reference Include=\"FixtureContracts\">", projectXml);
     }
 }

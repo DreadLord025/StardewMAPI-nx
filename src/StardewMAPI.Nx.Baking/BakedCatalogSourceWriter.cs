@@ -8,6 +8,7 @@ namespace StardewMAPI.Nx.Baking;
 internal static class BakedCatalogFiles
 {
     public const string CatalogSourceFileName = "BakedModCatalog.g.cs";
+    public const string ApiProxySourceFileName = "GeneratedApiProxies.g.cs";
     public const string ManifestFileName = "baked-catalog.json";
     public const string PatchPlanFileName = "patch-plan.json";
 }
@@ -24,6 +25,7 @@ internal static class BakedCatalogSourceWriter
         bool enableProxyProvider,
         bool enableHarmonyPlanProvider,
         IReadOnlyList<(string InterfaceType, string ProxyType)> proxyRegistrations,
+        string? apiProxyRegistryTypeName,
         string? harmonyPlanJson)
     {
         var builder = new StringBuilder(4096);
@@ -81,7 +83,7 @@ internal static class BakedCatalogSourceWriter
             builder.Append("    /// <summary>Registers the build-time generated <c>GetApi&lt;T&gt;</c> interface proxy factories.</summary>\n");
             builder.Append("    public void RegisterInterfaceProxies()\n");
             builder.Append("    {\n");
-            if (proxyRegistrations.Count == 0)
+            if (proxyRegistrations.Count == 0 && apiProxyRegistryTypeName is null)
             {
                 builder.Append("        // No interface proxies were registered by the baker.\n");
             }
@@ -93,6 +95,11 @@ internal static class BakedCatalogSourceWriter
                     builder.Append("        global::StardewModdingAPI.Hosting.BakedApiProxyRegistry.Register(\n");
                     builder.Append("            typeof(").Append(interfaceType).Append("),\n");
                     builder.Append("            (instance, sourceModId, targetModId) => new ").Append(proxyType).Append("(instance, sourceModId, targetModId));\n");
+                }
+
+                if (apiProxyRegistryTypeName is not null)
+                {
+                    builder.Append("        new global::").Append(apiProxyRegistryTypeName).Append("().RegisterInterfaceProxies();\n");
                 }
             }
             builder.Append("    }\n");
