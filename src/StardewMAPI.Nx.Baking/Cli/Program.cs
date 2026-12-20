@@ -59,8 +59,10 @@ public static class Program
         string? gameDirectory = null;
         string? monoGameDll = null;
         string? jsonPath = null;
+        string? bootstrapClass = null;
         bool compile = false;
         bool enableApiProxies = true;
+        bool enableBootstrap = true;
 
         for (int i = 1; i < args.Length; i++)
         {
@@ -86,6 +88,18 @@ public static class Program
             if (arg == "--no-api-proxies")
             {
                 enableApiProxies = false;
+                continue;
+            }
+
+            if (arg == "--bootstrap")
+            {
+                enableBootstrap = true;
+                continue;
+            }
+
+            if (arg == "--no-bootstrap")
+            {
+                enableBootstrap = false;
                 continue;
             }
 
@@ -140,6 +154,12 @@ public static class Program
                     if (!TryReadValue(args, ref i, inlineValue, option, error, out string? classValue))
                         return ExitUsage;
                     catalogClass = classValue;
+                    break;
+
+                case "--bootstrap-class":
+                    if (!TryReadValue(args, ref i, inlineValue, option, error, out string? bootstrapClassValue))
+                        return ExitUsage;
+                    bootstrapClass = bootstrapClassValue;
                     break;
 
                 case "--project-name":
@@ -203,12 +223,14 @@ public static class Program
             AdditionalReferences = additionalReferences,
             Namespace = namespaceName ?? "StardewMAPI.Nx.Baked",
             CatalogClassName = catalogClass ?? "GeneratedBakedModCatalog",
+            BootstrapClassName = bootstrapClass ?? "BakedModBootstrap",
             ProjectName = projectName ?? "BakedMods",
             TargetFramework = targetFramework ?? "net8.0",
             HostModsPath = hostModsPath ?? "sdmc:/stardew/Mods",
             Configuration = configuration ?? "Release",
             Compile = compile,
             EnableApiProxies = enableApiProxies,
+            EnableBootstrap = enableBootstrap,
             GameDirectory = gameDirectory,
             MonoGameAssemblyPath = monoGameDll,
             ProxySearchDirectories = proxySearchDirectories,
@@ -354,6 +376,12 @@ public static class Program
                         $"  {proxy.Interface} -> {proxy.ProxyType} ({proxy.MemberCount} member{(proxy.MemberCount == 1 ? string.Empty : "s")})");
                 }
             }
+
+            if (manifest.Bootstrap is { } bootstrap)
+            {
+                output.WriteLine(
+                    $"Bootstrap: {bootstrap.EntryType}::{bootstrap.EntryPoint} -> {bootstrap.EntrySourceFile} (default_assembly = {bootstrap.DefaultAssembly})");
+            }
         }
 
         output.WriteLine("Files written:");
@@ -422,6 +450,9 @@ public static class Program
         writer.WriteLine("  --configuration <name>   Build configuration for --compile (default: Release).");
         writer.WriteLine("  --api-proxies            Scan mods and SMAPI for GetApi<T> calls and generate interface proxies (default).");
         writer.WriteLine("  --no-api-proxies         Disable GetApi<T> interface proxy generation.");
+        writer.WriteLine("  --bootstrap              Emit the executable bootstrap entry point (BakedModBootstrap.g.cs + embedded StardewMAPI.Nx.Host sources) and build the project as Exe (default).");
+        writer.WriteLine("  --no-bootstrap           Emit the catalog-only Library project without the bootstrap entry point.");
+        writer.WriteLine("  --bootstrap-class <name> Class name of the generated bootstrap entry point (default: BakedModBootstrap).");
         writer.WriteLine("  --game-dir <dir>         Stardew Valley game directory providing assembly references for generated proxies.");
         writer.WriteLine("  --monogame-dll <path>    Explicit MonoGame.Framework.dll path overriding the copy in --game-dir.");
         writer.WriteLine("  --search-dir <dir>       Additional directory searched for shared contract assemblies during proxy scanning (repeatable).");

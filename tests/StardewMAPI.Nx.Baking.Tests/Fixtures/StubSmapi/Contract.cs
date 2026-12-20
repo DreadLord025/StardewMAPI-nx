@@ -395,4 +395,65 @@ namespace StardewModdingAPI.Hosting
                 Factories.Clear();
         }
     }
+
+    // Mirror of the fork's Hosting/IPlatformHost.cs (without the optional
+    // MonoGame GamePadState/Rumble hooks, which are unused by the Switch host).
+    public interface IPlatformHost
+    {
+        string GamePath { get; }
+
+        string ContentPath { get; }
+
+        string InternalFilesPath { get; }
+
+        string DataPath { get; }
+
+        string LogDir { get; }
+
+        string ModsPath { get; }
+
+        string SavesPath { get; }
+
+        bool WriteToConsole => false;
+
+        bool ListenForConsoleInput => false;
+
+        Action<string>? LogSink => null;
+
+        void Exit(int exitCode)
+        {
+        }
+    }
+
+    // Mirror of the fork's Hosting/EmbeddedEntry.cs, with a recording hook so
+    // tests can verify the generated bootstrap's Main wiring without SMAPI/game.
+    public static class EmbeddedEntry
+    {
+        public static Action<IPlatformHost, IBakedModCatalog>? OnRun { get; set; }
+
+        public static int RunCount { get; private set; }
+
+        public static IPlatformHost? LastHost { get; private set; }
+
+        public static IBakedModCatalog? LastCatalog { get; private set; }
+
+        public static void Run(IPlatformHost host, IBakedModCatalog catalog)
+        {
+            ArgumentNullException.ThrowIfNull(host);
+            ArgumentNullException.ThrowIfNull(catalog);
+
+            LastHost = host;
+            LastCatalog = catalog;
+            RunCount++;
+            OnRun?.Invoke(host, catalog);
+        }
+
+        public static void Reset()
+        {
+            OnRun = null;
+            RunCount = 0;
+            LastHost = null;
+            LastCatalog = null;
+        }
+    }
 }

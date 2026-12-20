@@ -81,6 +81,19 @@ public static class BakedCatalogBuilder
                 }
             }
 
+            string? bootstrapSourcePath = null;
+            var hostSourcePaths = new List<string>();
+            foreach (BakedGeneratedSource bootstrapSource in generation.BootstrapSources)
+            {
+                string bootstrapPath = Path.Combine(outputDirectory, bootstrapSource.FileName);
+                File.WriteAllText(bootstrapPath, bootstrapSource.Content, Utf8NoBom);
+                filesWritten.Add(bootstrapPath);
+                if (string.Equals(bootstrapSource.FileName, BootstrapIntegration.EntrySourceFileName, StringComparison.Ordinal))
+                    bootstrapSourcePath = bootstrapPath;
+                else
+                    hostSourcePaths.Add(bootstrapPath);
+            }
+
             string projectPath = Path.Combine(outputDirectory, BakedCatalogProjectBuilder.GetProjectFileName(options));
             string projectText = BakedCatalogProjectBuilder.RenderProject(options, generation);
             File.WriteAllText(projectPath, projectText, Utf8NoBom);
@@ -111,6 +124,8 @@ public static class BakedCatalogBuilder
                 PatchPlanPath = patchPlanPath,
                 ApiProxySourcePath = apiProxySourcePath,
                 ApiProxyReportPath = apiProxyReportPath,
+                BootstrapSourcePath = bootstrapSourcePath,
+                HostSourcePaths = hostSourcePaths,
             };
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException)

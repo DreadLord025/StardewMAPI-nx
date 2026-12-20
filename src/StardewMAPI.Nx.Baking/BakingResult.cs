@@ -27,6 +27,11 @@ public sealed record BakedResolvedMod
     public bool IsContentPack => this.Spec.IsContentPack;
 }
 
+/// <summary>A generated C# source file emitted into the baking output directory.</summary>
+/// <param name="FileName">The file name relative to the output directory.</param>
+/// <param name="Content">The source text (UTF-8 without BOM, <c>\n</c> line endings).</param>
+public sealed record BakedGeneratedSource(string FileName, string Content);
+
 /// <summary>The in-memory result of <see cref="BakedModCatalogGenerator.Generate"/> (no files are written).</summary>
 public sealed record BakedCatalogGenerationResult
 {
@@ -56,6 +61,9 @@ public sealed record BakedCatalogGenerationResult
 
     /// <summary>The absolute paths of additional assembly references required by the generated proxies (game assemblies and interface-declaring contract assemblies).</summary>
     public IReadOnlyList<string> ApiProxyReferences { get; init; } = [];
+
+    /// <summary>The generated bootstrap sources (<c>BakedModBootstrap.g.cs</c> followed by the embedded host sources) in write order; empty when <see cref="BakingOptions.EnableBootstrap"/> is <c>false</c>.</summary>
+    public IReadOnlyList<BakedGeneratedSource> BootstrapSources { get; init; } = [];
 
     /// <summary>Whether any diagnostic has <see cref="BakingSeverity.Error"/> severity.</summary>
     public bool HasErrors => this.Diagnostics.Any(diagnostic => diagnostic.Severity == BakingSeverity.Error);
@@ -112,6 +120,12 @@ public sealed record BakingResult
 
     /// <summary>The absolute path of the generated proxy report (<c>api-proxies.json</c>), when written.</summary>
     public string? ApiProxyReportPath { get; init; }
+
+    /// <summary>The absolute path of the generated bootstrap entry point source (<c>BakedModBootstrap.g.cs</c>), when written.</summary>
+    public string? BootstrapSourcePath { get; init; }
+
+    /// <summary>The absolute paths of the embedded host source files written next to the catalog, in write order; empty when the bootstrap was not emitted.</summary>
+    public IReadOnlyList<string> HostSourcePaths { get; init; } = [];
 
     /// <summary>The compilation result when <see cref="BakingOptions.Compile"/> was set; otherwise <c>null</c>.</summary>
     public BakedCatalogCompileResult? Compile { get; init; }

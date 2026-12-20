@@ -26,7 +26,7 @@ public sealed class HarmonyPlanTests
         Assert.Equal("patch-plan.json", result.Manifest!.PatchPlanPath);
         Assert.Equal(2, result.Manifest.PatchPlanEntryCount);
         Assert.Equal(
-            ["BakedModCatalog.g.cs", "BakedMods.csproj", "patch-plan.json", "baked-catalog.json"],
+            ["BakedModCatalog.g.cs", "BakedModBootstrap.g.cs", "SwitchHostPaths.cs", "SwitchPlatformHost.cs", "SwitchHostBootstrap.cs", "BakedMods.csproj", "patch-plan.json", "baked-catalog.json"],
             result.Manifest.GeneratedFiles);
         Assert.NotNull(result.PatchPlanPath);
         Assert.True(File.Exists(result.PatchPlanPath));

@@ -27,7 +27,9 @@ public sealed class GeneratorTests
         Assert.Equal(BakedCatalogManifest.CurrentSchema, manifest.Schema);
         Assert.Equal("StardewMAPI.Nx.Baked", manifest.Namespace);
         Assert.Equal("GeneratedBakedModCatalog", manifest.CatalogClass);
-        Assert.Equal(["BakedModCatalog.g.cs", "BakedMods.csproj", "baked-catalog.json"], manifest.GeneratedFiles);
+        Assert.Equal(
+            ["BakedModCatalog.g.cs", "BakedModBootstrap.g.cs", "SwitchHostPaths.cs", "SwitchPlatformHost.cs", "SwitchHostBootstrap.cs", "BakedMods.csproj", "baked-catalog.json"],
+            manifest.GeneratedFiles);
         Assert.Null(manifest.PatchPlanPath);
         Assert.Equal(0, manifest.PatchPlanEntryCount);
         Assert.Equal(["z.core", "a.alpha", "b.pack"], manifest.Mods.Select(mod => mod.UniqueID).ToArray());

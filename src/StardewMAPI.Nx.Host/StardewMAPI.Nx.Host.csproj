@@ -1,0 +1,38 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Switch/AOT platform host for the no-JIT SMAPI embedded entry point. The
+       sources in this folder are also embedded into StardewMAPI.Nx.Baking and
+       emitted into the generated baked-catalog project (BakedMods.csproj), so
+       the generated assembly compiles them against the same SMAPI reference as
+       the catalog. This project exists to compile the same sources standalone
+       against the real no-JIT StardewModdingAPI.dll. -->
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <RootNamespace>StardewMAPI.Nx.Host</RootNamespace>
+    <AssemblyName>StardewMAPI.Nx.Host</AssemblyName>
+    <IsPackable>false</IsPackable>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <Deterministic>true</Deterministic>
+    <!-- No-JIT SMAPI 4.5.2 build (dotnet build ... -p:SMAPI_NO_JIT=true). Override with
+         -p:SmapiAssemblyPath=<path> or STARDEWMAPI_NX_SMAPI_DLL when it lives elsewhere. -->
+    <SmapiAssemblyPath Condition="'$(SmapiAssemblyPath)' == '' and '$(STARDEWMAPI_NX_SMAPI_DLL)' != ''">$(STARDEWMAPI_NX_SMAPI_DLL)</SmapiAssemblyPath>
+    <SmapiAssemblyPath Condition="'$(SmapiAssemblyPath)' == ''">$(MSBuildThisFileDirectory)..\..\external\Switch-Smapi\upstream\SMAPI\src\SMAPI\bin\Release\StardewModdingAPI.dll</SmapiAssemblyPath>
+  </PropertyGroup>
+
+  <Target Name="ValidateNoJitSmapiReference" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="!Exists('$(SmapiAssemblyPath)')"
+           Text="No-JIT StardewModdingAPI.dll was not found at '$(SmapiAssemblyPath)'. Build it with: dotnet build external/Switch-Smapi/upstream/SMAPI/src/SMAPI/SMAPI.csproj -c Release -p:GamePath=&quot;&lt;Stardew Valley&gt;&quot; -p:CopyToGameFolder=false -p:SMAPI_NO_JIT=true -t:Rebuild (or pass -p:SmapiAssemblyPath=&lt;path&gt;)." />
+  </Target>
+
+  <ItemGroup>
+    <Reference Include="StardewModdingAPI">
+      <HintPath>$(SmapiAssemblyPath)</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
+</Project>

@@ -30,4 +30,14 @@
     <None Remove="Cli\**" />
   </ItemGroup>
 
+  <!-- Embedded Switch/AOT host sources (single source of truth in
+       src/StardewMAPI.Nx.Host). BootstrapIntegration emits them verbatim into
+       the generated catalog directory so the generated project compiles them
+       against the same no-JIT SMAPI reference as the catalog. -->
+  <ItemGroup>
+    <EmbeddedResource Include="..\StardewMAPI.Nx.Host\SwitchHostPaths.cs" LogicalName="StardewMAPI.Nx.Baking.Host.SwitchHostPaths.cs" />
+    <EmbeddedResource Include="..\StardewMAPI.Nx.Host\SwitchPlatformHost.cs" LogicalName="StardewMAPI.Nx.Baking.Host.SwitchPlatformHost.cs" />
+    <EmbeddedResource Include="..\StardewMAPI.Nx.Host\SwitchHostBootstrap.cs" LogicalName="StardewMAPI.Nx.Baking.Host.SwitchHostBootstrap.cs" />
+  </ItemGroup>
+
 </Project>

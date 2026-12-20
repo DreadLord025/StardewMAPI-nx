@@ -54,7 +54,7 @@ public sealed class CliTests
         using JsonDocument report = JsonDocument.Parse(File.ReadAllText(jsonPath));
         JsonElement root = report.RootElement;
         Assert.True(root.GetProperty("success").GetBoolean());
-        Assert.Equal(4, root.GetProperty("filesWritten").GetArrayLength());
+        Assert.Equal(8, root.GetProperty("filesWritten").GetArrayLength());
         JsonElement manifest = root.GetProperty("manifest");
         Assert.Equal("stardewmapi-nx.baked-catalog/1", manifest.GetProperty("schema").GetString());
         Assert.Equal(3, manifest.GetProperty("mods").GetArrayLength());

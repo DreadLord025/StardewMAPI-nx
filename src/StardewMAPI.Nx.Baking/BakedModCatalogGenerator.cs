@@ -119,7 +119,14 @@ public static class BakedModCatalogGenerator
 
         cancellationToken.ThrowIfCancellationRequested();
 
-        // 6. Build the manifest and source text.
+        // 6. Emit the executable bootstrap entry point and embedded Switch host sources when enabled.
+        BootstrapStepResult bootstrapResult = BootstrapIntegration.Run(options, renderedNamespace!, renderedClassName!, diagnostics);
+        if (bootstrapResult.Failed || HasErrors(diagnostics))
+            return Failed(diagnostics);
+
+        cancellationToken.ThrowIfCancellationRequested();
+
+        // 7. Build the manifest and source text.
         string projectFileName = BakedCatalogProjectBuilder.GetProjectFileName(options);
         var generatedFiles = new List<string>
         {
@@ -131,11 +138,26 @@ public static class BakedModCatalogGenerator
             generatedFiles.Add(ApiProxyIntegration.ReportFileName);
         }
 
+        generatedFiles.AddRange(bootstrapResult.Sources.Select(source => source.FileName));
         generatedFiles.Add(projectFileName);
         bool hasPatchPlan = planResult.HasPlan && planResult.NormalizedJson is not null;
         if (hasPatchPlan)
             generatedFiles.Add(BakedCatalogFiles.PatchPlanFileName);
         generatedFiles.Add(BakedCatalogFiles.ManifestFileName);
+
+        BakedCatalogBootstrapRecord? bootstrapRecord = null;
+        if (bootstrapResult.Sources.Count > 0)
+        {
+            string entryType = $"{renderedNamespace!.Replace("@", string.Empty, StringComparison.Ordinal)}.{bootstrapResult.BootstrapClassName!.TrimStart('@')}";
+            bootstrapRecord = new BakedCatalogBootstrapRecord
+            {
+                EntryType = entryType,
+                EntryPoint = BootstrapIntegration.EntryPointName,
+                DefaultAssembly = "/" + options.ProjectName.Trim() + ".dll",
+                EntrySourceFile = BootstrapIntegration.EntrySourceFileName,
+                HostSources = BootstrapIntegration.HostSourceFileNames,
+            };
+        }
 
         var manifest = new BakedCatalogManifest
         {
@@ -146,6 +168,7 @@ public static class BakedModCatalogGenerator
             PatchPlanPath = hasPatchPlan ? BakedCatalogFiles.PatchPlanFileName : null,
             PatchPlanEntryCount = planResult.HasPlan ? planResult.EntryCount : 0,
             ApiProxies = proxyResult.Summary,
+            Bootstrap = bootstrapRecord,
             GeneratedFiles = generatedFiles,
         };
 
@@ -170,6 +193,7 @@ public static class BakedModCatalogGenerator
             ApiProxySource = proxyResult.Source,
             ApiProxyGeneration = proxyResult.Generation,
             ApiProxyReferences = proxyResult.References,
+            BootstrapSources = bootstrapResult.Sources,
         };
     }
 

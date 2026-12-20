@@ -70,6 +70,17 @@ public sealed record BakingOptions
     /// <summary>The host (SD card) mods root used to derive each mod's <c>DirectoryPath</c> (for example <c>sdmc:/stardew/Mods</c>).</summary>
     public string HostModsPath { get; init; } = "sdmc:/stardew/Mods";
 
+    /// <summary>
+    /// Whether to emit the executable bootstrap entry point (<c>BakedModBootstrap.g.cs</c> plus the embedded
+    /// <c>StardewMAPI.Nx.Host</c> sources) and build the generated project as an <c>Exe</c> entry assembly for
+    /// <c>mono_jit_exec</c> (<c>default_assembly = /&lt;ProjectName&gt;.dll</c>). Defaults to <c>true</c>; set to
+    /// <c>false</c> for the catalog-only <c>Library</c> output.
+    /// </summary>
+    public bool EnableBootstrap { get; init; } = true;
+
+    /// <summary>The class name of the generated bootstrap entry point (emitted in <see cref="Namespace"/>).</summary>
+    public string BootstrapClassName { get; init; } = "BakedModBootstrap";
+
     /// <summary>Whether <see cref="BakedCatalogBuilder.BuildAsync"/> invokes <c>dotnet build</c> on the emitted project.</summary>
     public bool Compile { get; init; }
 

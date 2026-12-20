@@ -17,17 +17,29 @@
 #      otherwise <bake>/patched-game is a passthrough copy (no Patcher apply);
 #   4. runs stardewmapi-nx-baking generate against the no-JIT SMAPI build to
 #      emit <bake>/catalog/{BakedModCatalog.g.cs,GeneratedApiProxies.g.cs,
-#      BakedMods.csproj,baked-catalog.json,BakedMods.dll} (+ api-proxies.json);
-#   5. copies the extra managed AOT inputs into <bake>/aot-inputs/:
-#      BakedMods.dll, the no-JIT SMAPI assemblies + runtime dependency closure,
-#      the AOT-safe 0Harmony facade (when found/built) and every managed mod DLL;
-#   6. writes <bake>/bake.json (stardewmapi-nx.bake/1) with mods, plan/apply
-#      counts, baking result, files with SHA-256 and the aotInputs list/count.
+#      BakedModBootstrap.g.cs,SwitchHostPaths.cs,SwitchPlatformHost.cs,
+#      SwitchHostBootstrap.cs,BakedMods.csproj,baked-catalog.json,BakedMods.dll}
+#      (+ api-proxies.json); BakedMods.dll is an Exe whose entry point
+#      BakedModBootstrap.Main runs EmbeddedEntry.Run(host, catalog);
+#   5. stages SMAPI's internal files into <bake>/smapi-internal/ (config.json,
+#      metadata.json, blacklist.json, i18n/*.json; copy to
+#      sdmc:/stardew/smapi-internal on the SD card) and records the bootstrap
+#      default_assembly (/BakedMods.dll) for stage_link.sh DEFAULT_ASSEMBLY;
+#   6. copies the extra managed AOT inputs into <bake>/aot-inputs/:
+#      BakedMods.dll (baked catalog + executable bootstrap), the no-JIT SMAPI
+#      assemblies + runtime dependency closure, the AOT-safe 0Harmony facade
+#      (when found/built) and every managed mod DLL;
+#   7. writes <bake>/bake.json (stardewmapi-nx.bake/1) with mods, plan/apply
+#      counts, baking result, bootstrap info, files with SHA-256 and the
+#      aotInputs list/count.
 #
 # The input game directory is never modified. <bake>/bake.json records
 # `aotGameDir`: the complete managed directory downstream AOT should use
 # (<bake>/patched-game when mod patches changed a game assembly, otherwise the
-# original resolved game directory).
+# original resolved game directory). For an NRO that loads baked mods, link
+# with DEFAULT_ASSEMBLY=<bake.json.bootstrap.defaultAssembly> (default
+# /BakedMods.dll) so the launcher runs BakedModBootstrap.Main instead of
+# Stardew Valley.dll's Program.Main.
 #
 # Outputs under <workdir>/build/bake/ (or --output-dir):
 #   patch-plan.json                    Patcher registry-shaped plan (or --patch-plan copy)
@@ -38,8 +50,13 @@
 #   patcher-apply.log                  Patcher apply stdout/stderr (only when Patcher apply ran)
 #   harmony-build.log                  dotnet build log of the 0Harmony facade (--build-harmony only)
 #   catalog/                           stardewmapi-nx-baking output (BakedModCatalog.g.cs,
-#                                      GeneratedApiProxies.g.cs, BakedMods.csproj, baked-catalog.json,
-#                                      api-proxies.json, bin/Release/net8.0/BakedMods.dll, ...)
+#                                      GeneratedApiProxies.g.cs, BakedModBootstrap.g.cs,
+#                                      SwitchHostPaths.cs, SwitchPlatformHost.cs,
+#                                      SwitchHostBootstrap.cs, BakedMods.csproj,
+#                                      baked-catalog.json, api-proxies.json,
+#                                      bin/Release/net8.0/BakedMods.dll, ...)
+#   smapi-internal/                    SMAPI core files to copy to sdmc:/stardew/smapi-internal
+#                                      (config.json, metadata.json, blacklist.json, i18n/*.json)
 #   baking-result.json                 BakingResult JSON (--json)
 #   baking.log                         baking CLI stdout/stderr
 #   mods.json                          mod discovery record
@@ -100,6 +117,15 @@ Options:
                           $STARDEWMAPI_NX_HARMONY_DLL, then <smapi-dir>/0Harmony.dll,
                           then external/Switch-Smapi/upstream/SMAPI/src/0Harmony/bin/Release/0Harmony.dll)
   --build-harmony         Build the 0Harmony facade with dotnet before baking
+  --smapi-internal-dir PATH
+                          Directory holding SMAPI's internal files to stage into
+                          <output-dir>/smapi-internal (config.json, optional
+                          metadata.json/blacklist.json, i18n/*.json). Default:
+                          <smapi-dir> (SMAPI.config.json -> config.json,
+                          SMAPI.metadata.json -> metadata.json,
+                          SMAPI.blacklist.json -> blacklist.json) with i18n from
+                          <smapi-dir>/i18n or external/Switch-Smapi/upstream/SMAPI/src/SMAPI/i18n
+                          (env: $STARDEWMAPI_NX_SMAPI_INTERNAL_DIR)
   --no-compile            Pass no --compile to the baking CLI (catalog sources
                           only; BakedMods.dll is not produced and is not added
                           to aot-inputs)
@@ -114,8 +140,17 @@ Options:
 Environment:
   STARDEWMAPI_NX_BAKING_DLL, STARDEWMAPI_NX_PATCHER_DLL,
   STARDEWMAPI_NX_SMAPI_DLL, STARDEWMAPI_NX_SMAPI_DIR,
-  STARDEWMAPI_NX_HARMONY_DLL, STARDEWMAPI_NX_BAKE_MONOGAME_DLL,
+  STARDEWMAPI_NX_HARMONY_DLL, STARDEWMAPI_NX_SMAPI_INTERNAL_DIR,
+  STARDEWMAPI_NX_BAKE_MONOGAME_DLL,
   STARDEWMAPI_NX_MONOGAME_DLL, DOTNET
+
+The baked catalog assembly (BakedMods.dll) is an executable bootstrap
+(BakedModBootstrap.Main -> StardewMAPI.Nx.Host.SwitchHostBootstrap.Run ->
+StardewModdingAPI.Hosting.EmbeddedEntry.Run(host, catalog)). Link the NRO with
+DEFAULT_ASSEMBLY=/BakedMods.dll (bake.json.bootstrap.defaultAssembly) so
+mono_jit_exec runs SMAPI's embedded SGameRunner instead of Stardew Valley.dll's
+Program.Main, and copy smapi-internal/ plus the mod data directories
+(sdmc:/stardew/Mods/<folder>) to the SD card.
 
 Build the CLIs once with:
   dotnet build src/StardewMAPI.Nx.Baking/Cli/StardewMAPI.Nx.Baking.Cli.csproj -c Release
@@ -148,6 +183,7 @@ OUTPUT_DIR=""
 BAKING_CLI=""
 PATCHER_CLI=""
 HARMONY_DLL_ARG=""
+SMAPI_INTERNAL_DIR_ARG="${STARDEWMAPI_NX_SMAPI_INTERNAL_DIR:-}"
 DOTNET_BIN="${DOTNET:-dotnet}"
 VERSION_ARG=""
 NO_COMPILE=0
@@ -222,6 +258,11 @@ while [[ $# -gt 0 ]]; do
             HARMONY_DLL_ARG="$2"; shift 2 ;;
         --harmony-dll=*)
             HARMONY_DLL_ARG="${1#*=}"; shift ;;
+        --smapi-internal-dir)
+            [[ $# -ge 2 ]] || die "--smapi-internal-dir requires a path"
+            SMAPI_INTERNAL_DIR_ARG="$2"; shift 2 ;;
+        --smapi-internal-dir=*)
+            SMAPI_INTERNAL_DIR_ARG="${1#*=}"; shift ;;
         --build-harmony)
             BUILD_HARMONY=1; shift ;;
         --no-compile)
@@ -380,6 +421,14 @@ if (( ${#SMAPI_MISSING_CORE[@]} > 0 )); then
 fi
 # Additional non-game SMAPI runtime dependencies shipped in the SMAPI bin folder.
 SMAPI_DEPENDENCY_DLLS=(Mono.Cecil.dll Mono.Cecil.Pdb.dll Pathoschild.Http.Client.dll TMXTile.dll Markdig.dll System.Net.Http.Formatting.dll Newtonsoft.Json.Bson.dll)
+
+# Optional explicit SMAPI internal files directory (--smapi-internal-dir).
+if [[ -n "$SMAPI_INTERNAL_DIR_ARG" ]]; then
+    SMAPI_INTERNAL_DIR_ARG="$(abspath "$SMAPI_INTERNAL_DIR_ARG")"
+    if [[ ! -d "$SMAPI_INTERNAL_DIR_ARG" ]]; then
+        missing_prereq "--smapi-internal-dir not found: $SMAPI_INTERNAL_DIR_ARG"
+    fi
+fi
 
 # Optional MonoGame reference override.
 MONOGAME_DLL="${MONOGAME_DLL:-${STARDEWMAPI_NX_BAKE_MONOGAME_DLL:-${STARDEWMAPI_NX_MONOGAME_DLL:-}}}"
@@ -1026,6 +1075,90 @@ PY
 }
 
 # --- Resolve version -------------------------------------------------------
+# --- SMAPI internal files staging -----------------------------------------
+SMAPI_INTERNAL_TSV_LINES=()
+SMAPI_INTERNAL_STATUS="missing"
+SMAPI_INTERNAL_I18N_SOURCE=""
+SMAPI_INTERNAL_CONFIG_SOURCE=""
+
+# Stage SMAPI's internal files (config.json, metadata.json, blacklist.json, i18n/*.json)
+# into <bake>/smapi-internal for copying to sdmc:/stardew/smapi-internal on the SD card.
+stage_smapi_internal() {
+    local dst="$OUTPUT_DIR/smapi-internal"
+    local config_src="" metadata_src="" blacklist_src="" i18n_src=""
+    if [[ -n "$SMAPI_INTERNAL_DIR_ARG" ]]; then
+        [[ -f "$SMAPI_INTERNAL_DIR_ARG/config.json" ]] && config_src="$SMAPI_INTERNAL_DIR_ARG/config.json"
+        [[ -f "$SMAPI_INTERNAL_DIR_ARG/metadata.json" ]] && metadata_src="$SMAPI_INTERNAL_DIR_ARG/metadata.json"
+        [[ -f "$SMAPI_INTERNAL_DIR_ARG/blacklist.json" ]] && blacklist_src="$SMAPI_INTERNAL_DIR_ARG/blacklist.json"
+        [[ -d "$SMAPI_INTERNAL_DIR_ARG/i18n" ]] && i18n_src="$SMAPI_INTERNAL_DIR_ARG/i18n"
+    else
+        [[ -f "$SMAPI_DIR/SMAPI.config.json" ]] && config_src="$SMAPI_DIR/SMAPI.config.json"
+        [[ -f "$SMAPI_DIR/SMAPI.metadata.json" ]] && metadata_src="$SMAPI_DIR/SMAPI.metadata.json"
+        [[ -f "$SMAPI_DIR/SMAPI.blacklist.json" ]] && blacklist_src="$SMAPI_DIR/SMAPI.blacklist.json"
+        if [[ -d "$SMAPI_DIR/i18n" ]]; then
+            i18n_src="$SMAPI_DIR/i18n"
+        elif [[ -d "$STARDEWMAPI_NX_REPO_ROOT/external/Switch-Smapi/upstream/SMAPI/src/SMAPI/i18n" ]]; then
+            i18n_src="$STARDEWMAPI_NX_REPO_ROOT/external/Switch-Smapi/upstream/SMAPI/src/SMAPI/i18n"
+        fi
+    fi
+
+    rm -rf "$dst"
+    mkdir -p "$dst"
+
+    local copied=0
+    local -a rels=(config.json metadata.json blacklist.json)
+    local -a srcs=("$config_src" "$metadata_src" "$blacklist_src")
+    local i rel src out bytes sha
+    for i in 0 1 2; do
+        rel="${rels[$i]}"
+        src="${srcs[$i]}"
+        if [[ -z "$src" || ! -f "$src" ]]; then
+            continue
+        fi
+        out="$dst/$rel"
+        cp -f "$src" "$out"
+        bytes="$(file_size "$out")"
+        sha="$(sha256 "$out")"
+        SMAPI_INTERNAL_TSV_LINES+=("$rel"$'\x1f'"$bytes"$'\x1f'"$sha"$'\x1f'"$src")
+        copied=$(( copied + 1 ))
+    done
+
+    if [[ -n "$i18n_src" && -d "$i18n_src" ]]; then
+        mkdir -p "$dst/i18n"
+        while IFS= read -r src; do
+            [[ -n "$src" ]] || continue
+            rel="i18n/$(basename "$src")"
+            out="$dst/$rel"
+            cp -f "$src" "$out"
+            bytes="$(file_size "$out")"
+            sha="$(sha256 "$out")"
+            SMAPI_INTERNAL_TSV_LINES+=("$rel"$'\x1f'"$bytes"$'\x1f'"$sha"$'\x1f'"$src")
+            copied=$(( copied + 1 ))
+        done < <(find "$i18n_src" -maxdepth 1 -type f -name '*.json' -print | LC_ALL=C sort)
+    fi
+
+    SMAPI_INTERNAL_STATUS="missing"
+    if (( copied > 0 )); then
+        SMAPI_INTERNAL_STATUS="partial"
+    fi
+    if [[ -n "$config_src" && -n "$i18n_src" ]]; then
+        SMAPI_INTERNAL_STATUS="staged"
+    fi
+    SMAPI_INTERNAL_I18N_SOURCE="$i18n_src"
+    SMAPI_INTERNAL_CONFIG_SOURCE="$config_src"
+
+    if [[ -z "$config_src" ]]; then
+        warn "SMAPI internal config.json source (SMAPI.config.json) not found; SMAPI will use SConfig.CreateNoJitDefaults() when sdmc:/stardew/smapi-internal/config.json is absent."
+    fi
+    if [[ -z "$i18n_src" ]]; then
+        warn "SMAPI core i18n translation source not found; SMAPI will warn at startup until smapi-internal/i18n is staged on the SD card."
+    fi
+    log "SMAPI internal staging: $dst ($copied file(s), status=$SMAPI_INTERNAL_STATUS -> copy to sdmc:/stardew/smapi-internal)"
+    if [[ -n "$i18n_src" ]]; then
+        log "  SMAPI i18n source: $i18n_src"
+    fi
+}
+
 if [[ -n "$VERSION_ARG" ]]; then
     VERSION_VALUE="$VERSION_ARG"
 else
@@ -1207,7 +1340,10 @@ if (( DRY_RUN )); then
     fi
     log "dry-run: would run baking generate:"
     print_cmd "${_bake_cmd[@]}"
-    log "dry-run: would collect AOT extra inputs in $OUTPUT_DIR/aot-inputs (BakedMods.dll[, SMAPI + dependencies, 0Harmony facade], ${#MOD_DLL_PATHS[@]} mod DLL(s))"
+    log "dry-run: would collect AOT extra inputs in $OUTPUT_DIR/aot-inputs (BakedMods.dll[ + SMAPI + dependencies, 0Harmony facade], ${#MOD_DLL_PATHS[@]} mod DLL(s))"
+    log "dry-run: baking emits BakedModBootstrap.g.cs + Switch host sources; BakedMods.dll is an Exe entry assembly (default_assembly = /BakedMods.dll)"
+    log "dry-run: would stage SMAPI internal files into $OUTPUT_DIR/smapi-internal (config.json, metadata.json, blacklist.json, i18n/*.json -> sdmc:/stardew/smapi-internal)"
+    log "dry-run: stage_link should set DEFAULT_ASSEMBLY=/BakedMods.dll (bake.json.bootstrap.defaultAssembly)"
     log "dry-run: would write $OUTPUT_DIR/bake.json; nothing was written"
     exit 0
 fi
@@ -1220,6 +1356,7 @@ rm -rf \
     "$OUTPUT_DIR/catalog" \
     "$OUTPUT_DIR/aot-inputs" \
     "$OUTPUT_DIR/patched-game" \
+    "$OUTPUT_DIR/smapi-internal" \
     "$OUTPUT_DIR/.stage_bake-tmp"
 rm -f \
     "$OUTPUT_DIR/patch-plan.json" \
@@ -1231,12 +1368,16 @@ rm -f \
     "$OUTPUT_DIR/baking.log" \
     "$OUTPUT_DIR/harmony-build.log" \
     "$OUTPUT_DIR/mods.json" \
+    "$OUTPUT_DIR/.stage_bake-smapi-internal.tsv" \
     "$OUTPUT_DIR/bake.json"
 mkdir -p "$OUTPUT_DIR"
 
 if ! run_mod_discovery "$OUTPUT_DIR/mods.json" >/dev/null; then
     die "mod discovery failed while writing $OUTPUT_DIR/mods.json"
 fi
+
+# Stage SMAPI's internal files for the SD card (sdmc:/stardew/smapi-internal).
+stage_smapi_internal
 
 # --- Harmony facade build (when requested) --------------------------------
 if (( BUILD_HARMONY )); then
@@ -1458,6 +1599,92 @@ else
     warn "Baking ran with --no-compile; BakedMods.dll is not built and will not be added to aot-inputs."
 fi
 
+# --- Bootstrap verification -------------------------------------------------
+BOOTSTRAP_ENABLED=0
+BOOTSTRAP_ENTRY_TYPE=""
+BOOTSTRAP_ENTRY_POINT=""
+BOOTSTRAP_DEFAULT_ASSEMBLY=""
+BOOTSTRAP_ENTRY_SOURCE_REL=""
+BOOTSTRAP_HOST_SOURCES_CSV=""
+if [[ -f "$CATALOG_DIR/BakedModBootstrap.g.cs" ]]; then
+    BOOTSTRAP_ENABLED=1
+    BOOTSTRAP_ENTRY_SOURCE_REL="catalog/BakedModBootstrap.g.cs"
+    _bootstrap_stats="$(python3 - "$CATALOG_DIR/baked-catalog.json" <<'PY'
+import json
+import sys
+
+path = sys.argv[1]
+bootstrap = None
+try:
+    with open(path, "r", encoding="utf-8-sig") as handle:
+        data = json.load(handle)
+    if isinstance(data, dict):
+        bootstrap = data.get("bootstrap")
+except Exception as exc:  # noqa: BLE001
+    sys.stderr.write("bootstrap manifest parse error: %s\n" % exc)
+if not isinstance(bootstrap, dict):
+    bootstrap = {}
+
+low = {str(k).lower(): v for k, v in bootstrap.items()}
+
+
+def get(name):
+    value = low.get(name.lower())
+    if value is None:
+        return ""
+    return str(value).replace("\n", " ").replace("\r", " ")
+
+
+host_sources = low.get("hostsources") or []
+if not isinstance(host_sources, list):
+    host_sources = []
+print("BOOTSTRAP_ENTRY_TYPE=%s" % get("entryType"))
+print("BOOTSTRAP_ENTRY_POINT=%s" % get("entryPoint"))
+print("BOOTSTRAP_DEFAULT_ASSEMBLY=%s" % get("defaultAssembly"))
+print("BOOTSTRAP_ENTRY_SOURCE=%s" % get("entrySourceFile"))
+print("BOOTSTRAP_HOST_SOURCES=%s" % ",".join(str(item) for item in host_sources))
+PY
+)"
+    while IFS='=' read -r _k _v; do
+        case "$_k" in
+            BOOTSTRAP_ENTRY_TYPE) BOOTSTRAP_ENTRY_TYPE="$_v" ;;
+            BOOTSTRAP_ENTRY_POINT) BOOTSTRAP_ENTRY_POINT="$_v" ;;
+            BOOTSTRAP_DEFAULT_ASSEMBLY) BOOTSTRAP_DEFAULT_ASSEMBLY="$_v" ;;
+            BOOTSTRAP_ENTRY_SOURCE)
+                if [[ -n "$_v" && -f "$CATALOG_DIR/$_v" ]]; then
+                    BOOTSTRAP_ENTRY_SOURCE_REL="catalog/$_v"
+                fi ;;
+            BOOTSTRAP_HOST_SOURCES) BOOTSTRAP_HOST_SOURCES_CSV="$_v" ;;
+        esac
+    done <<< "$_bootstrap_stats"
+    if [[ -z "$BOOTSTRAP_DEFAULT_ASSEMBLY" ]]; then
+        BOOTSTRAP_DEFAULT_ASSEMBLY="/BakedMods.dll"
+    fi
+    if [[ -n "$BOOTSTRAP_HOST_SOURCES_CSV" ]]; then
+        _old_ifs="$IFS"
+        IFS=','
+        read -r -a _bootstrap_host_sources <<< "$BOOTSTRAP_HOST_SOURCES_CSV"
+        IFS="$_old_ifs"
+        for _src in "${_bootstrap_host_sources[@]}"; do
+            [[ -n "$_src" ]] || continue
+            if [[ ! -f "$CATALOG_DIR/$_src" ]]; then
+                error "baking bootstrap host source missing: $CATALOG_DIR/$_src"
+                exit 1
+            fi
+        done
+    fi
+    if ! grep -q '"bootstrapSourcePath"' "$BAKING_RESULT"; then
+        error "baking-result.json does not record bootstrapSourcePath; the Baking CLI did not emit the bootstrap"
+        exit 1
+    fi
+    log "Baked bootstrap: ${BOOTSTRAP_ENTRY_TYPE:-BakedModBootstrap}::${BOOTSTRAP_ENTRY_POINT:-Main} default_assembly=$BOOTSTRAP_DEFAULT_ASSEMBLY hostSources=${BOOTSTRAP_HOST_SOURCES_CSV:-<none>}"
+fi
+if (( BOOTSTRAP_ENABLED == 0 )); then
+    error "baking did not emit the executable bootstrap ($CATALOG_DIR/BakedModBootstrap.g.cs); baked mods cannot run without it"
+    log "Rebuild the Baking CLI: dotnet build src/StardewMAPI.Nx.Baking/Cli/StardewMAPI.Nx.Baking.Cli.csproj -c Release (the bootstrap is emitted by default)."
+    exit 1
+fi
+
 # --- Step e: collect AOT extra inputs --------------------------------------
 AOT_INPUTS_DIR="$OUTPUT_DIR/aot-inputs"
 mkdir -p "$AOT_INPUTS_DIR"
@@ -1506,6 +1733,7 @@ aot_add_file() {
 
 if [[ -n "$BAKED_MODS_DLL" ]]; then
     aot_add_file "$BAKED_MODS_DLL" "baked-catalog" "baking"
+    log "BakedMods.dll is the executable bootstrap entry assembly (BakedModBootstrap.Main -> EmbeddedEntry.Run); link with DEFAULT_ASSEMBLY=$BOOTSTRAP_DEFAULT_ASSEMBLY"
 fi
 for _dep in "${SMAPI_CORE_DLLS[@]}"; do
     aot_add_file "$SMAPI_DIR/$_dep" "smapi" "smapi"
@@ -1599,6 +1827,19 @@ export BAKE_APPLY_LOG=""
 if (( APPLIER_RAN )); then export BAKE_APPLY_LOG="patcher-apply.log"; fi
 export BAKE_BAKING_MODE="$BAKING_MODE"
 export BAKE_BAKED_MODS_DLL="$BAKED_MODS_REL"
+export BAKE_BOOTSTRAP_ENABLED="$BOOTSTRAP_ENABLED"
+export BAKE_BOOTSTRAP_ENTRY_TYPE="$BOOTSTRAP_ENTRY_TYPE"
+export BAKE_BOOTSTRAP_ENTRY_POINT="$BOOTSTRAP_ENTRY_POINT"
+export BAKE_BOOTSTRAP_DEFAULT_ASSEMBLY="$BOOTSTRAP_DEFAULT_ASSEMBLY"
+export BAKE_BOOTSTRAP_ENTRY_SOURCE_REL="$BOOTSTRAP_ENTRY_SOURCE_REL"
+export BAKE_BOOTSTRAP_HOST_SOURCES="$BOOTSTRAP_HOST_SOURCES_CSV"
+export BAKE_SMAPI_INTERNAL_STATUS="$SMAPI_INTERNAL_STATUS"
+export BAKE_SMAPI_INTERNAL_CONFIG_SOURCE="$SMAPI_INTERNAL_CONFIG_SOURCE"
+export BAKE_SMAPI_INTERNAL_I18N_SOURCE="$SMAPI_INTERNAL_I18N_SOURCE"
+SMAPI_INTERNAL_TSV_TMP="$OUTPUT_DIR/.stage_bake-smapi-internal.tsv"
+: > "$SMAPI_INTERNAL_TSV_TMP"
+for _row in "${SMAPI_INTERNAL_TSV_LINES[@]}"; do printf '%s\n' "$_row" >> "$SMAPI_INTERNAL_TSV_TMP"; done
+export BAKE_SMAPI_INTERNAL_TSV="$SMAPI_INTERNAL_TSV_TMP"
 export BAKE_HARMONY_FOUND="0"
 export BAKE_HARMONY_PATH=""
 export BAKE_HARMONY_BUILT="$HARMONY_BUILT"
@@ -1909,6 +2150,44 @@ aot_inputs = {
     },
 }
 
+# bootstrap
+bootstrap_enabled = env("BAKE_BOOTSTRAP_ENABLED") == "1"
+bootstrap_host_sources = [item for item in env("BAKE_BOOTSTRAP_HOST_SOURCES").split(",") if item]
+smapi_internal_entries = []
+for parts in read_tsv(env("BAKE_SMAPI_INTERNAL_TSV"), "\x1f"):
+    if len(parts) < 4:
+        continue
+    rel_name, size, sha, source_path = parts[:4]
+    smapi_internal_entries.append({
+        "path": "smapi-internal/" + rel_name,
+        "bytes": as_int(size),
+        "sha256": sha,
+        "source": source_path,
+    })
+smapi_internal_exists = os.path.isdir(os.path.join(out_dir, "smapi-internal"))
+bootstrap = {
+    "enabled": bootstrap_enabled,
+    "entryType": opt(env("BAKE_BOOTSTRAP_ENTRY_TYPE")),
+    "entryPoint": opt(env("BAKE_BOOTSTRAP_ENTRY_POINT")),
+    "defaultAssembly": opt(env("BAKE_BOOTSTRAP_DEFAULT_ASSEMBLY")),
+    "entrySource": opt(env("BAKE_BOOTSTRAP_ENTRY_SOURCE_REL")),
+    "hostSources": ["catalog/" + name for name in bootstrap_host_sources],
+    "assembly": baked_dll_rel,
+    "aotInput": ("aot-inputs/" + os.path.basename(baked_dll_rel.replace("\\", "/"))) if baked_dll_rel else None,
+    "smapiInternal": {
+        "dir": "smapi-internal" if smapi_internal_exists else None,
+        "hostPath": "sdmc:/stardew/smapi-internal",
+        "status": env("BAKE_SMAPI_INTERNAL_STATUS", "missing"),
+        "configSource": opt(env("BAKE_SMAPI_INTERNAL_CONFIG_SOURCE")),
+        "i18nSource": opt(env("BAKE_SMAPI_INTERNAL_I18N_SOURCE")),
+        "fileCount": len(smapi_internal_entries),
+        "files": smapi_internal_entries,
+    },
+    "linkEnv": {
+        "DEFAULT_ASSEMBLY": opt(env("BAKE_BOOTSTRAP_DEFAULT_ASSEMBLY")),
+    } if bootstrap_enabled else None,
+}
+
 # output files with sha256 (aot-inputs and patched-game are summarized separately)
 files = []
 for root, dirs, names in os.walk(out_dir):
@@ -1957,10 +2236,11 @@ else:
         }
 
 notes = [
-    "Mods are baked by stardewmapi-nx-baking into catalog/ (BakedModCatalog.g.cs, GeneratedApiProxies.g.cs, BakedMods.csproj, baked-catalog.json, BakedMods.dll); BakedMods.dll references the no-JIT StardewModdingAPI 4.5.2 host.",
+    "Mods are baked by stardewmapi-nx-baking into catalog/ (BakedModCatalog.g.cs, GeneratedApiProxies.g.cs, BakedModBootstrap.g.cs, SwitchHostPaths.cs, SwitchPlatformHost.cs, SwitchHostBootstrap.cs, BakedMods.csproj, baked-catalog.json, BakedMods.dll); BakedMods.dll references the no-JIT StardewModdingAPI 4.5.2 host.",
+    "BakedMods.dll is an executable bootstrap (OutputType Exe): its entry point BakedModBootstrap.Main calls StardewMAPI.Nx.Host.SwitchHostBootstrap.Run, which builds the Switch IPlatformHost (sdmc:/stardew, Content, smapi-internal, home/.local/share/StardewValley, logs, Mods, Saves; WriteToConsole=false, LogSink=console) and calls StardewModdingAPI.Hosting.EmbeddedEntry.Run(host, catalog). Link with DEFAULT_ASSEMBLY=%s so mono_jit_exec runs the bootstrap instead of Stardew Valley.dll's Program.Main." % (env("BAKE_BOOTSTRAP_DEFAULT_ASSEMBLY") or "/BakedMods.dll"),
+    "smapi-internal/ holds SMAPI's internal files (config.json, metadata.json, blacklist.json, i18n/*.json) to copy to sdmc:/stardew/smapi-internal on the SD card; without config.json SMAPI uses SConfig.CreateNoJitDefaults(), and without i18n/ SMAPI logs a core-translation warning at startup.",
     "Patcher plan/apply covers static attribute prefix/postfix/finalizer patches only; dynamic Harmony calls, transpilers and unsupported patch shapes stay recorded in patch-plan.json as skipped/unsupported.",
-    "aot-inputs/ holds the extra managed assemblies for scripts/stage_aot.sh --extra-assemblies-dir (BakedMods.dll, no-JIT SMAPI + runtime dependency closure, 0Harmony facade when available and the managed mod DLLs); game assemblies are not copied (aotGameDir provides them).",
-    "The native launcher src/native/main.c does not call StardewModdingAPI.Hosting.EmbeddedEntry.Run(host, catalog) yet, so baked mods are AOT-compiled/registered but not loaded at runtime until the launcher or a GamePatcher pass wires the catalog entry point.",
+    "aot-inputs/ holds the extra managed assemblies for scripts/stage_aot.sh --extra-assemblies-dir (BakedMods.dll with the baked catalog and executable bootstrap, no-JIT SMAPI + runtime dependency closure, 0Harmony facade when available and the managed mod DLLs); game assemblies are not copied (aotGameDir provides them).",
     "Mod data files (manifest.json, assets/, i18n/) are not copied by this stage; BakedModCatalog DirectoryPath values point at host SD paths (default sdmc:/stardew/Mods/<folder>) that packaging must populate.",
 ]
 if env("BAKE_PATCHED_GAME_DIFFERS") == "1":
@@ -1970,7 +2250,9 @@ else:
 if env("BAKE_HARMONY_FOUND") != "1":
     notes.append("0Harmony facade DLL was not found; build it with `dotnet build external/Switch-Smapi/upstream/SMAPI/src/0Harmony/0Harmony.csproj -c Release` (or pass --build-harmony) before AOT for Harmony-using mods.")
 if env("BAKE_BAKING_MODE") == "generate-only":
-    notes.append("Baking ran with --no-compile: BakedMods.dll was not built and is absent from aot-inputs/.")
+    notes.append("Baking ran with --no-compile: BakedMods.dll (the executable bootstrap entry assembly) was not built and is absent from aot-inputs/.")
+if env("BAKE_SMAPI_INTERNAL_STATUS") != "staged":
+    notes.append("smapi-internal staging is '%s': copy smapi-internal/ to sdmc:/stardew/smapi-internal; missing config.json falls back to no-JIT defaults, missing i18n logs a warning." % env("BAKE_SMAPI_INTERNAL_STATUS", "missing"))
 
 manifest = {
     "schema": env("BAKE_SCHEMA"),
@@ -2000,6 +2282,8 @@ manifest = {
         "catalog": "catalog",
         "bakedCatalog": "catalog/baked-catalog.json",
         "bakedAssembly": baked_dll_rel,
+        "bootstrapSource": opt(env("BAKE_BOOTSTRAP_ENTRY_SOURCE_REL")),
+        "smapiInternal": "smapi-internal" if smapi_internal_exists else None,
         "aotInputs": "aot-inputs",
         "bakeManifest": "bake.json",
         "modsDiscovery": "mods.json",
@@ -2019,6 +2303,7 @@ manifest = {
     "patcherPlan": plan,
     "patchApplication": patch_application,
     "baking": baking,
+    "bootstrap": bootstrap,
     "aotInputs": aot_inputs,
     "files": files,
     "notes": notes,
@@ -2033,7 +2318,7 @@ with open(tmp_path, "r", encoding="utf-8") as handle:
     json.load(handle)
 PY
 mv "$OUTPUT_DIR/bake.json.tmp" "$OUTPUT_DIR/bake.json"
-rm -f "$AOT_TSV_TMP" "$AOT_SKIPPED_TMP" "$AOT_MISSING_TMP"
+rm -f "$AOT_TSV_TMP" "$AOT_SKIPPED_TMP" "$AOT_MISSING_TMP" "$SMAPI_INTERNAL_TSV_TMP"
 # Final validation of the manifest (defence in depth).
 validate_json_file "$OUTPUT_DIR/bake.json" "bake.json"
 
@@ -2042,10 +2327,13 @@ log "mods: $MOD_COUNT ($ASSEMBLY_MOD_COUNT assembly, $CONTENT_PACK_COUNT content
 log "patch plan: source=$PLAN_SOURCE entries=$PLAN_ENTRIES applied=$PLAN_APPLIED skipped=$PLAN_SKIPPED unsupported=$PLAN_UNSUPPORTED supportedNonDynamic=$PLAN_SUPPORTED dynamic=$PLAN_DYNAMIC"
 log "patch application: mode=$APPLY_MODE ran=$APPLIER_RAN patchedGameDiffers=$PATCHED_GAME_DIFFERS aotGameDir=$AOT_GAME_DIR"
 log "baking: mode=$BAKING_MODE catalog=$CATALOG_DIR${BAKED_MODS_REL:+ assembly=$BAKED_MODS_REL}"
+log "bootstrap: entry=${BOOTSTRAP_ENTRY_TYPE:-BakedModBootstrap}::${BOOTSTRAP_ENTRY_POINT:-Main} default_assembly=$BOOTSTRAP_DEFAULT_ASSEMBLY"
+log "smapi-internal: $OUTPUT_DIR/smapi-internal (status=$SMAPI_INTERNAL_STATUS) -> copy to sdmc:/stardew/smapi-internal"
 log "aot inputs: ${#AOT_TSV_LINES[@]} file(s) in $AOT_INPUTS_DIR ($(dir_byte_count "$AOT_INPUTS_DIR") B)"
 if (( PATCHED_GAME_DIFFERS )); then
     log "  next stage_aot: --extra-assemblies-dir $AOT_INPUTS_DIR --game-dir $AOT_GAME_DIR"
 else
     log "  next stage_aot: --extra-assemblies-dir $AOT_INPUTS_DIR"
 fi
+log "  next stage_link env: DEFAULT_ASSEMBLY=$BOOTSTRAP_DEFAULT_ASSEMBLY"
 log "manifest: $OUTPUT_DIR/bake.json"

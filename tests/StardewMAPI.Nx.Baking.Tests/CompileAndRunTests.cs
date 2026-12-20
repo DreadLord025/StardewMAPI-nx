@@ -41,7 +41,7 @@ public sealed class CompileAndRunTests
         Assert.Equal(0, result.Compile.ExitCode);
         Assert.NotNull(result.Compile.AssemblyPath);
         Assert.True(File.Exists(result.Compile.AssemblyPath));
-        Assert.Equal(4, result.FilesWritten.Count);
+        Assert.Equal(8, result.FilesWritten.Count);
         Assert.NotNull(result.ProjectPath);
         Assert.EndsWith("BakedModsCompileTest.csproj", result.ProjectPath, StringComparison.Ordinal);
         Assert.DoesNotContain(result.Diagnostics, diagnostic => diagnostic.Severity == BakingSeverity.Error);
@@ -141,7 +141,7 @@ public sealed class CompileAndRunTests
         Assert.Null(result.Compile.AssemblyPath);
         Assert.NotEmpty(result.Compile.Output);
         Assert.Contains(result.Diagnostics, diagnostic => diagnostic.Code == "COMPILE_FAILED" && diagnostic.Severity == BakingSeverity.Error);
-        Assert.Equal(3, result.FilesWritten.Count);
+        Assert.Equal(7, result.FilesWritten.Count);
         Assert.True(File.Exists(result.CatalogSourcePath));
         Assert.True(File.Exists(result.ProjectPath));
         Assert.True(File.Exists(result.ManifestPath));

@@ -50,6 +50,30 @@ public sealed record BakedCatalogModRecord
     public string? ContentPackFor { get; init; }
 }
 
+/// <summary>Executable bootstrap entry point information recorded in <c>baked-catalog.json</c> when the bootstrap was emitted.</summary>
+public sealed record BakedCatalogBootstrapRecord
+{
+    /// <summary>The full name of the generated bootstrap entry type (for example <c>StardewMAPI.Nx.Baked.BakedModBootstrap</c>).</summary>
+    [JsonPropertyName("entryType")]
+    public required string EntryType { get; init; }
+
+    /// <summary>The name of the generated entry point method (<c>Main</c>).</summary>
+    [JsonPropertyName("entryPoint")]
+    public required string EntryPoint { get; init; }
+
+    /// <summary>The <c>aot_config.ini</c> <c>default_assembly</c> value for the compiled catalog assembly (for example <c>/BakedMods.dll</c>).</summary>
+    [JsonPropertyName("defaultAssembly")]
+    public required string DefaultAssembly { get; init; }
+
+    /// <summary>The manifest-relative path of the generated bootstrap source file (<c>BakedModBootstrap.g.cs</c>).</summary>
+    [JsonPropertyName("entrySourceFile")]
+    public required string EntrySourceFile { get; init; }
+
+    /// <summary>The manifest-relative paths of the generated host source files compiled into the same assembly.</summary>
+    [JsonPropertyName("hostSources")]
+    public IReadOnlyList<string> HostSources { get; init; } = [];
+}
+
 /// <summary>The serializable manifest of generated baked-catalog files (<c>baked-catalog.json</c>).</summary>
 public sealed record BakedCatalogManifest
 {
@@ -83,6 +107,10 @@ public sealed record BakedCatalogManifest
     /// <summary>The generated <c>GetApi&lt;T&gt;</c> interface proxy summary, or <c>null</c> when no proxies were generated.</summary>
     [JsonPropertyName("apiProxies")]
     public BakedCatalogApiProxySummary? ApiProxies { get; init; }
+
+    /// <summary>The executable bootstrap entry point information, or <c>null</c> when <see cref="BakingOptions.EnableBootstrap"/> was <c>false</c>.</summary>
+    [JsonPropertyName("bootstrap")]
+    public BakedCatalogBootstrapRecord? Bootstrap { get; init; }
 
     /// <summary>The manifest-relative paths of the generated files, in write order.</summary>
     [JsonPropertyName("generatedFiles")]

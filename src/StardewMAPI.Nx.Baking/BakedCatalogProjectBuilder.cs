@@ -106,9 +106,10 @@ public static class BakedCatalogProjectBuilder
         }
 
         var builder = new StringBuilder();
+        bool emitBootstrap = generation.BootstrapSources.Count > 0;
         builder.Append("<Project Sdk=\"Microsoft.NET.Sdk\">\n\n");
         builder.Append("  <PropertyGroup>\n");
-        builder.Append("    <OutputType>Library</OutputType>\n");
+        builder.Append("    <OutputType>").Append(emitBootstrap ? "Exe" : "Library").Append("</OutputType>\n");
         builder.Append("    <TargetFramework>").Append(CSharpText.EscapeXml(options.TargetFramework.Trim())).Append("</TargetFramework>\n");
         builder.Append("    <LangVersion>latest</LangVersion>\n");
         builder.Append("    <Nullable>enable</Nullable>\n");
@@ -125,6 +126,8 @@ public static class BakedCatalogProjectBuilder
         builder.Append("    <Compile Include=\"").Append(BakedCatalogFiles.CatalogSourceFileName).Append("\" />\n");
         if (generation.ApiProxySource is not null)
             builder.Append("    <Compile Include=\"").Append(BakedCatalogFiles.ApiProxySourceFileName).Append("\" />\n");
+        foreach (BakedGeneratedSource bootstrapSource in generation.BootstrapSources)
+            builder.Append("    <Compile Include=\"").Append(CSharpText.EscapeXml(bootstrapSource.FileName)).Append("\" />\n");
         builder.Append("  </ItemGroup>\n");
 
         if (references.Count > 0)

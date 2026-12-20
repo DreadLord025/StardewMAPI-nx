@@ -40,7 +40,7 @@ public sealed class ApiProxyTests : IDisposable
         Assert.True(result.Success, string.Join("\n", result.Diagnostics));
         Assert.DoesNotContain(result.Diagnostics, diagnostic => diagnostic.Severity == BakingSeverity.Error);
         Assert.Equal(
-            ["BakedModCatalog.g.cs", "GeneratedApiProxies.g.cs", "api-proxies.json", "BakedMods.csproj", "baked-catalog.json"],
+            ["BakedModCatalog.g.cs", "GeneratedApiProxies.g.cs", "api-proxies.json", "BakedModBootstrap.g.cs", "SwitchHostPaths.cs", "SwitchPlatformHost.cs", "SwitchHostBootstrap.cs", "BakedMods.csproj", "baked-catalog.json"],
             result.FilesWritten.Select(path => Path.GetFileName(path)!).ToArray());
         Assert.NotNull(result.ApiProxySourcePath);
         Assert.NotNull(result.ApiProxyReportPath);
@@ -67,7 +67,7 @@ public sealed class ApiProxyTests : IDisposable
         BakedCatalogManifest? manifest = BakingJson.DeserializeManifest(File.ReadAllText(result.ManifestPath!));
         Assert.NotNull(manifest);
         Assert.Equal(
-            ["BakedModCatalog.g.cs", "GeneratedApiProxies.g.cs", "api-proxies.json", "BakedMods.csproj", "baked-catalog.json"],
+            ["BakedModCatalog.g.cs", "GeneratedApiProxies.g.cs", "api-proxies.json", "BakedModBootstrap.g.cs", "SwitchHostPaths.cs", "SwitchPlatformHost.cs", "SwitchHostBootstrap.cs", "BakedMods.csproj", "baked-catalog.json"],
             manifest!.GeneratedFiles);
 
         BakedCatalogApiProxySummary proxies = Assert.IsType<BakedCatalogApiProxySummary>(manifest.ApiProxies);
@@ -113,7 +113,7 @@ public sealed class ApiProxyTests : IDisposable
 
         Assert.True(result.Success, string.Join("\n", result.Diagnostics));
         Assert.Equal(
-            ["BakedModCatalog.g.cs", "BakedMods.csproj", "baked-catalog.json"],
+            ["BakedModCatalog.g.cs", "BakedModBootstrap.g.cs", "SwitchHostPaths.cs", "SwitchPlatformHost.cs", "SwitchHostBootstrap.cs", "BakedMods.csproj", "baked-catalog.json"],
             result.FilesWritten.Select(path => Path.GetFileName(path)!).ToArray());
         Assert.Null(result.ApiProxySourcePath);
         Assert.Null(result.ApiProxyReportPath);
