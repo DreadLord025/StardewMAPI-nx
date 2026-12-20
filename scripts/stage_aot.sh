@@ -34,8 +34,20 @@
 #   AOT_ASSEMBLIES   optional comma-separated root DLL file names (explicit
 #                    selection bypasses auto-filtering)
 #   AOT_EXCLUDE      optional comma-separated DLL file names to skip
-#   AOT_FLAGS        --aot= flags without outfile/tool-prefix
+#   AOT_FLAGS        --aot= flags without outfile/tool-prefix/trampoline pools
 #                    (default: full,static,direct-icalls,direct-pinvoke)
+#   AOT_TRAMPOLINES  specific-trampoline pool size (ntrampolines=<N>), emitted
+#                    into System.Private.CoreLib; default 65536 (mono default
+#                    4096 is exhausted by the Stardew reflection XNB content
+#                    load). Set to an empty string to omit the automatic
+#                    ntrampolines= option.
+#   AOT_TRAMPOLINE_OPTIONS  extra comma-separated mono --aot trampoline pool
+#                    sizes, e.g. nrgctx-trampolines=8192,nimt-trampolines=1024
+#                    (nrgctx-trampolines, nimt-trampolines, ngsharedvt-trampolines,
+#                    nftnptr-arg-trampolines, nrgctx-fetch-trampolines,
+#                    nunbox-arbitrary-trampolines; ntrampolines is accepted too and
+#                    overrides the default, but conflicts with an explicit
+#                    AOT_TRAMPOLINES value).
 #
 # Outputs:
 #   <workdir>/build/aot/inputs/*.dll
@@ -80,12 +92,21 @@ Options:
 
 Environment:
   MONO_NX_SDK, GAME_DIR, GAME_ASSEMBLIES, AOT_ASSEMBLIES, AOT_EXCLUDE, AOT_FLAGS,
-  AOT_TOOL_PREFIX (default: aarch64-none-elf-), MONO_AOT_CROSS, DOTNET
+  AOT_TOOL_PREFIX (default: aarch64-none-elf-), MONO_AOT_CROSS, DOTNET,
+  AOT_TRAMPOLINES (type 0 / MONO_AOT_TRAMP_SPECIFIC pool size -> ntrampolines=<N>;
+                  default 65536; set empty to omit it and use mono's default 4096),
+  AOT_TRAMPOLINE_OPTIONS (extra comma-separated pool sizes, e.g.
+                  nrgctx-trampolines=8192,nimt-trampolines=1024)
+
+Trampoline options may also be written directly in AOT_FLAGS (ntrampolines=...);
+they are validated here (positive integer 1..1048576, known pool name) because
+mono-aot-cross parses them with atoi() and would silently use 0 for bad values.
+Two explicit sources with different values for the same pool are an error.
 
 Exit status:
   0  success (or --dry-run)
-  1  invalid input, filter selection empty, AOT/ILLink failure, 0-compiled trap
-     or trimmed/RomFS validation error
+  1  invalid input (including invalid trampoline options), filter selection
+     empty, AOT/ILLink failure, 0-compiled trap or trimmed/RomFS validation error
   3  required toolchain/SDK/tools/assemblies are missing
 EOF
 }
@@ -220,8 +241,83 @@ export GAME_ASSEMBLIES="$SOURCE_DIR"
 # Validate AOT flags before doing any work. mono-aot-cross silently emits an
 # empty 0/0 object with `interp` when `full` is absent, and rejects direct-*
 # flags without `static`.
+#
+# Trampoline pools (mono --aot= options): mono-aot-cross accepts pool sizes as
+# --aot= tokens (ntrampolines=, nrgctx-trampolines=, nimt-trampolines=, ...)
+# and parses values with atoi(), so a typo such as ntrampolines=abc silently
+# becomes 0 and only fails at runtime ("Ran out of trampolines of type 0 ...
+# (limit 0)"). Every trampoline token is validated here before any work. The
+# specific-trampoline pool (MONO_AOT_TRAMP_SPECIFIC, type 0, emitted into
+# System.Private.CoreLib) defaults to 65536 instead of mono's 4096: the
+# Stardew 1.6.15 reflection-driven XNB content load exhausts 4096 after 8 Data
+# files, and 65536 is verified to pass the content load. Only CoreLib grows by
+# these pools (mono emits them only for the corlib AOT image).
+AOT_TRAMPOLINES_DEFAULT="65536"
+AOT_TRAMPOLINE_MAX="1048576"
+AOT_TRAMPOLINE_ALLOWED_KEYS="ntrampolines nrgctx-trampolines nimt-trampolines ngsharedvt-trampolines nftnptr-arg-trampolines nrgctx-fetch-trampolines nunbox-arbitrary-trampolines"
+declare -a AOT_TRAMPOLINE_CANONICAL_KEYS=(
+    ntrampolines
+    nrgctx-trampolines
+    nimt-trampolines
+    ngsharedvt-trampolines
+    nftnptr-arg-trampolines
+    nrgctx-fetch-trampolines
+    nunbox-arbitrary-trampolines
+)
+declare -A TRAMP_OPTS=() TRAMP_OPT_SOURCE=() FLAG_TRAMP_OPTS=()
+TRAMP_PARSE_KEY=""
+TRAMP_PARSE_VALUE=""
+
+is_trampoline_option_key() {
+    case "${1:-}" in
+        ntrampolines|nrgctx-trampolines|nimt-trampolines|ngsharedvt-trampolines|nftnptr-arg-trampolines|nrgctx-fetch-trampolines|nunbox-arbitrary-trampolines) return 0 ;;
+    esac
+    return 1
+}
+
+# Validate one trampoline "<key>=<value>" token; sets TRAMP_PARSE_KEY/VALUE.
+parse_trampoline_option() {
+    local _spec="$1" _origin="$2" _key _value
+    if [[ "$_spec" != *=* ]]; then
+        die "$_origin: malformed trampoline option '$_spec' (expected <name>=<positive integer>; allowed: ${AOT_TRAMPOLINE_ALLOWED_KEYS// /, })"
+    fi
+    _key="$(trim "${_spec%%=*}")"
+    _value="$(trim "${_spec#*=}")"
+    if ! is_trampoline_option_key "$_key"; then
+        die "$_origin: unknown trampoline option '$_key' (allowed: ${AOT_TRAMPOLINE_ALLOWED_KEYS// /, }); pass non-trampoline mono-aot-cross options via AOT_FLAGS"
+    fi
+    if ! [[ "$_value" =~ ^[0-9]+$ ]]; then
+        die "$_origin: invalid value '$_value' for $_key (expected a positive integer; mono-aot-cross uses atoi() and would silently treat it as 0)"
+    fi
+    _value=$((10#$_value))
+    if (( _value < 1 || _value > AOT_TRAMPOLINE_MAX )); then
+        die "$_origin: $_key=$_value is out of range (allowed 1..$AOT_TRAMPOLINE_MAX)"
+    fi
+    TRAMP_PARSE_KEY="$_key"
+    TRAMP_PARSE_VALUE="$_value"
+}
+
+# Record a validated pool size. The built-in default can be overridden by any
+# explicit setting; two explicit sources with different values are an error.
+record_trampoline_option() {
+    local _key="$1" _value="$2" _origin="$3"
+    if [[ -n "${TRAMP_OPTS[$_key]:-}" && "${TRAMP_OPTS[$_key]}" != "$_value" ]]; then
+        if [[ "${TRAMP_OPT_SOURCE[$_key]}" == "default" ]]; then
+            TRAMP_OPTS["$_key"]="$_value"
+            TRAMP_OPT_SOURCE["$_key"]="$_origin"
+            return 0
+        fi
+        die "conflicting $_key values: ${TRAMP_OPTS[$_key]} (from ${TRAMP_OPT_SOURCE[$_key]}) vs $_value (from $_origin); set it in only one place"
+    fi
+    if [[ -z "${TRAMP_OPTS[$_key]:-}" || "${TRAMP_OPT_SOURCE[$_key]}" == "default" ]]; then
+        TRAMP_OPTS["$_key"]="$_value"
+        TRAMP_OPT_SOURCE["$_key"]="$_origin"
+    fi
+}
+
 AOT_FLAGS="${AOT_FLAGS:-full,static,direct-icalls,direct-pinvoke}"
 declare -a AOT_FLAG_TOKENS=()
+declare -a AOT_BASE_FLAG_TOKENS=()
 FLAG_FULL=0
 FLAG_STATIC=0
 FLAG_INTERP=0
@@ -233,12 +329,24 @@ for _token in "${_raw_flag_tokens[@]}"; do
     [[ -n "$_token" ]] || continue
     AOT_FLAG_TOKENS+=("$_token")
     case "$_token" in
+        nopagetrampolines)
+            : # pass-through mono option, not a pool-size option
+            ;;
+        *trampoline*)
+            parse_trampoline_option "$_token" "AOT_FLAGS"
+            if [[ -n "${FLAG_TRAMP_OPTS[${TRAMP_PARSE_KEY}]:-}" && "${FLAG_TRAMP_OPTS[${TRAMP_PARSE_KEY}]}" != "${TRAMP_PARSE_VALUE}" ]]; then
+                die "AOT_FLAGS: conflicting ${TRAMP_PARSE_KEY} values (${FLAG_TRAMP_OPTS[${TRAMP_PARSE_KEY}]} vs ${TRAMP_PARSE_VALUE})"
+            fi
+            FLAG_TRAMP_OPTS["$TRAMP_PARSE_KEY"]="$TRAMP_PARSE_VALUE"
+            continue
+            ;;
         full) FLAG_FULL=1 ;;
         static) FLAG_STATIC=1 ;;
         interp) FLAG_INTERP=1 ;;
         direct-icalls) FLAG_DIRECT_ICALLS=1 ;;
         direct-pinvoke|direct-pinvokes) FLAG_DIRECT_PINVOKE=1 ;;
     esac
+    AOT_BASE_FLAG_TOKENS+=("$_token")
 done
 if (( FLAG_INTERP == 1 && FLAG_FULL == 0 )); then
     die "AOT_FLAGS='${AOT_FLAGS}' contains 'interp' without 'full': mono-aot-cross silently compiles 0/0 methods and emits an empty stub object. Add 'full' or remove 'interp' (default: full,static,direct-icalls,direct-pinvoke)."
@@ -257,6 +365,67 @@ for _token in "${AOT_FLAG_TOKENS[@]}"; do
         AOT_FLAGS_NORMALIZED="${AOT_FLAGS_NORMALIZED},${_token}"
     fi
 done
+
+# Merge trampoline pools: explicit AOT_FLAGS tokens first, then AOT_TRAMPOLINES
+# (default 65536, or empty/disabled), then AOT_TRAMPOLINE_OPTIONS.
+for _key in "${!FLAG_TRAMP_OPTS[@]}"; do
+    TRAMP_OPTS["$_key"]="${FLAG_TRAMP_OPTS[$_key]}"
+    TRAMP_OPT_SOURCE["$_key"]="AOT_FLAGS"
+done
+AOT_TRAMPOLINES_ENV_SET=0
+if [[ -n "${AOT_TRAMPOLINES+x}" ]]; then
+    AOT_TRAMPOLINES_ENV_SET=1
+    _tramp_specific="$(trim "$AOT_TRAMPOLINES")"
+    if [[ -n "$_tramp_specific" ]]; then
+        parse_trampoline_option "ntrampolines=${_tramp_specific}" "AOT_TRAMPOLINES"
+        record_trampoline_option "$TRAMP_PARSE_KEY" "$TRAMP_PARSE_VALUE" "AOT_TRAMPOLINES"
+    fi
+else
+    if [[ -z "${TRAMP_OPTS[ntrampolines]:-}" ]]; then
+        TRAMP_OPTS["ntrampolines"]="$AOT_TRAMPOLINES_DEFAULT"
+        TRAMP_OPT_SOURCE["ntrampolines"]="default"
+    fi
+fi
+if [[ -n "${AOT_TRAMPOLINE_OPTIONS:-}" ]]; then
+    IFS=',' read -r -a _raw_tramp_opts <<< "$AOT_TRAMPOLINE_OPTIONS"
+    for _token in "${_raw_tramp_opts[@]}"; do
+        _token="$(trim "$_token")"
+        [[ -n "$_token" ]] || continue
+        parse_trampoline_option "$_token" "AOT_TRAMPOLINE_OPTIONS"
+        record_trampoline_option "$TRAMP_PARSE_KEY" "$TRAMP_PARSE_VALUE" "AOT_TRAMPOLINE_OPTIONS"
+    done
+fi
+AOT_BASE_FLAGS_NORMALIZED=""
+for _token in "${AOT_BASE_FLAG_TOKENS[@]}"; do
+    if [[ -z "$AOT_BASE_FLAGS_NORMALIZED" ]]; then
+        AOT_BASE_FLAGS_NORMALIZED="$_token"
+    else
+        AOT_BASE_FLAGS_NORMALIZED="${AOT_BASE_FLAGS_NORMALIZED},${_token}"
+    fi
+done
+AOT_TRAMPOLINE_EFFECTIVE=""
+AOT_TRAMPOLINE_ROWS=""
+TRAMP_SUMMARY=""
+for _key in "${AOT_TRAMPOLINE_CANONICAL_KEYS[@]}"; do
+    if [[ -n "${TRAMP_OPTS[$_key]:-}" ]]; then
+        _opt="${_key}=${TRAMP_OPTS[$_key]}"
+        _src="${TRAMP_OPT_SOURCE[$_key]}"
+        AOT_TRAMPOLINE_EFFECTIVE="${AOT_TRAMPOLINE_EFFECTIVE:+$AOT_TRAMPOLINE_EFFECTIVE,}$_opt"
+        AOT_TRAMPOLINE_ROWS="${AOT_TRAMPOLINE_ROWS}${_key}"$'\t'"${TRAMP_OPTS[$_key]}"$'\t'"${_src}"$'\n'
+        if [[ -z "$TRAMP_SUMMARY" ]]; then
+            TRAMP_SUMMARY="${_opt} [${_src}]"
+        else
+            TRAMP_SUMMARY="${TRAMP_SUMMARY}; ${_opt} [${_src}]"
+        fi
+    fi
+done
+if [[ -z "$TRAMP_SUMMARY" ]]; then
+    TRAMP_SUMMARY="none (mono defaults)"
+fi
+AOT_EFFECTIVE_FLAGS="${AOT_BASE_FLAGS_NORMALIZED}"
+if [[ -n "$AOT_TRAMPOLINE_EFFECTIVE" ]]; then
+    AOT_EFFECTIVE_FLAGS="${AOT_EFFECTIVE_FLAGS:+$AOT_EFFECTIVE_FLAGS,}$AOT_TRAMPOLINE_EFFECTIVE"
+fi
 
 SDK_DIR="$(mono_nx_sdk_for "$WORKDIR" "$SDK_ARG")"
 SDK_DIR="$(abspath "$SDK_DIR")"
@@ -726,6 +895,8 @@ log "Input filter: ${#ALL_DLLS[@]} DLL(s) scanned, ${#SELECTED[@]} selected, ski
 log "Selected roots (${#SELECTED[@]}): ${SELECTED[*]}"
 log "AOT stage: $AOT_DIR"
 log "AOT flags: $AOT_FLAGS"
+log "AOT trampoline pools (--aot): $TRAMP_SUMMARY"
+log "AOT flags effective: $AOT_EFFECTIVE_FLAGS"
 log "BCL search paths: CoreLib=$MONO_DLL_DIR framework=$RUNTIME_DLL_DIR"
 
 if (( DRY_RUN )); then
@@ -745,7 +916,7 @@ if (( DRY_RUN )); then
     printf '  '
     printf '%q ' "${illink_cmd[@]}"
     printf '\n'
-    log "dry-run: then mono-aot-cross --path=${TRIMMED_DIR} --path=${MONO_DLL_DIR} --path=${RUNTIME_DLL_DIR} --aot=${AOT_FLAGS},outfile=<obj>.pending,tool-prefix=${AOT_TOOL_PREFIX} <trimmed-dll> for every trimmed DLL ($CORELIB_NAME first)"
+    log "dry-run: then mono-aot-cross --path=${TRIMMED_DIR} --path=${MONO_DLL_DIR} --path=${RUNTIME_DLL_DIR} --aot=${AOT_EFFECTIVE_FLAGS},outfile=<obj>.pending,tool-prefix=${AOT_TOOL_PREFIX} <trimmed-dll> for every trimmed DLL ($CORELIB_NAME first)"
     log "dry-run: skipped details would be written to $AOT_LOG_DIR/input-filter.log and aot-manifest.json (skipped non-managed=${#SKIP_NONMANAGED[@]}, runtime=${#SKIP_RUNTIME[@]}, default-excluded=${#SKIP_DEFAULT[@]}, user-excluded=${#SKIP_USER[@]})"
     exit 0
 fi
@@ -938,7 +1109,7 @@ for _base in "${ORDERED_MODULES[@]}"; do
     aot_cmd=(
         "$MONO_AOT_CROSS"
         "${PATH_FLAGS[@]}"
-        "--aot=${AOT_FLAGS},outfile=${_pending},tool-prefix=${AOT_TOOL_PREFIX}"
+        "--aot=${AOT_EFFECTIVE_FLAGS},outfile=${_pending},tool-prefix=${AOT_TOOL_PREFIX}"
         "$_dll"
     )
     _ta0="$(_now_ms)"
@@ -982,7 +1153,7 @@ for _base in "${ORDERED_MODULES[@]}"; do
         _total=0
     fi
     if (( _compiled == 0 && _trim_body > 0 )); then
-        error "mono-aot-cross compiled ${_compiled}/${_total} methods for $_base although the trimmed DLL has ${_trim_body} method bodies (0/0 empty-object trap; check AOT_FLAGS=${AOT_FLAGS}: 'full' is required and 'interp' without 'full' compiles 0/0) (log: $_log)"
+        error "mono-aot-cross compiled ${_compiled}/${_total} methods for $_base although the trimmed DLL has ${_trim_body} method bodies (0/0 empty-object trap; check AOT flags '${AOT_EFFECTIVE_FLAGS}': 'full' is required and 'interp' without 'full' compiles 0/0) (log: $_log)"
         tail -n 20 "$_log" >&2 || true
         exit 1
     fi
@@ -1206,8 +1377,16 @@ export M_GENERATED_AT="$(utc_now)"
 export M_SDK="$SDK_DIR"
 export M_SOURCE_DIR="$SOURCE_DIR"
 export M_INPUT_MODE="$INPUT_MODE"
-export M_AOT_FLAGS="$AOT_FLAGS"
+export M_AOT_FLAGS="$AOT_EFFECTIVE_FLAGS"
+export M_AOT_FLAGS_RAW="$AOT_FLAGS"
 export M_FLAGS_LIST="$AOT_FLAGS_NORMALIZED"
+export M_TRAMP_OPTIONS="$AOT_TRAMPOLINE_EFFECTIVE"
+export M_TRAMP_ROWS="$AOT_TRAMPOLINE_ROWS"
+export M_TRAMP_DEFAULT="$AOT_TRAMPOLINES_DEFAULT"
+export M_TRAMP_MAX="$AOT_TRAMPOLINE_MAX"
+export M_TRAMP_ENV_AOT_TRAMPOLINES_SET="$AOT_TRAMPOLINES_ENV_SET"
+export M_TRAMP_ENV_AOT_TRAMPOLINES="${AOT_TRAMPOLINES-}"
+export M_TRAMP_ENV_AOT_TRAMPOLINE_OPTIONS="${AOT_TRAMPOLINE_OPTIONS:-}"
 export M_FLAG_FULL="$FLAG_FULL"
 export M_FLAG_STATIC="$FLAG_STATIC"
 export M_FLAG_DIRECT_ICALLS="$FLAG_DIRECT_ICALLS"
@@ -1424,14 +1603,53 @@ paths = {
 }
 
 flag_list = [item for item in env("M_FLAGS_LIST").split(",") if item]
+effective_flag_list = [item for item in env("M_AOT_FLAGS").split(",") if item]
 flags = {
-    "raw": env("M_AOT_FLAGS"),
+    "raw": env("M_AOT_FLAGS_RAW"),
     "list": flag_list,
+    "effective": env("M_AOT_FLAGS"),
+    "effectiveList": effective_flag_list,
     "full": env("M_FLAG_FULL") == "1",
     "static": env("M_FLAG_STATIC") == "1",
     "directIcalls": env("M_FLAG_DIRECT_ICALLS") == "1",
     "directPinvoke": env("M_FLAG_DIRECT_PINVOKE") == "1",
     "interp": env("M_FLAG_INTERP") == "1",
+}
+
+mono_trampoline_defaults = {
+    "ntrampolines": 4096,
+    "nrgctx-trampolines": 4096,
+    "nimt-trampolines": 512,
+    "ngsharedvt-trampolines": 512,
+    "nftnptr-arg-trampolines": 128,
+    "nrgctx-fetch-trampolines": 128,
+    "nunbox-arbitrary-trampolines": 256,
+}
+tramp_pools = {}
+tramp_sources = {}
+for row in env("M_TRAMP_ROWS").splitlines():
+    if not row:
+        continue
+    row_key, row_value, row_source = row.split("\t")
+    tramp_pools[row_key] = int(row_value)
+    tramp_sources[row_key] = row_source
+trampolines = {
+    "options": [item for item in env("M_TRAMP_OPTIONS").split(",") if item],
+    "poolSizes": tramp_pools,
+    "poolSources": tramp_sources,
+    "monoDefaults": mono_trampoline_defaults,
+    "cliDefaultSpecificTrampolines": as_int(env("M_TRAMP_DEFAULT")),
+    "maxPoolSize": as_int(env("M_TRAMP_MAX")),
+    "env": {
+        "AOT_TRAMPOLINES": {
+            "set": env("M_TRAMP_ENV_AOT_TRAMPOLINES_SET") == "1",
+            "value": env("M_TRAMP_ENV_AOT_TRAMPOLINES") if env("M_TRAMP_ENV_AOT_TRAMPOLINES_SET") == "1" else None,
+        },
+        "AOT_TRAMPOLINE_OPTIONS": {
+            "set": env("M_TRAMP_ENV_AOT_TRAMPOLINE_OPTIONS") != "",
+            "value": opt(env("M_TRAMP_ENV_AOT_TRAMPOLINE_OPTIONS")),
+        },
+    },
 }
 
 aot_ok = sum(1 for item in inputs if item["status"] == "ok")
@@ -1473,6 +1691,12 @@ notes = [
     "Runtime blockers (Reflection.Emit/LocalMultiplayer, MonoGame FuncLoader, XmlSerializer dynamic mode, Newtonsoft Expression.Compile, DeepCloner, ...) are unchanged by this AOT stage.",
     "TODO: confirm the launcher registration macro and RomFS layout against src/native before hardware testing.",
 ]
+if tramp_pools:
+    tramp_note = "mono-aot-cross trampoline pools: " + ", ".join(
+        "%s=%d (%s)" % (key, tramp_pools[key], tramp_sources[key])
+        for key in tramp_pools
+    ) + ". Pools are emitted into the corlib AOT image (System.Private.CoreLib) only; ntrampolines costs ~28 B .text and ~124 B object per trampoline (65536 vs mono's 4096: +1.72 MB .text, +7.62 MB objects)."
+    notes.insert(0, tramp_note)
 
 manifest = {
     "schema": env("M_SCHEMA"),
@@ -1483,7 +1707,9 @@ manifest = {
     "inputMode": env("M_INPUT_MODE"),
     "inputsDir": "inputs",
     "aotFlags": env("M_AOT_FLAGS"),
+    "aotFlagsRaw": env("M_AOT_FLAGS_RAW"),
     "flags": flags,
+    "trampolines": trampolines,
     "toolPrefix": env("M_TOOL_PREFIX"),
     "tools": tools,
     "paths": paths,
