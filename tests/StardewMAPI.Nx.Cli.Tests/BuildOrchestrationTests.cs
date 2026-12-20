@@ -112,10 +112,13 @@ public sealed class BuildOrchestrationTests
         Assert.Contains("--clean", bake.Arguments);
         Assert.Equal(h.SmapiDir, ArgAfter(bake.Arguments, "--smapi-dir"));
         Assert.Equal(h.MonogameDll, ArgAfter(bake.Arguments, "--monogame-dll"));
+        Assert.Contains("--minimal-aot-inputs", bake.Arguments);
 
         var aot = h.Scripts.Find("aot")!;
         Assert.Equal(Path.Combine(h.Workdir, "build", "patch", "game", "managed"), ArgAfter(aot.Arguments, "--game-dir"));
         Assert.Equal(Path.Combine(h.Workdir, "build", "bake", "aot-inputs"), ArgAfter(aot.Arguments, "--extra-assemblies-dir"));
+        Assert.Equal(h.GamePatcherDll, ArgAfter(aot.Arguments, "--gamepatcher-dll"));
+        Assert.Contains("--extra-library-trim", aot.Arguments);
 
         var link = h.Scripts.Find("link")!;
         Assert.Equal("/BakedMods.dll", link.DefaultAssembly);
@@ -173,6 +176,8 @@ public sealed class BuildOrchestrationTests
         Assert.True(result.ExitCode == 0, $"Exit {result.ExitCode}: {result.Output}");
         Assert.Equal(["prepare", "patch", "aot", "link", "package"], h.Scripts.RunOrder.ToArray());
         Assert.DoesNotContain("--extra-assemblies-dir", h.Scripts.Find("aot")!.Arguments);
+        Assert.DoesNotContain("--extra-library-trim", h.Scripts.Find("aot")!.Arguments);
+        Assert.Equal(h.GamePatcherDll, ArgAfter(h.Scripts.Find("aot")!.Arguments, "--gamepatcher-dll"));
         Assert.Equal("<unset>", h.Scripts.Find("link")!.DefaultAssembly);
         var package = h.Scripts.Find("package")!.Arguments;
         Assert.DoesNotContain("--bake-dir", package);
@@ -299,10 +304,14 @@ public sealed class BuildOrchestrationTests
         Assert.EndsWith("stage_patch.sh", command[1]);
         Assert.False(patch.GetProperty("Docker").GetBoolean());
         Assert.Contains("--clean", patch.GetProperty("Arguments").EnumerateArray().Select(static argument => argument.GetString()));
-        var aotCommand = stages.Single(static stage => stage.GetProperty("Name").GetString() == "aot")
-            .GetProperty("Command").EnumerateArray().Select(static argument => argument.GetString()!).ToArray();
+        var aotStage = stages.Single(static stage => stage.GetProperty("Name").GetString() == "aot");
+        var aotCommand = aotStage.GetProperty("Command").EnumerateArray().Select(static argument => argument.GetString()!).ToArray();
         Assert.Contains("--extra-assemblies-dir", aotCommand);
         Assert.Contains(Path.Combine(h.Workdir, "build", "bake", "aot-inputs"), aotCommand);
+        Assert.Contains("--extra-library-trim", aotCommand);
+        Assert.Contains("--gamepatcher-dll", aotCommand);
+        var bakeStage = stages.Single(static stage => stage.GetProperty("Name").GetString() == "bake");
+        Assert.Contains("--minimal-aot-inputs", bakeStage.GetProperty("Arguments").EnumerateArray().Select(static argument => argument.GetString()));
         Assert.Empty(manifest.GetProperty("Artifacts").EnumerateArray().ToArray());
     }
 
@@ -481,6 +490,8 @@ public sealed class BuildOrchestrationTests
         var aot = h.Scripts.Find("aot")!;
         Assert.Equal(Path.Combine(h.Workdir, "build", "patch", "game", "managed"), ArgAfter(aot.Arguments, "--game-dir"));
         Assert.Equal(Path.Combine(h.Workdir, "build", "bake", "aot-inputs"), ArgAfter(aot.Arguments, "--extra-assemblies-dir"));
+        Assert.Equal(h.GamePatcherDll, ArgAfter(aot.Arguments, "--gamepatcher-dll"));
+        Assert.Contains("--extra-library-trim", aot.Arguments);
         Assert.Equal("/BakedMods.dll", h.Scripts.Find("link")!.DefaultAssembly);
         var package = h.Scripts.Find("package")!.Arguments;
         Assert.Equal(Path.Combine(h.Workdir, "build", "bake"), ArgAfter(package, "--bake-dir"));
@@ -566,6 +577,11 @@ public sealed class BuildOrchestrationTests
         Assert.Contains("--game-dir", aotCommand);
         Assert.Contains("/workdir/build/patch/game/managed", aotCommand);
         Assert.Contains("/workdir/build/bake/aot-inputs", aotCommand);
+        Assert.Contains("--extra-library-trim", aotCommand);
+        // The harness GamePatcher CLI lives outside the repository root, which is not mounted in the container;
+        // stage_aot.sh then falls back to its /repo/src/... default candidate.
+        Assert.DoesNotContain("--gamepatcher-dll", aotCommand);
+        Assert.DoesNotContain(h.GamePatcherDll, aotCommand);
 
         var link = stages.Single(static stage => stage.GetProperty("Name").GetString() == "link");
         var linkCommand = link.GetProperty("Command").EnumerateArray().Select(static argument => argument.GetString()!).ToArray();
@@ -580,6 +596,25 @@ public sealed class BuildOrchestrationTests
         Assert.Equal("/inputs/turbo/stubs/switch_elf_stubs.c", environment.GetProperty("EXTRA_SOURCES").GetString());
         Assert.Equal("sdmc:/stardew/logs/launcher.log", environment.GetProperty("LAUNCHER_LOG").GetString());
         Assert.Equal("/BakedMods.dll", environment.GetProperty("DEFAULT_ASSEMBLY").GetString());
+    }
+
+    [Fact]
+    public void ResolveAotGamePatcherPath_TranslatesRepoPathsOnlyForDocker()
+    {
+        using var temp = new TemporaryDirectory();
+        temp.CreateDirectory("repo");
+        var cli = temp.CreateFile("repo/src/StardewMAPI.Nx.GamePatcher/Cli/bin/Release/net11.0/StardewMAPI.Nx.GamePatcher.Cli.dll", "stub");
+        var outside = temp.CreateFile("tools/StardewMAPI.Nx.GamePatcher.Cli.dll", "stub");
+        var repoRoot = Path.Combine(temp.Path, "repo");
+
+        Assert.Equal(cli, BuildOrchestrator.ResolveAotGamePatcherPath(cli, useDocker: false, repoRoot));
+        Assert.Equal(
+            "/repo/src/StardewMAPI.Nx.GamePatcher/Cli/bin/Release/net11.0/StardewMAPI.Nx.GamePatcher.Cli.dll",
+            BuildOrchestrator.ResolveAotGamePatcherPath(cli, useDocker: true, repoRoot));
+        Assert.Null(BuildOrchestrator.ResolveAotGamePatcherPath(outside, useDocker: true, repoRoot));
+        Assert.Equal(outside, BuildOrchestrator.ResolveAotGamePatcherPath(outside, useDocker: false, repoRoot));
+        Assert.Null(BuildOrchestrator.ResolveAotGamePatcherPath(cli, useDocker: true, repoRoot: null));
+        Assert.Null(BuildOrchestrator.ResolveAotGamePatcherPath(" ", useDocker: false, repoRoot));
     }
 
     [Fact]

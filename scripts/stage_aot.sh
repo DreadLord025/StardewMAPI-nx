@@ -78,12 +78,26 @@
 #                    nunbox-arbitrary-trampolines; ntrampolines is accepted too and
 #                    overrides the default, but conflicts with an explicit
 #                    AOT_TRAMPOLINES value).
+#   AOT_BCL_PATCH    BCL patch mode for the SDK System.Private.Xml.dll:
+#                    1 (--bcl-patch) = required (exit 3 if the GamePatcher CLI is
+#                    missing), 0 (--no-bcl-patch) = disabled, unset = auto
+#                    (default: patch when the GamePatcher CLI is found, warn and
+#                    skip when it is absent). The patch is applied with
+#                    `StardewMAPI.Nx.GamePatcher.Cli patch-bcl` to the SDK
+#                    net9.0-libnx System.Private.Xml.dll before ILLink (writer
+#                    ShouldSerialize BindingFlags.DeclaredOnly + reader
+#                    ResolveAddMethod fixes; see docs/research/xml-save-crash.md)
+#                    and restored on exit; the outcome is recorded in
+#                    aot-manifest.json under "bclPatch".
+#   STARDEWMAPI_NX_GAMEPATCHER_DLL  optional GamePatcher CLI path for the BCL
+#                    patch (same as --gamepatcher-dll).
 #
 # Outputs:
 #   <workdir>/build/aot/inputs/*.dll
 #   <workdir>/build/aot/trimmed/*.dll
 #   <workdir>/build/aot/obj/*.o
 #   <workdir>/build/aot/romfs/*.dll + icudt77l.dat (if present in SDK)
+#   <workdir>/build/aot/bcl/ (patched System.Private.Xml.dll + SDK backup when applied)
 #   <workdir>/build/aot/mono_aot_modules.h
 #   <workdir>/build/aot/aot-modules.txt / aot-modules.tsv / aot-inputs.tsv
 #   <workdir>/build/aot/input-filter.tsv
@@ -148,6 +162,20 @@ Options:
                           to RomFS. Need at least one extra directory and
                           StardewModdingAPI.dll among the extras. Env:
                           AOT_EXTRA_LIBRARY_TRIM=1.
+  --gamepatcher-dll PATH  StardewMAPI.Nx.GamePatcher.Cli.dll used for the
+                          automatic SDK System.Private.Xml.dll BCL patch
+                          (default: $STARDEWMAPI_NX_GAMEPATCHER_DLL, then
+                          <repo>/src/StardewMAPI.Nx.GamePatcher/Cli/bin/Release/
+                          net11.0/StardewMAPI.Nx.GamePatcher.Cli.dll)
+  --bcl-patch             Require the SDK System.Private.Xml.dll BCL patch
+                          (reflection XmlSerializer writer/reader fixes for
+                          Stardew saves; see docs/research/xml-save-crash.md).
+                          The default auto mode patches when the GamePatcher CLI
+                          is found and skips with a warning when it is absent.
+                          Exits 3 when the CLI or SDK DLL is missing. Env:
+                          AOT_BCL_PATCH=1.
+  --no-bcl-patch          Skip the BCL patch and record bclPatch.status=skipped
+                          in aot-manifest.json. Env: AOT_BCL_PATCH=0.
   --dotnet PATH           dotnet executable (default: $DOTNET or "dotnet")
   --dry-run               Validate prerequisites, print selection and commands
   --clean                 Accepted for symmetry (the AOT stage is always rebuilt)
@@ -158,6 +186,8 @@ Environment:
   AOT_EXTRA_DIRS (comma-separated extra managed DLL directories, same as
                   --extra-assemblies-dir),
   AOT_EXTRA_LIBRARY_TRIM=1 (same as --extra-library-trim),
+  AOT_BCL_PATCH (1 = --bcl-patch, 0 = --no-bcl-patch, unset = auto),
+  STARDEWMAPI_NX_GAMEPATCHER_DLL (same as --gamepatcher-dll),
   AOT_FLAGS, AOT_TOOL_PREFIX (default: aarch64-none-elf-), MONO_AOT_CROSS, DOTNET,
   AOT_TRAMPOLINES (type 0 / MONO_AOT_TRAMP_SPECIFIC pool size -> ntrampolines=<N>;
                   default 65536; set empty to omit it and use mono's default 4096),
@@ -196,6 +226,14 @@ EXTRA_LIBRARY_TRIM=0
 if [[ "${AOT_EXTRA_LIBRARY_TRIM:-0}" == "1" ]]; then
     EXTRA_LIBRARY_TRIM=1
 fi
+GAMEPATCHER_DLL_ARG=""
+BCL_PATCH_MODE="auto"
+case "${AOT_BCL_PATCH:-}" in
+    "") ;;
+    1) BCL_PATCH_MODE="required" ;;
+    0) BCL_PATCH_MODE="disabled" ;;
+    *) die "AOT_BCL_PATCH must be 1 or 0 (got '$AOT_BCL_PATCH')" ;;
+esac
 declare -a EXTRA_DIRS_ARGS=()
 
 while [[ $# -gt 0 ]]; do
@@ -247,6 +285,15 @@ while [[ $# -gt 0 ]]; do
             EXTRA_DIRS_ARGS+=("${1#*=}"); shift ;;
         --extra-library-trim)
             EXTRA_LIBRARY_TRIM=1; shift ;;
+        --gamepatcher-dll)
+            [[ $# -ge 2 ]] || die "--gamepatcher-dll requires a path"
+            GAMEPATCHER_DLL_ARG="$2"; shift 2 ;;
+        --gamepatcher-dll=*)
+            GAMEPATCHER_DLL_ARG="${1#*=}"; shift ;;
+        --bcl-patch)
+            BCL_PATCH_MODE="required"; shift ;;
+        --no-bcl-patch)
+            BCL_PATCH_MODE="disabled"; shift ;;
         --dotnet)
             [[ $# -ge 2 ]] || die "--dotnet requires a path"
             DOTNET_BIN="$2"; shift 2 ;;
@@ -645,6 +692,76 @@ fi
 
 if ! command -v python3 >/dev/null 2>&1; then
     missing_toolchain "required command 'python3' was not found in PATH; stage_aot uses it to validate PE/CLI metadata, extract MVIDs and write the manifest (the pinned toolchain image includes python3)"
+fi
+
+# --- BCL patch prerequisites (SDK System.Private.Xml.dll reflection fixes) ---
+# The .NET 9 reflection XML serializer in the mono-nx SDK BCL has a writer NRE
+# (ShouldSerialize{Name} looked up with BindingFlags.DeclaredOnly) and a reader
+# AmbiguousMatchException (collection Type.GetMethod("Add") on Stardew's
+# NetDictionary-derived members). `GamePatcher.Cli patch-bcl` patches the SDK
+# System.Private.Xml.dll before ILLink trims it; see docs/research/xml-save-crash.md.
+BCL_PATCH_TARGET="$RUNTIME_DLL_DIR/System.Private.Xml.dll"
+BCL_PATCH_CLI=""
+BCL_PATCH_CLI_SOURCE=""
+BCL_PATCH_CLI_FOUND=0
+BCL_PATCH_CLI_SHA=""
+BCL_PATCH_STATUS=""
+BCL_PATCH_REASON=""
+BCL_PATCH_ORIGINAL_SHA=""
+BCL_PATCH_PATCHED_SHA=""
+
+if [[ "$BCL_PATCH_MODE" == "disabled" ]]; then
+    BCL_PATCH_STATUS="skipped"
+    BCL_PATCH_REASON="disabled by --no-bcl-patch (AOT_BCL_PATCH=0)"
+    if [[ -f "$BCL_PATCH_TARGET" ]]; then
+        BCL_PATCH_ORIGINAL_SHA="$(sha256 "$BCL_PATCH_TARGET")"
+    fi
+    log "BCL patch: skipped ($BCL_PATCH_REASON)"
+else
+    if [[ -n "$GAMEPATCHER_DLL_ARG" ]]; then
+        BCL_PATCH_CLI="$(abspath "$GAMEPATCHER_DLL_ARG")"
+        BCL_PATCH_CLI_SOURCE="--gamepatcher-dll"
+    elif [[ -n "${STARDEWMAPI_NX_GAMEPATCHER_DLL:-}" ]]; then
+        BCL_PATCH_CLI="$(abspath "$STARDEWMAPI_NX_GAMEPATCHER_DLL")"
+        BCL_PATCH_CLI_SOURCE="STARDEWMAPI_NX_GAMEPATCHER_DLL"
+    else
+        BCL_PATCH_CLI="$(abspath "$STARDEWMAPI_NX_REPO_ROOT/src/StardewMAPI.Nx.GamePatcher/Cli/bin/Release/net11.0/StardewMAPI.Nx.GamePatcher.Cli.dll")"
+        BCL_PATCH_CLI_SOURCE="repo default"
+    fi
+    if [[ -f "$BCL_PATCH_CLI" ]]; then
+        BCL_PATCH_CLI_FOUND=1
+        BCL_PATCH_CLI_SHA="$(sha256 "$BCL_PATCH_CLI")"
+    fi
+
+    _bcl_cli_missing_reason="GamePatcher CLI not found: $BCL_PATCH_CLI (source: $BCL_PATCH_CLI_SOURCE)"
+    _bcl_cli_hint="Build it with: dotnet build src/StardewMAPI.Nx.GamePatcher/Cli/StardewMAPI.Nx.GamePatcher.Cli.csproj -c Release (or pass --gamepatcher-dll <path> / STARDEWMAPI_NX_GAMEPATCHER_DLL)."
+
+    if (( BCL_PATCH_CLI_FOUND == 0 )); then
+        if [[ "$BCL_PATCH_MODE" == "required" || "$BCL_PATCH_CLI_SOURCE" != "repo default" ]]; then
+            error "BCL patch requires the GamePatcher CLI: $_bcl_cli_missing_reason"
+            log "$_bcl_cli_hint"
+            log "Pass --no-bcl-patch / AOT_BCL_PATCH=0 to skip the SDK System.Private.Xml.dll patch."
+            exit 3
+        fi
+        warn "BCL patch skipped: $_bcl_cli_missing_reason (auto mode)"
+        log "$_bcl_cli_hint"
+        BCL_PATCH_STATUS="skipped"
+        BCL_PATCH_REASON="$_bcl_cli_missing_reason (auto mode)"
+        if [[ -f "$BCL_PATCH_TARGET" ]]; then
+            BCL_PATCH_ORIGINAL_SHA="$(sha256 "$BCL_PATCH_TARGET")"
+        fi
+    elif [[ ! -f "$BCL_PATCH_TARGET" ]]; then
+        if [[ "$BCL_PATCH_MODE" == "required" ]]; then
+            error "BCL patch target not found in the SDK: $BCL_PATCH_TARGET"
+            exit 3
+        fi
+        warn "BCL patch skipped: SDK System.Private.Xml.dll not found: $BCL_PATCH_TARGET (auto mode)"
+        BCL_PATCH_STATUS="skipped"
+        BCL_PATCH_REASON="SDK System.Private.Xml.dll not found: $BCL_PATCH_TARGET (auto mode)"
+    else
+        BCL_PATCH_ORIGINAL_SHA="$(sha256 "$BCL_PATCH_TARGET")"
+        log "BCL patch CLI: $BCL_PATCH_CLI ($BCL_PATCH_CLI_SOURCE, sha256 $BCL_PATCH_CLI_SHA)"
+    fi
 fi
 
 # Parse top-level *.dll files in a directory. Emits unit-separated fields
@@ -1168,6 +1285,11 @@ if (( DRY_RUN )); then
     printf '%q ' "${illink_cmd[@]}"
     printf '\n'
     log "dry-run: then mono-aot-cross --path=${TRIMMED_DIR} --path=${MONO_DLL_DIR} --path=${RUNTIME_DLL_DIR} --aot=${AOT_EFFECTIVE_FLAGS},outfile=<obj>.pending,tool-prefix=${AOT_TOOL_PREFIX} <trimmed-dll> for every trimmed DLL ($CORELIB_NAME first)"
+    if [[ "$BCL_PATCH_STATUS" == "skipped" ]]; then
+        log "dry-run: BCL patch skipped: $BCL_PATCH_REASON"
+    elif [[ -z "$BCL_PATCH_STATUS" ]]; then
+        log "dry-run: BCL patch command: $DOTNET_BIN $BCL_PATCH_CLI patch-bcl --input $BCL_PATCH_TARGET --output $AOT_DIR/bcl/System.Private.Xml.dll; then install the patched DLL over $BCL_PATCH_TARGET (original sha256 $BCL_PATCH_ORIGINAL_SHA, restored on exit)"
+    fi
     log "dry-run: skipped details would be written to $AOT_LOG_DIR/input-filter.log and aot-manifest.json (skipped non-managed=${#SKIP_NONMANAGED[@]}, runtime=${#SKIP_RUNTIME[@]}, default-excluded=${#SKIP_DEFAULT[@]}, user-excluded=${#SKIP_USER[@]}${EXTRA_DIRS_RESOLVED:+; extra selected=${#EXTRA_SELECTED[@]}, extra non-managed=${#SKIP_EXTRA_NONMANAGED[@]}, extra duplicate=${#SKIP_EXTRA_DUPLICATE[@]}})"
     exit 0
 fi
@@ -1238,6 +1360,88 @@ FILTER_LOG="$AOT_LOG_DIR/input-filter.log"
         for _name in "${SKIP_EXTRA_DUPLICATE[@]}"; do printf '  - %s\n' "$_name"; done
     fi
 } > "$FILTER_LOG"
+
+# --- BCL patch: SDK System.Private.Xml.dll -----------------------------------
+# Applies the .NET 9 reflection XmlSerializer fixes (writer ShouldSerialize
+# BindingFlags.DeclaredOnly, reader collection Add resolution) to the SDK DLL
+# ILLink resolves System.Private.Xml from, then restores the original SDK file
+# on exit. `patch-bcl` is idempotent: an already patched SDK reports
+# AlreadyPatched and is left untouched.
+BCL_PATCH_DIR="$AOT_DIR/bcl"
+BCL_PATCH_OUT="$BCL_PATCH_DIR/System.Private.Xml.dll"
+BCL_PATCH_BACKUP="$BCL_PATCH_DIR/System.Private.Xml.sdk-orig.dll"
+BCL_PATCH_LOG="$AOT_LOG_DIR/bcl-patch.log"
+BCL_SDK_INSTALLED=0
+_restore_sdk_bcl() {
+    if [[ "${BCL_SDK_INSTALLED:-0}" == "1" && -f "$BCL_PATCH_BACKUP" ]]; then
+        if cp -p "$BCL_PATCH_BACKUP" "$BCL_PATCH_TARGET" 2>/dev/null; then
+            BCL_SDK_INSTALLED=0
+            log "BCL patch: restored original SDK $BCL_PATCH_TARGET"
+        else
+            warn "BCL patch: could not restore the original SDK $BCL_PATCH_TARGET from $BCL_PATCH_BACKUP"
+        fi
+    fi
+}
+if [[ -z "$BCL_PATCH_STATUS" ]]; then
+    mkdir -p "$BCL_PATCH_DIR"
+    cp -p "$BCL_PATCH_TARGET" "$BCL_PATCH_BACKUP"
+    _bcl_backup_sha="$(sha256 "$BCL_PATCH_BACKUP")"
+    if [[ "$_bcl_backup_sha" != "$BCL_PATCH_ORIGINAL_SHA" ]]; then
+        error "BCL patch: SDK backup SHA-256 ($_bcl_backup_sha) differs from recorded original ($BCL_PATCH_ORIGINAL_SHA): $BCL_PATCH_TARGET"
+        exit 1
+    fi
+    log "BCL patch: running $DOTNET_BIN $BCL_PATCH_CLI patch-bcl --input $BCL_PATCH_TARGET --output $BCL_PATCH_OUT"
+    set +e
+    DOTNET_NOLOGO=1 DOTNET_CLI_TELEMETRY_OPTOUT=1 "$DOTNET_BIN" "$BCL_PATCH_CLI" patch-bcl \
+        --input "$BCL_PATCH_TARGET" --output "$BCL_PATCH_OUT" > "$BCL_PATCH_LOG" 2>&1
+    bcl_patch_exit=$?
+    set -e
+    if (( bcl_patch_exit != 0 )); then
+        error "BCL patch failed with exit code $bcl_patch_exit (log: $BCL_PATCH_LOG)"
+        tail -n 20 "$BCL_PATCH_LOG" >&2 || true
+        exit 1
+    fi
+    if [[ ! -f "$BCL_PATCH_OUT" ]]; then
+        error "BCL patch succeeded but did not write $BCL_PATCH_OUT (log: $BCL_PATCH_LOG)"
+        exit 1
+    fi
+    _bcl_status_line="$(grep -m1 -E '^Status: (Applied|AlreadyPatched|Failed), verified=(True|False)$' "$BCL_PATCH_LOG" || true)"
+    _bcl_patched_sha="$(sha256 "$BCL_PATCH_OUT")"
+    case "$_bcl_status_line" in
+        "Status: Applied, verified=True")
+            if [[ "$_bcl_patched_sha" == "$BCL_PATCH_ORIGINAL_SHA" ]]; then
+                error "BCL patch reported Applied but the patched SHA-256 equals the SDK original: $_bcl_patched_sha"
+                exit 1
+            fi
+            trap _restore_sdk_bcl EXIT
+            BCL_SDK_INSTALLED=1
+            cp -p "$BCL_PATCH_OUT" "$BCL_PATCH_TARGET"
+            _bcl_installed_sha="$(sha256 "$BCL_PATCH_TARGET")"
+            if [[ "$_bcl_installed_sha" != "$_bcl_patched_sha" ]]; then
+                error "BCL patch install verification failed: SDK has $_bcl_installed_sha, expected $_bcl_patched_sha"
+                exit 1
+            fi
+            BCL_PATCH_STATUS="applied"
+            BCL_PATCH_PATCHED_SHA="$_bcl_patched_sha"
+            BCL_PATCH_REASON="patched SDK System.Private.Xml.dll before ILLink (writer ShouldSerialize BindingFlags.DeclaredOnly + reader ResolveAddMethod); original restored on exit"
+            log "BCL patch applied: $BCL_PATCH_TARGET ($BCL_PATCH_ORIGINAL_SHA -> $_bcl_patched_sha; backup $BCL_PATCH_BACKUP)"
+            ;;
+        "Status: AlreadyPatched, verified=True")
+            if [[ "$_bcl_patched_sha" != "$BCL_PATCH_ORIGINAL_SHA" ]]; then
+                error "BCL patch reported AlreadyPatched but the output SHA-256 ($_bcl_patched_sha) differs from the SDK original ($BCL_PATCH_ORIGINAL_SHA)"
+                exit 1
+            fi
+            BCL_PATCH_STATUS="already-patched"
+            BCL_PATCH_PATCHED_SHA="$_bcl_patched_sha"
+            BCL_PATCH_REASON="SDK System.Private.Xml.dll already contains the BCL patch; no change needed"
+            log "BCL patch already present in $BCL_PATCH_TARGET (sha256 $_bcl_patched_sha)"
+            ;;
+        *)
+            error "BCL patch produced an unrecognized report line '${_bcl_status_line:-<missing>}' (log: $BCL_PATCH_LOG)"
+            exit 1
+            ;;
+    esac
+fi
 
 # --- ILLink trim ------------------------------------------------------------
 illink_cmd=(
@@ -1696,6 +1900,13 @@ export M_TOOL_DOTNET="$DOTNET_VERSION"
 export M_TOOL_ILLINK_SHA="$ILLINK_DLL_SHA"
 export M_TOOL_GCC="$GCC_VERSION"
 export M_TOOL_PYTHON="$PYTHON_VERSION"
+export M_BCL_PATCH_STATUS="$BCL_PATCH_STATUS"
+export M_BCL_PATCH_CLI="$BCL_PATCH_CLI"
+export M_BCL_PATCH_CLI_SHA="$BCL_PATCH_CLI_SHA"
+export M_BCL_PATCH_ORIGINAL_SHA="$BCL_PATCH_ORIGINAL_SHA"
+export M_BCL_PATCH_PATCHED_SHA="$BCL_PATCH_PATCHED_SHA"
+export M_BCL_PATCH_REASON="$BCL_PATCH_REASON"
+export M_BCL_PATCH_TARGET="$BCL_PATCH_TARGET"
 export M_DEVKITPRO="${DEVKITPRO:-}"
 export M_PATH_ILLINK_DLL="$ILLINK_DLL"
 export M_PATH_ILLINK_DESCRIPTORS="$ILLINK_DESCRIPTORS"
@@ -2099,6 +2310,20 @@ if env("M_EXTRA_LIBRARY_TRIM") == "1":
         ", ".join(extra_roots_list) if extra_roots_list else "(none)",
         ", ".join(extra_library_list) if extra_library_list else "(none)"))
 
+bcl_patch = {
+    "status": env("M_BCL_PATCH_STATUS") or "skipped",
+    "cli": opt(env("M_BCL_PATCH_CLI")),
+    "cliSha256": opt(env("M_BCL_PATCH_CLI_SHA")),
+    "originalSha256": opt(env("M_BCL_PATCH_ORIGINAL_SHA")),
+    "patchedSha256": opt(env("M_BCL_PATCH_PATCHED_SHA")),
+    "reason": env("M_BCL_PATCH_REASON") or None,
+}
+if bcl_patch["status"] == "skipped":
+    notes.append("BCL patch skipped: %s." % (bcl_patch["reason"] or "unknown"))
+elif bcl_patch["status"] in ("applied", "already-patched"):
+    notes.append("BCL patch %s on the SDK System.Private.Xml.dll (%s -> %s); see docs/research/xml-save-crash.md." % (
+        bcl_patch["status"], bcl_patch["originalSha256"] or "?", bcl_patch["patchedSha256"] or "?"))
+
 manifest = {
     "schema": env("M_SCHEMA"),
     "status": env("M_STATUS"),
@@ -2116,6 +2341,7 @@ manifest = {
     "paths": paths,
     "inputFilter": input_filter,
     "illink": illink,
+    "bclPatch": bcl_patch,
     "trimRoots": trim_roots,
     "inputs": inputs,
     "modules": modules,

@@ -375,7 +375,8 @@ in hw2). Expect: new game -> save completes (no `ErrorLogs`/crash), then exit to
   applies only the GamePatcher pass, so **save works but loading a save on mono-nx still throws
   `AmbiguousMatchException`**. Needed: have `stage_aot.sh` (or a prepare/aot wrapper) build a patched SDK copy via
   `StardewMAPI.Nx.GamePatcher.Cli patch-bcl --input <SDK>/.../System.Private.Xml.dll --output <sdk-copy>/.../System.Private.Xml.dll`
-  and run with `--sdk <sdk-copy>` (or add a `--bcl-dll` option).
+  and run with `--sdk <sdk-copy>` (or add a `--bcl-dll` option). **(Resolved in the §6 addendum: `stage_aot.sh` now
+  applies the BCL patch automatically in its default auto mode and records it in `aot-manifest.json` `bclPatch`.)**
 - **Mods:** the GamePatcher override pass covers the 46 vanilla `Item` types only; a mod-defined `Item` subclass that
   does not override `ShouldSerializeparentSheetIndex` still triggers the writer NRE unless the BCL patch is active
   (with the BCL patch, the inherited method is found — no override needed). Recommend always shipping the BCL patch.
@@ -394,3 +395,146 @@ in hw2). Expect: new game -> save completes (no `ErrorLogs`/crash), then exit to
 - **Other agents' files untouched:** repo edits are limited to `src/StardewMAPI.Nx.GamePatcher/**`,
   `tests/StardewMAPI.Nx.GamePatcher.Tests/**` and this doc. Scratch/probe/hw3 files live under
   `C:\Users\DreadLord\AppData\Local\Temp\opencode\xml-save\` only; no game files were copied into the repo.
+
+---
+
+## 6. Addendum (2026-12-20 follow-up): automatic `stage_aot.sh` BCL patch, CLI wiring, unified NRO
+
+The BCL patch is now part of the normal pipeline: `scripts/stage_aot.sh` patches the SDK `System.Private.Xml.dll`
+automatically before ILLink, the CLI `build` orchestrator forwards the GamePatcher CLI to it (and the mod-build
+budget flags), and the unified vanilla NRO (`audio + display + saves import + XML save fix`) was built and booted in
+NeXium.
+
+### 6.1 `scripts/stage_aot.sh`
+
+New options/flags: `--gamepatcher-dll PATH` (env `STARDEWMAPI_NX_GAMEPATCHER_DLL`),
+`--bcl-patch` / `--no-bcl-patch` (env `AOT_BCL_PATCH=1` / `0`; unset = **auto**). CLI resolution:
+`--gamepatcher-dll` -> `STARDEWMAPI_NX_GAMEPATCHER_DLL` -> repo default
+`$STARDEWMAPI_NX_REPO_ROOT/src/StardewMAPI.Nx.GamePatcher/Cli/bin/Release/net11.0/StardewMAPI.Nx.GamePatcher.Cli.dll`
+(inside the toolchain container with the repo mounted at `/repo`, that is `/repo/src/...`).
+
+- **auto (default):** patch when the CLI and the SDK target exist; when the repo-default CLI is absent (e.g.
+  hello/framework smoke runs without GamePatcher built) warn and record `bclPatch.status = "skipped"` (the rest of the
+  AOT stage runs unchanged). An explicit `--gamepatcher-dll`/env path that does not exist exits **3** even in auto.
+- **`--bcl-patch` / `AOT_BCL_PATCH=1`:** require the patch; missing CLI or missing SDK target exits **3**.
+- **`--no-bcl-patch` / `AOT_BCL_PATCH=0`:** skip and record `skipped` (`reason: "disabled by --no-bcl-patch
+  (AOT_BCL_PATCH=0)"`). Any other `AOT_BCL_PATCH` value exits 1.
+- **Execution** (non-dry-run, after the AOT dirs are created, before ILLink): runs
+  `dotnet <cli> patch-bcl --input <sdk>/.../net9.0-libnx-Debug-arm64/System.Private.Xml.dll --output
+  <workdir>/build/aot/bcl/System.Private.Xml.dll` (CLI output in `logs/bcl-patch.log`). The CLI prints a text report
+  (`Status: Applied, verified=True` or `Status: AlreadyPatched, verified=True`).
+  - `Applied`: the patched SHA-256 must differ from the SDK original; the SDK DLL is backed up to
+    `<aot>/bcl/System.Private.Xml.sdk-orig.dll`, the patched DLL is installed over the SDK file used by ILLink
+    (`-d <SDK framework dir>`) and the installed SHA-256 is verified. An `EXIT` trap restores the original SDK file
+    when the stage ends (`BCL patch: restored original SDK ...`). Because the patched SDK DLL is in place until exit,
+    `inputs[System.Private.Xml.dll].rawSha256` in `aot-manifest.json` is the **patched** SDK SHA-256 fed to ILLink.
+  - `AlreadyPatched`: the SDK DLL already contains the fix; the output SHA-256 must equal the input and the SDK is
+    left untouched.
+  - Non-zero CLI exit, missing output file, a patched==original SHA on `Applied`, or an unrecognized status line all
+    exit **1** (no silent unpatched BCL).
+- **Dry-run:** validates the CLI (required mode still exits 3 when missing) and prints
+  `dry-run: BCL patch command: dotnet ... patch-bcl --input <sdk dll> --output <aot>/bcl/System.Private.Xml.dll; then
+  install ... (original sha256 <sha>, restored on exit)` or `dry-run: BCL patch skipped: <reason>`.
+- **Logs:** `BCL patch CLI: <path> (<source>, sha256 <sha>)`, `BCL patch: running ...`, `BCL patch applied: <sdk dll>
+  (<original sha> -> <patched sha>; backup ...)`, `BCL patch already present in <sdk dll> (sha256 ...)`, `BCL patch:
+  restored original SDK ...`, `BCL patch skipped: ...`.
+- **Manifest (`aot-manifest.json`):** new top-level `bclPatch` object
+  `{ status, cli, cliSha256, originalSha256, patchedSha256, reason }` (`status` `applied`/`already-patched`/`skipped`;
+  `cli`/`cliSha256` null for disabled/no-CLI skips; `originalSha256` is the SDK DLL SHA-256 before patching, `null`
+  when missing; `patchedSha256` equals `originalSha256` for `already-patched`), plus a `notes` entry. Validated by
+  `python3 -m json.tool`.
+- **Dry-run matrix verified in the toolchain container (tiny `ContentReaders.dll` input):** auto + repo CLI ->
+  exit 0, planned command printed; `--no-bcl-patch` -> exit 0, skipped; `--bcl-patch --gamepatcher-dll
+  /workdir/missing.dll` -> exit 3 with build hint; auto with `STARDEWMAPI_NX_REPO_ROOT=/tmp/fakerepo` (default CLI
+  missing) -> exit 0, warning + planned skip; `AOT_BCL_PATCH=1` + missing env CLI -> exit 3; `AOT_BCL_PATCH=yes` ->
+  exit 1. `bash -n scripts/stage_aot.sh` clean.
+- **AlreadyPatched branch exercised** with a pre-patched SDK copy (`/tmp/sdk2` with `System.Private.Xml.dll` =
+  `4d887053...`): `BCL patch already present in ... (sha256 4d887053f1af...ba74a)`, ILLink then produced 7 DLLs
+  from the reduced `--assemblies ContentReaders.dll` root set (that reduced-root AOT run then failed on
+  `mono-aot-cross` for `ContentReaders.dll` because the game/MonoGame assemblies were not part of the root set -
+  unrelated to the BCL patch; the full unified build below covers the normal `applied` path end-to-end).
+
+### 6.2 CLI `build` orchestrator (`src/StardewMAPI.Nx.Cli/BuildOrchestrator.cs`)
+
+- `stage_aot` arguments now include `--gamepatcher-dll <path>` from the same resolved GamePatcher CLI used by
+  `stage_patch` (`tools.GamePatcherDll`). For Docker-wrapped AOT stages the path is translated to
+  `/repo/<relative>` when it is inside the repository (the normal built-CLI case) and omitted when it is outside the
+  repository (the container only sees `/repo`; `stage_aot.sh` then uses its default `/repo/src/...` candidate).
+  Helper: `BuildOrchestrator.ResolveAotGamePatcherPath`.
+- Mod builds (`bakeUsed`): `stage_bake` gets `--minimal-aot-inputs`; `stage_aot` gets `--extra-library-trim` (alongside
+  the existing `--extra-assemblies-dir <bake>/aot-inputs`).
+- Tests updated in `tests/StardewMAPI.Nx.Cli.Tests/BuildOrchestrationTests.cs` (mod/no-mod/from-stage/dry-run/docker
+  assertion updates + `ResolveAotGamePatcherPath_TranslatesRepoPathsOnlyForDocker`). `dotnet test
+  tests/StardewMAPI.Nx.Cli.Tests -c Release`: **70 passed, 0 failed**; `dotnet build StardewMAPI-nx.sln -c Release`:
+  **0 warnings, 0 errors**.
+
+### 6.3 Unified vanilla NRO (`C:\Users\DreadLord\AppData\Local\Temp\opencode\unified\`)
+
+Inputs: `prepare` copied from `bringup-v5\work\build\prepare`; `inputs` copied from `bringup-v5\inputs` with the
+mgruntime libs replaced by `native\mgruntime\out` (**libmgruntime.a 10,385,982 B
+`fce3a6346d7b65a9322813ce53cd220c4a273b37f5029d4ddced77a04bf3b1f8`, libSDL2.a 9,507,956 B
+`a2c125e66dde840a4fb5cc72cbe1f557004e3cb25d6b57d252bf84c1dd5416f7`, libFAudio.a 1,771,018 B
+`5ce9607cc69140e201fea22332c5c2e637a9cb698a08920c3b5822165804e88b`**, headers refreshed from
+`native\mgruntime\out\include`); compatibility `native\monogame-compat\out\MonoGame.Framework.dll` 766,976 B
+SHA-256 `e4e08ccfa98a6c09e58f7527d9bdf91615eda0f6d1ef8d356ab7999bf90bfa39` (display-fix build);
+`ContentReaders.dll` regenerated with the current ContentReaders CLI + the new compat DLL (scan report
+`bringup-v5\xnb-scan.json`): 176,640 B SHA-256 `f5387c8f0810dea3ddad6168c7fe6a37c81fc912416d4e79f8ca2f599ba62022`
+(byte-identical to the v5 build); repo `src/native` current (launcher `main.c` with NSP ContentHashes mirror +
+`switch_saves.c` saves import).
+
+1. `stage_patch.sh --clean --gamepatcher-dll ... --patcher-dll ... --nativestubs-dll ... --monogame-dll <compat dll>
+   --content-readers <ContentReaders.dll>`: 11 passes applied, 1 skipped (Newtonsoft absent), `Stardew Valley.dll`
+   5,391,360 B SHA-256 `a142b6ae1101691600f446341904670abfbb8afef6617ff4812281dfaa21ffb7` (`verified=True`), 244
+   managed DLLs, 2,963 native stubs (`pinvoke_stubs.c` 454,174 B `ae797433...`).
+2. `stage_aot.sh --workdir /workdir` (Docker, default auto BCL patch): `bclPatch.status = "applied"`, CLI
+   `/repo/src/StardewMAPI.Nx.GamePatcher/Cli/bin/Release/net11.0/StardewMAPI.Nx.GamePatcher.Cli.dll` SHA-256
+   `350547678804de95f34081db80786c8806d4464017b4828eca67d832f8834261`, SDK original
+   `85ba52b7255984badc21fcc8cbb7fb32fd0d584defc7dba5c5b38e5f31a2ac43` -> patched
+   `4d887053f1af2c2521d8ee2ecc1c5f8c7061cee54d3f4cab6e14caca4a8ba74a` (restored on exit). 15 roots -> 72 trimmed/AOT
+   modules, 72/72 ok, **235,603 / 236,399 methods** compiled (796 skipped), objects 380,674,592 B, **`.text`
+   104,222,256 B**, ILLink 166 warnings / 0 errors, AOT 334.9 s. Self-checks: trimmed `System.Private.Xml.dll`
+   1,580,544 B SHA-256 `7b9f39d46a30918955bd8943f26accba60cb3c5bfcdf5a701a3db9234f5df0fc` (`WriteStructMethod`
+   `IL_0247: ldc.i4.s 60`, `IL_0350: ldc.i4.s 60`; `AddObjectsIntoTargetCollection` calls `ResolveAddMethod`; AOT
+   14,298/14,298); trimmed `Stardew Valley.dll` 5,388,288 B SHA-256
+   `ab6a3a97afa793ca60f874c99dcb773e3cc78466a166e718d9f7b2c51d726849` (`StardewValley.Tools.Axe::
+   ShouldSerializeparentSheetIndex` = `ldarg.0; call Item::ShouldSerializeparentSheetIndex(); ret`; AOT 46,311/46,334);
+   trimmed `MonoGame.Framework.dll` 763,392 B (raw `e4e08ccf...`, AOT 12,237/12,315). `aot-manifest.json` SHA-256
+   `f3f8c5902a1e83e7427a90def0382fb3a62fb1fe16f62619a05b7137f822d3cf`.
+3. `stage_link.sh --version 0.1.0-unified` (same env/hook layout as `vanilla-nro-bringup-v5.md`: `MGRUNTIME_*`/
+   `VULKAN_*`/`EXTRA_SOURCES`, `DEFAULT_ASSEMBLY=/Stardew Valley.dll`, `LAUNCHER_LOG=sdmc:/stardew/logs/launcher.log`):
+   exit 0, `switch_saves.o` linked.
+
+| Artifact (`unified/`) | Bytes | SHA-256 |
+|---|---:|---|
+| `StardewMAPI-nx-vanilla-unified.nro` | **234,922,704** | **`f9ad8d51203b157ad0009c019d5f108cf1f4bc6079ef7b2c0d43a9f78a27b4c6`** |
+| `work/build/link/StardewMAPI-nx.elf` | 371,782,632 | `571b740a37920d29ada0eae0f9f808714d9ca9f03425bd9d6ed1713a39d2eb72` |
+| `work/build/link/StardewMAPI-nx.map` | 17,534,058 | `56d4666c0ddb5041cab359c96da86944b8906784670e358d574afb27a8afb95e` |
+
+(`link-manifest.json`: `version 0.1.0-unified`, `aotObjects 72`, `romfsFiles 75`, `romfsBytes 47,549,819`,
+`aotManifestSha256 f3f8c590...`. hw3 was 234,914,512 B; delta +8,192 B.)
+
+4. **NeXium 0.1.0 sanity boot** (patched `nexium-patched-dynarmic.exe`, isolated data root
+   `unified\nexium-data` = copy of `bringup-v5\nexium-data`, stale NRO cache deleted, 75 s, own PID only, killed):
+   **60 Hz presents** (`presented=300/600/900/1200`, 300 per 5 s), **0 error-ish log lines** (Fatal/VK_ERROR/
+   Assertion/null-deref/Unhandled/PANIC), **no `ErrorLogs/`** directory, no residual process. `launcher.log` has
+   5 `mg-audio:` lines (`SDL switch audio device opened: 48000 Hz, 2 ch, 1024 frames`, `thread mixer -> core 2`,
+   `FAudio system created: 2 ch @ 48000 Hz`, `XACT buffer initialized ...`, `first voice play ok`) and the
+   `switch-saves:` sequence (`start`, `fsOpenSaveDataInfoReader(-1/1)`, `reader ... 0 entries, 0 official-title
+   candidate(s)`, `done (console mirror=no, imported=0, kept=0, failed=0)`) and continues. Note: first present was at
+   ~50 s after launch in this run (v5 reported ~13 s); not investigated.
+
+### 6.4 Remaining / risks after the addendum
+
+- **`nsp-content-root` GamePatcher pass is not implemented yet** (skipped in this build); the launcher's NSP
+  ContentHashes mirror in `main.c` is present and harmless; NSP packaging was not rebuilt here.
+- **Hardware test of the unified NRO is pending:** save + exit + reload + re-save with the XML fix (writer overrides
+  + patched SDK BCL reader/writer), saves import, audio and display fixes. NeXium only exercised boot to the title
+  loop, not save/load.
+- **Mods unified build:** the CLI now wires `--minimal-aot-inputs` (bake) + `--extra-library-trim` + `--gamepatcher-dll`
+  (aot), so mod pipelines also get the BCL patch in stage_aot; a full mods unified NRO was not rebuilt here.
+- **SDK mutation window:** while stage_aot runs, the SDK `System.Private.Xml.dll` is replaced in place and restored by
+  an `EXIT` trap; a custom `--sdk` directory must be writable. If the script is killed with SIGKILL mid-run the SDK
+  DLL stays patched (the next run reports `AlreadyPatched`; the original is in
+  `<aot>/bcl/System.Private.Xml.sdk-orig.dll`). Restoring happens before the process ends, so after a normal exit
+  (including failures after the patch step) the SDK is pristine.
+- **Full `SaveGame`/`Farmer`/`GameLocation` round-trip** remains untested until hardware/NeXium; see §5.

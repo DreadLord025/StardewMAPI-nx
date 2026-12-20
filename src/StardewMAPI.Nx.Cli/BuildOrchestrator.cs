@@ -428,6 +428,12 @@ internal static class BuildOrchestrator
             bakeArgs.Add("--build-harmony");
         }
 
+        if (bakeUsed)
+        {
+            bakeArgs.Add("--minimal-aot-inputs");
+        }
+
+        var aotUsesDocker = ShouldUseDocker(options, "aot", repoRoot, scriptsDir);
         var aotArgs = new List<string>
         {
             "--workdir",
@@ -435,9 +441,19 @@ internal static class BuildOrchestrator
             "--game-dir",
             Path.Combine(layout.PatchDir, "game", "managed"),
         };
+        if (tools.GamePatcherDll.IsAvailable)
+        {
+            var aotGamePatcher = ResolveAotGamePatcherPath(tools.GamePatcherDll.Path!, aotUsesDocker, repoRoot);
+            if (aotGamePatcher is not null)
+            {
+                aotArgs.AddRange(["--gamepatcher-dll", aotGamePatcher]);
+            }
+        }
+
         if (bakeUsed)
         {
             aotArgs.AddRange(["--extra-assemblies-dir", Path.Combine(layout.BakeDir, "aot-inputs")]);
+            aotArgs.Add("--extra-library-trim");
         }
 
         var linkArgs = new List<string> { "--workdir", layout.Workdir, "--version", version };
@@ -1056,6 +1072,41 @@ internal static class BuildOrchestrator
         }
 
         return PathsEqual(scriptsDir, Path.Combine(repoRoot, "scripts"));
+    }
+
+    /// <summary>
+    /// Translates the resolved GamePatcher CLI path for the <c>stage_aot.sh</c> arguments. Docker-wrapped
+    /// AOT stages only see the repository mounted at <c>/repo</c>, so a path inside the repository becomes
+    /// <c>/repo/&lt;relative&gt;</c> and a path outside it is omitted (stage_aot.sh then falls back to its default
+    /// repo candidate). Non-Docker stages receive the host path unchanged.
+    /// </summary>
+    internal static string? ResolveAotGamePatcherPath(string path, bool useDocker, string? repoRoot)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return null;
+        }
+
+        if (!useDocker)
+        {
+            return path;
+        }
+
+        if (string.IsNullOrWhiteSpace(repoRoot))
+        {
+            return null;
+        }
+
+        var fullPath = Path.GetFullPath(path);
+        var fullRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(repoRoot));
+        var prefix = fullRoot + Path.DirectorySeparatorChar;
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        if (!fullPath.StartsWith(prefix, comparison))
+        {
+            return null;
+        }
+
+        return "/repo/" + Path.GetRelativePath(fullRoot, fullPath).Replace('\\', '/');
     }
 
     private static string[] BuildCommandLine(BuildExecutionPlan state, OrchestratedStage stage)
