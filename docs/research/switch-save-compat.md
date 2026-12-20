@@ -1,13 +1,17 @@
 # Official Nintendo Switch Stardew Valley saves: compatibility research + launcher import design
 
-**Status (2026-12-20).** Research + design complete; **implemented in the repo and compile/link/NeXium-checked**
+**Status (2026-12-20/21).** Research + design complete; **implemented in the repo and compile/link/NeXium-checked**
 (see §10: `src/native/switch_saves.{c,h}`, `main.c` call, `Makefile`, `SwitchHostPaths.SavesPath` fix, tests).
 The launcher module compiles warning-free (`-Wall -Wextra -Wpedantic -Werror`, `-std=gnu17` Makefile flags and
 `-std=gnu11`) against the pinned toolchain image `stardewmapi-nx-toolchain:20260219-rel3` (devkitA64 15.2.0 +
 libnx), links into an NRO in a temp copy of the v5 work dir (0 undefined symbols) and was exercised in NeXium
-(fallback import + idempotent skip). **Hardware validation of the console-save-data path (checks 0–5 of §6) is
-still open** and needs the user's console; nothing in this design writes to the console save data.
-Sections 1–9 are the research/design record as written before implementation; §10 lists what actually changed.
+(fallback import + idempotent skip). **First hardware run (2026-12-20/21): the read-only mount + import worked,
+and it showed that the official Switch 1.6.15.13 port writes the main save file zlib-compressed (`78 9C`) while
+`SaveGameInfo` stays plain XML — §11 adds zlib detection + inflate at import (host-tested against the real official
+files, link-tested, NeXium-booted).** Hardware re-test with the inflated save is pending; nothing in this design
+writes to the console save data.
+Sections 1–9 are the research/design record as written before implementation; §10 lists the implementation, §11
+the zlib addendum after the first hardware run.
 
 **TL;DR recommendation.** Do the import in the **native launcher, in C, read-only, at every launch before Mono
 starts**:
@@ -1211,3 +1215,119 @@ Undefined symbols of `switch_saves.o`: newlib/stdio + `io_debugf` + `fsOpenSaveD
   and the `saves-import/` folder; optional two-way export / `startup_preferences` import.
 * Link/NeXium evidence: `saves-research\impl\compile-check.log`, `saves-research\linktest\link.log`,
   `saves-research\linktest\boot\nexium-saveimport.log`, `saves-research\linktest\nexium-data\sdmc\stardew\logs\launcher.log`.
+
+
+---
+
+## 11. Addendum (2026-12-21): official Switch main save file is zlib-compressed — the import inflates it
+
+**Status: fixed in the repo (`src/native/switch_saves.c`, `src/native/Makefile`); compile-checked, host-tested
+against the real official files, link-tested and NeXium-booted; hardware re-test pending.** No commit/push; no
+SD/MTP; no game files in the repo.
+
+### 11.1 Hardware evidence (first console import test, `bringup-hw1\sd3\launcher.log`)
+
+The first hardware run of the implemented import worked as designed: the read-only mount of the official save data
+(`0100e65002bb8000`, space 1, account uid `10000005e4c54d88403c08c9f68b0fa1`, save_data_id `0x77`, size
+67,698,688) succeeded, 3 files (196,513 B) were mirrored, and the import reported
+`imported save 'Deepland_457105222' (2 files, 187612 bytes) from sdmc:/stardew/official-save-data/Deepland_457105222`.
+Loading that save failed because the desktop loader expects plain XML while
+
+* the official **main save file** `Deepland_457105222` (120,045 B; copied to
+  `...\opencode\hw3-saves\official-save\Deepland_457105222`) starts with `78 9C` — it is a **zlib stream**
+  (RFC 1950). `zlib.decompress` gives **3,511,691 B** starting `EF BB BF 3C 3F 78 6D 6C 20 …`
+  (`<?xml version="1.0" encoding="utf-8"?><SaveGame xmlns:xsd=…`) and ending
+  `<gameVersion>1.6.15</gameVersion></SaveGame>`;
+* `SaveGameInfo` (67,567 B) is **plain XML** (`EF BB BF` BOM + `<?xml …><Farmer …>`), which is why the Load menu
+  could list the save while opening it failed.
+
+So the Switch port compresses only the main save file (the XML comes from the same `SaveGame` sgen writer, then
+zlib-deflated on save). Our build's own saves (`...\hw3-saves\new-save\sdfghjkl_457467913`, 3,066,741 B) are plain
+XML with the UTF-8 BOM and must keep loading unchanged.
+
+The same log also settles the layout question of §1.3/§7: the console layout is
+`save:/<farm>_<id>/{SaveGameInfo,<farm>_<id>}` (the mirror root holds one more file, 8,901 B, outside the save
+folder — likely `startup_preferences`). Hardware checks 1 and 2 are therefore answered; check 3 failed on the
+compressed file, which this addendum fixes.
+
+### 11.2 Change
+
+`src/native/switch_saves.c` (only file with logic changes; `switch_saves.h` and `main.c` untouched):
+
+* `save_is_xml_magic()` — plain XML detection: optional UTF-8 BOM (`EF BB BF`), then `<?xml`.
+* `save_is_zlib_header()` — zlib header detection per RFC 1950: CM = 8 (deflate), CINFO ≤ 7, FDICT clear and
+  FCHECK `((CMF << 8) | FLG) % 31 == 0` (the familiar `78 01` / `78 5E` / `78 9C` / `78 DA`; the official file is
+  `78 9C`).
+* `save_inflate_file()` — streaming inflate with zlib (`inflateInit` / `inflate` / `inflateEnd`) from the source
+  file into a `malloc`'d buffer that starts at 256 KiB, doubles on demand and is capped at **64 MiB**
+  (`SAVE_INFLATE_MAX`); logs and fails cleanly on read errors, bad/truncated streams, allocation failure and
+  over-cap output.
+* `save_write_buffer()` — writes the inflated bytes to the staged destination (removes a partial file on failure).
+* `save_import_file()` — per-file policy: plain XML → raw copy; zlib stream → inflate, and only if the result
+  starts with XML (`save_is_xml_magic`) write the inflated XML, else copy raw; any inflate failure → log and copy
+  the raw file (the game will reject that file, but the import never aborts). One
+  `switch-saves: file <name>: …` log line per file.
+* `save_promote_folder()` — now stages exactly two files: `SaveGameInfo` and the main save file `<target>`, both
+  through `save_import_file()` (a compressed `SaveGameInfo` would be inflated too); every other entry in the save
+  folder (backups `_old`, `*_STARDEWVALLEYSAVETMP`, `SaveGameInfo_old`, stray files) is **not copied** and counted
+  in `switch-saves: skipped N extra file(s) …`. The `.import-<name>/` → `rename` promotion, the first-import-wins
+  rule (`Saves/<name>` exists → kept) and the mirror are unchanged.
+* `switch_saves_import()` — creates `sdmc:/stardew` (`SD_STAGING_ROOT`) before the `.config` tree, so the module no
+  longer relies on `launcher_ensure_sdmc_log_dirs()` having created the parent first (found by the host test).
+
+`src/native/Makefile` (zlib linkage): devkitPro `portlibs/switch` ships zlib 1.3.1
+(`/opt/devkitpro/portlibs/switch/include/zlib.h`, `lib/libz.a`; the header is already on the include path through
+`-isystem $(PORTLIBS)/include`). New variable `PORTLIB_ZLIB := $(PORTLIBS)/lib/libz.a` is placed in the link group
+**before `$(MONO_LIBS)`** (which contains the mono zlib-ng archive `$(ZLIB_LIB)`), so the launcher and mono use one
+zlib implementation: in the link map `inflateInit_`/`inflate`/`inflateEnd`/`zlibVersion` resolve to
+`/opt/devkitpro/portlibs/switch/lib/libz.a` (`inflate.o`, `inffast.o`, `inftrees.o`, `zutil.o`, `adler32.o`,
+`crc32.o`), the zlib-ng archive appears only as `LOAD` (no member pulled, 0 `zng_*` symbols in the ELF).
+
+### 11.3 Verification
+
+* **Python baseline** (`saves-research\zlib\zlib_check.py`, inputs copied to `saves-research\zlib\input\`):
+  `zlib.decompress(Deepland_457105222)` → 3,511,691 B, head `EF BB BF 3C 3F 78 6D 6C 20 76 65 72 73 69 6F 6E`,
+  tail `…<gameVersion>1.6.15</gameVersion></SaveGame>`, crc32 `0c5b526b`; XML parse OK (root `SaveGame`, 81
+  children, `gameVersion` `1.6.15`, `player/name` masked in the user's copy).
+* **Compile check** (`saves-research\zlib\compile-check.sh`, same flags/includes as §10.2, `-Werror`):
+  `switch_saves.c` `-std=gnu17` **rc=0**, 0 warnings (`.text` 9,504 B, `.data` 0, `.bss` 49,152 B); `-std=gnu11`
+  **rc=0**, 0 warnings; `main.c` `-std=gnu17` rc=0. Undefined symbols of `switch_saves.o` add `inflate`,
+  `inflateInit_`, `inflateEnd` (all defined in portlibs `libz.a`) plus `malloc`, `realloc`, `free` (newlib).
+* **Host test of the real module** (`saves-research\zlib\host_test.c` `#include`s `src\native\switch_saves.c` with
+  a stub `<switch.h>`; x86_64 gcc in the toolchain image; `saves-research\zlib\host-test.log`):
+  * `Deepland_457105222` → `zlib inflated to 3511691 bytes, XML written`;
+  * `official_SaveGameInfo` → `plain XML, copied`; new-save main → `plain XML, copied`;
+  * truncated zlib (first 1,500 B) → `inflate failed (-5) after 3783 bytes`, `raw fallback copied`;
+  * garbage → `not XML or zlib, copying raw`;
+  * C output byte-identical to Python's `zlib.decompress` (sha256
+    `d3da591677a8db2c425b034b984c041316507e5b11fb7036a094dd3c2861977a`) and parses as XML (`SaveGame`).
+  * Full promotion path (`saves-research\zlib\host-promote.sh`, fallback folder with the real files plus
+    `_old`/`SaveGameInfo_old`/`SaveGameInfo_STARDEWVALLEYSAVETMP`/`stray.tmp` extras): run 1 imports
+    `Deepland_457105222` (2 files, 3,579,258 B; 4 extras skipped) into
+    `sdmc:/stardew/home/.config/StardewValley/Saves/Deepland_457105222/`; imported main == Python decompressed,
+    imported `SaveGameInfo` == console `SaveGameInfo`; run 2 logs `already exists, kept … imported=0, kept=1`.
+* **Link test** (same temp copy of `bringup-v5\work` as §10.3, repo mounted read-only): `stage_link rc=0`, 0
+  warnings, `switch_saves.o` recompiled and linked, ELF exports `switch_saves_import` @ `0x9c040` and
+  `inflate`/`inflateInit_`/`inflateEnd`/`zlibVersion` (from portlibs `libz.a`), `nm -u` = 0; NRO **234,897,104 B,
+  SHA-256 `477cf0538270798170b297cc9796beb076e56532874b2dfabbff28e8ac8a7df7`** (`saves-research\linktest\link.log`,
+  map/ELF checks in `saves-research\zlib\link-inspect*.sh`).
+* **NeXium boot** (new NRO, emulated SD fallback folder `.../saves-import/DBI/Deepland_457105222/` with the real
+  `SaveGameInfo`, `Deepland_457105222`, `Deepland_457105222_old`, `SaveGameInfo_old`; `-Tag zlibimport`, 90 s):
+  `switch-saves: file SaveGameInfo: plain XML, copied` → `switch-saves: file Deepland_457105222: zlib inflated to
+  3511691 bytes, XML written` → `skipped 2 extra file(s)` → `imported save 'Deepland_457105222' (2 files, 3,579,258
+  bytes)` → `done (console mirror=no, imported=1, kept=0, failed=0)`; SD output
+  `Saves/Deepland_457105222/Deepland_457105222` = 3,511,691 B (sha256 `d3da5916…`, starts `EF BB BF <?xml`, ends
+  `</SaveGame>`) and `SaveGameInfo` = 67,567 B (identical to the console file); game reached the title loop
+  (4,200 presents at 60 Hz, 0 error lines, no `ErrorLogs/`). Logs:
+  `saves-research\linktest\boot\nexium-zlibimport.log`, `saves-research\linktest\nexium-data\sdmc\stardew\logs\launcher.log`,
+  setup `saves-research\zlib\setup_nexium_zlib.py`.
+
+### 11.4 Remaining
+
+* **Hardware re-test** with the re-linked NRO: the launcher log must show the two `file …` lines and
+  `imported save 'Deepland_457105222' (2 files, 3579258 bytes)`; `Saves/Deepland_457105222/Deepland_457105222` must
+  start `EF BB BF <?xml`; the Load menu should list the farm and loading it should pass `SaveGame` XML parsing
+  (watch `sdmc:/stardew/home/.local/share/StardewValley/ErrorLogs/` for any AOT serializer issue while
+  `SaveGame.Load` reads the 3.5 MB object graph), then save + reload in-game.
+* Unchanged / out of scope: the raw mirror keeps the compressed original (diagnostics only); `_old` backups on the
+  console are not imported; export back to the console save data is still not implemented.

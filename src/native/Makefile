@@ -214,6 +214,12 @@ ICU_LIBS := \
 	$(ICU_NX_INSTALL_DIR)/lib/libicui18n.a \
 	$(ICU_NX_INSTALL_DIR)/lib/libicuuc.a \
 	$(ICU_NX_INSTALL_DIR)/lib/libicudata.a
+# zlib (devkitPro portlibs/switch zlib 1.3.1): the launcher inflates the
+# zlib-compressed official Switch main save file (switch_saves.c). Listed
+# before MONO_LIBS so the launcher and mono link one zlib implementation; the
+# mono zlib-ng archive at $(ZLIB_LIB) is only consulted for symbols this lacks.
+# The matching <zlib.h> is already on the include path via $(PORTLIBS)/include.
+PORTLIB_ZLIB := $(PORTLIBS)/lib/libz.a
 MONO_LIBS := \
 	$(MONO_LIB_DIR)/libmonosgen-2.0.a \
 	$(MONO_LIB_DIR)/libmono-component-debugger-stub-static.a \
@@ -323,6 +329,7 @@ $(ELF): $(LAUNCHER_OBJS) $(SHARED_OBJS) $(EXTRA_OBJS) $(AOT_OBJ_FILES) $(AOT_MET
 			$(AOT_OBJ_FILES) \
 			$(NATIVE_LIBS) \
 			$(ICU_LIBS) \
+			$(PORTLIB_ZLIB) \
 			$(MONO_LIBS) \
 			$(NATIVE_OVERLAY_LIBS) \
 			$(CONDITIONAL_LIBS) \

@@ -20,6 +20,13 @@
  * XDG_CONFIG_HOME=/stardew/home/.config via Program.GetSavesFolder()).
  * The console layout (save:/Saves/<farm>_<id>/..., save:/<farm>_<id>/... or
  * save:/SaveGameInfo + save:/<farm>_<id>) is detected by content, not assumed.
+ * Hardware run 3 showed the layout save:/<farm>_<id>/{SaveGameInfo,<farm>_<id>}
+ * and that the official Switch 1.6.15.13 port writes the main save file
+ * (<farm>_<id>) as a zlib stream (header 78 9C) while SaveGameInfo stays plain
+ * XML. The desktop loader expects plain XML, so save_import_file() detects the
+ * zlib header and inflates the main save file while staging it; Saves/<name>/
+ * holds plain XML again. Only SaveGameInfo and the main save file are copied;
+ * _old backups, *_STARDEWVALLEYSAVETMP and any other console files are skipped.
  *
  * ponytail: one-way, first-import-wins copy; an existing Saves/<name> folder
  * is kept as-is (the homebrew build keeps saving there) and nothing is synced
@@ -32,9 +39,12 @@
 #include <errno.h>
 #include <stdbool.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+
+#include <zlib.h>
 
 #include <switch.h>
 
@@ -53,6 +63,11 @@
 #define SAVE_PATH_MAX     512
 #define SAVE_SCAN_DEPTH   6
 #define SAVE_COPY_BUF     32768
+
+/* Inflating a zlib-compressed save file (see save_inflate_file). */
+#define SAVE_INFLATE_MIN    (256u * 1024u)         /* initial output buffer */
+#define SAVE_INFLATE_MAX    (64u * 1024u * 1024u)  /* hard cap on the inflated size */
+#define SAVE_INFLATE_INPUT  16384u                 /* compressed input chunk */
 
 /*
  * Base application ids of the official Stardew Valley releases. Console save
@@ -177,6 +192,210 @@ static bool save_copy_file(const char *src, const char *dst, save_copy_stats *st
     return true;
 }
 
+/* True when buf starts with XML text: an optional UTF-8 BOM, then "<?xml".
+ * Our build's own saves and the official SaveGameInfo are UTF-8 with a BOM. */
+static bool save_is_xml_magic(const unsigned char *buf, size_t len)
+{
+    if (len >= 5 && memcmp(buf, "<?xml", 5) == 0)
+        return true;
+    if (len >= 8 && buf[0] == 0xEF && buf[1] == 0xBB && buf[2] == 0xBF && memcmp(buf + 3, "<?xml", 5) == 0)
+        return true;
+    return false;
+}
+
+/* True for a zlib (RFC 1950) stream header: CM = 8 (deflate), CINFO <= 7
+ * (window <= 32 KiB), FDICT clear and the FCHECK modulo-31 condition. For
+ * deflate/32 KiB this is the familiar 78 01 / 78 5E / 78 9C / 78 DA (the
+ * official Switch 1.6.15.13 main save file starts 78 9C). */
+static bool save_is_zlib_header(const unsigned char *buf, size_t len)
+{
+    if (len < 2)
+        return false;
+    unsigned cmf = buf[0];
+    unsigned flg = buf[1];
+    if ((cmf & 0x0Fu) != 8u)
+        return false;
+    if ((cmf >> 4) > 7u)
+        return false;
+    if ((flg & 0x20u) != 0u)
+        return false;
+    return (((cmf << 8) | flg) % 31u) == 0u;
+}
+
+/* Read up to cap leading bytes of a file; returns 0 (after logging) on error. */
+static size_t save_read_magic(const char *path, unsigned char *out, size_t cap)
+{
+    FILE *in = fopen(path, "rb");
+    if (in == NULL) {
+        io_debugf("switch-saves: open %s failed (errno=%d)", path, errno);
+        return 0;
+    }
+    size_t n = fread(out, 1, cap, in);
+    if (ferror(in)) {
+        io_debugf("switch-saves: read %s failed (errno=%d)", path, errno);
+        n = 0;
+    }
+    fclose(in);
+    return n;
+}
+
+/* Inflate a zlib stream (RFC 1950) from src_path into a malloc'd buffer that
+ * grows from SAVE_INFLATE_MIN up to SAVE_INFLATE_MAX. Returns true on success
+ * (the caller frees *out_data); logs and returns false on read errors, bad
+ * streams, truncated streams, allocation failures and over-cap outputs. */
+static bool save_inflate_file(const char *src_path, unsigned char **out_data, size_t *out_size)
+{
+    *out_data = NULL;
+    *out_size = 0;
+
+    FILE *in = fopen(src_path, "rb");
+    if (in == NULL) {
+        io_debugf("switch-saves: inflate open %s failed (errno=%d)", src_path, errno);
+        return false;
+    }
+
+    size_t cap = SAVE_INFLATE_MIN;
+    size_t len = 0;
+    unsigned char *buf = malloc(cap);
+    if (buf == NULL) {
+        io_debugf("switch-saves: inflate out of memory (%u bytes)", (unsigned)cap);
+        fclose(in);
+        return false;
+    }
+
+    z_stream zs;
+    memset(&zs, 0, sizeof(zs));
+    int zr = inflateInit(&zs);
+    if (zr != Z_OK) {
+        io_debugf("switch-saves: inflateInit failed (%d)", zr);
+        free(buf);
+        fclose(in);
+        return false;
+    }
+
+    static unsigned char inbuf[SAVE_INFLATE_INPUT];
+    bool ok = false;
+    bool eof = false;
+    for (;;) {
+        if (zs.avail_in == 0 && !eof) {
+            size_t n = fread(inbuf, 1, sizeof(inbuf), in);
+            if (ferror(in)) {
+                io_debugf("switch-saves: inflate read %s failed (errno=%d)", src_path, errno);
+                break;
+            }
+            if (n == 0)
+                eof = true;
+            zs.next_in = inbuf;
+            zs.avail_in = (uInt)n;
+        }
+        if (len == cap) {
+            if (cap >= SAVE_INFLATE_MAX) {
+                io_debugf("switch-saves: inflated size exceeds %u bytes cap for %s",
+                          (unsigned)SAVE_INFLATE_MAX, src_path);
+                break;
+            }
+            size_t new_cap = cap * 2u;
+            if (new_cap > SAVE_INFLATE_MAX)
+                new_cap = SAVE_INFLATE_MAX;
+            unsigned char *grown = realloc(buf, new_cap);
+            if (grown == NULL) {
+                io_debugf("switch-saves: inflate out of memory (%u bytes)", (unsigned)new_cap);
+                break;
+            }
+            buf = grown;
+            cap = new_cap;
+        }
+        uInt room = (uInt)(cap - len);
+        zs.next_out = buf + len;
+        zs.avail_out = room;
+        zr = inflate(&zs, Z_NO_FLUSH);
+        len += (size_t)(room - zs.avail_out);
+        if (zr == Z_STREAM_END) {
+            ok = true;
+            break;
+        }
+        if (zr != Z_OK) {
+            io_debugf("switch-saves: inflate %s failed (%d) after %zu bytes", src_path, zr, len);
+            break;
+        }
+    }
+    inflateEnd(&zs);
+    fclose(in);
+    if (!ok) {
+        free(buf);
+        return false;
+    }
+    *out_data = buf;
+    *out_size = len;
+    return true;
+}
+
+/* Write an in-memory buffer to dst (wb); removes a partial file on failure. */
+static bool save_write_buffer(const char *dst, const unsigned char *data, size_t size, save_copy_stats *stats)
+{
+    FILE *out = fopen(dst, "wb");
+    if (out == NULL) {
+        io_debugf("switch-saves: create %s failed (errno=%d)", dst, errno);
+        return false;
+    }
+    bool ok = (size == 0) || (fwrite(data, 1, size, out) == size);
+    if (!ok)
+        io_debugf("switch-saves: write %s failed (errno=%d)", dst, errno);
+    if (fclose(out) != 0)
+        ok = false;
+    if (!ok) {
+        (void)remove(dst);
+        return false;
+    }
+    stats->bytes += (unsigned long long)size;
+    stats->files++;
+    return true;
+}
+
+/* Import one file from a save folder into the staged Saves/.import-<name>/ dir.
+ * Plain XML (optional UTF-8 BOM + "<?xml") is copied as-is. A zlib stream is
+ * inflated and written as plain XML when the result starts with XML. Anything
+ * else - and any inflate failure - falls back to a raw copy (the game will
+ * reject that file, but the import never aborts). */
+static bool save_import_file(const char *src, const char *dst, save_copy_stats *stats)
+{
+    unsigned char magic[8];
+    size_t n = save_read_magic(src, magic, sizeof(magic));
+
+    if (save_is_xml_magic(magic, n)) {
+        bool ok = save_copy_file(src, dst, stats);
+        io_debugf("switch-saves: file %s: plain XML, %s", save_basename(src), ok ? "copied" : "copy FAILED");
+        return ok;
+    }
+
+    if (save_is_zlib_header(magic, n)) {
+        unsigned char *xml = NULL;
+        size_t xml_size = 0;
+        if (save_inflate_file(src, &xml, &xml_size)) {
+            if (save_is_xml_magic(xml, xml_size)) {
+                bool ok = save_write_buffer(dst, xml, xml_size, stats);
+                io_debugf("switch-saves: file %s: zlib inflated to %zu bytes, XML %s",
+                          save_basename(src), xml_size, ok ? "written" : "WRITE FAILED");
+                free(xml);
+                if (ok)
+                    return true;
+            } else {
+                io_debugf("switch-saves: file %s: inflated %zu bytes are not XML, copying raw",
+                          save_basename(src), xml_size);
+                free(xml);
+            }
+        } else {
+            io_debugf("switch-saves: file %s: zlib inflate failed, copying raw", save_basename(src));
+        }
+        bool raw_ok = save_copy_file(src, dst, stats);
+        io_debugf("switch-saves: file %s: raw fallback %s", save_basename(src), raw_ok ? "copied" : "FAILED");
+        return raw_ok;
+    }
+
+    io_debugf("switch-saves: file %s: not XML or zlib, copying raw", save_basename(src));
+    return save_copy_file(src, dst, stats);
+}
+
 static void save_remove_tree(const char *path)
 {
     if (!save_is_dir(path)) {
@@ -278,7 +497,7 @@ static void save_promote_folder(const char *dir, save_tally *tally)
         }
         strcpy(target, base);
     }
-    if (!save_name_is_safe(target)) {
+    if (!save_name_is_safe(target) || strcmp(target, "SaveGameInfo") == 0) {
         io_debugf("switch-saves: unsafe save folder name '%s' from %s", target, dir);
         tally->failed++;
         return;
@@ -317,26 +536,41 @@ static void save_promote_folder(const char *dir, save_tally *tally)
         return;
     }
 
+    /* The desktop loader needs only SaveGameInfo and the main save file
+     * <target>. Backups (_old), temps (*_STARDEWVALLEYSAVETMP) and any other
+     * console files in the folder are skipped. Both files go through
+     * save_import_file(): plain XML is copied as-is, a zlib stream (the
+     * official Switch main save file) is inflated to plain XML. */
     save_copy_stats stats = { 0, 0 };
+    bool ok = false;
+    char src_path[SAVE_PATH_MAX];
+    char dst_path[SAVE_PATH_MAX];
+    if (save_join_path(src_path, sizeof(src_path), dir, "SaveGameInfo") &&
+        save_join_path(dst_path, sizeof(dst_path), tmp_path, "SaveGameInfo"))
+        ok = save_import_file(src_path, dst_path, &stats);
+    if (ok &&
+        save_join_path(src_path, sizeof(src_path), dir, target) &&
+        save_join_path(dst_path, sizeof(dst_path), tmp_path, target))
+        ok = save_import_file(src_path, dst_path, &stats);
+
+    unsigned skipped = 0;
     DIR *d = opendir(dir);
     if (d != NULL) {
         struct dirent *ent;
         while ((ent = readdir(d)) != NULL) {
             if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0)
                 continue;
-            char sp[SAVE_PATH_MAX];
-            char dp[SAVE_PATH_MAX];
-            if (!save_join_path(sp, sizeof(sp), dir, ent->d_name) ||
-                !save_join_path(dp, sizeof(dp), tmp_path, ent->d_name))
+            if (strcmp(ent->d_name, "SaveGameInfo") == 0 || strcmp(ent->d_name, target) == 0)
                 continue;
-            if (save_is_file(sp))
-                (void)save_copy_file(sp, dp, &stats);
+            skipped++;
         }
         closedir(d);
     }
+    if (skipped > 0)
+        io_debugf("switch-saves: skipped %u extra file(s) in %s (backups/temp/other)", skipped, dir);
 
-    if (stats.files == 0) {
-        io_debugf("switch-saves: no files copied from %s", dir);
+    if (!ok || stats.files != 2) {
+        io_debugf("switch-saves: import of '%s' from %s failed (%u file(s) staged)", target, dir, stats.files);
         save_remove_tree(tmp_path);
         tally->failed++;
         return;
@@ -488,11 +722,13 @@ void switch_saves_import(void)
 {
     io_debugf("switch-saves: start");
 
+    /* Parent first: SD_STAGING_ROOT is sdmc:/stardew (normally already created
+     * by launcher_ensure_sdmc_log_dirs()); the config tree hangs off it. */
+    save_ensure_dir(SD_STAGING_ROOT);
     save_ensure_dir(SD_HOME_DIR);
     save_ensure_dir(SD_CONFIG_DIR);
     save_ensure_dir(SD_APP_DIR);
     save_ensure_dir(SD_SAVES_DIR);
-    save_ensure_dir(SD_STAGING_ROOT);
 
     bool mirrored = save_mirror_from_console();
 
