@@ -43,12 +43,23 @@ internal interface IFileOperation
     [PreserveSig] int GetAnyOperationsAborted([MarshalAs(UnmanagedType.Bool)] out bool pfAnyOperationsAborted);
 }
 
+[ComImport, Guid("b63ea76d-1f85-456f-a19c-48159efa858b"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+internal interface IShellItemArray
+{
+}
+
 internal static class NativeMethods
 {
     public const uint FOF_SILENT = 0x0004;
     public const uint FOF_NOCONFIRMATION = 0x0010;
     public const uint FOF_NOCONFIRMMKDIR = 0x0200;
     public const uint FOF_NOERRORUI = 0x0400;
+
+    [DllImport("shell32.dll", PreserveSig = true)]
+    public static extern int SHCreateShellItemArrayFromIDLists(
+        uint cidl,
+        IntPtr[] rgpidl,
+        [MarshalAs(UnmanagedType.Interface)] out IShellItemArray ppsiItemArray);
 
     public static readonly Guid CLSID_FileOperation = new("3ad05575-8857-4850-9277-11b85bdb8e09");
     public static readonly Guid IID_IShellItem = new("43826d1e-e718-42ee-bc55-a1e261c37bfe");
@@ -282,6 +293,11 @@ internal static class Program
                   mtp-tool ls [--path switch/StardewMAPI-nx]
                   mtp-tool delete <path> [--recycle]        e.g. delete switch/StardewMAPI-nx/foo.nro
                   mtp-tool copy <localFile> <destFolder> [name]
+                  mtp-tool copy-list <destFolder> <listFile>  batch copy (one local file path per line)
+                  mtp-tool copy-dir <localDir> <destFolder> [name]   recursive directory copy
+                  mtp-tool mkdir <path>                     e.g. mkdir switch/StardewMAPI-nx/foo
+                  mtp-tool rename <path> <newName>
+                  mtp-tool move <srcPath> <destFolder>
                 Flags used: FOF_SILENT | FOF_NOCONFIRMATION | FOF_NOCONFIRMMKDIR | FOF_NOERRORUI
                 """);
             return 2;
@@ -296,6 +312,11 @@ internal static class Program
                 "ls" => Ls(shell, args[1..]),
                 "delete" => Delete(shell, args[1..]),
                 "copy" => Copy(shell, args[1..]),
+                "copy-list" => CopyList(shell, args[1..]),
+                "copy-dir" => CopyDir(shell, args[1..]),
+                "mkdir" => MkDir(shell, args[1..]),
+                "rename" => Rename(shell, args[1..]),
+                "move" => Move(shell, args[1..]),
                 "probe" => Probe(shell, args[1..]),
                 _ => Unknown(args[0]),
             };
@@ -455,6 +476,262 @@ internal static class Program
         }
 
         Console.WriteLine($"copied: {source} -> {args[1]}/{name}");
+        return 0;
+    }
+
+    /// <summary>Copies many local files into one device folder in a single IFileOperation (one PerformOperations for the whole list).</summary>
+    private static int CopyList(dynamic shell, string[] args)
+    {
+        if (args.Length < 2)
+        {
+            Console.Error.WriteLine("copy-list requires <destFolder> <listFile>");
+            return 2;
+        }
+
+        var listFile = Path.GetFullPath(args[1]);
+        if (!File.Exists(listFile))
+        {
+            Console.Error.WriteLine($"list file not found: {listFile}");
+            return 1;
+        }
+
+        var paths = File.ReadAllLines(listFile)
+            .Select(line => line.Trim())
+            .Where(line => line.Length > 0)
+            .ToArray();
+        if (paths.Length == 0)
+        {
+            Console.WriteLine("copy-list: nothing to copy");
+            return 0;
+        }
+
+        foreach (var path in paths)
+        {
+            if (!File.Exists(path))
+            {
+                Console.Error.WriteLine($"source file not found: {path}");
+                return 1;
+            }
+        }
+
+        var destSegments = ParsePath(args[0]);
+        object folderItem = Shell.GetFolderItem(shell, destSegments);
+        var folderShellItem = NativeMethods.ComObjectToShellItem(folderItem, args[0]);
+
+        var pidls = new IntPtr[paths.Length];
+        var localItems = new object[paths.Length];
+        try
+        {
+            for (int i = 0; i < paths.Length; i++)
+            {
+                var item = NativeMethods.LocalItemFromPath(paths[i]);
+                localItems[i] = item;
+                IntPtr punk = Marshal.GetIUnknownForObject(item);
+                try
+                {
+                    var hr = NativeMethods.SHGetIDListFromObject(punk, out pidls[i]);
+                    NativeMethods.CheckHr(hr, "SHGetIDListFromObject");
+                }
+                finally
+                {
+                    Marshal.Release(punk);
+                }
+            }
+
+            var hrArray = NativeMethods.SHCreateShellItemArrayFromIDLists((uint)paths.Length, pidls, out var array);
+            NativeMethods.CheckHr(hrArray, "SHCreateShellItemArrayFromIDLists");
+            try
+            {
+                IntPtr punkArray = Marshal.GetIUnknownForObject(array);
+                try
+                {
+                    var op = NativeMethods.CreateFileOperation(SafeFlags);
+                    NativeMethods.CheckHr(op.CopyItems(punkArray, folderShellItem), "CopyItems");
+                    NativeMethods.CheckHr(op.PerformOperations(), "PerformOperations");
+                    NativeMethods.CheckHr(op.GetAnyOperationsAborted(out var aborted), "GetAnyOperationsAborted");
+                    if (aborted)
+                    {
+                        Console.Error.WriteLine("copy-list aborted");
+                        return 1;
+                    }
+                }
+                finally
+                {
+                    Marshal.Release(punkArray);
+                }
+            }
+            finally
+            {
+                Marshal.ReleaseComObject(array);
+            }
+        }
+        finally
+        {
+            foreach (var pidl in pidls)
+            {
+                if (pidl != IntPtr.Zero)
+                {
+                    NativeMethods.ILFree(pidl);
+                }
+            }
+        }
+
+        Console.WriteLine($"copied {paths.Length} file(s) -> {args[0]}");
+        return 0;
+    }
+
+    private static int CopyDir(dynamic shell, string[] args)
+    {
+        if (args.Length < 2)
+        {
+            Console.Error.WriteLine("copy-dir requires <localDir> <destFolder> [name]");
+            return 2;
+        }
+
+        var source = Path.GetFullPath(args[0]);
+        if (!Directory.Exists(source))
+        {
+            Console.Error.WriteLine($"source directory not found: {source}");
+            return 1;
+        }
+
+        var destSegments = ParsePath(args[1]);
+        var name = args.Length >= 3 ? args[2] : Path.GetFileName(source);
+        object folderItem = Shell.GetFolderItem(shell, destSegments);
+        var srcItem = NativeMethods.LocalItemFromPath(source);
+        var folderShellItem = NativeMethods.ComObjectToShellItem(folderItem, args[1]);
+
+        Console.WriteLine($"copying directory: {source} -> {args[1]}/{name} ...");
+        var op = NativeMethods.CreateFileOperation(SafeFlags);
+        NativeMethods.CheckHr(op.CopyItem(srcItem, folderShellItem, name, IntPtr.Zero), "CopyItem");
+        NativeMethods.CheckHr(op.PerformOperations(), "PerformOperations");
+        NativeMethods.CheckHr(op.GetAnyOperationsAborted(out var aborted), "GetAnyOperationsAborted");
+        if (aborted)
+        {
+            Console.Error.WriteLine("copy-dir aborted");
+            return 1;
+        }
+
+        Console.WriteLine($"copied directory: {source} -> {args[1]}/{name}");
+        return 0;
+    }
+
+    private static int Rename(dynamic shell, string[] args)
+    {
+        if (args.Length < 2)
+        {
+            Console.Error.WriteLine("rename requires <path> <newName>");
+            return 2;
+        }
+
+        var segments = ParsePath(args[0]);
+        if (segments.Length < 1)
+        {
+            Console.Error.WriteLine("rename requires a file path, e.g. switch/StardewMAPI-nx/foo.nro");
+            return 2;
+        }
+
+        var newName = args[1];
+        if (newName.Contains('/') || newName.Contains('\\'))
+        {
+            Console.Error.WriteLine("rename <newName> must be a plain file name");
+            return 2;
+        }
+
+        object folderItem = Shell.GetFolderItem(shell, segments[..^1]);
+        var fileName = segments[^1];
+        object? fileItem = Shell.GetFileItem(folderItem, fileName);
+        if (fileItem is null)
+        {
+            Console.Error.WriteLine($"file not found on device: {args[0]}");
+            return 1;
+        }
+
+        var item = NativeMethods.ComObjectToShellItem(fileItem, args[0]);
+        var op = NativeMethods.CreateFileOperation(SafeFlags);
+        NativeMethods.CheckHr(op.RenameItem(item, newName, IntPtr.Zero), "RenameItem");
+        NativeMethods.CheckHr(op.PerformOperations(), "PerformOperations");
+        NativeMethods.CheckHr(op.GetAnyOperationsAborted(out var aborted), "GetAnyOperationsAborted");
+        if (aborted)
+        {
+            Console.Error.WriteLine("rename aborted");
+            return 1;
+        }
+
+        Console.WriteLine($"renamed: {args[0]} -> {newName}");
+        return 0;
+    }
+
+    private static int Move(dynamic shell, string[] args)
+    {
+        if (args.Length < 2)
+        {
+            Console.Error.WriteLine("move requires <srcPath> <destFolder>");
+            return 2;
+        }
+
+        var segments = ParsePath(args[0]);
+        if (segments.Length < 1)
+        {
+            Console.Error.WriteLine("move requires a file path, e.g. switch/StardewMAPI-nx/foo.nro");
+            return 2;
+        }
+
+        object srcFolder = Shell.GetFolderItem(shell, segments[..^1]);
+        var fileName = segments[^1];
+        object? fileItem = Shell.GetFileItem(srcFolder, fileName);
+        if (fileItem is null)
+        {
+            Console.Error.WriteLine($"file not found on device: {args[0]}");
+            return 1;
+        }
+
+        var item = NativeMethods.ComObjectToShellItem(fileItem, args[0]);
+        object destFolderItem = Shell.GetFolderItem(shell, ParsePath(args[1]));
+        var destShellItem = NativeMethods.ComObjectToShellItem(destFolderItem, args[1]);
+        var op = NativeMethods.CreateFileOperation(SafeFlags);
+        NativeMethods.CheckHr(op.MoveItem(item, destShellItem, fileName, IntPtr.Zero), "MoveItem");
+        NativeMethods.CheckHr(op.PerformOperations(), "PerformOperations");
+        NativeMethods.CheckHr(op.GetAnyOperationsAborted(out var aborted), "GetAnyOperationsAborted");
+        if (aborted)
+        {
+            Console.Error.WriteLine("move aborted");
+            return 1;
+        }
+
+        Console.WriteLine($"moved: {args[0]} -> {args[1]}/{fileName}");
+        return 0;
+    }
+
+    private static int MkDir(dynamic shell, string[] args)
+    {
+        if (args.Length < 1)
+        {
+            Console.Error.WriteLine("mkdir requires <path>");
+            return 2;
+        }
+
+        var segments = ParsePath(args[0]);
+        if (segments.Length < 1)
+        {
+            Console.Error.WriteLine("mkdir requires a folder path, e.g. switch/StardewMAPI-nx/foo");
+            return 2;
+        }
+
+        object folderItem = Shell.GetFolderItem(shell, segments[..^1]);
+        var name = segments[^1];
+        var folderShellItem = NativeMethods.ComObjectToShellItem(folderItem, string.Join('/', segments[..^1]));
+        var op = NativeMethods.CreateFileOperation(SafeFlags);
+        NativeMethods.CheckHr(op.NewItem(folderShellItem, 0x10 /* FILE_ATTRIBUTE_DIRECTORY */, name, null!, IntPtr.Zero), "NewItem");
+        NativeMethods.CheckHr(op.PerformOperations(), "PerformOperations");
+        NativeMethods.CheckHr(op.GetAnyOperationsAborted(out var aborted), "GetAnyOperationsAborted");
+        if (aborted)
+        {
+            Console.Error.WriteLine("mkdir aborted");
+            return 1;
+        }
+
+        Console.WriteLine($"created folder: {args[0]}");
         return 0;
     }
 }

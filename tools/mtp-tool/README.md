@@ -37,9 +37,22 @@ relative to the SD card root:
 ```sh
 mtp-tool ls [switch/StardewMAPI-nx]
 mtp-tool copy <localFile> <destFolder> [name]      # adds or replaces without prompts
+mtp-tool copy-list <destFolder> <listFile>         # batch copy many files (one path per line) in one IFileOperation
+mtp-tool copy-dir <localDir> <destFolder> [name]   # recursive directory copy (slow for many small files)
+mtp-tool mkdir <path>                              # create a folder (parent must exist)
+mtp-tool rename <path> <newName>                   # rename a file (DBI MTP may reject: "aborted")
+mtp-tool move <srcPath> <destFolder>               # move a file (DBI MTP may reject: "aborted")
 mtp-tool delete <path> [--recycle]                 # delete without prompts
 mtp-tool probe <path>                              # checks Shell->IShellItem conversion
 ```
+
+For bulk copies (e.g. the 3,561-file Stardew `Content/` tree to `stardew/Content`),
+`copy-list` per directory is the fastest working route (~0.15 s/file vs ~0.8 s/file with
+`copy`/`copy-dir`): create the folders with `mkdir`, then pass the missing files of one
+folder as a single `copy-list` batch. `copy-dir` (Shell folder copy) aborted part-way on
+the large tree, and a name whose MTP object was left half-created by an aborted operation
+fails with "copy aborted" until the DBI MTP responder is restarted (delete/re-enter);
+`rename`/`move` are not supported by DBI's responder (they abort) — restart MTP instead.
 
 Examples:
 
