@@ -4,8 +4,13 @@
        sources in this folder are also embedded into StardewMAPI.Nx.Baking and
        emitted into the generated baked-catalog project (BakedMods.csproj), so
        the generated assembly compiles them against the same SMAPI reference as
-       the catalog. This project exists to compile the same sources standalone
-       against the real no-JIT StardewModdingAPI.dll. -->
+       the catalog. This project is a standalone developer compile-check against
+       the real no-JIT StardewModdingAPI.dll (built locally with SMAPI_NO_JIT=true;
+       the DLL is not tracked, so neither CI nor a clean checkout has it). It is
+       intentionally NOT in StardewMAPI-nx.sln: CI exercises the same sources via
+       tests/StardewMAPI.Nx.Baking.Tests against the StubSmapi fixture. Build it
+       explicitly when the no-JIT SMAPI DLL is present:
+         dotnet build src/StardewMAPI.Nx.Host/StardewMAPI.Nx.Host.csproj -c Release -->
   <PropertyGroup>
     <TargetFramework>net8.0</TargetFramework>
     <LangVersion>latest</LangVersion>

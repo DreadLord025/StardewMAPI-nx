@@ -32,10 +32,17 @@ jobs:
       - name: Shell script syntax
         run: |
           shopt -s nullglob
-          files=(scripts/*.sh tools/*.sh native/smoke/build.sh)
+          files=(scripts/*.sh tools/*.sh native/*/build.sh native/*/verify-refs.sh native/*/smoke/*.sh)
           for f in "${files[@]}"; do
             echo "bash -n $f"
             bash -n "$f"
+          done
+
+      - name: Script usage smoke (--help)
+        run: |
+          for f in scripts/stage_*.sh tools/stardewmapi-nx.sh; do
+            echo "$f --help"
+            bash "$f" --help > /dev/null
           done
 
   submodule-check:
