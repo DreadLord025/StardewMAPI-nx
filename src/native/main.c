@@ -33,16 +33,65 @@
 } while (0)
 
 /*
+ * SD-card home for the managed runtime (mono-nx CoreLib has no /etc/passwd).
+ * Managed code must see a rooted POSIX path: .NET's Unix Path.GetFullPath
+ * treats "sdmc:/..." as a relative path (its first character is not '/'),
+ * which makes FileSystem.CreateDirectory fail its Debug.Assert and
+ * Environment.GetFolderPath() return "". newlib resolves device-less paths on
+ * the current directory's device, so main() moves the cwd to "sdmc:/" before
+ * mono_jit_exec() (after the RomFS assembly is opened); the C-side mkdir()
+ * calls below use the explicit "sdmc:" prefix.
+ */
+#define LAUNCHER_HOME_DIR "/stardew/home"
+#define LAUNCHER_SD_PREFIX "sdmc:"
+
+/*
  * Create the SD-card directories used by the default aot_config.ini
- * (sdmc:/stardew/logs/launcher.log) and by overlay test configs
- * (sdmc:/switch/StardewMAPI-nx/<log>.txt). mkdir() fails with EEXIST on later
- * runs, which is fine; the return value is intentionally ignored.
+ * (sdmc:/stardew/logs/launcher.log), by overlay test configs
+ * (sdmc:/switch/StardewMAPI-nx/<log>.txt) and by the managed home tree
+ * (HOME/XDG_* below). mkdir() fails with EEXIST on later runs, which is fine;
+ * the return value is intentionally ignored.
  */
 static void launcher_ensure_sdmc_log_dirs(void)
 {
     (void)mkdir("sdmc:/stardew", 0777);
     (void)mkdir("sdmc:/stardew/logs", 0777);
     (void)mkdir("sdmc:/switch/StardewMAPI-nx", 0777);
+    (void)mkdir(LAUNCHER_SD_PREFIX LAUNCHER_HOME_DIR, 0777);
+    (void)mkdir(LAUNCHER_SD_PREFIX LAUNCHER_HOME_DIR "/.local", 0777);
+    (void)mkdir(LAUNCHER_SD_PREFIX LAUNCHER_HOME_DIR "/.local/share", 0777);
+    (void)mkdir(LAUNCHER_SD_PREFIX LAUNCHER_HOME_DIR "/.config", 0777);
+    (void)mkdir(LAUNCHER_SD_PREFIX LAUNCHER_HOME_DIR "/.cache", 0777);
+    (void)mkdir("sdmc:/stardew/tmp", 0777);
+}
+
+/*
+ * mono-nx CoreLib is a Debug build and has no /etc/passwd: without HOME,
+ * Environment.GetFolderPath(SpecialFolder.LocalApplicationData) ->
+ * PersistedFiles.GetHomeDirectory() -> TryGetHomeDirectoryFromPasswd() fails
+ * with IOException and Debug.Fail() terminates the process before the game
+ * (StardewValley.Program.handleException -> Program.WriteLog) can report the
+ * real exception. Point HOME and the XDG base dirs at the SD-card home tree
+ * and TMPDIR at a writable SD-card directory before Mono starts.
+ */
+static void launcher_set_managed_env(void)
+{
+    static const struct
+    {
+        const char *name;
+        const char *value;
+    } env[] = {
+        { "HOME", LAUNCHER_HOME_DIR },
+        { "XDG_DATA_HOME", LAUNCHER_HOME_DIR "/.local/share" },
+        { "XDG_CONFIG_HOME", LAUNCHER_HOME_DIR "/.config" },
+        { "XDG_CACHE_HOME", LAUNCHER_HOME_DIR "/.cache" },
+        { "TMPDIR", "/stardew/tmp" },
+    };
+
+    for (size_t i = 0; i < sizeof(env) / sizeof(env[0]); i++)
+    {
+        (void)setenv(env[i].name, env[i].value, 1);
+    }
 }
 
 int main(int argc, char *argv[])
@@ -51,6 +100,7 @@ int main(int argc, char *argv[])
     (void)argv;
 
     launcher_ensure_sdmc_log_dirs();
+    launcher_set_managed_env();
 
     Result rc = romfsInit();
     if (R_FAILED(rc))
@@ -76,9 +126,23 @@ int main(int argc, char *argv[])
         return 1;
     }
 
+    /*
+     * Make the trimmed RomFS DLLs resolvable after the cwd moves to the SD
+     * card for managed code: aot_config.ini's assembly_dir "/" resolves
+     * against the cwd device, so register the device-prefixed RomFS path as
+     * the assembly search path (mono-nx fork: mono_set_dir's config_dir is
+     * ignored, mono_set_assemblies_path is the supported hook).
+     */
+    mono_set_assemblies_path("romfs:/");
+
     io_debugf("stardewmapi-nx: registering AOT modules");
 #include "mono_aot_modules.h"
 #undef STATIC_MONO_SYM
+
+    {
+        const char *home = getenv("HOME");
+        io_debugf("stardewmapi-nx: managed HOME=%s", home != NULL ? home : "(unset)");
+    }
 
     /* Full AOT only: no JIT and no interpreter. */
     mono_jit_set_aot_mode(MONO_AOT_MODE_FULL);
@@ -109,6 +173,19 @@ int main(int argc, char *argv[])
     }
 
     char *monoargs[] = { assembly_name };
+
+    /*
+     * Managed code sees POSIX-rooted SD paths (HOME=/stardew/home,
+     * XDG_*=...). newlib resolves device-less paths on the current
+     * directory's device, so move the cwd from the RomFS to sdmc:/stardew
+     * (the packaged content root, sdmc:/stardew/Content) now that the entry
+     * assembly is opened; dependent assemblies still come from the romfs:/
+     * assemblies path set above.
+     */
+    if (chdir("sdmc:/stardew") != 0)
+    {
+        io_debugf("stardewmapi-nx: chdir(sdmc:/stardew) failed (managed SD paths will not resolve)");
+    }
 
     io_debugf("stardewmapi-nx: mono_jit_exec");
     mono_jit_exec(domain, assembly, 1, monoargs);

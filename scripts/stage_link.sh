@@ -38,7 +38,11 @@
 #            DEFAULT_ASSEMBLY, LAUNCHER_LOG, EXTRA_SOURCES, EXTRA_CFLAGS,
 #            EXTRA_LDFLAGS, EXTRA_LIBS, MGRUNTIME_LIB_DIR,
 #            MGRUNTIME_INCLUDE_DIR, VULKAN_LIB_DIR, VULKAN_HEADERS_DIR (see
-#            src/native/README.md).
+#            src/native/README.md). The patch-stage P/Invoke stubs written by
+#            scripts/stage_patch.sh v2 (<patch>/native-stubs/pinvoke_stubs.c
+#            + pinvoke_stubs.h) are picked up automatically when present:
+#            appended to EXTRA_SOURCES and its directory added to
+#            EXTRA_CFLAGS. STARDEWMAPI_NX_PINVOKE_STUBS=0 disables that.
 #   Outputs: $OUT_DIR/StardewMAPI-nx.nro (or StardewMAPI-nx.nro in NATIVE_DIR),
 #            ideally StardewMAPI-nx.elf and link.map next to it.
 #   The Makefile compiles main.c/shared launcher sources against AOT_HEADER,
@@ -83,6 +87,12 @@ Environment:
   DEFAULT_ASSEMBLY, LAUNCHER_LOG, EXTRA_SOURCES, EXTRA_CFLAGS, EXTRA_LDFLAGS,
   EXTRA_LIBS, MGRUNTIME_LIB_DIR, MGRUNTIME_INCLUDE_DIR, VULKAN_LIB_DIR,
   VULKAN_HEADERS_DIR
+
+  Patch-stage P/Invoke stubs: when <patch>/native-stubs/pinvoke_stubs.c exists
+  (output of scripts/stage_patch.sh v2) it is appended to EXTRA_SOURCES and
+  <patch>/native-stubs is added to EXTRA_CFLAGS automatically. Caller-provided
+  EXTRA_SOURCES/EXTRA_CFLAGS are kept. Set STARDEWMAPI_NX_PINVOKE_STUBS=0 to
+  disable this auto-detection.
 
 Exit status:
   0  success (or --dry-run)
@@ -308,6 +318,31 @@ make_args=(
 if [[ -n "$ICON" ]]; then
     make_args+=("ICON=$ICON")
 fi
+# Patch-stage P/Invoke stubs: scripts/stage_patch.sh v2 generates
+# <patch>/native-stubs/{pinvoke_stubs.c,pinvoke_stubs.h}. Pick the C source up
+# automatically and append it to the forwarded EXTRA_SOURCES (caller-provided
+# EXTRA_SOURCES are kept), adding its directory to EXTRA_CFLAGS for the
+# header. STARDEWMAPI_NX_PINVOKE_STUBS=0 disables the auto-detection.
+PATCH_PINVOKE_STUBS_DIR="$PATCH_DIR/native-stubs"
+PATCH_PINVOKE_STUBS="$PATCH_PINVOKE_STUBS_DIR/pinvoke_stubs.c"
+patch_pinvoke_stubs_auto=0
+if [[ -f "$PATCH_PINVOKE_STUBS" && "${STARDEWMAPI_NX_PINVOKE_STUBS:-1}" != "0" ]]; then
+    case " ${EXTRA_SOURCES:-} " in
+        *"$PATCH_PINVOKE_STUBS"*) ;;
+        *)
+            EXTRA_SOURCES="${EXTRA_SOURCES:-}${EXTRA_SOURCES:+ }$PATCH_PINVOKE_STUBS"
+            patch_pinvoke_stubs_auto=1
+            ;;
+    esac
+    case " ${EXTRA_CFLAGS:-} " in
+        *"-I$PATCH_PINVOKE_STUBS_DIR"*) ;;
+        *) EXTRA_CFLAGS="${EXTRA_CFLAGS:-}${EXTRA_CFLAGS:+ }-I$PATCH_PINVOKE_STUBS_DIR" ;;
+    esac
+fi
+if (( patch_pinvoke_stubs_auto )); then
+    log "Patch-stage P/Invoke stubs: $PATCH_PINVOKE_STUBS (auto-added to EXTRA_SOURCES; -I$PATCH_PINVOKE_STUBS_DIR)"
+fi
+
 # Forward optional launcher hooks from the environment only when set, so the
 # Makefile defaults stay in control. Documented in src/native/README.md.
 for hook_var in \
@@ -427,7 +462,7 @@ log "Writing $OUT_DIR/link-manifest.json"
     printf '  "buildLog": "build.log",\n'
     printf '  "notes": [\n'
     printf '    "Native launcher src/native links the AOT objects, mono-nx static runtime libraries and libnx with aarch64-none-elf-gcc, then packages the staged RomFS with nacptool and elf2nro.",\n'
-    printf '    "End-to-end validated with hello.dll (stage_aot -> stage_link -> NRO boot in NeXium 0.1.0); a full Stardew Valley link additionally needs the MonoGame/SDL2/FAudio/Vulkan hooks and P/Invoke stubs (see docs/research/native-launcher.md)."\n'
+    printf '    "End-to-end validated with hello.dll (stage_aot -> stage_link -> NRO boot in NeXium 0.1.0) and with the full vanilla Stardew Valley AOT set (patch-stage P/Invoke stubs picked up from <patch>/native-stubs, MonoGame/SDL2/FAudio/Vulkan hooks via the environment; see docs/research/vanilla-nro-bringup-v2.md)."\n'
     printf '  ]\n'
     printf '}\n'
 } > "$OUT_DIR/link-manifest.json"

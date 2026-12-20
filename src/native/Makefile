@@ -29,6 +29,14 @@
 #   VULKAN_LIB_DIR         turbo-switch-vulkan dir containing libvulkan.a;
 #   VULKAN_HEADERS_DIR     Khronos Vulkan-Headers root; adds -L/-I and links
 #                          -lvulkan -lexpat -lzstd.
+#   AOT_METHOD_TABLES      default 1: places the AOT objects' .data.rel.ro
+#                          method tables in .mono_aot_method_tables before
+#                          .rodata (aot-method-tables.ld + a generated -specs
+#                          wrapper) so R_AARCH64_CALL26 method calls stay in
+#                          range for large AOT sets. 0 links without it.
+#   BCL_NATIVE_STUBS       default 1: compiles and links stubs/bcl_native_stubs.c
+#                          (weak zero-return stubs for BCL-native symbols the
+#                          mono-nx SDK archives do not define). 0 disables them.
 #
 # The recipe follows the verified native/hello/build.sh link order (mono-nx
 # SDK rel-3): AOT objects, System.*.Native, ICU, libmonosgen-2.0, mono
@@ -77,6 +85,8 @@ MGRUNTIME_LIB_DIR ?=
 MGRUNTIME_INCLUDE_DIR ?=
 VULKAN_LIB_DIR ?=
 VULKAN_HEADERS_DIR ?=
+AOT_METHOD_TABLES ?= 1
+BCL_NATIVE_STUBS ?= 1
 
 # mono-nx SDK rel-3 layout (same paths as native/hello/build.sh).
 ICU_NX_INSTALL_DIR := $(MONO_NX_SDK)/icu/libnx
@@ -149,6 +159,38 @@ CONDITIONAL_LDFLAGS += -L$(VULKAN_LIB_DIR)
 CONDITIONAL_LIBS += -lvulkan -lexpat -lzstd
 endif
 
+# AOT method tables: mono-aot-cross encodes method addresses as CALL26
+# displacements. libnx switch.ld puts the AOT objects' .data.rel.ro (the
+# method tables) in the RELRO data segment after .text + .rodata, which is
+# beyond +/-128 MiB of .text for the full Stardew Valley AOT set. The
+# augmenting script aot-method-tables.ld moves them into
+# .mono_aot_method_tables before .rodata; a -specs wrapper (generated from
+# aot-method-tables.specs with the absolute .ld path) is required so binutils
+# 2.45 sees the augmenting -T before switch.ld (INSERT BEFORE fails when the
+# augmenting script follows the main linker script).
+AOT_METHOD_TABLES_LD := $(NATIVE_DIR)/aot-method-tables.ld
+AOT_METHOD_TABLES_SPECS_TEMPLATE := $(NATIVE_DIR)/aot-method-tables.specs
+AOT_METHOD_TABLES_SPECS := $(BUILD_DIR)/aot-method-tables.specs
+AOT_METHOD_TABLES_SPECS_DEP :=
+ifeq ($(strip $(AOT_METHOD_TABLES)),0)
+else
+CONDITIONAL_LDFLAGS += -specs=$(AOT_METHOD_TABLES_SPECS)
+AOT_METHOD_TABLES_SPECS_DEP := $(AOT_METHOD_TABLES_SPECS)
+endif
+
+# BCL-native stubs: the mono-nx SDK rel-3 archives do not define the 105
+# native symbols referenced by the AOT objects (86 CryptoNative_* and 17
+# NetSecurityNative_* from System.Net.Security.dll whose OpenSSL/GSS shims
+# are not shipped, plus eglGetProcAddress and gnu_get_libc_version from
+# SkiaSharp.dll). stubs/bcl_native_stubs.c provides weak zero-return stubs;
+# --gc-sections drops the unused ones.
+BCL_NATIVE_STUBS_SOURCE := $(NATIVE_DIR)/stubs/bcl_native_stubs.c
+ifeq ($(strip $(BCL_NATIVE_STUBS)),0)
+BCL_NATIVE_STUBS_SOURCES :=
+else
+BCL_NATIVE_STUBS_SOURCES := $(BCL_NATIVE_STUBS_SOURCE)
+endif
+
 LAUNCHER_SOURCES := main.c
 SHARED_SOURCES := \
 	shared/core.c \
@@ -159,7 +201,8 @@ SHARED_SOURCES := \
 
 LAUNCHER_OBJS := $(patsubst %.c,$(BUILD_DIR)/obj/%.o,$(LAUNCHER_SOURCES))
 SHARED_OBJS := $(patsubst %.c,$(BUILD_DIR)/obj/%.o,$(SHARED_SOURCES))
-EXTRA_OBJS := $(addprefix $(BUILD_DIR)/obj/extra/,$(notdir $(patsubst %.c,%.o,$(EXTRA_SOURCES))))
+ALL_EXTRA_SOURCES := $(EXTRA_SOURCES) $(BCL_NATIVE_STUBS_SOURCES)
+EXTRA_OBJS := $(addprefix $(BUILD_DIR)/obj/extra/,$(notdir $(patsubst %.c,%.o,$(ALL_EXTRA_SOURCES))))
 
 AOT_OBJ_FILES := $(wildcard $(AOT_OBJECTS)/*.o)
 
@@ -264,9 +307,14 @@ $(BUILD_DIR)/obj/extra/$(notdir $(patsubst %.c,%.o,$(1))): $(1) | $(BUILD_DIR)/o
 	@mkdir -p $$(dir $$@)
 	$$(CC) $$(LAUNCHER_CFLAGS) $$(INCLUDES) $$(SYSTEM_INCLUDES) $$(CONDITIONAL_INCLUDES) $$(EXTRA_CFLAGS) -c $$< -o $$@
 endef
-$(foreach src,$(EXTRA_SOURCES),$(eval $(call EXTRA_COMPILE_RULE,$(src))))
+$(foreach src,$(ALL_EXTRA_SOURCES),$(eval $(call EXTRA_COMPILE_RULE,$(src))))
 
-$(ELF): $(LAUNCHER_OBJS) $(SHARED_OBJS) $(EXTRA_OBJS) $(AOT_OBJ_FILES) | $(OUT_DIR) check-sdk check-inputs check-romfs install-romfs-config
+$(AOT_METHOD_TABLES_SPECS): $(AOT_METHOD_TABLES_SPECS_TEMPLATE) $(AOT_METHOD_TABLES_LD) | $(BUILD_DIR)
+	@mkdir -p $(dir $@)
+	@echo "[native] generating $(notdir $@) (-T $(AOT_METHOD_TABLES_LD) before switch.ld)"
+	@sed 's|@AOT_METHOD_TABLES_LD@|$(AOT_METHOD_TABLES_LD)|g' "$(AOT_METHOD_TABLES_SPECS_TEMPLATE)" > "$@"
+
+$(ELF): $(LAUNCHER_OBJS) $(SHARED_OBJS) $(EXTRA_OBJS) $(AOT_OBJ_FILES) $(AOT_METHOD_TABLES_SPECS_DEP) | $(OUT_DIR) check-sdk check-inputs check-romfs install-romfs-config
 	@echo "[native] linking $@ ($(words $(AOT_OBJ_FILES)) AOT object(s))"
 	$(CC) $(LDFLAGS) \
 		$(LAUNCHER_OBJS) $(SHARED_OBJS) $(EXTRA_OBJS) \

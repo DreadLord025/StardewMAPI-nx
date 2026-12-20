@@ -1,0 +1,4 @@
+%rename link mono_nx_original_link
+
+*link:
+-T @AOT_METHOD_TABLES_LD@ %(mono_nx_original_link)
