@@ -1,0 +1,137 @@
+--- a/native/monogame/vulkan/MGG_Vulkan.cpp
++++ b/native/monogame/vulkan/MGG_Vulkan.cpp
+@@ -3941,6 +3941,23 @@
+ 	}
+ }
+ 
++// Record which frame last referenced the vertex/index buffers of a draw.
++// MGVK_BufferDiscard() uses this age to avoid reusing a dynamically discarded
++// buffer while the frame that still reads it may be in flight.
++static void MGVK_TouchDrawBuffers(MGG_GraphicsDevice* device)
++{
++	assert(device != nullptr);
++
++	for (int i = 0; i < 8; i++)
++	{
++		if (device->vertexBuffers[i] != nullptr)
++			device->vertexBuffers[i]->frame = device->frame;
++	}
++
++	if (device->indexBuffer != nullptr)
++		device->indexBuffer->frame = device->frame;
++}
++
+ static int MGVK_GetIndexCount(MGPrimitiveType primitiveType, mgint primitiveCount)
+ {
+ 	switch (primitiveType)
+@@ -3980,6 +3997,7 @@
+ 	}
+ 
+ 	MGVK_UpdatePipeline(device, frame.commandBuffer, device->frame);
++	MGVK_TouchDrawBuffers(device);
+ 
+ 	vkCmdDraw(frame.commandBuffer, vertexCount, 1, vertexStart, 0);
+ }
+@@ -4007,6 +4025,7 @@
+ 	}
+ 
+ 	MGVK_UpdatePipeline(device, frame.commandBuffer, device->frame);
++	MGVK_TouchDrawBuffers(device);
+ 
+ 	auto indexBuffer = device->indexBuffer;
+ 	assert(indexBuffer != nullptr);
+@@ -4050,6 +4069,7 @@
+ 	}
+ 
+ 	MGVK_UpdatePipeline(device, frame.commandBuffer, device->frame);
++	MGVK_TouchDrawBuffers(device);
+ 
+ 	auto indexBuffer = device->indexBuffer;
+ 	assert(indexBuffer != nullptr);
+@@ -4898,14 +4918,22 @@
+ 	device->discarded = buffer;
+ 	buffer = nullptr;
+ 
+-	// Search for the best fit from the free list.
++	// Search for the best fit from the free list. A buffer is only reusable
++	// once the frame that last used it has been retired: a buffer discarded
++	// during frame F moves to the free list at Present(F + 1), but with
++	// swapchainCount (3) frame slots PrepareFrame(F + 2) only waits for frame
++	// F - 1's completedFence, so frame F may still be reading the buffer
++	// during frame F + 2. Require the same freeFrames age used for destroying
++	// resources so the CPU never overwrites an in-flight dynamic buffer.
+ 	MGG_Buffer** curr = &device->free;
+ 	MGG_Buffer** best = nullptr;
+ 	while (*curr != nullptr)
+ 	{
+-		if ((*curr)->type == type)
++		auto currBuf = *curr;
++
++		if (currBuf->type == type && (device->frame - currBuf->frame) >= device->freeFrames)
+ 		{
+-			auto currSize = (*curr)->actualSize;
++			auto currSize = currBuf->actualSize;
+ 
+ 			if (currSize >= dataSize)
+ 			{
+@@ -4918,7 +4946,7 @@
+ 			}
+ 		}
+ 
+-		curr = &(*curr)->next;
++		curr = &currBuf->next;
+ 	}
+ 
+ 	// Did we find a match?
+@@ -5003,10 +5031,21 @@
+ {
+ 	assert(device);
+ 	assert(buffer);
++	assert(buffer->mapped != nullptr);
++	assert(destOffset >= 0);
+ 	assert(destOffset < buffer->dataSize);
+ 	assert(destOffset + dataBytes <= buffer->dataSize);
+ 
+ 	memcpy(buffer->mapped + destOffset, data, dataBytes);
++
++	// VMA never flushes mapped writes automatically. VMA_MEMORY_USAGE_CPU_TO_GPU
++	// only requires HOST_VISIBLE and prefers DEVICE_LOCAL, so on an integrated
++	// GPU such as NVK/Tegra it picks the cached, non-HOST_COHERENT memory type.
++	// Without this flush the GPU can read stale/partially written vertex,
++	// index and uniform data (torn geometry on hardware). vmaFlushAllocation
++	// is a no-op when the allocation's memory is HOST_COHERENT.
++	vmaFlushAllocation(device->allocator, buffer->allocation, destOffset, dataBytes);
++
+ 	buffer->dirty = false;
+ }
+ 
+@@ -5014,7 +5053,8 @@
+ {
+ 	assert(device);
+ 	assert(buffer);
+-	assert(destOffset < buffer->dataSize);
++	assert(buffer->mapped != nullptr);
++	assert(destOffset >= 0);
+ 	assert(dataStride >= dataBytes);
+ 	assert(destOffset + dataCount * dataStride + dataBytes - dataStride <= buffer->dataSize);
+ 
+@@ -5034,6 +5074,9 @@
+ 		}
+ 	}
+ 
++	// Flush the whole written span (see the other overload).
++	vmaFlushAllocation(device->allocator, buffer->allocation, destOffset, (dataCount - 1) * dataStride + dataBytes);
++
+ 	buffer->dirty = false;
+ }
+ 
+@@ -5526,6 +5569,9 @@
+ 	void* dest;
+ 	vmaMapMemory(device->allocator, buffer.allocation, &dest);
+ 	memcpy(dest, data, dataBytes);
++	// Staging is VMA_MEMORY_USAGE_CPU_ONLY (HOST_VISIBLE | HOST_COHERENT), so
++	// this is a no-op on coherent memory; keep it explicit for completeness.
++	vmaFlushAllocation(device->allocator, buffer.allocation, 0, dataBytes);
+ 	vmaUnmapMemory(device->allocator, buffer.allocation);
+ 
+ 	// Get a command buffer and fill it... only one thread at a time

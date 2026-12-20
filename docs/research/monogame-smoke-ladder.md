@@ -3,10 +3,13 @@
 **Date:** 2026-12-20
 **Phase:** 2 (MonoGame DesktopVK `mgruntime` bring-up ladder, rung 2 after the clear-only
 `mg-smoke.nro` of `docs/research/monogame-mgruntime-build.md`)
-**Status: PASS in NeXium 0.1.0; hardware launch pending** — `out/mg-smoke2.nro`
-(77,719,860 B, SHA-256 `b6c00763003ecf288ac480e91e11f95214259e76fc50f63e780ff0f116d29274`)
-is deployed to the Switch SD card as `/switch/StardewMAPI-nx/mg-smoke2.nro` for the
-user's hardware run. NeXium 0.1.0: `mg-smoke2: PASSED managed Main end rc=0` after
+**Status: PASS in NeXium 0.1.0; hardware run 1 passed input/audio/exit but exposed
+corrupted/flickering rendering → root-caused and fixed; hardware retest pending** —
+`out/mg-smoke2.nro` (77,723,956 B, SHA-256
+`329c811cc013a331cc60f71d58973e8e607958c34ecf1a5671c2e331859b74c6`, rebuilt with
+`patches/monogame-buffer-sync.patch`) is deployed to the Switch SD card as
+`/switch/StardewMAPI-nx/mg-smoke2.nro` for the user's retest (see §10).
+NeXium 0.1.0: `mg-smoke2: PASSED managed Main end rc=0` after
 300 frames, 600 `mw3d` draw calls (SpriteBatch + BasicEffect), 300 presents,
 SpriteEffect + BasicEffect SPIR-V translated (`all ops covered`),
 `Switch Controller` GamePad connected, 10 injected input events logged/reported,
@@ -18,7 +21,12 @@ NeXium's Maxwell compute engine skips NVK's 4096-invocation texture-upload
 meta shader (`compute-unsupported program=0xed80`); the in-guest
 `Texture2D.SetData → GetData` round-trip returns the exact quadrant colours
 (`(ok)`), so this is a NeXium 0.1.0 emulation limitation, not an mgruntime bug
-(§5.2). Visual confirmation of the sprites is part of the pending hardware run.
+(§5.2). Hardware run 1 (Switch V2, Mariko, HOS 23.6.0, UltraNX 3.1 R4)
+confirmed the Applet/input/audio/exit path and the texture readback, and showed
+torn/skewed/flickering geometry and gradient quad on real NVK: dynamic
+vertex/index/uniform buffers were written into cached, non-`HOST_COHERENT`
+VMA memory without `vmaFlushAllocation()` and discarded buffers could be
+reused while still in flight (§10).
 
 ---
 
@@ -27,11 +35,11 @@ meta shader (`compute-unsupported program=0xed80`); the in-guest
 | Item | Value |
 |---|---|
 | Output | `native/mgruntime/out/mg-smoke2.nro` (git-ignored) |
-| NRO size | **77,719,860 bytes** (74.1 MiB; +2.47 MB over rung 1: MonoGame.Framework trim 154,624 → 223,232 B, BasicEffect SPIR-V, app code) |
-| NRO SHA-256 | `b6c00763003ecf288ac480e91e11f95214259e76fc50f63e780ff0f116d29274` (final build from `bash native/mgruntime/build.sh`) |
-| ELF | `native/mgruntime/build/smoke/mg-smoke2.elf`, 122,194,720 B, SHA-256 `9410e0f7d6ec339f1263ddf2551c246b968b92616dfe3ed76087e8413aaf3b71`; text 42,530,702 / data 740,008 / bss 656,600 (dec 43,927,310) |
+| NRO size | **77,723,956 bytes** (fixed build; previous rung-2 build 77,719,860 B) |
+| NRO SHA-256 | `329c811cc013a331cc60f71d58973e8e607958c34ecf1a5671c2e331859b74c6` (fixed build from `bash native/mgruntime/build.sh`; pre-fix build `b6c00763003ecf288ac480e91e11f95214259e76fc50f63e780ff0f116d29274`) |
+| ELF | `native/mgruntime/build/smoke/mg-smoke2.elf`, 122,200,856 B, SHA-256 `ee300b92903a215e37a28dac9c85b78a5009f3393c0ab3923ede7f39b5b573ef`; text 42,531,438 / data 740,008 / bss 656,600 (dec 43,928,046) |
 | Undefined symbols in ELF | **0** |
-| `out/libmgruntime.a` | 10,344,758 B, SHA-256 `81c091c0c1daad8436e1a762f96c032750fe1dd9d193563e9310cfee84993877` (new: Switch GameController mapping in `MGP_Platform_Create`) |
+| `out/libmgruntime.a` | 10,348,718 B, SHA-256 `da307a49c3e83ff84b27c913524b83d4119c41701cac78139d9212ce5d1b19d4` (fixed build; includes Switch GameController mapping + `monogame-buffer-sync.patch`) |
 | `out/libSDL2.a` | 9,493,806 B, SHA-256 `b2e6f37eb60037dfbdd7705b080e22a80aeadb8d84782cf32bde87db8fc271a2` (new: `patches/sdl2-audio.patch`) |
 | `out/libFAudio.a` | 1,771,018 B, SHA-256 `5ce9607cc69140e201fea22332c5c2e637a9cb698a08920c3b5822165804e88b` (unchanged) |
 | `mg-smoke2.dll` | 19,968 B trimmed; AOT 142/142 methods |
@@ -41,7 +49,7 @@ meta shader (`compute-unsupported program=0xed80`); the in-guest
 | Launcher / audio wrap compile | `main.c`, `nx_audio_wrap.c` compiled with `-Wall -Wextra`: no warnings |
 | ILLink | 4 benign warnings (IL2026 ×3 CoreLib features, IL2100 SDK XML wildcard), same as rung 1 |
 | NeXium 0.1.0 | **PASS**: `PASSED managed Main end rc=0`; 300 frames; **`mw3d draws=600`** (2/frame: SpriteBatch indexed + BasicEffect non-indexed), `clears=301`, `gpfifo_submits=318`, `fb deq=301 q=300 submit=300 drain=300`; 2 stock effects translated (`all ops covered`); 10 input events; FAudio playing; 0 error lines; 27/27 snapshots show the BasicEffect quad |
-| Hardware | `mg-smoke2.nro` copied to `/switch/StardewMAPI-nx/mg-smoke2.nro` via `tools/mtp-tool` (only file in that folder); user launch pending (§7) |
+| Hardware | Run 1 (`b6c00763…`): input, audio init, texture readback and applet exit worked; rendering corrupted/flickering (torn/skewed sprites + gradient quad). Fixed NRO (77,723,956 B, `329c811c…74c6`) copied to `/switch/StardewMAPI-nx/mg-smoke2.nro` via `tools/mtp-tool` (only file in that folder, size verified over MTP); retest pending (§10) |
 | Toolchain | `stardewmapi-nx-toolchain:20260219-rel3` (devkitA64 GCC 15.2.0, libnx, .NET SDK 9.0.102 via `smoke/global.json`, `/opt/mono-nx-sdk`) |
 
 Byte-level reproducibility note (same as rung 1): two builds with identical sizes
@@ -65,7 +73,8 @@ Scope: only `native/mgruntime/**` and this document.
 | `smoke/build_smoke.sh` | Builds `mg-smoke2.dll` → ILLink → AOT → RomFS → link → `out/mg-smoke2.nro`; compiles `nx_audio_wrap.c` (needs `build/sdl2-install/include/SDL2/SDL.h`); links with `-Wl,--wrap=SDL_OpenAudioDevice -Wl,--wrap=SDL_SetThreadPriority`; clears `smoke/App/{bin,obj}` before the app build; prints app build warnings if any. NACP title `StardewMAPI-nx MonoGame Vulkan Smoke 2`. `out/mg-smoke.nro` is no longer rebuilt (rung-1 artifact stays as-is on disk). |
 | `patches/monogame-switch.patch` | New hunk in `MGP_Platform_Create` (`sdl/MGP_sdl.cpp`), `#if defined(__SWITCH__)`: two-phase SDL init — `SDL_Init(SDL_INIT_JOYSTICK)` → `SDL_JoystickGetDeviceGUID(0)` → `SDL_GameControllerAddMapping("<guid>,Switch Controller,a:b0,b:b1,x:b3,y:b2,back:b11,start:b10,leftshoulder:b6,rightshoulder:b7,leftstick:b4,rightstick:b5,lefttrigger:b8,righttrigger:b9,dpup:b13,dpdown:b15,dpleft:b12,dpright:b14,leftx:a0,lefty:a1,rightx:a2,righty:a3,")` → main `SDL_Init(... | SDL_INIT_GAMECONTROLLER | ...)`, whose `SDL_GameControllerInit()` then queues `SDL_CONTROLLERDEVICEADDED` for the already-present mapped joysticks. Logs `Switch GameController mapping <guid>: added/updated (n)`. |
 | `patches/sdl2-audio.patch` | **New**: `src/audio/switch/SDL_switchaudio.c` — `SWITCHAUDIO_PlayDevice` waits are bounded (`SWITCHAUDIO_WaitWaveBufState`, 64 `audrvUpdate`/`audrenWaitFrame` iterations, then sleeps one device period) so a stubbed/wedged audren renderer cannot spin the mixer thread at 100% or hang `SDL_CloseAudioDevice()`; also fixes an out-of-bounds read (`buffer[-1]`) when neither wave buffer is Free/Done nor Playing (both Queued). |
-| `build.sh` | Applies `patches/sdl2-audio.patch` after `sdl2-vulkan.patch`; stages the patch hash into `$STAGE_MG/.mgruntime-patch` / `$STAGE_SDL/.mgruntime-patch` and re-copies/re-patches (and removes `build/sdl2-install` for SDL) automatically when a patch changes, so `MGRUNTIME_CLEAN_SRC=1` is no longer required to pick up patch edits. |
+| `build.sh` | Applies `patches/sdl2-audio.patch` after `sdl2-vulkan.patch` and `patches/monogame-buffer-sync.patch` after `monogame-switch.patch`; stages the patch hashes into `$STAGE_MG/.mgruntime-patch` / `$STAGE_SDL/.mgruntime-patch` and re-copies/re-patches (and removes `build/sdl2-install` for SDL) automatically when a patch changes, so `MGRUNTIME_CLEAN_SRC=1` is no longer required to pick up patch edits. |
+| `patches/monogame-buffer-sync.patch` | **New (§10)**: `vulkan/MGG_Vulkan.cpp` — `vmaFlushAllocation()` after CPU writes to mapped dynamic buffers (`MGVK_BufferCopyAndFlush` overloads, texture staging); `MGVK_TouchDrawBuffers()` stamps vertex/index buffers with the using frame and `MGVK_BufferDiscard()` only reuses free-list buffers once `device->frame - buffer->frame >= freeFrames`, preventing reuse while an in-flight frame still reads them. |
 | `README.md` | Updated rung-2 output hashes, layout, smoke description, hardware instructions, limitations. |
 
 ### 2.1 Gamepad mapping (`MGP_Platform_Create`)
@@ -446,8 +455,10 @@ confirmation of the textured sprites to the hardware run (§7).
    sleeps one device period (21 ms with the 1024-frame wrapper) as a fallback;
    the second loop is guarded. Keeps the audio thread alive and joinable
    (`SDL_CloseAudioDevice`) instead of spinning or crashing.
-3. **`smoke/nx_audio_wrap.c` + link wraps** — hardware audio scheduling from
-   terrabuilder's `nx_audio.c`: 1024-frame period instead of FAudio's 10 ms
+3. **`smoke/nx_audio_wrap.c` + link wraps** — minimal original implementation of
+   the SDL audio workaround described in `monogame-vulkan.md`/`switch-assets-input.md`
+   (same technique as terrabuilder's `nx_audio.c`; see the file header):
+   1024-frame period instead of FAudio's 10 ms
    (480 frames at 48 kHz) so the driver's double buffer is ~42 ms instead of
    ~20 ms (10 ms asked by FAudio leaves ~5 ms per mix), and SDL mixer / FAudio
    FACT threads moved to core 2 at priorities `0x2A`/`0x2B` (Horizon does not
@@ -574,3 +585,192 @@ The NRO is already on the SD card:
 | Earlier runs | `...\mgruntime-rung2\{run1..run6,dbg1,dbg2}\` (run1: no input because SD log buffered; run2/run3: GetData + RT probe; run4: SyncGpu; run5/run6: BasicEffect + primed sticks) |
 | SD card | `/switch/StardewMAPI-nx/mg-smoke2.nro` (77,719,860 B) — only file in that folder |
 | `%APPDATA%\NeXium` | `NRO\` empty, `logs\` back to the pre-existing `nexium-20261219-180014.log`; temporary `present-*.bmp`/`snap-*.bmp` and `%TEMP%\target_*.txt` from debug runs removed |
+
+---
+
+## 10. Hardware run 1 + fix (2026-12-20)
+
+### 10.1 Hardware run 1 results (user, Switch V2 Mariko, HOS 23.6.0, UltraNX 3.1 R4, hbmenu title takeover)
+
+`sdmc:/switch/StardewMAPI-nx/mg-smoke2.log` contained three appended runs of the
+pre-fix NRO (SHA-256 `b6c00763…d29274`):
+
+* **Input works**: run 1 logged
+  `GamePad[0] connected name='Switch Controller' ... A/B/X/Y/Start/Back/LeftStick=True`,
+  then 10 input events (left-stick changes at frames 122, 162, 163, 166,
+  194–196, 233, 257, 287) → `INPUT: summary: 10 input events observed
+  (gamepad_connected=true)`. Runs 2/3: no input touched.
+* **Audio initializes**: `SDL_OpenAudioDevice 48000 Hz, 2 ch, 1024 frames
+  (requested 480) -> device 2`, `thread mixer -> core 2 priority 0x2A`,
+  `AUDIO: FAudio initialized (SoundEffect); playing 440 Hz ... state=Playing`,
+  `AUDIO: frame 30 voice state=Playing`. Audibility of the beep not yet
+  confirmed by the user.
+* **Exit works**: `300 frames drawn, calling Exit()`, `PASSED managed Main end
+  rc=0`, `managed Main returned`, `Terminating application`; no error lines;
+  `SPRITE: texture readback ... (ok)`.
+* **BUG — rendering corrupted and flickers**: the four corner sprites, the
+  moving centre sprite and the BasicEffect gradient quad render **torn/skewed
+  and flicker/disappear**. User screenshots: the gradient quad is sometimes a
+  correct rectangle but mostly a long thin skewed triangle blade across the
+  top; the four-quadrant corner sprites are sometimes correct squares but often
+  split diagonally into torn triangles (e.g. a red/green triangle + blue); some
+  frames show sprites missing entirely. In NeXium all 27/27 BMP snapshots were
+  correct (its CPU-emulated GPU is effectively synchronous), so this is a
+  hardware-only timing/coherency race.
+
+### 10.2 Root cause (`native/monogame/vulkan/MGG_Vulkan.cpp`, MonoGame v3.8.6.1)
+
+Two independent bugs in the DesktopVK backend, both in the per-frame dynamic
+buffer path:
+
+**(1) Missing cache flush for mapped dynamic buffers (primary cause).**
+`MGVK_BufferCreate()` (`MGG_Vulkan.cpp:1215-1228`) allocates vertex, index and
+uniform buffers with `allocInfo.usage = VMA_MEMORY_USAGE_CPU_TO_GPU` (caller
+`MGVK_Buffer_Create()` ~line 4977) and keeps them permanently mapped with
+`vmaMapMemory()` (~line 4988). In the bundled VMA 3.1
+(`external/vma/include/vk_mem_alloc.h`), `FindMemoryPreferences()` for
+`VMA_MEMORY_USAGE_CPU_TO_GPU` requires only `HOST_VISIBLE` and prefers
+`DEVICE_LOCAL`; `FindMemoryTypeIndex()` then returns the first zero-cost memory
+type. NVK's memory types on Tegra (Mesa `nvk_physical_device.c`, `NV_DEVICE_TYPE_SOC`
+branch) are: type 0 = `DEVICE_LOCAL | HOST_VISIBLE | HOST_CACHED` (**not**
+`HOST_COHERENT`), type 1 = `DEVICE_LOCAL | HOST_VISIBLE | HOST_COHERENT`.
+VMA therefore picks the **cached, non-coherent** type 0, and VMA explicitly
+documents for `vmaMapMemory`/`vmaUnmapMemory`: "This function doesn't
+automatically flush or invalidate caches. If the allocation is made from a
+memory type that is not `HOST_COHERENT`, you also need to use
+vmaFlushAllocation()". Both `MGVK_BufferCopyAndFlush()` overloads
+(`MGG_Vulkan.cpp:5002-5038`) only did `memcpy(buffer->mapped + destOffset, ...)`
+and `buffer->dirty = false` — **no `vmaFlushAllocation`/`vkFlushMappedMemoryRanges`
+existed anywhere in the runtime** (only `vmaInvalidateAllocation` for
+`MGG_GraphicsDevice_GetBackBufferData`, line 4377). Every per-frame CPU write —
+dynamic vertex/index data via `MGG_Buffer_SetData()` (~line 5144) and uniform
+data copied into `frame.uniforms` in `MGVK_UpdateDescriptors()` (line 3611) —
+stayed dirty in the ARM CPU caches, so the GPU read stale or partially updated
+vertex positions/indices and `MatrixTransform` matrices: torn/skewed triangles,
+long thin blades from a stale projection matrix, missing sprites, and flicker
+as cache lines were evicted. "Sometimes correct" frames occurred when the
+written cache lines happened to be cleaned naturally. NeXium was unaffected
+because its emulated GPU reads the same host memory synchronously/coherently.
+Texture staging (`MGG_Texture_SetData`, ~line 5523) uses
+`VMA_MEMORY_USAGE_CPU_ONLY`, which requires `HOST_VISIBLE | HOST_COHERENT`
+(type 1) — which is why texture upload/readback worked on hardware.
+
+**(2) Discarded dynamic buffers reused while still in flight (secondary race).**
+MonoGame Native uploads user/SpriteBatch geometry through
+`DynamicVertexBuffer`/`DynamicIndexBuffer`
+(`MonoGame.Framework/Platform/Native/GraphicsDevice.Native.cs`
+`SetUserVertexBuffer()`/`SetUserIndexBuffer()`; `SpriteBatch` →
+`DrawUserIndexedPrimitives`), using `SetDataOptions.Discard` whenever the
+ring buffer fills (smoke app: SpriteBatch vertex buffer every 100 frames
+(2000 vertices / 20 per frame), index buffer every 200 frames; BasicEffect
+6 vertices/frame fills at frame ~334; real games discard every frame).
+`MGG_Buffer_SetData()` (~lines 5086-5144) with `discard=true` calls
+`MGVK_BufferDiscard()` (~lines 4889-4940), which pushes the old buffer onto
+`device->discarded` and takes the best-fit buffer from `device->free` with no
+frame-age check. `MGG_GraphicsDevice_Present()` (~lines 2716-2719) moves
+`pending → free` and `discarded → pending` every Present, so a buffer discarded
+during frame F lands in `free` at Present(F+1) and can be reused during frame
+F+2. But `device->frameIndex = device->frame % device->swapchainCount` with 3
+swapchain slots (~lines 2713-2715) and `MGVK_PrepareFrame()` →
+`MGVK_TryAcquireSwap()` (~lines 2250-2275) only waits on the `completedFence`
+of the slot being started: starting frame F+2 waits for frame F-1, so frames F
+and F+1 may still be in flight while the CPU overwrites a buffer frame F is
+still reading. Only vertex buffers were stamped with a frame (in
+`MGVK_UpdatePipeline()`, ~line 3932, and only when the binding changed); index
+buffers were never stamped.
+
+### 10.3 Fix — `patches/monogame-buffer-sync.patch`
+
+New patch applied after `patches/monogame-switch.patch` (5 hunks, 137 lines,
+`MGG_Vulkan.cpp` only; `build.sh` now hashes both MonoGame patches into the
+stage stamp and applies both):
+
+1. `MGVK_BufferCopyAndFlush(..., destOffset, data, dataBytes)`: after `memcpy`,
+   call `vmaFlushAllocation(device->allocator, buffer->allocation, destOffset, dataBytes)`
+   (VMA rounds offset/size to `nonCoherentAtomSize` and ignores the call for
+   `HOST_COHERENT` allocations).
+2. `MGVK_BufferCopyAndFlush(..., dataCount, dataBytes, dataStride)`: after the
+   copies, `vmaFlushAllocation(..., destOffset, (dataCount - 1) * dataStride + dataBytes)`.
+3. `MGG_Texture_SetData()`: explicit `vmaFlushAllocation(..., 0, dataBytes)`
+   before `vmaUnmapMemory()` (no-op for the coherent CPU_ONLY staging buffer;
+   kept for completeness).
+4. New `MGVK_TouchDrawBuffers()` helper (before `MGVK_GetIndexCount`) stamps all
+   bound `device->vertexBuffers[0..7]` and `device->indexBuffer` with
+   `device->frame`; called after `MGVK_UpdatePipeline()` in
+   `MGG_GraphicsDevice_Draw`, `MGG_GraphicsDevice_DrawIndexed` and
+   `MGG_GraphicsDevice_DrawIndexedInstanced`.
+5. `MGVK_BufferDiscard()`: the free-list search only accepts buffers with
+   `(device->frame - currBuf->frame) >= device->freeFrames` (the same 4-frame
+   age already used by `MGVK_DestroyFrameResources`), so a discarded buffer is
+   not reused until the frame that last used it has completed. This also gives
+   index buffers a correct `frame` stamp for delayed destruction.
+
+`smoke/nx_audio_wrap.c` was not touched (its coordinator-updated header is
+preserved).
+
+Link verification (final ELF): GCC inlined `vmaFlushAllocation` at the call
+sites into direct calls to `VmaAllocator_T::FlushOrInvalidateAllocation` from
+`MGG_Buffer_SetData`, `MGG_Texture_SetData` and `MGVK_UpdateDescriptors`;
+`vkFlushMappedMemoryRanges` is linked (`0xddbd30`) and invoked via VMA's
+function table; `undefined symbols: 0`.
+
+### 10.4 Build / artifacts (fixed)
+
+`bash native/mgruntime/build.sh` → exit 0 (restaged MonoGame, applied both
+patches; SDL2/FAudio unchanged):
+
+| Item | Value |
+|---|---|
+| `out/mg-smoke2.nro` | **77,723,956 B**, SHA-256 `329c811cc013a331cc60f71d58973e8e607958c34ecf1a5671c2e331859b74c6` |
+| `build/smoke/mg-smoke2.elf` | 122,200,856 B, SHA-256 `ee300b92903a215e37a28dac9c85b78a5009f3393c0ab3923ede7f39b5b573ef`; text 42,531,438 / data 740,008 / bss 656,600 |
+| `out/libmgruntime.a` | 10,348,718 B, SHA-256 `da307a49c3e83ff84b27c913524b83d4119c41701cac78139d9212ce5d1b19d4` |
+| `out/libSDL2.a` / `out/libFAudio.a` | unchanged (`b2e6f37e…271a2` / `5ce9607c…4e88b`) |
+| Undefined symbols in ELF | **0** |
+| App build | 0 warnings, 0 errors; ILLink 4 benign warnings; launcher/wrap compile clean; no new warnings from the patch lines (MGG_Vulkan.cpp keeps its 46 pre-existing upstream warnings) |
+
+### 10.5 NeXium regression (fixed NRO, run `final2`)
+
+`...\mgruntime-rung2\final2\` (`nexium.log`, `mg-smoke2.log`,
+`snapshots\snap-*.bmp` × 27): **PASS**, identical behaviour to §5 —
+`PASSED managed Main end rc=0`; 300 frames; `mw3d draws=600`, `clears=301`,
+`gpfifo_submits=318`, `fb deq=301 q=300 submit=300 drain=300`; both effects
+`shader translated ... all ops covered`; texture readback `(ok)`; FAudio
+`state=Playing` at start and frame 30; 10 input events; 27/27 snapshots show
+the BasicEffect quad (`QUAD=215,6,33|28,249,5|24,6,225|219,249,5|mid=2,128,127`);
+0 error lines. (NeXium never reproduced the hardware bug, but the fix is
+regression-free.)
+
+### 10.6 SD card deployment (fixed NRO)
+
+Via `tools/mtp-tool`: deleted `switch/StardewMAPI-nx/mg-smoke2.nro` and
+`switch/StardewMAPI-nx/mg-smoke2.log` (fresh log for the next run), copied
+`native/mgruntime/out/mg-smoke2.nro` to `switch/StardewMAPI-nx/mg-smoke2.nro`.
+`mtp-tool ls switch/StardewMAPI-nx` → only `mg-smoke2.nro`; size read over MTP
+(Shell COM) = **77,723,956 bytes**, matching the local NRO.
+
+### 10.7 Hardware retest checklist
+
+Launch `/switch/StardewMAPI-nx/mg-smoke2.nro` from hbmenu in full-memory /
+title-takeover mode (hold **R**); expected for ~5 s:
+
+* Four steady 128×128 corner sprites with red/green/blue/yellow quadrants — no
+  diagonal splitting, tearing or skew, present on every frame.
+* A steady moving 96×96 quadrant sprite at centre (left stick moves it;
+  Switch A/B/X/Y tint it and light the solid red/green/blue/yellow indicator
+  squares at bottom centre) — no missing frames.
+* The 440×80 gradient quad at top centre (420,30)–(860,110), red/green top edge
+  → blue/yellow bottom edge, as a correct rectangle (not a thin skewed blade).
+* No flicker or disappearing sprites across the whole run.
+* One short (~0.6 s) 440 Hz beep at start-up — **please confirm audibility**
+  (the log already shows FAudio + 1024-frame device + mixer on core 2 playing).
+* PLUS exits early after frame 30; otherwise auto-exit after 300 frames with a
+  clean return to hbmenu.
+* Log `sdmc:/switch/StardewMAPI-nx/mg-smoke2.log` (new file, no old runs):
+  texture readback `(ok)`, `GamePad[0] connected ...`, input events, audio
+  lines, `PASSED managed Main end rc=0`, no error lines.
+
+If any tearing remains, capture a photo/screenshot and the log. Remaining
+suspects would then be swapchain presentation timing (`MGVK_Present` /
+`imageAcquiredSemaphore` / `completedFence`) or pipeline/descriptor caching
+rather than buffer upload; the buffer writes themselves are now flushed and
+frame-aged.

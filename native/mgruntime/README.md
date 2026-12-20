@@ -18,13 +18,20 @@ BasicEffect, GamePad/Keyboard input and FAudio playback.
   **PASS in NeXium 0.1.0** (`PASSED managed Main end rc=0`, 300 frames, 600
   `mw3d` draws, 2 stock effects translated, 10 injected input events, FAudio
   `SoundEffect` playing, 27/27 presentation snapshots show the BasicEffect
-  gradient quad, 0 error lines). Deployed to the SD card as
-  `sdmc:/switch/StardewMAPI-nx/mg-smoke2.nro`; **hardware launch pending**.
-  Under NeXium the textured SpriteBatch sprites do not appear because NeXium
-  0.1.0 skips NVK's compute-based buffer→image texture upload
+  gradient quad, 0 error lines). **Hardware run 1** (Switch V2 Mariko, HOS
+  23.6.0, UltraNX 3.1 R4): input (10 events), audio initialization (FAudio
+  playing, 1024-frame device, mixer on core 2), texture readback and clean
+  applet exit all worked; rendering was torn/skewed/flickering because the
+  DesktopVK backend never flushed CPU writes to non-coherent mapped dynamic
+  buffers (`vmaFlushAllocation`) and could reuse discarded buffers while still
+  in flight. Fixed in `patches/monogame-buffer-sync.patch`; the fixed NRO
+  (77,723,956 B, SHA-256 `329c811c…74c6`) re-passed NeXium and is deployed to
+  the SD card as `sdmc:/switch/StardewMAPI-nx/mg-smoke2.nro`; **hardware retest
+  pending**. Under NeXium the textured SpriteBatch sprites do not appear because
+  NeXium 0.1.0 skips NVK's compute-based buffer→image texture upload
   (`compute-unsupported program=0xed80`); the in-guest texture readback is
-  `(ok)`. See `docs/research/monogame-smoke-ladder.md` for the full report,
-  logs and hardware checklist.
+  `(ok)`. See `docs/research/monogame-smoke-ladder.md` (§10) for the hardware
+  run, root cause and retest checklist.
 
 Everything is reproducible from pinned, SHA-256-verified upstream sources. See
 [`docs/research/monogame-mgruntime-build.md`](../../docs/research/monogame-mgruntime-build.md)
@@ -65,11 +72,11 @@ Outputs (all git-ignored; final build):
 
 | File | Size (this build) | SHA-256 |
 |---|---|---|
-| `out/libmgruntime.a` | 10,344,758 B | `81c091c0c1daad8436e1a762f96c032750fe1dd9d193563e9310cfee84993877` |
+| `out/libmgruntime.a` | 10,348,718 B | `da307a49c3e83ff84b27c913524b83d4119c41701cac78139d9212ce5d1b19d4` |
 | `out/libSDL2.a` | 9,493,806 B | `b2e6f37eb60037dfbdd7705b080e22a80aeadb8d84782cf32bde87db8fc271a2` |
 | `out/libFAudio.a` | 1,771,018 B | `5ce9607cc69140e201fea22332c5c2e637a9cb698a08920c3b5822165804e88b` |
-| `out/mg-smoke2.nro` | 77,719,860 B | `b6c00763003ecf288ac480e91e11f95214259e76fc50f63e780ff0f116d29274` |
-| `build/smoke/mg-smoke2.elf` | 122,194,720 B (text 42,530,702 / data 740,008 / bss 656,600) | `9410e0f7d6ec339f1263ddf2551c246b968b92616dfe3ed76087e8413aaf3b71` |
+| `out/mg-smoke2.nro` | 77,723,956 B | `329c811cc013a331cc60f71d58973e8e607958c34ecf1a5671c2e331859b74c6` |
+| `build/smoke/mg-smoke2.elf` | 122,200,856 B (text 42,531,438 / data 740,008 / bss 656,600) | `ee300b92903a215e37a28dac9c85b78a5009f3393c0ab3923ede7f39b5b573ef` |
 
 `out/mg-smoke.nro` (rung 1, 75,252,016 B, SHA-256 `b977476a…ef0e3`) is left
 from the rung-1 build and is not rebuilt by the current scripts.
@@ -82,9 +89,10 @@ from the rung-1 build and is not rebuilt by the current scripts.
    revisions: volk, VMA, Vulkan-Headers, FAudio, stb, StbImageSharp,
    StbImageWriteSharp; plus devkitPro/SDL branch `switch-sdl-2.28`).
 2. Stages `build/src/` and applies `patches/sdl2-vulkan.patch`,
-   `patches/sdl2-audio.patch` and `patches/monogame-switch.patch`. The staged
-   trees are stamped with the patch hashes, so changing a patch re-stages (and
-   drops `build/sdl2-install` so SDL2 rebuilds) without manual clean-up.
+   `patches/sdl2-audio.patch`, `patches/monogame-switch.patch` and
+   `patches/monogame-buffer-sync.patch`. The staged trees are stamped with the
+   patch hashes, so changing a patch re-stages (and drops `build/sdl2-install`
+   so SDL2 rebuilds) without manual clean-up.
 3. Builds SDL2 static (Switch video/audio/joystick drivers, `SDL_VIDEO_VULKAN`
    enabled, `SDL_SWITCH_VULKAN_ONLY` so no Mesa 20.1 EGL symbols are referenced,
    bounded `SWITCHAUDIO_PlayDevice` waits) → `out/libSDL2.a`.
@@ -118,6 +126,7 @@ from the rung-1 build and is not rebuilt by the current scripts.
 | `patches/sdl2-vulkan.patch` | SDL2 2.28.5 Switch Vulkan WSI + `SDL_SWITCH_VULKAN_ONLY` |
 | `patches/sdl2-audio.patch` | SDL2 2.28.5 Switch audio: bounded wave-buffer waits + out-of-bounds guard in `SWITCHAUDIO_PlayDevice` |
 | `patches/monogame-switch.patch` | MonoGame native runtime fixes (no volk on Switch, `MG_Storage`, `MGP_Platform_StartRunLoop`, Switch GameController mapping in `MGP_Platform_Create`) |
+| `patches/monogame-buffer-sync.patch` | `MGG_Vulkan.cpp` buffer coherency/frame-safety fix: `vmaFlushAllocation()` after mapped dynamic buffer/uniform/staging writes; frame-age check before reusing discarded dynamic buffers (in-flight frame safety) |
 | `smoke/` | MonoGame Vulkan rung-2 smoke NRO: `App/` (C# `Game`, nullable, `mg-smoke2`), `main.c`, `nx_audio_wrap.c`, `aot_config.ini`, `global.json`, `shared/` (mono-nx launcher subset), `build_smoke.sh` |
 | `.cache/` | Downloads + extracted pinned sources + mgfxc tool (git-ignored) |
 | `build/` | Staged/patch trees, SDL2/FAudio install prefixes, objects, smoke trim/AOT/romfs (git-ignored) |
@@ -163,29 +172,35 @@ Under NeXium the guest sleeps after the applet-exit IPC (kill the emulator
 after `PASSED`); delete `%APPDATA%\NeXium\NRO\mg-smoke2.nro` before booting a
 rebuilt NRO (stale-RomFS trap) and after testing.
 
-* **Hardware** (pending): copy `out/mg-smoke2.nro` to
+* **Hardware** (retest pending with the fixed NRO): copy `out/mg-smoke2.nro` to
   `sdmc:/switch/StardewMAPI-nx/mg-smoke2.nro` (done via `tools/mtp-tool`) and
   launch from hbmenu in **full-memory / title-takeover mode** (hold **R**).
-  Expected for ~5 s: CornflowerBlue background; four corner sprites and a
-  moving centre sprite with red/green/blue/yellow quadrants; a red/green→
-  blue/yellow gradient quad at top centre; left stick moves the sprite; A/B/X/Y
-  tint it and light solid indicator squares (red/green/blue/yellow); a short
-  440 Hz beep at start; PLUS exits early. Log:
-  `sdmc:/switch/StardewMAPI-nx/mg-smoke2.log` (appended; flushed per managed
+  Expected for ~5 s: CornflowerBlue background; four steady corner sprites and a
+  moving centre sprite with red/green/blue/yellow quadrants; a correct
+  red/green→blue/yellow gradient rectangle at top centre; left stick moves the
+  sprite; A/B/X/Y tint it and light solid indicator squares
+  (red/green/blue/yellow); a short 440 Hz beep at start (audibility still to be
+  confirmed); PLUS exits early. No tearing, skew, flicker or missing frames.
+  Log: `sdmc:/switch/StardewMAPI-nx/mg-smoke2.log` (appended; flushed per managed
   line), ends with `mg-smoke2: PASSED managed Main end rc=0`; clean return to
-  hbmenu. Report the screen + full log if anything differs. Details and
-  evidence: `docs/research/monogame-smoke-ladder.md`.
+  hbmenu. Report the screen + full log if anything differs. Details, hardware
+  run 1 results, root cause and retest checklist:
+  `docs/research/monogame-smoke-ladder.md` (§10).
 
 ### Known limitations / next steps
 
-* Rung 2 hardware run pending (textured sprites, audible tone, real controller,
-  scanout). NeXium 0.1.0's texture-upload compute skip, SDL's first-axis-change
-  calibration quirk and an exploratory `RenderTarget2D.GetData` zero-readback
-  finding are documented in `docs/research/monogame-smoke-ladder.md` §8.
+* Rung 2 **hardware retest pending** with the fixed NRO (torn/skewed rendering
+  from missing `vmaFlushAllocation` + early reuse of in-flight dynamic buffers
+  was fixed in `patches/monogame-buffer-sync.patch`; audible tone and real
+  controller were seen/initialized in hardware run 1 but audibility/full visual
+  confirmation await the retest). NeXium 0.1.0's texture-upload compute skip,
+  SDL's first-axis-change calibration quirk and an exploratory
+  `RenderTarget2D.GetData` zero-readback finding are documented in
+  `docs/research/monogame-smoke-ladder.md` §8.
 * Audio: only the 1024-frame period + core-2 thread placement wraps are applied
-  (terrabuilder `nx_audio.c` subset); the `audout`/`null` output backends,
-  `audrenWaitFrame` wrap and close/pause wraps are not ported; real-hardware
-  audio quality is unverified.
+  (same technique as terrabuilder `nx_audio.c`); the `audout`/`null` output
+  backends, `audrenWaitFrame` wrap and close/pause wraps are not ported;
+  real-hardware audio quality/audibility is still unverified.
 * BasicEffect is drawn with vertex colours only; AlphaTestEffect,
   DualTextureEffect, EnvironmentMapEffect and SkinnedEffect are embedded but
   not yet drawn. Custom XNB effects still need `mgfxc /Profile:Vulkan` recompiles.
@@ -224,7 +239,7 @@ and their licenses (for `THIRD_PARTY_NOTICES.md`, updated by the coordinator):
 | StbImageSharp, StbImageWriteSharp (managed, csproj only) | `0ec6394b…`, `c14f96af…` | MIT |
 | exelix11/mono-nx `native/shared` (copied into `smoke/shared/`, MIT — see `smoke/shared/LICENSE`, `native/hello/shared/README.md`) | `285b277de16711344126cd90c2a21cfbd0d5d714` | MIT |
 | inih (`smoke/shared/third_party/ini`, BSD-3-Clause) | via mono-nx | BSD-3-Clause |
-| `smoke/nx_audio_wrap.c` (adapted from johnuzoka/terrabuilder-nx `native/shared/nx_audio.c`) | — | MIT |
+| `smoke/nx_audio_wrap.c` (minimal original implementation of the SDL audio workaround; same technique as johnuzoka/terrabuilder-nx `native/shared/nx_audio.c`, no license file there — nothing copied) | — | original |
 
 MonoGame's own `AGENTS.md` forbids AI-generated upstream submissions: this port
 is a local fork patch set in our repository; do not send the patches upstream.
