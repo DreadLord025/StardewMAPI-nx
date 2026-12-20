@@ -1,19 +1,36 @@
 # `native/mgruntime` — MonoGame DesktopVK (Vulkan) runtime for Switch homebrew
 
-Phase 2 item 3 spike: builds the MonoGame `v3.8.6.1` **DesktopVK** native runtime
-(`mgruntime`, a static `libmgruntime.a` on Switch) against the NVK
-`VK_NN_vi_surface` Vulkan driver, plus a patched SDL2 with a Switch Vulkan WSI,
-a static FAudio and a minimal MonoGame Vulkan smoke NRO (`mg-smoke.nro`).
+Phase 2 item 3 spike + rung 2: builds the MonoGame `v3.8.6.1` **DesktopVK** native
+runtime (`mgruntime`, a static `libmgruntime.a` on Switch) against the NVK
+`VK_NN_vi_surface` Vulkan driver, plus a patched SDL2 with a Switch Vulkan WSI
+and bounded Switch audio waits, a static FAudio and a MonoGame Vulkan smoke NRO
+(`mg-smoke2.nro`) that exercises the stock SpriteBatch/SpriteEffect pipeline,
+BasicEffect, GamePad/Keyboard input and FAudio playback.
 
-**Hardware verified:** `mg-smoke.nro` passed on Nintendo Switch V2 (Mariko, HOS 23.6.0,
-UltraNX 3.1 R4) — solid CornflowerBlue 1280×720 for ~5 s (300 frames), then a clean
-return to the console menu; `sdmc:/switch/StardewMAPI-nx/mg-smoke.log` ends with
-`mg-smoke: PASSED managed Main end rc=0` (see
-`docs/research/monogame-mgruntime-build.md` §6.2).
+**Status:**
+
+* **Rung 1 — `mg-smoke.nro`** (clear-only): **hardware verified** on Nintendo
+  Switch V2 (Mariko, HOS 23.6.0, UltraNX 3.1 R4) and NeXium 0.1.0 — solid
+  CornflowerBlue 1280×720 for ~5 s (300 frames), clean return to the console
+  menu. The rung-1 NRO (`out/mg-smoke.nro`, 75,252,016 B) is the previous build
+  artifact; the current smoke script builds rung 2 only.
+* **Rung 2 — `mg-smoke2.nro`** (SpriteBatch + BasicEffect + input + audio):
+  **PASS in NeXium 0.1.0** (`PASSED managed Main end rc=0`, 300 frames, 600
+  `mw3d` draws, 2 stock effects translated, 10 injected input events, FAudio
+  `SoundEffect` playing, 27/27 presentation snapshots show the BasicEffect
+  gradient quad, 0 error lines). Deployed to the SD card as
+  `sdmc:/switch/StardewMAPI-nx/mg-smoke2.nro`; **hardware launch pending**.
+  Under NeXium the textured SpriteBatch sprites do not appear because NeXium
+  0.1.0 skips NVK's compute-based buffer→image texture upload
+  (`compute-unsupported program=0xed80`); the in-guest texture readback is
+  `(ok)`. See `docs/research/monogame-smoke-ladder.md` for the full report,
+  logs and hardware checklist.
 
 Everything is reproducible from pinned, SHA-256-verified upstream sources. See
 [`docs/research/monogame-mgruntime-build.md`](../../docs/research/monogame-mgruntime-build.md)
-for the full engineering log, patch rationale, verification output and next steps.
+(rung 1: runtime build, patch rationale, hardware PASS) and
+[`docs/research/monogame-smoke-ladder.md`](../../docs/research/monogame-smoke-ladder.md)
+(rung 2: sprite/effect/input/audio, verification, limitations).
 
 ## Build
 
@@ -27,7 +44,14 @@ The script re-executes itself inside the pinned toolchain image
 `stardewmapi-nx-toolchain:20260219-rel3` (`devkitpro/devkita64:20260219` +
 .NET SDK 9/11 + `/opt/mono-nx-sdk`) with this directory mounted at `/work`.
 Docker Desktop, Git Bash and internet access (GitHub + nuget.org) are required.
-A clean build takes roughly 5–8 minutes.
+A clean build takes roughly 5–8 minutes. App-only rebuild inside the toolchain
+(native libraries already built):
+
+```sh
+docker run --rm --platform linux/amd64 \
+  -v "C:/Users/DreadLord/Downloads/Nintendo/StardewMAPI-nx/native/mgruntime:/work" -w /work \
+  stardewmapi-nx-toolchain:20260219-rel3 /bin/bash /work/smoke/build_smoke.sh
+```
 
 Environment overrides:
 
@@ -35,18 +59,20 @@ Environment overrides:
 |---|---|---|---|
 | `MGRUNTIME_TOOLCHAIN_IMAGE` | host | `stardewmapi-nx-toolchain:20260219-rel3` | Docker image |
 | `MGRUNTIME_BUILD_SMOKE` | host/container | `1` | `0` builds only the native libraries (skips the smoke NRO) |
-| `MGRUNTIME_CLEAN_SRC` | host/container | `0` | `1` re-copies + re-patches `build/src` from `.cache/src` |
+| `MGRUNTIME_CLEAN_SRC` | host/container | `0` | `1` forces re-copy + re-patch of `build/src` from `.cache/src` (otherwise automatic when a patch hash stamp changes) |
 
-Outputs (all git-ignored):
+Outputs (all git-ignored; final build):
 
 | File | Size (this build) | SHA-256 |
 |---|---|---|
-| `out/libmgruntime.a` | 10,341,798 B | `bfd1f96d5c909e53b9d31bdec72e97213cdc96d17dc2bccab4c11cc718552e79` |
-| `out/libSDL2.a` | 9,492,286 B | `37381ab8d79c6c9053c3a86840cbdc7fa06aa34d8e8e91e213c12f58130e1e81` |
+| `out/libmgruntime.a` | 10,344,758 B | `81c091c0c1daad8436e1a762f96c032750fe1dd9d193563e9310cfee84993877` |
+| `out/libSDL2.a` | 9,493,806 B | `b2e6f37eb60037dfbdd7705b080e22a80aeadb8d84782cf32bde87db8fc271a2` |
 | `out/libFAudio.a` | 1,771,018 B | `5ce9607cc69140e201fea22332c5c2e637a9cb698a08920c3b5822165804e88b` |
-| `out/mg-smoke.nro` | 75,252,016 B | `b977476ab56fbe4916ffdc66517c681a44b93163894c1574c0a6a232a83ef0e3` |
-| `build/smoke/mg-smoke.elf` | 118,320,008 B (text 40,170,237 / data 724,736 / bss 622,392) | `523100e120f266254dde9da572134594ccb51020df2b93e11eb14b67e8eeabe0` |
+| `out/mg-smoke2.nro` | 77,719,860 B | `b6c00763003ecf288ac480e91e11f95214259e76fc50f63e780ff0f116d29274` |
+| `build/smoke/mg-smoke2.elf` | 122,194,720 B (text 42,530,702 / data 740,008 / bss 656,600) | `9410e0f7d6ec339f1263ddf2551c246b968b92616dfe3ed76087e8413aaf3b71` |
 
+`out/mg-smoke.nro` (rung 1, 75,252,016 B, SHA-256 `b977476a…ef0e3`) is left
+from the rung-1 build and is not rebuilt by the current scripts.
 `out/include/mgruntime/` holds the MonoGame native C ABI headers.
 
 ### What the build does
@@ -55,11 +81,13 @@ Outputs (all git-ignored):
    extracts them into `.cache/src/` (MonoGame v3.8.6.1, its pinned submodule
    revisions: volk, VMA, Vulkan-Headers, FAudio, stb, StbImageSharp,
    StbImageWriteSharp; plus devkitPro/SDL branch `switch-sdl-2.28`).
-2. Stages `build/src/` and applies `patches/sdl2-vulkan.patch` and
-   `patches/monogame-switch.patch`.
+2. Stages `build/src/` and applies `patches/sdl2-vulkan.patch`,
+   `patches/sdl2-audio.patch` and `patches/monogame-switch.patch`. The staged
+   trees are stamped with the patch hashes, so changing a patch re-stages (and
+   drops `build/sdl2-install` so SDL2 rebuilds) without manual clean-up.
 3. Builds SDL2 static (Switch video/audio/joystick drivers, `SDL_VIDEO_VULKAN`
-   enabled, `SDL_SWITCH_VULKAN_ONLY` so no Mesa 20.1 EGL symbols are referenced)
-   → `out/libSDL2.a`.
+   enabled, `SDL_SWITCH_VULKAN_ONLY` so no Mesa 20.1 EGL symbols are referenced,
+   bounded `SWITCHAUDIO_PlayDevice` waits) → `out/libSDL2.a`.
 4. Builds FAudio static with the SDL2 backend (`Switch.cmake`,
    `-DBUILD_SDL3=OFF -DBUILD_SHARED_LIBS=OFF`) → `out/libFAudio.a`.
 5. Generates the six Vulkan stock-effect headers (`*.vk.mgfxo.h`) from the
@@ -72,66 +100,109 @@ Outputs (all git-ignored):
    `MGP_*`/`MGM_*`/`MGA_*`/`MGI_*` API symbols).
 7. Smoke NRO (`smoke/build_smoke.sh`): builds `MonoGame.Framework.Native.csproj`
    (netstandard2.1) → `MonoGame.Framework.dll`; builds `smoke/App` (net9.0,
-   SDK 9.0.102 via `smoke/global.json`) → `mg-smoke.dll`; ILLink-trims both with
-   the mono-nx SDK BCL; `mono-aot-cross --aot=full,static,direct-icalls,direct-pinvoke`
-   on all 13 trimmed DLLs; stages RomFS (DLLs + `icudt77l.dat` + `aot_config.ini`);
-   compiles `smoke/main.c` + `smoke/shared/`; links with `libmgruntime.a`,
-   `libSDL2.a`, `libFAudio.a`, turbo-switch-vulkan `libvulkan.a` (+ libelf stubs),
-   Mono/ICU/zlib → `out/mg-smoke.nro`.
+   nullable enabled, SDK 9.0.102 via `smoke/global.json`) → `mg-smoke2.dll`;
+   ILLink-trims both with the mono-nx SDK BCL;
+   `mono-aot-cross --aot=full,static,direct-icalls,direct-pinvoke` on all 13
+   trimmed DLLs; stages RomFS (DLLs + `icudt77l.dat` + `aot_config.ini`);
+   compiles `smoke/main.c`, `smoke/nx_audio_wrap.c` + `smoke/shared/`; links
+   with `libmgruntime.a`, `libSDL2.a`, `libFAudio.a`, turbo-switch-vulkan
+   `libvulkan.a` (+ libelf stubs), Mono/ICU/zlib, with
+   `-Wl,--wrap=SDL_OpenAudioDevice -Wl,--wrap=SDL_SetThreadPriority` →
+   `out/mg-smoke2.nro`.
 
 ### Layout
 
 | Path | Purpose |
 |---|---|
-| `build.sh` | Host/container dual-mode build script (pins + steps above) |
+| `build.sh` | Host/container dual-mode build script (pins + steps above, patch-hash stamps) |
 | `patches/sdl2-vulkan.patch` | SDL2 2.28.5 Switch Vulkan WSI + `SDL_SWITCH_VULKAN_ONLY` |
-| `patches/monogame-switch.patch` | MonoGame native runtime fixes (no volk on Switch, `MG_Storage`, `MGP_Platform_StartRunLoop`) |
-| `smoke/` | MonoGame Vulkan smoke NRO: `App/` (C# `Game`), `main.c`, `aot_config.ini`, `global.json`, `shared/` (mono-nx launcher subset), `build_smoke.sh` |
+| `patches/sdl2-audio.patch` | SDL2 2.28.5 Switch audio: bounded wave-buffer waits + out-of-bounds guard in `SWITCHAUDIO_PlayDevice` |
+| `patches/monogame-switch.patch` | MonoGame native runtime fixes (no volk on Switch, `MG_Storage`, `MGP_Platform_StartRunLoop`, Switch GameController mapping in `MGP_Platform_Create`) |
+| `smoke/` | MonoGame Vulkan rung-2 smoke NRO: `App/` (C# `Game`, nullable, `mg-smoke2`), `main.c`, `nx_audio_wrap.c`, `aot_config.ini`, `global.json`, `shared/` (mono-nx launcher subset), `build_smoke.sh` |
 | `.cache/` | Downloads + extracted pinned sources + mgfxc tool (git-ignored) |
 | `build/` | Staged/patch trees, SDL2/FAudio install prefixes, objects, smoke trim/AOT/romfs (git-ignored) |
-| `out/` | Final `libmgruntime.a`, `libSDL2.a`, `libFAudio.a`, `mg-smoke.nro`, headers (git-ignored) |
+| `out/` | Final `libmgruntime.a`, `libSDL2.a`, `libFAudio.a`, `mg-smoke2.nro`, headers (git-ignored) |
 
-### Smoke NRO (`out/mg-smoke.nro`)
+### Smoke NRO (`out/mg-smoke2.nro`) — rung 2
 
-`mg-smoke` is a minimal MonoGame DesktopVK game: `Game` +
-`GraphicsDeviceManager` at 1280×720, `GraphicsDevice.Clear(Color.CornflowerBlue)`
-for 300 presented frames (~5 s at 60 Hz FIFO) then `Exit()`. No shaders,
-textures or audio are used.
+`mg-smoke2` is a minimal MonoGame DesktopVK game at 1280×720 that still clears
+to CornflowerBlue and auto-exits after 300 frames, and additionally:
 
-* **NeXium 0.1.0**: verified PASS — 300 clears, 300 presents through the NVK
-  `VK_NN_vi_surface` WSI, 60.0 Hz pacing, `mg-smoke: PASSED`, 0 error lines.
-  NeXium acknowledges the applet-exit IPC but never terminates the guest
-  (`svcSleepThread` loop, as with `native/hello`): kill the emulator after the
-  `PASSED` line. See the research report for the exact log.
-* **Hardware**: copy `out/mg-smoke.nro` to `sdmc:/switch/StardewMAPI-nx/mg-smoke.nro`
-  (it is currently deployed there) and launch from hbmenu in **full-memory /
-  title-takeover mode** (hold **R** while starting a title, or UltraNX's
-  full-memory homebrew entry) — NVK needs more memory than the album applet
-  profile. Expected: solid CornflowerBlue screen for ~5 s, then a clean return
-  to hbmenu via the applet-exit path (no error dialog). Log:
-  `sdmc:/switch/StardewMAPI-nx/mg-smoke.log` (appended; also
-  `svcOutputDebugString`), ends with `mg-smoke: PASSED managed Main end rc=0`.
-  The libnx console is never initialised (stdio is redirected to the SD log
-  file), so the NVK WSI owns the default `NWindow`.
+* **SpriteBatch / SpriteEffect**: creates a 64×64 RGBA texture in memory
+  (red/lime/blue/yellow quadrants), verifies it with `GetData`
+  (`SPRITE: texture readback ... (ok)`), and draws it every frame through
+  `SpriteBatch.Begin()/Draw()/End()` — four 128×128 corner sprites, a moving
+  96×96 sprite and per-button source-rectangle indicator quads. Exercises the
+  embedded `SpriteEffect.vk.mgfxo.h` SPIR-V, `vkCreateGraphicsPipelines` and
+  NAK compile.
+* **BasicEffect**: a 440×80 px vertex-colour gradient quad (`VertexPositionColor`,
+  2 triangles, `DrawUserPrimitives`), a second stock effect/pipeline.
+* **GamePad / Keyboard**: `mgruntime` registers the Switch-label SDL
+  GameController mapping for the driver's name-derived GUID
+  (`000038f853776974636820436f6e7400`) before `SDL_Init`; `GamePad.GetState(PlayerIndex.One)`
+  reports `Switch Controller` with A/B/X/Y, Start/Back, shoulders, sticks and
+  D-pad; `Keyboard.GetState()` sees keys. The app logs every press/release,
+  stick change and key transition, moves/tints the sprite, and exits early on
+  `Buttons.Start` (Switch PLUS) after frame 30. Mapping is Switch-labelled:
+  Switch A→`Buttons.A`, B→`B`, X→`Y`, Y→`X`, Plus→`Start`, Minus→`Back`.
+* **Audio**: `SoundEffect.Initialize()` + `new SoundEffect(pcm, 48000, Mono)`
+  plays a 0.6 s 440 Hz tone; failures are caught and logged as
+  `AUDIO: unavailable: ...` without aborting. `nx_audio_wrap.c` raises the SDL
+  period to 1024 frames (21 ms) and moves the mixer/FACT threads to core 2 at
+  `0x2A`/`0x2B` (`NX_AUDIO_SAMPLES`, `NX_AUDIO_CORE` override).
+
+Verification: **NeXium 0.1.0 PASS** — `mg-smoke2: PASSED managed Main end rc=0`,
+300 frames, 600 `mw3d` draw calls, 301 clears, 300 presents, SpriteEffect +
+BasicEffect translated (`all ops covered`), 10 injected input events (A, B,
+X+Y, left stick, Enter), FAudio playing (1024-frame 48 kHz device, mixer core 2),
+27/27 presentation snapshots show the BasicEffect gradient quad, 0 error lines.
+NeXium 0.1.0 cannot show the textured sprites: its compute engine skips NVK's
+4096-invocation buffer→image upload shader (`compute-unsupported program=0xed80`),
+so the host-side texture read is all zeros while the guest readback is exact.
+Under NeXium the guest sleeps after the applet-exit IPC (kill the emulator
+after `PASSED`); delete `%APPDATA%\NeXium\NRO\mg-smoke2.nro` before booting a
+rebuilt NRO (stale-RomFS trap) and after testing.
+
+* **Hardware** (pending): copy `out/mg-smoke2.nro` to
+  `sdmc:/switch/StardewMAPI-nx/mg-smoke2.nro` (done via `tools/mtp-tool`) and
+  launch from hbmenu in **full-memory / title-takeover mode** (hold **R**).
+  Expected for ~5 s: CornflowerBlue background; four corner sprites and a
+  moving centre sprite with red/green/blue/yellow quadrants; a red/green→
+  blue/yellow gradient quad at top centre; left stick moves the sprite; A/B/X/Y
+  tint it and light solid indicator squares (red/green/blue/yellow); a short
+  440 Hz beep at start; PLUS exits early. Log:
+  `sdmc:/switch/StardewMAPI-nx/mg-smoke2.log` (appended; flushed per managed
+  line), ends with `mg-smoke2: PASSED managed Main end rc=0`; clean return to
+  hbmenu. Report the screen + full log if anything differs. Details and
+  evidence: `docs/research/monogame-smoke-ladder.md`.
 
 ### Known limitations / next steps
 
-* The smoke path only exercises clear + present (no pipeline/shader compile,
-  no `SpriteBatch`, no input, no audio). Next rungs: stock-effect
-  `SpriteBatch` draw (exercises mgfxc-generated SPIR-V + NAK pipeline compile),
-  SDL gamepad input, FAudio mastering voice (`nx_audio.c` wrap flags from the
-  research are not yet applied).
+* Rung 2 hardware run pending (textured sprites, audible tone, real controller,
+  scanout). NeXium 0.1.0's texture-upload compute skip, SDL's first-axis-change
+  calibration quirk and an exploratory `RenderTarget2D.GetData` zero-readback
+  finding are documented in `docs/research/monogame-smoke-ladder.md` §8.
+* Audio: only the 1024-frame period + core-2 thread placement wraps are applied
+  (terrabuilder `nx_audio.c` subset); the `audout`/`null` output backends,
+  `audrenWaitFrame` wrap and close/pause wraps are not ported; real-hardware
+  audio quality is unverified.
+* BasicEffect is drawn with vertex colours only; AlphaTestEffect,
+  DualTextureEffect, EnvironmentMapEffect and SkinnedEffect are embedded but
+  not yet drawn. Custom XNB effects still need `mgfxc /Profile:Vulkan` recompiles.
+* Input: ZL/ZR map to SDL buttons that `MGP_sdl.cpp` turns into `INVALID`
+  (not exposed as MonoGame triggers); rumble caps report false.
 * SDL2 is built with `SDL_SWITCH_VULKAN_ONLY`: Switch SDL OpenGL/GLES is
   compiled out (the devkitPro `switch-mesa` 20.1 `libEGL.a` collides with the
   Mesa 26.2 symbols in turbo's `libvulkan.a`). The Vulkan path is unaffected.
 * `MG_Storage_GetTotalSpace`/`GetFreeSpace` return 0 on Switch (no `statvfs`).
 * `MGP_Platform_StartRunLoop` is a no-op stub (the native platform forces
   `Synchronous`; the managed `Game.Run()` uses `Platform.RunLoop()`).
-* Only NeXium was exercised by the building agent; the on-hardware run of
-  `mg-smoke.nro` is left to the user (see above).
 * `MonoGame.Framework.dll` from this build is the DesktopVK (`NATIVE`) flavour;
   swapping it into PC Stardew is a later Phase 3 task (XNB custom-effect audit,
-  docking/undocking resize handling, async asset-load limitations of DesktopVK).
+  docking/undocking resize handling, async asset-load limitations of DesktopVK,
+  `VkPipelineCache` persistence).
+* `dotnet-mgfxc` is restored from NuGet (not hash-pinned); ELF/NRO hashes vary
+  between clean builds (timestamps).
 
 ### Attribution / licenses
 
@@ -153,6 +224,7 @@ and their licenses (for `THIRD_PARTY_NOTICES.md`, updated by the coordinator):
 | StbImageSharp, StbImageWriteSharp (managed, csproj only) | `0ec6394b…`, `c14f96af…` | MIT |
 | exelix11/mono-nx `native/shared` (copied into `smoke/shared/`, MIT — see `smoke/shared/LICENSE`, `native/hello/shared/README.md`) | `285b277de16711344126cd90c2a21cfbd0d5d714` | MIT |
 | inih (`smoke/shared/third_party/ini`, BSD-3-Clause) | via mono-nx | BSD-3-Clause |
+| `smoke/nx_audio_wrap.c` (adapted from johnuzoka/terrabuilder-nx `native/shared/nx_audio.c`) | — | MIT |
 
 MonoGame's own `AGENTS.md` forbids AI-generated upstream submissions: this port
 is a local fork patch set in our repository; do not send the patches upstream.

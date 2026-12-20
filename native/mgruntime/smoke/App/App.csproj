@@ -4,9 +4,9 @@
     <OutputType>Exe</OutputType>
     <TargetFramework>net9.0</TargetFramework>
     <ImplicitUsings>disable</ImplicitUsings>
-    <Nullable>disable</Nullable>
-    <AssemblyName>mg-smoke</AssemblyName>
-    <RootNamespace>MgSmoke</RootNamespace>
+    <Nullable>enable</Nullable>
+    <AssemblyName>mg-smoke2</AssemblyName>
+    <RootNamespace>MgSmoke2</RootNamespace>
     <LangVersion>12.0</LangVersion>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
   </PropertyGroup>

@@ -198,23 +198,33 @@ echo "[mgruntime] sha256 ok: all pinned sources"
 # --- 2. stage + patch sources into build/src --------------------------------
 STAGE_MG="$BUILD/src/MonoGame-$MONOGAME_VERSION"
 STAGE_SDL="$BUILD/src/SDL2"
-if [ "${MGRUNTIME_CLEAN_SRC:-0}" = "1" ] || [ ! -f "$STAGE_MG/native/monogame/premake5.lua" ]; then
+SDL_PREFIX="$BUILD/sdl2-install"
+# Stamp the staged trees with the patch hashes so that editing a patch in
+# patches/ re-stages (and rebuilds the affected library) even without
+# MGRUNTIME_CLEAN_SRC=1.
+MG_PATCH_HASH="$(sha256sum "$PATCHES/monogame-switch.patch" | awk '{print $1}')"
+SDL_PATCH_HASH="$(cat "$PATCHES/sdl2-vulkan.patch" "$PATCHES/sdl2-audio.patch" | sha256sum | awk '{print $1}')"
+if [ "${MGRUNTIME_CLEAN_SRC:-0}" = "1" ] || [ ! -f "$STAGE_MG/native/monogame/premake5.lua" ] \
+    || [ "$(cat "$STAGE_MG/.mgruntime-patch" 2>/dev/null || true)" != "$MG_PATCH_HASH" ]; then
     rm -rf "$STAGE_MG"
     mkdir -p "$BUILD/src"
     cp -a "$SRC/MonoGame-$MONOGAME_VERSION" "$STAGE_MG"
     echo "[mgruntime] patching MonoGame (patches/monogame-switch.patch)"
     ( cd "$STAGE_MG" && patch -p1 --no-backup-if-mismatch < "$PATCHES/monogame-switch.patch" )
+    printf '%s\n' "$MG_PATCH_HASH" > "$STAGE_MG/.mgruntime-patch"
 fi
-if [ "${MGRUNTIME_CLEAN_SRC:-0}" = "1" ] || [ ! -f "$STAGE_SDL/src/video/switch/SDL_switchvulkan.c" ]; then
-    rm -rf "$STAGE_SDL"
+if [ "${MGRUNTIME_CLEAN_SRC:-0}" = "1" ] || [ ! -f "$STAGE_SDL/src/video/switch/SDL_switchvulkan.c" ] \
+    || [ "$(cat "$STAGE_SDL/.mgruntime-patch" 2>/dev/null || true)" != "$SDL_PATCH_HASH" ]; then
+    rm -rf "$STAGE_SDL" "$SDL_PREFIX"
     mkdir -p "$BUILD/src"
     cp -a "$SRC/SDL2" "$STAGE_SDL"
-    echo "[mgruntime] patching SDL2 (patches/sdl2-vulkan.patch)"
+    echo "[mgruntime] patching SDL2 (patches/sdl2-vulkan.patch, patches/sdl2-audio.patch)"
     ( cd "$STAGE_SDL" && patch -p1 --no-backup-if-mismatch < "$PATCHES/sdl2-vulkan.patch" )
+    ( cd "$STAGE_SDL" && patch -p1 --no-backup-if-mismatch < "$PATCHES/sdl2-audio.patch" )
+    printf '%s\n' "$SDL_PATCH_HASH" > "$STAGE_SDL/.mgruntime-patch"
 fi
 
 # --- 3. SDL2 (static, Switch Vulkan WSI) ------------------------------------
-SDL_PREFIX="$BUILD/sdl2-install"
 if [ ! -f "$SDL_PREFIX/lib/libSDL2.a" ]; then
     echo "[mgruntime] building SDL2"
     (

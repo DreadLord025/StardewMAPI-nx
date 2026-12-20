@@ -83,7 +83,55 @@
      int ok = statvfs(device->root.c_str(), &s);
 --- a/native/monogame/sdl/MGP_sdl.cpp
 +++ b/native/monogame/sdl/MGP_sdl.cpp
-@@ -245,6 +245,17 @@
+@@ -210,6 +210,47 @@
+     //_CrtSetBreakAlloc(327);
+ 
+ 	if (SDL_WasInit(0) == 0) {
++#if defined(__SWITCH__)
++		// devkitPro SDL2's Switch joystick driver (src/joystick/switch/
++		// SDL_sysjoystick.c) exposes raw "Switch Controller" joysticks only:
++		// SWITCH_JoystickGetGamepadMapping() returns SDL_FALSE, so SDL never
++		// treats them as game controllers and MonoGame's GamePad (which is
++		// driven by SDL_GameController events) never sees the pad.
++		// Bring the joystick subsystem up first, register a Switch-label
++		// mapping for the driver's name-derived GUID, then let the main
++		// SDL_Init() below run SDL_GameControllerInit(), which queues
++		// SDL_CONTROLLERDEVICEADDED for the already-present mapped joysticks.
++		// Mapping labels (Switch positions): a:b0 (Switch A), b:b1 (B),
++		// x:b3 (Switch Y), y:b2 (Switch X), back:b11 (Minus), start:b10 (Plus),
++		// leftshoulder:b6 (L), rightshoulder:b7 (R), leftstick:b4 (L3),
++		// rightstick:b5 (R3), lefttrigger:b8 (ZL), righttrigger:b9 (ZR),
++		// dpad b13/b15/b12/b14 = Up/Down/Left/Right, axes a0/a1 = left stick,
++		// a2/a3 = right stick (driver pads 0-7 = No1..No8; pad 0 is
++		// No1+Handheld).
++		if (SDL_Init(SDL_INIT_JOYSTICK) < 0)
++		{
++			printf("SDL_Init(SDL_INIT_JOYSTICK) failed: %s\n", SDL_GetError());
++		}
++		else if (SDL_NumJoysticks() > 0)
++		{
++			char guid[33];
++			char mapping[512];
++			SDL_JoystickGUID deviceGuid = SDL_JoystickGetDeviceGUID(0);
++			SDL_JoystickGetGUIDString(deviceGuid, guid, sizeof(guid));
++			int n = SDL_snprintf(mapping, sizeof(mapping),
++				"%s,Switch Controller,a:b0,b:b1,x:b3,y:b2,back:b11,start:b10,"
++				"leftshoulder:b6,rightshoulder:b7,leftstick:b4,rightstick:b5,"
++				"lefttrigger:b8,righttrigger:b9,dpup:b13,dpdown:b15,dpleft:b12,dpright:b14,"
++				"leftx:a0,lefty:a1,rightx:a2,righty:a3,",
++				guid);
++			if (n > 0 && (size_t)n < sizeof(mapping))
++			{
++				int added = SDL_GameControllerAddMapping(mapping);
++				printf("Switch GameController mapping %s: %s (%d)\n", guid, added > 0 ? "added" : (added == 0 ? "updated" : "FAILED"), added);
++				fflush(stdout);
++			}
++		}
++#endif
+ 		if (SDL_Init(
+ 			SDL_INIT_VIDEO |
+ 			SDL_INIT_JOYSTICK |
+@@ -245,6 +286,17 @@
  	delete platform;
  }
  

@@ -1,0 +1,64 @@
+--- a/src/audio/switch/SDL_switchaudio.c
++++ b/src/audio/switch/SDL_switchaudio.c
+@@ -109,6 +109,30 @@
+     return 0;
+ }
+ 
++#define SWITCHAUDIO_WAIT_SPINS 64
++
++/* Wait until a wave buffer reaches (or leaves) a state, but never forever.
++ * audrvUpdate()/audrenWaitFrame() make no progress when the audren renderer
++ * service is stubbed (emulators) or stops responding (Horizon audio glitches),
++ * so a blocking loop would spin this thread at 100% and make
++ * SDL_CloseAudioDevice() wait forever. If the state does not change within
++ * SWITCHAUDIO_WAIT_SPINS frames, sleep for one device period instead. */
++static void
++SWITCHAUDIO_WaitWaveBufState(_THIS, int index, AudioDriverWaveBufState state, SDL_bool while_equal)
++{
++    int spins = 0;
++    while ((this->hidden->buffer[index].state == state) == while_equal) {
++        if (spins++ >= SWITCHAUDIO_WAIT_SPINS) {
++            const int freq = this->spec.freq > 0 ? this->spec.freq : 48000;
++            s64 ns = (s64) this->spec.samples * 1000000000LL / freq;
++            svcSleepThread(ns > 0 ? ns : 1000000LL);
++            return;
++        }
++        audrvUpdate(&this->hidden->driver);
++        audrenWaitFrame();
++    }
++}
++
+ static void
+ SWITCHAUDIO_PlayDevice(_THIS)
+ {
+@@ -134,10 +158,7 @@
+     audrvUpdate(&this->hidden->driver);
+ 
+     if (current >= 0) {
+-        while (this->hidden->buffer[current].state != AudioDriverWaveBufState_Playing) {
+-            audrvUpdate(&this->hidden->driver);
+-            audrenWaitFrame();
+-        }
++        SWITCHAUDIO_WaitWaveBufState(this, current, AudioDriverWaveBufState_Playing, SDL_FALSE);
+     }
+     else {
+         current = -1;
+@@ -147,9 +168,15 @@
+                 break;
+             }
+         }
+-        while (this->hidden->buffer[current].state == AudioDriverWaveBufState_Playing) {
+-            audrvUpdate(&this->hidden->driver);
+-            audrenWaitFrame();
++        if (current >= 0) {
++            SWITCHAUDIO_WaitWaveBufState(this, current, AudioDriverWaveBufState_Playing, SDL_TRUE);
++        }
++        else {
++            /* Both buffers queued but the renderer has not started either one:
++             * pace this thread for one device period instead of spinning. */
++            const int freq = this->spec.freq > 0 ? this->spec.freq : 48000;
++            s64 ns = (s64) this->spec.samples * 1000000000LL / freq;
++            svcSleepThread(ns > 0 ? ns : 1000000LL);
+         }
+     }
+ }
