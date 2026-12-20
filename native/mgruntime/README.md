@@ -106,7 +106,8 @@ from the rung-1 build and is not rebuilt by the current scripts.
    StbImageWriteSharp; plus devkitPro/SDL branch `switch-sdl-2.28`).
 2. Stages `build/src/` and applies `patches/sdl2-vulkan.patch`,
    `patches/sdl2-audio.patch`, `patches/monogame-switch.patch`,
-   `patches/monogame-buffer-sync.patch` and `patches/monogame-vma-errors.patch`.
+   `patches/monogame-buffer-sync.patch`, `patches/monogame-vma-errors.patch` and
+   `patches/monogame-faudio-xact.patch`.
    The staged trees are stamped with the patch hashes, so changing a patch
    re-stages (and drops `build/sdl2-install` so SDL2 rebuilds) without manual
    clean-up.
@@ -141,10 +142,11 @@ from the rung-1 build and is not rebuilt by the current scripts.
 |---|---|
 | `build.sh` | Host/container dual-mode build script (pins + steps above, patch-hash stamps) |
 | `patches/sdl2-vulkan.patch` | SDL2 2.28.5 Switch Vulkan WSI + `SDL_SWITCH_VULKAN_ONLY` |
-| `patches/sdl2-audio.patch` | SDL2 2.28.5 Switch audio: bounded wave-buffer waits + out-of-bounds guard in `SWITCHAUDIO_PlayDevice` |
+| `patches/sdl2-audio.patch` | SDL2 2.28.5 Switch audio: Switch 1024-frame device period (`NX_AUDIO_SAMPLES`), mixer thread on core 2 priorities `0x2A`/`0x2B` (`NX_AUDIO_CORE`, previously only via the smoke's `nx_audio_wrap.c`), switch-device open log, bounded wave-buffer waits + out-of-bounds guard in `SWITCHAUDIO_PlayDevice` |
 | `patches/monogame-switch.patch` | MonoGame native runtime fixes (no volk on Switch, `MG_Storage`, `MGP_Platform_StartRunLoop`, Switch GameController mapping in `MGP_Platform_Create`) |
 | `patches/monogame-buffer-sync.patch` | `MGG_Vulkan.cpp` buffer coherency/frame-safety fix: `vmaFlushAllocation()` after mapped dynamic buffer/uniform/staging writes; frame-age check before reusing discarded dynamic buffers (in-flight frame safety) |
 | `patches/monogame-vma-errors.patch` | `MGG_Vulkan.cpp` VMA error handling + staging memory: `VK_CHECK_RESULT` prints result name/function with newline + `fflush` and aborts (no longer compiled out under `NDEBUG`); `MGVK_BufferCreate`/`mggCreateImage` log size/usage + `vmaCalculateStatistics`/`vmaGetHeapBudgets` totals before aborting (never map a NULL `VmaAllocation`); `MGG_Texture_SetData` calls `MGVK_CleanupPendingTransfers()` before allocating the next staging buffer; optional `MGRUNTIME_VMA_TRACE=1` allocation trace |
+| `patches/monogame-faudio-xact.patch` | **XACT/FM playback fix** (`docs/research/hw-defect-audio.md`): `MGA_Buffer_InitializeXact` never filled the `FAudioBuffer` descriptor (empty data/size/loop), so every XACT wave-bank sound mixed silence (and looped cues failed with `FAUDIO_E_INVALID_CALL` whose result was unchecked) - Stardew audio is 100% XACT (title music, SFX) while mg-smoke2's PCM `SoundEffect` beep worked. Fills the descriptor, fixes ADPCM duration, adds flushed `mg-audio:` diagnostics (device open, XACT buffer/voice init, first voice play, failures) |
 | `smoke/` | MonoGame Vulkan rung-2 smoke NRO: `App/` (C# `Game`, nullable, `mg-smoke2`), `main.c`, `nx_audio_wrap.c`, `aot_config.ini`, `global.json`, `shared/` (mono-nx launcher subset), `build_smoke.sh` |
 | `.cache/` | Downloads + extracted pinned sources + mgfxc tool (git-ignored) |
 | `build/` | Staged/patch trees, SDL2/FAudio install prefixes, objects, smoke trim/AOT/romfs (git-ignored) |

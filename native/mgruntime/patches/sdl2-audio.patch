@@ -1,6 +1,46 @@
---- a/src/audio/switch/SDL_switchaudio.c
-+++ b/src/audio/switch/SDL_switchaudio.c
-@@ -109,6 +109,30 @@
+diff -ruN a/src/audio/SDL_audio.c b/src/audio/SDL_audio.c
+--- a/src/audio/SDL_audio.c	2026-02-01 11:40:10.000000000 +0000
++++ b/src/audio/SDL_audio.c	2026-12-20 11:29:05.261995856 +0000
+@@ -1210,6 +1210,24 @@
+ {
+     SDL_copyp(prepared, orig);
+ 
++#if defined(__SWITCH__)
++    /* StardewMAPI-nx: FAudio asks SDL for a 10 ms period (480 frames at
++     * 48 kHz). The Switch audren driver double-buffers one period, leaving
++     * ~5 ms per mix, so the mixer underruns. Use 1024 frames (~21 ms) like
++     * the mg-smoke2 launcher wrap (NX_AUDIO_SAMPLES, 256..8192 overrides). */
++    {
++        int samples = 1024;
++        const char *env = SDL_getenv("NX_AUDIO_SAMPLES");
++        if (env != NULL) {
++            const int parsed = SDL_atoi(env);
++            if (parsed >= 256 && parsed <= 8192) {
++                samples = parsed;
++            }
++        }
++        prepared->samples = (Uint16)samples;
++    }
++#endif
++
+     if (orig->freq == 0) {
+         static const int DEFAULT_FREQ = 22050;
+         const char *env = SDL_getenv("SDL_AUDIO_FREQUENCY");
+diff -ruN a/src/audio/switch/SDL_switchaudio.c b/src/audio/switch/SDL_switchaudio.c
+--- a/src/audio/switch/SDL_switchaudio.c	2026-02-01 11:40:10.000000000 +0000
++++ b/src/audio/switch/SDL_switchaudio.c	2026-12-20 11:29:05.276717952 +0000
+@@ -71,6 +71,10 @@
+     this->spec.format = AUDIO_S16SYS;
+     SDL_CalculateAudioSpec(&this->spec);
+ 
++    printf("mg-audio: SDL switch audio device opened: %d Hz, %d ch, %u frames (period %u bytes, S16)\n",
++        this->spec.freq, (int)this->spec.channels, (unsigned)this->spec.samples, (unsigned)this->spec.size);
++    fflush(stdout);
++
+     size = (u32) ((this->spec.size * 2) + 0xfff) & ~0xfff;
+     this->hidden->pool = memalign(0x1000, size);
+     for (int i = 0; i < 2; i++) {
+@@ -109,6 +113,30 @@
      return 0;
  }
  
@@ -31,7 +71,7 @@
  static void
  SWITCHAUDIO_PlayDevice(_THIS)
  {
-@@ -134,10 +158,7 @@
+@@ -134,10 +162,7 @@
      audrvUpdate(&this->hidden->driver);
  
      if (current >= 0) {
@@ -43,7 +83,7 @@
      }
      else {
          current = -1;
-@@ -147,9 +168,15 @@
+@@ -147,9 +172,15 @@
                  break;
              }
          }
@@ -62,3 +102,56 @@
          }
      }
  }
+diff -ruN a/src/thread/pthread/SDL_systhread.c b/src/thread/pthread/SDL_systhread.c
+--- a/src/thread/pthread/SDL_systhread.c	2026-02-01 11:40:10.000000000 +0000
++++ b/src/thread/pthread/SDL_systhread.c	2026-12-20 11:29:05.303025398 +0000
+@@ -31,6 +31,7 @@
+ 
+ #include <signal.h>
+ #include <errno.h>
++#include <stdio.h>
+ 
+ #ifdef __LINUX__
+ #include <sys/time.h>
+@@ -196,12 +197,36 @@
+     return 0;
+ #elif __SWITCH__
+     Result res;
+-    if (priority == SDL_THREAD_PRIORITY_HIGH) {
+-        res = svcSetThreadPriority(CUR_THREAD_HANDLE, 0x2B);
+-    } else {
+-        // 0x3B = preemptive threading
+-        res = svcSetThreadPriority(CUR_THREAD_HANDLE, 0x3B);
++    Result core_res;
++    if (priority == SDL_THREAD_PRIORITY_TIME_CRITICAL || priority == SDL_THREAD_PRIORITY_HIGH) {
++        /* StardewMAPI-nx: the SDL mixer thread (TIME_CRITICAL) used to fall
++         * into the 0x3B preemptive band on the game thread's core while the
++         * game thread runs at 0x2C, so the mixer only ran when the game
++         * thread blocked and audio underran. Move the mixer (0x2A) and
++         * API/FACT (0x2B) threads to core 2 like the mg-smoke2 launcher wrap
++         * (NX_AUDIO_CORE, 0..2 overrides). */
++        int core = 2;
++        const char *env = SDL_getenv("NX_AUDIO_CORE");
++        const Uint32 level = (priority == SDL_THREAD_PRIORITY_TIME_CRITICAL) ? 0x2A : 0x2B;
++        if (env != NULL) {
++            const int parsed = SDL_atoi(env);
++            if (parsed >= 0 && parsed <= 2) {
++                core = parsed;
++            }
++        }
++        core_res = svcSetThreadCoreMask(CUR_THREAD_HANDLE, (s32)core, 1u << (u32)core);
++        res = svcSetThreadPriority(CUR_THREAD_HANDLE, level);
++        if (R_FAILED(core_res) || R_FAILED(res)) {
++            return SDL_SetError("SDL_SYS_SetThreadPriority: svc calls failed (%x/%x)", core_res, res);
++        }
++        printf("mg-audio: thread %s -> core %d priority 0x%X\n",
++            priority == SDL_THREAD_PRIORITY_TIME_CRITICAL ? "mixer" : "api",
++            core, (unsigned)level);
++        fflush(stdout);
++        return 0;
+     }
++    // 0x3B = preemptive threading
++    res = svcSetThreadPriority(CUR_THREAD_HANDLE, 0x3B);
+ 
+     if(R_FAILED(res)) {
+         return SDL_SetError("SDL_SYS_SetThreadPriority: svcSetThreadPriority failed (%x)", res);

@@ -1,0 +1,157 @@
+--- a/native/monogame/faudio/MGA_faudio.cpp
++++ b/native/monogame/faudio/MGA_faudio.cpp
+@@ -111,6 +111,8 @@
+ 	uint32_t result = FAudioCreate(&system->faudio, 0, FAUDIO_DEFAULT_PROCESSOR);
+ 	if (result != 0)
+ 	{
++		fprintf(stdout, "mg-audio: FAudioCreate failed: 0x%08X\n", (unsigned)result);
++		fflush(stdout);
+ 		delete system;
+ 		return nullptr;
+ 	}
+@@ -136,14 +138,18 @@
+ 	);
+ 	if (result != 0)
+ 	{
++		fprintf(stdout, "mg-audio: FAudio_CreateMasteringVoice failed: 0x%08X\n", (unsigned)result);
++		fflush(stdout);
+ 		FAudio_Release(system->faudio);
+ 		delete system;
+ 		return nullptr;
+ 	}
+ 
+-	result = FAudioCreateReverb(&system->reverbEffect, 0);
+-	if (result != 0)
++	uint32_t reverbResult = FAudioCreateReverb(&system->reverbEffect, 0);
++	if (reverbResult != 0)
+ 	{
++		fprintf(stdout, "mg-audio: FAudioCreateReverb failed: 0x%08X\n", (unsigned)reverbResult);
++		fflush(stdout);
+ 		FAudioVoice_DestroyVoice(system->masteringVoice);
+ 		FAudio_Release(system->faudio);
+ 		delete system;
+@@ -173,12 +179,18 @@
+ 	);
+ 	if (result != 0)
+ 	{
++		fprintf(stdout, "mg-audio: FAudio_CreateSubmixVoice failed: 0x%08X\n", (unsigned)result);
++		fflush(stdout);
+ 		FAudioVoice_DestroyVoice(system->masteringVoice);
+ 		FAudio_Release(system->faudio);
+ 		delete system;
+ 		return nullptr;
+ 	}
+ 
++	fprintf(stdout, "mg-audio: FAudio system created: %u ch @ %u Hz\n",
++		(unsigned)details.InputChannels, (unsigned)details.InputSampleRate);
++	fflush(stdout);
++
+ 	// Match the same setting on XAudio.
+ 	const float X3DAUDIO_SPEED_OF_SOUND = 343.5f;
+ 	F3DAudioInitialize(SPEAKER_STEREO, X3DAUDIO_SPEED_OF_SOUND, system->f3daudio);
+@@ -462,19 +474,48 @@
+ 	buffer->format->wBitsPerSample = 0; // Variable for compressed formats
+ 	buffer->format->cbSize = 0;
+ 
+-    buffer->length = length;
++	buffer->length = length;
+ 	buffer->data = (uint8_t*)malloc(length);
+ 	memcpy(buffer->data, waveData, length);
+ 
+-	// Calculate duration (approximate for compressed formats)
+-	if (codec == 0x166) // WMA
+-	{
+-		buffer->duration = ((mgulong)length * 1000) / (sampleRate * channels * 2);
++	// Calculate duration (approximate for compressed formats).
++	// MS-ADPCM (codec 2): each block holds ((blockAlignment / channels) - 6) * 2
++	// sample frames (MonoGame passes the XACT block size adjusted to
++	// (xwb block + 22) * channels, which is also what FAudio derives
++	// wSamplesPerBlock from).
++	if (codec == FAUDIO_FORMAT_MSADPCM && blockAlignment > channels)
++	{
++		const uint64_t samplesPerBlock = (uint64_t)((blockAlignment / channels) - 6) * 2;
++		const uint64_t totalSamples = ((uint64_t)length / (uint64_t)blockAlignment) * samplesPerBlock;
++		buffer->duration = (mgulong)(totalSamples * 1000 / (uint64_t)sampleRate);
+ 	}
+ 	else
+ 	{
+ 		buffer->duration = ((mgulong)length * 1000) / buffer->format->nAvgBytesPerSec;
+ 	}
++
++	// Fill the FAudioBuffer that MGA_Voice_Play submits. Without this the
++	// descriptor stays zeroed (pAudioData = nullptr, AudioBytes = 0) and every
++	// XACT SoundBank/WaveBank/Cue sound plays silence (and looped submissions
++	// are rejected by FAudioSourceVoice_SubmitSourceBuffer).
++	memset(&buffer->buffer, 0, sizeof(buffer->buffer));
++	buffer->buffer.pAudioData = buffer->data;
++	buffer->buffer.AudioBytes = (uint32_t)length;
++	buffer->buffer.LoopBegin = (uint32_t)loopStart;
++	buffer->buffer.LoopLength = (uint32_t)loopLength;
++	buffer->buffer.LoopCount = 0;
++	buffer->buffer.Flags = 0;
++	buffer->buffer.pContext = nullptr;
++
++	static bool loggedFirstXactBuffer = false;
++	if (!loggedFirstXactBuffer)
++	{
++		loggedFirstXactBuffer = true;
++		fprintf(stdout, "mg-audio: XACT buffer initialized: codec=0x%X %d ch %d Hz blockAlign=%d bytes=%d loop=%d+%d dur=%llums\n",
++			(unsigned)codec, channels, sampleRate, blockAlignment, length, loopStart, loopLength,
++			(unsigned long long)buffer->duration);
++		fflush(stdout);
++	}
+ }
+ 
+ mgulong MGA_Buffer_GetDuration(MGA_Buffer* buffer)
+@@ -584,8 +625,16 @@
+ 			nullptr,
+ 			nullptr
+ 		);
+-		
+-		assert(result == 0);
++
++		if (result != 0)
++		{
++			fprintf(stdout, "mg-audio: FAudio_CreateSourceVoice failed: 0x%08X (codec=0x%X %d ch %d Hz blockAlign=%d bits=%d)\n",
++				(unsigned)result, (unsigned)buffer->format->wFormatTag,
++				(int)buffer->format->nChannels, (int)buffer->format->nSamplesPerSec,
++				(int)buffer->format->nBlockAlign, (int)buffer->format->wBitsPerSample);
++			fflush(stdout);
++			voice->voice = nullptr;
++		}
+ 	}
+ 
+ 	voice->buffer = buffer;
+@@ -660,7 +709,31 @@
+ 		else
+ 			buffer.LoopBegin = buffer.LoopLength = buffer.LoopCount = 0;
+ 
+-		FAudioSourceVoice_SubmitSourceBuffer(voice->voice, &buffer, nullptr);
++		uint32_t result = FAudioSourceVoice_SubmitSourceBuffer(voice->voice, &buffer, nullptr);
++		if (result != 0)
++		{
++			static bool loggedSubmitError = false;
++			if (!loggedSubmitError)
++			{
++				loggedSubmitError = true;
++				fprintf(stdout, "mg-audio: SubmitSourceBuffer failed: 0x%08X (data=%p bytes=%u loop=%u+%u x%u)\n",
++					(unsigned)result, (const void*)buffer.pAudioData, (unsigned)buffer.AudioBytes,
++					(unsigned)buffer.LoopBegin, (unsigned)buffer.LoopLength, (unsigned)buffer.LoopCount);
++				fflush(stdout);
++			}
++		}
++		else
++		{
++			static bool loggedFirstPlay = false;
++			if (!loggedFirstPlay)
++			{
++				loggedFirstPlay = true;
++				fprintf(stdout, "mg-audio: first voice play ok: data=%p bytes=%u loop=%u+%u x%u\n",
++					(const void*)buffer.pAudioData, (unsigned)buffer.AudioBytes,
++					(unsigned)buffer.LoopBegin, (unsigned)buffer.LoopLength, (unsigned)buffer.LoopCount);
++				fflush(stdout);
++			}
++		}
+ 	}
+ 
+ 	voice->finishedBuffers = 0;
