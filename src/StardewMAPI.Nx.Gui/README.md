@@ -44,7 +44,10 @@ under **Advanced**). Build the repo solution/CLI first so that DLL and the patch
   mods folder, `prod.keys` (names only, outside repo), icon (256x256 JPEG) + `scripts/nsp/npdm.json`,
   writable output/work folders, `zip` on PATH when `--zip` is requested. Each check shows
   OK / WARN / FAIL / SKIP with a concrete fix hint.
-- **Build runner**: streams stdout/stderr live into the log box, parses
+- **Build runner**: streams stdout/stderr live into a left-top aligned colored log view
+  (green = success/OK, yellow = warning/skipped/unsupported, red = error/exception/failed/stack
+  frames, white = neutral info; classified by `LogClassifier` in Core; last 5000 lines kept,
+  selectable/copyable, auto-scrolls), parses
   `info: stage '<name>':` / `error: stage '<name>' failed ...` into stage chips
   (prepare → patch → bake → aot → link → package → nsp), disables Build while running, **Cancel**
   kills the whole process tree. On success it reads `<output>/build-manifest.json` and lists the

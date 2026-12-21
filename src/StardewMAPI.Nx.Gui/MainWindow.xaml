@@ -332,10 +332,12 @@
                 </DockPanel>
 
                 <Border Grid.Row="5" BorderBrush="#DDDDDD" BorderThickness="1" Background="#1E1E1E">
-                    <TextBox x:Name="LogBox" IsReadOnly="True" AcceptsReturn="True" TextWrapping="NoWrap"
-                             VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"
-                             Background="#1E1E1E" Foreground="#E6E6E6" BorderThickness="0"
-                             FontFamily="Consolas" FontSize="12" Padding="6"/>
+                    <RichTextBox x:Name="LogBox" IsReadOnly="True" IsReadOnlyCaretVisible="False"
+                                 SpellCheck.IsEnabled="False"
+                                 BorderThickness="0" Background="#1E1E1E" Foreground="#E6E6E6"
+                                 FontFamily="Consolas" FontSize="12" Padding="0"
+                                 VerticalContentAlignment="Top" HorizontalContentAlignment="Left"
+                                 VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"/>
                 </Border>
             </Grid>
         </Grid>

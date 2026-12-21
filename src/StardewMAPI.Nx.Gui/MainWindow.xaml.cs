@@ -5,6 +5,7 @@ using System.IO;
 using System.Runtime.CompilerServices;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Documents;
 using System.Windows.Media;
 using System.Windows.Threading;
 using Microsoft.Win32;
@@ -16,9 +17,15 @@ public partial class MainWindow : Window
 {
     private static readonly string[] FromStageValues = [string.Empty, "prepare", "patch", "bake", "aot", "link", "package", "nsp"];
 
-    private const int MaxLogChars = 400_000;
+    private const int MaxLogLines = 5000;
+
+    private static readonly Brush LogNeutralBrush = MakeLogBrush(0xE6, 0xE6, 0xE6);
+    private static readonly Brush LogSuccessBrush = MakeLogBrush(0x89, 0xD1, 0x85);
+    private static readonly Brush LogWarningBrush = MakeLogBrush(0xE5, 0xC0, 0x7B);
+    private static readonly Brush LogErrorBrush = MakeLogBrush(0xF4, 0x87, 0x71);
 
     private readonly BuildProcessRunner _runner = new();
+    private readonly LogClassifier _logClassifier = new();
     private readonly ObservableCollection<PreflightRow> _preflightRows = [];
     private readonly ObservableCollection<StageRow> _stageRows = [];
     private readonly Stopwatch _buildStopwatch = new();
@@ -36,6 +43,12 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        LogBox.Document.PagePadding = new Thickness(4);
+        LogBox.Document.TextAlignment = TextAlignment.Left;
+        LogBox.Document.FontFamily = new FontFamily("Consolas");
+        LogBox.Document.FontSize = 12;
+        LogBox.Document.Foreground = LogNeutralBrush;
+        LogBox.Document.Blocks.Clear();
         PreflightList.ItemsSource = _preflightRows;
         StageList.ItemsSource = _stageRows;
         _statusTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
@@ -350,7 +363,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        LogBox.Clear();
+        ClearLog();
         BuildNoteText.Text = string.Join("\n", built.Warnings);
         BuildNoteText.Visibility = built.Warnings.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
         foreach (var warning in built.Warnings)
@@ -709,16 +722,57 @@ public partial class MainWindow : Window
 
     private static string ShortHash(string hash) => hash.Length <= 16 ? hash : hash[..16] + "...";
 
+    private static Brush MakeLogBrush(byte red, byte green, byte blue)
+    {
+        var brush = new SolidColorBrush(Color.FromRgb(red, green, blue));
+        brush.Freeze();
+        return brush;
+    }
+
+    private static Brush BrushForLogKind(LogLineKind kind) => kind switch
+    {
+        LogLineKind.Success => LogSuccessBrush,
+        LogLineKind.Warning => LogWarningBrush,
+        LogLineKind.Error => LogErrorBrush,
+        _ => LogNeutralBrush,
+    };
+
+    private void ClearLog()
+    {
+        _logClassifier.Reset();
+        LogBox.Document.Blocks.Clear();
+    }
+
     private void AppendLog(string text)
     {
-        if (LogBox.Text.Length > MaxLogChars)
+        if (text is null)
         {
-            var keep = LogBox.Text[^(MaxLogChars / 2)..];
-            var cut = keep.IndexOf('\n');
-            LogBox.Text = cut >= 0 ? keep[(cut + 1)..] : keep;
+            AppendLogLine(string.Empty);
+            return;
         }
 
-        LogBox.AppendText(text + "\n");
+        var normalized = text.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
+        foreach (var line in normalized.Split('\n'))
+        {
+            AppendLogLine(line);
+        }
+    }
+
+    private void AppendLogLine(string line)
+    {
+        var kind = _logClassifier.ClassifyStateful(line);
+        var paragraph = new Paragraph(new Run(line) { Foreground = BrushForLogKind(kind) })
+        {
+            Margin = new Thickness(0),
+            Padding = new Thickness(0),
+            TextAlignment = TextAlignment.Left,
+        };
+        LogBox.Document.Blocks.Add(paragraph);
+        while (LogBox.Document.Blocks.Count > MaxLogLines && LogBox.Document.Blocks.FirstBlock is { } firstBlock)
+        {
+            LogBox.Document.Blocks.Remove(firstBlock);
+        }
+
         LogBox.ScrollToEnd();
     }
 
