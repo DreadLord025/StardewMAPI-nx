@@ -58,7 +58,7 @@ namespace StardewMAPI.Nx.GamePatcher.Bcl;
 /// mono-aot-cross compiles the patched IL.
 /// </para>
 /// </remarks>
-public static class SystemPrivateXmlBclPatch
+public static partial class SystemPrivateXmlBclPatch
 {
     /// <summary>Simple assembly name expected for the patched BCL assembly.</summary>
     public const string AssemblyName = "System.Private.Xml";
@@ -150,6 +150,13 @@ public static class SystemPrivateXmlBclPatch
             }
 
             changes.AddRange(readerChanges);
+
+            if (!TryPatchPerf(module, out IReadOnlyList<BclPatchChange> perfChanges, out string? perfError))
+            {
+                return Failed(inputPath, perfError!);
+            }
+
+            changes.AddRange(perfChanges);
 
             if (changes.Count == 0)
             {
@@ -275,6 +282,13 @@ public static class SystemPrivateXmlBclPatch
 
         if (flagCount == 0)
         {
+            if (CallsHelper(writeStruct, GetShouldSerializeMethodCachedName, parameterCount: 2))
+            {
+                // The performance patch already replaced both ShouldSerialize lookups with the cached helper.
+                patched = true;
+                return true;
+            }
+
             error = $"No Type.GetMethod(string, BindingFlags) site was found in '{WriterTypeName}.{WriteStructMethodName}'.";
             return false;
         }
@@ -1398,7 +1412,7 @@ public static class SystemPrivateXmlBclPatch
                     }
                 }
 
-                if (sites == 0)
+                if (sites == 0 && CountCalls(writeStruct, GetShouldSerializeMethodCachedName, parameterCount: 2) == 0)
                 {
                     errors.Add($"Output verification failed: no patched Type.GetMethod(string, BindingFlags) site was found in '{WriterTypeName}.{WriteStructMethodName}'.");
                 }
@@ -1462,6 +1476,11 @@ public static class SystemPrivateXmlBclPatch
                     {
                         errors.Add($"Output verification failed: '{ReaderTypeName}.{WriteLiteralStructMethodName}' does not call {IsReadOnlyPropertyMemberName}(MemberInfo).");
                     }
+                }
+
+                if (expectReaderPatched)
+                {
+                    VerifyPerf(module, errors);
                 }
             }
         }
