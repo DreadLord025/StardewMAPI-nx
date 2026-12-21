@@ -28,6 +28,12 @@
 /*
  * mono_aot_modules.h expands to one STATIC_MONO_SYM(mono_aot_module_*_info);
  * per trimmed module, with mono_aot_module_System_Private_CoreLib_info first.
+ * With scripts/stage_aot.sh --aot-dedup the header ends with
+ * mono_aot_module_aot_instances_info: mono_aot_register_module() reads its
+ * MONO_AOT_FILE_FLAG_EAGER_LOAD module info and records the container assembly
+ * (aot-instances) so the runtime can lazily load it and resolve deduplicated
+ * value-type generic instances; registration order after CoreLib is fine
+ * because all modules are registered before mono_jit_exec().
  * The macro is #undef'd right after the include inside main().
  */
 #define STATIC_MONO_SYM(x) do { \

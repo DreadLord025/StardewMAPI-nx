@@ -171,6 +171,7 @@ internal static class BuildOrchestrator
         "AOT_EXCLUDE",
         "AOT_EXTRA_DIRS",
         "AOT_EXTRA_LIBRARY_TRIM",
+        "AOT_DEDUP",
         "STARDEWMAPI_NX_JOBS",
         "STARDEWMAPI_NX_PINVOKE_STUBS",
         .. LinkHookVariables,

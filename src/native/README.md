@@ -293,8 +293,10 @@ any `*-llvm.o`, the Makefile concatenates `aot-method-tables.ld` +
 `aot-method-tables-llvm.ld` into `$(BUILD_DIR)/aot-method-tables.ld` and points the
 specs wrapper at it; the appended block places `*-llvm.o(.data .data.*)` first, then
 `*-llvm.o(.rodata .rodata.*)` in `.mono_llvm_rodata` `:data` before `.data.rel.ro`
-so ld marks the output `SHF_WRITE`. Non-LLVM links use the original script
-unchanged (no `.mono_llvm_rodata` section). Verified on the hello smoke: 7 sidecars,
+so ld marks the output `SHF_WRITE`. With `--aot-dedup --llvm`, `obj/aot-instances.dll-llvm.o` (the
+dedup container sidecar) matches `*-llvm.o` too, so its `.data/.rodata` lands in the same
+writable `.mono_llvm_rodata` section and `check-inputs` pairs it with `obj/aot-instances.dll.o`.
+Non-LLVM links use the original script unchanged (no `.mono_llvm_rodata` section). Verified on the hello smoke: 7 sidecars,
 `.mono_llvm_rodata` 0x4774b8 B in the RW PT_LOAD, no RWX segment, 0 undefined
 symbols, NRO 61,965,732 B vs 68,273,556 B standard (`docs/research/mono-llvm-aot.md` §10).
 
