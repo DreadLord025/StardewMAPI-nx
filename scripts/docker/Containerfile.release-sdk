@@ -1,0 +1,60 @@
+# syntax=docker/dockerfile:1
+#
+# StardewMAPI-nx toolchain image with the Release mono-nx SDK (default image).
+#
+# Derives from the base toolchain image (scripts/docker/Containerfile.toolchain,
+# tag stardewmapi-nx-toolchain:20260219-rel3: devkitA64 20260219 + .NET SDK
+# 11.0.101/9.0.102 + hacbrewpack) and replaces the legacy rel-3 Debug SDK at
+# /opt/mono-nx-sdk with the Release mono-nx SDK:
+#   - serving rebase onto dotnet/runtime v9.0.23 (0 conflicts)
+#   - terrabuilder-nx runtime fixes (rename overwrite, fchmod ENOSYS, fake-mmap
+#     alignment, TLS NULL destructor, AOT switch tables, sockets DEBUG guard,
+#     coop-suspend managed allocator, AOT ALC resolve)
+#   - Release managed BCL/framework and Release libmonosgen-2.0.a (-O3, NDEBUG,
+#     no checked build)
+#   - LLVM 19.1.0-enabled mono-aot-cross with opt/llc/libc++.so.1/libc++abi.so.1
+#     in the same cross-compiler directory (no separate aot-compiler component)
+# See docs/research/mono-sdk-release.md.
+#
+# Build (recommended wrapper picks the local zip and builds the base if missing):
+#   bash scripts/docker/build_release_sdk_image.sh [--sdk-zip PATH]
+# Manual build (build context = directory containing the zip named below):
+#   docker build --platform linux/amd64 \
+#     -f scripts/docker/Containerfile.release-sdk \
+#     -t stardewmapi-nx-toolchain:20260219-rel3-sdk-v9023 <dir-with-zip>
+#
+# Run a stage (repo read-only at /repo, workdir at /workdir):
+#   docker run --rm --platform linux/amd64 \
+#     -v "$PWD:/repo:ro" \
+#     -v "${XDG_CACHE_HOME:-$HOME/.cache}/stardewmapi-nx:/workdir" \
+#     -e STARDEWMAPI_NX_WORKDIR=/workdir \
+#     stardewmapi-nx-toolchain:20260219-rel3-sdk-v9023 \
+#     /bin/bash /repo/scripts/stage_aot.sh --workdir /workdir
+
+ARG BASE_IMAGE=stardewmapi-nx-toolchain:20260219-rel3
+FROM ${BASE_IMAGE}
+
+ARG MONO_NX_SDK_SHA256=e195962ae57bb8e2f69b272b33805430e3a9b691d1f56948681d1ef60553ca26
+COPY mono-nx-sdk-linux-x64-release.zip /tmp/mono-nx-sdk-release.zip
+
+RUN set -eux; \
+    echo "${MONO_NX_SDK_SHA256}  /tmp/mono-nx-sdk-release.zip" | sha256sum -c -; \
+    rm -rf "${MONO_NX_SDK}"; mkdir -p "${MONO_NX_SDK}"; \
+    unzip -q /tmp/mono-nx-sdk-release.zip -d "${MONO_NX_SDK}"; \
+    AOT_DIR="${MONO_NX_SDK}/dotnet_runtime/artifacts/bin/mono/linux.x64.Release/cross/linux-x64/libnx-arm64"; \
+    chmod +x "${AOT_DIR}/mono-aot-cross" "${AOT_DIR}/opt" "${AOT_DIR}/llc"; \
+    test -x "${AOT_DIR}/mono-aot-cross"; \
+    test -x "${AOT_DIR}/opt"; test -x "${AOT_DIR}/llc"; \
+    test -f "${AOT_DIR}/libc++.so.1"; test -f "${AOT_DIR}/libc++abi.so.1"; \
+    test -f "${MONO_NX_SDK}/dotnet_runtime/artifacts/bin/Mono.Linker/Release/net9.0/illink.dll"; \
+    test -f "${MONO_NX_SDK}/dotnet_runtime/src/mono/System.Private.CoreLib/src/ILLink/ILLink.Descriptors.xml"; \
+    test -f "${MONO_NX_SDK}/dotnet_runtime/artifacts/bin/mono/libnx.arm64.Release/System.Private.CoreLib.dll"; \
+    test -f "${MONO_NX_SDK}/dotnet_runtime/artifacts/bin/runtime/net9.0-libnx-Release-arm64/System.Collections.dll"; \
+    test -f "${MONO_NX_SDK}/dotnet_runtime/artifacts/obj/mono/libnx.arm64.Release/out/lib/libmonosgen-2.0.a"; \
+    rm -f /tmp/mono-nx-sdk-release.zip
+
+ENV STARDEWMAPI_NX_TOOLCHAIN_IMAGE=stardewmapi-nx-toolchain:20260219-rel3-sdk-v9023
+LABEL org.opencontainers.image.title="StardewMAPI-nx toolchain (Release mono-nx SDK)" \
+      org.opencontainers.image.description="devkitA64 20260219 + .NET SDK 11.0.101/.NET 9.0.102 + Release mono-nx SDK v9.0.23 (LLVM 19 AOT, Release BCL/runtime, terrabuilder-nx runtime fixes) for StardewMAPI-nx AOT and NRO linking" \
+      org.opencontainers.image.version="20260219-rel3-sdk-v9023" \
+      org.opencontainers.image.base.name="stardewmapi-nx-toolchain:20260219-rel3"

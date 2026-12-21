@@ -27,7 +27,7 @@
 #   docker run --rm --platform linux/amd64 \
 #     -v "$REPO:/repo:ro" -v "$WORKDIR:/workdir" -v "$KEYS_DIR:/keys:ro" \
 #     -e STARDEWMAPI_NX_WORKDIR=/workdir \
-#     stardewmapi-nx-toolchain:20260219-rel3 \
+#     stardewmapi-nx-toolchain:20260219-rel3-sdk-v9023 \
 #     /bin/bash /repo/scripts/stage_nsp.sh --workdir /workdir --keys /keys/prod.keys
 #
 # hacbrewpack is installed at /opt/devkitpro/tools/bin/hacbrewpack by

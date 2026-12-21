@@ -17,15 +17,19 @@
 # compiles the fixture with --llvm --aot-dedup and asserts the combined LLVM +
 # dedup manifest contract (llvm + dedup blocks, 12 main + 12 *-llvm.o sidecars
 # incl. obj/aot-instances.dll[-llvm].o, header symbols, combined totals).
+# With the default Release mono-nx SDK image (stardewmapi-nx-toolchain:20260219-rel3-sdk-v9023)
+# the LLVM compiler is bundled in the SDK, so the --llvm checks run without
+# STARDEWMAPI_NX_LLVM_AOT_DIR; with the legacy rel-3 image they run only when
+# STARDEWMAPI_NX_LLVM_AOT_DIR is set.
 #
 # Usage: bash tests/native/aot_dedup_check.sh
-# Env: STARDEWMAPI_NX_TOOLCHAIN_IMAGE (default stardewmapi-nx-toolchain:20260219-rel3)
+# Env: STARDEWMAPI_NX_TOOLCHAIN_IMAGE (default stardewmapi-nx-toolchain:20260219-rel3-sdk-v9023)
 #      STARDEWMAPI_NX_TEST_DIR (optional scratch dir; default mktemp -d)
 #      STARDEWMAPI_NX_LLVM_AOT_DIR (optional LLVM AOT compiler dir for the --llvm --aot-dedup check)
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-IMAGE="${STARDEWMAPI_NX_TOOLCHAIN_IMAGE:-stardewmapi-nx-toolchain:20260219-rel3}"
+IMAGE="${STARDEWMAPI_NX_TOOLCHAIN_IMAGE:-stardewmapi-nx-toolchain:20260219-rel3-sdk-v9023}"
 SCRATCH="${STARDEWMAPI_NX_TEST_DIR:-$(mktemp -d 2>/dev/null || mktemp -d -t aot-dedup)}"
 mkdir -p "$SCRATCH/src/App" "$SCRATCH/src/DedupLib"
 if command -v cygpath >/dev/null 2>&1; then
@@ -246,13 +250,35 @@ AOT_DEDUP=1 bash "$AOT" --workdir /work/work-dry --assemblies-dir /work/out --no
 grep -q 'dry-run: --aot-dedup' /work/dry.log
 [ ! -e /work/work-dry ]
 echo "AOT-DEDUP-DRY-RUN: PASS"
+# LLVM AOT compiler: mounted component (/llvm) or bundled in the SDK (Release SDK).
+SDK_DT=/opt/mono-nx-sdk/dotnet_runtime
+SDK_CFG=Release
+[ -d "$SDK_DT/artifacts/bin/runtime/net9.0-libnx-Release-arm64" ] || SDK_CFG=Debug
+SDK_LLVM="$SDK_DT/artifacts/bin/mono/linux.x64.$SDK_CFG/cross/linux-x64/libnx-arm64"
+llvm_args=()
+have_llvm=0
 if [ -x /llvm/mono-aot-cross ]; then
-  bash "$AOT" --workdir /work/work-both --assemblies-dir /work/out --no-bcl-patch --llvm --llvm-aot-dir /llvm --aot-dedup > /work/both.log 2>&1 || { tail -40 /work/both.log; exit 1; }
+  have_llvm=1
+  llvm_args=(--llvm-aot-dir /llvm)
+elif [ -f "$SDK_LLVM/opt" ] && [ -f "$SDK_LLVM/llc" ] && LD_LIBRARY_PATH="$SDK_LLVM" "$SDK_LLVM/mono-aot-cross" --version 2>/dev/null | grep -Eq 'LLVM:[[:space:]]+yes'; then
+  have_llvm=1
+  echo "LLVM AOT compiler: SDK-bundled $SDK_LLVM"
+fi
+if [ "$have_llvm" = 1 ]; then
+  bash "$AOT" --workdir /work/work-dry-llvm --assemblies-dir /work/out --no-bcl-patch --llvm "${llvm_args[@]}" --dry-run > /work/dry-llvm.log 2>&1
+  grep -q 'LLVM AOT: enabled' /work/dry-llvm.log
+  [ ! -e /work/work-dry-llvm ]
+  echo "AOT-LLVM-DRY-RUN: PASS"
+  bash "$AOT" --workdir /work/work-both --assemblies-dir /work/out --no-bcl-patch --llvm "${llvm_args[@]}" --aot-dedup > /work/both.log 2>&1 || { tail -40 /work/both.log; exit 1; }
   python3 /work/assert_llvm.py /work
+  echo "AOT-LLVM-DEDUP-CHECK: PASS"
 fi
 EOF
 
 echo "[aot-dedup-check] image=$IMAGE scratch=$SCRATCH"
+# The Release SDK image bundles the LLVM AOT compiler in /opt/mono-nx-sdk; the
+# check below picks it up automatically. STARDEWMAPI_NX_LLVM_AOT_DIR additionally
+# bind-mounts an external component at /llvm (for the legacy rel-3 image).
 LLVM_DOCKER_ARGS=()
 if [[ -n "${STARDEWMAPI_NX_LLVM_AOT_DIR:-}" ]]; then
     if [[ ! -f "$STARDEWMAPI_NX_LLVM_AOT_DIR/mono-aot-cross" ]]; then

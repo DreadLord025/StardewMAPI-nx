@@ -38,7 +38,7 @@ if [ ! -d /opt/mono-nx-sdk ]; then
     else
         HOST_DIR="$SCRIPT_DIR"
     fi
-    IMAGE="${STARDEWMAPI_NX_TOOLCHAIN_IMAGE:-stardewmapi-nx-toolchain:20260219-rel3}"
+    IMAGE="${STARDEWMAPI_NX_TOOLCHAIN_IMAGE:-stardewmapi-nx-toolchain:20260219-rel3-sdk-v9023}"
     echo "[xml-probe] host: launching $IMAGE with $HOST_DIR mounted at /work"
     # Forward the optional build overrides into the container (docker run does not inherit them).
     ENV_ARGS=()
@@ -77,17 +77,26 @@ fi
 
 MONO_NX_SDK="${MONO_NX_SDK:-/opt/mono-nx-sdk}"
 MONO_NX_ROOT="$MONO_NX_SDK/dotnet_runtime"
+# SDK configuration folder: Release (v9.0.23 Release+LLVM SDK, default when
+# present) or Debug (legacy rel-3 SDK); MONO_NX_CONFIG=Release|Debug overrides.
+case "${MONO_NX_CONFIG:-auto}" in
+    Release|Debug) ;;
+    auto)
+        if [ -d "$MONO_NX_ROOT/artifacts/bin/runtime/net9.0-libnx-Release-arm64" ]; then MONO_NX_CONFIG=Release; else MONO_NX_CONFIG=Debug; fi
+        ;;
+    *) echo "[xml-probe] ERROR: MONO_NX_CONFIG must be Release, Debug or auto" >&2; exit 2 ;;
+esac
 ICU_NX_INSTALL_DIR="$MONO_NX_SDK/icu/libnx"
-MONO_INC_DIR="$MONO_NX_ROOT/artifacts/bin/mono/libnx.arm64.Debug/include/mono-2.0"
-MONO_DLL_DIR="$MONO_NX_ROOT/artifacts/bin/mono/libnx.arm64.Debug"
-FRAMEWORK_DLL_DIR="$MONO_NX_ROOT/artifacts/bin/runtime/net9.0-libnx-Debug-arm64"
-NATIVE_LIB_DIR="$MONO_NX_ROOT/artifacts/bin/native/net9.0-libnx-Debug-arm64"
-MONO_LIB_DIR="$MONO_NX_ROOT/artifacts/obj/mono/libnx.arm64.Debug/out/lib"
-ZLIB_LIB="$MONO_NX_ROOT/artifacts/obj/mono/libnx.arm64.Debug/_deps/fetchzlibng-build/libz.a"
-ILLINK="$MONO_NX_ROOT/artifacts/bin/Mono.Linker/Debug/net9.0/illink.dll"
+MONO_INC_DIR="$MONO_NX_ROOT/artifacts/bin/mono/libnx.arm64.$MONO_NX_CONFIG/include/mono-2.0"
+MONO_DLL_DIR="$MONO_NX_ROOT/artifacts/bin/mono/libnx.arm64.$MONO_NX_CONFIG"
+FRAMEWORK_DLL_DIR="$MONO_NX_ROOT/artifacts/bin/runtime/net9.0-libnx-$MONO_NX_CONFIG-arm64"
+NATIVE_LIB_DIR="$MONO_NX_ROOT/artifacts/bin/native/net9.0-libnx-$MONO_NX_CONFIG-arm64"
+MONO_LIB_DIR="$MONO_NX_ROOT/artifacts/obj/mono/libnx.arm64.$MONO_NX_CONFIG/out/lib"
+ZLIB_LIB="$MONO_NX_ROOT/artifacts/obj/mono/libnx.arm64.$MONO_NX_CONFIG/_deps/fetchzlibng-build/libz.a"
+ILLINK="$MONO_NX_ROOT/artifacts/bin/Mono.Linker/$MONO_NX_CONFIG/net9.0/illink.dll"
 ILLINK_DESCRIPTORS="$MONO_NX_ROOT/src/mono/System.Private.CoreLib/src/ILLink/ILLink.Descriptors.xml"
 ILLINK_ATTRIBUTES="$MONO_NX_ROOT/src/mono/System.Private.CoreLib/src/ILLink/ILLink.LinkAttributes.xml"
-MONO_AOT_CROSS="$MONO_NX_ROOT/artifacts/bin/mono/linux.x64.Debug/cross/linux-x64/libnx-arm64/mono-aot-cross"
+MONO_AOT_CROSS="$MONO_NX_ROOT/artifacts/bin/mono/linux.x64.$MONO_NX_CONFIG/cross/linux-x64/libnx-arm64/mono-aot-cross"
 ICU_DAT="$ICU_NX_INSTALL_DIR/share/icu/77.1/icudt77l.dat"
 XMLPROBE_AOT_FLAGS="${XMLPROBE_AOT_FLAGS:-full,static,direct-icalls,direct-pinvoke}"
 

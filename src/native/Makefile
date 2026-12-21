@@ -91,12 +91,26 @@ VULKAN_HEADERS_DIR ?=
 AOT_METHOD_TABLES ?= 1
 BCL_NATIVE_STUBS ?= 1
 
-# mono-nx SDK rel-3 layout (same paths as native/hello/build.sh).
+# mono-nx SDK layout. Configuration folder: Release (v9.0.23 Release+LLVM SDK,
+# default) or Debug (legacy rel-3 SDK). MONO_NX_CONFIG=auto resolves Release
+# when the Release runtime archive exists in the SDK tree, else Debug;
+# stage_link.sh passes the resolved value explicitly.
+MONO_NX_CONFIG ?= auto
+ifeq ($(strip $(MONO_NX_CONFIG)),auto)
+ifneq ($(wildcard $(MONO_NX_ROOT)/artifacts/obj/mono/libnx.arm64.Release/out/lib/libmonosgen-2.0.a),)
+MONO_NX_SDK_CONFIG := Release
+else
+MONO_NX_SDK_CONFIG := Debug
+endif
+else
+MONO_NX_SDK_CONFIG := $(strip $(MONO_NX_CONFIG))
+endif
+
 ICU_NX_INSTALL_DIR := $(MONO_NX_SDK)/icu/libnx
-MONO_INC_DIR := $(MONO_NX_ROOT)/artifacts/bin/mono/libnx.arm64.Debug/include/mono-2.0
-NATIVE_LIB_DIR := $(MONO_NX_ROOT)/artifacts/bin/native/net9.0-libnx-Debug-arm64
-MONO_LIB_DIR := $(MONO_NX_ROOT)/artifacts/obj/mono/libnx.arm64.Debug/out/lib
-ZLIB_LIB := $(MONO_NX_ROOT)/artifacts/obj/mono/libnx.arm64.Debug/_deps/fetchzlibng-build/libz.a
+MONO_INC_DIR := $(MONO_NX_ROOT)/artifacts/bin/mono/libnx.arm64.$(MONO_NX_SDK_CONFIG)/include/mono-2.0
+NATIVE_LIB_DIR := $(MONO_NX_ROOT)/artifacts/bin/native/net9.0-libnx-$(MONO_NX_SDK_CONFIG)-arm64
+MONO_LIB_DIR := $(MONO_NX_ROOT)/artifacts/obj/mono/libnx.arm64.$(MONO_NX_SDK_CONFIG)/out/lib
+ZLIB_LIB := $(MONO_NX_ROOT)/artifacts/obj/mono/libnx.arm64.$(MONO_NX_SDK_CONFIG)/_deps/fetchzlibng-build/libz.a
 
 SDK_REQUIRED := \
 	$(MONO_INC_DIR)/mono/jit/jit.h \

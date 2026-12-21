@@ -78,7 +78,7 @@ if [ "${MGRUNTIME_IN_CONTAINER:-0}" != "1" ]; then
     else
         HOST_DIR="$SCRIPT_DIR"
     fi
-    IMAGE="${MGRUNTIME_TOOLCHAIN_IMAGE:-stardewmapi-nx-toolchain:20260219-rel3}"
+    IMAGE="${MGRUNTIME_TOOLCHAIN_IMAGE:-stardewmapi-nx-toolchain:20260219-rel3-sdk-v9023}"
     DOCKER_ENV=(-e MGRUNTIME_IN_CONTAINER=1)
     if [ -n "${MGRUNTIME_BUILD_SMOKE:-}" ]; then
         DOCKER_ENV+=(-e "MGRUNTIME_BUILD_SMOKE=$MGRUNTIME_BUILD_SMOKE")

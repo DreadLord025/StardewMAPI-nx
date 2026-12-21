@@ -16,12 +16,25 @@ STARDEWMAPI_NX_SCRIPTS_DIR="$STARDEWMAPI_NX_COMMON_DIR"
 STARDEWMAPI_NX_REPO_ROOT="${STARDEWMAPI_NX_REPO_ROOT:-$(cd "$STARDEWMAPI_NX_COMMON_DIR/.." && pwd)}"
 export STARDEWMAPI_NX_REPO_ROOT STARDEWMAPI_NX_SCRIPTS_DIR
 
-# Keep these pins in sync with scripts/docker/Containerfile.toolchain and
-# docs/research/toolchain-layout.md.
+# Keep these pins in sync with scripts/docker/Containerfile.toolchain (base image),
+# scripts/docker/Containerfile.release-sdk (Release mono-nx SDK overlay) and
+# docs/research/mono-sdk-release.md.
 STARDEWMAPI_NX_DEVKITPRO_IMAGE_DEFAULT="docker.io/devkitpro/devkita64:20260219@sha256:1fc388c3a0d34bd2045a6dadcb1020e069d5f876a187fd705de14b4440c00282"
-STARDEWMAPI_NX_TOOLCHAIN_IMAGE_DEFAULT="stardewmapi-nx-toolchain:20260219-rel3"
-STARDEWMAPI_NX_MONO_NX_SDK_URL_DEFAULT="https://github.com/exelix11/mono-nx/releases/download/rel-3/mono-nx-sdk-linux-x64.zip"
-STARDEWMAPI_NX_MONO_NX_SDK_SHA256_DEFAULT="3248d136503e50af337b0ba373771d471fb48a85bf777b5010e570f47de2c098"
+STARDEWMAPI_NX_TOOLCHAIN_IMAGE_DEFAULT="stardewmapi-nx-toolchain:20260219-rel3-sdk-v9023"
+# Base image that Containerfile.release-sdk derives from (REL-3 Debug mono-nx SDK).
+STARDEWMAPI_NX_TOOLCHAIN_BASE_IMAGE_DEFAULT="stardewmapi-nx-toolchain:20260219-rel3"
+# Release mono-nx SDK: v9.0.23 servicing rebase + terrabuilder-nx runtime fixes + LLVM 19 AOT compiler,
+# Release BCL/runtime (docs/research/mono-sdk-release.md). Built from DreadLord025/mono-nx
+# foundation-proto @ 1592bdd + dotnet_runtime libnx-v9.0.23 @ 4ccf7cb0d (tag sdk-release-v9023).
+# Published as the DreadLord025/mono-nx "sdk-release-v9023" release asset (verified 2026-12-21).
+# scripts/docker/build_release_sdk_image.sh uses a local zip when present (<repo>/../mono-nx-sdk-release/<zip>,
+# --sdk-zip or MONO_NX_SDK_RELEASE_ZIP) and otherwise downloads this URL (override with
+# STARDEWMAPI_NX_MONO_NX_SDK_URL or --sdk-url). The legacy rel-3 Debug SDK
+# (https://github.com/exelix11/mono-nx/releases/download/rel-3/mono-nx-sdk-linux-x64.zip,
+# SHA-256 3248d136503e50af337b0ba373771d471fb48a85bf777b5010e570f47de2c098) stays supported via --sdk.
+STARDEWMAPI_NX_MONO_NX_SDK_URL_DEFAULT="https://github.com/DreadLord025/mono-nx/releases/download/sdk-release-v9023/mono-nx-sdk-linux-x64-release.zip"
+STARDEWMAPI_NX_MONO_NX_SDK_SHA256_DEFAULT="e195962ae57bb8e2f69b272b33805430e3a9b691d1f56948681d1ef60553ca26"
+STARDEWMAPI_NX_MONO_NX_SDK_ZIP_DEFAULT="mono-nx-sdk-linux-x64-release.zip"
 
 # Default cache/work directory on Linux, WSL and Git Bash. The CLI and wrappers
 # may override this with --workdir or STARDEWMAPI_NX_WORKDIR.
@@ -239,6 +252,30 @@ mono_nx_sdk_for() {
         return 0
     fi
     printf '%s\n' "$local_sdk"
+}
+
+# Resolve the mono-nx SDK configuration folder: Release (v9.0.23 Release+LLVM
+# SDK, the default when its artifacts are present) or Debug (legacy rel-3 SDK).
+# MONO_NX_CONFIG=Release|Debug overrides the detection; unset/auto detects.
+mono_nx_sdk_config_for() {
+    local sdk="${1:?mono_nx_sdk_config_for: SDK dir required}"
+    local cfg="${MONO_NX_CONFIG:-}"
+    case "$cfg" in
+        ""|auto) ;;
+        Release|Debug)
+            printf '%s\n' "$cfg"
+            return 0
+            ;;
+        *)
+            printf 'mono_nx_sdk_config_for: invalid MONO_NX_CONFIG=%s (expected Release, Debug or auto)\n' "$cfg" >&2
+            return 2
+            ;;
+    esac
+    if [[ -d "$sdk/dotnet_runtime/artifacts/bin/runtime/net9.0-libnx-Release-arm64" && -d "$sdk/dotnet_runtime/artifacts/bin/mono/libnx.arm64.Release" ]]; then
+        printf 'Release\n'
+    else
+        printf 'Debug\n'
+    fi
 }
 
 # Load the devkitPro environment when the caller is inside the devkitPro image

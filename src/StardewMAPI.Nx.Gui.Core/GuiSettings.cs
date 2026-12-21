@@ -35,7 +35,7 @@ public sealed class GuiSettings
     public const string DefaultTitleName = "StardewMAPI-nx";
     public const string DefaultAuthor = "StardewMAPI-nx contributors";
     public const string DefaultVersion = "0.1.0";
-    public const string DefaultDockerImage = "stardewmapi-nx-toolchain:20260219-rel3";
+    public const string DefaultDockerImage = "stardewmapi-nx-toolchain:20260219-rel3-sdk-v9023";
     public const string DefaultIconRelativePath = "scripts/nsp/icon-256.jpg";
 
     public string GameDir { get; set; } = string.Empty;

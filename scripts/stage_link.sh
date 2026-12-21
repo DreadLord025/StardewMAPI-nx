@@ -25,15 +25,18 @@
 # Or use the combined .NET + mono-nx SDK image (recommended; same base pin):
 #   docker build --platform linux/amd64 -f scripts/docker/Containerfile.toolchain \
 #     -t stardewmapi-nx-toolchain:20260219-rel3 scripts/docker
+#   scripts/docker/build_release_sdk_image.sh [--sdk-zip PATH]   # Release mono-nx SDK overlay (default image)
 #   docker run --rm --platform linux/amd64 \
 #     -v "$REPO_ROOT:/repo:ro" -v "$WORKDIR:/workdir" \
-#     stardewmapi-nx-toolchain:20260219-rel3 \
+#     stardewmapi-nx-toolchain:20260219-rel3-sdk-v9023 \
 #     /bin/bash /repo/scripts/stage_link.sh --workdir /workdir
 #
 # Launcher Makefile contract (src/native/Makefile):
 #   Inputs:  AOT_DIR, AOT_OBJECTS, AOT_HEADER, ROMFS_DIR, ROMFS, MONO_NX_SDK,
-#            MONO_NX_ROOT, OVERLAY_DIR, NATIVE_OVERLAY_DIR, TARGET, APP_TITLE,
-#            APP_AUTHOR, APP_VERSION, OUT_DIR, BUILD_DIR and optional ICON.
+#            MONO_NX_ROOT, MONO_NX_CONFIG (Release|Debug, resolved here from
+#            the SDK layout), OVERLAY_DIR, NATIVE_OVERLAY_DIR, TARGET,
+#            APP_TITLE, APP_AUTHOR, APP_VERSION, OUT_DIR, BUILD_DIR and optional
+#            ICON.
 #            Optional hooks forwarded from the environment when set:
 #            DEFAULT_ASSEMBLY, LAUNCHER_LOG, EXTRA_SOURCES, EXTRA_CFLAGS,
 #            EXTRA_LDFLAGS, EXTRA_LIBS, MGRUNTIME_LIB_DIR,
@@ -76,7 +79,9 @@ Options:
                         (default: $STARDEWMAPI_NX_NATIVE_DIR or <repo>/src/native)
   --out-dir PATH        Link stage output (default: <workdir>/build/link)
   --sdk PATH            Extracted mono-nx SDK (default: $MONO_NX_SDK, then
-                        <workdir>/toolchain/mono-nx-sdk, then /opt/mono-nx-sdk)
+                        <workdir>/toolchain/mono-nx-sdk, then /opt/mono-nx-sdk).
+                        Release (v9.0.23 Release+LLVM SDK, default) and Debug
+                        (legacy rel-3 SDK) layouts are auto-detected.
   --title TITLE         NRO title (default: StardewMAPI-nx)
   --author AUTHOR       NRO author (default: StardewMAPI-nx contributors)
   --version VERSION     NRO version (default: prepare manifest version / 0.0.0-dev)
@@ -86,7 +91,8 @@ Options:
   -h, --help            Show this help
 
 Environment:
-  DEVKITPRO, MONO_NX_SDK, STARDEWMAPI_NX_NATIVE_DIR, STARDEWMAPI_NX_JOBS
+  DEVKITPRO, MONO_NX_SDK, MONO_NX_CONFIG (Release|Debug|auto; default
+  auto-detect), STARDEWMAPI_NX_NATIVE_DIR, STARDEWMAPI_NX_JOBS
   Optional launcher hooks (forwarded to src/native/Makefile when set):
   DEFAULT_ASSEMBLY, LAUNCHER_LOG, EXTRA_SOURCES, EXTRA_CFLAGS, EXTRA_LDFLAGS,
   EXTRA_LIBS, MGRUNTIME_LIB_DIR, MGRUNTIME_INCLUDE_DIR, VULKAN_LIB_DIR,
@@ -228,8 +234,9 @@ missing_toolchain() {
     log "Pinned devkitPro image (multi-arch index pinned by digest): ${STARDEWMAPI_NX_DEVKITPRO_IMAGE_DEFAULT}"
     log "Run inside Docker:"
     log "  docker run --rm --platform linux/amd64 -v \"$STARDEWMAPI_NX_REPO_ROOT:/repo:ro\" -v \"$WORKDIR:/workdir\" -e STARDEWMAPI_NX_WORKDIR=/workdir ${STARDEWMAPI_NX_DEVKITPRO_IMAGE_DEFAULT} /bin/bash /repo/scripts/stage_link.sh --workdir /workdir"
-    log "Or build/use the combined toolchain image:"
-    log "  docker build --platform linux/amd64 -f \"$STARDEWMAPI_NX_REPO_ROOT/scripts/docker/Containerfile.toolchain\" -t ${STARDEWMAPI_NX_TOOLCHAIN_IMAGE_DEFAULT} \"$STARDEWMAPI_NX_REPO_ROOT/scripts/docker\""
+    log "Or build/use the combined toolchain image (Release mono-nx SDK v9.0.23 + LLVM AOT):"
+    log "  (once) docker build --platform linux/amd64 -f \"$STARDEWMAPI_NX_REPO_ROOT/scripts/docker/Containerfile.toolchain\" -t ${STARDEWMAPI_NX_TOOLCHAIN_BASE_IMAGE_DEFAULT} \"$STARDEWMAPI_NX_REPO_ROOT/scripts/docker\""
+    log "  bash \"$STARDEWMAPI_NX_REPO_ROOT/scripts/docker/build_release_sdk_image.sh\" [--sdk-zip PATH]   # builds ${STARDEWMAPI_NX_TOOLCHAIN_IMAGE_DEFAULT}"
     log "  docker run --rm --platform linux/amd64 -v \"$STARDEWMAPI_NX_REPO_ROOT:/repo:ro\" -v \"$WORKDIR:/workdir\" ${STARDEWMAPI_NX_TOOLCHAIN_IMAGE_DEFAULT} /bin/bash /repo/scripts/stage_link.sh --workdir /workdir"
     exit 3
 }
@@ -249,6 +256,11 @@ fi
 
 if [[ ! -d "$SDK_DIR/dotnet_runtime" ]]; then
     missing_toolchain "mono-nx SDK not found or incomplete at $SDK_DIR (set MONO_NX_SDK or --sdk)"
+fi
+# SDK configuration folder: Release (v9.0.23 Release+LLVM SDK, default when
+# present) or Debug (legacy rel-3 SDK); passed to the launcher Makefile.
+if ! SDK_CONFIG="$(mono_nx_sdk_config_for "$SDK_DIR")"; then
+    missing_toolchain "invalid MONO_NX_CONFIG='${MONO_NX_CONFIG:-}' for mono-nx SDK at $SDK_DIR (expected Release or Debug)"
 fi
 
 if [[ ! -f "$AOT_DIR/aot-manifest.json" ]]; then
@@ -366,6 +378,7 @@ make_args=(
     "APP_VERSION=$VERSION"
     "MONO_NX_SDK=$SDK_DIR"
     "MONO_NX_ROOT=$SDK_DIR/dotnet_runtime"
+    "MONO_NX_CONFIG=$SDK_CONFIG"
     "AOT_DIR=$AOT_DIR"
     "AOT_OBJECTS=$AOT_DIR/obj"
     "AOT_HEADER=$AOT_DIR/mono_aot_modules.h"
@@ -442,7 +455,7 @@ fi
 
 log "Work directory: $WORKDIR"
 log "devkitPro: $DEVKITPRO"
-log "mono-nx SDK: $SDK_DIR"
+log "mono-nx SDK: $SDK_DIR ($SDK_CONFIG configuration)"
 if (( llvm_enabled )); then
     log "AOT objects: ${#aot_objects[@]} main + ${#llvm_sidecars[@]} LLVM sidecar(s) (LLVM AOT mode)"
 else
@@ -513,6 +526,7 @@ log "Writing $OUT_DIR/link-manifest.json"
     printf '  "devkitpro": "%s",\n' "$(json_escape "$DEVKITPRO")"
     printf '  "devkitproImagePin": "%s",\n' "$STARDEWMAPI_NX_DEVKITPRO_IMAGE_DEFAULT"
     printf '  "sdk": "%s",\n' "$(json_escape "$SDK_DIR")"
+    printf '  "sdkConfig": "%s",\n' "$SDK_CONFIG"
     printf '  "nativeDir": "%s",\n' "$(json_escape "$NATIVE_DIR")"
     printf '  "title": "%s",\n' "$(json_escape "$TITLE")"
     printf '  "author": "%s",\n' "$(json_escape "$AUTHOR")"
