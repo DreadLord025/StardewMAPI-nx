@@ -22,7 +22,26 @@
  #define VOLK_IMPLEMENTATION
  #include <volk.h>
  #endif
-@@ -780,7 +786,7 @@
+@@ -269,6 +275,18 @@
+ 
+ 	uint32_t swapchainWidth = 0;
+ 	uint32_t swapchainHeight = 0;
++	// StardewMAPI-nx: optional physical output (swapchain) size independent of the logical
++	// backbuffer size; 0 means "same as the logical swapchain size".
++	uint32_t outputWidth = 0;
++	uint32_t outputHeight = 0;
++	uint32_t swapchainOutputWidth = 0;
++	uint32_t swapchainOutputHeight = 0;
++	uint32_t swapchainExtentWidth = 0;
++	uint32_t swapchainExtentHeight = 0;
++	float loggedViewportScaleX = 0.0f;
++	float loggedViewportScaleY = 0.0f;
++	uint32_t loggedViewportWidth = 0;
++	uint32_t loggedViewportHeight = 0;
+ 	VkFormat colorFormat = VK_FORMAT_UNDEFINED;
+ 	VkFormat depthFormat = VK_FORMAT_UNDEFINED;
+ 	int32_t multiSampleCount = 0;
+@@ -780,7 +798,7 @@
  
  MGG_GraphicsSystem* MGG_GraphicsSystem_Create()
  {
@@ -31,7 +50,7 @@
  	printf("Initializing volk.\n");
  	auto err = volkInitialize();
  	if (err != VK_SUCCESS)
-@@ -933,7 +939,7 @@
+@@ -933,7 +951,7 @@
  		return nullptr;
  	}
  
@@ -40,7 +59,7 @@
  	volkLoadInstance(instance);
  #endif
  
-@@ -1052,7 +1058,19 @@
+@@ -1052,7 +1070,19 @@
  
  	// Get current display mode
  	SDL_DisplayMode currentMode;
@@ -61,6 +80,225 @@
  	{
  		info.CurrentDisplayMode.width = currentMode.w;
  		info.CurrentDisplayMode.height = currentMode.h;
+@@ -1077,6 +1107,11 @@
+ 		}
+ 	}
+ 	info.DisplayModeCount = adapter->modes.size();
++	printf("mg-display: native adapter current=%dx%d modes=%d\n",
++		(int)info.CurrentDisplayMode.width, (int)info.CurrentDisplayMode.height, (int)adapter->modes.size());
++	for (size_t i = 0; i < adapter->modes.size(); i++)
++		printf("mg-display: native mode[%d]=%dx%d\n", (int)i, (int)adapter->modes[i].width, (int)adapter->modes[i].height);
++	fflush(stdout);
+ 	info.DisplayModes = adapter->modes.data();
+ }
+ 
+@@ -1822,14 +1857,27 @@
+ 		multiSampleCount = std::clamp(multiSampleCount, 1, maxMultisampleCount);
+ 	}
+ 
+-	// We store the requested/intended size as canonical swapchain dimensions on the device.
++	// We store the requested/intended logical size as canonical swapchain dimensions on the device.
+ 	device->swapchainWidth = width;
+ 	device->swapchainHeight = height;
++	device->swapchainOutputWidth = device->outputWidth;
++	device->swapchainOutputHeight = device->outputHeight;
++
++	// StardewMAPI-nx: the swapchain can be created at a smaller physical output resolution than
++	// the logical (MonoGame) backbuffer size. Rendering stays logical; the viewport/scissor are
++	// scaled when drawing to the swapchain target so full-screen quads fill the output.
++	uint32_t outputWidth = device->outputWidth > 0 ? device->outputWidth : width;
++	uint32_t outputHeight = device->outputHeight > 0 ? device->outputHeight : height;
+ 
+ 	// Clamp for actual swapchain creation.
+ 	// We apply the extent range to the entire swapchain size to avoid surface scaling and errors.
+-	uint32_t clampedWidth = std::clamp(width, surface_capabilities.minImageExtent.width, surface_capabilities.maxImageExtent.width);
+-	uint32_t clampedHeight = std::clamp(height, surface_capabilities.minImageExtent.height, surface_capabilities.maxImageExtent.height);
++	uint32_t clampedWidth = std::clamp(outputWidth, surface_capabilities.minImageExtent.width, surface_capabilities.maxImageExtent.width);
++	uint32_t clampedHeight = std::clamp(outputHeight, surface_capabilities.minImageExtent.height, surface_capabilities.maxImageExtent.height);
++	device->swapchainExtentWidth = clampedWidth;
++	device->swapchainExtentHeight = clampedHeight;
++	printf("mg-display: native swapchain extent=%ux%u logical=%ux%u output_req=%ux%u\n",
++		clampedWidth, clampedHeight, (unsigned)width, (unsigned)height, outputWidth, outputHeight);
++	fflush(stdout);
+ 	device->colorFormat = vkColor;
+ 	device->depthFormat = vkDepth;
+ 	device->multiSampleCount = multiSampleCount;
+@@ -2170,14 +2218,24 @@
+ 	if (device->swapchain != VK_NULL_HANDLE &&
+ 		device->swapchainWidth == static_cast<uint32_t>(width) &&
+ 		device->swapchainHeight == static_cast<uint32_t>(height) &&
++		device->swapchainOutputWidth == device->outputWidth &&
++		device->swapchainOutputHeight == device->outputHeight &&
+ 		device->colorFormat == vkColor &&
+ 		device->depthFormat == vkDepth &&
+ 		device->syncInterval == syncInterval &&
+ 		device->multiSampleCount == multiSampleCount)
+ 	{
++		printf("mg-display: native ResizeSwapchain skip logical=%dx%d output=%ux%u extent=%ux%u\n",
++			(int)width, (int)height, device->swapchainOutputWidth, device->swapchainOutputHeight,
++			device->swapchainExtentWidth, device->swapchainExtentHeight);
++		fflush(stdout);
+ 		return 1;
+ 	}
+ 
++	printf("mg-display: native ResizeSwapchain apply logical=%dx%d output=%ux%u\n",
++		(int)width, (int)height, device->outputWidth, device->outputHeight);
++	fflush(stdout);
++
+ 	bool isSwapchainBound = device->targets.targets[0] != nullptr &&
+ 		device->targets.targets[0]->isSwapchain;
+ 
+@@ -2193,6 +2251,28 @@
+ 	return 1;
+ }
+ 
++// StardewMAPI-nx: set the physical output (swapchain) resolution independently of the
++// logical (MonoGame) backbuffer size. 0 for either dimension resets to the logical size.
++// The change takes effect on the next MGG_GraphicsDevice_ResizeSwapchain call.
++void MGG_GraphicsDevice_SetOutputResolution(MGG_GraphicsDevice* device, mgint width, mgint height)
++{
++	assert(device != nullptr);
++
++	const uint32_t newWidth = (width > 0 && height > 0) ? (uint32_t)width : 0;
++	const uint32_t newHeight = (width > 0 && height > 0) ? (uint32_t)height : 0;
++
++	if (device->outputWidth == newWidth && device->outputHeight == newHeight)
++		return;
++
++	device->outputWidth = newWidth;
++	device->outputHeight = newHeight;
++
++	printf("mg-display: native setOutputResolution output=%ux%u logical=%ux%u swapchain=%s\n",
++		newWidth, newHeight, device->swapchainWidth, device->swapchainHeight,
++		device->swapchain != VK_NULL_HANDLE ? "created" : "none");
++	fflush(stdout);
++}
++
+ 
+ static void MGVK_ProcessDescriptorCaches(MGG_GraphicsDevice* device, FrameCounter currentFrame)
+ {
+@@ -2780,6 +2860,61 @@
+ 	// specific calls for that.
+ }
+ 
++// StardewMAPI-nx: when the active render target is the swapchain and its physical
++// extent differs from the logical swapchain size, logical coordinates (from the
++// MonoGame backbuffer size) must be scaled into the physical output extent.
++static bool MGVK_GetSwapchainOutputScale(MGG_GraphicsDevice* device, MGG_Texture* target, float& scaleX, float& scaleY)
++{
++	if (target == nullptr || !target->isSwapchain || device->swapchainWidth == 0 || device->swapchainHeight == 0)
++		return false;
++
++	const uint32_t physicalWidth = target->info.extent.width;
++	const uint32_t physicalHeight = target->info.extent.height;
++	if (physicalWidth == 0 || physicalHeight == 0 ||
++		(physicalWidth == device->swapchainWidth && physicalHeight == device->swapchainHeight))
++		return false;
++
++	scaleX = (float)physicalWidth / (float)device->swapchainWidth;
++	scaleY = (float)physicalHeight / (float)device->swapchainHeight;
++	return true;
++}
++
++static VkViewport MGVK_ScaleViewport(const VkViewport& viewport, float scaleX, float scaleY)
++{
++	VkViewport scaled = viewport;
++	scaled.x = viewport.x * scaleX;
++	scaled.y = viewport.y * scaleY;
++	scaled.width = viewport.width * scaleX;
++	scaled.height = viewport.height * scaleY;
++	return scaled;
++}
++
++static int32_t MGVK_RoundScaled(int32_t value, float scale)
++{
++	const float scaled = (float)value * scale;
++	return (int32_t)(scaled >= 0.0f ? scaled + 0.5f : scaled - 0.5f);
++}
++
++static VkRect2D MGVK_ScaleScissor(const VkRect2D& scissor, float scaleX, float scaleY, uint32_t limitWidth, uint32_t limitHeight)
++{
++	int32_t x0 = MGVK_RoundScaled(scissor.offset.x, scaleX);
++	int32_t y0 = MGVK_RoundScaled(scissor.offset.y, scaleY);
++	int32_t x1 = MGVK_RoundScaled(scissor.offset.x + (int32_t)scissor.extent.width, scaleX);
++	int32_t y1 = MGVK_RoundScaled(scissor.offset.y + (int32_t)scissor.extent.height, scaleY);
++
++	x0 = std::clamp(x0, 0, (int32_t)limitWidth);
++	y0 = std::clamp(y0, 0, (int32_t)limitHeight);
++	x1 = std::clamp(x1, x0, (int32_t)limitWidth);
++	y1 = std::clamp(y1, y0, (int32_t)limitHeight);
++
++	VkRect2D scaled;
++	scaled.offset.x = x0;
++	scaled.offset.y = y0;
++	scaled.extent.width = (uint32_t)(x1 - x0);
++	scaled.extent.height = (uint32_t)(y1 - y0);
++	return scaled;
++}
++
+ void MGG_GraphicsDevice_SetViewport(MGG_GraphicsDevice* device, mgint x, mgint y, mgint width, mgint height, mgfloat minDepth, mgfloat maxDepth)
+ {
+ 	assert(device != nullptr);
+@@ -2795,7 +2930,26 @@
+ 	auto& frame = device->frames[device->frameIndex];
+ 	assert(frame.is_recording);
+ 
+-	vkCmdSetViewport(frame.commandBuffer, 0, 1, &viewport);
++	VkViewport scaledViewport = viewport;
++	float scaleX = 1.0f, scaleY = 1.0f;
++	if (MGVK_GetSwapchainOutputScale(device, device->targets.targets[0], scaleX, scaleY))
++	{
++		scaledViewport = MGVK_ScaleViewport(viewport, scaleX, scaleY);
++		if (device->loggedViewportScaleX != scaleX || device->loggedViewportScaleY != scaleY ||
++			device->loggedViewportWidth != (uint32_t)width || device->loggedViewportHeight != (uint32_t)height)
++		{
++			device->loggedViewportScaleX = scaleX;
++			device->loggedViewportScaleY = scaleY;
++			device->loggedViewportWidth = (uint32_t)width;
++			device->loggedViewportHeight = (uint32_t)height;
++			printf("mg-display: native viewport logical=%dx%d physical=%dx%d scale=%.4f\n",
++				(int)width, (int)height,
++				(int)(viewport.width * scaleX + 0.5f), (int)(viewport.height * scaleY + 0.5f), scaleX);
++			fflush(stdout);
++		}
++	}
++
++	vkCmdSetViewport(frame.commandBuffer, 0, 1, &scaledViewport);
+ }
+ 
+ void MGG_GraphicsDevice_SetScissorRectangle(MGG_GraphicsDevice* device, mgint x, mgint y, mgint width, mgint height)
+@@ -3837,7 +3991,14 @@
+ 		device->blendFactorDirty = true;
+ 
+ 		// We need to re-apply the viewport too.
+-		vkCmdSetViewport(commandBuffer, 0, 1, &device->viewport);
++		{
++			VkViewport viewport = device->viewport;
++			auto targets = device->pipelineState.targets;
++			float scaleX = 1.0f, scaleY = 1.0f;
++			if (targets && MGVK_GetSwapchainOutputScale(device, targets->set.targets[0], scaleX, scaleY))
++				viewport = MGVK_ScaleViewport(device->viewport, scaleX, scaleY);
++			vkCmdSetViewport(commandBuffer, 0, 1, &viewport);
++		}
+ 	}
+ 
+ 	if (device->scissorDirty)
+@@ -3847,7 +4008,14 @@
+ 		// If the scissor state is enabled then set the scissor rectable.
+ 		auto rasterizerState = device->pipelineState.rasterizerState;
+ 		if (rasterizerState->scissorTestEnable)
+-			vkCmdSetScissor(commandBuffer, 0, 1, &device->scissor);
++		{
++			VkRect2D scissor = device->scissor;
++			auto targets = device->pipelineState.targets;
++			float scaleX = 1.0f, scaleY = 1.0f;
++			if (targets && MGVK_GetSwapchainOutputScale(device, targets->set.targets[0], scaleX, scaleY))
++				scissor = MGVK_ScaleScissor(device->scissor, scaleX, scaleY, targets->width, targets->height);
++			vkCmdSetScissor(commandBuffer, 0, 1, &scissor);
++		}
+ 		else
+ 		{
+ 			VkRect2D scissor;
 --- a/native/monogame/common/MG_Storage.cpp
 +++ b/native/monogame/common/MG_Storage.cpp
 @@ -15,12 +15,15 @@
@@ -170,3 +408,80 @@
  void* MGP_Platform_MakePath(const char* location, const char* path)
  {
      assert(location != nullptr);
+@@ -839,6 +891,14 @@
+         return false;
+ 	}
+ 
++	{
++		int created_w = 0, created_h = 0;
++		SDL_GetWindowSize(window->window, &created_w, &created_h);
++		printf("mg-display: sdl window created req=%dx%d actual=%dx%d flags=0x%x\n",
++			(int)width, (int)height, created_w, created_h, (unsigned)SDL_GetWindowFlags(window->window));
++		fflush(stdout);
++	}
++
+     window->windowId = SDL_GetWindowID(window->window);
+ 
+ #if defined(MG_OPENGL)
+@@ -1045,6 +1105,8 @@
+ 	assert(window->window != nullptr);
+ 
+ 	SDL_SetWindowResizable(window->window, allow ? SDL_TRUE : SDL_FALSE);
++	printf("mg-display: sdl SetAllowUserResizing(%d) flags=0x%x\n", (int)allow, (unsigned)SDL_GetWindowFlags(window->window));
++	fflush(stdout);
+ }
+ 
+ mgbyte MGP_Window_GetIsBorderless(MGP_Window* window)
+@@ -1123,6 +1185,14 @@
+     }
+     else
+         SDL_SetWindowSize(window->window, width, height);
++
++    {
++        int w = 0, h = 0;
++        SDL_GetWindowSize(window->window, &w, &h);
++        printf("mg-display: sdl SetClientSize req=%dx%d flags=0x%x -> window=%dx%d flags=0x%x\n",
++            (int)width, (int)height, (unsigned)flags, w, h, (unsigned)SDL_GetWindowFlags(window->window));
++        fflush(stdout);
++    }
+ }
+ 
+ void MGP_Window_SetCursor(MGP_Window* window, MGP_Cursor* cursor)
+@@ -1144,12 +1214,27 @@
+         flags = SDL_WINDOW_FULLSCREEN_DESKTOP;
+ 
+     SDL_SetWindowFullscreen(window->window, flags);
++
++    {
++        int w = 0, h = 0;
++        SDL_GetWindowSize(window->window, &w, &h);
++        printf("mg-display: sdl EnterFullScreen(%s) -> window=%dx%d flags=0x%x\n",
++            useHardwareModeSwitch ? "exclusive" : "desktop", w, h, (unsigned)SDL_GetWindowFlags(window->window));
++        fflush(stdout);
++    }
+ }
+ 
+ void MGP_Window_ExitFullScreen(MGP_Window* window)
+ {
+     assert(window != nullptr);
+     SDL_SetWindowFullscreen(window->window, 0);
++
++    {
++        int w = 0, h = 0;
++        SDL_GetWindowSize(window->window, &w, &h);
++        printf("mg-display: sdl ExitFullScreen -> window=%dx%d flags=0x%x\n", w, h, (unsigned)SDL_GetWindowFlags(window->window));
++        fflush(stdout);
++    }
+ }
+ 
+ mgint MGP_Window_ShowMessageBox(MGP_Window* window, const char* title, const char* description, const char* buttons, mgint count)
+--- a/native/monogame/include/api_MGG.h
++++ b/native/monogame/include/api_MGG.h
+@@ -35,6 +35,7 @@
+ MG_EXPORT void MGG_GraphicsDevice_GetCaps(MGG_GraphicsDevice* device, MGG_GraphicsDevice_Caps& caps);
+ MG_EXPORT mgint MGG_GraphicsDevice_GetBackBufferMultiSampleCount(MGG_GraphicsDevice* device);
+ MG_EXPORT mgbyte MGG_GraphicsDevice_ResizeSwapchain(MGG_GraphicsDevice* device, void* nativeWindowHandle, mgint width, mgint height, MGSurfaceFormat color, MGDepthFormat depth, mgint multiSampleCount, mgint syncInterval);
++MG_EXPORT void MGG_GraphicsDevice_SetOutputResolution(MGG_GraphicsDevice* device, mgint width, mgint height);
+ MG_EXPORT mgint MGG_GraphicsDevice_BeginFrame(MGG_GraphicsDevice* device);
+ MG_EXPORT void MGG_GraphicsDevice_Clear(MGG_GraphicsDevice* device, MGClearOptions options, Vector4& color, mgfloat depth, mgint stencil);
+ MG_EXPORT void MGG_GraphicsDevice_Present(MGG_GraphicsDevice* device, mgint currentFrame, mgint syncInterval);

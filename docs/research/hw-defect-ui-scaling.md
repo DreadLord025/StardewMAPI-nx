@@ -1,21 +1,23 @@
 # Hardware defect: UI/world ~1.5x too large + broken window-mode toggle (display sizing)
 
-**Status (2026-12-20): root cause found and fixed in scratch; verified in NeXium (game boots to the
-title loop at a 1920x1080 swapchain for both `windowMode=0` and `windowMode=1`, 60 Hz, 0 error
-lines; `mg-smoke2` still PASSES). Not yet re-tested on the real Switch.** The fix is **not** a
-display-mode-reporting change to 1280x720: the desktop Stardew Valley 1.6.15 build has no
-display-size-derived auto UI scale or world zoom (`uiScale = -1` resolves to `zoomLevel = 1.0`), so
-reporting the handheld panel size would have kept the 1.5x scale. The official-console proportions
-observed by the user (UI **and** world 1.5x smaller = 1280/1920) correspond to the game running
-with a **1920x1080 logical window/backbuffer**, which the VI layer (`ViScalingMode_FitToLayer`)
-scales down to the 1280x720 handheld panel. The defect was that mgruntime/SDL kept Stardew at a
-1280x720 backbuffer (GameRunner's desktop defaults), and that the MonoGame Native `Window` /
-`GraphicsDeviceManager` path dropped Stardew's requested size on the borderless toggle.
+**Status (2026-12-21, v2): v1 fixed the 1920x1080 logical layout for Windowed, Borderless and
+Fullscreen + Full HD (NeXium). v2 fixes the remaining Fullscreen + HD (1280x720) combo and makes
+1280x720 the default output: the game always renders with a 1920x1080 logical
+window/backbuffer/viewport/render targets (UI scale and world zoom proportions are identical in
+every mode), while a new native output-resolution API creates a 1280x720 physical swapchain by
+default (1920x1080 when Full HD is selected) and scales the dynamic viewport/scissor
+(`1920x1080 -> 1280x720`, scale 0.6667). Full HD stays selectable in Graphics -> Fullscreen
+resolution. See section 9 for the v2 root cause, fix, rebuilt artifacts and the NeXium 4-combo
+matrix; sections 1-8 are the v1 analysis and remain valid for the logical-layout logic, except
+where section 9 supersedes the expected swapchain size (v1 settled all modes at a 1920x1080
+swapchain; v2 defaults to a 1280x720 swapchain with 1920x1080 logical). Not yet re-tested on the
+real Switch.**
 
-Scratch: `C:\Users\DreadLord\AppData\Local\Temp\opencode\hw-display\` (`out\` = artifacts + logs,
-`mgruntime\` = modified copy of `native/mgruntime`, `monogame-compat\` = modified copy of
-`native/monogame-compat`, `nro\work\` = stage_patch/aot/link workdir, `sv-decomp\` = ilspycmd
-decompilation of the Steam `Stardew Valley.dll`, 1.6.15.24356, SHA-256 `7f1e5b8e…`).
+Scratch: `C:\Users\DreadLord\AppData\Local\Temp\opencode\hw-display\` (`out\` = v2 artifacts + logs,
+`out-v1\` = v1 snapshot, `mgruntime\` = modified copy of `native/mgruntime`, `monogame-compat\` =
+modified copy of `native/monogame-compat`, `patchgen2\` = clean pristine + switch-patch tree for
+patch regeneration, `nro\work\` = stage_patch/aot/link workdir, `bootv2\` = raw NeXium runs,
+`sv-decomp\` = ilspycmd decompilation of the Steam `Stardew Valley.dll`, 1.6.15.24356).
 
 ---
 
@@ -440,3 +442,216 @@ path in both window modes. Deleting `startup_preferences` is optional; a fresh f
 * The repo `src/native` (launcher) changed after the v5 build (new `switch_saves.c`); the NRO
   built at the end of this work (`StardewMAPI-nx-current.nro`) includes that launcher change and
   was boot-verified in NeXium.
+
+---
+
+## 9. v2 (2026-12-21): Fullscreen + HD fixed, 1280x720 default output with 1920x1080 logical layout
+
+### 9.1 Root cause of the remaining Fullscreen + HD defect (decomp evidence)
+
+* `TitleMenu.applyPreferences()` (`TitleMenu.cs:430-434`) copies
+  `startupPreferences.fullscreenResolutionX/Y` into `Game1.options.preferredResolutionX/Y` only
+  when `windowMode == 2`. `TitleMenu.update()` (`TitleMenu.cs:1313-1315`) then calls
+  `Game1.options.setWindowedOption(startupPreferences.windowMode)`. For `windowMode == 2`
+  (`setWindowedOption(2)`, `Options.cs:1200-1210`) this calls
+  `Game1.toggleNonBorderlessWindowedFullscreen()`.
+* `toggleNonBorderlessWindowedFullscreen()` (`Game1.cs:5487-5510`) starts from
+  `options.preferredResolutionX/Y` (1280x720 for HD, 1920x1080 for Full HD), assigns
+  `graphics.PreferredBackBufferWidth/Height = width/height` and calls `ApplyChanges()`.
+  `Window_ClientSizeChanged()` / `SetWindowSize()` (`Game1.cs:2422-2423`, `2458-2460`) use
+  `graphics.PreferredBackBufferWidth/Height` for `localMultiplayerWindow` while fullscreen, and
+  `screen`/`uiScreen` are sized from `localMultiplayerWindow / zoomLevel|uiScale`
+  (`Game1.cs:2500+`). With `uiScale = -1` resolving to `zoomLevel = 1.0` (section 1.1) the
+  fullscreen HD combo ran with **1280x720 logical** render targets (UI/world 1.5x too large) and a
+  1280x720 swapchain; Full HD ran with 1920x1080 for both.
+* v1 compat forced the SDL window/client to 1920x1080 in `OnPresentationChanged()`, but GDM
+  `PreferredBackBufferWidth/Height` still held Stardew's requested 1280x720 in Fullscreen+HD, so
+  the native `PresentationParameters` and all game-side sizes were 1280x720. In Windowed+HD the
+  enabled `Window.AllowUserResizing` made `SetWindowSize()` copy `ClientBounds` (1920x1080) into
+  `PreferredBackBuffer*`, which snapped windowed HD back to 1920x1080 (so it only looked OK because
+  it was actually Full HD).
+* NeXium baseline before v2 (`hw-display\boot2`): `windowMode=2` + 1280x720 produced IGBP 1280x720,
+  `ZCULL depth 1280x720`, no 1920 targets; `windowMode=2` + 1920x1080 produced IGBP 1920x1080,
+  `ZCULL depth 1920x1080`.
+
+### 9.2 Fix (Design C: logical 1920x1080 always, physical output independent)
+
+**Native (`native/mgruntime/patches/monogame-switch.patch`, `MGG_Vulkan.cpp` + `api_MGG.h`):**
+
+* New exported `MGG_GraphicsDevice_SetOutputResolution(MGG_GraphicsDevice*, mgint width, mgint height)`
+  (`api_MGG.h`). 0/0 resets to the logical size. It stores `device->outputWidth/Height` and logs
+  `mg-display: native setOutputResolution ...`; it takes effect on the next
+  `MGG_GraphicsDevice_ResizeSwapchain` / `GraphicsDevice.Reset` (compat always calls it before the
+  swapchain is created or recreated).
+* `MGVK_ReCreateSwapChain`: `device->swapchainWidth/Height` stay the **logical** size (what
+  MonoGame/Stardew believe the backbuffer is); the **physical** swapchain extent is
+  `clamp(outputWidth ?: width, surface min/max)`. Stored in `swapchainOutputWidth/Height`,
+  `swapchainExtentWidth/Height`; swapchain textures, depth textures, render pass and framebuffer
+  keep using the clamped physical extent automatically. `MGVK_RecreateSwapChain` (on
+  `VK_ERROR_OUT_OF_DATE_KHR`) preserves both logical and output.
+* `MGG_GraphicsDevice_ResizeSwapchain`: skip-check includes the output setting so a resolution
+  change recreates the swapchain; logs apply/skip with logical, output and extent.
+* Viewport/scissor scaling: when the active target is a swapchain texture and its extent differs
+  from the logical size (`MGVK_GetSwapchainOutputScale`), `MGG_GraphicsDevice_SetViewport` and
+  `MGVK_UpdatePipeline` (viewport and scissor-test-enabled scissor) scale by
+  `physical/logical` (`1920x1080 -> 1280x720` = 0.6667; full-screen NDC quads fill the output;
+  sub-rectangles/split-screen scale proportionally). Scissor-disabled uses the physical target
+  extent; `Clear` uses the physical target extent; non-swapchain render targets are never scaled.
+* `MGP_sdl.cpp`: minimal flushed `mg-display:` lines for SDL window create, `SetAllowUserResizing`,
+  `SetClientSize`, `EnterFullScreen`/`ExitFullScreen`; `MGG_Vulkan.cpp` logs adapter
+  modes/current, output change, swapchain create/apply/skip and scaled viewport changes.
+* Caveat: `MGG_GraphicsDevice_GetBackBufferData` still interprets `x/y/width/height` in the
+  physical image coordinates; Stardew 1.6.15 never calls it (no `GetBackBufferData` references in
+  the decompiled game).
+
+**Compat (`native/monogame-compat/patches/monogame-stardew-compat.patch`):**
+
+* New `Platform/Native/SwitchDisplay.cs` (`#if STARDEWMAPI_NX`): logical size =
+  `GraphicsAdapter.DefaultAdapter.CurrentDisplayMode` (1920x1080) with 1920x1080 fallback; output
+  defaults to **1280x720**; `SetRequestedSize(w,h)` maps `>=1920x1080` to Full HD (logical size)
+  and everything else to 1280x720; `ApplyOutputResolution(GraphicsDevice)` calls the new P/Invoke.
+* `Platform/Native/Graphics.Interop.cs`: P/Invoke `MGG_GraphicsDevice_SetOutputResolution`.
+* `Platform/Native/GraphicsDevice.Native.cs`: calls `SwitchDisplay.ApplyOutputResolution(this)` in
+  `PlatformInitialize()` and in `OnPresentationChanged()` before every
+  `MGG.GraphicsDevice_ResizeSwapchain`.
+* `GraphicsDeviceManager.cs`: under `STARDEWMAPI_NX`, `PreferredBackBufferWidth/Height` getters
+  always return the logical 1920x1080 (so Stardew's `Window_ClientSizeChanged`, fullscreen
+  `localMultiplayerWindow`, `toggleNonBorderlessWindowedFullscreen`, etc. stay at 1920x1080);
+  setters record the requested output pair (`_switchRequestedWidth/Height`);
+  `PreparePresentationParameters()` calls `SwitchDisplay.SetRequestedSize(...)` and forces
+  `PresentationParameters.BackBufferWidth/Height` to the logical size. `ApplyChanges()` ->
+  `GraphicsDevice.Reset()` -> native `OnPresentationChanged()` applies the output and resizes the
+  swapchain when the output changed.
+* `Platform/Native/GameWindow.Native.cs`: `AllowUserResizing` returns false and ignores sets on
+  Switch (stops the Windowed+HD snap-back where `SetWindowSize` copied `ClientBounds` into
+  `PreferredBackBuffer*`); `ClientBounds` returns logical size in windowed mode and the physical
+  output size in fullscreen mode (Stardew's borderless `toggleFullscreen()` copies
+  `ClientBounds.Width/Height` into `PreferredBackBuffer*` right after `ApplyChanges()`, so the
+  selected output is preserved); `ClientResize` ignores SDL resize events on Switch (fullscreen
+  transitions and dock changes must not overwrite the logical size or recreate the swapchain);
+  `OnPresentationChanged()` keeps the v1 logical 1920x1080 client size / SDL window.
+* `Graphics/DisplayModeCollection.cs`: reverses the sorted mode list under `STARDEWMAPI_NX`
+  (`[1920x1080, 1280x720]`), because Stardew's `Options.setToDefaults()` uses
+  `SupportedDisplayModes.Last()` as `preferredResolutionX/Y` and the dropdown lists the collection
+  in order. Fresh profiles and windowed/borderless boots therefore default to 1280x720, while both
+  modes stay in the list and `changeDropDownOption(6)` can select Full HD (it parses the option
+  string `"1920 x 1080"`/`"1280 x 720"`, so the order does not matter).
+* `sdl2-vulkan.patch`: unchanged from current repo (v1 hook/desk changes kept).
+
+**Why not scale the game's logical sizes instead:** UI/world proportions are derived from
+`window / zoomLevel` and `desiredUIScale` (sections 1.1-1.2); keeping logical at 1920x1080 keeps
+the official-console layout in every mode and makes Windowed/Fullscreen/Fullscreen+HD visually
+identical. The only remaining difference between 720p and Full HD output is the final composite
+target, swapchain/depth memory, scan-out and VI scaling.
+
+### 9.3 Builds and artifacts (scratch, toolchain `stardewmapi-nx-toolchain:20260219-rel3`)
+
+Replace in repo (diffs vs current repo in `hw-display\out\diffs\`):
+`native/mgruntime/patches/monogame-switch.patch` (19,539 B,
+`9781e7a4a71ef955e288b2c35192d9bab5e7d4035cc1dec2a668fb2d05159cdc`),
+`native/monogame-compat/patches/monogame-stardew-compat.patch` (59,117 B,
+`411f6cb6b9a7762d5ec759af5de11ca467c3dd9214c4de3219e789b854ea4166`);
+`sdl2-vulkan.patch` is identical to repo (18,181 B,
+`fbe51a108c50486850816be2de82a90c1cf3c31579a84795376c3de255109e0f`).
+
+| Artifact | Bytes | SHA-256 |
+| --- | ---: | --- |
+| `out/libmgruntime.a` | 10,406,784 | `67fbed767b1a4bbc187f87b50bb1a18eaefd5db6ec65e2e8cecb5d8b4c2a4610` |
+| `out/libSDL2.a` | 9,507,956 | `25b56c3cc0934263f8861f7b1fdb37a13232cab181ac68459294ad7ba8203fdb` |
+| `out/libFAudio.a` | 1,771,018 | `5ce9607cc69140e201fea22332c5c2e637a9cb698a08920c3b5822165804e88b` (same as repo) |
+| `out/MonoGame.Framework.dll` | 768,000 | `b294607dceb2160f67efd86df9aed846039443696d7fad65fcf2c0a461119d83` |
+| `out/mg-smoke2.nro` | 77,732,148 | `7b146f55bea6714697f84329fce8638c8ec5d5ec10f8622a430996058b927c10` |
+| `out/StardewMAPI-nx-display-v2.nro` | 234,919,632 | `435383e65465108b7da385fdbf70770a24314615741e0bbf53f58bbcd5d77c56` |
+
+Build checks: new `monogame-switch.patch` + repo `monogame-buffer-sync.patch`,
+`monogame-vma-errors.patch`, `monogame-faudio-xact.patch` apply with 0 rejects;
+`mgruntime/build.sh` builds libmgruntime (156 exported API symbols, includes
+`MGG_GraphicsDevice_SetOutputResolution`) and `mg-smoke2.nro`; compat `build.sh` re-stages with 0
+rejects and builds 0 errors / 29 unique warnings (upstream baseline 29). NRO pipeline:
+`stage_patch.sh --clean` with the new compat DLL and the v5 `ContentReaders.dll` (native-stubs
+policy keeps mgruntime P/Invokes real; new symbol not stubbed), `stage_aot.sh` (72 trimmed
+modules, 235,612/236,408 methods, 0 failures, ILLink 0 errors), `stage_link.sh --clean` with the
+rebuilt libs/include and current repo launcher (`src/native`, includes `switch_saves.c`).
+
+### 9.4 NeXium verification matrix (patched Dynarmic, 50 s boots, isolated `nexium-nro` data root)
+
+Every run: `mg-display: native adapter current=1920x1080 modes=2`, `mode[0]=1920x1080`,
+`mode[1]=1280x720`; `presented=900` at 60 Hz after the title loop; **0 error lines**; no
+`ErrorLogs/`. Logs: `out\logs\matrix-summary.txt`, `nexium-v2-*.log`, `launcher-v2-*.log`.
+
+| Combo (startup `windowMode`, saved `fullscreenResolution`) | IGBP / ZCULL | Key `mg-display` evidence | Result |
+| --- | --- | --- | --- |
+| Windowed (`1`, old SD 1920x1080) | 1280x720 x3 buffers, ZCULL 1280x720 | `ResizeSwapchain apply logical=1920x1080 output=1280x720`; `swapchain extent=1280x720 logical=1920x1080 output_req=1280x720`; `viewport logical=1920x1080 physical=1280x720 scale=0.6667`; startup prefs rewritten to `fullscreenResolution 1280x720` | OK, default 720p |
+| Borderless (`0`, 1920x1080 old prefs) | 1280x720 x3, ZCULL 1280x720 | same 720p output + logical 1920x1080; `EnterFullScreen(desktop) -> window=1920x1080`; prefs rewritten to 1280x720 | OK, default 720p |
+| Fullscreen (`2`, 1280x720) - the broken combo | 1280x720 x3, ZCULL 1280x720 | initial 720p output; `logical=1920x1080 output=1280x720`; `viewport logical=1920x1080 physical=1280x720 scale=0.6667`; `EnterFullScreen(exclusive) -> window=1920x1080`; no 1280 logical pp anywhere | OK, fixed |
+| Fullscreen (`2`, 1920x1080) - Full HD | 1920x1080 x3, ZCULL 1920x1080 | live switch: `setOutputResolution output=1920x1080 logical=1920x1080 swapchain=created` -> `ResizeSwapchain apply logical=1920x1080 output=1920x1080` -> `swapchain extent=1920x1080 logical=1920x1080`; `EnterFullScreen(exclusive)` | OK, Full HD preserved |
+
+`mg-smoke2` (`out/mg-smoke2.nro`) in NeXium: `Initialize: backbuffer 1280x720`, 300 frames,
+`PASSED managed Main end rc=0`, NeXium `mw3d draws=600`, `clears=301`, 0 errors. Its
+`ResizeSwapchain apply logical=1280x720 output=0x0` -> extent 1280x720 (no output override, no
+scaling) - unchanged behavior.
+
+### 9.5 `startup_preferences` behavior
+
+* Fresh profile (`windowMode` default 0 = borderless) and old windowed/borderless prefs
+  (`windowMode` 0/1, old `fullscreenResolution` 1920x1080) boot at **1280x720 output** with
+  1920x1080 logical layout. The first title update saves `fullscreenResolutionX/Y = 1280x720`
+  (`Options.setWindowedOption` saves `preferredResolutionX/Y`, which now defaults to 1280x720 from
+  `SupportedDisplayModes.Last()`). The user's old SD file (`windowMode=1`,
+  `fullscreenResolution 1920x1080`) is therefore auto-healed; no reset is needed.
+* Old exclusive-fullscreen prefs (`windowMode=2`, `fullscreenResolution 1920x1080`) apply the
+  saved resolution at boot (1920x1080 output = Full HD), preserving an explicit Full HD choice.
+  Selecting `1280 x 720` in Options -> Fullscreen resolution (the resolution dropdown is enabled
+  in non-borderless Fullscreen) saves 1280x720 and applies 1280x720 output in the same session
+  (the 1280->1920 live recreation is exercised in 9.4; the reverse uses the same path).
+  Windowed/Borderless modes always default to 1280x720. There is no persisted migration marker, so
+  an old profile that last saved exclusive fullscreen at 1920x1080 stays Full HD until changed
+  in-game; only fresh or windowed/borderless profiles are auto-720p. `clientOptions` inside
+  `startup_preferences` is not read at title boot; `default_options` is only read by
+  `loadForNewGame`/SaveGame.
+
+### 9.6 Performance guidance
+
+The official proportions require Stardew's `screen`, `uiScreen`, lightmap and 3D render targets to
+be 1920x1080 logical pixels in **both** output modes (the game derives UI scale and zoom from the
+window size; changing that would need game-side `uiScale`/`zoomLevel` changes). 1280x720 output
+therefore saves the final composite pass target (0.44x pixels), backbuffer/swapchain/depth memory
+(ZCULL depth 65504 B vs 65760 B), present/scan-out bandwidth and the VI layer scale (1:1 on the
+1280x720 handheld panel); it does **not** cut world/UI scene render cost. Recommendation:
+handheld = default 1280x720 output; Full HD = optional for docked/quality. Do not claim a large
+FPS win from the swapchain size alone.
+
+### 9.7 Hardware test checklist (v2; supersedes section 7's swapchain expectation)
+
+1. Copy `hw-display\out\StardewMAPI-nx-display-v2.nro` (or the coordinator's unified NRO relinked
+   with `out\libmgruntime.a` + `out\MonoGame.Framework.dll`) to the SD card; boot handheld
+   1280x720.
+2. Expected: title screen/in-game UI and world at 1920x1080 proportions (as v1), image fills the
+   screen. Default output is 1280x720 - `launcher.log` should show `mg-display: native swapchain
+   extent=1280x720 logical=1920x1080 output_req=1280x720`, `mg-display: native viewport
+   logical=1920x1080 physical=1280x720 scale=0.6667`, `ZCULL depth 1280x720` and IGBP buffers
+   1280x720. No `ErrorLogs/`.
+3. Graphics -> Windowed mode -> Fullscreen mode (exclusive): toggle must keep 1920x1080
+   proportions and full-screen fill (this was the broken Fullscreen+HD combo). Graphics ->
+   Fullscreen -> Full HD (`1920 x 1080`): `mg-display: native swapchain extent=1920x1080
+   logical=1920x1080` + ZCULL 1920x1080; `1280 x 720` switches back to 1280x720 output. Both
+   options must be present in the resolution dropdown (order `1920 x 1080`, `1280 x 720`).
+4. Windowed vs Borderless/Fullscreen should look identical apart from the selected output
+   resolution; toggling should not shrink/letterbox or change UI scale.
+5. `startup_preferences` (old SD file windowMode=1) is rewritten to `fullscreenResolution 1280x720`
+   on first title update; no reset required.
+
+### 9.8 Notes / caveats
+
+* The `sdl2-vulkan.patch` rebuild produced a byte-different but functionally identical
+  `libSDL2.a` (same 9,507,956 B; SDL configure/make is not bit-reproducible). `libFAudio.a`
+  matches the repo hash.
+* v1's transient first-frame swapchain behavior is gone for the default path: the initial swapchain
+  is created directly at 1280x720 because `SwitchDisplay.ApplyOutputResolution()` runs before the
+  first `ResizeSwapchain`. The Fullscreen+Full HD boot still starts at 720p from GameRunner's
+  initial 1280x720 request and switches to 1920x1080 once TitleMenu applies the saved Full HD
+  preference (one live swapchain recreation, logged).
+* The game window's SDL/NWindow size remains the 1920x1080 logical virtual display in every mode;
+  only the Vulkan swapchain images are 1280x720 (verified working on NeXium with IGBP 1280x720
+  buffers and, in v1, already accepted by hardware for Fullscreen+HD). Hardware visual check is
+  still pending.

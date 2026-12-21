@@ -1,6 +1,6 @@
 diff --strip-trailing-cr -ruN a/MonoGame.Framework/Audio/OggStreamSoundEffect.cs b/MonoGame.Framework/Audio/OggStreamSoundEffect.cs
---- a/MonoGame.Framework/Audio/OggStreamSoundEffect.cs	1970-01-01 02:00:00.000000000 +0200
-+++ b/MonoGame.Framework/Audio/OggStreamSoundEffect.cs	2026-12-20 02:55:02.994605500 +0200
+--- a/MonoGame.Framework/Audio/OggStreamSoundEffect.cs
++++ b/MonoGame.Framework/Audio/OggStreamSoundEffect.cs
 @@ -0,0 +1,35 @@
 +// MonoGame - Copyright (C) MonoGame Foundation, Inc
 +// This file is subject to the terms and conditions defined in
@@ -38,8 +38,8 @@ diff --strip-trailing-cr -ruN a/MonoGame.Framework/Audio/OggStreamSoundEffect.cs
 +    }
 +}
 diff --strip-trailing-cr -ruN a/MonoGame.Framework/Audio/SoundEffect.cs b/MonoGame.Framework/Audio/SoundEffect.cs
---- a/MonoGame.Framework/Audio/SoundEffect.cs	2026-11-04 00:11:56.000000000 +0200
-+++ b/MonoGame.Framework/Audio/SoundEffect.cs	2026-12-20 02:57:27.620598600 +0200
+--- a/MonoGame.Framework/Audio/SoundEffect.cs
++++ b/MonoGame.Framework/Audio/SoundEffect.cs
 @@ -13,7 +13,7 @@
      /// <para>The only limit on the number of loaded SoundEffects is restricted by available memory. When a SoundEffect is disposed, all SoundEffectInstances created from it will become invalid.</para>
      /// <para>SoundEffect.Play() can be used for 'fire and forget' sounds. If advanced playback controls like volume or pitch is required, use SoundEffect.CreateInstance().</para>
@@ -102,8 +102,8 @@ diff --strip-trailing-cr -ruN a/MonoGame.Framework/Audio/SoundEffect.cs b/MonoGa
          /// <summary>
          /// Returns the duration for 16-bit PCM audio.
 diff --strip-trailing-cr -ruN a/MonoGame.Framework/Audio/Xact/AudioCategory.cs b/MonoGame.Framework/Audio/Xact/AudioCategory.cs
---- a/MonoGame.Framework/Audio/Xact/AudioCategory.cs	2026-11-04 00:11:56.000000000 +0200
-+++ b/MonoGame.Framework/Audio/Xact/AudioCategory.cs	2026-12-20 02:50:08.559295500 +0200
+--- a/MonoGame.Framework/Audio/Xact/AudioCategory.cs
++++ b/MonoGame.Framework/Audio/Xact/AudioCategory.cs
 @@ -12,17 +12,18 @@
      /// <summary>
      /// Provides functionality for manipulating multiple sounds at a time.
@@ -130,8 +130,8 @@ diff --strip-trailing-cr -ruN a/MonoGame.Framework/Audio/Xact/AudioCategory.cs b
  
          internal bool isBackgroundMusic;
 diff --strip-trailing-cr -ruN a/MonoGame.Framework/Audio/Xact/AudioEngine.cs b/MonoGame.Framework/Audio/Xact/AudioEngine.cs
---- a/MonoGame.Framework/Audio/Xact/AudioEngine.cs	2026-11-04 00:11:56.000000000 +0200
-+++ b/MonoGame.Framework/Audio/Xact/AudioEngine.cs	2026-12-20 02:50:08.559798700 +0200
+--- a/MonoGame.Framework/Audio/Xact/AudioEngine.cs
++++ b/MonoGame.Framework/Audio/Xact/AudioEngine.cs
 @@ -314,6 +314,31 @@
              }
          }
@@ -165,8 +165,8 @@ diff --strip-trailing-cr -ruN a/MonoGame.Framework/Audio/Xact/AudioEngine.cs b/M
          /// <param name="name">Friendly name of the category to get.</param>
          /// <returns>The AudioCategory with a matching name. Throws an exception if not found.</returns>
 diff --strip-trailing-cr -ruN a/MonoGame.Framework/Audio/Xact/Cue.cs b/MonoGame.Framework/Audio/Xact/Cue.cs
---- a/MonoGame.Framework/Audio/Xact/Cue.cs	2026-11-04 00:11:56.000000000 +0200
-+++ b/MonoGame.Framework/Audio/Xact/Cue.cs	2026-12-20 02:51:52.178685500 +0200
+--- a/MonoGame.Framework/Audio/Xact/Cue.cs
++++ b/MonoGame.Framework/Audio/Xact/Cue.cs
 @@ -26,6 +26,76 @@
          private bool _applied3D;
          private bool _played;
@@ -287,8 +287,8 @@ diff --strip-trailing-cr -ruN a/MonoGame.Framework/Audio/Xact/Cue.cs b/MonoGame.
          
          /// <summary>
 diff --strip-trailing-cr -ruN a/MonoGame.Framework/Audio/Xact/CueDefinition.cs b/MonoGame.Framework/Audio/Xact/CueDefinition.cs
---- a/MonoGame.Framework/Audio/Xact/CueDefinition.cs	1970-01-01 02:00:00.000000000 +0200
-+++ b/MonoGame.Framework/Audio/Xact/CueDefinition.cs	2026-12-20 02:54:11.821847100 +0200
+--- a/MonoGame.Framework/Audio/Xact/CueDefinition.cs
++++ b/MonoGame.Framework/Audio/Xact/CueDefinition.cs
 @@ -0,0 +1,128 @@
 +// MonoGame - Copyright (C) MonoGame Foundation, Inc
 +// This file is subject to the terms and conditions defined in
@@ -419,8 +419,8 @@ diff --strip-trailing-cr -ruN a/MonoGame.Framework/Audio/Xact/CueDefinition.cs b
 +    }
 +}
 diff --strip-trailing-cr -ruN a/MonoGame.Framework/Audio/Xact/ReverbSettings.cs b/MonoGame.Framework/Audio/Xact/ReverbSettings.cs
---- a/MonoGame.Framework/Audio/Xact/ReverbSettings.cs	2026-11-04 00:11:56.000000000 +0200
-+++ b/MonoGame.Framework/Audio/Xact/ReverbSettings.cs	2026-12-20 02:57:27.625116200 +0200
+--- a/MonoGame.Framework/Audio/Xact/ReverbSettings.cs
++++ b/MonoGame.Framework/Audio/Xact/ReverbSettings.cs
 @@ -7,7 +7,15 @@
  
  namespace Microsoft.Xna.Framework.Audio
@@ -446,8 +446,8 @@ diff --strip-trailing-cr -ruN a/MonoGame.Framework/Audio/Xact/ReverbSettings.cs 
  }
 \ No newline at end of file
 diff --strip-trailing-cr -ruN a/MonoGame.Framework/Audio/Xact/SoundBank.cs b/MonoGame.Framework/Audio/Xact/SoundBank.cs
---- a/MonoGame.Framework/Audio/Xact/SoundBank.cs	2026-11-04 00:11:56.000000000 +0200
-+++ b/MonoGame.Framework/Audio/Xact/SoundBank.cs	2026-12-20 02:54:11.821847100 +0200
+--- a/MonoGame.Framework/Audio/Xact/SoundBank.cs
++++ b/MonoGame.Framework/Audio/Xact/SoundBank.cs
 @@ -20,6 +20,9 @@
          readonly float [] defaultProbability = new float [1] { 1.0f };
          readonly Dictionary<string, XactSound[]> _sounds = new Dictionary<string, XactSound[]>();
@@ -564,8 +564,8 @@ diff --strip-trailing-cr -ruN a/MonoGame.Framework/Audio/Xact/SoundBank.cs b/Mon
          {
              var waveBank = _waveBanks[waveBankIndex];
 diff --strip-trailing-cr -ruN a/MonoGame.Framework/Audio/Xact/XactSound.cs b/MonoGame.Framework/Audio/Xact/XactSound.cs
---- a/MonoGame.Framework/Audio/Xact/XactSound.cs	2026-11-04 00:11:56.000000000 +0200
-+++ b/MonoGame.Framework/Audio/Xact/XactSound.cs	2026-12-20 02:52:38.236873900 +0200
+--- a/MonoGame.Framework/Audio/Xact/XactSound.cs
++++ b/MonoGame.Framework/Audio/Xact/XactSound.cs
 @@ -22,6 +22,12 @@
          private SoundEffectInstance _wave;
          private bool _streaming;
@@ -655,8 +655,8 @@ diff --strip-trailing-cr -ruN a/MonoGame.Framework/Audio/Xact/XactSound.cs b/Mon
              {
                  foreach (XactClip clip in _soundClips)
 diff --strip-trailing-cr -ruN a/MonoGame.Framework/Game.cs b/MonoGame.Framework/Game.cs
---- a/MonoGame.Framework/Game.cs	2026-11-04 00:11:56.000000000 +0200
-+++ b/MonoGame.Framework/Game.cs	2026-12-20 02:45:36.363027900 +0200
+--- a/MonoGame.Framework/Game.cs
++++ b/MonoGame.Framework/Game.cs
 @@ -379,7 +379,9 @@
          /// <summary>
          /// Raised when this game is exiting.
@@ -702,8 +702,8 @@ diff --strip-trailing-cr -ruN a/MonoGame.Framework/Game.cs b/MonoGame.Framework/
              EventHelpers.Raise(sender, Exiting, args);
          }
 diff --strip-trailing-cr -ruN a/MonoGame.Framework/GameWindow.cs b/MonoGame.Framework/GameWindow.cs
---- a/MonoGame.Framework/GameWindow.cs	2026-11-04 00:11:56.000000000 +0200
-+++ b/MonoGame.Framework/GameWindow.cs	2026-12-20 02:46:24.990830800 +0200
+--- a/MonoGame.Framework/GameWindow.cs
++++ b/MonoGame.Framework/GameWindow.cs
 @@ -58,7 +58,36 @@
  	    /// <summary>
  	    /// The name of the screen the window is currently on.
@@ -742,9 +742,37 @@ diff --strip-trailing-cr -ruN a/MonoGame.Framework/GameWindow.cs b/MonoGame.Fram
  
  		private string _title;
          /// <summary>
+diff --strip-trailing-cr -ruN a/MonoGame.Framework/Graphics/DisplayModeCollection.cs b/MonoGame.Framework/Graphics/DisplayModeCollection.cs
+--- a/MonoGame.Framework/Graphics/DisplayModeCollection.cs
++++ b/MonoGame.Framework/Graphics/DisplayModeCollection.cs
+@@ -75,13 +75,22 @@
+ 
+             modes.Sort(delegate(DisplayMode a, DisplayMode b)
+             {
+-                if (a == b) 
++                if (a == b)
+                     return 0;
+-                if (a.Format <= b.Format && a.Width <= b.Width && a.Height <= b.Height) 
++                if (a.Format <= b.Format && a.Width <= b.Width && a.Height <= b.Height)
+                     return -1;
+                 return 1;
+             });
+ 
++#if STARDEWMAPI_NX
++            // StardewMAPI-nx: Stardew Valley uses SupportedDisplayModes.Last() as
++            // its default resolution (Options.setToDefaults) and lists the modes
++            // in collection order in the resolution dropdown. Present them
++            // largest-first so the default is the 1280x720 console output while
++            // 1920x1080 (Full HD) remains selectable.
++            modes.Reverse();
++#endif
++
+             _modes = modes;
+         }
+     }
 diff --strip-trailing-cr -ruN a/MonoGame.Framework/Graphics/SpriteBatch.cs b/MonoGame.Framework/Graphics/SpriteBatch.cs
---- a/MonoGame.Framework/Graphics/SpriteBatch.cs	2026-11-04 00:11:56.000000000 +0200
-+++ b/MonoGame.Framework/Graphics/SpriteBatch.cs	2026-12-20 02:49:15.521513900 +0200
+--- a/MonoGame.Framework/Graphics/SpriteBatch.cs
++++ b/MonoGame.Framework/Graphics/SpriteBatch.cs
 @@ -31,6 +31,26 @@
  		Vector2 _texCoordBR = new Vector2 (0,0);
          #endregion
@@ -853,8 +881,8 @@ diff --strip-trailing-cr -ruN a/MonoGame.Framework/Graphics/SpriteBatch.cs b/Mon
                      if ((effects & SpriteEffects.FlipVertically) != 0)
                      {
 diff --strip-trailing-cr -ruN a/MonoGame.Framework/Graphics/Texture2D.cs b/MonoGame.Framework/Graphics/Texture2D.cs
---- a/MonoGame.Framework/Graphics/Texture2D.cs	2026-11-04 00:11:56.000000000 +0200
-+++ b/MonoGame.Framework/Graphics/Texture2D.cs	2026-12-20 02:47:29.216064300 +0200
+--- a/MonoGame.Framework/Graphics/Texture2D.cs
++++ b/MonoGame.Framework/Graphics/Texture2D.cs
 @@ -50,6 +50,18 @@
          internal float TexelHeight { get; private set; }
  
@@ -915,72 +943,163 @@ diff --strip-trailing-cr -ruN a/MonoGame.Framework/Graphics/Texture2D.cs b/MonoG
              checkedRect = rect ?? textureBounds;
              if (level < 0 || level >= LevelCount)
                  throw new ArgumentException("level must be smaller than the number of levels in this texture.", "level");
+diff --strip-trailing-cr -ruN a/MonoGame.Framework/GraphicsDeviceManager.cs b/MonoGame.Framework/GraphicsDeviceManager.cs
+--- a/MonoGame.Framework/GraphicsDeviceManager.cs
++++ b/MonoGame.Framework/GraphicsDeviceManager.cs
+@@ -18,6 +18,14 @@
+         private bool _initialized = false;
+         private int _preferredBackBufferHeight;
+         private int _preferredBackBufferWidth;
++#if STARDEWMAPI_NX
++        // StardewMAPI-nx: Stardew Valley treats PreferredBackBufferWidth/Height
++        // as its logical window size (UI scale, world zoom, render target sizes).
++        // Keep that at the 1920x1080 console display bounds and track the
++        // requested physical output resolution separately.
++        private int _switchRequestedWidth = SwitchDisplay.DefaultOutputWidth;
++        private int _switchRequestedHeight = SwitchDisplay.DefaultOutputHeight;
++#endif
+         private SurfaceFormat _preferredBackBufferFormat;
+         private DepthFormat _preferredDepthStencilFormat;
+         private bool _preferMultiSampling;
+@@ -78,6 +86,11 @@
+                 _preferredBackBufferHeight = clientBounds.Width;
+             }
+ 
++#if STARDEWMAPI_NX
++            _preferredBackBufferWidth = SwitchDisplay.LogicalWidth;
++            _preferredBackBufferHeight = SwitchDisplay.LogicalHeight;
++#endif
++
+             // Default to windowed mode... this is ignored on platforms that don't support it.
+             _wantFullScreen = false;
+ 
+@@ -303,8 +316,17 @@
+         private void PreparePresentationParameters(PresentationParameters presentationParameters)
+         {
+             presentationParameters.BackBufferFormat = _preferredBackBufferFormat;
++#if STARDEWMAPI_NX
++            // StardewMAPI-nx: the game always renders to the logical 1920x1080
++            // backbuffer; the physical output size is tracked separately and
++            // applied by GraphicsDevice.Native before the swapchain is created.
++            SwitchDisplay.SetRequestedSize(_switchRequestedWidth, _switchRequestedHeight);
++            presentationParameters.BackBufferWidth = SwitchDisplay.LogicalWidth;
++            presentationParameters.BackBufferHeight = SwitchDisplay.LogicalHeight;
++#else
+             presentationParameters.BackBufferWidth = _preferredBackBufferWidth;
+             presentationParameters.BackBufferHeight = _preferredBackBufferHeight;
++#endif
+             presentationParameters.DepthStencilFormat = _preferredDepthStencilFormat;
+             presentationParameters.IsFullScreen = _wantFullScreen;
+             presentationParameters.HardwareModeSwitch = _hardwareModeSwitch;
+@@ -552,12 +574,20 @@
+         {
+             get
+             {
++#if STARDEWMAPI_NX
++                return SwitchDisplay.LogicalHeight;
++#else
+                 return _preferredBackBufferHeight;
++#endif
+             }
+             set
+             {
+                 _shouldApplyChanges = true;
++#if STARDEWMAPI_NX
++                _switchRequestedHeight = value;
++#else
+                 _preferredBackBufferHeight = value;
++#endif
+             }
+         }
+ 
+@@ -572,12 +602,20 @@
+         {
+             get
+             {
++#if STARDEWMAPI_NX
++                return SwitchDisplay.LogicalWidth;
++#else
+                 return _preferredBackBufferWidth;
++#endif
+             }
+             set
+             {
+                 _shouldApplyChanges = true;
++#if STARDEWMAPI_NX
++                _switchRequestedWidth = value;
++#else
+                 _preferredBackBufferWidth = value;
++#endif
+             }
+         }
+ 
+diff --strip-trailing-cr -ruN a/MonoGame.Framework/MonoGame.Framework.Native.csproj b/MonoGame.Framework/MonoGame.Framework.Native.csproj
+--- a/MonoGame.Framework/MonoGame.Framework.Native.csproj
++++ b/MonoGame.Framework/MonoGame.Framework.Native.csproj
+@@ -3,7 +3,7 @@
+   <PropertyGroup>
+     <TargetFramework>netstandard2.1</TargetFramework>
+     <LangVersion>12.0</LangVersion>
+-    <DefineConstants>XNADESIGNPROVIDED;NATIVE;NETSTANDARD;STBSHARP_INTERNAL</DefineConstants>
++    <DefineConstants>XNADESIGNPROVIDED;NATIVE;NETSTANDARD;STBSHARP_INTERNAL;STARDEWMAPI_NX</DefineConstants>
+     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+     <Description>The MonoGame Native platform.</Description>
+     <PackageTags>monogame;.net core;core;.net standard;standard;native</PackageTags>
 diff --strip-trailing-cr -ruN a/MonoGame.Framework/Platform/Native/GameWindow.Native.cs b/MonoGame.Framework/Platform/Native/GameWindow.Native.cs
---- a/MonoGame.Framework/Platform/Native/GameWindow.Native.cs	2026-11-04 00:11:56.000000000 +0200
-+++ b/MonoGame.Framework/Platform/Native/GameWindow.Native.cs	2026-12-20 02:46:46.699489600 +0200
-@@ -447,6 +447,33 @@
-             MGP.Window_SetTitle(_handle, title);
-     }
- 
-+    // StardewMAPI-nx compatibility: MonoGame 3.8.0.1641 exposed the display API
-+    // on GameWindow; Stardew Valley 1.6.15 calls these. The Native backend drives
-+    // a single logical display (the default NWindow), so display 0 is the only one.
-+    public override int GetDisplayIndex()
-+    {
-+        return 0;
-+    }
-+
-+    public override Rectangle GetDisplayBounds(int index)
-+    {
-+        if (index != 0)
-+            return Rectangle.Empty;
-+
-+        var adapter = GraphicsAdapter.DefaultAdapter;
-+        var mode = adapter != null ? adapter.CurrentDisplayMode : null;
-+        if (mode != null)
-+            return new Rectangle(0, 0, mode.Width, mode.Height);
-+
-+        return new Rectangle(0, 0, _width, _height);
-+    }
-+
-+    public override bool CenterOnDisplay(int index)
-+    {
-+        // Single display: there is no other monitor to move the full-screen window to.
-+        return index == 0;
-+    }
-+
-     internal unsafe void Show(bool show)
-     {
-         _visible = show;
-diff --strip-trailing-cr -ruN a/MonoGame.Framework/Platform/Native/SoundEffect.Native.cs b/MonoGame.Framework/Platform/Native/SoundEffect.Native.cs
---- a/MonoGame.Framework/Platform/Native/SoundEffect.Native.cs	2026-11-04 00:11:56.000000000 +0200
-+++ b/MonoGame.Framework/Platform/Native/SoundEffect.Native.cs	2026-12-20 02:55:39.419224600 +0200
-@@ -9,7 +9,7 @@
- 
- namespace Microsoft.Xna.Framework.Audio;
- 
--public sealed partial class SoundEffect
-+public partial class SoundEffect
- {
-     internal static readonly int MAX_PLAYING_INSTANCES = MGA.System_GetMaxInstances();
- 
-diff --strip-trailing-cr -ruN a/MonoGame.Framework/Platform/Native/Texture2D.Native.cs b/MonoGame.Framework/Platform/Native/Texture2D.Native.cs
---- a/MonoGame.Framework/Platform/Native/Texture2D.Native.cs	2026-11-04 00:11:56.000000000 +0200
-+++ b/MonoGame.Framework/Platform/Native/Texture2D.Native.cs	2026-12-20 02:47:29.173454300 +0200
-@@ -21,8 +21,8 @@
-         this.GraphicsDevice = graphicsDevice;
-         this.Handle = handle;
-         this.Owned = false;
--        this.width = width;
--        this.height = height;
-+        this.width = ActualWidth = width;
-+        this.height = ActualHeight = height;
-         this.TexelWidth = 1f / (float)width;
-         this.TexelHeight = 1f / (float)height;
-         this._format = format;
 --- a/MonoGame.Framework/Platform/Native/GameWindow.Native.cs
 +++ b/MonoGame.Framework/Platform/Native/GameWindow.Native.cs
-@@ -395,14 +395,35 @@
+@@ -54,18 +54,31 @@
+     {
+         get
+         {
++#if STARDEWMAPI_NX
++            // StardewMAPI-nx: the Switch has no resizable desktop window. Keeping
++            // this false stops Stardew Valley's Window_ClientSizeChanged/SetWindowSize
++            // from copying the logical 1920x1080 client size into
++            // PreferredBackBufferWidth/Height, which would override the selected
++            // 1280x720 output resolution and snap windowed mode back to Full HD.
++            return false;
++#else
+             if (!HasCreatedWindow)
+                 return _allowUserResizing;
+ 
+             return MGP.Window_GetAllowUserResizing(_handle) == 0 ? false : true;
++#endif
+         }
+ 
+         set
+         {
++#if STARDEWMAPI_NX
++            _allowUserResizing = false;
++#else
+             _allowUserResizing = value;
+ 
+             if (HasCreatedWindow)
+                 MGP.Window_SetAllowUserResizing(_handle, (byte)(value ? 1 : 0));
++#endif
+         }
+     }
+     public override unsafe bool IsBorderless
+@@ -141,7 +154,18 @@
+         get
+         {
+             var position = Position;
++#if STARDEWMAPI_NX
++            // StardewMAPI-nx: windowed mode reports the logical 1920x1080 client
++            // size (the layout size Stardew Valley uses for UI/world scale).
++            // Fullscreen mode reports the physical output size so Stardew's
++            // toggleFullscreen() copies the selected output back into
++            // PreferredBackBufferWidth/Height instead of forcing Full HD.
++            if (IsFullScreen)
++                return new Rectangle(position.X, position.Y, SwitchDisplay.OutputWidth, SwitchDisplay.OutputHeight);
++            return new Rectangle(position.X, position.Y, SwitchDisplay.LogicalWidth, SwitchDisplay.LogicalHeight);
++#else
+             return new Rectangle(position.X, position.Y, _width, _height);
++#endif
+         }
+     }
+ 
+@@ -395,18 +419,46 @@
                  MGP.Window_ExitFullScreen(_handle);
          }
  
@@ -1020,14 +1139,244 @@ diff --strip-trailing-cr -ruN a/MonoGame.Framework/Platform/Native/Texture2D.Nat
      }
  
      public unsafe void ClientResize(int width, int height)
---- a/MonoGame.Framework/MonoGame.Framework.Native.csproj
-+++ b/MonoGame.Framework/MonoGame.Framework.Native.csproj
-@@ -3,7 +3,7 @@
-   <PropertyGroup>
-     <TargetFramework>netstandard2.1</TargetFramework>
-     <LangVersion>12.0</LangVersion>
--    <DefineConstants>XNADESIGNPROVIDED;NATIVE;NETSTANDARD;STBSHARP_INTERNAL</DefineConstants>
-+    <DefineConstants>XNADESIGNPROVIDED;NATIVE;NETSTANDARD;STBSHARP_INTERNAL;STARDEWMAPI_NX</DefineConstants>
-     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-     <Description>The MonoGame Native platform.</Description>
-     <PackageTags>monogame;.net core;core;.net standard;standard;native</PackageTags>
+     {
++#if STARDEWMAPI_NX
++        // StardewMAPI-nx: SDL window resize events (fullscreen transitions, dock
++        // changes) must not change the logical client size or recreate the
++        // swapchain at the requested size. The virtual display is fixed at
++        // 1920x1080 and the physical output is controlled by SwitchDisplay.
++        return;
++#else
+         if (_width == width && _height == height)
+             return;
+ 
+@@ -439,6 +491,7 @@
+         graphicsDevice.ScissorRectangle = new Rectangle(0, 0, width, height);
+ 
+         OnClientSizeChanged();
++#endif
+     }
+ 
+     protected override unsafe void SetTitle(string title)
+@@ -447,6 +500,33 @@
+             MGP.Window_SetTitle(_handle, title);
+     }
+ 
++    // StardewMAPI-nx compatibility: MonoGame 3.8.0.1641 exposed the display API
++    // on GameWindow; Stardew Valley 1.6.15 calls these. The Native backend drives
++    // a single logical display (the default NWindow), so display 0 is the only one.
++    public override int GetDisplayIndex()
++    {
++        return 0;
++    }
++
++    public override Rectangle GetDisplayBounds(int index)
++    {
++        if (index != 0)
++            return Rectangle.Empty;
++
++        var adapter = GraphicsAdapter.DefaultAdapter;
++        var mode = adapter != null ? adapter.CurrentDisplayMode : null;
++        if (mode != null)
++            return new Rectangle(0, 0, mode.Width, mode.Height);
++
++        return new Rectangle(0, 0, _width, _height);
++    }
++
++    public override bool CenterOnDisplay(int index)
++    {
++        // Single display: there is no other monitor to move the full-screen window to.
++        return index == 0;
++    }
++
+     internal unsafe void Show(bool show)
+     {
+         _visible = show;
+diff --strip-trailing-cr -ruN a/MonoGame.Framework/Platform/Native/Graphics.Interop.cs b/MonoGame.Framework/Platform/Native/Graphics.Interop.cs
+--- a/MonoGame.Framework/Platform/Native/Graphics.Interop.cs
++++ b/MonoGame.Framework/Platform/Native/Graphics.Interop.cs
+@@ -243,6 +243,11 @@
+         int multiSampleCount,
+         int syncInterval);
+ 
++#if STARDEWMAPI_NX
++    [DllImport(MGP.MonoGameNativeDLL, EntryPoint = "MGG_GraphicsDevice_SetOutputResolution", ExactSpelling = true, CallingConvention = CallingConvention.Cdecl)]
++    public static extern void GraphicsDevice_SetOutputResolution(MGG_GraphicsDevice* device, int width, int height);
++#endif
++
+     [DllImport(MGP.MonoGameNativeDLL, EntryPoint = "MGG_GraphicsDevice_BeginFrame", ExactSpelling = true)]
+     public static extern int GraphicsDevice_BeginFrame(MGG_GraphicsDevice* device);
+ 
+diff --strip-trailing-cr -ruN a/MonoGame.Framework/Platform/Native/GraphicsDevice.Native.cs b/MonoGame.Framework/Platform/Native/GraphicsDevice.Native.cs
+--- a/MonoGame.Framework/Platform/Native/GraphicsDevice.Native.cs
++++ b/MonoGame.Framework/Platform/Native/GraphicsDevice.Native.cs
+@@ -100,6 +100,12 @@
+         // sample count after caps are updated.
+         int requestedMultiSampleCount = NormalizeMultiSampleCount(PresentationParameters.MultiSampleCount, MaxMultiSampleCount);
+ 
++#if STARDEWMAPI_NX
++        // StardewMAPI-nx: select the physical output size before the initial
++        // swapchain is created (the logical backbuffer size stays unchanged).
++        SwitchDisplay.ApplyOutputResolution(this);
++#endif
++
+         MGG.GraphicsDevice_ResizeSwapchain(
+                 Handle,
+                 PresentationParameters.DeviceWindowHandle,
+@@ -145,6 +151,12 @@
+                 window.ApplyPendingNativeWindowChanges(PresentationParameters);
+         }
+ 
++#if STARDEWMAPI_NX
++        // StardewMAPI-nx: apply the selected physical output size before the
++        // swapchain is recreated from PresentationParameters.
++        SwitchDisplay.ApplyOutputResolution(this);
++#endif
++
+         // Now resize the back buffer.
+         MGG.GraphicsDevice_ResizeSwapchain(
+             Handle,
+diff --strip-trailing-cr -ruN a/MonoGame.Framework/Platform/Native/SoundEffect.Native.cs b/MonoGame.Framework/Platform/Native/SoundEffect.Native.cs
+--- a/MonoGame.Framework/Platform/Native/SoundEffect.Native.cs
++++ b/MonoGame.Framework/Platform/Native/SoundEffect.Native.cs
+@@ -9,7 +9,7 @@
+ 
+ namespace Microsoft.Xna.Framework.Audio;
+ 
+-public sealed partial class SoundEffect
++public partial class SoundEffect
+ {
+     internal static readonly int MAX_PLAYING_INSTANCES = MGA.System_GetMaxInstances();
+ 
+diff --strip-trailing-cr -ruN a/MonoGame.Framework/Platform/Native/SwitchDisplay.cs b/MonoGame.Framework/Platform/Native/SwitchDisplay.cs
+--- a/MonoGame.Framework/Platform/Native/SwitchDisplay.cs
++++ b/MonoGame.Framework/Platform/Native/SwitchDisplay.cs
+@@ -0,0 +1,114 @@
++#if STARDEWMAPI_NX
++// StardewMAPI-nx: output resolution helper for the Switch console build.
++//
++// Stardew Valley derives its UI scale, world zoom and render-target sizes from
++// the MonoGame backbuffer/window size. The console virtual display is 1920x1080
++// (what the VI layer scales to the handheld 1280x720 panel or to a docked
++// 1080p output), so the game's logical size stays at 1920x1080 in every window
++// mode. The native Vulkan runtime can present at a smaller physical swapchain
++// size (1280x720 by default, 1920x1080 for Full HD) and scales the swapchain
++// viewport/scissor, so logical drawing coordinates stay unchanged while the
++// output and scan-out bandwidth follow the selected resolution.
++
++using Microsoft.Xna.Framework.Graphics;
++using MonoGame.Interop;
++
++namespace Microsoft.Xna.Framework
++{
++    internal static class SwitchDisplay
++    {
++        public const int DefaultOutputWidth = 1280;
++        public const int DefaultOutputHeight = 720;
++
++        private static int _logicalWidth;
++        private static int _logicalHeight;
++        private static int _outputWidth = DefaultOutputWidth;
++        private static int _outputHeight = DefaultOutputHeight;
++
++        internal static int LogicalWidth
++        {
++            get
++            {
++                ResolveLogicalSize();
++                return _logicalWidth;
++            }
++        }
++
++        internal static int LogicalHeight
++        {
++            get
++            {
++                ResolveLogicalSize();
++                return _logicalHeight;
++            }
++        }
++
++        internal static int OutputWidth
++        {
++            get { return _outputWidth; }
++        }
++
++        internal static int OutputHeight
++        {
++            get { return _outputHeight; }
++        }
++
++        private static void ResolveLogicalSize()
++        {
++            if (_logicalWidth > 0 && _logicalHeight > 0)
++                return;
++
++            // Fixed console virtual display fallback.
++            _logicalWidth = 1920;
++            _logicalHeight = 1080;
++
++            try
++            {
++                var adapter = GraphicsAdapter.DefaultAdapter;
++                var mode = adapter != null ? adapter.CurrentDisplayMode : null;
++                if (mode != null && mode.Width > 0 && mode.Height > 0)
++                {
++                    _logicalWidth = mode.Width;
++                    _logicalHeight = mode.Height;
++                }
++            }
++            catch
++            {
++                // Keep the 1920x1080 fallback.
++            }
++        }
++
++        // Called from GraphicsDeviceManager with the resolution the game asked
++        // for. Only two console output modes exist: 1280x720 (HD, default) and
++        // the 1920x1080 logical size (Full HD).
++        internal static void SetRequestedSize(int width, int height)
++        {
++            if (width <= 0 || height <= 0)
++                return;
++
++            ResolveLogicalSize();
++
++            if (width >= 1920 || height >= 1080)
++            {
++                _outputWidth = _logicalWidth;
++                _outputHeight = _logicalHeight;
++            }
++            else
++            {
++                _outputWidth = DefaultOutputWidth;
++                _outputHeight = DefaultOutputHeight;
++            }
++        }
++
++        // Must be called after the native GraphicsDevice exists and before the
++        // native swapchain is (re)created from PresentationParameters.
++        internal static unsafe void ApplyOutputResolution(GraphicsDevice device)
++        {
++            if (device == null || device.Handle == null)
++                return;
++
++            MGG.GraphicsDevice_SetOutputResolution(device.Handle, _outputWidth, _outputHeight);
++        }
++    }
++}
++#endif
+diff --strip-trailing-cr -ruN a/MonoGame.Framework/Platform/Native/Texture2D.Native.cs b/MonoGame.Framework/Platform/Native/Texture2D.Native.cs
+--- a/MonoGame.Framework/Platform/Native/Texture2D.Native.cs
++++ b/MonoGame.Framework/Platform/Native/Texture2D.Native.cs
+@@ -21,8 +21,8 @@
+         this.GraphicsDevice = graphicsDevice;
+         this.Handle = handle;
+         this.Owned = false;
+-        this.width = width;
+-        this.height = height;
++        this.width = ActualWidth = width;
++        this.height = ActualHeight = height;
+         this.TexelWidth = 1f / (float)width;
+         this.TexelHeight = 1f / (float)height;
+         this._format = format;
