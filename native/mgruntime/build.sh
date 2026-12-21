@@ -207,19 +207,20 @@ SDL_PREFIX="$BUILD/sdl2-install"
 # Stamp the staged trees with the patch hashes so that editing a patch in
 # patches/ re-stages (and rebuilds the affected library) even without
 # MGRUNTIME_CLEAN_SRC=1.
-MG_PATCH_HASH="$(cat "$PATCHES/monogame-switch.patch" "$PATCHES/monogame-buffer-sync.patch" "$PATCHES/monogame-vma-errors.patch" "$PATCHES/monogame-faudio-xact.patch" "$PATCHES/monogame-rumble.patch" | sha256sum | awk '{print $1}')"
+MG_PATCH_HASH="$(cat "$PATCHES/monogame-switch.patch" "$PATCHES/monogame-buffer-sync.patch" "$PATCHES/monogame-vma-errors.patch" "$PATCHES/monogame-faudio-xact.patch" "$PATCHES/monogame-rumble.patch" "$PATCHES/monogame-salty-fps.patch" | sha256sum | awk '{print $1}')"
 SDL_PATCH_HASH="$(cat "$PATCHES/sdl2-vulkan.patch" "$PATCHES/sdl2-audio.patch" "$PATCHES/sdl2-rumble.patch" | sha256sum | awk '{print $1}')"
 if [ "${MGRUNTIME_CLEAN_SRC:-0}" = "1" ] || [ ! -f "$STAGE_MG/native/monogame/premake5.lua" ] \
     || [ "$(cat "$STAGE_MG/.mgruntime-patch" 2>/dev/null || true)" != "$MG_PATCH_HASH" ]; then
     rm -rf "$STAGE_MG"
     mkdir -p "$BUILD/src"
     cp -a "$SRC/MonoGame-$MONOGAME_VERSION" "$STAGE_MG"
-    echo "[mgruntime] patching MonoGame (patches/monogame-switch.patch, patches/monogame-buffer-sync.patch, patches/monogame-vma-errors.patch, patches/monogame-faudio-xact.patch, patches/monogame-rumble.patch)"
+    echo "[mgruntime] patching MonoGame (patches/monogame-switch.patch, patches/monogame-buffer-sync.patch, patches/monogame-vma-errors.patch, patches/monogame-faudio-xact.patch, patches/monogame-rumble.patch, patches/monogame-salty-fps.patch)"
     ( cd "$STAGE_MG" && patch -p1 --no-backup-if-mismatch < "$PATCHES/monogame-switch.patch" )
     ( cd "$STAGE_MG" && patch -p1 --no-backup-if-mismatch < "$PATCHES/monogame-buffer-sync.patch" )
     ( cd "$STAGE_MG" && patch -p1 --no-backup-if-mismatch < "$PATCHES/monogame-vma-errors.patch" )
     ( cd "$STAGE_MG" && patch -p1 --no-backup-if-mismatch < "$PATCHES/monogame-faudio-xact.patch" )
     ( cd "$STAGE_MG" && patch -p1 --no-backup-if-mismatch < "$PATCHES/monogame-rumble.patch" )
+    ( cd "$STAGE_MG" && patch -p1 --no-backup-if-mismatch < "$PATCHES/monogame-salty-fps.patch" )
     printf '%s\n' "$MG_PATCH_HASH" > "$STAGE_MG/.mgruntime-patch"
 fi
 if [ "${MGRUNTIME_CLEAN_SRC:-0}" = "1" ] || [ ! -f "$STAGE_SDL/src/video/switch/SDL_switchvulkan.c" ] \
@@ -310,6 +311,8 @@ MGRUNTIME_FLAGS=(
     -I"$MG_NATIVE/external/vma/include"
     -I"$FAUDIO_PREFIX/include"
     -I"$STAGE_MG/external/stb"
+    # libnx: MGG_SwitchFps.cpp uses the SaltyNX shared-memory IPC and shmem API.
+    -isystem "$DEVKITPRO/libnx/include"
 )
 if [ "${MGRUNTIME_VMA_TRACE:-0}" = "1" ]; then
     MGRUNTIME_FLAGS+=(-DMGRUNTIME_VMA_TRACE=1)
@@ -319,6 +322,7 @@ MGRUNTIME_SRCS=(
     common/MGI.cpp common/MGM.cpp common/MG_Asset.cpp common/mg_audio.cpp
     common/mg_hash.cpp common/mg_library.cpp common/MG_Storage.cpp
     sdl/MGP_sdl.cpp vulkan/MGG_Vulkan.cpp faudio/MGA_faudio.cpp
+    vulkan/MGG_SwitchFps.cpp
 )
 OBJ_DIR="$BUILD/mgobj"
 rm -rf "$OBJ_DIR" && mkdir -p "$OBJ_DIR"
