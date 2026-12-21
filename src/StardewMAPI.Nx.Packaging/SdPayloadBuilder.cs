@@ -12,11 +12,11 @@ namespace StardewMAPI.Nx.Packaging;
 public static class SdPayloadBuilder
 {
     public const string NativeNroRelativePath = "switch/StardewMAPI-nx.nro";
-    public const string ContentRelativeDir = "stardew/Content";
-    public const string OverlayRelativeDir = "stardew/overlay";
-    public const string ModsManifestRelativePath = "stardew/mods-builtin.json";
-    public const string VersionMetadataRelativePath = "stardew/version.json";
-    public const string SavesKeepRelativePath = "stardew/saves/.keep";
+    public const string ContentRelativeDir = "switch/StardewMAPI-nx/Content";
+    public const string OverlayRelativeDir = "switch/StardewMAPI-nx/overlay";
+    public const string ModsManifestRelativePath = "switch/StardewMAPI-nx/mods-builtin.json";
+    public const string VersionMetadataRelativePath = "switch/StardewMAPI-nx/version.json";
+    public const string SavesKeepRelativePath = "switch/StardewMAPI-nx/saves/.keep";
     public const string BuildReportRelativePath = "BUILD-REPORT.md";
 
     /// <summary>Expected Nintendo Switch NRO magic (<c>NRO0</c>) at <see cref="NroMagicOffset"/>.</summary>
@@ -145,7 +145,7 @@ public static class SdPayloadBuilder
 
         if (outputDir is not null && contentSource is not null)
         {
-            var contentDestination = Path.Combine(outputDir, "stardew", "Content");
+            var contentDestination = Path.Combine(outputDir, "switch", "StardewMAPI-nx", "Content");
             if (IsSameOrUnder(contentDestination, contentSource))
             {
                 errors.Add(
@@ -465,7 +465,7 @@ public static class SdPayloadBuilder
             {
                 Id = "stage-content",
                 Name = "Stage game content",
-                Description = "Copy the user's desktop Content directory to stardew/Content.",
+                Description = "Copy the user's desktop Content directory to switch/StardewMAPI-nx/Content.",
                 Status = contentSource is null ? BuildStageStatus.Skipped : writeStatus,
                 Inputs = contentSource is null ? [] : [contentSource],
                 Outputs = contentSource is null ? [] : [ContentRelativeDir],
@@ -475,7 +475,7 @@ public static class SdPayloadBuilder
             {
                 Id = "stage-overlay",
                 Name = "Stage Switch overlay",
-                Description = "Copy optional extracted Switch assets to stardew/overlay.",
+                Description = "Copy optional extracted Switch assets to switch/StardewMAPI-nx/overlay.",
                 Status = overlayDir is null ? BuildStageStatus.Skipped : writeStatus,
                 Inputs = overlayDir is null ? [] : [overlayDir],
                 Outputs = overlayDir is null ? [] : [OverlayRelativeDir],
@@ -495,7 +495,7 @@ public static class SdPayloadBuilder
             {
                 Id = "prepare-saves",
                 Name = "Prepare saves directory",
-                Description = "Create the stardew/saves placeholder directory.",
+                Description = "Create the switch/StardewMAPI-nx/saves placeholder directory.",
                 Status = writeStatus,
                 Inputs = [],
                 Outputs = [SavesKeepRelativePath],
@@ -504,7 +504,7 @@ public static class SdPayloadBuilder
             {
                 Id = "emit-metadata",
                 Name = "Emit bake manifest and version metadata",
-                Description = "Write stardew/mods-builtin.json and stardew/version.json.",
+                Description = "Write switch/StardewMAPI-nx/mods-builtin.json and switch/StardewMAPI-nx/version.json.",
                 Status = writeStatus,
                 Inputs = modIds,
                 Outputs = [ModsManifestRelativePath, VersionMetadataRelativePath],

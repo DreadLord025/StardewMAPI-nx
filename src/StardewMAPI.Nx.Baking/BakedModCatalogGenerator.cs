@@ -67,7 +67,7 @@ public static class BakedModCatalogGenerator
 
         string hostModsPath = CSharpText.NormalizeHostPath(options.HostModsPath);
         if (hostModsPath.Length == 0)
-            diagnostics.Add(Error("INVALID_HOST_MODS_PATH", "HostModsPath must be a non-empty host path (for example '/stardew/Mods')."));
+            diagnostics.Add(Error("INVALID_HOST_MODS_PATH", "HostModsPath must be a non-empty host path (for example '/switch/StardewMAPI-nx/Mods')."));
 
         var proxyRegistrations = new List<(string InterfaceType, string ProxyType)>();
         foreach (BakedProxyRegistration registration in options.ProxyRegistrations)

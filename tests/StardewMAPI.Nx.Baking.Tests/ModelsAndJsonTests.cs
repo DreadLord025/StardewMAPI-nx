@@ -22,7 +22,7 @@ public sealed class ModelsAndJsonTests
                     Name = "Alpha Mod",
                     Version = "1.4.0",
                     Directory = @"C:\mods\Alpha Mod",
-                    HostDirectory = "sdmc:/stardew/Mods/Alpha Mod",
+                    HostDirectory = "sdmc:/switch/StardewMAPI-nx/Mods/Alpha Mod",
                     IsContentPack = false,
                     EntryType = "FixtureModAlpha.ModEntry",
                     AssemblyName = "FixtureModAlpha",
@@ -35,7 +35,7 @@ public sealed class ModelsAndJsonTests
                     Name = "Pack",
                     Version = "1.0.0",
                     Directory = @"C:\mods\Pack",
-                    HostDirectory = "sdmc:/stardew/Mods/Pack",
+                    HostDirectory = "sdmc:/switch/StardewMAPI-nx/Mods/Pack",
                     IsContentPack = true,
                     ContentPackFor = "Pathoschild.ContentPatcher",
                 },
@@ -49,7 +49,7 @@ public sealed class ModelsAndJsonTests
         Assert.DoesNotContain("\r\n", json);
         Assert.Contains("\"schema\": \"stardewmapi-nx.baked-catalog/1\"", json);
         Assert.Contains("\"uniqueId\": \"a.alpha\"", json);
-        Assert.Contains("\"hostDirectory\": \"sdmc:/stardew/Mods/Alpha Mod\"", json);
+        Assert.Contains("\"hostDirectory\": \"sdmc:/switch/StardewMAPI-nx/Mods/Alpha Mod\"", json);
         Assert.Contains("\"hash\": \"aaaaaaaa", json);
         Assert.Contains("\"entryType\": \"FixtureModAlpha.ModEntry\"", json);
         Assert.Contains("\"contentPackFor\": \"Pathoschild.ContentPatcher\"", json);
@@ -181,10 +181,10 @@ public sealed class ModelsAndJsonTests
             Dependencies = ["Pathoschild.ContentPatcher", "a.alpha"],
         };
 
-        BakedModSpec packSpec = BakedModSpec.FromLoadedMod(pack, "sdmc:/stardew/Mods/Pack");
+        BakedModSpec packSpec = BakedModSpec.FromLoadedMod(pack, "sdmc:/switch/StardewMAPI-nx/Mods/Pack");
         Assert.True(packSpec.IsContentPack);
         Assert.Equal("Pathoschild.ContentPatcher", packSpec.ContentPackFor);
-        Assert.Equal("sdmc:/stardew/Mods/Pack", packSpec.HostDirectory);
+        Assert.Equal("sdmc:/switch/StardewMAPI-nx/Mods/Pack", packSpec.HostDirectory);
         Assert.Null(packSpec.EntryDll);
         Assert.Null(packSpec.EntryDllPath);
         BakedModDependency packDependency = Assert.Single(packSpec.Dependencies);

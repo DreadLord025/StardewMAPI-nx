@@ -46,7 +46,7 @@ public sealed class OverlayPlannerTests
             Assert.That(manifest.SchemaVersion, Is.EqualTo(OverlayPlanner.ManifestSchemaVersion));
             Assert.That(manifest.Mode, Is.EqualTo(OverlayMode.SwitchAssetsOnly));
             Assert.That(manifest.SourceContentDirectory, Is.EqualTo(Path.GetFullPath(sw)));
-            Assert.That(manifest.OverlayDirectory, Is.EqualTo("stardew/Content"));
+            Assert.That(manifest.OverlayDirectory, Is.EqualTo("switch/StardewMAPI-nx/Content"));
             Assert.That(manifest.Files.Select(f => f.RelativePath), Is.EqualTo(new[]
             {
                 "LooseSprites/ControllerGlyphs.xnb",
@@ -56,13 +56,13 @@ public sealed class OverlayPlannerTests
             Assert.That(manifest.TotalBytes, Is.EqualTo(25));
 
             OverlayFileEntry glyphs = manifest.Files[0];
-            Assert.That(glyphs.TargetPath, Is.EqualTo("stardew/Content/LooseSprites/ControllerGlyphs.xnb"));
+            Assert.That(glyphs.TargetPath, Is.EqualTo("switch/StardewMAPI-nx/Content/LooseSprites/ControllerGlyphs.xnb"));
             Assert.That(glyphs.SizeBytes, Is.EqualTo(12));
             Assert.That(glyphs.Sha256, Is.EqualTo(TestData.Sha256Hex("glyphs-bytes")));
             Assert.That(glyphs.Reasons, Is.EqualTo(new[] { "loose sprites", "controller", "glyph" }));
 
             OverlayFileEntry cursors = manifest.Files[1];
-            Assert.That(cursors.TargetPath, Is.EqualTo("stardew/Content/LooseSprites/Cursors.xnb"));
+            Assert.That(cursors.TargetPath, Is.EqualTo("switch/StardewMAPI-nx/Content/LooseSprites/Cursors.xnb"));
             Assert.That(cursors.SizeBytes, Is.EqualTo(13));
             Assert.That(cursors.Sha256, Is.EqualTo(TestData.Sha256Hex("switch-cursor")));
             Assert.That(cursors.Reasons, Is.EqualTo(new[] { "loose sprites", "cursor" }));
@@ -142,25 +142,25 @@ public sealed class OverlayPlannerTests
             OverlayCopyResult result = OverlayPlanner.CopyToPayload(manifest, output);
 
             Assert.That(result.OutputDirectory, Is.EqualTo(Path.GetFullPath(output)));
-            Assert.That(result.ContentDirectory, Is.EqualTo(Path.Combine(Path.GetFullPath(output), "stardew", "Content")));
+            Assert.That(result.ContentDirectory, Is.EqualTo(Path.Combine(Path.GetFullPath(output), "switch", "StardewMAPI-nx", "Content")));
             Assert.That(result.ManifestPath, Is.EqualTo(Path.Combine(Path.GetFullPath(output), "overlay-manifest.json")));
             Assert.That(result.CopiedFileCount, Is.EqualTo(2));
             Assert.That(result.CopiedBytes, Is.EqualTo(25));
 
-            Assert.That(File.ReadAllText(Path.Combine(output, "stardew", "Content", "LooseSprites", "Cursors.xnb")),
+            Assert.That(File.ReadAllText(Path.Combine(output, "switch", "StardewMAPI-nx", "Content", "LooseSprites", "Cursors.xnb")),
                 Is.EqualTo("switch-cursor"));
-            Assert.That(File.ReadAllText(Path.Combine(output, "stardew", "Content", "LooseSprites", "ControllerGlyphs.xnb")),
+            Assert.That(File.ReadAllText(Path.Combine(output, "switch", "StardewMAPI-nx", "Content", "LooseSprites", "ControllerGlyphs.xnb")),
                 Is.EqualTo("glyphs-bytes"));
-            Assert.That(File.Exists(Path.Combine(output, "stardew", "Content", "Strings", "Strings.xnb")), Is.False);
-            Assert.That(File.Exists(Path.Combine(output, "stardew", "Content", "Data", "Objects.xnb")), Is.False);
-            Assert.That(File.Exists(Path.Combine(output, "stardew", "Content", "Maps", "Farm.xnb")), Is.False);
+            Assert.That(File.Exists(Path.Combine(output, "switch", "StardewMAPI-nx", "Content", "Strings", "Strings.xnb")), Is.False);
+            Assert.That(File.Exists(Path.Combine(output, "switch", "StardewMAPI-nx", "Content", "Data", "Objects.xnb")), Is.False);
+            Assert.That(File.Exists(Path.Combine(output, "switch", "StardewMAPI-nx", "Content", "Maps", "Farm.xnb")), Is.False);
             Assert.That(File.Exists(result.ManifestPath), Is.True);
 
             using JsonDocument document = JsonDocument.Parse(File.ReadAllText(result.ManifestPath));
             JsonElement root = document.RootElement;
             Assert.That(root.GetProperty("schemaVersion").GetInt32(), Is.EqualTo(1));
             Assert.That(root.GetProperty("mode").GetString(), Is.EqualTo("SwitchAssetsOnly"));
-            Assert.That(root.GetProperty("overlayDirectory").GetString(), Is.EqualTo("stardew/Content"));
+            Assert.That(root.GetProperty("overlayDirectory").GetString(), Is.EqualTo("switch/StardewMAPI-nx/Content"));
             Assert.That(root.GetProperty("fileCount").GetInt32(), Is.EqualTo(2));
             Assert.That(root.GetProperty("totalBytes").GetInt64(), Is.EqualTo(25));
             JsonElement files = root.GetProperty("files");
@@ -168,7 +168,7 @@ public sealed class OverlayPlannerTests
             Assert.That(files[0].GetProperty("relativePath").GetString(),
                 Is.EqualTo("LooseSprites/ControllerGlyphs.xnb"));
             Assert.That(files[0].GetProperty("targetPath").GetString(),
-                Is.EqualTo("stardew/Content/LooseSprites/ControllerGlyphs.xnb"));
+                Is.EqualTo("switch/StardewMAPI-nx/Content/LooseSprites/ControllerGlyphs.xnb"));
             Assert.That(files[0].GetProperty("sha256").GetString(), Is.EqualTo(TestData.Sha256Hex("glyphs-bytes")));
             Assert.That(files[1].GetProperty("relativePath").GetString(),
                 Is.EqualTo("LooseSprites/Cursors.xnb"));
@@ -176,7 +176,7 @@ public sealed class OverlayPlannerTests
             // Copying again is idempotent and overwrites existing payload files.
             OverlayCopyResult second = OverlayPlanner.CopyToPayload(manifest, output);
             Assert.That(second.CopiedFileCount, Is.EqualTo(2));
-            Assert.That(File.ReadAllText(Path.Combine(output, "stardew", "Content", "LooseSprites", "Cursors.xnb")),
+            Assert.That(File.ReadAllText(Path.Combine(output, "switch", "StardewMAPI-nx", "Content", "LooseSprites", "Cursors.xnb")),
                 Is.EqualTo("switch-cursor"));
         }
     }
@@ -194,9 +194,9 @@ public sealed class OverlayPlannerTests
                 output);
 
             Assert.That(result.CopiedFileCount, Is.EqualTo(1));
-            Assert.That(File.ReadAllText(Path.Combine(output, "stardew", "Content", "Data", "Other.xnb")),
+            Assert.That(File.ReadAllText(Path.Combine(output, "switch", "StardewMAPI-nx", "Content", "Data", "Other.xnb")),
                 Is.EqualTo("other-switch"));
-            Assert.That(File.Exists(Path.Combine(output, "stardew", "Content", "LooseSprites", "Cursors.xnb")), Is.False);
+            Assert.That(File.Exists(Path.Combine(output, "switch", "StardewMAPI-nx", "Content", "LooseSprites", "Cursors.xnb")), Is.False);
 
             using JsonDocument document = JsonDocument.Parse(File.ReadAllText(result.ManifestPath));
             Assert.That(document.RootElement.GetProperty("mode").GetString(), Is.EqualTo("ExplicitList"));
@@ -218,7 +218,7 @@ public sealed class OverlayPlannerTests
                 [
                     new OverlayFileEntry(
                         "../escape.xnb",
-                        "stardew/Content/../escape.xnb",
+                        "switch/StardewMAPI-nx/Content/../escape.xnb",
                         1,
                         new string('0', 64),
                         Array.Empty<string>()),
@@ -229,7 +229,7 @@ public sealed class OverlayPlannerTests
             Assert.Throws<ArgumentException>(() => OverlayPlanner.CopyToPayload(unsafeManifest, output));
             Assert.That(File.Exists(temp.CombinePath("escape.xnb")), Is.False);
             Assert.That(File.Exists(Path.Combine(output, "escape.xnb")), Is.False);
-            Assert.That(File.Exists(Path.Combine(output, "stardew", "escape.xnb")), Is.False);
+            Assert.That(File.Exists(Path.Combine(output, "switch", "StardewMAPI-nx", "escape.xnb")), Is.False);
         }
     }
 

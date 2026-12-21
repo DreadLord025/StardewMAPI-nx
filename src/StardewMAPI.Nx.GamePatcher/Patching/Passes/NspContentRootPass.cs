@@ -15,14 +15,16 @@ namespace StardewMAPI.Nx.GamePatcher.Patching.Passes;
 /// Program NCA RomFS contains <c>Content/ContentHashes.json</c>) <c>RootDirectory</c> becomes the configured NSP
 /// content root (default <c>romfs:/Content</c>, resolved by MonoGame's native <c>fopen</c> through libnx's
 /// <c>romfs:</c> devoptab); otherwise it stays <c>"Content"</c> (relative to the launcher's cwd
-/// <c>sdmc:/stardew</c>, i.e. the SD layout), so the same patched assembly runs from an NRO on SD too.
+/// <c>sdmc:/switch/StardewMAPI-nx</c>, i.e. the SD layout), so the same patched assembly runs from an NRO on SD too.
 /// </para>
 /// <para>
 /// <c>StardewValley.LocalizedContentManager.GetContentRoot()</c> only feeds
 /// <c>File.Exists(Path.Combine(GetContentRoot(), "ContentHashes.json"))</c>, which goes through .NET
 /// <c>System.IO</c> and cannot reach <c>romfs:</c> while the cwd is on the SD card. The pass replaces its body with
-/// the constant SD root <c>"/stardew/Content"</c>; the launcher mirrors <c>romfs:/Content/ContentHashes.json</c> to
-/// <c>sdmc:/stardew/Content/ContentHashes.json</c> for NSP builds and the SD layout already has the file there.
+/// the constant SD root <c>"/switch/StardewMAPI-nx/Content"</c>; the launcher mirrors
+/// <c>romfs:/Content/ContentHashes.json</c> to
+/// <c>sdmc:/switch/StardewMAPI-nx/Content/ContentHashes.json</c> for NSP builds and the SD layout already has the
+/// file there.
 /// </para>
 /// </remarks>
 internal sealed class NspContentRootPass : IContentRootPatchPass
@@ -37,7 +39,7 @@ internal sealed class NspContentRootPass : IContentRootPatchPass
     public GamePatchDefinition Definition { get; } = new(
         GamePatchCatalog.NspContentRootId,
         "Load Content from the NSP RomFS (environment-gated content root)",
-        "Rewrites the Content.RootDirectory assignment in StardewValley.GameRunner..ctor so it uses the configured NSP content root (default 'romfs:/Content') when the launcher sets STARDEWMAPI_NX_CONTENT_ROOT and keeps 'Content' otherwise, and replaces StardewValley.LocalizedContentManager.GetContentRoot() with the constant '/stardew/Content' so ContentHashes.json is read from the SD mirror.",
+        "Rewrites the Content.RootDirectory assignment in StardewValley.GameRunner..ctor so it uses the configured NSP content root (default 'romfs:/Content') when the launcher sets STARDEWMAPI_NX_CONTENT_ROOT and keeps 'Content' otherwise, and replaces StardewValley.LocalizedContentManager.GetContentRoot() with the constant '/switch/StardewMAPI-nx/Content' so ContentHashes.json is read from the SD mirror.",
         "StardewValley.GameRunner..ctor() (ContentManager.RootDirectory setter) and StardewValley.LocalizedContentManager.GetContentRoot()",
         GamePatchRisk.Low,
         "Only selected when --content-root <root> is supplied (stage_patch.sh --content-root; default root 'romfs:/Content'). NSP builds need Content embedded at romfs:/Content and the launcher's ContentHashes.json mirror on SD; the same patched assembly still runs from an NRO on SD because the launcher sets STARDEWMAPI_NX_CONTENT_ROOT only when romfs:/Content/ContentHashes.json exists.");
@@ -133,7 +135,7 @@ internal sealed class NspContentRootPass : IContentRootPatchPass
             Instruction originalRootLoad = constructorPlan.Instruction!;
             execution.CommitEdit(
                 constructor,
-                $"Replace ldstr \"{SdFallbackRoot}\" with an environment-gated root: {GamePatchCatalog.NspContentRootEnvVar} set -> \"{root}\" (NSP RomFS), else \"{SdFallbackRoot}\" (SD layout, cwd sdmc:/stardew).",
+                $"Replace ldstr \"{SdFallbackRoot}\" with an environment-gated root: {GamePatchCatalog.NspContentRootEnvVar} set -> \"{root}\" (NSP RomFS), else \"{SdFallbackRoot}\" (SD layout, cwd sdmc:/switch/StardewMAPI-nx).",
                 editor => ReplaceRootLoad(editor, originalRootLoad, setterCall, root));
             execution.AddDetail(
                 $"{GameRunnerType}..ctor sets Content.RootDirectory to '{root}' when {GamePatchCatalog.NspContentRootEnvVar} is non-empty (NSP with romfs:/Content/ContentHashes.json) and to \"{SdFallbackRoot}\" when it is unset (NRO/SD layout).");
@@ -152,7 +154,7 @@ internal sealed class NspContentRootPass : IContentRootPatchPass
                     Instruction.Create(OpCodes.Ldstr, GamePatchCatalog.SdContentRoot),
                     Instruction.Create(OpCodes.Ret)));
             execution.AddDetail(
-                $"{LocalizedContentManagerType}.GetContentRoot() returns \"{GamePatchCatalog.SdContentRoot}\"; the launcher mirrors romfs:/Content/ContentHashes.json to sdmc:/stardew/Content/ContentHashes.json on NSP builds and the SD layout already stores it there.");
+                $"{LocalizedContentManagerType}.GetContentRoot() returns \"{GamePatchCatalog.SdContentRoot}\"; the launcher mirrors romfs:/Content/ContentHashes.json to sdmc:/switch/StardewMAPI-nx/Content/ContentHashes.json on NSP builds and the SD layout already stores it there.");
         }
 
         if (constructorPlan.Kind == PlanKind.Edit && !getContentRootPatched)

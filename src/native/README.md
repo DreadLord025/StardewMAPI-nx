@@ -23,14 +23,16 @@ src/native/
 
 ## What the launcher does
 
-1. Creates the SD-card directories: the log dirs (`sdmc:/stardew`,
-   `sdmc:/stardew/logs`, `sdmc:/switch/StardewMAPI-nx`), the managed home
-   tree (`sdmc:/stardew/home`, `.local/share`, `.config`, `.cache`) and
-   `sdmc:/stardew/tmp`; `mkdir` EEXIST is ignored.
-2. Sets the managed environment (overwrite = 1): `HOME=/stardew/home`,
-   `XDG_DATA_HOME=/stardew/home/.local/share`,
-   `XDG_CONFIG_HOME=/stardew/home/.config`,
-   `XDG_CACHE_HOME=/stardew/home/.cache`, `TMPDIR=/stardew/tmp`.
+1. Creates the SD-card directories under the single runtime folder
+   `sdmc:/switch/StardewMAPI-nx`: `logs`, `tmp`, `Content`, `official-save-data`,
+   `saves-import` and the managed home tree (`home`, `.local/share`,
+   `.config`, `.cache`); `mkdir` EEXIST is ignored.
+2. Sets the managed environment (overwrite = 1):
+   `HOME=/switch/StardewMAPI-nx/home`,
+   `XDG_DATA_HOME=/switch/StardewMAPI-nx/home/.local/share`,
+   `XDG_CONFIG_HOME=/switch/StardewMAPI-nx/home/.config`,
+   `XDG_CACHE_HOME=/switch/StardewMAPI-nx/home/.cache`,
+   `TMPDIR=/switch/StardewMAPI-nx/tmp`.
 3. `romfsInit()`, `chdir("romfs:/")` (Mono rejects `:` in paths),
    `application_initialize("romfs:/aot_config.ini")`: INI config, libnx/mono
    heap split logging, stdio redirection (file/svc/UDP), ICU data from
@@ -43,9 +45,10 @@ src/native/
 6. `mono_jit_set_aot_mode(MONO_AOT_MODE_FULL)`, `application_configure_mono()`.
 7. `mono_jit_init("embedded_mono")`, `mono_domain_assembly_open(domain,
    g_config.default_assembly)` while the cwd is still the RomFS.
-8. `chdir("sdmc:/stardew")` (packaged content root; device-less managed paths
-   such as `/stardew/home/...` and relative `Content/...` now resolve on the
-   SD card), then `mono_jit_exec(domain, assembly, 1, monoargs)`.
+8. `chdir("sdmc:/switch/StardewMAPI-nx")` (SD runtime root; device-less
+   managed paths such as `/switch/StardewMAPI-nx/home/...` and relative
+   `Content/...` now resolve on the SD card), then
+   `mono_jit_exec(domain, assembly, 1, monoargs)`.
 9. `mono_jit_cleanup`, `romfsExit()`, `application_terminate()`.
 10. Exit: with `exit_process_on_end = true` (default) `application_terminate()`
     calls `application_force_exit()` → libnx applet exit + `svcExitProcess`,
@@ -56,6 +59,30 @@ src/native/
 Launcher markers are logged with the `stardewmapi-nx:` prefix (the hello
 bring-up launcher used `hello-aot:`); the shared helper prints
 `Terminating application`.
+
+### SD-card data layout
+
+Every runtime file lives under one SD folder, `sdmc:/switch/StardewMAPI-nx/`
+(POSIX `/switch/StardewMAPI-nx`, the launcher's cwd after step 8), next to
+`sdmc:/switch/StardewMAPI-nx.nro`:
+
+| SD path | Contents |
+| --- | --- |
+| `sdmc:/switch/StardewMAPI-nx/logs/launcher.log` | launcher/SMAPI stdout+stderr (`file_io_redirect` in `aot_config.ini`), `SMAPI-latest.txt` |
+| `sdmc:/switch/StardewMAPI-nx/tmp` | `TMPDIR` |
+| `sdmc:/switch/StardewMAPI-nx/Content/ContentHashes.json` | NSP manifest mirror (Content itself stays in `romfs:/Content`) |
+| `sdmc:/switch/StardewMAPI-nx/Mods` | baked/user mod data (mirrored from `romfs:/Mods` on NSP builds) |
+| `sdmc:/switch/StardewMAPI-nx/smapi-internal` | SMAPI internal files (mirrored from `romfs:/smapi-internal` on NSP builds) |
+| `sdmc:/switch/StardewMAPI-nx/official-save-data` | raw read-only mirror of the console save data (`switch_saves.c`) |
+| `sdmc:/switch/StardewMAPI-nx/saves-import` | optional manual save folders to import (`switch_saves.c`) |
+| `sdmc:/switch/StardewMAPI-nx/home/.config/StardewValley/Saves` | imported/game saves (`XDG_CONFIG_HOME`, `SwitchHostPaths.SavesPath`) |
+| `sdmc:/switch/StardewMAPI-nx/home/.local/share/StardewValley` | `ErrorLogs` and SMAPI data (`XDG_DATA_HOME`, `SwitchHostPaths.DataPath`) |
+| `sdmc:/switch/StardewMAPI-nx/home/.cache` | `XDG_CACHE_HOME` |
+
+Nothing is read from or written under `sdmc:/stardew/` any more. There is no
+legacy-data migration: the official console save data is imported read-only
+from the Switch NAND at every boot by `switch_saves.c` into the new `Saves`
+path above.
 
 ### Bring-up v4: launcher.log tail + constrained-heap split
 
@@ -100,14 +127,16 @@ Two libnx/newlib constraints shape the fix:
   `Environment.GetFolderPath` also verifies the directory with
   `Sys.Access(path, R_OK)` and returns `""` when it fails.
 - newlib resolves device-less paths on the **current directory's device**
-  (`romfs:/` while Mono opens the assemblies), so `/stardew/home/...` only
-  reaches the SD card after `chdir("sdmc:/stardew")`.
+  (`romfs:/` while Mono opens the assemblies), so
+  `/switch/StardewMAPI-nx/home/...` only reaches the SD card after
+  `chdir("sdmc:/switch/StardewMAPI-nx")`.
 
 So `main.c` sets rooted env values, pre-creates the directories through
 explicit `sdmc:` paths, registers `mono_set_assemblies_path("romfs:/")`, opens
-the RomFS entry assembly, and only then moves the cwd to `sdmc:/stardew` before
-`mono_jit_exec`. Verified in NeXium: the game's handler writes
-`sdmc:/stardew/home/.local/share/StardewValley/ErrorLogs/NullPlayer_*.txt`
+the RomFS entry assembly, and only then moves the cwd to
+`sdmc:/switch/StardewMAPI-nx` before `mono_jit_exec`. Verified in NeXium: the
+game's handler writes
+`sdmc:/switch/StardewMAPI-nx/home/.local/share/StardewValley/ErrorLogs/NullPlayer_*.txt`
 (405 B, the real `GameRunner..ctor` exception) and the Debug.Fail on
 `GetFolderPath` is gone. `MONO_DISABLE_SHM` and similar knobs are not needed
 and not set.
@@ -139,7 +168,7 @@ config_dir = /
 default_assembly = /Stardew Valley.dll
 
 [nx]
-file_io_redirect = sdmc:/stardew/logs/launcher.log
+file_io_redirect = sdmc:/switch/StardewMAPI-nx/logs/launcher.log
 exit_process_on_end = true
 ```
 
@@ -261,7 +290,7 @@ MGRUNTIME_LIB_DIR=/inputs/mgruntime \
 MGRUNTIME_INCLUDE_DIR=/inputs/mgruntime/include \
 VULKAN_LIB_DIR=/inputs/turbo/lib VULKAN_HEADERS_DIR=/inputs/vulkan-headers \
 DEFAULT_ASSEMBLY="/Stardew Valley.dll" \
-LAUNCHER_LOG="sdmc:/stardew/logs/launcher.log" \
+LAUNCHER_LOG="sdmc:/switch/StardewMAPI-nx/logs/launcher.log" \
 EXTRA_SOURCES="/inputs/turbo/stubs/switch_elf_stubs.c" \
   /repo/scripts/stage_link.sh --workdir /workdir --version 0.1.0-bringup-v2
 ```
@@ -301,7 +330,7 @@ Normal builds go through `scripts/stage_link.sh` (see `scripts/README.md` and
 
 - **Game entry assembly:** the template already targets
   `default_assembly = /Stardew Valley.dll` and logs to
-  `sdmc:/stardew/logs/launcher.log`. The prepare overlay can ship its own
+  `sdmc:/switch/StardewMAPI-nx/logs/launcher.log`. The prepare overlay can ship its own
   `aot_config.ini` (e.g. trimmed ICU / invariant culture, console init flags)
   without touching this directory.
 - **MonoGame runtime:** once the `NATIVE/MGRUNTIME` static libraries
@@ -316,10 +345,11 @@ Normal builds go through `scripts/stage_link.sh` (see `scripts/README.md` and
 - **Runtime policy:** `main.c` currently uses `MONO_AOT_MODE_FULL`; a future
   interpreter fallback or debug-server toggle follows the same
   `aot_config.ini` / `g_config` mechanism.
-- **Content root:** after `mono_jit_exec` starts, the cwd is `sdmc:/stardew`,
-  so managed relative `Content/...` paths resolve to `sdmc:/stardew/Content`
-  (the `stage_package.sh` layout). The RomFS currently ships only the trimmed
-  DLLs, ICU data and `aot_config.ini`.
+- **Content root:** after `mono_jit_exec` starts, the cwd is
+  `sdmc:/switch/StardewMAPI-nx`, so managed relative `Content/...` paths
+  resolve to `sdmc:/switch/StardewMAPI-nx/Content` (the `stage_package.sh`
+  layout). NSP builds instead load Content from `romfs:/Content` and mirror
+  `ContentHashes.json` to `sdmc:/switch/StardewMAPI-nx/Content`.
 - **Hardware validation:** `exit_process_on_end = true` is the hardware exit
   path; validate on a Switch via hbmenu/title takeover (heap split, applet
   exit) once a real game AOT link exists.

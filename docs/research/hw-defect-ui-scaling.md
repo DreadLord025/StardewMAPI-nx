@@ -1,5 +1,10 @@
 # Hardware defect: UI/world ~1.5x too large + broken window-mode toggle (display sizing)
 
+> **SD root update (2026-12-21, `work/sd-data-root`):** all SD runtime paths moved from `sdmc:/stardew/...`
+> to `sdmc:/switch/StardewMAPI-nx/...` (POSIX `/switch/StardewMAPI-nx/...`), next to the NRO/NSP. Paths below
+> were mechanically updated; earlier run logs and code excerpts that still show `sdmc/stardew/...` host mount
+> paths or `stardew/...` payload-relative paths refer to the previous layout.
+
 **Status (2026-12-21, v2): v1 fixed the 1920x1080 logical layout for Windowed, Borderless and
 Fullscreen + Full HD (NeXium). v2 fixes the remaining Fullscreen + HD (1280x720) combo and makes
 1280x720 the default output: the game always renders with a 1920x1080 logical
@@ -417,7 +422,7 @@ path in both window modes. Deleting `startup_preferences` is optional; a fresh f
    modes now fill the 1280x720 screen** with the same 1920x1080 layout and no letterboxed small
    rectangle. (One frame of resize churn on a toggle is possible — the swapchain is briefly
    recreated at 1280x720 then back to 1920x1080 before the frame is drawn.)
-4. `sdmc:/stardew/logs/launcher.log` should show `ZCULL … 1920x1080` (3 lines) and no
+4. `sdmc:/switch/StardewMAPI-nx/logs/launcher.log` should show `ZCULL … 1920x1080` (3 lines) and no
    `Requested swapchain format` / `SDL_CreateWindow failed` lines; no `ErrorLogs/`.
 5. Optional: dock/undock while playing; the image should stay at the same proportions and
    fill the 1920x1080 output (the fix removed the undock `SDL_SetWindowSize(1280,720)`).

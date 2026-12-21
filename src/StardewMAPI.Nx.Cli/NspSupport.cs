@@ -147,7 +147,7 @@ internal static class NspSupport
             return new PatchContentRootCheck(
                 info,
                 "NSP_CONTENT_ROOT_NOT_RECORDED",
-                $"patch manifest not found at {manifestPath}: cannot confirm the GamePatcher nsp-content-root pass (stage_patch.sh --content-root romfs:/Content); the NSP embeds Content at romfs:/Content but the game will still look for Content on SD (/stardew/Content) unless the linked ELF already carries the pass.");
+                $"patch manifest not found at {manifestPath}: cannot confirm the GamePatcher nsp-content-root pass (stage_patch.sh --content-root romfs:/Content); the NSP embeds Content at romfs:/Content but the game will still look for Content on SD (/switch/StardewMAPI-nx/Content) unless the linked ELF already carries the pass.");
         }
 
         if (info.Error is not null || info.Mode is null)
@@ -163,7 +163,7 @@ internal static class NspSupport
             return new PatchContentRootCheck(
                 info,
                 "NSP_CONTENT_ROOT_NOT_ROMFS",
-                $"patch manifest contentRoot.mode is '{info.Mode}' (root: {info.Root ?? "null"}; expected 'romfs'): the linked ELF was probably built without 'stage_patch.sh --content-root romfs:/Content'; the NSP embeds Content at romfs:/Content but the game will still look for Content on SD (/stardew/Content).");
+                $"patch manifest contentRoot.mode is '{info.Mode}' (root: {info.Root ?? "null"}; expected 'romfs'): the linked ELF was probably built without 'stage_patch.sh --content-root romfs:/Content'; the NSP embeds Content at romfs:/Content but the game will still look for Content on SD (/switch/StardewMAPI-nx/Content).");
         }
 
         return new PatchContentRootCheck(info, null, null);

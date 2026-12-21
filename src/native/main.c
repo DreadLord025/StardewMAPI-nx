@@ -41,31 +41,38 @@
  * treats "sdmc:/..." as a relative path (its first character is not '/'),
  * which makes FileSystem.CreateDirectory fail its Debug.Assert and
  * Environment.GetFolderPath() return "". newlib resolves device-less paths on
- * the current directory's device, so main() moves the cwd to "sdmc:/" before
- * mono_jit_exec() (after the RomFS assembly is opened); the C-side mkdir()
- * calls below use the explicit "sdmc:" prefix.
+ * the current directory's device, so main() moves the cwd to
+ * "sdmc:/switch/StardewMAPI-nx" before mono_jit_exec() (after the RomFS
+ * assembly is opened); the C-side mkdir() calls below use the explicit "sdmc:"
+ * prefix. Every runtime file lives under that single SD folder
+ * (sdmc:/switch/StardewMAPI-nx/...), next to the NRO/NSP on the SD card.
  */
-#define LAUNCHER_HOME_DIR "/stardew/home"
+#define LAUNCHER_HOME_DIR "/switch/StardewMAPI-nx/home"
 #define LAUNCHER_SD_PREFIX "sdmc:"
+#define LAUNCHER_SD_ROOT_DIR "/switch/StardewMAPI-nx"
+#define LAUNCHER_SD_ROOT LAUNCHER_SD_PREFIX LAUNCHER_SD_ROOT_DIR
 
 /*
  * Create the SD-card directories used by the default aot_config.ini
- * (sdmc:/stardew/logs/launcher.log), by overlay test configs
+ * (sdmc:/switch/StardewMAPI-nx/logs/launcher.log), by overlay test configs
  * (sdmc:/switch/StardewMAPI-nx/<log>.txt) and by the managed home tree
- * (HOME/XDG_* below). mkdir() fails with EEXIST on later runs, which is fine;
- * the return value is intentionally ignored.
+ * (HOME/XDG_* below), plus the tmp and import/mirror folders. mkdir() fails
+ * with EEXIST on later runs, which is fine; the return value is ignored.
  */
 static void launcher_ensure_sdmc_log_dirs(void)
 {
-    (void)mkdir("sdmc:/stardew", 0777);
-    (void)mkdir("sdmc:/stardew/logs", 0777);
-    (void)mkdir("sdmc:/switch/StardewMAPI-nx", 0777);
+    (void)mkdir(LAUNCHER_SD_PREFIX "/switch", 0777);
+    (void)mkdir(LAUNCHER_SD_ROOT, 0777);
+    (void)mkdir(LAUNCHER_SD_ROOT "/logs", 0777);
+    (void)mkdir(LAUNCHER_SD_ROOT "/tmp", 0777);
+    (void)mkdir(LAUNCHER_SD_ROOT "/Content", 0777);
+    (void)mkdir(LAUNCHER_SD_ROOT "/official-save-data", 0777);
+    (void)mkdir(LAUNCHER_SD_ROOT "/saves-import", 0777);
     (void)mkdir(LAUNCHER_SD_PREFIX LAUNCHER_HOME_DIR, 0777);
     (void)mkdir(LAUNCHER_SD_PREFIX LAUNCHER_HOME_DIR "/.local", 0777);
     (void)mkdir(LAUNCHER_SD_PREFIX LAUNCHER_HOME_DIR "/.local/share", 0777);
     (void)mkdir(LAUNCHER_SD_PREFIX LAUNCHER_HOME_DIR "/.config", 0777);
     (void)mkdir(LAUNCHER_SD_PREFIX LAUNCHER_HOME_DIR "/.cache", 0777);
-    (void)mkdir("sdmc:/stardew/tmp", 0777);
 }
 
 /*
@@ -75,14 +82,14 @@ static void launcher_ensure_sdmc_log_dirs(void)
  * card (managed paths resolve on the cwd device sdmc:), and the embedded
  * SMAPI host's ContentPath uses the same split. Advertise romfs:/Content to
  * the managed host (STARDEWMAPI_NX_CONTENT_ROOT) and mirror that single
- * manifest file to sdmc:/stardew/Content/ContentHashes.json when it is
- * missing or differs. NRO/SD builds have no romfs:/Content, so this is a
- * no-op there and the SD/NRO layout is unchanged.
+ * manifest file to sdmc:/switch/StardewMAPI-nx/Content/ContentHashes.json when
+ * it is missing or differs. NRO/SD builds have no romfs:/Content, so this is
+ * a no-op there and the SD/NRO layout is unchanged.
  */
 #define LAUNCHER_CONTENT_HASHES_ROMFS "romfs:/Content/ContentHashes.json"
 #define LAUNCHER_CONTENT_ROOT_ROMFS "romfs:/Content"
 #define LAUNCHER_CONTENT_ROOT_ENV "STARDEWMAPI_NX_CONTENT_ROOT"
-#define LAUNCHER_CONTENT_DIR_SD "sdmc:/stardew/Content"
+#define LAUNCHER_CONTENT_DIR_SD LAUNCHER_SD_ROOT "/Content"
 #define LAUNCHER_CONTENT_HASHES_SD LAUNCHER_CONTENT_DIR_SD "/ContentHashes.json"
 
 /* Return 1 when both files exist, have the same size and identical bytes. */
@@ -195,9 +202,10 @@ static void launcher_mirror_romfs_content_manifest(void)
 /*
  * NSP builds also embed SMAPI internal files and baked mod data in the Program
  * NCA RomFS (romfs:/smapi-internal, romfs:/Mods), while SMAPI and the baked
- * mod catalog keep using the POSIX-rooted SD paths (/stardew/smapi-internal,
- * /stardew/Mods; see SwitchHostPaths and BakedModEntry.DirectoryPath). Mirror
- * both RomFS trees to sdmc:/stardew/... before Mono starts:
+ * mod catalog keep using the POSIX-rooted SD paths
+ * (/switch/StardewMAPI-nx/smapi-internal, /switch/StardewMAPI-nx/Mods; see
+ * SwitchHostPaths and BakedModEntry.DirectoryPath). Mirror both RomFS trees to
+ * sdmc:/switch/StardewMAPI-nx/... before Mono starts:
  *   - only when the RomFS directory exists, so NRO/SD builds are a no-op;
  *   - SD files with identical bytes are left untouched (idempotent);
  *   - missing SD files are copied and changed SD files are updated;
@@ -209,8 +217,8 @@ static void launcher_mirror_romfs_content_manifest(void)
  */
 #define LAUNCHER_SMAPI_INTERNAL_ROMFS "romfs:/smapi-internal"
 #define LAUNCHER_MODS_ROMFS "romfs:/Mods"
-#define LAUNCHER_SMAPI_INTERNAL_SD "sdmc:/stardew/smapi-internal"
-#define LAUNCHER_MODS_SD "sdmc:/stardew/Mods"
+#define LAUNCHER_SMAPI_INTERNAL_SD LAUNCHER_SD_ROOT "/smapi-internal"
+#define LAUNCHER_MODS_SD LAUNCHER_SD_ROOT "/Mods"
 #define LAUNCHER_MIRROR_PATH_MAX 512
 #define LAUNCHER_MIRROR_MAX_DEPTH 16
 
@@ -252,7 +260,7 @@ static int launcher_join_path(char *dst, size_t cap, const char *dir, const char
     return 1;
 }
 
-/* mkdir -p for SD paths ("sdmc:/stardew/..."); existing directories are fine. */
+/* mkdir -p for SD paths ("sdmc:/switch/StardewMAPI-nx/..."); existing directories are fine. */
 static void launcher_mkdir_p(const char *path)
 {
     char buf[LAUNCHER_MIRROR_PATH_MAX];
@@ -407,7 +415,7 @@ static void launcher_set_managed_env(void)
         { "XDG_DATA_HOME", LAUNCHER_HOME_DIR "/.local/share" },
         { "XDG_CONFIG_HOME", LAUNCHER_HOME_DIR "/.config" },
         { "XDG_CACHE_HOME", LAUNCHER_HOME_DIR "/.cache" },
-        { "TMPDIR", "/stardew/tmp" },
+        { "TMPDIR", LAUNCHER_SD_ROOT_DIR "/tmp" },
     };
 
     for (size_t i = 0; i < sizeof(env) / sizeof(env[0]); i++)
@@ -453,15 +461,17 @@ int main(int argc, char *argv[])
 
     /*
      * NSP builds: mirror romfs:/smapi-internal and romfs:/Mods data to the SD
-     * paths SMAPI reads (/stardew/smapi-internal, /stardew/Mods). No-op when
-     * the RomFS carries no mod data (NRO/SD layout).
+     * paths SMAPI reads (/switch/StardewMAPI-nx/smapi-internal and
+     * /switch/StardewMAPI-nx/Mods). No-op when the RomFS carries no mod data
+     * (NRO/SD layout).
      */
     launcher_mirror_romfs_mod_data();
 
     /*
      * Read-only import of the official Stardew Valley save data into the
-     * desktop-layout Saves folder (sdmc:/stardew/home/.config/StardewValley/Saves)
-     * before Mono starts. Logs to launcher.log via io_debugf(); never fatal.
+     * desktop-layout Saves folder
+     * (sdmc:/switch/StardewMAPI-nx/home/.config/StardewValley/Saves) before
+     * Mono starts. Logs to launcher.log via io_debugf(); never fatal.
      */
     switch_saves_import();
 
@@ -514,16 +524,17 @@ int main(int argc, char *argv[])
     char *monoargs[] = { assembly_name };
 
     /*
-     * Managed code sees POSIX-rooted SD paths (HOME=/stardew/home,
+     * Managed code sees POSIX-rooted SD paths (HOME=/switch/StardewMAPI-nx/home,
      * XDG_*=...). newlib resolves device-less paths on the current
-     * directory's device, so move the cwd from the RomFS to sdmc:/stardew
-     * (the packaged content root, sdmc:/stardew/Content) now that the entry
-     * assembly is opened; dependent assemblies still come from the romfs:/
-     * assemblies path set above.
+     * directory's device, so move the cwd from the RomFS to
+     * sdmc:/switch/StardewMAPI-nx (the packaged content root,
+     * sdmc:/switch/StardewMAPI-nx/Content) now that the entry assembly is
+     * opened; dependent assemblies still come from the romfs:/ assemblies path
+     * set above.
      */
-    if (chdir("sdmc:/stardew") != 0)
+    if (chdir(LAUNCHER_SD_ROOT) != 0)
     {
-        io_debugf("stardewmapi-nx: chdir(sdmc:/stardew) failed (managed SD paths will not resolve)");
+        io_debugf("stardewmapi-nx: chdir(" LAUNCHER_SD_ROOT ") failed (managed SD paths will not resolve)");
     }
 
     io_debugf("stardewmapi-nx: mono_jit_exec");

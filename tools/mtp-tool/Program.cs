@@ -473,7 +473,7 @@ internal static class Program
         var segments = ParsePath(path);
         if (segments.Length < 1)
         {
-            Console.Error.WriteLine("delete-dir requires a folder path, e.g. stardew/Content");
+            Console.Error.WriteLine("delete-dir requires a folder path, e.g. switch/StardewMAPI-nx/Content");
             return 2;
         }
 

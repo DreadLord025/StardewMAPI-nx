@@ -1,5 +1,10 @@
 # Baked mod catalog generator (`StardewMAPI.Nx.Baking`)
 
+> **SD root update (2026-12-21, `work/sd-data-root`):** all SD runtime paths moved from `sdmc:/stardew/...`
+> to `sdmc:/switch/StardewMAPI-nx/...` (POSIX `/switch/StardewMAPI-nx/...`), next to the NRO/NSP. Paths below
+> were mechanically updated; earlier run logs and code excerpts that still show `sdmc/stardew/...` host mount
+> paths or `stardew/...` payload-relative paths refer to the previous layout.
+
 Status: **Implemented and host-verified (65/65 xUnit tests, CLI end-to-end, generated catalog compiles with 0 warnings/0 errors against both the stub contract and the real no-JIT `StardewModdingAPI.dll` 4.5.2.0; `GetApi<T>` proxy generation from `StardewMAPI.Nx.Proxies` is integrated and verified end-to-end on real NPCMapLocations 3.5.2 — 3 generated proxies, compiled `BakedMods.dll`, runtime-loaded and forwarding through `BakedApiProxyRegistry`).** Not yet wired into the Switch launcher/NRO build or run under mono-nx/Switch hardware.
 
 Date: 2026-12-20
@@ -36,7 +41,7 @@ Source inspected: `upstream/SMAPI/src/SMAPI/Hosting/{IBakedModCatalog,BakedApiPr
 | `EmbeddedEntry.Run(host, catalog)` | Casts catalog to the two optional interfaces, calls `RegisterInterfaceProxies()` and `HarmonyPlanRegistry.LoadFromJson(HarmonyPlanJson)`, then `SCore.RunEmbedded(host, catalog)`. | No host changes required; generated class is a `public sealed` parameterless class implementing all three interfaces. |
 | No-JIT `SCore.TryLoadModEntry` | Requires `ModType` concrete `Mod` subclass; creates via `Activator.CreateInstance(Type)` | Baker requires a public concrete `StardewModdingAPI.Mod` subclass with a public parameterless constructor (else bake error). |
 
-`DirectoryPath` is a **host path** (`sdmc:/stardew/Mods/<folder>` by default, configurable via `HostModsPath` / per-mod `HostDirectory`). It is the data directory SMAPI resolves `helper.Data`/translations/content packs against; assembly DLLs are not expected there. `Directory` in `baked-catalog.json` records the build-time source path so a packaging step can copy mod data files to the matching host directory.
+`DirectoryPath` is a **host path** (`sdmc:/switch/StardewMAPI-nx/Mods/<folder>` by default, configurable via `HostModsPath` / per-mod `HostDirectory`). It is the data directory SMAPI resolves `helper.Data`/translations/content packs against; assembly DLLs are not expected there. `Directory` in `baked-catalog.json` records the build-time source path so a packaging step can copy mod data files to the matching host directory.
 
 ---
 
@@ -45,7 +50,7 @@ Source inspected: `upstream/SMAPI/src/SMAPI/Hosting/{IBakedModCatalog,BakedApiPr
 | File | Public surface / role |
 |---|---|
 | `StardewMAPI.Nx.Baking.csproj` | net11.0 library, `Mono.Cecil` 0.11.6, `ProjectReference` Core + Proxies, excludes `Cli/**`, `GenerateDocumentationFile=true`, `TreatWarningsAsErrors=true`. |
-| `BakingOptions.cs` | `record BakingOptions`: `ModRoots`, `Mods`, `OutputDirectory`, `Namespace` (`StardewMAPI.Nx.Baked`), `CatalogClassName` (`GeneratedBakedModCatalog`), `ProjectName` (`BakedMods`), `TargetFramework` (`net8.0`), `SmapiAssemblyPath`, `AdditionalReferences`, `PatchPlanPath`, `EnableProxyProvider`, `EnableHarmonyPlanProvider`, `ProxyRegistrations`, `EnableApiProxies` (`true`), `GameDirectory`, `MonoGameAssemblyPath`, `ProxySearchDirectories`, `HostModsPath` (`sdmc:/stardew/Mods`), `Compile`, `Configuration` (`Release`). |
+| `BakingOptions.cs` | `record BakingOptions`: `ModRoots`, `Mods`, `OutputDirectory`, `Namespace` (`StardewMAPI.Nx.Baked`), `CatalogClassName` (`GeneratedBakedModCatalog`), `ProjectName` (`BakedMods`), `TargetFramework` (`net8.0`), `SmapiAssemblyPath`, `AdditionalReferences`, `PatchPlanPath`, `EnableProxyProvider`, `EnableHarmonyPlanProvider`, `ProxyRegistrations`, `EnableApiProxies` (`true`), `GameDirectory`, `MonoGameAssemblyPath`, `ProxySearchDirectories`, `HostModsPath` (`sdmc:/switch/StardewMAPI-nx/Mods`), `Compile`, `Configuration` (`Release`). |
 | `BakedModSpec.cs` | `record BakedModSpec` (UniqueID, Name, Author, Version, Description, Directory, ManifestPath, EntryDll, EntryDllPath, EntryType, MinimumApiVersion, MinimumGameVersion, ContentPackFor, ContentPackForMinimumVersion, Dependencies (`BakedModDependency`), UpdateKeys, HostDirectory; computed `IsContentPack`), `FromManifest`, `FromCandidate`, `FromLoadedMod`; `BakedModDependency`, `BakedProxyRegistration`. |
 | `BakedCatalogManifest.cs` | `record BakedCatalogManifest` (`Schema = "stardewmapi-nx.baked-catalog/1"`, `Namespace`, `CatalogClass`, `Mods`, `PatchPlanPath`, `PatchPlanEntryCount`, `ApiProxies`, `GeneratedFiles`) and `BakedCatalogModRecord` (`uniqueId`, `name`, `version`, `directory`, `hostDirectory`, `isContentPack`, `entryType`, `assemblyName`, `entryDll`, `hash`, `contentPackFor`). |
 | `BakedApiProxySummary.cs` | `BakedCatalogApiProxySummary` (`sourceFile`, `reportFile`, `namespace`, `registryClass`, `requestCount`, `interfaces`, `sourceHash`) and `BakedCatalogApiProxyRecord` (`interface`, `interfaceType`, `proxyType`, `declaringAssembly`, `requestedBy`, `requestedUniqueIds`, `memberCount`). |
@@ -203,7 +208,7 @@ public sealed class GeneratedBakedModCatalog
                 contentPackFor: null,
                 dependencies: null,
                 updateKeys: new string[] { "Nexus:1234" }),
-            DirectoryPath: "sdmc:/stardew/Mods/Zulu Core",
+            DirectoryPath: "sdmc:/switch/StardewMAPI-nx/Mods/Zulu Core",
             ModType: typeof(global::FixtureModZulu.ModEntry)),
         new global::StardewModdingAPI.Hosting.BakedModEntry(
             Manifest: new global::StardewModdingAPI.Toolkit.Serialization.Models.Manifest(
@@ -224,7 +229,7 @@ public sealed class GeneratedBakedModCatalog
                         @required: true)
                 },
                 updateKeys: null),
-            DirectoryPath: "sdmc:/stardew/Mods/Alpha Mod",
+            DirectoryPath: "sdmc:/switch/StardewMAPI-nx/Mods/Alpha Mod",
             ModType: typeof(global::FixtureModAlpha.ModEntry)),
         new global::StardewModdingAPI.Hosting.BakedModEntry(
             Manifest: new global::StardewModdingAPI.Toolkit.Serialization.Models.Manifest(
@@ -247,7 +252,7 @@ public sealed class GeneratedBakedModCatalog
                         @required: false)
                 },
                 updateKeys: null),
-            DirectoryPath: "sdmc:/stardew/Mods/Pack",
+            DirectoryPath: "sdmc:/switch/StardewMAPI-nx/Mods/Pack",
             ModType: null)
         };
 
@@ -335,7 +340,7 @@ public sealed class GeneratedBakedModCatalog
       "name": "Zulu Core",
       "version": "2.1.0",
       "directory": "C:\\Users\\DreadLord\\AppData\\Local\\Temp\\opencode\\baking-verify\\mods\\Zulu Core",
-      "hostDirectory": "sdmc:/stardew/Mods/Zulu Core",
+      "hostDirectory": "sdmc:/switch/StardewMAPI-nx/Mods/Zulu Core",
       "isContentPack": false,
       "entryType": "FixtureModZulu.ModEntry",
       "assemblyName": "FixtureModZulu",
@@ -347,7 +352,7 @@ public sealed class GeneratedBakedModCatalog
       "name": "Fixture Pack",
       "version": "1.0.0",
       "directory": "C:\\Users\\DreadLord\\AppData\\Local\\Temp\\opencode\\baking-verify\\mods\\Pack",
-      "hostDirectory": "sdmc:/stardew/Mods/Pack",
+      "hostDirectory": "sdmc:/switch/StardewMAPI-nx/Mods/Pack",
       "isContentPack": true,
       "contentPackFor": "z.core"
     }
@@ -436,7 +441,7 @@ Exit code `0`; output files:
 
 | File | Size | Notes |
 |---|---|---|
-| `BakedModCatalog.g.cs` | 2,476 B | `Bouhm.NPCMapLocations` v3.5.2 → `NPCMapLocations.ModEntry`, `DirectoryPath: "sdmc:/stardew/Mods/NPCMapLocations"`, `RegisterInterfaceProxies()` → `new global::StardewMAPI.Nx.Baked.GeneratedApiProxyRegistry().RegisterInterfaceProxies();` |
+| `BakedModCatalog.g.cs` | 2,476 B | `Bouhm.NPCMapLocations` v3.5.2 → `NPCMapLocations.ModEntry`, `DirectoryPath: "sdmc:/switch/StardewMAPI-nx/Mods/NPCMapLocations"`, `RegisterInterfaceProxies()` → `new global::StardewMAPI.Nx.Baked.GeneratedApiProxyRegistry().RegisterInterfaceProxies();` |
 | `GeneratedApiProxies.g.cs` | 28,158 B (361 lines) | 3 proxy classes + registry + runtime + diagnostics; `sourceHash a6e1db87b03c8d41d0fd6dfbbb5a8e6e9834dd6d654440b9f1aa5c7d0fe99bee` |
 | `api-proxies.json` | 35,254 B | scan report (3 requests), plan (3 interfaces), diagnostics (0) |
 | `BakedMods.csproj` | 3,028 B | compile items for both `.g.cs`; 10 references |
@@ -475,7 +480,7 @@ GeneratedApiProxyRegistry.RegisterInterfaceProxies:
 
 ```text
 Mods=1
-Mod=Bouhm.NPCMapLocations Version=3.5.2 EntryDll=NPCMapLocations.dll Dir=sdmc:/stardew/Mods/NPCMapLocations ModType=NPCMapLocations.ModEntry ModTypeAssembly=NPCMapLocations
+Mod=Bouhm.NPCMapLocations Version=3.5.2 EntryDll=NPCMapLocations.dll Dir=sdmc:/switch/StardewMAPI-nx/Mods/NPCMapLocations ModType=NPCMapLocations.ModEntry ModTypeAssembly=NPCMapLocations
 HarmonyPlanJson=[]
 ProxyRegistryCount=3
 TryCreateNPCMapGmcm=True ProxyType=StardewMAPI.Nx.Baked.GeneratedApiProxy_Bouhm_Shared_Integrations_GenericModConfigMenu_IGenericModConfigMenuApi

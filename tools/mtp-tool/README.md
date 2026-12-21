@@ -46,7 +46,7 @@ mtp-tool delete <path> [--recycle]                 # delete without prompts
 mtp-tool probe <path>                              # checks Shell->IShellItem conversion
 ```
 
-For bulk copies (e.g. the 3,561-file Stardew `Content/` tree to `stardew/Content`),
+For bulk copies (e.g. the 3,561-file Stardew `Content/` tree to `switch/StardewMAPI-nx/Content`),
 `copy-list` per directory is the fastest working route (~0.15 s/file vs ~0.8 s/file with
 `copy`/`copy-dir`): create the folders with `mkdir`, then pass the missing files of one
 folder as a single `copy-list` batch. `copy-dir` (Shell folder copy) aborted part-way on
