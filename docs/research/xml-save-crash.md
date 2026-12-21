@@ -538,3 +538,37 @@ SHA-256 `e4e08ccfa98a6c09e58f7527d9bdf91615eda0f6d1ef8d356ab7999bf90bfa39` (disp
   `<aot>/bcl/System.Private.Xml.sdk-orig.dll`). Restoring happens before the process ends, so after a normal exit
   (including failures after the patch step) the SDK is pristine.
 - **Full `SaveGame`/`Farmer`/`GameLocation` round-trip** remains untested until hardware/NeXium; see §5.
+
+## 7. Addendum (2026-12-21): save LOAD failure root cause + extended BCL patch (hw4)
+
+The hw3 hardware run showed the XML writer fix works (fresh save `sdfghjkl_457467913` = 3,066,741 B plain XML) but
+**every** save load bounced silently back to the main menu. That failure was **not** the writer fix and **not** the
+`GetSetMemberValueDelegate` `MakeGenericMethod` path (that block only runs when `!IsValueType && IsDynamicCodeSupported`,
+i.e. on desktop JIT; under mono-nx AOT the reader uses `PropertyInfo.SetValue`/`FieldInfo.SetValue` delegates). It was
+two more reflection-reader bugs in `ReflectionXmlSerializationReader.WriteLiteralStructMethod`, both reproduced on
+desktop .NET 10.0.12 with `IsDynamicCodeSupported=false` and real saves:
+
+1. `mapping.TypeDesc.Type.GetMethod("Add")` (member-map setup for add-only properties) throws `AmbiguousMatchException`
+   on `Farm.Animals` / `GameLocation.Animals` (`NetLongDictionary<FarmAnimal, NetRef<FarmAnimal>>`, 3 `Add` overloads)
+   as soon as the first `<GameLocation xsi:type="Farm">` is read.
+2. The post-loop collection materialization does `object value = null; SetCollectionObjectWithCollectionMember(ref
+   value, …)` (→ `ReflectionCreateObject(type)` → `MissingMethodException` for `GameLocation.objects`,
+   `OverlaidDictionary` has no parameterless ctor) and then calls the member's setter delegate (→ `ArgumentException:
+   Property set method not found.` for get-only collection properties such as `LibraryMuseum.museumPieces`).
+
+Fix (extended `SystemPrivateXmlBclPatch`, 4 edits, per-edit idempotent, SDK output now `f35d1dc1…` from pristine
+`85ba52b7…`): new `ResolveAddMethod(Type)` helper for the `WriteLiteralStructMethod` lookup; new
+`GetExistingCollection(object, MemberInfo, Type)` + `IsReadOnlyPropertyMember(MemberInfo)` helpers that seed the
+collection temporary with the existing member value when the collection type has no parameterless ctor or the member
+is a get-only property, and skip the setter call for get-only properties; short branches in `WriteLiteralStructMethod`
+are widened to long forms (Cecil does not widen them when the body grows). Verified: desktop reflection-only probe
+deserializes both real saves end to end (`SaveGameInfo` + `SaveGame` with 80/83 locations); libnx SDK DLL patch
+`Applied, verified=True`; hw4 NRO `xml-load\StardewMAPI-nx-vanilla-hw4.nro` 234,920,144 B SHA-256
+`91cfe3dffdc8614f90b80c6d3fc74c693eb7cd502f3e947ca35eeb54539b3304` (+5,632 B vs hw3) booted in NeXium (60 Hz, 0
+errors, no `ErrorLogs`); GamePatcher BCL tests 6/6, full suite 153/154 (the one failure is `NspContentRootRealDllTests`,
+another agent's in-progress pass). Also: `SaveGame.TryReadSaveFile` already wraps a `0x78` first byte in
+`Ionic.Zlib.ZlibStream(Decompress)`, so the game code auto-detects plain XML/zlib on read (the hw3 failure was the
+reader bugs, not the official zlib file); a zlib writer pass (`Ionic.Zlib.ZlibStream.CompressBuffer` in
+`getSaveEnumerator`) is designed but not implemented.
+
+Details, evidence, hardware checklist and the zlib/save-time assessment: **`docs/research/xml-load-crash.md`**.
