@@ -19,19 +19,19 @@
     <Deterministic>true</Deterministic>
     <DebugType>none</DebugType>
     <DebugSymbols>false</DebugSymbols>
-    <MonoGameDll Condition="'$(MonoGameDll)' == ''">$(MSBuildThisFileDirectory)..\..\native\monogame-compat\out\MonoGame.Framework.dll</MonoGameDll>
+    <MonoGameDll Condition="'$(MonoGameDll)' == '' and Exists('$(MSBuildThisFileDirectory)..\..\native\monogame-compat\out\MonoGame.Framework.dll')">$(MSBuildThisFileDirectory)..\..\native\monogame-compat\out\MonoGame.Framework.dll</MonoGameDll>
   </PropertyGroup>
 
-  <Target Name="ValidateMonoGameReference" BeforeTargets="ResolveAssemblyReferences">
-    <Error Condition="!Exists('$(MonoGameDll)')"
-           Text="MonoGame.Framework.dll was not found at '$(MonoGameDll)'. Build the compat assembly (bash native/monogame-compat/build.sh) or pass -p:MonoGameDll=&lt;path&gt;." />
-  </Target>
-
-  <ItemGroup>
+  <ItemGroup Condition="'$(MonoGameDll)' != ''">
     <Reference Include="MonoGame.Framework">
       <HintPath>$(MonoGameDll)</HintPath>
       <Private>false</Private>
     </Reference>
+  </ItemGroup>
+
+  <!-- Fallback reference when the compat build output is not available (for example CI). -->
+  <ItemGroup Condition="'$(MonoGameDll)' == ''">
+    <ProjectReference Include="..\MonoGame.Framework.Reference\MonoGame.Framework.Reference.csproj" />
   </ItemGroup>
 
 </Project>

@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Build-time fallback reference for StardewMAPI.Nx.ModContent on machines/CI where the
+       native/monogame-compat/out/MonoGame.Framework.dll build artifact is not present.
+       Produces an assembly named MonoGame.Framework with the Color type used by the managed
+       PNG decoder. Local and AOT builds use the real compat MonoGame.Framework.dll when present. -->
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <AssemblyName>MonoGame.Framework</AssemblyName>
+    <RootNamespace>Microsoft.Xna.Framework</RootNamespace>
+    <IsPackable>false</IsPackable>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+  </PropertyGroup>
+
+</Project>

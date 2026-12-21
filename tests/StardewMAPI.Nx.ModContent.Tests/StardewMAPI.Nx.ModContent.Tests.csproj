@@ -11,7 +11,7 @@
     <RootNamespace>StardewMAPI.Nx.ModContent.Tests</RootNamespace>
     <AssemblyName>StardewMAPI.Nx.ModContent.Tests</AssemblyName>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
-    <MonoGameDll Condition="'$(MonoGameDll)' == ''">$(MSBuildThisFileDirectory)..\..\native\monogame-compat\out\MonoGame.Framework.dll</MonoGameDll>
+    <MonoGameDll Condition="'$(MonoGameDll)' == '' and Exists('$(MSBuildThisFileDirectory)..\..\native\monogame-compat\out\MonoGame.Framework.dll')">$(MSBuildThisFileDirectory)..\..\native\monogame-compat\out\MonoGame.Framework.dll</MonoGameDll>
   </PropertyGroup>
 
   <ItemGroup>
@@ -25,10 +25,17 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\StardewMAPI.Nx.ModContent\StardewMAPI.Nx.ModContent.csproj" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(MonoGameDll)' != ''">
     <Reference Include="MonoGame.Framework">
       <HintPath>$(MonoGameDll)</HintPath>
       <Private>true</Private>
     </Reference>
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(MonoGameDll)' == ''">
+    <ProjectReference Include="..\..\src\MonoGame.Framework.Reference\MonoGame.Framework.Reference.csproj" />
   </ItemGroup>
 
 </Project>
