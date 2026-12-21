@@ -439,7 +439,9 @@ public sealed class PatchApplierTests
         Assert.That(transpiler.Reason, Does.Contain("transpiler").IgnoreCase);
         Assert.That(transpiler.Reason, Does.Contain("not supported").IgnoreCase);
         Assert.That(transpiler.OutputAssemblyPath, Is.Null);
-        Assert.That(transpiler.ResolvedTargetMethod, Is.Null);
+        // The target signature is still resolved for the report/plan (so runtime lookup reports Unsupported,
+        // not NotPlanned), while the transpiler itself is never injected.
+        Assert.That(transpiler.ResolvedTargetMethod, Is.EqualTo("FixtureTarget.Calculator::Subtract(System.Int32,System.Int32)"));
         Assert.That(fixture.Report.Applied.Any(e => e.Patch.SourceType == "FixtureMod.SubtractTranspilerPatch"), Is.False);
 
         using var assembly = AssemblyDefinition.ReadAssembly(fixture.OutputAssemblyPath);

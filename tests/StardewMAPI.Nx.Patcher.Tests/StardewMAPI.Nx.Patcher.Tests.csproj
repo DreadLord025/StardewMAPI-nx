@@ -13,6 +13,7 @@
 
   <ItemGroup>
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.13.0" />
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
     <PackageReference Include="NUnit" Version="4.4.0" />
     <PackageReference Include="NUnit3TestAdapter" Version="6.0.1" />
     <PackageReference Include="Mono.Cecil" Version="0.11.6" />
@@ -23,6 +24,14 @@
     <ProjectReference Include="..\..\src\StardewMAPI.Nx.Patcher\Cli\StardewMAPI.Nx.Patcher.Cli.csproj" />
     <ProjectReference Include="Fixtures\FixtureTarget\FixtureTarget.csproj" />
     <ProjectReference Include="Fixtures\FixtureMod\FixtureMod.csproj" />
+    <ProjectReference Include="Fixtures\PlanContractTarget\PlanContractTarget.csproj" />
+    <ProjectReference Include="Fixtures\PlanContractMod\PlanContractMod.csproj" />
+  </ItemGroup>
+
+  <!-- Compile the real no-JIT SMAPI plan registry from the submodule so the tests load the
+       Patcher/Baking plan JSON exactly like EmbeddedEntry.Run does at runtime. -->
+  <ItemGroup>
+    <Compile Include="..\..\external\Switch-Smapi\upstream\SMAPI\src\SMAPI\Hosting\HarmonyPlanRegistry.cs" Link="Contract\HarmonyPlanRegistry.cs" />
   </ItemGroup>
 
   <!-- Fixture projects live under Fixtures\; they are built through the

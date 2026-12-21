@@ -9,11 +9,15 @@
 # The stage:
 #   1. discovers mod DLLs under <prepare>/mods (the manifest EntryDll of every
 #      assembly mod plus any other *.dll under non-content-pack mod folders);
-#   2. runs StardewMAPI.Nx.Patcher.Cli plan <mod dlls> to write
-#      <bake>/patch-plan.json (+ patch-plan-full.json), or uses --patch-plan;
+#   2. runs StardewMAPI.Nx.Patcher.Cli plan <mod dlls> --mods-dir <mods>
+#      to write <bake>/patch-plan.json (+ patch-plan-full.json), or uses --patch-plan;
 #   3. when the plan has at least one supported non-dynamic attribute patch
 #      (static prefix/postfix/finalizer, status != unsupported), copies the
-#      game managed set to <bake>/patched-game and runs Patcher apply over it;
+#      game managed set to <bake>/patched-game and runs Patcher apply over it
+#      (with --mods-dir; for a generated plan apply also rewrites
+#      patch-plan.json and patch-plan-full.json from its report, so the plan
+#      embedded in the baked catalog records applied patches with manifest
+#      UniqueID owners and reflection-style nested type names Outer+Inner);
 #      otherwise <bake>/patched-game is a passthrough copy (no Patcher apply);
 #   4. runs stardewmapi-nx-baking generate against the no-JIT SMAPI build to
 #      emit <bake>/catalog/{BakedModCatalog.g.cs,GeneratedApiProxies.g.cs,
@@ -49,12 +53,14 @@
 # Stardew Valley.dll's Program.Main.
 #
 # Outputs under <workdir>/build/bake/ (or --output-dir):
-#   patch-plan.json                    Patcher registry-shaped plan (or --patch-plan copy)
-#   patch-plan-full.json               full plan with unsupported dynamic calls (when generated)
+#   patch-plan.json                    Patcher registry-shaped plan (apply-derived from
+#                                      patch-application-report.json when Patcher apply ran on a
+#                                      generated plan; scan-only in plan-only mode; --patch-plan copy)
+#   patch-plan-full.json               full plan ({entries, dynamicCalls}) matching patch-plan.json (when generated)
 #   patcher-plan.log                   Patcher plan stdout/stderr (when run)
 #   patched-game/                      complete managed set (passthrough copy or with applied patches)
 #   patch-application-report.json      Patcher apply report (only when Patcher apply ran)
-#   patcher-apply.log                  Patcher apply stdout/stderr (only when Patcher apply ran)
+#   patcher-apply.log                  Patcher apply stdout/stderr, incl. the apply-derived plan export (only when Patcher apply ran)
 #   harmony-build.log                  dotnet build log of the 0Harmony facade (--build-harmony only)
 #   catalog/                           stardewmapi-nx-baking output (BakedModCatalog.g.cs,
 #                                      GeneratedApiProxies.g.cs, BakedModBootstrap.g.cs,
@@ -815,6 +821,7 @@ PLAN_UNSUPPORTED=0
 PLAN_SUPPORTED=0
 PLAN_TRANSPILERS=0
 PLAN_DYNAMIC=0
+PLAN_DERIVED_FROM_APPLY=0
 load_plan_stats() {
     local _key _val
     PLAN_ENTRIES=0
@@ -1434,20 +1441,22 @@ if (( DRY_RUN )); then
     if [[ "$PLAN_SOURCE" == "provided" ]]; then
         log "dry-run: would copy --patch-plan $PLAN_PROVIDED_PATH to $OUTPUT_DIR/patch-plan.json"
     elif (( PLAN_WILL_RUN )); then
-        _plan_cmd=("$DOTNET_BIN" "$RESOLVED_PATCHER" plan "${MOD_DLL_PATHS[@]}" --json "$OUTPUT_DIR/patch-plan.json" --full-json "$OUTPUT_DIR/patch-plan-full.json")
+        _plan_cmd=("$DOTNET_BIN" "$RESOLVED_PATCHER" plan "${MOD_DLL_PATHS[@]}" --mods-dir "$MODS_DIR" --json "$OUTPUT_DIR/patch-plan.json" --full-json "$OUTPUT_DIR/patch-plan-full.json")
         log "dry-run: would run Patcher plan:"
         print_cmd "${_plan_cmd[@]}"
     else
         log "dry-run: no mod DLLs; would write an empty patch plan to $OUTPUT_DIR/patch-plan.json"
     fi
     if [[ "$PLAN_SOURCE" == "provided" && "$PLAN_SUPPORTED" -gt 0 ]]; then
-        _apply_cmd=("$DOTNET_BIN" "$RESOLVED_PATCHER" apply --mod "${MOD_DLL_PATHS[@]}" --target-dir "$GAME_DIR" --output-dir "$OUTPUT_DIR/patched-game" --report "$OUTPUT_DIR/patch-application-report.json")
+        _apply_cmd=("$DOTNET_BIN" "$RESOLVED_PATCHER" apply --mod "${MOD_DLL_PATHS[@]}" --target-dir "$GAME_DIR" --output-dir "$OUTPUT_DIR/patched-game" --report "$OUTPUT_DIR/patch-application-report.json" --mods-dir "$MODS_DIR")
         log "dry-run: plan has $PLAN_SUPPORTED supported non-dynamic patch(es); would copy $GAME_DIR to $OUTPUT_DIR/patched-game then run:"
         print_cmd "${_apply_cmd[@]}"
+        log "dry-run: the provided patch plan would be kept as-is (apply outcomes are recorded in patch-application-report.json)"
     elif (( PLAN_WILL_RUN )); then
         log "dry-run: after the generated plan, if it has >=1 supported non-dynamic patch(es) would copy $GAME_DIR to $OUTPUT_DIR/patched-game and run:"
-        print_cmd "$DOTNET_BIN" "$RESOLVED_PATCHER" apply --mod "${MOD_DLL_PATHS[@]}" --target-dir "$GAME_DIR" --output-dir "$OUTPUT_DIR/patched-game" --report "$OUTPUT_DIR/patch-application-report.json"
-        log "dry-run: otherwise would copy $GAME_DIR to $OUTPUT_DIR/patched-game (passthrough, no Patcher apply)"
+        print_cmd "$DOTNET_BIN" "$RESOLVED_PATCHER" apply --mod "${MOD_DLL_PATHS[@]}" --target-dir "$GAME_DIR" --output-dir "$OUTPUT_DIR/patched-game" --report "$OUTPUT_DIR/patch-application-report.json" --mods-dir "$MODS_DIR" --plan-out "$OUTPUT_DIR/patch-plan.json" --full-plan-out "$OUTPUT_DIR/patch-plan-full.json"
+        log "dry-run: the apply-derived plan (applied statuses, manifest UniqueID owners, Outer+Inner type names) would replace the scan-only patch-plan.json before baking"
+        log "dry-run: otherwise would copy $GAME_DIR to $OUTPUT_DIR/patched-game (passthrough, no Patcher apply; scan-only plan stays skipped)"
     else
         log "dry-run: would copy $GAME_DIR to $OUTPUT_DIR/patched-game (passthrough, no applicable patches)"
     fi
@@ -1547,6 +1556,7 @@ elif (( PLAN_WILL_RUN )); then
     plan_cmd=(
         "$DOTNET_BIN" "$RESOLVED_PATCHER" plan
         "${MOD_DLL_PATHS[@]}"
+        --mods-dir "$MODS_DIR"
         --json "$OUTPUT_DIR/patch-plan.json"
         --full-json "$OUTPUT_DIR/patch-plan-full.json"
     )
@@ -1611,13 +1621,18 @@ cp -a "$GAME_DIR/." "$PATCHED_GAME_DIR/"
 if (( PLAN_SUPPORTED > 0 )); then
     resolve_patcher_or_exit "apply"
     APPLIER_RAN=1
+    _plan_supported_before_apply="$PLAN_SUPPORTED"
     apply_cmd=(
         "$DOTNET_BIN" "$RESOLVED_PATCHER" apply
         --mod "${MOD_DLL_PATHS[@]}"
         --target-dir "$GAME_DIR"
         --output-dir "$PATCHED_GAME_DIR"
         --report "$OUTPUT_DIR/patch-application-report.json"
+        --mods-dir "$MODS_DIR"
     )
+    if [[ "$PLAN_SOURCE" == "generated" ]]; then
+        apply_cmd+=(--plan-out "$OUTPUT_DIR/patch-plan.json" --full-plan-out "$OUTPUT_DIR/patch-plan-full.json")
+    fi
     log "Patch plan has $PLAN_SUPPORTED supported non-dynamic patch(es); running Patcher apply..."
     set +e
     DOTNET_NOLOGO=1 DOTNET_CLI_TELEMETRY_OPTOUT=1 "${apply_cmd[@]}" 2>&1 | tee "$OUTPUT_DIR/patcher-apply.log"
@@ -1633,7 +1648,7 @@ if (( PLAN_SUPPORTED > 0 )); then
     fi
     validate_json_file "$OUTPUT_DIR/patch-application-report.json" "patch-application-report.json"
     APPLY_MODE="applied"
-    APPLY_REASON="plan has $PLAN_SUPPORTED supported non-dynamic attribute patch(es); Patcher apply run on a copy of the game managed set"
+    APPLY_REASON="plan has $_plan_supported_before_apply supported non-dynamic attribute patch(es); Patcher apply run on a copy of the game managed set"
     APPLY_APPLIED=0
     APPLY_SKIPPED=0
     APPLY_UNSUPPORTED=0
@@ -1663,6 +1678,26 @@ if (( PLAN_SUPPORTED > 0 )); then
         fi
     done
     log "Patcher apply: applied=$APPLY_APPLIED skipped=$APPLY_SKIPPED unsupported=$APPLY_UNSUPPORTED dynamic=$APPLY_DYNAMIC written=${#APPLY_WRITTEN_NAMES[@]} patchedGameDiffers=$PATCHED_GAME_DIFFERS"
+    if [[ "$PLAN_SOURCE" == "generated" ]]; then
+        # Patcher apply rewrote patch-plan.json / patch-plan-full.json from its report
+        # (--plan-out / --full-plan-out): applied patches, resolved targets, owner IDs from
+        # --mods-dir. Reload the counts so bake.json and logs describe the embedded plan.
+        if [[ ! -f "$OUTPUT_DIR/patch-plan.json" || ! -f "$OUTPUT_DIR/patch-plan-full.json" ]]; then
+            error "Patcher apply ran on a generated plan but did not write the apply-derived patch-plan.json / patch-plan-full.json (log: $OUTPUT_DIR/patcher-apply.log)"
+            exit 1
+        fi
+        validate_json_file "$OUTPUT_DIR/patch-plan.json" "apply-derived patch-plan.json"
+        validate_json_file "$OUTPUT_DIR/patch-plan-full.json" "apply-derived patch-plan-full.json"
+        PLAN_FULL_REL="patch-plan-full.json"
+        if ! _stats="$(plan_stats_from_stdin < "$OUTPUT_DIR/patch-plan-full.json")"; then
+            die "invalid apply-derived patch-plan-full.json written by Patcher apply"
+        fi
+        load_plan_stats "$_stats"
+        PLAN_DERIVED_FROM_APPLY=1
+        log "Patch plan re-derived from apply report: entries=$PLAN_ENTRIES applied=$PLAN_APPLIED skipped=$PLAN_SKIPPED unsupported=$PLAN_UNSUPPORTED supportedNonDynamic=$PLAN_SUPPORTED transpilers=$PLAN_TRANSPILERS dynamic=$PLAN_DYNAMIC"
+    else
+        log "Provided patch plan kept as-is (apply outcomes are recorded in patch-application-report.json)"
+    fi
 else
     APPLY_REASON="plan has 0 supported non-dynamic patches (entries=$PLAN_ENTRIES applied=$PLAN_APPLIED skipped=$PLAN_SKIPPED unsupported=$PLAN_UNSUPPORTED dynamic=$PLAN_DYNAMIC); passthrough copy"
     log "Patch application passthrough: $APPLY_REASON"
@@ -2102,6 +2137,7 @@ export BAKE_DOTNET="$DOTNET_BIN"
 export BAKE_BAKING_CLI="$RESOLVED_BAKING_CLI"
 export BAKE_PATCHER_CLI="${RESOLVED_PATCHER:-}"
 export BAKE_PLAN_SOURCE="$PLAN_SOURCE"
+export BAKE_PLAN_DERIVED_FROM_APPLY="$PLAN_DERIVED_FROM_APPLY"
 export BAKE_PLAN_PROVIDED_PATH="$PLAN_PROVIDED_PATH"
 export BAKE_PLAN_FULL="$PLAN_FULL_REL"
 export BAKE_PLAN_LOG="$PATCHER_PLAN_LOG"
@@ -2294,6 +2330,7 @@ mod_dll_count = len(discovery.get("dlls") or [])
 # patcher plan
 plan = {
     "source": env("BAKE_PLAN_SOURCE"),
+    "derivedFromApply": env("BAKE_PLAN_DERIVED_FROM_APPLY") == "1",
     "path": "patch-plan.json",
     "providedPath": opt(env("BAKE_PLAN_PROVIDED_PATH")),
     "fullPath": opt(env("BAKE_PLAN_FULL")),
@@ -2317,7 +2354,10 @@ patch_application = {
     "reason": env("BAKE_APPLY_REASON"),
     "ran": env("BAKE_APPLY_RAN") == "1",
     "applicablePatches": as_int(env("BAKE_PLAN_SUPPORTED")),
-    "command": "StardewMAPI.Nx.Patcher.Cli apply --mod <mod dlls> --target-dir <game-dir> --output-dir <output-dir>/patched-game --report <output-dir>/patch-application-report.json" if env("BAKE_APPLY_RAN") == "1" else None,
+    "command": (
+        "StardewMAPI.Nx.Patcher.Cli apply --mod <mod dlls> --target-dir <game-dir> --output-dir <output-dir>/patched-game --report <output-dir>/patch-application-report.json --mods-dir <mods-dir>"
+        + (" --plan-out <output-dir>/patch-plan.json --full-plan-out <output-dir>/patch-plan-full.json" if env("BAKE_PLAN_DERIVED_FROM_APPLY") == "1" else "")
+    ) if env("BAKE_APPLY_RAN") == "1" else None,
     "targetDir": game_dir,
     "outputDir": "patched-game",
     "report": "patch-application-report.json" if os.path.isfile(os.path.join(out_dir, "patch-application-report.json")) else None,
@@ -2577,6 +2617,9 @@ notes = [
     "BakedMods.dll is an executable bootstrap (OutputType Exe): its entry point BakedModBootstrap.Main calls StardewMAPI.Nx.Host.SwitchHostBootstrap.Run, which builds the Switch IPlatformHost (sdmc:/stardew, Content, smapi-internal, home/.local/share/StardewValley, logs, Mods, Saves; WriteToConsole=false, LogSink=console) and calls StardewModdingAPI.Hosting.EmbeddedEntry.Run(host, catalog). Link with DEFAULT_ASSEMBLY=%s so mono_jit_exec runs the bootstrap instead of Stardew Valley.dll's Program.Main." % (env("BAKE_BOOTSTRAP_DEFAULT_ASSEMBLY") or "/BakedMods.dll"),
     "smapi-internal/ holds SMAPI's internal files (config.json, metadata.json, blacklist.json, i18n/*.json) to copy to /stardew/smapi-internal (sdmc:/stardew/smapi-internal on the SD card; an NSP embeds them at romfs:/smapi-internal and the launcher mirrors them to SD); without config.json SMAPI uses SConfig.CreateNoJitDefaults(), and without i18n/ SMAPI logs a core-translation warning at startup.",
     "Patcher plan/apply covers static attribute prefix/postfix/finalizer patches only; dynamic Harmony calls, transpilers and unsupported patch shapes stay recorded in patch-plan.json as skipped/unsupported.",
+    ("patch-plan.json was re-derived from patch-application-report.json after Patcher apply: applied entries carry status applied, owner = mod manifest UniqueID and reflection-style type names (Outer+Inner), so the embedded HarmonyPlanRegistry reports AlreadyApplied for them." if env("BAKE_PLAN_DERIVED_FROM_APPLY") == "1" else
+     ("patch-plan.json is scan-only (Patcher apply did not run for a generated plan): its entries stay skipped, so the embedded HarmonyPlanRegistry reports Skipped/NotPlanned rather than AlreadyApplied." if env("BAKE_PLAN_SOURCE") == "generated" else
+      ("patch-plan.json is the provided --patch-plan copy; Patcher apply outcomes are recorded only in patch-application-report.json." if env("BAKE_PLAN_SOURCE") == "provided" else "patch-plan.json is the empty plan (no mod DLLs discovered)."))),
     "aot-inputs/ holds the extra managed assemblies for scripts/stage_aot.sh --extra-assemblies-dir (BakedMods.dll with the baked catalog and executable bootstrap, no-JIT SMAPI + runtime dependency closure, 0Harmony facade when available and the managed mod DLLs); game assemblies are not copied (aotGameDir provides them).",
     "Mod data files (manifest.json, assets/, i18n/) are not copied by this stage; BakedModCatalog DirectoryPath values point at host POSIX paths (default /stardew/Mods/<folder>, i.e. sdmc:/stardew/Mods/<folder> on the SD card) that packaging must populate.",
 ]
@@ -2671,7 +2714,7 @@ validate_json_file "$OUTPUT_DIR/bake.json" "bake.json"
 
 log "Bake stage complete: $OUTPUT_DIR"
 log "mods: $MOD_COUNT ($ASSEMBLY_MOD_COUNT assembly, $CONTENT_PACK_COUNT content packs), mod DLLs: $MOD_DLL_COUNT"
-log "patch plan: source=$PLAN_SOURCE entries=$PLAN_ENTRIES applied=$PLAN_APPLIED skipped=$PLAN_SKIPPED unsupported=$PLAN_UNSUPPORTED supportedNonDynamic=$PLAN_SUPPORTED dynamic=$PLAN_DYNAMIC"
+log "patch plan: source=$PLAN_SOURCE derivedFromApply=$PLAN_DERIVED_FROM_APPLY entries=$PLAN_ENTRIES applied=$PLAN_APPLIED skipped=$PLAN_SKIPPED unsupported=$PLAN_UNSUPPORTED supportedNonDynamic=$PLAN_SUPPORTED dynamic=$PLAN_DYNAMIC"
 log "patch application: mode=$APPLY_MODE ran=$APPLIER_RAN patchedGameDiffers=$PATCHED_GAME_DIFFERS aotGameDir=$AOT_GAME_DIR"
 log "baking: mode=$BAKING_MODE catalog=$CATALOG_DIR${BAKED_MODS_REL:+ assembly=$BAKED_MODS_REL}"
 log "bootstrap: entry=${BOOTSTRAP_ENTRY_TYPE:-BakedModBootstrap}::${BOOTSTRAP_ENTRY_POINT:-Main} default_assembly=$BOOTSTRAP_DEFAULT_ASSEMBLY"

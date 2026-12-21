@@ -223,6 +223,13 @@ internal static class HarmonyPlanValidator
             && number is >= 0 and <= 2;
     }
 
+    /// <summary>
+    /// Writes the entries array with canonical type names: Mono.Cecil formats nested types with
+    /// <c>/</c> (<c>Ns.Outer/Inner</c>) while the no-JIT 0Harmony facade formats reflection names
+    /// with <c>+</c> (<c>Ns.Outer+Inner</c>), so plan <c>target</c>, <c>patchMethod</c>,
+    /// <c>targetType</c> and <c>targetParameters</c> values are normalized to the reflection form.
+    /// Other fields (including unknown diagnostic fields) are copied verbatim.
+    /// </summary>
     private static string Normalize(JsonElement entries)
     {
         using var stream = new MemoryStream();
@@ -234,12 +241,62 @@ internal static class HarmonyPlanValidator
         {
             writer.WriteStartArray();
             foreach (JsonElement entry in entries.EnumerateArray())
-                entry.WriteTo(writer);
+                WriteCanonicalEntry(writer, entry);
             writer.WriteEndArray();
         }
 
         return Encoding.UTF8.GetString(stream.ToArray()).Replace("\r\n", "\n", StringComparison.Ordinal);
     }
+
+    private static void WriteCanonicalEntry(Utf8JsonWriter writer, JsonElement entry)
+    {
+        if (entry.ValueKind != JsonValueKind.Object)
+        {
+            entry.WriteTo(writer);
+            return;
+        }
+
+        writer.WriteStartObject();
+        foreach (JsonProperty property in entry.EnumerateObject())
+        {
+            writer.WritePropertyName(property.Name);
+            JsonElement value = property.Value;
+            if (IsTypeNameField(property.Name))
+            {
+                if (value.ValueKind == JsonValueKind.String)
+                    writer.WriteStringValue(CanonicalizeName(value.GetString()));
+                else
+                    value.WriteTo(writer);
+            }
+            else if (property.Name.Equals("targetParameters", StringComparison.OrdinalIgnoreCase) && value.ValueKind == JsonValueKind.Array)
+            {
+                writer.WriteStartArray();
+                foreach (JsonElement parameter in value.EnumerateArray())
+                {
+                    if (parameter.ValueKind == JsonValueKind.String)
+                        writer.WriteStringValue(CanonicalizeName(parameter.GetString()));
+                    else
+                        parameter.WriteTo(writer);
+                }
+
+                writer.WriteEndArray();
+            }
+            else
+            {
+                value.WriteTo(writer);
+            }
+        }
+
+        writer.WriteEndObject();
+    }
+
+    private static bool IsTypeNameField(string name) =>
+        name.Equals("target", StringComparison.OrdinalIgnoreCase)
+        || name.Equals("patchMethod", StringComparison.OrdinalIgnoreCase)
+        || name.Equals("targetType", StringComparison.OrdinalIgnoreCase);
+
+    private static string CanonicalizeName(string? value) =>
+        value is null ? "" : value.Replace('/', '+');
 
     private static bool TryGetPropertyIgnoreCase(JsonElement obj, string name, out JsonElement value)
     {

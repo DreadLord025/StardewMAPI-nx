@@ -4,6 +4,11 @@ namespace StardewMAPI.Nx.Patcher;
 /// Converts scanner results or patch application reports into the offline Harmony
 /// patch plan shape consumed by SMAPI no-JIT <c>HarmonyPlanRegistry</c>.
 /// </summary>
+/// <remarks>
+/// Entries and dynamic calls are emitted in a deterministic order (owner, patch method,
+/// kind, target) independent of report grouping, so a scan-only plan and an apply-derived
+/// plan of the same mods differ only in the fields the applier resolves.
+/// </remarks>
 public static class HarmonyPlanBuilder
 {
     /// <summary>
@@ -15,8 +20,8 @@ public static class HarmonyPlanBuilder
     /// </summary>
     /// <param name="scan">Scan results produced by <see cref="HarmonyScanner"/>.</param>
     /// <param name="modIdResolver">
-    /// Optional mapping from source assembly simple name to mod manifest UniqueID;
-    /// when omitted (or returning null/blank) the assembly name is used.
+    /// Optional mapping from source assembly simple name to mod manifest UniqueID
+    /// (Harmony owner ID); when omitted (or returning null/blank) the assembly name is used.
     /// </param>
     public static HarmonyPatchPlan FromScan(PatchScanResult scan, Func<string, string>? modIdResolver = null)
     {
@@ -38,6 +43,8 @@ public static class HarmonyPlanBuilder
             }
         }
 
+        SortEntries(entries);
+        SortDynamicCalls(dynamicCalls);
         return new HarmonyPatchPlan
         {
             Entries = entries,
@@ -52,14 +59,14 @@ public static class HarmonyPlanBuilder
     /// </summary>
     /// <param name="report">Report produced by <see cref="PatchApplier.Apply"/>.</param>
     /// <param name="modIdResolver">
-    /// Optional mapping from source assembly simple name to mod manifest UniqueID;
-    /// when omitted (or returning null/blank) the assembly name is used.
+    /// Optional mapping from source assembly simple name to mod manifest UniqueID
+    /// (Harmony owner ID); when omitted (or returning null/blank) the assembly name is used.
     /// </param>
     public static HarmonyPatchPlan FromReport(PatchApplicationReport report, Func<string, string>? modIdResolver = null)
     {
         ArgumentNullException.ThrowIfNull(report);
 
-        var entries = new List<HarmonyPatchPlanEntry>();
+        var entries = new List<HarmonyPatchPlanEntry>(report.Applied.Count + report.Skipped.Count + report.Unsupported.Count);
         foreach (var entry in report.Applied)
         {
             entries.Add(BuildEntry(entry.Patch, HarmonyPlanPatchStatus.Applied, reason: null, entry.ResolvedTargetMethod, modIdResolver));
@@ -79,6 +86,8 @@ public static class HarmonyPlanBuilder
             .Select(call => ToDynamicCall(call, modIdResolver))
             .ToList();
 
+        SortEntries(entries);
+        SortDynamicCalls(dynamicCalls);
         return new HarmonyPatchPlan
         {
             Entries = entries,
@@ -116,18 +125,18 @@ public static class HarmonyPlanBuilder
         {
             ModId = modId,
             Owner = modId,
-            Target = resolvedTarget ?? FormatScanTarget(info),
+            Target = HarmonyTypeNames.NormalizeTarget(resolvedTarget ?? FormatScanTarget(info)),
             TargetAssembly = info.TargetAssembly,
             Kind = MapKind(info.PatchKind),
-            PatchMethod = $"{info.SourceType}:{info.SourceMethod}",
+            PatchMethod = HarmonyTypeNames.NormalizePatchMethod($"{info.SourceType}:{info.SourceMethod}"),
             Priority = info.Priority,
             Category = info.Category,
             Discovery = "attribute",
             Status = status,
             Reason = string.IsNullOrWhiteSpace(reason) ? null : reason,
-            TargetType = info.TargetTypeName,
+            TargetType = info.TargetTypeName is null ? null : HarmonyTypeNames.NormalizeTypeName(info.TargetTypeName),
             TargetMethod = FormatTargetMethodName(info),
-            TargetParameters = [.. info.TargetParameterTypes],
+            TargetParameters = info.TargetParameterTypes.Select(HarmonyTypeNames.NormalizeTypeName).ToList(),
             Arguments = [.. info.ParameterNames],
         };
     }
@@ -135,10 +144,10 @@ public static class HarmonyPlanBuilder
     private static HarmonyPlanDynamicCall ToDynamicCall(HarmonyDynamicCallInfo call, Func<string, string>? modIdResolver) => new()
     {
         ModId = ResolveModId(call.SourceAssembly, modIdResolver),
-        SourceType = call.SourceType,
+        SourceType = HarmonyTypeNames.NormalizeTypeName(call.SourceType),
         SourceMethod = call.SourceMethod,
         Api = call.Api,
-        TargetHint = call.TargetHint,
+        TargetHint = call.TargetHint is null ? null : HarmonyTypeNames.NormalizeTypeName(call.TargetHint),
         Status = HarmonyPlanPatchStatus.Unsupported,
         Reason = call.Reason,
     };
@@ -155,6 +164,76 @@ public static class HarmonyPlanBuilder
         }
 
         return sourceAssembly;
+    }
+
+    private static void SortEntries(List<HarmonyPatchPlanEntry> entries)
+    {
+        entries.Sort(static (left, right) =>
+        {
+            int comparison = string.CompareOrdinal(left.ModId, right.ModId);
+            if (comparison != 0)
+            {
+                return comparison;
+            }
+
+            comparison = string.CompareOrdinal(left.Owner, right.Owner);
+            if (comparison != 0)
+            {
+                return comparison;
+            }
+
+            comparison = string.CompareOrdinal(left.PatchMethod, right.PatchMethod);
+            if (comparison != 0)
+            {
+                return comparison;
+            }
+
+            comparison = left.Kind.CompareTo(right.Kind);
+            if (comparison != 0)
+            {
+                return comparison;
+            }
+
+            comparison = string.CompareOrdinal(left.Target, right.Target);
+            if (comparison != 0)
+            {
+                return comparison;
+            }
+
+            return left.Status.CompareTo(right.Status);
+        });
+    }
+
+    private static void SortDynamicCalls(List<HarmonyPlanDynamicCall> dynamicCalls)
+    {
+        dynamicCalls.Sort(static (left, right) =>
+        {
+            int comparison = string.CompareOrdinal(left.ModId, right.ModId);
+            if (comparison != 0)
+            {
+                return comparison;
+            }
+
+            comparison = string.CompareOrdinal(left.SourceType, right.SourceType);
+            if (comparison != 0)
+            {
+                return comparison;
+            }
+
+            comparison = string.CompareOrdinal(left.SourceMethod, right.SourceMethod);
+            if (comparison != 0)
+            {
+                return comparison;
+            }
+
+            comparison = string.CompareOrdinal(left.Api, right.Api);
+            if (comparison != 0)
+            {
+                return comparison;
+            }
+
+            return string.CompareOrdinal(left.TargetHint, right.TargetHint);
+        });
     }
 
     private static HarmonyPlanPatchKind MapKind(PatchKind kind) => kind switch
@@ -175,6 +254,10 @@ public static class HarmonyPlanBuilder
         _ => info.TargetMethodName ?? info.SourceMethod,
     };
 
-    private static string FormatScanTarget(HarmonyPatchInfo info) =>
-        $"{info.TargetTypeName ?? ""}::{FormatTargetMethodName(info)}({string.Join(",", info.TargetParameterTypes)})";
+    private static string FormatScanTarget(HarmonyPatchInfo info)
+    {
+        var typeName = HarmonyTypeNames.NormalizeTypeName(info.TargetTypeName ?? "");
+        var parameters = string.Join(",", info.TargetParameterTypes.Select(HarmonyTypeNames.NormalizeTypeName));
+        return $"{typeName}::{FormatTargetMethodName(info)}({parameters})";
+    }
 }

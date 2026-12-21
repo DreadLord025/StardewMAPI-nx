@@ -6,6 +6,117 @@ namespace StardewMAPI.Nx.Baking.Tests;
 public sealed class HarmonyPlanTests
 {
     [Fact]
+    public void Generate_WithCecilNestedTypeNames_CanonicalizesPlanAndEmbeddedJsonForRuntimeLookup()
+    {
+        using var temp = new TempDirectory("plan-nested");
+        ModsRootFixture fixture = BakingTestData.CreateModsRoot(temp);
+        string planJson = """
+            [
+              {
+                "modId": "Author.Nested",
+                "owner": "Author.Nested",
+                "target": "StardewValley.Event/DefaultCommands::DoThing(System.Int32,StardewValley.Event/Inner)",
+                "targetAssembly": "Stardew Valley",
+                "kind": "prefix",
+                "patchMethod": "Author.Nested.Patches/Container:Prefix",
+                "priority": 400,
+                "before": [],
+                "after": [],
+                "category": "fixture",
+                "discovery": "attribute",
+                "status": "applied",
+                "targetType": "StardewValley.Event/DefaultCommands",
+                "targetMethod": "DoThing",
+                "targetParameters": [ "System.Int32", "StardewValley.Event/Inner" ],
+                "arguments": [ "__instance" ]
+              },
+              {
+                "modId": "Author.Nested",
+                "owner": "Author.Nested",
+                "target": "StardewValley.Event+DefaultCommands::DoThing(System.Int32,StardewValley.Event+Inner)",
+                "targetAssembly": "Stardew Valley",
+                "kind": "postfix",
+                "patchMethod": "Author.Nested.Patches+Other:Postfix",
+                "priority": 400,
+                "before": [],
+                "after": [],
+                "discovery": "attribute",
+                "status": "applied"
+              }
+            ]
+            """;
+        string planPath = temp.CreateFile("input/patch-plan.json", planJson);
+        string output = temp.PathOf("out");
+
+        BakingResult result = BakedCatalogBuilder.Generate(new BakingOptions
+        {
+            ModRoots = [fixture.ModsRoot],
+            OutputDirectory = output,
+            SmapiAssemblyPath = BakingTestData.StubSmapiPath,
+            PatchPlanPath = planPath,
+        });
+
+        Assert.True(result.Success, string.Join("\n", result.Diagnostics));
+        Assert.Equal(2, result.Manifest!.PatchPlanEntryCount);
+
+        // Copied plan and embedded JSON: Cecil '/' nested separators are canonicalized to reflection '+'.
+        string copiedPlan = File.ReadAllText(result.PatchPlanPath!);
+        Assert.DoesNotContain("/", copiedPlan);
+        Assert.DoesNotContain("Event/DefaultCommands", copiedPlan);
+        Assert.DoesNotContain("Patches/Container", copiedPlan);
+        using (JsonDocument document = JsonDocument.Parse(copiedPlan))
+        {
+            JsonElement first = document.RootElement[0];
+            Assert.Equal("StardewValley.Event+DefaultCommands::DoThing(System.Int32,StardewValley.Event+Inner)", first.GetProperty("target").GetString());
+            Assert.Equal("Author.Nested.Patches+Container:Prefix", first.GetProperty("patchMethod").GetString());
+            Assert.Equal("StardewValley.Event+DefaultCommands", first.GetProperty("targetType").GetString());
+            Assert.Equal(
+                new[] { "System.Int32", "StardewValley.Event+Inner" },
+                first.GetProperty("targetParameters").EnumerateArray().Select(item => item.GetString()).ToArray());
+            // Other fields (including unknown diagnostic fields) are preserved.
+            Assert.Equal("Author.Nested", first.GetProperty("owner").GetString());
+            Assert.Equal("applied", first.GetProperty("status").GetString());
+            Assert.Equal("fixture", first.GetProperty("category").GetString());
+            Assert.Equal("__instance", first.GetProperty("arguments")[0].GetString());
+
+            // Entries already in reflection format are unchanged (idempotent).
+            JsonElement second = document.RootElement[1];
+            Assert.Equal("StardewValley.Event+DefaultCommands::DoThing(System.Int32,StardewValley.Event+Inner)", second.GetProperty("target").GetString());
+            Assert.Equal("Author.Nested.Patches+Other:Postfix", second.GetProperty("patchMethod").GetString());
+        }
+
+        // The generated catalog source embeds the canonicalized plan; extract the verbatim literal
+        // (what IBakedHarmonyPlanProvider.HarmonyPlanJson returns at runtime and what
+        // EmbeddedEntry.Run passes to HarmonyPlanRegistry.LoadFromJson).
+        string source = File.ReadAllText(result.CatalogSourcePath!);
+        Assert.DoesNotContain("Event/DefaultCommands", source);
+        Assert.Contains("StardewValley.Event+DefaultCommands::DoThing(System.Int32,StardewValley.Event+Inner)", source);
+        const string marker = "public string HarmonyPlanJson => @\"";
+        int start = source.IndexOf(marker, StringComparison.Ordinal);
+        Assert.True(start >= 0, "HarmonyPlanJson literal not found in generated catalog source.");
+        start += marker.Length;
+        int end = source.IndexOf("\";\n", start, StringComparison.Ordinal);
+        Assert.True(end > start, "Unterminated HarmonyPlanJson literal.");
+        string embedded = source[start..end].Replace("\"\"", "\"", StringComparison.Ordinal);
+        // BakedCatalogBuilder writes PatchPlanJson + "\n" to patch-plan.json and embeds PatchPlanJson verbatim.
+        Assert.EndsWith("\n", copiedPlan);
+        Assert.Equal(copiedPlan[..^1], embedded);
+
+        // The embedded JSON is the registry-shaped array (entries only, reflection-form type names) that
+        // HarmonyPlanRegistry.LoadFromJson indexes by (EffectiveOwner, Target, Kind); see
+        // Patcher.Tests.PlanContractTests for the runtime lookup assertions against the real registry.
+        using (JsonDocument embeddedDocument = JsonDocument.Parse(embedded))
+        {
+            Assert.Equal(JsonValueKind.Array, embeddedDocument.RootElement.ValueKind);
+            Assert.Equal(2, embeddedDocument.RootElement.GetArrayLength());
+            Assert.Equal(
+                "StardewValley.Event+DefaultCommands::DoThing(System.Int32,StardewValley.Event+Inner)",
+                embeddedDocument.RootElement[0].GetProperty("target").GetString());
+            Assert.Equal("Author.Nested.Patches+Container:Prefix", embeddedDocument.RootElement[0].GetProperty("patchMethod").GetString());
+        }
+    }
+
+    [Fact]
     public void Generate_WithPascalCaseArrayPlan_CopiesNormalizesAndEmbedsPlan()
     {
         using var temp = new TempDirectory("plan-array");

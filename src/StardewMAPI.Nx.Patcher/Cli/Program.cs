@@ -6,8 +6,9 @@ namespace StardewMAPI.Nx.Patcher.Cli;
 /// Command line front-end for the offline Harmony patch scanner/applier prototype.
 /// <code>
 /// scan &lt;mod.dll...&gt; [--json &lt;out.json&gt;]
-/// plan &lt;mod.dll...&gt; [--json &lt;out.json&gt;] [--full-json &lt;out.json&gt;]
+/// plan &lt;mod.dll...&gt; [--json &lt;out.json&gt;] [--full-json &lt;out.json&gt;] [--mods-dir &lt;dir&gt;]
 /// apply --mod &lt;dll...&gt; --target-dir &lt;dir&gt; --output-dir &lt;dir&gt; [--report &lt;out.json&gt;]
+///       [--mods-dir &lt;dir&gt;] [--plan-out &lt;out.json&gt;] [--full-plan-out &lt;out.json&gt;]
 /// </code>
 /// </summary>
 public static class Program
@@ -57,7 +58,7 @@ public static class Program
             string arg = args[i];
             if (arg is "--json" or "-o")
             {
-                if (i + 1 >= args.Length)
+                if (i + 1 >= args.Length || args[i + 1].StartsWith('-'))
                 {
                     return UsageError($"{arg} requires an output path.");
                 }
@@ -110,6 +111,7 @@ public static class Program
         var modPaths = new List<string>();
         string? jsonPath = null;
         string? fullJsonPath = null;
+        string? modsDir = null;
 
         for (int i = 0; i < args.Length; i++)
         {
@@ -140,6 +142,19 @@ public static class Program
             {
                 fullJsonPath = arg["--full-json=".Length..];
             }
+            else if (arg == "--mods-dir")
+            {
+                if (!TryReadOptionValue(args, ref i, arg, out string? value))
+                {
+                    return ExitUsage;
+                }
+
+                modsDir = value;
+            }
+            else if (arg.StartsWith("--mods-dir=", StringComparison.Ordinal))
+            {
+                modsDir = arg["--mods-dir=".Length..];
+            }
             else if (arg.StartsWith('-'))
             {
                 return UsageError($"Unknown option '{arg}' for plan.");
@@ -165,9 +180,15 @@ public static class Program
             return UsageError("--full-json requires a non-empty path.");
         }
 
+        if (modsDir is not null && string.IsNullOrWhiteSpace(modsDir))
+        {
+            return UsageError("--mods-dir requires a non-empty directory.");
+        }
+
+        var resolver = modsDir is null ? null : ModOwnerResolver.FromModsDirectory(modsDir);
         var scanner = new HarmonyScanner();
         var scan = scanner.Scan(modPaths);
-        var plan = HarmonyPlanBuilder.FromScan(scan);
+        var plan = HarmonyPlanBuilder.FromScan(scan, resolver?.AsModIdResolver());
 
         if (jsonPath is null)
         {
@@ -177,6 +198,7 @@ public static class Program
         {
             HarmonyPlanJson.WriteRegistryFile(jsonPath, plan);
             Console.WriteLine($"Planned {plan.Entries.Count} attribute patch(es) (applied: {plan.Entries.Count(e => e.Status == HarmonyPlanPatchStatus.Applied)}, skipped: {plan.Entries.Count(e => e.Status == HarmonyPlanPatchStatus.Skipped)}, unsupported: {plan.Entries.Count(e => e.Status == HarmonyPlanPatchStatus.Unsupported)}), {plan.DynamicCalls.Count} dynamic Harmony call(s) (unsupported/not planned).");
+            WriteOwnerSummary(resolver);
             Console.WriteLine($"Plan JSON: {Path.GetFullPath(jsonPath)}");
         }
 
@@ -195,6 +217,9 @@ public static class Program
         var targetDirectories = new List<string>();
         string? outputDirectory = null;
         string? reportPath = null;
+        string? modsDir = null;
+        string? planOutPath = null;
+        string? fullPlanOutPath = null;
 
         for (int i = 0; i < args.Length; i++)
         {
@@ -261,6 +286,45 @@ public static class Program
             {
                 reportPath = arg["--report=".Length..];
             }
+            else if (arg == "--mods-dir")
+            {
+                if (!TryReadOptionValue(args, ref i, arg, out string? value))
+                {
+                    return ExitUsage;
+                }
+
+                modsDir = value;
+            }
+            else if (arg.StartsWith("--mods-dir=", StringComparison.Ordinal))
+            {
+                modsDir = arg["--mods-dir=".Length..];
+            }
+            else if (arg == "--plan-out")
+            {
+                if (!TryReadOptionValue(args, ref i, arg, out string? value))
+                {
+                    return ExitUsage;
+                }
+
+                planOutPath = value;
+            }
+            else if (arg.StartsWith("--plan-out=", StringComparison.Ordinal))
+            {
+                planOutPath = arg["--plan-out=".Length..];
+            }
+            else if (arg == "--full-plan-out")
+            {
+                if (!TryReadOptionValue(args, ref i, arg, out string? value))
+                {
+                    return ExitUsage;
+                }
+
+                fullPlanOutPath = value;
+            }
+            else if (arg.StartsWith("--full-plan-out=", StringComparison.Ordinal))
+            {
+                fullPlanOutPath = arg["--full-plan-out=".Length..];
+            }
             else
             {
                 return UsageError($"Unknown option or unexpected argument '{arg}' for apply.");
@@ -282,6 +346,21 @@ public static class Program
             return UsageError("apply requires --output-dir.");
         }
 
+        if (modsDir is not null && string.IsNullOrWhiteSpace(modsDir))
+        {
+            return UsageError("--mods-dir requires a non-empty directory.");
+        }
+
+        if (planOutPath is not null && string.IsNullOrWhiteSpace(planOutPath))
+        {
+            return UsageError("--plan-out requires a non-empty path.");
+        }
+
+        if (fullPlanOutPath is not null && string.IsNullOrWhiteSpace(fullPlanOutPath))
+        {
+            return UsageError("--full-plan-out requires a non-empty path.");
+        }
+
         var applier = new PatchApplier();
         var report = applier.Apply(new PatchApplyOptions
         {
@@ -297,6 +376,25 @@ public static class Program
         Console.WriteLine($"Target assemblies written: {report.TargetAssembliesWritten.Count}");
         Console.WriteLine($"Report: {Path.GetFullPath(reportTarget)}");
 
+        if (planOutPath is not null || fullPlanOutPath is not null)
+        {
+            var resolver = modsDir is null ? null : ModOwnerResolver.FromModsDirectory(modsDir);
+            var plan = HarmonyPlanBuilder.FromReport(report, resolver?.AsModIdResolver());
+            WriteOwnerSummary(resolver);
+            if (planOutPath is not null)
+            {
+                HarmonyPlanJson.WriteRegistryFile(planOutPath, plan);
+                Console.WriteLine($"Apply-derived plan: {plan.Entries.Count} entr{(plan.Entries.Count == 1 ? "y" : "ies")} (applied: {plan.Entries.Count(e => e.Status == HarmonyPlanPatchStatus.Applied)}, skipped: {plan.Entries.Count(e => e.Status == HarmonyPlanPatchStatus.Skipped)}, unsupported: {plan.Entries.Count(e => e.Status == HarmonyPlanPatchStatus.Unsupported)}), {plan.DynamicCalls.Count} dynamic Harmony call(s)");
+                Console.WriteLine($"Plan JSON: {Path.GetFullPath(planOutPath)}");
+            }
+
+            if (fullPlanOutPath is not null)
+            {
+                HarmonyPlanJson.WritePlanFile(fullPlanOutPath, plan);
+                Console.WriteLine($"Full plan JSON: {Path.GetFullPath(fullPlanOutPath)}");
+            }
+        }
+
         if (report.Errors.Count > 0)
         {
             foreach (var error in report.Errors)
@@ -308,6 +406,16 @@ public static class Program
         }
 
         return ExitSuccess;
+    }
+
+    private static void WriteOwnerSummary(ModOwnerResolver? resolver)
+    {
+        if (resolver is null || resolver.OwnersByAssembly.Count == 0)
+        {
+            return;
+        }
+
+        Console.WriteLine($"Mod owners: {string.Join(", ", resolver.OwnersByAssembly.Select(pair => $"{pair.Key} -> {pair.Value}"))}");
     }
 
     private static int ConsumeValues(string[] args, ref int index, List<string> target)
@@ -352,14 +460,19 @@ public static class Program
         writer.WriteLine("  StardewMAPI.Nx.Patcher.Cli scan <mod.dll...> [--json <out.json>]");
         writer.WriteLine("      Scan mod assemblies for Harmony attribute patches and dynamic Harmony calls.");
         writer.WriteLine();
-        writer.WriteLine("  StardewMAPI.Nx.Patcher.Cli plan <mod.dll...> [--json <out.json>] [--full-json <out.json>]");
+        writer.WriteLine("  StardewMAPI.Nx.Patcher.Cli plan <mod.dll...> [--json <out.json>] [--full-json <out.json>] [--mods-dir <dir>]");
         writer.WriteLine("      Export the scan result as a HarmonyPlanRegistry-compatible patch-plan JSON array");
         writer.WriteLine("      (written to --json, or stdout when omitted). --full-json also writes the full plan");
-        writer.WriteLine("      object including the unsupported dynamic Harmony call list.");
+        writer.WriteLine("      object including the unsupported dynamic Harmony call list. Scan-only plans mark");
+        writer.WriteLine("      supported patches skipped; --mods-dir maps mod assemblies to manifest UniqueIDs");
+        writer.WriteLine("      (Harmony owner IDs).");
         writer.WriteLine();
         writer.WriteLine("  StardewMAPI.Nx.Patcher.Cli apply --mod <dll...> --target-dir <dir> --output-dir <dir> [--report <out.json>]");
+        writer.WriteLine("      [--mods-dir <dir>] [--plan-out <out.json>] [--full-plan-out <out.json>]");
         writer.WriteLine("      Apply supported static prefix/postfix/finalizer patches to target assemblies and write patched copies");
-        writer.WriteLine("      plus a JSON report (defaults to <output-dir>/patch-application-report.json).");
+        writer.WriteLine("      plus a JSON report (defaults to <output-dir>/patch-application-report.json). --plan-out /");
+        writer.WriteLine("      --full-plan-out write the apply-derived plan (applied/skipped/unsupported statuses, resolved");
+        writer.WriteLine("      targets, owner IDs from --mods-dir) for baking.");
         writer.WriteLine();
         writer.WriteLine("Exit codes: 0 success, 1 errors/IO failure, 2 usage error.");
     }

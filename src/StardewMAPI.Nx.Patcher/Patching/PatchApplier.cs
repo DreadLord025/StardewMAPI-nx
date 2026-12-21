@@ -247,6 +247,12 @@ public sealed class PatchApplier
                     entry.Reason = basicReason;
                     if (basicUnsupported)
                     {
+                        // Record the resolved target signature when the target can still be resolved, so the
+                        // exported plan's unsupported entry matches the runtime target string (CheckRuntimePatch
+                        // reports Unsupported instead of NotPlanned). The patch is still never injected and never
+                        // claims an output assembly.
+                        TryResolvePatch(patch, entry, out _, out _, out _);
+                        entry.OutputAssemblyPath = null;
                         _report.Unsupported.Add(entry);
                     }
                     else
@@ -457,8 +463,8 @@ public sealed class PatchApplier
                 return false;
             }
 
-            entry.ResolvedTargetType = declaringType!.FullName;
-            entry.ResolvedTargetMethod = $"{declaringType.FullName}::{targetMethod!.Name}({string.Join(",", targetMethod.Parameters.Select(p => p.ParameterType.FullName))})";
+            entry.ResolvedTargetType = HarmonyTypeNames.NormalizeTypeName(declaringType!.FullName);
+            entry.ResolvedTargetMethod = $"{entry.ResolvedTargetType}::{targetMethod!.Name}({string.Join(",", targetMethod.Parameters.Select(p => HarmonyTypeNames.NormalizeTypeName(p.ParameterType.FullName)))})";
             entry.TargetAssemblyPath = context.SourcePath;
             entry.OutputAssemblyPath = context.OutputPath;
 
