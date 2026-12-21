@@ -57,6 +57,8 @@
 
 **Конвейер в одной строке:** ваша игра + ваши моды → офлайн-патчинг IL + запекание Harmony → Mono AOT + LLVM → Switch NRO с Vulkan (или неподписанный homebrew NSP) → payload для SD-карты.
 
+**Форки-основы:** улучшения фундамента среды выполнения Mono опубликованы в виде форков, сохраняющих историю upstream и атрибуцию: [`DreadLord025/mono-nx`](https://github.com/DreadLord025/mono-nx) (constrained-heap split, небуферизованные логи с датами, исправления INI, сборка `CONFIGURATION=Release`, `patches/runtime/`; `master` = `switch-improvements` @ `18b0df1`) и [`DreadLord025/dotnet_runtime`](https://github.com/DreadLord025/dotnet_runtime) (`libnx` без изменений из `exelix11/dotnet_runtime`; `FORK_NOTES.md` в `fork-docs`; ветки .NET 9.0.23/Release и .NET 10 LTS ожидают проверки). Подробности и благодарности: [docs/FORKS.md](docs/FORKS.md).
+
 ---
 
 <a id="status"></a>
@@ -509,6 +511,7 @@ dotnet run --project src/StardewMAPI.Nx.Analyzer.Cli -- analyze "<mod.dll>" --re
 - [Первоначальный план и журнал bring-up](docs/plans/2026-12-19-initial-plan.md) — чек-лист по фазам и последние проверенные результаты на железе.
 - [Системный дизайн](docs/superpowers/specs/2026-12-19-stardewmapi-nx-design.md) — цели, не-цели, ограничения.
 - [Уведомления о сторонних компонентах](THIRD_PARTY_NOTICES.md) — лицензии и ссылки на upstream.
+- [Форки и upstream-проекты](docs/FORKS.md) — наши опубликованные форки-основы (`DreadLord025/mono-nx`, `DreadLord025/dotnet_runtime`), что изменилось и почему, и благодарности.
 - [README скриптов сборки](scripts/README.md) — каждый stage-скрипт, опции, манифесты и коды выхода.
 - [README WPF GUI](src/StardewMAPI.Nx.Gui/README.md) — форма `StardewMAPI.nx.Builder`, проверки preflight, запуск сборки и настройки.
 - [README нативного лаунчера](src/native/README.md) · [README mgruntime](native/mgruntime/README.md) · [README monogame-compat](native/monogame-compat/README.md) · [README mtp-tool](tools/mtp-tool/README.md)
@@ -551,7 +554,7 @@ StardewMAPI-nx распространяется по **[MIT License](LICENSE)** 
 - **Atmosphere-NX и UltraNX (redraz)** — за экосистему CFW/homebrew, использованную для проверки на железе.
 - **devkitPro, libnx, switch-tools, Mesa / NVK, SDL2 и FAudio** — за открытый homebrew-тулчейн.
 - **Andreas Pardeike (pardeike) и контрибьюторам Harmony / MonoMod** — за Harmony и патчинг в рантайме.
-- **exelix11 (mono-nx) и JohnUzoka (mono-nx / terrabuilder-nx)** — за доказательство, что .NET-игры могут работать в homebrew на Switch через Mono AOT.
+- **exelix11 (mono-nx, порт libnx для dotnet_runtime) и JohnUzoka (mono-nx / terrabuilder-nx)** — за доказательство, что .NET-игры могут работать в homebrew на Switch через Mono AOT; наши опубликованные форки-основы — это [`DreadLord025/mono-nx`](https://github.com/DreadLord025/mono-nx) (форк [exelix11/mono-nx](https://github.com/exelix11/mono-nx), ветка `switch-improvements`/`master` @ `18b0df1`) и [`DreadLord025/dotnet_runtime`](https://github.com/DreadLord025/dotnet_runtime) (форк [exelix11/dotnet_runtime](https://github.com/exelix11/dotnet_runtime), ветка libnx без изменений, `FORK_NOTES.md` в `fork-docs` @ `3c10796a7`); см. [docs/FORKS.md](docs/FORKS.md).
 - **StardewModders (mod-reference-assemblies)** — за публикуемые reference-сборки.
 - **Разработчикам эмулятора NeXium** — за open-source эмулятор Switch, используемый в цикле разработки.
 - **rlaphoenix (hacBrewPack)** и **SciresM (hactool)** — за инструменты упаковки и проверки NSP.

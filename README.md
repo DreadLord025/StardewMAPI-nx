@@ -57,6 +57,8 @@ The pipeline runs **offline on a Windows or Linux host**. No game files, mod bin
 
 **Pipeline in one line:** your game + your mods → offline IL patching + Harmony baking → Mono AOT + LLVM → Vulkan-linked Switch NRO (or unsigned homebrew NSP) → SD-card payload.
 
+**Foundation forks:** the improvements to the Mono runtime foundation are published as forks that keep upstream history and credit: [`DreadLord025/mono-nx`](https://github.com/DreadLord025/mono-nx) (constrained-heap split, unbuffered dated logs, INI fixes, `CONFIGURATION=Release` build, `patches/runtime/`; `master` = `switch-improvements` @ `18b0df1`) and [`DreadLord025/dotnet_runtime`](https://github.com/DreadLord025/dotnet_runtime) (`libnx` unchanged from `exelix11/dotnet_runtime`; `FORK_NOTES.md` on `fork-docs`; .NET 9.0.23/Release and .NET 10 LTS branches pending validation). Details and credits: [docs/FORKS.md](docs/FORKS.md).
+
 ---
 
 <a id="status"></a>
@@ -509,6 +511,7 @@ dotnet run --project src/StardewMAPI.Nx.Analyzer.Cli -- analyze "<mod.dll>" --re
 - [Initial plan & bring-up log](docs/plans/2026-12-19-initial-plan.md) — phase checklist and latest verified hardware results.
 - [System design](docs/superpowers/specs/2026-12-19-stardewmapi-nx-design.md) — goals, non-goals, constraints.
 - [Third-party notices](THIRD_PARTY_NOTICES.md) — licenses and upstream links.
+- [Forks and upstream projects](docs/FORKS.md) — our published foundation forks (`DreadLord025/mono-nx`, `DreadLord025/dotnet_runtime`), what changed and why, and credits.
 - [Build scripts README](scripts/README.md) — every stage script, option, manifest and exit code.
 - [WPF GUI README](src/StardewMAPI.Nx.Gui/README.md) — `StardewMAPI.nx.Builder` form, preflight checks, build runner and settings.
 - [Native launcher README](src/native/README.md) · [mgruntime README](native/mgruntime/README.md) · [monogame-compat README](native/monogame-compat/README.md) · [mtp-tool README](tools/mtp-tool/README.md)
@@ -551,7 +554,7 @@ The license does **not** grant any rights to Stardew Valley, third-party mods, N
 - **Atmosphere-NX and UltraNX (redraz)** — for the CFW/homebrew ecosystem used for hardware validation.
 - **devkitPro, libnx, switch-tools, Mesa / NVK, SDL2 and FAudio contributors** — for the open homebrew toolchain.
 - **Andreas Pardeike (pardeike) and the Harmony / MonoMod contributors** — for Harmony and runtime patching.
-- **exelix11 (mono-nx) and JohnUzoka (mono-nx / terrabuilder-nx)** — for proving .NET games can run on Switch homebrew through Mono AOT.
+- **exelix11 (mono-nx, dotnet_runtime libnx port) and JohnUzoka (mono-nx / terrabuilder-nx)** — for proving .NET games can run on Switch homebrew through Mono AOT; our published foundation forks are [`DreadLord025/mono-nx`](https://github.com/DreadLord025/mono-nx) (fork of [exelix11/mono-nx](https://github.com/exelix11/mono-nx), branch `switch-improvements`/`master` @ `18b0df1`) and [`DreadLord025/dotnet_runtime`](https://github.com/DreadLord025/dotnet_runtime) (fork of [exelix11/dotnet_runtime](https://github.com/exelix11/dotnet_runtime), libnx branch unchanged, `FORK_NOTES.md` on `fork-docs` @ `3c10796a7`); see [docs/FORKS.md](docs/FORKS.md).
 - **StardewModders (mod-reference-assemblies)** — for publishable reference assemblies.
 - **NeXium emulator developers** — for the open-source Switch emulator used in the dev loop.
 - **rlaphoenix (hacBrewPack)** and **SciresM (hactool)** — for NSP packaging and validation tooling.

@@ -57,6 +57,8 @@
 
 **一行概括流水线：** 你的游戏 + 你的模组 → 离线 IL 修补 + Harmony 烘焙 → Mono AOT + LLVM → 链接 Vulkan 的 Switch NRO（或未签名自制程序 NSP）→ SD 卡负载。
 
+**基础分支：** 对 Mono 运行时基础的改进以保留上游历史与署名的分支形式发布：[`DreadLord025/mono-nx`](https://github.com/DreadLord025/mono-nx)（受限堆拆分、无缓冲的带日期日志、INI 修复、`CONFIGURATION=Release` 构建、`patches/runtime/`；`master` = `switch-improvements` @ `18b0df1`）与 [`DreadLord025/dotnet_runtime`](https://github.com/DreadLord025/dotnet_runtime)（`libnx` 相对 `exelix11/dotnet_runtime` 未作改动；`FORK_NOTES.md` 位于 `fork-docs`；.NET 9.0.23/Release 与 .NET 10 LTS 分支尚待验证）。详情与署名：[docs/FORKS.md](docs/FORKS.md)。
+
 ---
 
 <a id="status"></a>
@@ -509,6 +511,7 @@ dotnet run --project src/StardewMAPI.Nx.Analyzer.Cli -- analyze "<mod.dll>" --re
 - [初始计划与启动调试日志](docs/plans/2026-12-19-initial-plan.md) —— 阶段清单与最新已验证的硬件结果。
 - [系统设计](docs/superpowers/specs/2026-12-19-stardewmapi-nx-design.md) —— 目标、非目标、约束。
 - [第三方声明](THIRD_PARTY_NOTICES.md) —— 许可证与上游链接。
+- [分支与上游项目](docs/FORKS.md) —— 我们发布的基础分支（`DreadLord025/mono-nx`、`DreadLord025/dotnet_runtime`）、改动内容与原因，以及署名。
 - [构建脚本 README](scripts/README.md) —— 每个阶段脚本、选项、清单与退出码。
 - [WPF GUI README](src/StardewMAPI.Nx.Gui/README.md) —— `StardewMAPI.nx.Builder` 表单、预检项、构建运行器与设置。
 - [原生启动器 README](src/native/README.md) · [mgruntime README](native/mgruntime/README.md) · [monogame-compat README](native/monogame-compat/README.md) · [mtp-tool README](tools/mtp-tool/README.md)
@@ -551,7 +554,7 @@ MIT 许可证仅覆盖**本仓库的原创代码和文档**。第三方组件保
 - **Atmosphere-NX 与 UltraNX（redraz）** —— 提供用于硬件验证的 CFW/自制程序生态。
 - **devkitPro、libnx、switch-tools、Mesa / NVK、SDL2 与 FAudio 贡献者** —— 提供开源自制程序工具链。
 - **Andreas Pardeike (pardeike) 与 Harmony / MonoMod 贡献者** —— 提供 Harmony 与运行时修补。
-- **exelix11 (mono-nx) 与 JohnUzoka (mono-nx / terrabuilder-nx)** —— 证明 .NET 游戏可通过 Mono AOT 在 Switch 自制程序上运行。
+- **exelix11 (mono-nx、dotnet_runtime 的 libnx 移植) 与 JohnUzoka (mono-nx / terrabuilder-nx)** —— 证明 .NET 游戏可通过 Mono AOT 在 Switch 自制程序上运行；我们发布的基础分支是 [`DreadLord025/mono-nx`](https://github.com/DreadLord025/mono-nx)（[exelix11/mono-nx](https://github.com/exelix11/mono-nx) 的分支，分支 `switch-improvements`/`master` @ `18b0df1`）与 [`DreadLord025/dotnet_runtime`](https://github.com/DreadLord025/dotnet_runtime)（[exelix11/dotnet_runtime](https://github.com/exelix11/dotnet_runtime) 的分支，libnx 分支未改动，`FORK_NOTES.md` 位于 `fork-docs` @ `3c10796a7`）；见 [docs/FORKS.md](docs/FORKS.md)。
 - **StardewModders (mod-reference-assemblies)** —— 提供可发布的引用程序集。
 - **NeXium 模拟器开发者** —— 提供开发循环所用的开源 Switch 模拟器。
 - **rlaphoenix (hacBrewPack)** 与 **SciresM (hactool)** —— 提供 NSP 打包与校验工具。
