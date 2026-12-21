@@ -595,7 +595,7 @@ public sealed class BuildOrchestrationTests
         Assert.Equal("/inputs/turbo/lib", environment.GetProperty("VULKAN_LIB_DIR").GetString());
         Assert.Equal("/inputs/vulkan-headers", environment.GetProperty("VULKAN_HEADERS_DIR").GetString());
         Assert.Equal("/inputs/turbo/stubs/switch_elf_stubs.c", environment.GetProperty("EXTRA_SOURCES").GetString());
-        Assert.Equal("sdmc:/switch/StardewMAPI-nx/logs/launcher.log", environment.GetProperty("LAUNCHER_LOG").GetString());
+        Assert.Equal("sdmc:/switch/StardewMAPI-nx/logs/launcher/launcher-%Y%m%d-%H%M%S.log", environment.GetProperty("LAUNCHER_LOG").GetString());
         Assert.Equal("/BakedMods.dll", environment.GetProperty("DEFAULT_ASSEMBLY").GetString());
     }
 

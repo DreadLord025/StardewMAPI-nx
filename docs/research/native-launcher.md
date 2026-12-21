@@ -5,6 +5,15 @@
 > were mechanically updated; earlier run logs and code excerpts that still show `sdmc/stardew/...` host mount
 > paths or `stardew/...` payload-relative paths refer to the previous layout.
 
+> **Per-run dated launcher logs (2026-12-21, `work/dated-logs`):** `file_io_redirect` is now the
+> strftime template `sdmc:/switch/StardewMAPI-nx/logs/launcher/launcher-%Y%m%d-%H%M%S.log`, expanded
+> once at start-up by `src/native/shared/log_path.c` (local time; same-second relaunch gets `-2`, `-3`, …
+> before the extension; a path without `%` is used unchanged). The launcher log moved from
+> `logs/launcher.log` into the `logs/launcher/` subdirectory so SMAPI's top-level `PurgeNormalLogs()`
+> enumeration no longer stats the open, redirected launcher log (hardware mods-NSP crash, see §9).
+> References to `sdmc:/switch/StardewMAPI-nx/logs/launcher.log` below describe the original template and
+> earlier runs unless noted.
+
 **Date:** 2026-12-20  
 **status: native launcher + stage_link implemented; e2e stage_aot → stage_link NRO booted in NeXium 0.1.0 with HELLO_AOT_NX_MARKER** — `hello.dll` was trimmed/AOT-compiled with the hardened `scripts/stage_aot.sh` (7 modules, CoreLib first), linked by the real `scripts/stage_link.sh` + `src/native/Makefile` inside `stardewmapi-nx-toolchain:20260219-rel3`, and booted under `MONO_AOT_MODE_FULL`. The resulting `StardewMAPI-nx.nro` is 61,464,260 bytes (SHA-256 `94a146f9…d3b1d2a`), contains 7 AOT module symbols, has 0 undefined symbols and built with 0 compiler warnings; the SD log shows `Hello from StardewMAPI-nx Mono AOT!`, `HELLO_AOT_NX_MARKER`, the launcher completion marker and `Terminating application`.
 
@@ -41,7 +50,7 @@ The NRO hash was identical across two consecutive `stage_link.sh` runs with the 
 |---|---|
 | `src/native/Makefile` | New. Compiles `main.c` + `shared/` (`-std=gnu17 -Wall -Wextra -Wpedantic`, third-party headers via `-isystem`), links AOT objects + mono-nx static runtime + libnx inside `-Wl,--start-group … --end-group`, generates/installs `aot_config.ini`, runs `nacptool` + `elf2nro`. Honours every `stage_link.sh` variable and the optional hooks below. |
 | `src/native/main.c` | New Switch launcher: creates SD log dirs, `romfsInit()`, `chdir("romfs:/")`, `application_initialize("romfs:/aot_config.ini")`, registers modules from `#include "mono_aot_modules.h"` (`STATIC_MONO_SYM`), `mono_jit_set_aot_mode(MONO_AOT_MODE_FULL)`, `application_configure_mono()`, `mono_jit_init`, `mono_domain_assembly_open(domain, g_config.default_assembly)`, `mono_jit_exec`, `mono_jit_cleanup`, `romfsExit`, `application_terminate`, explicit `svcExitProcess()` only when `exit_process_on_end` is false. Derived from `native/hello/main.c` → exelix11/mono-nx (MIT). |
-| `src/native/aot_config.ini` | New default template: `logging = true`, `icu = romfs:/icudt77l.dat`, `assembly_dir = /`, `config_dir = /`, `default_assembly = /Stardew Valley.dll`, `file_io_redirect = sdmc:/switch/StardewMAPI-nx/logs/launcher.log`, `exit_process_on_end = true`. |
+| `src/native/aot_config.ini` | New default template: `logging = true`, `icu = romfs:/icudt77l.dat`, `assembly_dir = /`, `config_dir = /`, `default_assembly = /Stardew Valley.dll`, `file_io_redirect = sdmc:/switch/StardewMAPI-nx/logs/launcher/launcher-%Y%m%d-%H%M%S.log` (was `logs/launcher.log`; §9), `exit_process_on_end = true`. |
 | `src/native/shared/` | New verbatim copy of `native/hello/shared/` (exelix11/mono-nx MIT helpers + `third_party/ini` benhoyt/inih BSD-3-Clause, `LICENSE`, `README.md`). |
 | `src/native/README.md` | New: contract table, config precedence, hook table, direct usage, evolution notes, attribution. |
 | `scripts/stage_link.sh` | Replaced placeholder status/messages with the implemented flow: verifies AOT `romfs/` + `romfs/icudt77l.dat`, forwards optional hook env vars (`DEFAULT_ASSEMBLY`, `LAUNCHER_LOG`, `EXTRA_SOURCES`, `EXTRA_CFLAGS`, `EXTRA_LDFLAGS`, `EXTRA_LIBS`, `MGRUNTIME_LIB_DIR`, `MGRUNTIME_INCLUDE_DIR`, `VULKAN_LIB_DIR`, `VULKAN_HEADERS_DIR`), logs `NATIVE_OVERLAY_DIR` when present, adds `aotObjects`, `romfsFiles`, `romfsBytes`, `nroMagicOffset` to `link-manifest.json` and updates the manifest notes. CLI, exit codes and RomFS merge order (AOT → patch → prepare overlay) unchanged. |
@@ -71,7 +80,7 @@ No files outside these paths were edited; `native/hello/`, `native/vk-smoke/`, `
 2. `$(NATIVE_OVERLAY_DIR)/aot_config.ini`;
 3. template `src/native/aot_config.ini`.
 
-`DEFAULT_ASSEMBLY` and `LAUNCHER_LOG` rewrite the `default_assembly = …` and `file_io_redirect = …` lines of the generated config (template / native-overlay source only).
+`DEFAULT_ASSEMBLY` and `LAUNCHER_LOG` rewrite the `default_assembly = …` and `file_io_redirect = …` lines of the generated config (template / native-overlay source only). `LAUNCHER_LOG` may contain strftime tokens such as `%Y%m%d-%H%M%S`; the launcher expands them at start-up (§9), and a fixed path without `%` is used as-is.
 
 Optional hooks forwarded by `stage_link.sh` when set in the environment:
 
@@ -274,8 +283,8 @@ All run in the same toolchain image (scripts: `verify.sh`, `verify2.sh`, `negtes
 | Missing AOT stage (`--aot-dir …/nope`) | exit 3, `ERROR: AOT manifest not found: …/aot-manifest.json` |
 | AOT dir with complete manifest/object/header but `romfs` without `icudt77l.dat` | exit 3, `ERROR: AOT RomFS ICU data missing: …/romfs/icudt77l.dat` |
 | AOT manifest `"status": "incomplete"` | exit 1, `ERROR: AOT manifest is not complete` |
-| Template config generation (no overrides) | `default_assembly = /Stardew Valley.dll`, `file_io_redirect = sdmc:/switch/StardewMAPI-nx/logs/launcher.log`, `exit_process_on_end = true`, `icu = romfs:/icudt77l.dat` |
-| `DEFAULT_ASSEMBLY=/hello.dll`, `LAUNCHER_LOG=sdmc:/switch/StardewMAPI-nx/default-link.log` | both lines rewritten by `sed`, rest of template unchanged |
+| Template config generation (no overrides) | `default_assembly = /Stardew Valley.dll`, `file_io_redirect = sdmc:/switch/StardewMAPI-nx/logs/launcher/launcher-%Y%m%d-%H%M%S.log` (originally `logs/launcher.log`, §9), `exit_process_on_end = true`, `icu = romfs:/icudt77l.dat` |
+| `DEFAULT_ASSEMBLY=/hello.dll`, `LAUNCHER_LOG=sdmc:/switch/StardewMAPI-nx/default-link.log` (or a `%Y%m%d-%H%M%S` path) | both lines rewritten by `sed`, `%` tokens kept intact, rest of template unchanged |
 | Staged `aot_config.ini` already in `ROMFS_DIR` | kept untouched (`[native] romfs: keeping staged aot_config.ini`) |
 | `NATIVE_OVERLAY_DIR/aot_config.ini` fallback + overrides | used as source, override lines rewritten |
 | Full link with no overlay config (`--prepare-dir /workdir/empty-prepare --out-dir /workdir/build/link-default`) | exit 0; default template installed (`default_assembly = /Stardew Valley.dll`), NRO 61,464,900 B, SHA-256 `85dba6c94d27f84eec58fc2368271babec315993e06beed4ccf89a686fb868af` |
@@ -293,7 +302,7 @@ All run in the same toolchain image (scripts: `verify.sh`, `verify2.sh`, `negtes
 6. **`stage_aot.sh` header comment.** The generated `mono_aot_modules.h` still contains a `/* TODO: confirm the launcher registration macro (mono-nx uses STATIC_MONO_SYM). */` comment; the macro is now confirmed (`STATIC_MONO_SYM(x)` in `src/native/main.c`), but `stage_aot.sh` was not edited per scope. The same applies to the AOT manifest note `TODO: confirm the launcher registration macro and RomFS layout against src/native`.
 7. **`stage_link.sh` requires the mono-nx SDK** (rel-3 layout) in addition to devkitPro; it is designed to run inside the toolchain image (or base devkitPro image with `<workdir>/toolchain/mono-nx-sdk` / `MONO_NX_SDK`), matching `stage_aot.sh`; there is no host-side Docker re-exec.
 8. **`NATIVE_OVERLAY_DIR` config/header/object collection** and the hook variables are not prefixed (`STARDEWMAPI_NX_*`) for backward compatibility; they only take effect when explicitly set.
-9. **`aot_config.ini` `sed` overrides** are simple line substitutions — avoid `|`, `&` or newlines in `DEFAULT_ASSEMBLY` / `LAUNCHER_LOG`.
+9. **`aot_config.ini` `sed` overrides** are simple line substitutions — avoid `|`, `&` or newlines in `DEFAULT_ASSEMBLY` / `LAUNCHER_LOG` (`%` strftime tokens are fine).
 
 ---
 
@@ -310,3 +319,72 @@ All run in the same toolchain image (scripts: `verify.sh`, `verify2.sh`, `negtes
 | NeXium data root | `link-e2e\nexium-data\` (`sdmc\switch\StardewMAPI-nx\hello-link.log`, `sdmc\stardew\logs\` created by launcher mkdir, `logs\nexium-20261220-004802.log` and `nexium-20261220-005234.log`) |
 | Logs of checks | `link-e2e\stage_aot.log`, `stage_link.log`, `stage_link_default.log`, `verify.log`, `verify2.log`, `negtest.log`, `cfgtest.log`; scripts `probe.sh`, `verify.sh`, `verify2.sh`, `negtest.sh`, `cfgtest.sh` |
 | `%APPDATA%\NeXium\NRO` | migrated `StardewMAPI-nx.nro` removed after each boot; folder left empty |
+
+---
+
+## 9. Per-run dated launcher logs + SMAPI `PurgeNormalLogs()` fix (2026-12-21, `work/dated-logs`)
+
+**Hardware bug.** With the mods NSP, the launcher log ended at
+`SMAPI bootstrap failed: System.IO.IOException: error : '/switch/StardewMAPI-nx/logs/launcher.log'`,
+thrown from `StardewModdingAPI.Framework.SCore.PurgeNormalLogs()` →
+`DirectoryInfo.EnumerateFiles()` → `FileInfo` stat on the open, actively
+redirected `launcher.log` (libnx/newlib stat error on the Switch FS). SMAPI
+aborted before opening the game window.
+
+**Root cause in SMAPI (confirmed in `external/Switch-Smapi`).**
+`upstream/SMAPI/src/SMAPI/Framework/SCore.cs:2708-2734`: `PurgeNormalLogs()`
+builds `new DirectoryInfo(Constants.LogDir)` and iterates
+`logsDir.EnumerateFiles()` (top level only, no `SearchOption.AllDirectories`),
+constructing a `FileInfo` for every entry and reading `logFile.Name` **before**
+the `SMAPI-` prefix filter and before the `ForceDelete` `try`/`catch`. Each
+`FileInfo` needs a stat; the open launcher log fails that stat on Switch.
+`Constants.LogDir` is `/switch/StardewMAPI-nx/logs`
+(`upstream/SMAPI/src/SMAPI/Constants.cs:104` `PlatformHost.Current.LogDir` →
+`SwitchHostPaths.LogDir`; the hardware error text `'/switch/StardewMAPI-nx/logs/launcher.log'`
+confirms it at runtime) and stays unchanged so `SMAPI-latest.txt` /
+`SMAPI-crash.txt` keep working.
+A subdirectory is not returned by the top-level enumeration, so a launcher log
+under `logs/launcher/` is never enumerated or stat'ed by `PurgeNormalLogs()`.
+(If a future SMAPI starts recursing, the isolated `logs/launcher/` directory is
+still the safe location.)
+
+**Changes.**
+- `src/native/shared/log_path.c/.h` (new, added to Makefile `SHARED_SOURCES`):
+  `log_path_resolve(tmpl, now, out, cap)` — no `%` → unchanged; otherwise
+  `strftime` with `localtime_r` (`gmtime_r` fallback); if the expanded path
+  already exists (same-second relaunch) insert `-2`, `-3`, … before the
+  extension of the last path component (limit 1000); returns -1 on overflow.
+- `src/native/shared/core.c` `application_initialize()`: expand
+  `g_config.file_io_redirect` with `time(NULL)` into a `LOG_PATH_MAX` (512)
+  buffer before `io_stdio_to_file()`; on failure log the template via
+  `io_debugf` and `fatal_error("Failed to expand file_io_redirect path")`;
+  after the redirect log `stardewmapi-nx: log file <resolved path>` as the
+  log's first marker line. `io_stdio_to_file()` is unchanged (`fopen(..., "a")`,
+  unbuffered).
+- `src/native/aot_config.ini`: `file_io_redirect = sdmc:/switch/StardewMAPI-nx/logs/launcher/launcher-%Y%m%d-%H%M%S.log`.
+- `src/native/main.c` `launcher_ensure_sdmc_log_dirs()`: also `mkdir`
+  `sdmc:/switch/StardewMAPI-nx/logs/launcher` before `application_initialize()`.
+- `src/StardewMAPI.Nx.Cli/BuildOrchestrator.cs`: `LauncherLogPath` (default
+  `LAUNCHER_LOG` for `--inputs-dir` links) is the dated template path;
+  `tests/StardewMAPI.Nx.Cli.Tests/BuildOrchestrationTests.cs` updated.
+- Docs: `src/native/README.md`, `scripts/README.md`, `scripts/stage_link.sh`
+  comments, `docs/research/smapi-bootstrap.md`, `nsp-packaging.md`,
+  `nsp-implementation.md`, `switch-save-compat.md`, `save-load-performance.md`,
+  `cli-build-pipeline.md`, this report.
+
+**Behaviour summary.**
+
+| `file_io_redirect` | Result |
+|---|---|
+| `sdmc:/switch/StardewMAPI-nx/logs/launcher/launcher-%Y%m%d-%H%M%S.log` | `…/logs/launcher/launcher-20261221-143512.log` (local time; example for 2026-12-21 14:35:12) |
+| same second, file exists | `…/launcher-20261221-143512-2.log`, then `-3.log`, … (suffix before the extension) |
+| fixed path, no `%` (e.g. `LAUNCHER_LOG=.../hello-link.log`) | unchanged, appended (backward compatible; hello/overlay smoke configs unaffected) |
+| expanded path > 512 B or no unique name | `fatal_error("Failed to expand file_io_redirect path")` before Mono starts |
+
+**Verification (host + cross compile; no full link/NSP rebuild in this task).**
+- Host test `tests/native/log_path_test.c` (gcc 16.2.0, `-std=gnu17 -Wall -Wextra -Wpedantic -Werror`): all checks pass — no-`%` path unchanged even when the file exists; `%Y%m%d-%H%M%S` expansion; `-2`/`-3`/`-4` collision suffixes with extension; `-2` appended without extension; overflow/invalid args return -1. With `TZ=UTC`, `now=1797863712` prints `sdmc:/switch/StardewMAPI-nx/logs/launcher/launcher-20261221-143512.log`.
+- devkitA64 GCC 15.2.0 (`stardewmapi-nx-toolchain:20260219-rel3`), Makefile flags + `-Werror`: `main.c`, `switch_saves.c` (`LAUNCHER_CFLAGS`), `shared/core.c` (`SHARED_CFLAGS`), `shared/log_path.c` (`-Wall -Wextra -Wpedantic`) — 0 warnings / 0 errors. (`shared/core.c` has one pre-existing `-Wpedantic` warning at the verbatim `PTHREAD_MUTEX_INITIALIZER` line 13 when `-Wpedantic` is forced; Makefile `SHARED_CFLAGS` does not enable it.)
+- Makefile `install-romfs-config` in the toolchain image: default template emits the dated `file_io_redirect`; `LAUNCHER_LOG=...run-%Y%m%d-%H%M%S.log` rewrites the line with `%` intact; fixed `LAUNCHER_LOG=...logs/launcher.log` still rewrites as-is. `stage_link.sh --dry-run` forwards a `%Y%m%d-%H%M%S` `LAUNCHER_LOG` verbatim (and `DEFAULT_ASSEMBLY=/BakedMods.dll`).
+- `bash -n scripts/stage_link.sh`: clean.
+- `dotnet test tests/StardewMAPI.Nx.Cli.Tests/StardewMAPI.Nx.Cli.Tests.csproj -c Release`: 117 passed, 0 failed (includes `Build_DryRun_DockerWithInputsAndMods_PlansContainerPathsAndHookEnv` asserting the new `LAUNCHER_LOG` default).
+- Integration: launcher-only change → relink (`scripts/stage_link.sh`) + repackage NSP; no AOT/patch change. Hardware boot of the repackaged mods NSP is still to be confirmed.

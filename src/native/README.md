@@ -15,18 +15,19 @@ src/native/
   aot-method-tables.ld augmenting GNU ld script: AOT method tables before .rodata (READONLY)
   aot-method-tables.specs  -specs wrapper template (Makefile substitutes the absolute .ld path)
   stubs/bcl_native_stubs.c checked-in weak zero-return stubs for BCL-native symbols the mono-nx SDK omits
-  shared/              copy of native/hello/shared (exelix11/mono-nx MIT + inih BSD-3-Clause) with two
-                       documented StardewMAPI-nx deltas: unbuffered launcher.log in io_util.c and the
-                       constrained-heap split in heap.c (see "Bring-up v4" below)
+  shared/              copy of native/hello/shared (exelix11/mono-nx MIT + inih BSD-3-Clause) with
+                       documented StardewMAPI-nx deltas: unbuffered launcher log in io_util.c, the
+                       constrained-heap split in heap.c (see "Bring-up v4" below) and per-run dated
+                       log path expansion in log_path.c/.h (see "Per-run dated launcher logs")
   README.md            this file
 ```
 
 ## What the launcher does
 
 1. Creates the SD-card directories under the single runtime folder
-   `sdmc:/switch/StardewMAPI-nx`: `logs`, `tmp`, `Content`, `official-save-data`,
-   `saves-import` and the managed home tree (`home`, `.local/share`,
-   `.config`, `.cache`); `mkdir` EEXIST is ignored.
+   `sdmc:/switch/StardewMAPI-nx`: `logs`, `logs/launcher`, `tmp`, `Content`,
+   `official-save-data`, `saves-import` and the managed home tree (`home`,
+   `.local/share`, `.config`, `.cache`); `mkdir` EEXIST is ignored.
 2. Sets the managed environment (overwrite = 1):
    `HOME=/switch/StardewMAPI-nx/home`,
    `XDG_DATA_HOME=/switch/StardewMAPI-nx/home/.local/share`,
@@ -68,7 +69,8 @@ Every runtime file lives under one SD folder, `sdmc:/switch/StardewMAPI-nx/`
 
 | SD path | Contents |
 | --- | --- |
-| `sdmc:/switch/StardewMAPI-nx/logs/launcher.log` | launcher/SMAPI stdout+stderr (`file_io_redirect` in `aot_config.ini`), `SMAPI-latest.txt` |
+| `sdmc:/switch/StardewMAPI-nx/logs/launcher/launcher-<YYYYMMDD-HHMMSS>.log` | launcher/SMAPI stdout+stderr (`file_io_redirect` in `aot_config.ini`), a new dated file per run (same-second relaunch: `…-2.log`, `…-3.log`, …) |
+| `sdmc:/switch/StardewMAPI-nx/logs` | SMAPI's log directory (`SMAPI-latest.txt`, `SMAPI-crash.txt`); SMAPI `PurgeNormalLogs()` only enumerates top-level files here, so the open per-run launcher log lives in `logs/launcher/` and is never stat'ed/purged |
 | `sdmc:/switch/StardewMAPI-nx/tmp` | `TMPDIR` |
 | `sdmc:/switch/StardewMAPI-nx/Content/ContentHashes.json` | NSP manifest mirror (Content itself stays in `romfs:/Content`) |
 | `sdmc:/switch/StardewMAPI-nx/Mods` | baked/user mod data (mirrored from `romfs:/Mods` on NSP builds) |
@@ -83,6 +85,43 @@ Nothing is read from or written under `sdmc:/stardew/` any more. There is no
 legacy-data migration: the official console save data is imported read-only
 from the Switch NAND at every boot by `switch_saves.c` into the new `Saves`
 path above.
+
+### Per-run dated launcher logs (`logs/launcher/`)
+
+`aot_config.ini` `file_io_redirect` is a strftime template, expanded once at
+start-up (local time via `localtime_r`, `gmtime_r` fallback) before
+`io_stdio_to_file()`; `shared/log_path.c` does the expansion:
+
+```ini
+file_io_redirect = sdmc:/switch/StardewMAPI-nx/logs/launcher/launcher-%Y%m%d-%H%M%S.log
+```
+
+- Example: a launch at 2026-12-21 14:35:12 local writes
+  `sdmc:/switch/StardewMAPI-nx/logs/launcher/launcher-20261221-143512.log`
+  (shown as the second line of the log: `stardewmapi-nx: log file <path>`).
+- Same-second relaunch: when the expanded file already exists, `-2`, `-3`, …
+  is inserted before the extension (`launcher-20261221-143512-2.log`), up to
+  1000 collisions.
+- No `%` in the path: the path is used unchanged, `fopen(..., "a")` keeps the
+  historical append behaviour (`LAUNCHER_LOG=...` fixed-path overrides and the
+  hello/overlay smoke configs still work). `LAUNCHER_LOG` may itself contain
+  strftime tokens.
+- Expansion failure (result longer than `LOG_PATH_MAX` = 512 bytes, no unique
+  name): `application_initialize()` logs the template with `io_debugf` and
+  calls `fatal_error("Failed to expand file_io_redirect path")`.
+
+**Why `logs/launcher/` and not `logs/launcher.log`:** on hardware with mods NSP,
+SMAPI `SCore.PurgeNormalLogs()` (`SCore.cs:2708-2734`) enumerates
+`DirectoryInfo(Constants.LogDir).EnumerateFiles()` — top-level files of
+`/switch/StardewMAPI-nx/logs` only — and constructs a `FileInfo` for every
+entry before filtering by the `SMAPI-` name prefix. Stat'ing the open,
+actively redirected top-level `launcher.log` fails on the Switch FS
+(`IOException: error : '/switch/StardewMAPI-nx/logs/launcher.log'`) and aborts
+SMAPI start-up before the game window. A subdirectory is not returned by the
+top-level enumeration, so the launcher log in `logs/launcher/` is never
+touched; SMAPI's log directory stays `/switch/StardewMAPI-nx/logs`
+(`SMAPI-latest.txt`, `SMAPI-crash.txt`). Host check:
+`tests/native/log_path_test.c`.
 
 ### Bring-up v4: launcher.log tail + constrained-heap split
 
@@ -168,13 +207,16 @@ config_dir = /
 default_assembly = /Stardew Valley.dll
 
 [nx]
-file_io_redirect = sdmc:/switch/StardewMAPI-nx/logs/launcher.log
+file_io_redirect = sdmc:/switch/StardewMAPI-nx/logs/launcher/launcher-%Y%m%d-%H%M%S.log
 exit_process_on_end = true
 ```
 
 `DEFAULT_ASSEMBLY=/hello.dll` and/or `LAUNCHER_LOG=sdmc:/switch/StardewMAPI-nx/hello-link.log`
 rewrite the `default_assembly` / `file_io_redirect` lines when the Makefile
 generates the config from the template or `NATIVE_OVERLAY_DIR/aot_config.ini`.
+The sed replacement keeps `%` tokens intact, so
+`LAUNCHER_LOG="sdmc:/switch/StardewMAPI-nx/logs/launcher/run-%Y%m%d-%H%M%S.log"`
+produces a dated override; a fixed path (no `%`) is used as-is.
 
 ## `scripts/stage_link.sh` contract
 
@@ -290,10 +332,15 @@ MGRUNTIME_LIB_DIR=/inputs/mgruntime \
 MGRUNTIME_INCLUDE_DIR=/inputs/mgruntime/include \
 VULKAN_LIB_DIR=/inputs/turbo/lib VULKAN_HEADERS_DIR=/inputs/vulkan-headers \
 DEFAULT_ASSEMBLY="/Stardew Valley.dll" \
-LAUNCHER_LOG="sdmc:/switch/StardewMAPI-nx/logs/launcher.log" \
+LAUNCHER_LOG="sdmc:/switch/StardewMAPI-nx/logs/launcher/launcher-%Y%m%d-%H%M%S.log" \
 EXTRA_SOURCES="/inputs/turbo/stubs/switch_elf_stubs.c" \
   /repo/scripts/stage_link.sh --workdir /workdir --version 0.1.0-bringup-v2
 ```
+
+(Omitting `LAUNCHER_LOG` uses the same dated path from the template; a fixed
+`LAUNCHER_LOG=sdmc:/switch/StardewMAPI-nx/logs/launcher.log` still works but
+appends to one file and re-triggers the SMAPI `PurgeNormalLogs()` crash with
+mods NSP.)
 
 `<patch>/native-stubs/pinvoke_stubs.c` is auto-added by `stage_link.sh`, the
 BCL stubs and the method-table script come from this Makefile. Result with the
@@ -329,8 +376,9 @@ Normal builds go through `scripts/stage_link.sh` (see `scripts/README.md` and
 ## How the game launcher will evolve
 
 - **Game entry assembly:** the template already targets
-  `default_assembly = /Stardew Valley.dll` and logs to
-  `sdmc:/switch/StardewMAPI-nx/logs/launcher.log`. The prepare overlay can ship its own
+  `default_assembly = /Stardew Valley.dll` and logs to a new per-run file under
+  `sdmc:/switch/StardewMAPI-nx/logs/launcher/` (`launcher-%Y%m%d-%H%M%S.log`).
+  The prepare overlay can ship its own
   `aot_config.ini` (e.g. trimmed ICU / invariant culture, console init flags)
   without touching this directory.
 - **MonoGame runtime:** once the `NATIVE/MGRUNTIME` static libraries
@@ -361,6 +409,8 @@ Normal builds go through `scripts/stage_link.sh` (see `scripts/README.md` and
   (MIT, Copyright (c) 2025 exelix).
 - `shared/` is a verbatim copy of `native/hello/shared/`, itself copied from
   exelix11/mono-nx `native/shared/` (`master` @ `285b277de16711344126cd90c2a21cfbd0d5d714`,
-  MIT — see `shared/LICENSE`; notes in `shared/README.md`).
+  MIT — see `shared/LICENSE`; notes in `shared/README.md`), plus the local
+  StardewMAPI-nx deltas listed above and `shared/log_path.c/.h` (per-run log
+  path expansion, not from mono-nx).
 - `shared/third_party/ini/ini.c/.h` is [benhoyt/inih](https://github.com/benhoyt/inih)
   (BSD-3-Clause; license header in `ini.h`).

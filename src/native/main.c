@@ -54,16 +54,19 @@
 
 /*
  * Create the SD-card directories used by the default aot_config.ini
- * (sdmc:/switch/StardewMAPI-nx/logs/launcher.log), by overlay test configs
- * (sdmc:/switch/StardewMAPI-nx/<log>.txt) and by the managed home tree
- * (HOME/XDG_* below), plus the tmp and import/mirror folders. mkdir() fails
- * with EEXIST on later runs, which is fine; the return value is ignored.
+ * (sdmc:/switch/StardewMAPI-nx/logs/launcher/launcher-<date>-<time>.log, so
+ * the per-run log directory logs/launcher/ too), by overlay test configs
+ * (sdmc:/switch/StardewMAPI-nx/<log>.txt), by SWITCH-SMAPI's logs/ folder
+ * (SMAPI-latest.txt, created by the managed host) and by the managed home
+ * tree (HOME/XDG_* below), plus the tmp and import/mirror folders. mkdir()
+ * fails with EEXIST on later runs, which is fine; the return value is ignored.
  */
 static void launcher_ensure_sdmc_log_dirs(void)
 {
     (void)mkdir(LAUNCHER_SD_PREFIX "/switch", 0777);
     (void)mkdir(LAUNCHER_SD_ROOT, 0777);
     (void)mkdir(LAUNCHER_SD_ROOT "/logs", 0777);
+    (void)mkdir(LAUNCHER_SD_ROOT "/logs/launcher", 0777);
     (void)mkdir(LAUNCHER_SD_ROOT "/tmp", 0777);
     (void)mkdir(LAUNCHER_SD_ROOT "/Content", 0777);
     (void)mkdir(LAUNCHER_SD_ROOT "/official-save-data", 0777);
@@ -471,7 +474,7 @@ int main(int argc, char *argv[])
      * Read-only import of the official Stardew Valley save data into the
      * desktop-layout Saves folder
      * (sdmc:/switch/StardewMAPI-nx/home/.config/StardewValley/Saves) before
-     * Mono starts. Logs to launcher.log via io_debugf(); never fatal.
+     * Mono starts. Logs to the per-run launcher log via io_debugf(); never fatal.
      */
     switch_saves_import();
 

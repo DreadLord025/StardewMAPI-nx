@@ -130,7 +130,10 @@ Forwarded environment: `AOT_FLAGS`, `AOT_TRAMPOLINES`, `AOT_TRAMPOLINE_OPTIONS`,
 `MGRUNTIME_LIB_DIR`, `MGRUNTIME_INCLUDE_DIR`, `VULKAN_LIB_DIR`, `VULKAN_HEADERS_DIR`).
 With `--inputs-dir`, the hook variables are mapped to `/inputs/...` (host paths when not using
 Docker) and take precedence over stray host hook variables except `DEFAULT_ASSEMBLY` /
-`LAUNCHER_LOG` (host env wins if set). For baked builds `DEFAULT_ASSEMBLY=/BakedMods.dll` is
+`LAUNCHER_LOG` (host env wins if set). When the CLI supplies the default (with `--inputs-dir`),
+`LAUNCHER_LOG` is the dated template `sdmc:/switch/StardewMAPI-nx/logs/launcher/launcher-%Y%m%d-%H%M%S.log`,
+which the launcher expands at start-up (a fixed path without `%` is used unchanged; `%` tokens
+pass through `stage_link.sh`/`sed` intact). For baked builds `DEFAULT_ASSEMBLY=/BakedMods.dll` is
 added unless already set; for vanilla `--inputs-dir` links it is `/Stardew Valley.dll`.
 `--scripts-dir` is host-mode only (Docker always runs `/repo/scripts/stage_*.sh`).
 
