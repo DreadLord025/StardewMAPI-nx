@@ -36,6 +36,7 @@ public static class GamePatcher
         new DisableNewtonsoftDynamicDelegatesPass(),
         new AddItemShouldSerializeOverridesPass(),
         new RegisterBakedContentReadersPass(),
+        new UseManagedModContentImagesPass(),
     ];
 
     private static readonly TargetAssemblySlot[] TargetSlots = BuildTargetSlots();
@@ -52,8 +53,9 @@ public static class GamePatcher
     /// and is never written or modified.
     /// </summary>
     /// <param name="assemblyPath">Path to the assembly to inspect.</param>
+    /// <param name="options">Optional pass selection/reference options; <see langword="null"/> scans with the default pass set.</param>
     /// <returns>A scan report; <see cref="GamePatchReport.Errors"/> is non-empty if the assembly could not be read.</returns>
-    public static GamePatchReport Scan(string assemblyPath)
+    public static GamePatchReport Scan(string assemblyPath, GamePatcherApplyOptions? options = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(assemblyPath);
         string path = Path.GetFullPath(assemblyPath);
@@ -65,13 +67,26 @@ public static class GamePatcher
             return new GamePatchReport(ScanOperation, null, [], warnings, errors, null);
         }
 
+        options ??= new GamePatcherApplyOptions();
+        bool contentReadersAvailable = !string.IsNullOrWhiteSpace(options.ContentReadersPath);
+        bool modContentImagesAvailable = !string.IsNullOrWhiteSpace(options.ModContentImagesPath);
+        List<IGamePatchPass> selected = SelectPasses(options.PassIds, contentReadersAvailable, modContentImagesAvailable, errors);
+        ContentReadersReference? contentReaders = ResolveContentReadersReference(options.ContentReadersPath, errors);
+        ModContentImagesReference? modContentImages = ResolveModContentImagesReference(options.ModContentImagesPath, errors);
+        if (errors.Count > 0)
+        {
+            return new GamePatchReport(ScanOperation, null, [], warnings, errors, null);
+        }
+
         try
         {
             byte[] bytes = File.ReadAllBytes(path);
             using AssemblyDefinition assembly = AssemblyReader.Read(bytes, path);
             GameAssemblyInfo game = CreateAssemblyInfo(path, assembly, bytes.LongLength, ComputeSha256(bytes));
-            IReadOnlyList<IGamePatchPass> passes = SelectSingleAssemblyPasses(assembly.Name.Name, includeContentReadersPass: false);
-            List<GamePatchResult> results = ExecuteScanPasses(assembly, passes, warnings);
+            IReadOnlyList<IGamePatchPass> passes = options.PassIds is null || options.PassIds.Count == 0
+                ? SelectSingleAssemblyPasses(assembly.Name.Name, includeContentReadersPass: contentReaders is not null, includeModContentImagesPass: modContentImages is not null)
+                : selected;
+            List<GamePatchResult> results = ExecuteScanPasses(assembly, passes, warnings, contentReaders, modContentImages);
             return new GamePatchReport(ScanOperation, game, results, warnings, errors, null);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or BadImageFormatException or NotSupportedException or InvalidOperationException or ArgumentException)
@@ -104,13 +119,15 @@ public static class GamePatcher
         var results = new List<GamePatchResult>();
 
         bool contentReadersAvailable = !string.IsNullOrWhiteSpace(options.ContentReadersPath);
-        List<IGamePatchPass> selected = SelectPasses(options.PassIds, contentReadersAvailable, errors);
+        bool modContentImagesAvailable = !string.IsNullOrWhiteSpace(options.ModContentImagesPath);
+        List<IGamePatchPass> selected = SelectPasses(options.PassIds, contentReadersAvailable, modContentImagesAvailable, errors);
         if (errors.Count > 0)
         {
             return new GamePatchReport(ApplyOperation, null, results, warnings, errors, null);
         }
 
         ContentReadersReference? contentReaders = ResolveContentReadersReference(options.ContentReadersPath, errors);
+        ModContentImagesReference? modContentImages = ResolveModContentImagesReference(options.ModContentImagesPath, errors);
         if (errors.Count > 0)
         {
             return new GamePatchReport(ApplyOperation, null, results, warnings, errors, null);
@@ -143,10 +160,10 @@ public static class GamePatcher
             using AssemblyDefinition assembly = AssemblyReader.Read(inputBytes, inputPath);
             if (options.PassIds is null || options.PassIds.Count == 0)
             {
-                selected = SelectSingleAssemblyPasses(assembly.Name.Name, includeContentReadersPass: contentReaders is not null).ToList();
+                selected = SelectSingleAssemblyPasses(assembly.Name.Name, includeContentReadersPass: contentReaders is not null, includeModContentImagesPass: modContentImages is not null).ToList();
             }
 
-            return RunAndWriteAssembly(inputPath, inputBytes, inputSha256, assembly, selected, contentReaders, outputDir);
+            return RunAndWriteAssembly(inputPath, inputBytes, inputSha256, assembly, selected, contentReaders, modContentImages, options.ReferenceDirectories, outputDir);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or BadImageFormatException or InvalidOperationException or NotSupportedException)
         {
@@ -161,8 +178,9 @@ public static class GamePatcher
     /// directory is only read; a target assembly that is not present is reported with its passes skipped.
     /// </summary>
     /// <param name="gameDirectory">Directory containing the game's managed assemblies.</param>
+    /// <param name="options">Optional pass selection/reference options; <see langword="null"/> scans with the default pass set (main game assembly plus <c>Newtonsoft.Json.dll</c>).</param>
     /// <returns>A per-assembly and overall scan report; <see cref="GamePatchSetReport.Errors"/> is non-empty if the directory or a present assembly could not be read or its identity does not match.</returns>
-    public static GamePatchSetReport ScanAssemblies(string gameDirectory)
+    public static GamePatchSetReport ScanAssemblies(string gameDirectory, GamePatcherApplyOptions? options = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(gameDirectory);
         string gameDir = Path.GetFullPath(gameDirectory);
@@ -175,9 +193,28 @@ public static class GamePatcher
             return new GamePatchSetReport(ScanOperation, gameDir, null, entries, setWarnings, setErrors, new GamePatchSummary(0, 0, 0, 0, 0, 0, 0));
         }
 
+        options ??= new GamePatcherApplyOptions();
+        bool contentReadersAvailable = !string.IsNullOrWhiteSpace(options.ContentReadersPath);
+        bool modContentImagesAvailable = !string.IsNullOrWhiteSpace(options.ModContentImagesPath);
+        List<IGamePatchPass> selected = SelectPasses(options.PassIds, contentReadersAvailable, modContentImagesAvailable, setErrors);
+        ContentReadersReference? contentReaders = ResolveContentReadersReference(options.ContentReadersPath, setErrors);
+        ModContentImagesReference? modContentImages = ResolveModContentImagesReference(options.ModContentImagesPath, setErrors);
+        if (setErrors.Count > 0)
+        {
+            return new GamePatchSetReport(ScanOperation, gameDir, null, entries, setWarnings, setErrors, new GamePatchSummary(0, 0, 0, 0, 0, 0, 0));
+        }
+
+        var selectedSet = new HashSet<IGamePatchPass>(selected);
         foreach (TargetAssemblySlot slot in TargetSlots)
         {
-            IGamePatchPass[] scanPasses = slot.Passes.Where(static pass => pass is not IContentReadersPatchPass).ToArray();
+            IGamePatchPass[] scanPasses = slot.Passes
+                .Where(pass => selectedSet.Contains(pass) && pass is not IContentReadersPatchPass)
+                .ToArray();
+            if (scanPasses.Length == 0)
+            {
+                continue;
+            }
+
             string? path = FindAssemblyFile(gameDir, slot.FileName);
             if (path is null)
             {
@@ -196,7 +233,7 @@ public static class GamePatcher
                 continue;
             }
 
-            GamePatchReport assemblyReport = ScanAssemblySlot(path, slot, scanPasses);
+            GamePatchReport assemblyReport = ScanAssemblySlot(path, slot, scanPasses, contentReaders, modContentImages);
             entries.Add(new GameAssemblyPatchReport(slot.TargetAssembly, path, true, assemblyReport));
             setWarnings.AddRange(assemblyReport.Warnings.Select(warning => $"[{slot.TargetAssembly}] {warning}"));
             setErrors.AddRange(assemblyReport.Errors.Select(error => $"[{slot.TargetAssembly}] {error}"));
@@ -230,13 +267,15 @@ public static class GamePatcher
         var setErrors = new List<string>();
 
         bool contentReadersAvailable = !string.IsNullOrWhiteSpace(options.ContentReadersPath);
-        List<IGamePatchPass> selected = SelectPasses(options.PassIds, contentReadersAvailable, setErrors);
+        bool modContentImagesAvailable = !string.IsNullOrWhiteSpace(options.ModContentImagesPath);
+        List<IGamePatchPass> selected = SelectPasses(options.PassIds, contentReadersAvailable, modContentImagesAvailable, setErrors);
         if (setErrors.Count > 0)
         {
             return new GamePatchSetReport(ApplyOperation, gameDir, outputDir, entries, setWarnings, setErrors, new GamePatchSummary(0, 0, 0, 0, 0, 0, 0));
         }
 
         ContentReadersReference? contentReaders = ResolveContentReadersReference(options.ContentReadersPath, setErrors);
+        ModContentImagesReference? modContentImages = ResolveModContentImagesReference(options.ModContentImagesPath, setErrors);
         if (setErrors.Count > 0)
         {
             return new GamePatchSetReport(ApplyOperation, gameDir, outputDir, entries, setWarnings, setErrors, new GamePatchSummary(0, 0, 0, 0, 0, 0, 0));
@@ -283,7 +322,7 @@ public static class GamePatcher
                 continue;
             }
 
-            GamePatchReport assemblyReport = ApplyAssemblySlot(path, outputDir, slot, slotPasses, contentReaders);
+            GamePatchReport assemblyReport = ApplyAssemblySlot(path, outputDir, slot, slotPasses, contentReaders, modContentImages, options.ReferenceDirectories);
             entries.Add(new GameAssemblyPatchReport(slot.TargetAssembly, path, true, assemblyReport));
             setWarnings.AddRange(assemblyReport.Warnings.Select(warning => $"[{slot.TargetAssembly}] {warning}"));
             setErrors.AddRange(assemblyReport.Errors.Select(error => $"[{slot.TargetAssembly}] {error}"));
@@ -299,7 +338,7 @@ public static class GamePatcher
             CreateSummary(entries, entries.Count(entry => entry.Report.Output is not null)));
     }
 
-    private static GamePatchReport ScanAssemblySlot(string path, TargetAssemblySlot slot, IReadOnlyList<IGamePatchPass> passes)
+    private static GamePatchReport ScanAssemblySlot(string path, TargetAssemblySlot slot, IReadOnlyList<IGamePatchPass> passes, ContentReadersReference? contentReaders, ModContentImagesReference? modContentImages)
     {
         var warnings = new List<string>();
         var errors = new List<string>();
@@ -317,7 +356,7 @@ public static class GamePatcher
                 return new GamePatchReport(ScanOperation, game, unsupported, warnings, errors, null);
             }
 
-            List<GamePatchResult> results = ExecuteScanPasses(assembly, passes, warnings);
+            List<GamePatchResult> results = ExecuteScanPasses(assembly, passes, warnings, contentReaders, modContentImages);
             return new GamePatchReport(ScanOperation, game, results, warnings, errors, null);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or BadImageFormatException or NotSupportedException or InvalidOperationException or ArgumentException)
@@ -327,7 +366,7 @@ public static class GamePatcher
         }
     }
 
-    private static GamePatchReport ApplyAssemblySlot(string path, string outputDirectory, TargetAssemblySlot slot, IReadOnlyList<IGamePatchPass> passes, ContentReadersReference? contentReaders)
+    private static GamePatchReport ApplyAssemblySlot(string path, string outputDirectory, TargetAssemblySlot slot, IReadOnlyList<IGamePatchPass> passes, ContentReadersReference? contentReaders, ModContentImagesReference? modContentImages, IReadOnlyList<string>? referenceDirectories)
     {
         var warnings = new List<string>();
         var errors = new List<string>();
@@ -346,7 +385,7 @@ public static class GamePatcher
                 return new GamePatchReport(ApplyOperation, mismatchInfo, unsupported, warnings, errors, null);
             }
 
-            return RunAndWriteAssembly(path, inputBytes, inputSha256, assembly, passes, contentReaders, outputDirectory);
+            return RunAndWriteAssembly(path, inputBytes, inputSha256, assembly, passes, contentReaders, modContentImages, referenceDirectories, outputDirectory);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or BadImageFormatException or NotSupportedException or InvalidOperationException or ArgumentException)
         {
@@ -355,7 +394,7 @@ public static class GamePatcher
         }
     }
 
-    private static List<GamePatchResult> ExecuteScanPasses(AssemblyDefinition assembly, IReadOnlyList<IGamePatchPass> passes, List<string> warnings)
+    private static List<GamePatchResult> ExecuteScanPasses(AssemblyDefinition assembly, IReadOnlyList<IGamePatchPass> passes, List<string> warnings, ContentReadersReference? contentReaders = null, ModContentImagesReference? modContentImages = null)
     {
         var results = new List<GamePatchResult>(passes.Count);
         foreach (IGamePatchPass pass in passes)
@@ -363,7 +402,7 @@ public static class GamePatcher
             GamePatchResult result;
             try
             {
-                result = pass.Execute(new GamePatchExecution(assembly, pass.Definition));
+                result = pass.Execute(new GamePatchExecution(assembly, pass.Definition, contentReaders, modContentImages));
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
@@ -395,8 +434,11 @@ public static class GamePatcher
         AssemblyDefinition assembly,
         IReadOnlyList<IGamePatchPass> selected,
         ContentReadersReference? contentReaders,
+        ModContentImagesReference? modContentImages,
+        IReadOnlyList<string>? referenceDirectories,
         string outputDir)
     {
+        AddReferenceDirectories(assembly, referenceDirectories);
         var warnings = new List<string>();
         var errors = new List<string>();
         var results = new List<GamePatchResult>();
@@ -407,7 +449,7 @@ public static class GamePatcher
             GamePatchResult result;
             try
             {
-                result = pass.Execute(new GamePatchExecution(assembly, pass.Definition, contentReaders));
+                result = pass.Execute(new GamePatchExecution(assembly, pass.Definition, contentReaders, modContentImages));
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
@@ -503,12 +545,40 @@ public static class GamePatcher
         }
     }
 
-    private static List<IGamePatchPass> SelectPasses(IReadOnlyList<string>? passIds, bool contentReadersAvailable, List<string> errors)
+    private static void AddReferenceDirectories(AssemblyDefinition assembly, IReadOnlyList<string>? referenceDirectories)
+    {
+        if (referenceDirectories is null || referenceDirectories.Count == 0)
+        {
+            return;
+        }
+
+        if (assembly.MainModule.AssemblyResolver is not BaseAssemblyResolver resolver)
+        {
+            return;
+        }
+
+        foreach (string directory in referenceDirectories)
+        {
+            if (string.IsNullOrWhiteSpace(directory))
+            {
+                continue;
+            }
+
+            string fullPath = Path.GetFullPath(directory.Trim());
+            if (Directory.Exists(fullPath))
+            {
+                resolver.AddSearchDirectory(fullPath);
+            }
+        }
+    }
+
+    private static List<IGamePatchPass> SelectPasses(IReadOnlyList<string>? passIds, bool contentReadersAvailable, bool modContentImagesAvailable, List<string> errors)
     {
         if (passIds is null || passIds.Count == 0)
         {
             return PassImplementations
-                .Where(pass => contentReadersAvailable || pass is not IContentReadersPatchPass)
+                .Where(pass => (contentReadersAvailable || pass is not IContentReadersPatchPass)
+                    && (modContentImagesAvailable || pass is not IModContentImagesPatchPass))
                 .ToList();
         }
 
@@ -531,6 +601,10 @@ public static class GamePatcher
             {
                 errors.Add($"Pass '{matched.Definition.Id}' requires --content-readers <path> to a compiled ContentReaders.dll.");
             }
+            else if (matched is IModContentImagesPatchPass && !modContentImagesAvailable)
+            {
+                errors.Add($"Pass '{matched.Definition.Id}' requires --mod-content-images <path> to a compiled StardewMAPI.Nx.ModContent.dll.");
+            }
             else
             {
                 requested.Add(id);
@@ -547,20 +621,24 @@ public static class GamePatcher
             .ToList();
     }
 
-    private static IReadOnlyList<IGamePatchPass> SelectSingleAssemblyPasses(string assemblySimpleName, bool includeContentReadersPass)
+    private static IReadOnlyList<IGamePatchPass> SelectSingleAssemblyPasses(string assemblySimpleName, bool includeContentReadersPass, bool includeModContentImagesPass = false)
     {
-        IGamePatchPass[] targetSpecific = PassImplementations
-            .Where(pass => pass.Definition.TargetAssembly is not null
-                && string.Equals(pass.Definition.TargetAssembly, assemblySimpleName, StringComparison.OrdinalIgnoreCase))
-            .ToArray();
-        if (targetSpecific.Length > 0)
+        bool isDeclaredTarget = PassImplementations.Any(pass => pass.Definition.TargetAssembly is not null
+            && string.Equals(pass.Definition.TargetAssembly, assemblySimpleName, StringComparison.OrdinalIgnoreCase));
+        if (isDeclaredTarget)
         {
-            return targetSpecific;
+            return PassImplementations
+                .Where(pass => pass.Definition.TargetAssembly is not null
+                    && string.Equals(pass.Definition.TargetAssembly, assemblySimpleName, StringComparison.OrdinalIgnoreCase)
+                    && (includeContentReadersPass || pass is not IContentReadersPatchPass)
+                    && (includeModContentImagesPass || pass is not IModContentImagesPatchPass))
+                .ToArray();
         }
 
         return PassImplementations
             .Where(pass => pass.Definition.TargetAssembly is null
-                && (includeContentReadersPass || pass is not IContentReadersPatchPass))
+                && (includeContentReadersPass || pass is not IContentReadersPatchPass)
+                && (includeModContentImagesPass || pass is not IModContentImagesPatchPass))
             .ToArray();
     }
 
@@ -621,6 +699,76 @@ public static class GamePatcher
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or BadImageFormatException or NotSupportedException or InvalidOperationException or ArgumentException)
         {
             errors.Add($"Failed to read ContentReaders assembly '{fullPath}': {ex.Message}");
+            return null;
+        }
+    }
+
+    private static ModContentImagesReference? ResolveModContentImagesReference(string? path, List<string> errors)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return null;
+        }
+
+        string fullPath;
+        try
+        {
+            fullPath = Path.GetFullPath(path.Trim());
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            errors.Add($"Invalid ModContentImages path '{path}': {ex.Message}");
+            return null;
+        }
+
+        if (!File.Exists(fullPath))
+        {
+            errors.Add($"ModContentImages assembly not found: {fullPath}");
+            return null;
+        }
+
+        try
+        {
+            byte[] bytes = File.ReadAllBytes(fullPath);
+            using AssemblyDefinition assembly = AssemblyReader.Read(bytes, fullPath);
+            if (!string.Equals(assembly.Name.Name, GamePatchCatalog.ModContentImagesAssemblyName, StringComparison.Ordinal))
+            {
+                errors.Add($"ModContentImages assembly '{fullPath}' contains assembly '{assembly.Name.Name}' but '{GamePatchCatalog.ModContentImagesAssemblyName}' was expected.");
+                return null;
+            }
+
+            TypeDefinition? helper = assembly.MainModule.GetType(GamePatchCatalog.ModContentImagesTypeName);
+            MethodDefinition? decode = helper is null
+                ? null
+                : CecilMatch.FindMethod(
+                    helper,
+                    "LoadRawImageData",
+                    static method => method.IsStatic
+                        && method.IsPublic
+                        && method.Parameters.Count == 3
+                        && method.Parameters[0].ParameterType.FullName == "System.IO.FileInfo"
+                        && method.Parameters[1].ParameterType is ByReferenceType firstByRef && firstByRef.ElementType.MetadataType == MetadataType.Int32
+                        && method.Parameters[2].ParameterType is ByReferenceType secondByRef && secondByRef.ElementType.MetadataType == MetadataType.Int32
+                        && method.ReturnType is ArrayType resultArray && resultArray.ElementType.FullName == "Microsoft.Xna.Framework.Color");
+            if (decode is null)
+            {
+                errors.Add($"ModContentImages assembly '{fullPath}' does not contain public static Microsoft.Xna.Framework.Color[] {GamePatchCatalog.ModContentImagesTypeName}.LoadRawImageData(System.IO.FileInfo, out int, out int).");
+                return null;
+            }
+
+            return new ModContentImagesReference
+            {
+                AssemblyPath = fullPath,
+                AssemblyName = assembly.Name.Name,
+                AssemblyVersion = assembly.Name.Version ?? new Version(0, 0, 0, 0),
+                Sha256 = ComputeSha256(bytes),
+                TypeName = GamePatchCatalog.ModContentImagesTypeName,
+                MethodName = "LoadRawImageData",
+            };
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or BadImageFormatException or NotSupportedException or InvalidOperationException or ArgumentException)
+        {
+            errors.Add($"Failed to read ModContentImages assembly '{fullPath}': {ex.Message}");
             return null;
         }
     }

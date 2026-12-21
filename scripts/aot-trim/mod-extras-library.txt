@@ -13,6 +13,8 @@ TMXTile.dll
 # AOT-safe Harmony facade (only kept when a mod root references it)
 0Harmony.dll
 # Optional SMAPI runtime dependencies (only present in full aot-inputs sets)
+# Managed mod-content PNG decoder called by the patched SMAPI ModContentManager
+StardewMAPI.Nx.ModContent.dll
 Mono.Cecil.dll
 Mono.Cecil.Pdb.dll
 Pathoschild.Http.Client.dll

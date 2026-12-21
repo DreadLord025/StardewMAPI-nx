@@ -47,4 +47,16 @@ public static class GamePatchCatalog
 
     /// <summary>Calls <c>ContentReaderRegistration.Register()</c> in <c>StardewValley.Game1..ctor()</c> so baked XNB readers are registered before content loads.</summary>
     public const string RegisterBakedContentReadersId = "register-baked-content-readers";
+
+    /// <summary>Simple name of the no-JIT SMAPI engine assembly targeted by <see cref="UseManagedModContentImagesId"/>.</summary>
+    public const string StardewModdingApiAssemblyName = "StardewModdingAPI";
+
+    /// <summary>Simple assembly name of the managed PNG decode helper used by <see cref="UseManagedModContentImagesId"/>.</summary>
+    public const string ModContentImagesAssemblyName = "StardewMAPI.Nx.ModContent";
+
+    /// <summary>Full type name of the managed image helper class inside <see cref="ModContentImagesAssemblyName"/>.</summary>
+    public const string ModContentImagesTypeName = "StardewMAPI.Nx.ModContent.ModContentImages";
+
+    /// <summary>Replaces <c>ModContentManager.LoadRawImageData</c>'s SkiaSharp decode with the managed <c>ModContentImages</c> helper.</summary>
+    public const string UseManagedModContentImagesId = "use-managed-mod-content-images";
 }

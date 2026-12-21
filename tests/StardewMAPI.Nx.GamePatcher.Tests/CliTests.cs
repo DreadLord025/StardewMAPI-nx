@@ -21,7 +21,7 @@ public sealed class CliTests
 
         Assert.Equal(0, exitCode);
         Assert.Equal(string.Empty, stderr);
-        Assert.Contains("Available game patch passes (12):", stdout, StringComparison.Ordinal);
+        Assert.Contains("Available game patch passes (13):", stdout, StringComparison.Ordinal);
         foreach (GamePatchDefinition definition in GamePatcher.Passes)
         {
             Assert.Contains(definition.Id, stdout, StringComparison.Ordinal);
@@ -483,6 +483,94 @@ public sealed class CliTests
     }
 
     [Fact]
+    public void Apply_WithModContentImagesOption_PatchesSmapiDllWithHelperCall()
+    {
+        using var workspace = new TestWorkspace();
+        string smapi = workspace.CopyStardewModdingApiFixtureToGameDirectory();
+        string helper = workspace.CopyModContentImagesFixtureTo("helper/StardewMAPI.Nx.ModContent.dll");
+        string outputDirectory = workspace.PathOf("out");
+        string reportPath = workspace.PathOf("reports/apply-mod-content.json");
+
+        (int exitCode, string stdout, string stderr) = Run(
+            "apply",
+            "--game-dir",
+            smapi,
+            "--output-dir",
+            outputDirectory,
+            "--mod-content-images",
+            helper,
+            "--json",
+            reportPath);
+
+        Assert.Equal(0, exitCode);
+        Assert.Equal(string.Empty, stderr);
+        Assert.Contains("[Applied] use-managed-mod-content-images", stdout, StringComparison.Ordinal);
+        GamePatchReport? report = GamePatcherJson.Deserialize<GamePatchReport>(File.ReadAllText(reportPath));
+        Assert.NotNull(report);
+        Assert.Empty(report!.Errors);
+        GamePatchResult pass = Assert.Single(report.Passes);
+        Assert.Equal(GamePatchStatus.Applied, pass.Status);
+        string outputPath = Path.Combine(outputDirectory, "StardewModdingAPI.dll");
+        Assert.Contains(
+            TestAssert.ReadMethodBody(outputPath, "StardewModdingAPI.Framework.ContentManagers.ModContentManager", "LoadRawImageData", 2),
+            line => line.Contains("StardewMAPI.Nx.ModContent.ModContentImages::LoadRawImageData", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Apply_WithModContentImagesOptionOnDirectory_PatchesSmapiSlot()
+    {
+        using var workspace = new TestWorkspace();
+        workspace.CopyFixtureToGameDirectory("Stardew Valley.dll");
+        workspace.CopyStardewModdingApiFixtureToGameDirectory();
+        string helper = workspace.CopyModContentImagesFixtureTo("helper/StardewMAPI.Nx.ModContent.dll");
+        string outputDirectory = workspace.PathOf("out");
+        string reportPath = workspace.PathOf("reports/apply-mod-content-dir.json");
+
+        (int exitCode, string stdout, string stderr) = Run(
+            "apply",
+            "--game-dir",
+            workspace.PathOf("game"),
+            "--output-dir",
+            outputDirectory,
+            "--mod-content-images",
+            helper,
+            "--json",
+            reportPath);
+
+        Assert.Equal(0, exitCode);
+        Assert.Equal(string.Empty, stderr);
+        Assert.Contains("[Applied] use-managed-mod-content-images", stdout, StringComparison.Ordinal);
+        GamePatchSetReport? report = GamePatcherJson.Deserialize<GamePatchSetReport>(File.ReadAllText(reportPath));
+        Assert.NotNull(report);
+        Assert.Empty(report!.Errors);
+        GameAssemblyPatchReport smapi = report.Assemblies.Single(entry => entry.TargetAssembly == "StardewModdingAPI");
+        Assert.True(smapi.Present);
+        Assert.Equal(GamePatchStatus.Applied, Assert.Single(smapi.Report.Passes).Status);
+        Assert.True(File.Exists(Path.Combine(outputDirectory, "StardewModdingAPI.dll")));
+        Assert.True(File.Exists(Path.Combine(outputDirectory, "Stardew Valley.dll")));
+    }
+
+    [Fact]
+    public void Apply_ModContentImagesPassWithoutOption_Returns1WithoutWritingAssembly()
+    {
+        using var workspace = new TestWorkspace();
+        string smapi = workspace.CopyStardewModdingApiFixtureToGameDirectory();
+
+        (int exitCode, string stdout, string stderr) = Run(
+            "apply",
+            "--game-dir",
+            smapi,
+            "--output-dir",
+            workspace.PathOf("out"),
+            "--pass",
+            "use-managed-mod-content-images");
+
+        Assert.Equal(1, exitCode);
+        Assert.Contains("requires --mod-content-images", stderr, StringComparison.Ordinal);
+        Assert.False(File.Exists(Path.Combine(workspace.PathOf("out"), "StardewModdingAPI.dll")));
+    }
+
+    [Fact]
     public void Help_PrintsUsageAndReturns0()
     {
         (int exitCode, string stdout, string stderr) = Run("--help");
@@ -493,6 +581,7 @@ public sealed class CliTests
         Assert.Contains("apply --game-dir", stdout, StringComparison.Ordinal);
         Assert.Contains("Newtonsoft.Json.dll", stdout, StringComparison.Ordinal);
         Assert.Contains("--content-readers", stdout, StringComparison.Ordinal);
+        Assert.Contains("--mod-content-images", stdout, StringComparison.Ordinal);
         Assert.Contains("Exit codes: 0 success", stdout, StringComparison.Ordinal);
     }
 
@@ -508,6 +597,10 @@ public sealed class CliTests
     [InlineData("apply", "--game-dir", "x", "--output-dir", "y", "--unknown")]
     [InlineData("apply", "--game-dir", "x", "--output-dir", "y", "--pass")]
     [InlineData("apply", "--game-dir", "x", "--output-dir", "y", "--content-readers")]
+    [InlineData("apply", "--game-dir", "x", "--output-dir", "y", "--mod-content-images")]
+    [InlineData("apply", "--game-dir", "x", "--output-dir", "y", "--mod-content-images=")]
+    [InlineData("apply", "--game-dir", "x", "--output-dir", "y", "--reference-dir")]
+    [InlineData("apply", "--game-dir", "x", "--output-dir", "y", "--reference-dir=")]
     [InlineData("apply", "positional")]
     public void UsageErrors_Return2(params string[] args)
     {
