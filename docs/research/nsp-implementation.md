@@ -299,3 +299,170 @@ exercised by the dry-run. The prototype NSP already placed on the SD card by the
 7. **Optional features not implemented:** `.nsz` output, `--sdk-version`/`--logo-dir` overrides (hacbrewpack defaults:
    SDK `000C1100`, `--nologo`), deterministic NSP output (would need a fixed RSA keypair, not provided by
    hacbrewpack), and `stage_nsp.sh` verification that the link ELF carries the content-root patch.
+
+---
+
+## 8. Addendum (2026-12-21, branch `work/nsp-content-root`): `nsp-content-root` pass, `stage_patch.sh --content-root`, launcher mod-data mirror, `/stardew/Mods` alignment
+
+This closes items 1 and 5 of §7 and the second launcher/content-root half of the NSP follow-up. No game files, keys or
+new NSP output were written to the repository; the real-DLL proof patched a temporary copy only and the game DLL was
+read from its Steam install directory.
+
+### 8.1 GamePatcher pass `nsp-content-root`
+
+| Item | Value |
+|---|---|
+| Catalog id / order | `nsp-content-root` (`GamePatchCatalog.NspContentRootId`), 13th pass after `register-baked-content-readers` |
+| Options | `GamePatcherApplyOptions.ContentRoot` (`string?`); CLI `apply --content-root [<root>]` / `--content-root=<root>` (omitted value or `--pass nsp-content-root` without `--content-root` uses `romfs:/Content`); `GamePatchExecution.ContentRoot` |
+| Selection | Gate marker `IContentRootPatchPass` (same pattern as `IContentReadersPatchPass`): excluded from default `Scan`/`Apply`, selected by default only when `ContentRoot` is supplied; explicit `--pass nsp-content-root` is allowed and defaults the root to `romfs:/Content` |
+| Targets | `StardewValley.GameRunner::.ctor()` and `StardewValley.LocalizedContentManager::GetContentRoot()` |
+
+**How the real 1.6.15.24356 assembly is patched (verified with Mono.Cecil on the Steam `Stardew Valley.dll`):**
+
+1. `StardewValley.GameRunner::.ctor()` (74 → 80 instructions). The only `ContentManager.RootDirectory` assignment in the
+   game is `IL_00a2 ldarg.0; IL_00a3 call Game::get_Content(); IL_00a8 ldstr "Content"; IL_00ad callvirt
+   ContentManager::set_RootDirectory(string)`. The single `ldstr "Content"` is replaced by seven instructions (net +6):
+
+   ```text
+   ldstr "STARDEWMAPI_NX_CONTENT_ROOT"
+   call  string System.Environment::GetEnvironmentVariable(string)
+   call  bool   System.String::IsNullOrEmpty(string)
+   brtrue L_sd
+   ldstr "<content-root>"            // default "romfs:/Content"
+   br L_set
+   L_sd:  ldstr "Content"            // SD layout, relative to cwd sdmc:/stardew
+   L_set: callvirt ContentManager::set_RootDirectory(string)
+   ```
+
+   The `System.Environment` `MemberRef` reuses the module's existing `System.Environment` `TypeRef` (scope
+   `System.Runtime 6.0.0.0`); `System.String::IsNullOrEmpty` is already used by the game. All other content managers
+   (`Game1..ctor`/`LoadContent`/`InitializeSounds`, `FrameRateCounter`, `GameLocation.loadMap`,
+   `AudioCueModificationManager`) copy `Content.RootDirectory`, so this single edit drives every XNB/XACT/xTile open.
+
+2. `StardewValley.LocalizedContentManager::GetContentRoot()` (34 → 2 instructions). The original builds and caches
+   `Path.Combine(TitleContainer.Location, ContentManager.RootDirectory)` and is called only from
+   `PlatformEnsureManifestInitialized` (`File.Exists(Path.Combine(GetContentRoot(), "ContentHashes.json"))`, plain
+   `System.IO`, which cannot reach `romfs:` while cwd is `sdmc:/stardew`). The body is replaced with
+   `ldstr "/stardew/Content"; ret`.
+
+**Content resolution matrix (same patched assembly works in both layouts):**
+
+| Layout | `STARDEWMAPI_NX_CONTENT_ROOT` | `GameRunner..ctor` `RootDirectory` | `GetContentRoot()` | Result |
+|---|---|---|---|---|
+| NSP with Content in Program NCA RomFS | set to `romfs:/Content` by the launcher (`romfs:/Content/ContentHashes.json` readable) | `romfs:/Content` (native `fopen` → libnx `romfs:` devoptab) | `/stardew/Content` (SD mirror written by the launcher) | All XNB/XACT from RomFS; manifest from SD mirror |
+| NSP built with `--no-content` (or missing RomFS Content) | unset (no `romfs:/Content/ContentHashes.json`) | `Content` (cwd `sdmc:/stardew`) | `/stardew/Content` | Falls back to SD Content if present |
+| NRO + SD package (`stage_package.sh`), same patched DLL | unset (NRO RomFS has no Content) | `Content` | `/stardew/Content` | SD Content (`sdmc:/stardew/Content`), unchanged |
+| Unpatched build (flag omitted) | unset | `Content` (original IL) | original (`Content`) | SD Content, unchanged |
+
+**Validation and idempotency.** Before any edit the pass requires exactly one `ContentManager.set_RootDirectory(string)`
+call in `GameRunner..ctor`, `get_Content()` directly before the `ldstr "Content"` (the ldstr must not be a branch or
+exception-handler target), and a `GetContentRoot()` body containing `_CachedContentRoot` and `get_RootDirectory` with no
+exception handlers; both targets are validated before the first `CommitEdit`. Already-patched detection recognises the
+7-instruction gate: same root → `Skipped("Already patched…")` with a bit-identical copy; a different root →
+`Unsupported("already patched with content root '…'")` with a bit-identical copy. Output verification re-reads the
+written assembly, runs `IlVerifier.Verify` on every changed method and compares the re-read hash with the final edit.
+`GamePatcher.VerifyOutputAssembly` now keys changes by method and checks the final edit's hash, because
+`disable-local-multiplayer-init` also edits `GameRunner..ctor` (previously an implicit one-pass-per-method assumption).
+
+**Real-DLL proof (temp copy, 2026-12-21).**
+
+- Input `C:\Program Files (x86)\Steam\steamapps\common\Stardew Valley\Stardew Valley.dll` — 6,268,416 B,
+  SHA-256 `7f1e5b8e58d2758b78570ba771bbeb03d33522f62188bf6c32edf0cf626deaee` (unchanged after apply; 1.6.15.24356,
+  MVID `aa1f513a-94f0-4ef6-a35f-2d5b4a3721bf`).
+- `GamePatcher.Cli apply --pass nsp-content-root --content-root romfs:/Content --json …` → pass `Applied`, changes:
+  `StardewValley.GameRunner::.ctor()` (74 → 80 instr, 6 changed) and
+  `StardewValley.LocalizedContentManager::GetContentRoot()` (34 → 2 instr, 33 changed); output 5,393,920 B, SHA-256
+  `8cbb6bd21eb77b89edeb79604098fe0e0f01f090f37813aa01425e22be2fe20c`, `verified: true`.
+- Output IL: `IL_00a8 ldstr "STARDEWMAPI_NX_CONTENT_ROOT"; call Environment::GetEnvironmentVariable(string); call
+  String::IsNullOrEmpty(string); brtrue IL_00c6; ldstr "romfs:/Content"; br IL_00cb; IL_00c6 ldstr "Content";
+  IL_00cb callvirt set_RootDirectory(string)` and `GetContentRoot()` =
+  `ldstr "/stardew/Content"; ret`; the strings `romfs:/Content`, `/stardew/Content` and the env name each occur exactly
+  once in the output module.
+- Second apply on the output: `Skipped` (`Already patched: GameRunner..ctor already selects content root
+  'romfs:/Content' via STARDEWMAPI_NX_CONTENT_ROOT and GetContentRoot() already returns '/stardew/Content'.`), output
+  SHA-256 unchanged `8cbb6bd2…e20c`; third apply with `--content-root romfs:/Other` → `Unsupported`, output bit-identical.
+
+### 8.2 `scripts/stage_patch.sh --content-root [ROOT]`
+
+- Opt-in flag (off by default): `--content-root` without a value or `--content-root=ROOT` / `--content-root ROOT`;
+  default `romfs:/Content`. Validation rejects empty, whitespace/control characters and roots longer than 255 bytes.
+- When set, `--content-root "$CONTENT_ROOT"` is appended to the GamePatcher `apply` command line; the dry-run prints
+  `dry-run: would enable GamePatcher nsp-content-root pass (--content-root …)`.
+- `patch.json` (schema `stardewmapi-nx.patch/2`, unchanged): new `contentRoot` block
+  `{"mode": "romfs" | "custom" | "skipped", "root": "<root>" | null}` plus a note. Verified end-to-end against a
+  fixture managed set with the built CLIs: `contentRoot.mode = "romfs"`, `root = "romfs:/Content"`, exit 0; dry-run
+  with bare `--content-root` passes `--content-root romfs:/Content`; `--content-root=` and `--content-root "bad root"`
+  exit 1.
+- `bash -n scripts/stage_patch.sh` clean.
+
+### 8.3 Launcher mirror for RomFS `smapi-internal/` and `Mods/` (`src/native/main.c`)
+
+`launcher_mirror_romfs_mod_data()` runs right after `launcher_mirror_romfs_content_manifest()` (after
+`application_initialize`, before `mono_jit_exec`) and mirrors, when present:
+
+- `romfs:/smapi-internal` → `sdmc:/stardew/smapi-internal` (SMAPI `InternalFilesPath` = `/stardew/smapi-internal`)
+- `romfs:/Mods` → `sdmc:/stardew/Mods` (SMAPI `ModsPath` / `BakedModEntry.DirectoryPath` = `/stardew/Mods/<folder>`)
+
+Behaviour: recursive `opendir`/`readdir` walk (`launcher_mirror_tree`, max depth 16, 512-byte path cap, creates SD
+directories with `mkdir -p` semantics); files with identical size+bytes are skipped (`launcher_files_equal`); missing
+files are copied and changed files are overwritten with `launcher_copy_file`; **user-editable config files**
+(`config.json`, `config.user.json`, `SMAPI-config.json`, case-insensitive) are never overwritten when an SD copy
+already exists; SD files not present in the RomFS (user mods/extra assets) are never touched and nothing on SD is
+deleted. When the RomFS directory is absent (NRO/SD layout, or an NSP built with `--no-mod-data` / without a bake) the
+helper is a no-op with no log line. Log line (via `io_debugf`, appears in `launcher.log`):
+`stardewmapi-nx: NSP romfs <label> detected, mirrored to SD (<n> copied, <n> up to date, <n> user config kept, <n> failed)`.
+
+Compile check (toolchain image `stardewmapi-nx-toolchain:20260219-rel3`, devkitA64 GCC 15.2.0, same flags as the
+Makefile): `aarch64-none-elf-gcc -g -O2 -std=gnu17 -ffunction-sections -fdata-sections -march=armv8-a+crc+crypto
+-mtune=cortex-a57 -mtp=soft -fPIE -D__SWITCH__ -DU_DISABLE_RENAMING=1 -DDLSHIM_DISABLE=1 -Wall -Wextra -Wpedantic
+-Werror` + the Makefile include paths, empty `mono_aot_modules.h` → **0 warnings / 0 errors**, `main.o` 56,696 B;
+`switch_saves.c` syntax check also passes. Not linked into an NRO/ELF here (no AOT/link/NSP run in this task).
+
+### 8.4 Baking/catalog path alignment
+
+`BakingOptions.HostModsPath` default, `stardewmapi-nx-baking --host-mods-path` default + help and the
+`INVALID_HOST_MODS_PATH` hint are now `/stardew/Mods` (was `sdmc:/stardew/Mods`), so generated
+`BakedModEntry.DirectoryPath` values are `/stardew/Mods/<folder>` — the POSIX-rooted paths SMAPI uses under cwd
+`sdmc:/stardew` and the SD directory the launcher mirror populates (`sdmc:/stardew/Mods`). Explicit
+`--host-mods-path` values are still accepted unchanged. `scripts/stage_bake.sh` comments/`bake.json` `hostPath` and
+notes updated to `/stardew/smapi-internal` / `/stardew/Mods` (the SD card locations are noted as `sdmc:/stardew/...`).
+Baking tests updated (`GeneratorTests`, `CompileAndRunTests`, `ApiProxyTests`): **77 passed / 0 failed**.
+
+### 8.5 `scripts/stage_nsp.sh` consistency
+
+- RomFS layout is unchanged (`smapi-internal/` and `Mods/` at the RomFS root, matching the mirror targets).
+- Reads `<patch-dir>/patch.json` when present: `contentRoot.mode`/`root` are recorded in `nsp-manifest.json`
+  (`contentRoot: {patchMode, patchRoot, envVar, sdManifestMirror}`); when Content is embedded and `patchMode` is not
+  `romfs`, a warning names the missing `stage_patch.sh --content-root romfs:/Content`. When `patch.json` is absent the
+  fields are `null` and only (if Content is embedded) the same warning fires — existing stage behaviour otherwise.
+- `modData.smapiInternal`/`mods` now also record `sdPath` (`sdmc:/stardew/smapi-internal`, `sdmc:/stardew/Mods`); log
+  lines and manifest notes describe the launcher mirror instead of calling the trees dormant.
+- `bash -n scripts/stage_nsp.sh` clean; `--help` works.
+
+### 8.6 Verification summary
+
+- `dotnet test tests/StardewMAPI.Nx.GamePatcher.Tests/StardewMAPI.Nx.GamePatcher.Tests.csproj -c Release`:
+  **131 passed / 0 failed** (115 existing + 16 new: fixture apply/behavior/idempotency/unsupported/skipped/CLI cases in
+  `NspContentRootPassTests`, real-DLL temp-copy proof + scan exclusion in `NspContentRootRealDllTests`; the real-DLL
+  test is a no-op when the desktop game is not installed and honours `STARDEWMAPI_NX_GAME_DLL`).
+- `dotnet test tests/StardewMAPI.Nx.Baking.Tests/StardewMAPI.Nx.Baking.Tests.csproj -c Release`: **77 passed / 0 failed**.
+- `stage_patch.sh` fixture run with `--content-root romfs:/Content` (built CLIs): exit 0, `patch.json` `contentRoot`
+  `{"mode":"romfs","root":"romfs:/Content"}`, patched `Stardew Valley.dll` 15,360 B SHA-256 `7d05cab0…2444`.
+- `bash -n` clean for `stage_patch.sh`, `stage_nsp.sh`, `stage_package.sh`, `stage_bake.sh`; `main.c` compiles
+  `-Werror` in the toolchain image (see §8.3).
+
+### 8.7 Remaining integration steps (coordinator)
+
+1. Re-run `stage_patch.sh … --content-root romfs:/Content` (with the normal `--content-readers`/`--monogame-dll`
+   options) → `stage_aot.sh` → `stage_link.sh` → `stage_nsp.sh` so the linked ELF carries the pass and the new
+   launcher (the existing e2e NSP predates both). Other passes on the real game now run together with
+   `nsp-content-root`; `disable-local-multiplayer-init` + `nsp-content-root` both edit `GameRunner..ctor` and the
+   updated output verification handles that (verified on the fixture; the full real-DLL default pipeline was not
+   re-run here).
+2. Hardware test: install the rebuilt NSP, remove `/stardew/Content` from the SD card (keep the Launcher log), expect
+   the title screen, `launcher.log` lines for the ContentHashes mirror and `NSP romfs smapi-internal/Mods detected,
+   mirrored to SD`, and SD only receiving the mirrored `ContentHashes.json`, `smapi-internal/` and `Mods/` data.
+3. CLI wiring (`nsp` stage/doctor/`build --nsp`, passing `--content-root romfs:/Content` for NSP builds), `.nsz`.
+4. Known limitation: `GameRunner..ctor` reads only `Environment.GetEnvironmentVariable("STARDEWMAPI_NX_CONTENT_ROOT")`;
+   `stage_patch.sh --content-root <custom>` embeds the custom root but the launcher still advertises
+   `romfs:/Content` — keep the root at the default unless the launcher env value is changed to match.

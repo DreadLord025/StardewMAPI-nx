@@ -67,8 +67,8 @@ public sealed record BakingOptions
     /// </summary>
     public IReadOnlyList<string> ProxySearchDirectories { get; init; } = [];
 
-    /// <summary>The host (SD card) mods root used to derive each mod's <c>DirectoryPath</c> (for example <c>sdmc:/stardew/Mods</c>).</summary>
-    public string HostModsPath { get; init; } = "sdmc:/stardew/Mods";
+    /// <summary>The host mods root used to derive each mod's <c>DirectoryPath</c> (POSIX-rooted SD path, for example <c>/stardew/Mods</c>).</summary>
+    public string HostModsPath { get; init; } = "/stardew/Mods";
 
     /// <summary>
     /// Whether to emit the executable bootstrap entry point (<c>BakedModBootstrap.g.cs</c> plus the embedded

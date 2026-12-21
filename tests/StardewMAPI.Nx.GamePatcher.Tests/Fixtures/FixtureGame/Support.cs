@@ -248,6 +248,13 @@ namespace StardewValley.SDKs.Steam
 
 namespace Microsoft.Xna.Framework
 {
+    public static class TitleContainer
+    {
+        public static string Location { get; set; } = "";
+
+        public static System.IO.Stream OpenStream(string name) => System.IO.File.OpenRead(System.IO.Path.Combine(Location, name));
+    }
+
     public struct Rectangle
     {
         public int X;
@@ -272,6 +279,14 @@ namespace Microsoft.Xna.Framework
         Two,
         Three,
         Four,
+    }
+}
+
+namespace Microsoft.Xna.Framework.Content
+{
+    public class ContentManager
+    {
+        public virtual string RootDirectory { get; set; } = "Content";
     }
 }
 

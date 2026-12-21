@@ -36,6 +36,7 @@ public static class GamePatcher
         new DisableNewtonsoftDynamicDelegatesPass(),
         new AddItemShouldSerializeOverridesPass(),
         new RegisterBakedContentReadersPass(),
+        new NspContentRootPass(),
     ];
 
     private static readonly TargetAssemblySlot[] TargetSlots = BuildTargetSlots();
@@ -70,7 +71,7 @@ public static class GamePatcher
             byte[] bytes = File.ReadAllBytes(path);
             using AssemblyDefinition assembly = AssemblyReader.Read(bytes, path);
             GameAssemblyInfo game = CreateAssemblyInfo(path, assembly, bytes.LongLength, ComputeSha256(bytes));
-            IReadOnlyList<IGamePatchPass> passes = SelectSingleAssemblyPasses(assembly.Name.Name, includeContentReadersPass: false);
+            IReadOnlyList<IGamePatchPass> passes = SelectSingleAssemblyPasses(assembly.Name.Name, includeContentReadersPass: false, includeContentRootPass: false);
             List<GamePatchResult> results = ExecuteScanPasses(assembly, passes, warnings);
             return new GamePatchReport(ScanOperation, game, results, warnings, errors, null);
         }
@@ -104,7 +105,8 @@ public static class GamePatcher
         var results = new List<GamePatchResult>();
 
         bool contentReadersAvailable = !string.IsNullOrWhiteSpace(options.ContentReadersPath);
-        List<IGamePatchPass> selected = SelectPasses(options.PassIds, contentReadersAvailable, errors);
+        string? contentRoot = NormalizeContentRoot(options.ContentRoot, errors);
+        List<IGamePatchPass> selected = SelectPasses(options.PassIds, contentReadersAvailable, contentRoot is not null, errors);
         if (errors.Count > 0)
         {
             return new GamePatchReport(ApplyOperation, null, results, warnings, errors, null);
@@ -115,6 +117,8 @@ public static class GamePatcher
         {
             return new GamePatchReport(ApplyOperation, null, results, warnings, errors, null);
         }
+
+        contentRoot = ResolveSelectedContentRoot(selected, contentRoot);
 
         if (Directory.Exists(inputPath))
         {
@@ -143,10 +147,11 @@ public static class GamePatcher
             using AssemblyDefinition assembly = AssemblyReader.Read(inputBytes, inputPath);
             if (options.PassIds is null || options.PassIds.Count == 0)
             {
-                selected = SelectSingleAssemblyPasses(assembly.Name.Name, includeContentReadersPass: contentReaders is not null).ToList();
+                selected = SelectSingleAssemblyPasses(assembly.Name.Name, includeContentReadersPass: contentReaders is not null, includeContentRootPass: contentRoot is not null).ToList();
+                contentRoot = ResolveSelectedContentRoot(selected, contentRoot);
             }
 
-            return RunAndWriteAssembly(inputPath, inputBytes, inputSha256, assembly, selected, contentReaders, outputDir);
+            return RunAndWriteAssembly(inputPath, inputBytes, inputSha256, assembly, selected, contentReaders, contentRoot, outputDir);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or BadImageFormatException or InvalidOperationException or NotSupportedException)
         {
@@ -177,7 +182,7 @@ public static class GamePatcher
 
         foreach (TargetAssemblySlot slot in TargetSlots)
         {
-            IGamePatchPass[] scanPasses = slot.Passes.Where(static pass => pass is not IContentReadersPatchPass).ToArray();
+            IGamePatchPass[] scanPasses = slot.Passes.Where(static pass => pass is not (IContentReadersPatchPass or IContentRootPatchPass)).ToArray();
             string? path = FindAssemblyFile(gameDir, slot.FileName);
             if (path is null)
             {
@@ -230,7 +235,8 @@ public static class GamePatcher
         var setErrors = new List<string>();
 
         bool contentReadersAvailable = !string.IsNullOrWhiteSpace(options.ContentReadersPath);
-        List<IGamePatchPass> selected = SelectPasses(options.PassIds, contentReadersAvailable, setErrors);
+        string? contentRoot = NormalizeContentRoot(options.ContentRoot, setErrors);
+        List<IGamePatchPass> selected = SelectPasses(options.PassIds, contentReadersAvailable, contentRoot is not null, setErrors);
         if (setErrors.Count > 0)
         {
             return new GamePatchSetReport(ApplyOperation, gameDir, outputDir, entries, setWarnings, setErrors, new GamePatchSummary(0, 0, 0, 0, 0, 0, 0));
@@ -241,6 +247,8 @@ public static class GamePatcher
         {
             return new GamePatchSetReport(ApplyOperation, gameDir, outputDir, entries, setWarnings, setErrors, new GamePatchSummary(0, 0, 0, 0, 0, 0, 0));
         }
+
+        contentRoot = ResolveSelectedContentRoot(selected, contentRoot);
 
         if (!Directory.Exists(gameDir))
         {
@@ -283,7 +291,7 @@ public static class GamePatcher
                 continue;
             }
 
-            GamePatchReport assemblyReport = ApplyAssemblySlot(path, outputDir, slot, slotPasses, contentReaders);
+            GamePatchReport assemblyReport = ApplyAssemblySlot(path, outputDir, slot, slotPasses, contentReaders, contentRoot);
             entries.Add(new GameAssemblyPatchReport(slot.TargetAssembly, path, true, assemblyReport));
             setWarnings.AddRange(assemblyReport.Warnings.Select(warning => $"[{slot.TargetAssembly}] {warning}"));
             setErrors.AddRange(assemblyReport.Errors.Select(error => $"[{slot.TargetAssembly}] {error}"));
@@ -327,7 +335,7 @@ public static class GamePatcher
         }
     }
 
-    private static GamePatchReport ApplyAssemblySlot(string path, string outputDirectory, TargetAssemblySlot slot, IReadOnlyList<IGamePatchPass> passes, ContentReadersReference? contentReaders)
+    private static GamePatchReport ApplyAssemblySlot(string path, string outputDirectory, TargetAssemblySlot slot, IReadOnlyList<IGamePatchPass> passes, ContentReadersReference? contentReaders, string? contentRoot)
     {
         var warnings = new List<string>();
         var errors = new List<string>();
@@ -346,7 +354,7 @@ public static class GamePatcher
                 return new GamePatchReport(ApplyOperation, mismatchInfo, unsupported, warnings, errors, null);
             }
 
-            return RunAndWriteAssembly(path, inputBytes, inputSha256, assembly, passes, contentReaders, outputDirectory);
+            return RunAndWriteAssembly(path, inputBytes, inputSha256, assembly, passes, contentReaders, contentRoot, outputDirectory);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or BadImageFormatException or NotSupportedException or InvalidOperationException or ArgumentException)
         {
@@ -395,6 +403,7 @@ public static class GamePatcher
         AssemblyDefinition assembly,
         IReadOnlyList<IGamePatchPass> selected,
         ContentReadersReference? contentReaders,
+        string? contentRoot,
         string outputDir)
     {
         var warnings = new List<string>();
@@ -407,7 +416,7 @@ public static class GamePatcher
             GamePatchResult result;
             try
             {
-                result = pass.Execute(new GamePatchExecution(assembly, pass.Definition, contentReaders));
+                result = pass.Execute(new GamePatchExecution(assembly, pass.Definition, contentReaders, contentRoot));
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
@@ -503,12 +512,13 @@ public static class GamePatcher
         }
     }
 
-    private static List<IGamePatchPass> SelectPasses(IReadOnlyList<string>? passIds, bool contentReadersAvailable, List<string> errors)
+    private static List<IGamePatchPass> SelectPasses(IReadOnlyList<string>? passIds, bool contentReadersAvailable, bool contentRootAvailable, List<string> errors)
     {
         if (passIds is null || passIds.Count == 0)
         {
             return PassImplementations
                 .Where(pass => contentReadersAvailable || pass is not IContentReadersPatchPass)
+                .Where(pass => contentRootAvailable || pass is not IContentRootPatchPass)
                 .ToList();
         }
 
@@ -547,7 +557,7 @@ public static class GamePatcher
             .ToList();
     }
 
-    private static IReadOnlyList<IGamePatchPass> SelectSingleAssemblyPasses(string assemblySimpleName, bool includeContentReadersPass)
+    private static IReadOnlyList<IGamePatchPass> SelectSingleAssemblyPasses(string assemblySimpleName, bool includeContentReadersPass, bool includeContentRootPass)
     {
         IGamePatchPass[] targetSpecific = PassImplementations
             .Where(pass => pass.Definition.TargetAssembly is not null
@@ -560,9 +570,44 @@ public static class GamePatcher
 
         return PassImplementations
             .Where(pass => pass.Definition.TargetAssembly is null
-                && (includeContentReadersPass || pass is not IContentReadersPatchPass))
+                && (includeContentReadersPass || pass is not IContentReadersPatchPass)
+                && (includeContentRootPass || pass is not IContentRootPatchPass))
             .ToArray();
     }
+
+    private static string? NormalizeContentRoot(string? value, List<string> errors)
+    {
+        if (value is null)
+        {
+            return null;
+        }
+
+        string trimmed = value.Trim();
+        if (trimmed.Length == 0)
+        {
+            errors.Add("ContentRoot must not be empty; pass a content root such as 'romfs:/Content' or omit the option.");
+            return null;
+        }
+
+        if (trimmed.Length > 255)
+        {
+            errors.Add($"ContentRoot is too long ({trimmed.Length} characters; maximum 255).");
+            return null;
+        }
+
+        if (trimmed.Any(char.IsControl))
+        {
+            errors.Add("ContentRoot must not contain control characters.");
+            return null;
+        }
+
+        return trimmed;
+    }
+
+    private static string? ResolveSelectedContentRoot(IReadOnlyList<IGamePatchPass> selected, string? contentRoot) =>
+        contentRoot is null && selected.Any(pass => pass is IContentRootPatchPass)
+            ? GamePatchCatalog.DefaultNspContentRoot
+            : contentRoot;
 
     private static ContentReadersReference? ResolveContentReadersReference(string? path, List<string> errors)
     {
@@ -796,6 +841,10 @@ public static class GamePatcher
                 }
             }
 
+            // Two passes can edit the same method (for example disable-local-multiplayer-init and
+            // nsp-content-root both edit GameRunner..ctor). Every edit was IL-verified when committed;
+            // the re-read body must verify and match the final edit for that method.
+            var finalChangesByMethod = new Dictionary<string, GamePatchChange>(StringComparer.Ordinal);
             foreach (GamePatchResult result in results)
             {
                 if (result.Status != GamePatchStatus.Applied)
@@ -807,22 +856,27 @@ public static class GamePatcher
                 {
                     // Cecil rebuilds metadata tables when writing, so method tokens may be reassigned;
                     // the declaring type + method name + parameter types are stable across the rewrite.
-                    if (!methodsByName.TryGetValue(change.Method, out MethodDefinition? method))
-                    {
-                        errors.Add($"Output verification failed: method '{change.Method}' was not found in the written assembly.");
-                        continue;
-                    }
+                    finalChangesByMethod[change.Method] = change;
+                }
+            }
 
-                    foreach (string verificationError in IlVerifier.Verify(method))
-                    {
-                        errors.Add($"Output verification failed for '{change.Method}': {verificationError}");
-                    }
+            foreach (GamePatchChange change in finalChangesByMethod.Values)
+            {
+                if (!methodsByName.TryGetValue(change.Method, out MethodDefinition? method))
+                {
+                    errors.Add($"Output verification failed: method '{change.Method}' was not found in the written assembly.");
+                    continue;
+                }
 
-                    string persistedHash = IlFormatting.HashBody(method);
-                    if (!string.Equals(persistedHash, change.AfterHash, StringComparison.Ordinal))
-                    {
-                        errors.Add($"Output verification failed for '{change.Method}': re-read IL does not match the verified edit. Expected: {change.After} | Actual: {IlFormatting.Summarize(IlFormatting.FormatBody(method), 8)}");
-                    }
+                foreach (string verificationError in IlVerifier.Verify(method))
+                {
+                    errors.Add($"Output verification failed for '{change.Method}': {verificationError}");
+                }
+
+                string persistedHash = IlFormatting.HashBody(method);
+                if (!string.Equals(persistedHash, change.AfterHash, StringComparison.Ordinal))
+                {
+                    errors.Add($"Output verification failed for '{change.Method}': re-read IL does not match the verified edit. Expected: {change.After} | Actual: {IlFormatting.Summarize(IlFormatting.FormatBody(method), 8)}");
                 }
             }
 

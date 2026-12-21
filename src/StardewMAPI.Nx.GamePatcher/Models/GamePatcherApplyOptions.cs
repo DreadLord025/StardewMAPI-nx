@@ -14,6 +14,15 @@ public sealed record GamePatcherApplyOptions
     /// </summary>
     public string? ContentReadersPath { get; init; }
 
+    /// <summary>
+    /// Gets the NSP content root (for example <c>romfs:/Content</c>). When supplied, the
+    /// <c>nsp-content-root</c> pass is enabled and selected by default; the patched <c>GameRunner..ctor</c>
+    /// uses this root when the launcher sets <c>STARDEWMAPI_NX_CONTENT_ROOT</c> and falls back to the SD
+    /// layout (<c>Content</c> relative to the cwd <c>sdmc:/stardew</c>) otherwise. When explicitly selecting
+    /// the pass without a value, <see cref="GamePatchCatalog.DefaultNspContentRoot"/> is used.
+    /// </summary>
+    public string? ContentRoot { get; init; }
+
     /// <summary>Gets the default options that apply every pass.</summary>
     public static GamePatcherApplyOptions All { get; } = new();
 }

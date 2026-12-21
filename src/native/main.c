@@ -20,6 +20,8 @@
 #include "core.h"
 #include "switch_saves.h"
 
+#include <dirent.h>
+#include <errno.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -191,6 +193,201 @@ static void launcher_mirror_romfs_content_manifest(void)
 }
 
 /*
+ * NSP builds also embed SMAPI internal files and baked mod data in the Program
+ * NCA RomFS (romfs:/smapi-internal, romfs:/Mods), while SMAPI and the baked
+ * mod catalog keep using the POSIX-rooted SD paths (/stardew/smapi-internal,
+ * /stardew/Mods; see SwitchHostPaths and BakedModEntry.DirectoryPath). Mirror
+ * both RomFS trees to sdmc:/stardew/... before Mono starts:
+ *   - only when the RomFS directory exists, so NRO/SD builds are a no-op;
+ *   - SD files with identical bytes are left untouched (idempotent);
+ *   - missing SD files are copied and changed SD files are updated;
+ *   - user-editable config files (config.json, config.user.json,
+ *     SMAPI-config.json) are never overwritten when an SD copy already exists,
+ *     so user settings survive a re-mirror / NSP update;
+ *   - SD files that are not present in the RomFS (user mods, extra assets)
+ *     are never touched, and nothing on SD is deleted.
+ */
+#define LAUNCHER_SMAPI_INTERNAL_ROMFS "romfs:/smapi-internal"
+#define LAUNCHER_MODS_ROMFS "romfs:/Mods"
+#define LAUNCHER_SMAPI_INTERNAL_SD "sdmc:/stardew/smapi-internal"
+#define LAUNCHER_MODS_SD "sdmc:/stardew/Mods"
+#define LAUNCHER_MIRROR_PATH_MAX 512
+#define LAUNCHER_MIRROR_MAX_DEPTH 16
+
+typedef struct
+{
+    unsigned copied;
+    unsigned unchanged;
+    unsigned user_kept;
+    unsigned failed;
+} launcher_mirror_counts;
+
+static int launcher_is_dir(const char *path)
+{
+    struct stat st;
+    return stat(path, &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+static int launcher_is_file(const char *path)
+{
+    struct stat st;
+    return stat(path, &st) == 0 && S_ISREG(st.st_mode);
+}
+
+static int launcher_join_path(char *dst, size_t cap, const char *dir, const char *name)
+{
+    size_t dlen = strlen(dir);
+    size_t nlen = strlen(name);
+    int slash = dlen > 0 && dir[dlen - 1] != '/';
+
+    if (dlen + (slash ? 1u : 0u) + nlen + 1u > cap)
+        return 0;
+
+    memcpy(dst, dir, dlen);
+    size_t pos = dlen;
+    if (slash)
+        dst[pos++] = '/';
+    memcpy(dst + pos, name, nlen);
+    dst[pos + nlen] = '\0';
+    return 1;
+}
+
+/* mkdir -p for SD paths ("sdmc:/stardew/..."); existing directories are fine. */
+static void launcher_mkdir_p(const char *path)
+{
+    char buf[LAUNCHER_MIRROR_PATH_MAX];
+    size_t len = strlen(path);
+    if (len == 0 || len >= sizeof(buf))
+        return;
+
+    memcpy(buf, path, len + 1);
+    char *start = strchr(buf, ':');
+    start = start != NULL ? start + 1 : buf;
+    for (char *p = start; *p != '\0'; p++)
+    {
+        if (*p != '/' || p == start)
+            continue;
+        *p = '\0';
+        if (mkdir(buf, 0777) != 0 && errno != EEXIST)
+            io_debugf("stardewmapi-nx: mkdir(%s) failed (errno=%d)", buf, errno);
+        *p = '/';
+    }
+    if (mkdir(buf, 0777) != 0 && errno != EEXIST)
+        io_debugf("stardewmapi-nx: mkdir(%s) failed (errno=%d)", buf, errno);
+}
+
+static int launcher_name_equals_ci(const char *a, const char *b)
+{
+    while (*a != '\0' && *b != '\0')
+    {
+        unsigned char ca = (unsigned char)*a++;
+        unsigned char cb = (unsigned char)*b++;
+        if (ca >= 'A' && ca <= 'Z')
+            ca = (unsigned char)(ca - 'A' + 'a');
+        if (cb >= 'A' && cb <= 'Z')
+            cb = (unsigned char)(cb - 'A' + 'a');
+        if (ca != cb)
+            return 0;
+    }
+    return *a == '\0' && *b == '\0';
+}
+
+/* User-editable config files whose existing SD copy is preserved by the mirror. */
+static int launcher_is_user_config_name(const char *name)
+{
+    return launcher_name_equals_ci(name, "config.json")
+        || launcher_name_equals_ci(name, "config.user.json")
+        || launcher_name_equals_ci(name, "SMAPI-config.json");
+}
+
+static void launcher_mirror_file(const char *src, const char *dst, const char *name, launcher_mirror_counts *counts)
+{
+    if (launcher_files_equal(src, dst))
+    {
+        counts->unchanged++;
+        return;
+    }
+    if (launcher_is_user_config_name(name) && access(dst, F_OK) == 0)
+    {
+        counts->user_kept++;
+        return;
+    }
+    if (launcher_copy_file(src, dst) == 0)
+    {
+        counts->copied++;
+    }
+    else
+    {
+        counts->failed++;
+    }
+}
+
+static void launcher_mirror_tree(const char *src_dir, const char *dst_dir, launcher_mirror_counts *counts, unsigned depth)
+{
+    if (depth > LAUNCHER_MIRROR_MAX_DEPTH)
+    {
+        counts->failed++;
+        return;
+    }
+
+    DIR *dir = opendir(src_dir);
+    if (dir == NULL)
+    {
+        io_debugf("stardewmapi-nx: opendir(%s) failed (errno=%d)", src_dir, errno);
+        counts->failed++;
+        return;
+    }
+
+    struct dirent *entry;
+    while ((entry = readdir(dir)) != NULL)
+    {
+        if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0)
+            continue;
+        if (strchr(entry->d_name, '/') != NULL || strchr(entry->d_name, '\\') != NULL)
+            continue;
+
+        char src_path[LAUNCHER_MIRROR_PATH_MAX];
+        char dst_path[LAUNCHER_MIRROR_PATH_MAX];
+        if (!launcher_join_path(src_path, sizeof(src_path), src_dir, entry->d_name)
+            || !launcher_join_path(dst_path, sizeof(dst_path), dst_dir, entry->d_name))
+        {
+            io_debugf("stardewmapi-nx: romfs mirror path too long under %s", src_dir);
+            counts->failed++;
+            continue;
+        }
+
+        if (launcher_is_dir(src_path))
+        {
+            launcher_mkdir_p(dst_path);
+            launcher_mirror_tree(src_path, dst_path, counts, depth + 1);
+        }
+        else if (launcher_is_file(src_path))
+        {
+            launcher_mirror_file(src_path, dst_path, entry->d_name, counts);
+        }
+    }
+    closedir(dir);
+}
+
+static void launcher_mirror_romfs_tree(const char *label, const char *romfs_dir, const char *sd_dir)
+{
+    if (!launcher_is_dir(romfs_dir))
+        return;
+
+    launcher_mkdir_p(sd_dir);
+    launcher_mirror_counts counts = {0, 0, 0, 0};
+    launcher_mirror_tree(romfs_dir, sd_dir, &counts, 0);
+    io_debugf("stardewmapi-nx: NSP romfs %s detected, mirrored to SD (%u copied, %u up to date, %u user config kept, %u failed)",
+              label, counts.copied, counts.unchanged, counts.user_kept, counts.failed);
+}
+
+static void launcher_mirror_romfs_mod_data(void)
+{
+    launcher_mirror_romfs_tree("smapi-internal", LAUNCHER_SMAPI_INTERNAL_ROMFS, LAUNCHER_SMAPI_INTERNAL_SD);
+    launcher_mirror_romfs_tree("Mods", LAUNCHER_MODS_ROMFS, LAUNCHER_MODS_SD);
+}
+
+/*
  * mono-nx CoreLib is a Debug build and has no /etc/passwd: without HOME,
  * Environment.GetFolderPath(SpecialFolder.LocalApplicationData) ->
  * PersistedFiles.GetHomeDirectory() -> TryGetHomeDirectoryFromPasswd() fails
@@ -253,6 +450,13 @@ int main(int argc, char *argv[])
 
     /* NSP builds: romfs:/Content -> STARDEWMAPI_NX_CONTENT_ROOT + SD manifest mirror. */
     launcher_mirror_romfs_content_manifest();
+
+    /*
+     * NSP builds: mirror romfs:/smapi-internal and romfs:/Mods data to the SD
+     * paths SMAPI reads (/stardew/smapi-internal, /stardew/Mods). No-op when
+     * the RomFS carries no mod data (NRO/SD layout).
+     */
+    launcher_mirror_romfs_mod_data();
 
     /*
      * Read-only import of the official Stardew Valley save data into the

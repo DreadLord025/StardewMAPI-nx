@@ -47,4 +47,16 @@ public static class GamePatchCatalog
 
     /// <summary>Calls <c>ContentReaderRegistration.Register()</c> in <c>StardewValley.Game1..ctor()</c> so baked XNB readers are registered before content loads.</summary>
     public const string RegisterBakedContentReadersId = "register-baked-content-readers";
+
+    /// <summary>Loads game Content from the NSP Program NCA RomFS (<c>romfs:/Content</c>) when the launcher reports RomFS Content, keeping SD fallback otherwise.</summary>
+    public const string NspContentRootId = "nsp-content-root";
+
+    /// <summary>Default NSP content root embedded by <see cref="NspContentRootId"/> when the launcher sets <see cref="NspContentRootEnvVar"/>.</summary>
+    public const string DefaultNspContentRoot = "romfs:/Content";
+
+    /// <summary>Environment variable the launcher sets to the RomFS content root when <c>romfs:/Content/ContentHashes.json</c> exists.</summary>
+    public const string NspContentRootEnvVar = "STARDEWMAPI_NX_CONTENT_ROOT";
+
+    /// <summary>SD-card content root returned by the patched <c>LocalizedContentManager.GetContentRoot()</c> (the launcher mirrors <c>ContentHashes.json</c> there).</summary>
+    public const string SdContentRoot = "/stardew/Content";
 }
