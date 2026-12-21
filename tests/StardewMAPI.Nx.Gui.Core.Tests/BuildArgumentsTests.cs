@@ -53,6 +53,8 @@ public sealed class BuildArgumentsTests
 
         public bool GenerateContentReaders { get; set; } = true;
 
+        public bool JsonSaves { get; set; }
+
         public bool Zip { get; set; }
 
         public bool Fresh { get; set; }
@@ -84,6 +86,7 @@ public sealed class BuildArgumentsTests
             ModAot = ModAot,
             BakeMods = BakeMods,
             GenerateContentReaders = GenerateContentReaders,
+            JsonSaves = JsonSaves,
             Zip = Zip,
             Fresh = Fresh,
             FromStage = FromStage,
@@ -449,6 +452,27 @@ public sealed class BuildArgumentsTests
         }
 
         Assert.Equal("/opt/icons/icon.jpg", BuildArguments.ResolveIconPath("/opt/icons/icon.jpg", "/repo"));
+    }
+
+    [Fact]
+    public void JsonSaves_IsForwardedOnlyWhenTheCliAdvertisesIt()
+    {
+        var unsupported = BuildArguments.Build(Request(b => b.JsonSaves = true), FullNspCapabilities);
+        Assert.False(unsupported.IsValid);
+        Assert.Contains(unsupported.Errors, error => error.Contains("--json-saves", StringComparison.Ordinal));
+        Assert.DoesNotContain("--json-saves", unsupported.Arguments);
+
+        var supported = BuildArguments.Build(Request(b =>
+        {
+            b.OutputKind = OutputKind.SdPackage;
+            b.JsonSaves = true;
+        }), FullNspCapabilities with { SupportsJsonSaves = true });
+        Assert.True(supported.IsValid, string.Join("; ", supported.Errors));
+        Assert.Contains("--json-saves", supported.Arguments);
+
+        var off = BuildArguments.Build(Request(b => b.OutputKind = OutputKind.SdPackage), FullNspCapabilities with { SupportsJsonSaves = true });
+        Assert.True(off.IsValid, string.Join("; ", off.Errors));
+        Assert.DoesNotContain("--json-saves", off.Arguments);
     }
 
     [Fact]

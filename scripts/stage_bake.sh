@@ -2840,6 +2840,23 @@ else:
             "sha256": sha256_file(default_monogame),
         }
 
+# SaveSerialization.dll (--json-saves): staged in the game managed set by stage_patch.sh, not in aot-inputs;
+# recorded here so downstream tests and the build report can see whether the JSON save serializer is part of AOT.
+save_serialization = {"present": False}
+for _ss_dir, _ss_mode in ((patched_game_dir, "patched-game"), (aot_game_dir, "aot-game-dir"), (game_dir, "game-dir")):
+    if _ss_dir and os.path.isfile(os.path.join(_ss_dir, "SaveSerialization.dll")):
+        _ss_path = os.path.join(_ss_dir, "SaveSerialization.dll")
+        save_serialization = {
+            "present": True,
+            "mode": _ss_mode,
+            "source": _ss_mode,
+            "path": ("patched-game/SaveSerialization.dll" if _ss_mode == "patched-game" else _ss_path),
+            "bytes": os.path.getsize(_ss_path),
+            "sha256": sha256_file(_ss_path),
+            "aotInput": False,
+        }
+        break
+
 notes = [
     "Mods are baked by stardewmapi-nx-baking into catalog/ (BakedModCatalog.g.cs, GeneratedApiProxies.g.cs, BakedModBootstrap.g.cs, SwitchHostPaths.cs, SwitchPlatformHost.cs, SwitchHostBootstrap.cs, BakedMods.csproj, baked-catalog.json, BakedMods.dll); BakedMods.dll references the no-JIT StardewModdingAPI 4.5.2 host.",
     "BakedMods.dll is an executable bootstrap (OutputType Exe): its entry point BakedModBootstrap.Main calls StardewMAPI.Nx.Host.SwitchHostBootstrap.Run, which builds the Switch IPlatformHost (sdmc:/switch/StardewMAPI-nx, Content, smapi-internal, home/.local/share/StardewValley, logs, Mods, Saves; WriteToConsole=false, LogSink=console) and calls StardewModdingAPI.Hosting.EmbeddedEntry.Run(host, catalog). Link with DEFAULT_ASSEMBLY=%s so mono_jit_exec runs the bootstrap instead of Stardew Valley.dll's Program.Main." % (env("BAKE_BOOTSTRAP_DEFAULT_ASSEMBLY") or "/BakedMods.dll"),
@@ -2851,6 +2868,8 @@ notes = [
     "aot-inputs/ holds the extra managed assemblies for scripts/stage_aot.sh --extra-assemblies-dir (BakedMods.dll with the baked catalog and executable bootstrap, no-JIT SMAPI + runtime dependency closure, 0Harmony facade when available and the managed mod DLLs); game assemblies are not copied (aotGameDir provides them).",
     "Mod data files (manifest.json, assets/, i18n/) are not copied by this stage; BakedModCatalog DirectoryPath values point at host POSIX paths (default /switch/StardewMAPI-nx/Mods/<folder>, i.e. sdmc:/switch/StardewMAPI-nx/Mods/<folder> on the SD card) that packaging must populate.",
 ]
+if save_serialization.get("present"):
+    notes.append("SaveSerialization.dll (generated typed-JSON save serializer, --json-saves) is present in the game managed set (%s: %s bytes, sha256 %s); it is a game root assembly for stage_aot.sh (--game-dir), not an aot-inputs entry." % (save_serialization.get("mode"), save_serialization.get("bytes"), save_serialization.get("sha256")))
 if env("BAKE_PATCHED_GAME_DIFFERS") == "1":
     notes.append("Patch application modified game assemblies: aotGameDir is the complete patched copy under patched-game/; pass it to stage_aot.sh as --game-dir/--assemblies-dir.")
 else:
@@ -2895,6 +2914,7 @@ manifest = {
         "dllCount": patched_dll_count,
         "bytes": patched_bytes,
     },
+    "saveSerialization": save_serialization,
     "paths": {
         "patchPlan": "patch-plan.json",
         "patchPlanFull": opt(env("BAKE_PLAN_FULL")),

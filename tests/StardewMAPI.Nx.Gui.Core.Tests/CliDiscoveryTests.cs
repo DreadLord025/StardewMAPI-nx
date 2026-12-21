@@ -174,4 +174,16 @@ public sealed class CliDiscoveryTests
         Assert.NotNull(missingError);
         Assert.Equal(CliCapabilities.None, missing);
     }
+
+
+    [Fact]
+    public void ParseBuildHelp_DetectsJsonSavesFlag()
+    {
+        var baseline = CliCapabilities.ParseBuildHelp(FakeRepo.BaselineHelp);
+        Assert.False(baseline.SupportsJsonSaves);
+
+        var withJson = CliCapabilities.ParseBuildHelp("--json-saves   Generate SaveSerialization.dll and enable the json-saves pass");
+        Assert.True(withJson.SupportsJsonSaves);
+        Assert.False(withJson.SupportsNsp);
+    }
 }

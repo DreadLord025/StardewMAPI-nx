@@ -1,4 +1,4 @@
-# Extra DLLs treated as reference libraries (not ILLink root assemblies) by
+﻿# Extra DLLs treated as reference libraries (not ILLink root assemblies) by
 # scripts/stage_aot.sh --extra-library-trim. One file name per line; '#' starts
 # a comment. Any extra DLL not listed here (BakedMods.dll, mod DLLs) stays an
 # ILLink root assembly (all members kept). Matched case-insensitively.
@@ -21,3 +21,6 @@ Pathoschild.Http.Client.dll
 Markdig.dll
 System.Net.Http.Formatting.dll
 Newtonsoft.Json.Bson.dll
+# Generated typed-JSON save serializer (--json-saves) is staged in patch/game/managed
+# (a game root) and is NOT an aot-inputs entry; do not list it here - if it is ever
+# passed via --extra-assemblies-dir it must stay an ILLink root assembly (all kept).

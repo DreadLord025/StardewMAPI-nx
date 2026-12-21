@@ -123,6 +123,7 @@ public partial class MainWindow : Window
         FromStageBox.SelectedIndex = fromStageIndex >= 0 ? fromStageIndex : 0;
         BakeModsCheck.IsChecked = settings.BakeMods;
         ContentReadersCheck.IsChecked = settings.GenerateContentReaders;
+        JsonSavesCheck.IsChecked = settings.JsonSaves;
         ZipCheck.IsChecked = settings.Zip;
         FreshCheck.IsChecked = settings.Fresh;
         UpdateOptionStates();
@@ -152,6 +153,7 @@ public partial class MainWindow : Window
         _settings.FromStage = fromStageIndex > 0 && fromStageIndex < FromStageValues.Length ? FromStageValues[fromStageIndex] : string.Empty;
         _settings.BakeMods = BakeModsCheck.IsChecked == true;
         _settings.GenerateContentReaders = ContentReadersCheck.IsChecked == true;
+        _settings.JsonSaves = JsonSavesCheck.IsChecked == true;
         _settings.Zip = ZipCheck.IsChecked == true;
         _settings.Fresh = FreshCheck.IsChecked == true;
         return _settings;
@@ -214,6 +216,11 @@ public partial class MainWindow : Window
         if (ContentRootBox.Text.Trim().Length > 0 && _capabilitiesKnown && !_capabilities.SupportsContentRoot)
         {
             notices.Add("The installed CLI does not support --content-root; the content-root value is ignored.");
+        }
+
+        if (JsonSavesCheck.IsChecked == true && _capabilitiesKnown && !_capabilities.SupportsJsonSaves)
+        {
+            notices.Add("The installed CLI does not support --json-saves; update/rebuild the CLI or uncheck 'Fast JSON saves'.");
         }
 
         CapabilityNotice.Text = string.Join("\n", notices);

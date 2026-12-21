@@ -391,6 +391,11 @@ internal static class PlanCommands
             ui.Line($"  {ui.Cyan("content-readers")} (generated): {BuildOrchestrator.FormatCommand(manifest.ContentReaders.Command)}");
         }
 
+        if (manifest.SaveSerialization.Mode == "generated" && manifest.SaveSerialization.Command.Length > 0)
+        {
+            ui.Line($"  {ui.Cyan("save-serialization")} (generated): {BuildOrchestrator.FormatCommand(manifest.SaveSerialization.Command)}");
+        }
+
         PrintStageTable(ui, manifest.Stages);
 
         if (manifest.Warnings.Length > 0)
@@ -429,6 +434,9 @@ internal static class PlanCommands
             ("ContentReaders", manifest.ContentReaders.Mode == "skipped"
                 ? "skipped"
                 : $"{manifest.ContentReaders.Mode}: {manifest.ContentReaders.Path}"),
+            ("SaveSerialization", manifest.SaveSerialization.Mode == "skipped"
+                ? "skipped"
+                : $"{manifest.SaveSerialization.Mode}: {manifest.SaveSerialization.Path}"),
         };
         if (manifest.Nsp is { Requested: true } nspInfo)
         {

@@ -169,6 +169,7 @@
                         <StackPanel>
                             <CheckBox x:Name="BakeModsCheck" Content="Bake mods when a mods folder is present (--no-bake when unchecked)"/>
                             <CheckBox x:Name="ContentReadersCheck" Content="Generate ContentReaders.dll automatically (--no-content-readers when unchecked)"/>
+                            <CheckBox x:Name="JsonSavesCheck" Content="Fast JSON saves: generate SaveSerialization.dll and use the typed JSON main save (--json-saves; legacy XML saves still load)"/>
                             <CheckBox x:Name="ZipCheck" Content="Also create zip (--zip): SD-card zip, or with NSP also StardewMAPI-nx-&lt;version&gt;-nsp.zip"/>
                             <CheckBox x:Name="FreshCheck" Content="Fresh prepare: re-run stage_prepare.sh with --clean (--fresh)"/>
 

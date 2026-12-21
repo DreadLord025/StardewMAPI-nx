@@ -2,9 +2,12 @@
 
 **Status: generator + runtime codec implemented and validated on the real hardware saves on the desktop host (full
 graph round-trip, canonical XML equality); GamePatcher `json-saves` pass, CLI flag, `stage_patch.sh` wiring and
-GamePatcher tests implemented and verified on the real desktop 1.6.15 DLL; AOT build and hardware test NOT done yet
-(coordinator builds).** Branch `work/generated-json` (from `main` @ `f9564b4`). Scratch: `save-perf\json-impl\`
-(`mapdump/`, `gen/` generated project, `roundtrip/` harness, logs). No game files in the repo.
+GamePatcher tests implemented and verified on the real desktop 1.6.15 DLL; pipeline wiring (`BuildOrchestrator`
+`--json-saves`, `stage_patch.sh` auto-generation, `stage_bake.sh` `bake.json.saveSerialization`, CLI/GUI options and
+tests) implemented and host-validated (see section 6). AOT build (`.text` size) and hardware test NOT done yet
+(coordinator builds).** Branch `work/json-saves-wiring` (stacked on `main` @ `e81ff07`; original serializer branch
+`work/generated-json`). Scratch: `save-perf\json-impl\` (`mapdump/`, `gen/` generated project, `roundtrip/` harness,
+logs) and `save-perf\json-wire\` (pipeline host test workdir, mod test). No game files in the repo.
 
 ## 1. What was chosen and why
 
@@ -206,3 +209,128 @@ smaller; JSON raw is ~0.97× XML raw (all `$type` tags and all derived-type/obso
   `--json-saves --save-timing` (see §3 step 4); (4) optionally wire `stardewmapi-nx-save-json` + `--json-saves` into
   `BuildOrchestrator`; (5) tune JSON reader (span key matching, pre-sized buffers, fewer string allocations) and
   optionally reader-side parallelism if needed; (6) `SaveGameInfo` JSON if its 0.6 s save/load-menu XML time matters.
+
+## 6. Pipeline wiring (automatic generation, staging, AOT, CLI/GUI)
+
+`stardewmapi-nx build --json-saves` (and `stage_patch.sh --json-saves` standalone) now generate and stage
+`SaveSerialization.dll` automatically; a manual `--save-serialization` DLL is still accepted.
+
+### 6.1 Generator CLI (`stardewmapi-nx-save-json`)
+
+```
+stardewmapi-nx-save-json generate --game <Stardew Valley.dll> --out <dir>
+    [--mods-dir <mods root>...] [--mod <mod.dll>...] [--ref-dir <managed dir>...]
+    [--tfm net9.0] [--assembly-name SaveSerialization] [--no-compile]
+```
+
+- `--mods-dir` scans every `*.dll` under a folder that contains a `manifest.json` (SMAPI mod folders; subfolder
+  libraries included), deduplicated by file name. Game/reference-dir DLL copies and framework names mods bundle
+  (`StardewModdingAPI.dll`, `0Harmony.dll`, `Newtonsoft.Json.dll`, `MonoCecil*`, `SMAPI.Toolkit*`, ...) are skipped, the
+  game assembly is loaded first and first-loaded assembly names win (a mod-bundled `Stardew Valley.dll` cannot shadow
+  the real one).
+- `--ref-dir` defaults to the `--game` directory. Generated `SaveSerialization.csproj` references only managed
+  assemblies from the game dir (native `api-ms-win-*` etc. are skipped: no MSB3246 warnings, 0 warnings/errors).
+- After `dotnet build` the DLL is copied to `<out>/SaveSerialization.dll` (`Output <path>` / `Built <path> (<bytes>
+  bytes)` lines; uses `DOTNET` env if set).
+
+### 6.2 `scripts/stage_patch.sh --json-saves`
+
+- `--save-serialization PATH` (or env `STARDEWMAPI_NX_SAVE_SERIALIZATION`): install that prebuilt `SaveSerialization.dll`
+  (`patch.json` `jsonSaves.saveSerialization.mode = "installed"`).
+- `--json-saves` without `--save-serialization`: auto-generate. `find_save_json_cli` looks at
+  `STARDEWMAPI_NX_SAVE_JSON_CLI`, `<repo>/src/StardewMAPI.Nx.SaveSerialization/Cli/bin/{Release,Debug}/*/stardewmapi-nx-save-json.dll`
+  (and `publish/`), `<workdir>/toolchain/save-json/`, then `PATH`; runs host-side before the GamePatcher step:
+
+  ```
+  stardewmapi-nx-save-json generate --game <prepare>/game/managed/Stardew Valley.dll       --ref-dir <prepare>/game/managed --out <workdir>/build/save-serialization --tfm net9.0       [--mods-dir <prepare>/mods]
+  ```
+
+  Log: `<workdir>/build/save-serialization/generate.log`. Failure aborts the patch stage with the generator exit code.
+  The DLL is copied to `<patch>/game/managed/SaveSerialization.dll` (AOT root) and `patch.json` records
+  `jsonSaves.saveSerialization = { mode: "generated", source, installedSha256, installedBytes }`.
+- `--json-saves --zlib-saves` stays rejected; `--dry-run` prints the generation command
+  (`dry-run: would generate SaveSerialization.dll: ...`) without running it.
+
+### 6.3 `stardewmapi-nx build --json-saves` (`BuildOrchestrator`)
+
+- New options: `--json-saves` (opt-in, default off), `--save-serialization <dll>` (explicit prebuilt; implies
+  `--json-saves`), `--save-json-cli <path>` (generator CLI override; env `STARDEWMAPI_NX_SAVE_JSON_CLI`), env
+  `STARDEWMAPI_NX_SAVE_SERIALIZATION`.
+- Planning (`CreatePlan`): `SaveSerializationPlan` (`skipped` / `generated` / `explicit`) resolved next to
+  ContentReaders. Inputs: game DLL = `prepare/game/managed/Stardew Valley.dll` when a prepare stage exists, else
+  `<game-dir>/Stardew Valley.dll`; mods dir = `prepare/mods` when it has `manifest.json` files, else the first
+  `--mods-dir`. Output `<workdir>/build/save-serialization/SaveSerialization.dll`. Patch args receive
+  `--json-saves --save-serialization <dll>`. Skipped when the patch stage is skipped (`--from-stage bake` etc.).
+- Execution: host-side generation runs before the stage loop (after ContentReaders generation, same pattern), logs to
+  `<workdir>/logs/save-serialization.log`, aborts with the generator exit code / manifest error if it fails or does not
+  produce the DLL. `build-manifest.json` has a `SaveSerialization` object (`Mode`, `Path`, `Sha256`, `Bytes`, `Command`,
+  `Log`, `Error`, `GameAssembly`, `ModsDirs`, `SkipReason`); dry-run prints `save-serialization (generated): <cmd>` and
+  includes the command + patch args in the JSON manifest.
+- HelpText documents all three options; `--build --help` text is what the GUI capability probe parses.
+
+### 6.4 AOT / ILLink / bake
+
+- `stage_patch.sh` installs `SaveSerialization.dll` into `patch/game/managed/`. `stage_aot.sh --game-dir
+  patch/game/managed` selects **every managed DLL in the game dir** as an AOT root unless `is_runtime_name` matches
+  (BCL/runtime/native patterns); `SaveSerialization.dll` is not excluded and is never in `aot-inputs/` or
+  `scripts/aot-trim/mod-extras-library.txt`, so it stays an ILLink `-a` root assembly (all members kept) and is
+  AOT-compiled in full. `mod-extras-library.txt` carries a comment stating it must not be listed there.
+- `stage_bake.sh` copies the game managed set (including `SaveSerialization.dll`) into `bake/patched-game/` and writes
+  `bake.json.saveSerialization = { present, mode: "patched-game", path: "patched-game/SaveSerialization.dll", bytes,
+  sha256, aotInput: false }` plus a note when present; `aotInputs` stays unchanged (it is a game root, not an extra).
+- ILLink extra-library trim (`--extra-library-trim`) is unaffected: it only classifies `--extra-assemblies-dir` entries.
+
+### 6.5 CLI / GUI
+
+- CLI (`ArgumentParser`, `HelpText`, `PlanCommands`, `CliJson`): `--json-saves`, `--save-serialization`,
+  `--save-json-cli`; manifest `SaveSerialization`; dry-run and build-summary output show
+  `SaveSerialization: generated|explicit|skipped: <path>`.
+- GUI (`Gui.Core` + WPF): `GuiSettings.JsonSaves` (persisted, default false), checkbox `Fast JSON saves` on the build
+  options panel (`JsonSavesCheck`), `BuildRequest.JsonSaves` -> `--json-saves` only when
+  `CliCapabilities.SupportsJsonSaves` (parsed from `build --help`; error otherwise, plus a capability notice in the
+  window), `PreflightRequest.JsonSaves` -> `PreflightChecker` requires `stardewmapi-nx-save-json.dll` under
+  `src/StardewMAPI.Nx.SaveSerialization/Cli/bin` when enabled (skipped otherwise).
+
+### 6.6 Host validation evidence
+
+- Tests: `dotnet test tests/StardewMAPI.Nx.Cli.Tests` **123 passed** (new:
+  `Build_JsonSaves_AutoGeneratesSaveSerialization_AndForwardsToPatch`,
+  `Build_JsonSaves_WithMods_PassesModsDirToGenerator`, `Build_ExplicitSaveSerialization_IsForwardedWithoutGeneration`,
+  `Build_JsonSaves_GenerationFailure_StopsBeforeStages`,
+  `Build_DryRun_WithJsonSaves_PlansGenerationAndPatchArguments`,
+  `Build_WithoutJsonSaves_SkipsSaveSerializationAndPassesNoFlag`);
+  `dotnet test tests/StardewMAPI.Nx.Gui.Core.Tests` **182 passed** (new: `JsonSaves_IsForwardedOnlyWhenTheCliAdvertisesIt`,
+  `ParseBuildHelp_DetectsJsonSavesFlag`, SaveJson preflight gating in `BuildTools_MissingToolFails_AndSkippedForLateFromStage`);
+  `dotnet build StardewMAPI-nx.sln -c Release` 0 warnings / 0 errors.
+- Real pipeline up to bake on host (scratch `save-perf\json-wire\work`, copied from `mod-link\work\build\prepare`:
+  desktop 1.6.15 game managed dir + `NPCMapLocations` mod, bash
+  `C:\UnityProjects\DevKitPro\msys2\usr\bin\bash.exe`):
+  - `stage_patch.sh --workdir ... --clean --json-saves --save-timing` exit 0: generated
+    `work/build/save-serialization/SaveSerialization.dll` (282 types, 7,781 members; `Scanned 1 mod assembly(ies)`;
+    1,297,920 B), `[Applied] json-saves` + `[Applied] save-timing`, installed
+    `patch/game/managed/SaveSerialization.dll`, `patch.json` `jsonSaves.saveSerialization.mode = "generated"`.
+  - `stage_bake.sh --workdir ... --clean --minimal-aot-inputs` exit 0: `bake/patched-game/SaveSerialization.dll`
+    present, `bake/aot-inputs/` has no `SaveSerialization.dll`, `bake.json.saveSerialization` = `{present: true, mode:
+    "patched-game", bytes: 1297920, sha256: 300302f3..., aotInput: false}` + note.
+- Mod types: fake mod `TestJsonMod` (`CustomLocation : StardewValley.GameLocation` with `int CustomCounter; string
+  CustomTag`) + NPCMapLocations -> generator 283 types / 7,808 members, `SaveSerialization.dll` 1,303,552 B; host
+  round-trip (`save-perf\json-wire\modrt`): JSON contains `"$type":"TestJsonMod.CustomLocation"`, `CustomCounter`,
+  `hello-mod`; `SaveJsonCodec.Deserialize` returns `TestJsonMod.CustomLocation` with `CustomCounter=42`,
+  `CustomTag=hello-mod`.
+- Not run on host: full `stardewmapi-nx build` (needs Docker toolchain + Switch-SMAPI build artifacts) and
+  `stage_aot.sh --dry-run` (needs the mono-nx SDK directory from the toolchain image); both are covered by the
+  coordinator's build. AOT `.text` size of `SaveSerialization.dll` and the load/save timing on hardware remain to be
+  measured.
+
+### 6.7 Remaining risks / next steps
+
+- Full game AOT `.text` cost of the 1.30 MB IL `SaveSerialization.dll` still unmeasured (est. 3-4.5 MB; it is a game
+  root, so LLVM/dedup and CALL26 headroom apply as for the other game roots).
+- Hardware test with `--json-saves --save-timing` still pending (load existing XML -> save -> `SJ01` main file, cold
+  reload; compare `load.xml.deserialize` / `save.main.xml.*` with the 12-13.5 s / 5.13 s baseline).
+- `build --json-saves` generation runs on the host before `stage_patch.sh`; if the host has no .NET SDK for the
+  generated project build, the generator fails with `dotnet build` output in `logs/save-serialization.log` (the same
+  host requirement as ContentReaders generation). Standalone `stage_patch.sh --json-saves` auto-generation requires the
+  built `stardewmapi-nx-save-json` CLI (solution build) or `--save-serialization`.
+- `SaveGameInfo` stays XML; legacy XML/zlib saves load through the codec fallback; mod classes removed from a save
+  yield null/skip entries.

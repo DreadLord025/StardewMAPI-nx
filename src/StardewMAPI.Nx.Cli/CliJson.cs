@@ -948,6 +948,30 @@ internal sealed record BuildContentReadersDto
     public string? Error { get; init; }
 }
 
+/// <summary>Result of the optional generated typed-JSON save serializer step (SaveSerialization.dll, --json-saves).</summary>
+internal sealed record BuildSaveSerializationDto
+{
+    public string Mode { get; init; } = "skipped";
+
+    public string? Path { get; init; }
+
+    public string? SkipReason { get; init; }
+
+    public string? Sha256 { get; init; }
+
+    public long? Bytes { get; init; }
+
+    public string[] Command { get; init; } = [];
+
+    public string? Log { get; init; }
+
+    public string? Error { get; init; }
+
+    public string? GameAssembly { get; init; }
+
+    public string[] ModsDirs { get; init; } = [];
+}
+
 /// <summary>Execution record for one pipeline stage in <c>build-manifest.json</c>.</summary>
 internal sealed record BuildStageResultDto
 {
@@ -1121,6 +1145,8 @@ internal sealed record BuildManifestDto
     public string[] Errors { get; init; } = [];
 
     public BuildContentReadersDto ContentReaders { get; init; } = new();
+
+    public BuildSaveSerializationDto SaveSerialization { get; init; } = new();
 
     public BuildNspDto? Nsp { get; init; }
 

@@ -407,6 +407,15 @@ public sealed class PreflightTests
 
         var contentReadersOff = PreflightChecker.Check(repo.Request() with { GenerateContentReaders = false }, repo.Probe);
         Assert.DoesNotContain("ContentReaders", Find(contentReadersOff, "tools").Detail);
+
+        // SaveJson (stardewmapi-nx-save-json) is only required when the JSON save option is enabled.
+        var jsonSavesOff = PreflightChecker.Check(repo.Request() with { JsonSaves = false }, repo.Probe);
+        Assert.DoesNotContain("SaveJson", Find(jsonSavesOff, "tools").Detail);
+
+        repo.Probe.RemoveFile(Path.Combine(repo.Root, "src", "StardewMAPI.Nx.SaveSerialization", "Cli", "bin", "Release", "net11.0", "stardewmapi-nx-save-json.dll"));
+        var jsonSavesOn = PreflightChecker.Check(repo.Request() with { JsonSaves = true }, repo.Probe);
+        Assert.Equal(CheckStatus.Fail, Find(jsonSavesOn, "tools").Status);
+        Assert.Contains("SaveJson", Find(jsonSavesOn, "tools").Detail);
     }
 
     [Fact]
