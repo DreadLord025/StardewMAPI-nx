@@ -16,11 +16,11 @@
 </div>
 
 > [!IMPORTANT]
-> **Early preview — development state as of 2026-12-21 (`main` @ `bf78187`).** The host builder/CLI and the vanilla Mono AOT runtime are real and usable, but the port is not finished.
+> **Early preview — development state as of 2026-12-21 (`main` @ `64ccc49`).** The host builder/CLI, the WPF GUI, the analyzer gates and the vanilla Mono AOT runtime are real and usable, but the port is not finished.
 >
-> **Works today:** `stardewmapi-nx` host CLI and the `build` orchestrator; a unified vanilla AOT NRO boots on a real Switch V2 to the title screen and into a new farm; audio is fixed and verified on hardware; UI/world scaling is fixed for 3 of 4 display modes; saving works with the .NET 9/BCL reflection `XmlSerializer` writer bug fixed (GamePatcher pass + automatic `patch-bcl` in `stage_aot.sh`); official Switch saves are imported read-only by the launcher and zlib-compressed main save files are inflated; unsigned homebrew NSP packaging is prototyped; mod baking, API proxies and the `0Harmony` facade are host-tested and an 82-module mod NRO boots in NeXium.
+> **Works today:** `stardewmapi-nx` host CLI with the `build` orchestrator, NSP commands (`nsp`, `build --nsp`, default `--content-root romfs:/Content`), NSP doctor checks and built-in NSP `--zip`; a Windows WPF single-entry GUI (`StardewMAPI.nx.Builder`) backed by a tested Core library; a unified vanilla AOT NRO that boots on a real Switch V2 to the title screen and into a new farm; audio fixed and verified on hardware; display Design C v2 (720p default physical output with 1920×1080 logical layout, Fullscreen HD fixed, Full HD selectable) NeXium-verified; saving works with the .NET 9/BCL reflection `XmlSerializer` writer bug fixed (GamePatcher pass + automatic `patch-bcl` in `stage_aot.sh`); official Switch saves imported read-only by the launcher with zlib-compressed main saves inflated; analyzer compatibility gates and a deterministic Markdown/text/JSON report; unsigned homebrew NSP packaging host-verified; mod baking, API proxies and the `0Harmony` facade host-tested, with an 82-module mod NRO booting in NeXium.
 >
-> **Still in progress / known broken:** save **loading** fails for all saves (fix in progress); Fullscreen + HD mode and the planned 720p default render are still landing; rumble is silent (fix in progress); on-device mod execution, NSP content-root loading and NSP install/launch on hardware are pending; the single-entry GUI builder is not in `main` yet. See [Status](#status) and [Roadmap](#roadmap).
+> **Still in progress / known broken:** save **loading** fails for all saves (fix in progress); display v2 still needs a hardware visual test (including docked/VI scaling); rumble is silent (fix in progress); the new analyzer gates mark NPCMapLocations 3.5.2 **Fail/Blocked** because PNG mod content is decoded through SkiaSharp (a managed PNG/TMX content-loading fix is in progress); on-device mod execution, a relinked content-root NSP and NSP install/launch on hardware are pending; transpilers/dynamic Harmony are designed but not implemented; the WPF GUI is compile-verified headless only and disables Full mod AOT options until the CLI supports them. See [Status](#status) and [Roadmap](#roadmap).
 
 ---
 
@@ -63,23 +63,25 @@ The pipeline runs **offline on a Windows or Linux host**. No game files, mod bin
 
 ## Status
 
-> **Current stage:** Phase 2 (runtime bring-up) and Phase 3 (offline SMAPI baking) are active; the vanilla runtime is past first hardware bring-up, while save loading, one display mode, rumble and end-to-end mods/NSP remain open.
+> **Current stage:** Phase 2 (runtime bring-up) and Phase 3 (offline SMAPI baking) are active; the vanilla runtime is past first hardware bring-up, and NSP CLI/doctor/content-root wiring, the WPF GUI and analyzer gates/report have landed, while save loading, display v2 hardware validation, rumble, PNG/TMX mod-content loading, the relinked content-root NSP/hardware end-to-end and transpiler implementation remain open.
 
 ### What works today
 
 | Area | State | Notes |
 | --- | --- | --- |
-| **Host builder and CLI** | ✅ Working | .NET 11 solution (`StardewMAPI-nx.sln`), `stardewmapi-nx` CLI, 12 test projects (700+ tests). `build` runs the real stage chain with per-stage logs, `build-manifest.json` and Docker-wrapped AOT/link on Windows/macOS. CI (GitHub Actions) builds/tests on Linux and checks scripts; no game files or hardware in CI. |
+| **Host builder and CLI** | ✅ Working | .NET 11 solution (`StardewMAPI-nx.sln`), `stardewmapi-nx` CLI, 13 test projects. Latest documented per-project counts include CLI **117**, Analyzer **34**, `Gui.Core` **81**, GamePatcher **131**, Baking **77**. `build` runs the real stage chain (with optional `--nsp` as stage 7; `--nsp` defaults patch to `--content-root romfs:/Content`, overridable with `--content-root [ROOT]` / `--no-content-root`); `nsp` runs NSP packaging; `doctor` includes NSP + `nsp-content-root` checks; per-stage logs, `build-manifest.json` and Docker-wrapped `aot`/`link`/`nsp` on Windows/macOS. GitHub Actions workflow defined in `.github/workflows/ci.yml` (solution build/test + script checks); no game files or hardware in CI. |
 | **Vanilla AOT NRO on hardware** | ✅ Working | Boots on a real **Switch V2 (Mariko, HOS 23.6.0, UltraNX 3.1 R4, handheld 1280×720)** to the title screen and into a new farm: graphics, gamepad/D-pad input, menus and scripted NPC dialogues work. The unified vanilla NRO (`StardewMAPI-nx-vanilla-unified.nro`, 234,922,704 B, SHA-256 `f9ad8d51…a27b4c6`) is the current baseline. |
+| **Analyzer gates and report** | ✅ Implemented; first test mod now blocked | Compatibility gates (`GateVerdict` Pass/Warn/Fail/Unknown, `ModKind`, `BakeDecision`; gates `input`, `mod-entry`, `manifest`, `framework`, `dependencies`, `dynamic-code`, `harmony`, `native`, `unsupported-api`, `api-proxy`, `content`, `assets`, `runtime`) with actionable recommendations. Deterministic Markdown/text/JSON user report (schema `stardewmapi-nx.analyzer-report/1`; standalone `stardewmapi-nx-analyzer analyze` or `scan` with `--report` and `--format`, 34 tests). NPCMapLocations 3.5.2 is now **Fail/Blocked** (`MOD_CONTENT_PNG_UNSUPPORTED`: `IModContentHelper.Load` PNG → `ModContentManager.LoadRawImageData` → SkiaSharp/`libSkiaSharp`, 901 stubbed P/Invokes, no managed PNG decoder yet); a managed PNG/TMX mod-content loading fix is in progress. |
 | **Audio** | ✅ Fixed, verified on hardware | Root cause was in MonoGame's FAudio backend: `MGA_Buffer_InitializeXact` never filled the `FAudioBuffer`, so every XACT wave-bank sound mixed silence. `native/mgruntime/patches/monogame-faudio-xact.patch` fills it (and fixes ADPCM duration + adds `mg-audio:` diagnostics); `sdl2-audio.patch` adds a 1024-frame device period and puts the SDL mixer on core 2. First non-zero mix verified in NeXium; title music/SFX verified on hardware. |
-| **UI/world scaling and window modes** | 🟡 3 of 4 modes fixed | The 1920×1080 virtual-display fix is merged (`sdl2-vulkan.patch`, `monogame-switch.patch`, `monogame-stardew-compat.patch`): Stardew renders at 1920×1080 logical pixels so UI and world have the intended proportions. Hardware results: **Windowed Full HD, Windowed HD and Fullscreen Full HD** are correct; **Fullscreen HD is still broken**. User decision: default render **720p**, with Full HD selectable — this 720p default is still being implemented. |
+| **UI/world scaling and window modes** | ✅ Design C v2 merged; NeXium-verified, hardware visual check pending | Design C (`577949c`) renders Stardew at a fixed **1920×1080 logical layout** while the physical Vulkan output is independent: default output is now **1280×720** (scaled viewport 0.6667) and **1920×1080 (Full HD) is selectable** in Fullscreen options. Native `MGG_GraphicsDevice_SetOutputResolution` + compat `SwitchDisplay`/`DisplayModeCollection` (`monogame-switch.patch`, `monogame-stardew-compat.patch`) fix the previously broken **Fullscreen + HD** combo and keep Windowed/Borderless at 720p output. NeXium 4-combo matrix (Windowed, Borderless, Fullscreen HD, Fullscreen Full HD) passes at 60 Hz with 0 errors, plus `mg-smoke2` PASS; rebuild `native/mgruntime` + `native/monogame-compat` and relink for the new libs/DLL. Hardware visual test (all four modes, live 1280↔1920 switch, `startup_preferences`) and docked/VI scaling are still pending. |
 | **Save writing** | ✅ Fixed in pipeline | The first-save crash was a real .NET 9 BCL reflection `XmlSerializer` bug (`ReflectionXmlSerializationWriter.WriteStructMethod` looked up `ShouldSerialize*` with `DeclaredOnly`; `Item.ShouldSerializeparentSheetIndex` is inherited). Fixed by GamePatcher pass `add-item-should-serialize-overrides` (46 concrete `Item` types) **and** `patch-bcl` on the SDK `System.Private.Xml.dll` (writer flags 62→60, reader `ResolveAddMethod`). `stage_aot.sh` applies the BCL patch automatically in its default `auto` mode and records it in `aot-manifest.json` (`bclPatch`). Desktop probe: 19/19 items serialize and round-trip, XML identical to the dynamic serializer. |
 | **Save loading** | ❌ Broken; fix in progress | The unified NRO hardware test showed **save loading fails for all saves**; the root cause is under investigation (the save-load reflection/`SaveGame` path on mono-nx). The BCL reader `AmbiguousMatchException` patch is in the pipeline, but full save loading is not yet validated on hardware. |
 | **Official Switch save import** | ✅ Hardware import verified; zlib addendum pending hardware re-test | The launcher opens the official title's save data **read-only**, mirrors it to SD, and copies `SaveGameInfo` + the main save into the game's saves folder (first import wins; console data is never written). Hardware run confirmed the read-only mount and import. Official Switch 1.6.15.13 zlib-compresses the main save file (`78 9C`) while `SaveGameInfo` stays plain XML; `switch_saves.c` now detects RFC 1950 zlib and inflates it (64 MiB cap, raw fallback, only XML output promoted). Host-tested against the real official files, link-tested and NeXium-booted; hardware re-test pending. Fallback folder: `sdmc:/switch/StardewMAPI-nx/saves-import/`. |
-| **NSP packaging** | 🟡 Prototype host-verified | `scripts/stage_nsp.sh` builds an unsigned homebrew NSP with embedded Content via hacbrewpack v3.05 (`elf2nso` → `npdmtool` → `nacptool` → RomFS → `hacbrewpack` → PFS0/hactool validation). End-to-end host build: 678,531,800 B NSP, NPDM/IVFC GOOD; intended for DBI install on a CFW console with signature patches (not yet installed/launched on hardware). Still pending: game `nsp-content-root` IL pass + `--content-root`, CLI `nsp`/`build --nsp` wiring, RomFS `smapi-internal`/`Mods` alignment, hardware install/launch. |
-| **Mods baking, proxies, Harmony** | 🟡 Host-tested; on-device run pending | No-JIT SMAPI fork, offline Patcher (prefix/postfix/finalizer), GamePatcher passes (12), `Baking` (`BakedModCatalog.g.cs`, `BakedMods.csproj`, executable bootstrap), `Proxies` (`GetApi<T>` proxies), `ContentReaders` (333/333 XNB reader strings; DXT1/3/5 font atlases) and the AOT-safe `0Harmony` stub facade all work on the host. NPCMapLocations 3.5.2 is baked end-to-end. Extras + ContentReaders AOT links to an **82-module NRO** (268,237,676 B, SHA-256 `147a40da…511e`) that boots in NeXium (patched-heap binary) at 60 Hz with 0 errors. Mods actually loading and running on hardware are not yet validated; the link budget is tight. |
+| **NSP packaging and CLI** | 🟡 CLI + content-root wiring host-verified; relink + hardware pending | `scripts/stage_nsp.sh` builds an unsigned homebrew NSP with embedded Content via hacbrewpack v3.05 (`elf2nso` → `npdmtool` → `nacptool` → RomFS → `hacbrewpack` → PFS0/hactool validation); a host e2e build produced a 678,531,800 B NSP with NPDM/IVFC GOOD. CLI wiring is complete: `stardewmapi-nx nsp`, `build --nsp` (stage 7 after `package`), `--from-stage nsp`, `doctor` checks (`nsp-files`, `nsp-toolchain`, `nsp-hacbrewpack`, `nsp-keys`, `nsp-content`, `nsp-output`, `nsp-content-root`), `--no-content` smoke NSP and built-in `--zip` (`StardewMAPI-nx-<version>-nsp.zip` with NSP + `nsp-manifest.json`, stdlib `ZipFile`). The content-root chain has landed (`e1c66f2`, CLI wiring `c6e1423`): GamePatcher's `nsp-content-root` pass (13th pass, gated by `--content-root`; `GameRunner..ctor` selects `STARDEWMAPI_NX_CONTENT_ROOT` or `Content`; `LocalizedContentManager.GetContentRoot()` returns `/stardew/Content`), `stage_patch.sh --content-root [ROOT]` (default `romfs:/Content`, recorded in `patch.json`), `build --nsp` defaults to `--content-root romfs:/Content` (with `--content-root [ROOT]` / `--no-content-root` overrides and plan/post-run warnings), launcher mirroring of `romfs:/Content/ContentHashes.json`, `romfs:/smapi-internal` and `romfs:/Mods` to SD (user configs kept), Baking `/stardew/Mods` paths and `contentRoot` in `nsp-manifest.json`. CLI tests: 117; real CLI NSP runs were dry-run/fake-script verified only. Remaining: relink + e2e NSP with the pass (existing e2e NSP predates it; run with SD Content removed), a real CLI-driven in-container NSP build, hardware DBI install/launch, optional `.nsz`. |
+| **Mods baking, proxies, Harmony** | 🟡 Host-tested; on-device run pending | No-JIT SMAPI fork, offline Patcher (prefix/postfix/finalizer), GamePatcher passes (13; `nsp-content-root` gated by `--content-root`), `Baking` (`BakedModCatalog.g.cs`, `BakedMods.csproj`, executable bootstrap), `Proxies` (`GetApi<T>` proxies), `ContentReaders` (333/333 XNB reader strings; DXT1/3/5 font atlases) and the AOT-safe `0Harmony` stub facade all work on the host. NPCMapLocations 3.5.2 is baked end-to-end and its extras + ContentReaders AOT links to an **82-module NRO** (268,237,676 B, SHA-256 `147a40da…511e`) that boots in NeXium (patched-heap binary) at 60 Hz with 0 errors — but the new Analyzer gates mark it Blocked at runtime until managed PNG/TMX mod-content loading lands (see the Analyzer row). Mods actually loading and running on hardware are not yet validated; the link budget is tight. |
+| **Transpilers / dynamic Harmony** | 📐 Design delivered; implementation pending | [`docs/research/transpiler-harmony.md`](docs/research/transpiler-harmony.md) specifies an offline build-time transpiler host with real Harmony 2.3.3 (isolated ALC, `CodeInstruction`/`ILGenerator` capture back to Cecil IL), link-time facade surface, EH-aware injection, a static site evaluator for dynamic `Harmony.Patch`/`PatchProcessor` calls and fixes for plan-contract bugs. No implementation yet; current Patcher remains attribute prefix/postfix/finalizer only. |
 | **Rumble** | ❌ Silent; fix in progress | Switch/SDL2 rumble is inactive (the stock SDL2 Switch driver reports no rumble capability, and the SMAPI host leaves the rumble hook unset). A native rumble bridge is being worked on. |
-| **GUI / single entry point** | ⏳ In progress | A convenient end-user GUI/entry point (pick game, mods, keys, options; run preflight; show stage progress; emit one NSP/SD package) is a stated requirement and is being worked on, but is not in `main` yet. The CLI is the current entry point. |
+| **GUI / single entry point** | ✅ Implemented (Windows WPF); headless-verified | `StardewMAPI.nx.Builder` (`src/StardewMAPI.Nx.Gui`, `net11.0-windows`, built-in WPF only, no NuGet) + testable `src/StardewMAPI.Nx.Gui.Core` (81 tests). Single-window form for game/mods/`prod.keys`/output/title/icon/version, NSP vs SD package, minimal AOT, `--zip`, Docker mode and advanced overrides; 15-check preflight/doctor with fix hints; runs `stardewmapi-nx build`, streams the live log, shows stage chips (`prepare → patch → bake → aot → link → package → nsp`), supports cancel, reads `build-manifest.json` and saves settings to `%APPDATA%\StardewMAPI-nx\gui-settings.json`. WPF app is compile-verified headless only (interactive UI not exercised). The CLI now advertises `--content-root`/`--no-content-root`, so the GUI's content-root field/capability check works and NSP builds inherit the CLI's `romfs:/Content` default; **Full** mod AOT stays disabled until the CLI advertises full AOT inputs. Keys contents are never displayed, logged, copied or persisted. |
 | **On-screen keyboard (OSK)** | ❌ Not implemented | In-game text input works; the system software keyboard is not wired up (low priority). |
 
 ### Verified baseline
@@ -115,9 +117,9 @@ flowchart LR
         P3["stage_aot<br/>auto BCL patch · ILLink trim · trampoline pools<br/>mono-aot-cross · RomFS"]
         P4["stage_link<br/>src/native launcher · Mono runtime · mgruntime/SDL2/FAudio<br/>NVK Vulkan · stubs · ELF → NRO"]
         P5["stage_package<br/>sdcard/ layout · smapi-internal · mod data · zip"]
-        P6["stage_nsp<br/>elf2nso · npdmtool · nacptool · RomFS+Content<br/>hacbrewpack → unsigned NSP"]
+        P6["stage_nsp<br/>via nsp / build --nsp (after package)<br/>elf2nso · npdmtool · nacptool · RomFS+Content<br/>hacbrewpack → unsigned NSP (+ stdlib zip)"]
         P0 --> P1 --> P2 --> P3 --> P4 --> P5
-        P4 --> P6
+        P5 --> P6
     end
 
     G --> P0
@@ -125,32 +127,33 @@ flowchart LR
     S -.-> P0
     K -.-> P6
     P5 --> O1["SD payload<br/>NRO + Content + mods"]
-    P6 --> O2["Homebrew NSP<br/>(experimental)"]
+    P6 --> O2["Homebrew NSP<br/>(+ optional -nsp.zip)"]
 ```
 
 | Stage | What it does | Main outputs |
 | --- | --- | --- |
 | **`stage_prepare.sh`** | Validates the game directory (`Content/`, `Stardew Valley.dll`, `MonoGame.Framework.dll`), copies Content/assemblies/mods/overlay into a work directory outside the repo. | `prepare.json`, staged `game/`, `mods/`, `overlay/` |
-| **`stage_patch.sh`** | Runs `GamePatcher` offline IL passes on `Stardew Valley.dll` (+ optional `Newtonsoft.Json.dll`), optionally swaps in the MonoGame 3.8.6.1 compatibility DLL and `ContentReaders.dll` (`--content-readers`), runs the mod Harmony `Patcher` when mod DLLs exist, and generates P/Invoke stubs (`NativeStubs`). Passes include desktop-service stubs (`stub-sdk`, clipboard, process kill, keyboard, local multiplayer, deep cloner, screenshots), controller glyph switching, LZ4/Newtonsoft dynamic-code removal, `register-baked-content-readers`, and `add-item-should-serialize-overrides`. | `patch/game/managed/`, `game-patch-report.json`, `native-stubs/pinvoke_stubs.c`, `patch.json` |
+| **`stage_patch.sh`** | Runs `GamePatcher` offline IL passes on `Stardew Valley.dll` (+ optional `Newtonsoft.Json.dll`), optionally swaps in the MonoGame 3.8.6.1 compatibility DLL and `ContentReaders.dll` (`--content-readers`), runs the mod Harmony `Patcher` when mod DLLs exist, and generates P/Invoke stubs (`NativeStubs`). Passes include desktop-service stubs (`stub-sdk`, clipboard, process kill, keyboard, local multiplayer, deep cloner, screenshots), controller glyph switching, LZ4/Newtonsoft dynamic-code removal, `register-baked-content-readers`, `add-item-should-serialize-overrides` and the gated `nsp-content-root` pass (`--content-root [ROOT]`, default `romfs:/Content`, recorded in `patch.json`). | `patch/game/managed/`, `game-patch-report.json`, `native-stubs/pinvoke_stubs.c`, `patch.json` |
 | **`stage_bake.sh`** | Host-side (when mods are present): plans/applies supported mod Harmony patches, generates and compiles `BakedMods.dll` (catalog + API proxies + executable bootstrap), stages no-JIT `StardewModdingAPI.dll` + closure, `0Harmony` facade and mod DLLs into `aot-inputs/`, and patches `Newtonsoft.Json.dll` dynamic delegates by default. `--minimal-aot-inputs` keeps the runtime set small. | `catalog/`, `BakedMods.dll`, `aot-inputs/`, `bake.json`, `smapi-internal/` |
 | **`stage_aot.sh`** | Auto-patches the SDK net9.0-libnx `System.Private.Xml.dll` via `GamePatcher.Cli patch-bcl` (unless disabled), trims with ILLink, raises mono trampoline pools (e.g. `ntrampolines=65536`, `nimt-trampolines=65536`), compiles every module with `mono-aot-cross` (`full,static,direct-icalls,direct-pinvoke`), validates trimmed↔RomFS MVID/SHA-256. Supports extra mod roots and `--extra-library-trim` to fit the AOT `.text` budget. | AOT objects, `romfs/` (trimmed DLLs + `icudt77l.dat`), `mono_aot_modules.h`, `aot-manifest.json` |
 | **`stage_link.sh`** | Builds the native launcher (`src/native`) and statically links AOT objects, mono-nx runtime, ICU, libnx, libmgruntime/SDL2/FAudio, NVK `libvulkan.a`, P/Invoke stubs, BCL-native stubs and the AOT method-table linker script. | `StardewMAPI-nx.elf`, `StardewMAPI-nx.nro`, `.map`, `.nacp`, `link-manifest.json` |
-| **`stage_package.sh`** | Assembles `sdcard/` (`switch/StardewMAPI-nx.nro`, `stardew/Content`, `mods-builtin.json`, optional zip; SD layout below). In baked-mod mode stages `smapi-internal/`, data-only mod folders (DLLs stay AOT-compiled in RomFS) and a `mods-builtin.json` derived from `bake.json`. | `sdcard/`, `package-manifest.json`, optional `.zip` |
-| **`stage_nsp.sh`** | Separate stage (not yet called by the CLI): builds an unsigned homebrew NSP with embedded `Content/` at RomFS `/Content`, optional `smapi-internal/` and mod data, validates with PFS0 parser + `hactool`, writes `nsp-manifest.json`. Keys are mounted read-only and only key names are logged. | `StardewMAPI-nx-<version>.nsp`, `nsp-manifest.json` |
+| **`stage_package.sh`** | Assembles `sdcard/` (`switch/StardewMAPI-nx.nro`, `stardew/Content`, `mods-builtin.json`, optional zip; SD layout below). In baked-mod mode stages `smapi-internal/`, data-only mod folders (DLLs stay AOT-compiled in RomFS) and a `mods-builtin.json` derived from `bake.json`. The SD-package zip (`--zip`) still requires `zip` on the host PATH. | `sdcard/`, `package-manifest.json`, optional `.zip` |
+| **`stage_nsp.sh`** | Run by `stardewmapi-nx nsp` or `build --nsp` (always after `package`, or via `--from-stage nsp`, or directly): builds an unsigned homebrew NSP with embedded `Content/` at RomFS `/Content`, optional `smapi-internal/` and mod data, validates with PFS0 parser + `hactool`, writes `nsp-manifest.json`. Keys are mounted read-only and only key names are logged. The CLI adds Docker wrapping, preflight, optional built-in NSP zip and artifact reporting. | `StardewMAPI-nx-<version>.nsp`, `nsp-manifest.json`, optional `StardewMAPI-nx-<version>-nsp.zip` |
 
-`stardewmapi-nx build` orchestrates `prepare → patch → [bake] → aot → link → package` (the `nsp` stage is still invoked separately). Host stages run through bash (on Windows, Git for Windows/MSYS2 bash — the WSL `System32` stub is skipped); `aot` and `link` are wrapped in the pinned toolchain container by default on Windows/macOS. Every stage logs to `<workdir>/logs/<stage>.log`; the run writes `<output>/build-manifest.json` (stage statuses, durations, args, logs, artifact SHA-256s).
+`stardewmapi-nx build` orchestrates `prepare → patch → [bake] → aot → link → package`; with `--nsp` it appends an `nsp` stage at order 7 after `package`, and `stardewmapi-nx nsp` runs only the NSP stage (wrapped in the toolchain container by default on Windows/macOS, with `prod.keys` mounted read-only). Host stages run through bash (on Windows, Git for Windows/MSYS2 bash — the WSL `System32` stub is skipped); `aot`, `link` and `nsp` are wrapped in the pinned toolchain container by default on Windows/macOS. Every stage logs to `<workdir>/logs/<stage>.log`; the run writes `<output>/build-manifest.json` (stage statuses, durations, args, logs, artifact SHA-256s, and the `Nsp` summary when requested). `--zip` forwards to `stage_package.sh` and, for `nsp`/`build --nsp`, also creates `<output>/StardewMAPI-nx-<version>-nsp.zip` (NSP + `nsp-manifest.json`) using the stdlib `ZipFile` writer — no external `zip` needed for the NSP archive.
 
 ### CLI (`stardewmapi-nx`)
 
 | Command | Purpose |
 | --- | --- |
-| `doctor` | Probe .NET, Docker/WSL, toolchain image, stage scripts, submodule, NeXium, test NROs, `mtp-tool`, optional game path. |
+| `doctor` | Probe .NET, Docker/WSL, toolchain image, stage scripts, submodule, NeXium, test NROs, `mtp-tool`, optional game path; NSP checks (`nsp-files`, `nsp-toolchain`, `nsp-hacbrewpack`, `nsp-keys`, `nsp-content`, `nsp-output`, `nsp-content-root`) via `--workdir`, `--keys`, `--content-dir`, `--output`. |
 | `game inspect` / `inspect` | Validate a desktop game install and scan mod manifests. |
 | `mods inspect`, `mods validate` | Scan mod folders, resolve dependencies/load order, analyze mod DLLs. |
-| `analyze` | Static Mono.Cecil analysis: Harmony usage, dynamic code/`Reflection.Emit`, P/Invoke, unsupported desktop APIs, compatibility (Green/Amber/Red). |
+| `analyze` | Static Mono.Cecil analysis with compatibility gates (`GateVerdict` Pass/Warn/Fail/Unknown, `ModKind`, `BakeDecision`, 13 gates), Harmony/dynamic/native/API-proxy/content checks and recommendations. The standalone `stardewmapi-nx-analyzer` (`analyze` or `scan`, `--report <path-or->`, `--format markdown/text/json`) writes the deterministic user report (`stardewmapi-nx.analyzer-report/1`). |
 | `plugin list` / `plugin probe` | Inspect the built-in `Switch-Smapi` embedded plugin and mark Atmosphere-only pieces inactive. |
 | `plan` | Read-only build plan (resolution + analysis + plugin contributions). |
-| `build` | Run the real offline pipeline (see options below): `--game-dir`, `--mods-dir`, `--workdir`, `--output`, `--overlay`, `--monogame-dll`, `--content-readers`/`--no-content-readers`, `--smapi-dll`/`--smapi-dir`, `--build-harmony`, `--no-bake`, `--fresh`, `--from-stage`, `--skip`, `--inputs-dir`, `--docker`/`--no-docker`, `--docker-image`, `--zip`, `--dry-run`, `--json`. |
+| `build` | Run the real offline pipeline: `--game-dir`, `--mods-dir`, `--workdir`, `--output`, `--overlay`, `--monogame-dll`, `--content-readers`/`--no-content-readers`, `--smapi-dll`/`--smapi-dir`, `--build-harmony`, `--no-bake`, `--fresh`, `--from-stage <stage>` (prepare, patch, bake, aot, link, package or nsp), `--skip`, `--inputs-dir`, `--docker`/`--no-docker`, `--docker-image`, `--zip`, `--dry-run`, `--json`, `--content-root [ROOT]` / `--no-content-root`. With `--nsp`: `--keys`, `--content-dir`/`--no-content`, `--user-content`, `--link-dir`, `--title-id`, `--title`, `--author`, `--icon`, `--key-generation`, `--hacbrewpack`, `--hactool`, `--no-mod-data`. `--nsp` defaults the patch content-root to `romfs:/Content`. |
+| `nsp` | Run only the NSP stage (`scripts/stage_nsp.sh`) on existing link outputs + Content; same NSP options plus `--content-dir`/`--no-content`, `--zip`, `--dry-run`, `--json`. |
 | `version`, `help` | Version and usage information. |
 
 Auto ContentReaders: when the patch stage runs and no explicit `--content-readers`/`--no-content-readers` is given, the CLI runs `stardewmapi-nx-content-readers generate … --compile` first and passes the result to `stage_patch.sh`.
@@ -187,7 +190,7 @@ flowchart TB
 
 - **MonoGame managed compatibility (`native/monogame-compat/`)**: builds a MonoGame 3.8.6.1-based `MonoGame.Framework.dll` with the legacy 3.8.0.1641 API surface Stardew 1.6.15 references (96 types / 454 members), plus the display fix in `patches/monogame-stardew-compat.patch`.
 - **No-JIT SMAPI (`external/Switch-Smapi`, embedded plugin)**: SMAPI 4.5.2 fork with `SMAPI_NO_JIT` build mode, `IPlatformHost`/`IBakedModCatalog`/`EmbeddedEntry.Run`, `HarmonyPlanRegistry`, and an AOT-safe `0Harmony` stub facade. The host adapter (`src/StardewMAPI.Nx.Host`) implements POSIX-rooted SD paths and leaves optional gamepad/rumble hooks unset. Atmosphere `exefs/subsdk9`, `main.npdm` patching, IPS generation and the SD logger bootstrap are inactive here.
-- **Offline mod pipeline**: analyzer → `Patcher` (attribute prefix/postfix/finalizer, `__state`, ref/out args, `__instance`/`__result`/`__N`/`___field`; transpilers, dynamic `Harmony.Patch` calls, instance patches and EH-bearing targets unsupported) → `Baking` catalog/proxies/bootstrap → `0Harmony` facade + `HarmonyPlanRegistry` + patched `Newtonsoft.Json` → AOT. `ContentReaders` maps all 333 XNB reader strings (323 registrations + 10 pre-registered) and decodes DXT1/3/5 font atlases.
+- **Offline mod pipeline**: analyzer compatibility gates + report (fail/warn/pass per gate, bake decisions) → `Patcher` (attribute prefix/postfix/finalizer, `__state`, ref/out args, `__instance`/`__result`/`__N`/`___field`; transpilers, dynamic `Harmony.Patch` calls, instance patches and EH-bearing targets unsupported) → `Baking` catalog/proxies/bootstrap → `0Harmony` facade + `HarmonyPlanRegistry` + patched `Newtonsoft.Json` → AOT. `ContentReaders` maps all 333 XNB reader strings (323 registrations + 10 pre-registered) and decodes DXT1/3/5 font atlases. The analyzer now blocks NPCMapLocations 3.5.2 on `MOD_CONTENT_PNG_UNSUPPORTED` until managed PNG/TMX mod-content loading is added; transpilers/dynamic Harmony have a design (`docs/research/transpiler-harmony.md`) but no implementation yet.
 - **XNB/content tooling (`StardewMAPI.Nx.Xnb`, `StardewMAPI.Nx.SwitchAssets`)**: XNB v5 parser (LZX/LZ4), reader/effect audit, PC-vs-Switch Content diff and optional overlay planner.
 
 ### SD-card and save layout
@@ -216,7 +219,7 @@ sd root (sdmc:)
 
 **Official Switch save import.** Before Mono starts, `src/native/switch_saves.c` enumerates the console's user save data for Stardew (`0100E65002BB8000` Global, `01009DF004CBC000` Japan), opens it read-only, mirrors it to `sdmc:/stardew/official-save-data/`, and imports folders containing `SaveGameInfo`. The official Switch 1.6.15.13 main save file is zlib-compressed (`78 9C`); the importer detects RFC 1950 zlib, streams it into a buffer capped at 64 MiB, promotes only validated XML (`SaveGameInfo` + main save), and falls back to a raw copy on any inflate/format failure. Existing saves are kept (first import wins); the console save data is never written, and export back to the console is not implemented.
 
-**NSP content-root work.** `stage_nsp.sh` embeds `Content/` into the Program NCA at `romfs:/Content`; the launcher detects `romfs:/Content/ContentHashes.json`, sets `STARDEWMAPI_NX_CONTENT_ROOT=romfs:/Content` and mirrors the manifest to SD. The SMAPI host paths are POSIX-rooted and probe RomFS for Content. Still pending for a self-contained NSP: the GamePatcher `nsp-content-root` IL pass and `stage_patch.sh --content-root romfs:/Content` so the game itself loads Content from RomFS (not SD), aligning `BakingOptions.HostModsPath`/`BakedModEntry.DirectoryPath` to `/stardew/Mods`, ROMFS mod-data mirroring, CLI `nsp` integration and a real DBI install/launch test.
+**NSP content-root work.** The content-root chain has landed (`e1c66f2`, CLI wiring `c6e1423`): GamePatcher's `nsp-content-root` pass rewrites `GameRunner..ctor` to select the content root from `STARDEWMAPI_NX_CONTENT_ROOT` (else `Content`) and makes `LocalizedContentManager.GetContentRoot()` return `/stardew/Content`; `stage_patch.sh --content-root [ROOT]` (default `romfs:/Content`) enables the pass and records `contentRoot` in `patch.json`; `stage_nsp.sh` embeds `Content/` at `romfs:/Content` and records `contentRoot` in `nsp-manifest.json`. `build --nsp` defaults the patch stage to `--content-root romfs:/Content` (override with `--content-root [ROOT]` or opt out with `--no-content-root`), and `doctor` adds an `nsp-content-root` check. The launcher detects `romfs:/Content/ContentHashes.json`, sets `STARDEWMAPI_NX_CONTENT_ROOT=romfs:/Content` and mirrors `ContentHashes.json`, `romfs:/smapi-internal` and `romfs:/Mods` to SD (keeping existing user configs such as `config.json`; SD-only files untouched), and Baking now generates `/stardew/Mods/<folder>` paths. The SMAPI host paths are POSIX-rooted and probe RomFS for Content. Remaining: relink an NSP with the pass, run a real CLI-driven in-container NSP build with SD Content removed, and install/launch via DBI on hardware.
 
 ---
 
@@ -231,7 +234,7 @@ StardewMAPI-nx/
 ├── src/
 │   ├── StardewMAPI.Nx.Cli/              # `stardewmapi-nx` CLI + real build orchestrator
 │   ├── StardewMAPI.Nx.Core/             # game discovery/validation, mod graph, manifest parsing
-│   ├── StardewMAPI.Nx.Analyzer/ (+ .Cli) # Cecil static AOT-compatibility analysis
+│   ├── StardewMAPI.Nx.Analyzer/ (+ .Cli) # Cecil static analysis, compatibility gates + report
 │   ├── StardewMAPI.Nx.Patcher/ (+ .Cli)  # offline Harmony scanner/plan/IL applier
 │   ├── StardewMAPI.Nx.GamePatcher/ (+ .Cli) # game/Newtonsoft IL passes + BCL patch-bcl
 │   ├── StardewMAPI.Nx.Baking/ (+ .Cli)  # BakedMods catalog, proxies integration, bootstrap, host sources
@@ -241,10 +244,12 @@ StardewMAPI-nx/
 │   ├── StardewMAPI.Nx.NativeStubs/ (+ .Cli) # P/Invoke scanner + C stub generator
 │   ├── StardewMAPI.Nx.Packaging/        # SD payload / NRO packaging helpers
 │   ├── StardewMAPI.Nx.SwitchAssets/ (+ .Cli) # PC-vs-Switch Content diff + overlay planning
+│   ├── StardewMAPI.Nx.Gui/              # WPF single-entry builder app (StardewMAPI.nx.Builder, Windows)
+│   ├── StardewMAPI.Nx.Gui.Core/         # testable GUI logic: preflight, args, log/stage parsing, settings
 │   ├── StardewMAPI.Nx.Plugins.Abstractions/ · StardewMAPI.Nx.Plugins.SwitchSmapi/ # plugin host + adapter
 │   ├── StardewMAPI.Nx.Host/             # Switch AOT platform host (not in .sln; needs real no-JIT SMAPI)
 │   └── native/                          # native launcher: main.c, switch_saves.c, Makefile, aot_config.ini, shared/, stubs/
-├── tests/                               # 12 xUnit test projects (+ fixtures/StubSmapi, no game files)
+├── tests/                               # 13 xUnit test projects (+ fixtures/StubSmapi, no game files)
 ├── scripts/                             # stage_{prepare,patch,bake,aot,link,package,nsp}.sh, build_hacbrewpack.sh,
 │                                        # common.sh, aot-trim/, docker/Containerfile.toolchain, nsp/
 ├── native/                              # mgruntime (DesktopVK+SDL2+FAudio), monogame-compat, smoke, vk-smoke, hello, xml-probe
@@ -260,8 +265,8 @@ StardewMAPI-nx/
 
 | Path | Contents |
 | --- | --- |
-| `src/` | .NET 11 host libraries and CLIs: `Cli`, `Core`, `Analyzer`, `Patcher`, `GamePatcher`, `Baking`, `Proxies`, `ContentReaders`, `Xnb`, `NativeStubs`, `Packaging`, `SwitchAssets`, `Plugins.*`, `Host`, plus `src/native/` (Switch launcher). |
-| `tests/` | 12 xUnit test projects for the libraries/CLIs, generated-code and runtime probes, and fixtures (no game files). |
+| `src/` | .NET 11 host libraries and CLIs: `Cli`, `Core`, `Analyzer`, `Patcher`, `GamePatcher`, `Baking`, `Proxies`, `ContentReaders`, `Xnb`, `NativeStubs`, `Packaging`, `SwitchAssets`, `Plugins.*`, `Host`, `Gui` / `Gui.Core` (WPF builder + testable core), plus `src/native/` (Switch launcher). |
+| `tests/` | 13 xUnit test projects for the libraries/CLIs, GUI Core, generated-code and runtime probes, and fixtures (no game files). |
 | `scripts/` | Canonical stage scripts (`stage_prepare`, `stage_patch`, `stage_bake`, `stage_aot`, `stage_link`, `stage_package`, `stage_nsp`), `common.sh`, `build_hacbrewpack.sh`, `aot-trim/`, `docker/Containerfile.toolchain`, `nsp/`. |
 | `native/` | Native/runtime bring-up components: `mgruntime` (DesktopVK + patched SDL2 + FAudio), `monogame-compat`, `hello`, `smoke`, `vk-smoke`, `xml-probe`. |
 | `external/` | Git submodule `Switch-Smapi` (SMAPI 4.5.2 no-JIT fork + `0Harmony` facade, pinned `c3eaa12`). |
@@ -279,6 +284,7 @@ StardewMAPI-nx/
 | Requirement | Details |
 | --- | --- |
 | **.NET 11 SDK** | `11.0.101` per `global.json` (`rollForward: latestFeature`). Used for the CLI, libraries, tests and the host CLIs. .NET 9 SDK (`9.0.102`) exists only inside the toolchain image for mono-nx ILLink. |
+| **Windows GUI (optional)** | The WPF builder `StardewMAPI.nx.Builder` targets `net11.0-windows` and needs Windows + the .NET 11 SDK; the CLI and toolchain work on Windows and Linux. |
 | **Git + submodule** | Clone with `--recurse-submodules` or run `git submodule update --init --recursive` inside `external/Switch-Smapi`. |
 | **Bash on the host** | Host stages (`prepare`, `patch`, `bake`, `package`) are bash scripts. On Windows use Git for Windows/MSYS2 (the CLI skips the WSL `System32` stub) or set `STARDEWMAPI_NX_BASH`. Python 3 is needed for `stage_bake.sh` / baked `mods-builtin.json`. |
 | **Docker toolchain** | Docker Desktop/Engine with `linux/amd64` containers. Build `stardewmapi-nx-toolchain:20260219-rel3` from `scripts/docker/Containerfile.toolchain`: devkitA64 20260219 + devkitPro toolchain, .NET SDK 11.0.101 + 9.0.102, SHA-256-pinned mono-nx SDK `rel-3`, hacbrewpack v3.05. Used for `aot`, `link`, `nsp` (and optionally `bake`). |
@@ -293,7 +299,7 @@ StardewMAPI-nx/
 
 ## Building and running
 
-> **Experimental.** The host tooling and vanilla NRO path work, but the end-user flow is still developer-oriented: you build host CLIs/libraries, build the toolchain image, provide local link inputs, and run Docker on Windows/macOS. The planned GUI and `build --nsp` wiring are not in `main` yet.
+> **Experimental.** The host tooling, WPF GUI and vanilla NRO path work, but the port is still early preview: you build host CLIs/libraries, build the toolchain image, provide local link inputs, and run Docker on Windows/macOS. Pending fixes (save loading, Fullscreen HD + 720p default, rumble, PNG/TMX mod-content loading, NSP content-root) remain.
 
 ### 1. Host build and tests
 
@@ -317,7 +323,27 @@ dotnet run --project src/StardewMAPI.Nx.Cli -- game inspect \
 dotnet build src/StardewMAPI.Nx.Host/StardewMAPI.Nx.Host.csproj -c Release
 ```
 
-### 2. Build the pinned toolchain image
+The solution now includes the WPF app `StardewMAPI.Nx.Gui` (Windows-only) and `StardewMAPI.Nx.Gui.Core` (+ its 81 tests). On non-Windows hosts, build/test the GUI Core project explicitly if the WPF app cannot restore/build there.
+
+### 2. Build and run the WPF GUI (Windows; optional)
+
+`StardewMAPI.nx.Builder` is a single-window .NET 11 WPF app (`src/StardewMAPI.Nx.Gui`, built-in WPF only, no NuGet packages) over `src/StardewMAPI.Nx.Gui.Core`. Build the solution/CLI first so the CLI DLL and helper tool CLIs exist:
+
+```powershell
+dotnet build src\StardewMAPI.Nx.Gui\StardewMAPI.Nx.Gui.csproj -c Release --nologo
+dotnet test tests\StardewMAPI.Nx.Gui.Core.Tests -c Release --nologo
+.\src\StardewMAPI.Nx.Gui\bin\Release\net11.0-windows\StardewMAPI.nx.Builder.exe
+```
+
+What it does:
+
+- **Form/options:** game folder, optional mods folder, `prod.keys` path (contents checked for required key names only; never displayed, logged, copied or persisted), output and work folders, NSP vs SD package/NRO, title ID/name/author, version, icon (default `scripts/nsp/icon-256.jpg`), bake mods, ContentReaders, `--zip`, `--fresh`, start stage (`--from-stage prepare|patch|bake|aot|link|package|nsp`), minimal mod AOT, Docker Auto/Force/Disable, advanced `--inputs-dir`/image/CLI DLL/repo overrides.
+- **Preflight ("Doctor"):** 15 read-only checks with OK/WARN/FAIL/SKIP and concrete fix hints — repo root + stage scripts, .NET 11, CLI DLL + capability detection via `build --help`, NSP support, content-root support, Docker + pinned toolchain image, built patch/bake tool CLIs, compat MonoGame DLL, no-JIT SMAPI DLL, game folder, mods folder, `prod.keys` (names only, outside repo), icon + `npdm.json`, writable output/work dirs, `zip` on PATH when requested.
+- **Build runner:** starts `dotnet <stardewmapi-nx.dll> build ...` with `STARDEWMAPI_NX_ROOT` set, streams stdout/stderr live, parses `info: stage '<name>':` / failure lines into stage chips (`prepare → patch → bake → aot → link → package → nsp`), disables Build while running, **Cancel** kills the process tree, reads `<output>/build-manifest.json` on success and lists artifacts / enables **Open output folder**.
+- **Settings:** saved to `%APPDATA%\StardewMAPI-nx\gui-settings.json` (form values only).
+- **Status/limits:** the WPF app compiles and `Gui.Core` has 81 unit tests (headless); interactive UI launch/click-through has not been verified in this headless environment. The CLI now advertises `--content-root`/`--no-content-root` (the GUI's content-root field and NSP default apply), while **Full** mod AOT options remain disabled until the CLI advertises full AOT inputs (the current CLI uses minimal AOT inputs).
+
+### 3. Build the pinned toolchain image
 
 ```bash
 docker build --platform linux/amd64 \
@@ -327,7 +353,7 @@ docker build --platform linux/amd64 \
 
 The image has no entrypoint; stages are invoked as `/bin/bash /repo/scripts/stage_<name>.sh --workdir /workdir`. `hacbrewpack` is built from the pinned v3.05 source inside the image; if you use an older image, `bash scripts/build_hacbrewpack.sh --workdir "$WORKDIR"` builds it into `<workdir>/toolchain/hacbrewpack`.
 
-### 3. Build a vanilla or modded NRO with the CLI orchestrator
+### 4. Build a vanilla or modded NRO with the CLI orchestrator
 
 Example (bash on Windows/WSL/Linux; `$WORKDIR` is outside the repository):
 
@@ -360,28 +386,41 @@ dotnet run --project src/StardewMAPI.Nx.Cli -- build \
 Key points:
 
 - Built helper CLIs are auto-discovered under `src/*/Cli/bin/{Release,Debug}/` (build the solution first). The compatibility MonoGame DLL defaults to `native/monogame-compat/out/MonoGame.Framework.dll` (build `native/monogame-compat/build.sh` if missing); `ContentReaders.dll` is generated automatically unless `--content-readers` or `--no-content-readers` is passed.
-- On Windows/macOS, `aot` and `link` run in Docker (`--docker-image stardewmapi-nx-toolchain:20260219-rel3`); on Linux they run on the host when the toolchain is installed (`--docker`/`--no-docker` overrides). `stage_aot.sh` applies the BCL `patch-bcl` fix automatically (`--bcl-patch`/`--no-bcl-patch` in the script; `bclPatch` in `aot-manifest.json`).
+- On Windows/macOS, `aot`, `link` and `nsp` run in Docker (`--docker-image stardewmapi-nx-toolchain:20260219-rel3`); on Linux they run on the host when the toolchain is installed (`--docker`/`--no-docker` overrides). `stage_aot.sh` applies the BCL `patch-bcl` fix automatically (`--bcl-patch`/`--no-bcl-patch` in the script; `bclPatch` in `aot-manifest.json`).
 - `stage_bake.sh` needs the no-JIT `StardewModdingAPI.dll` (built from `external/Switch-Smapi` with `-p:SMAPI_NO_JIT=true`; `--build-harmony` builds the `0Harmony` facade) and is enabled automatically when `--mods-dir` is given.
-- Outputs: NRO at `<workdir>/build/link/StardewMAPI-nx.nro`, SD payload at `<output>/sdcard/`, `build-manifest.json`/`package-manifest.json` in `<output>`, stage logs in `<workdir>/logs/`.
-- For stage-by-stage manual runs, exact options and environment variables, see [`scripts/README.md`](scripts/README.md) and [`docs/research/cli-build-pipeline.md`](docs/research/cli-build-pipeline.md). `stage_nsp.sh` is currently run separately (see below).
+- Outputs: NRO at `<workdir>/build/link/StardewMAPI-nx.nro`, SD payload at `<output>/sdcard/`, `build-manifest.json`/`package-manifest.json` in `<output>`, stage logs in `<workdir>/logs/`. Add `--nsp --keys <prod.keys>` to run `stage_nsp.sh` as stage 7 after `package` (see below).
+- For stage-by-stage manual runs, exact options and environment variables, see [`scripts/README.md`](scripts/README.md) and [`docs/research/cli-build-pipeline.md`](docs/research/cli-build-pipeline.md) (including §6 for the NSP CLI).
 
-### 4. Build an unsigned homebrew NSP (experimental)
+### 5. Build an unsigned homebrew NSP (experimental)
+
+`stardewmapi-nx nsp` packages the linked outputs (`<workdir>/build/link`: `StardewMAPI-nx.elf`, `romfs/`, `StardewMAPI.nx.nacp`) and `Content/` through `scripts/stage_nsp.sh`. `build --nsp` appends the same stage after `package`; `--from-stage nsp` runs only the NSP stage on an existing workdir.
 
 ```bash
-# Once: make hacbrewpack available inside the container workdir (or rebuild the image)
-bash scripts/build_hacbrewpack.sh --workdir "$WORKDIR"
+# Full build + NSP in one command (add --zip for SD and NSP zips)
+dotnet run --project src/StardewMAPI.Nx.Cli -- build \
+  --game-dir "/path/to/Stardew Valley" \
+  --workdir "$WORKDIR" --output "$WORKDIR/out" --version "$VERSION" \
+  --nsp --keys "/path/to/prod.keys" --zip
 
-docker run --rm --platform linux/amd64 \
-  -v "$REPO:/repo:ro" -v "$WORKDIR:/workdir" -v "/path/to/keys-dir:/keys:ro" \
-  -e STARDEWMAPI_NX_WORKDIR=/workdir \
-  stardewmapi-nx-toolchain:20260219-rel3 \
-  /bin/bash /repo/scripts/stage_nsp.sh --workdir /workdir --keys /keys/prod.keys \
-    --version "$VERSION" --out-dir /workdir/dist
+# NSP only, from an existing link stage; --dry-run prints the Docker-wrapped command
+dotnet run --project src/StardewMAPI.Nx.Cli -- nsp \
+  --workdir "$WORKDIR" --output "$WORKDIR/out" --keys "/path/to/prod.keys" \
+  --version "$VERSION" --zip
+
+# Structure-only smoke NSP (no game Content; --no-content)
+dotnet run --project src/StardewMAPI.Nx.Cli -- nsp \
+  --workdir "$WORKDIR" --output "$WORKDIR/out" --keys "/path/to/prod.keys" \
+  --no-content --dry-run --json -
 ```
 
-This produces `<out-dir>/StardewMAPI-nx-<version>.nsp` + `nsp-manifest.json` (default title id `0100535444570000`, default icon `scripts/nsp/icon-256.jpg`). `--no-content` builds a small structure/debug NSP; `--keys` must point outside the repo (`--help` lists all options). **Current limitation:** the NSP embeds Content at `romfs:/Content`, but the game still resolves Content from `/stardew/Content` until the `nsp-content-root` patch is wired and the NRO relinked, so the NSP is a packaging prototype, not yet a standalone install.
+- **Outputs:** `<output>/StardewMAPI-nx-<version>.nsp` + `nsp-manifest.json` (default title id `0100535444570000`, default icon `scripts/nsp/icon-256.jpg`, default Content `<workdir>/build/prepare/game/Content`; log `<workdir>/logs/nsp.log`). `--zip` additionally writes `<output>/StardewMAPI-nx-<version>-nsp.zip` containing the NSP + `nsp-manifest.json` using the stdlib `ZipFile` writer; the SD-package zip (`stage_package.sh --zip`) still needs `zip` on the host PATH.
+- **Keys:** `--keys` (or `STARDEWMAPI_NX_PROD_KEYS` / `STARDEWMAPI_NX_KEYS` / `~/.switch/prod.keys`) must be outside the repo; the path is mounted read-only (`/keys/prod.keys:ro` in Docker), contents are never read by the CLI or stored in manifests, and only key names are checked/logged.
+- **Content root:** `build --nsp` defaults `stage_patch.sh` to `--content-root romfs:/Content` so the game reads Content from the NSP RomFS; override with `--content-root [ROOT]` (custom roots warn when embedded Content expects `romfs`) or opt out with `--no-content-root` (warns `[NSP_CONTENT_ROOT_DISABLED]`). `--content-root` is also available on plain NRO builds; `--content-root` and `--no-content-root` are mutually exclusive. `build-manifest.json` records `ContentRoot`; `plan --nsp` records the default.
+- **Doctor NSP checks:** `stardewmapi-nx doctor --workdir "$WORKDIR" --keys "/path/to/prod.keys" [--content-dir <dir>] [--output <dir>]` reports `nsp-files`, `nsp-toolchain`, `nsp-hacbrewpack`, `nsp-keys`, `nsp-content`, `nsp-output` and `nsp-content-root` (reads `<workdir>/build/patch/patch.json`: OK when `contentRoot.mode=romfs`, WARN otherwise; read-only OK/WARN/SKIP, never fatal).
+- **Docker:** on Windows/macOS `nsp` wraps `stage_nsp.sh` in `stardewmapi-nx-toolchain:20260219-rel3` by default (`--no-docker` for host). The image built from `Containerfile.toolchain` includes hacbrewpack v3.05; with an older image, run `bash scripts/build_hacbrewpack.sh --workdir "$WORKDIR"` once so `<workdir>/toolchain/hacbrewpack` is present.
+- **Current limitation:** the CLI/content-root chain is wired (`--nsp` defaults to `--content-root romfs:/Content`; `stage_patch.sh`, `stage_nsp.sh` manifests and launcher mirrors are in place), but the existing e2e NSP predates the pass and no relinked content-root NSP, real CLI-driven in-container NSP build with SD Content removed, or DBI install/launch on hardware has been done yet. The CLI options were verified by dry-run/fake-script tests and doctor checks (117 CLI tests); the packaging stage itself was verified end-to-end on 2026-12-20 (678,531,800 B NSP, hactool NPDM/IVFC GOOD). Direct `docker run ... stage_nsp.sh` usage remains documented in [`scripts/README.md`](scripts/README.md).
 
-### 5. Deploy and run
+### 6. Deploy and run
 
 **NRO (current tested path):**
 
@@ -405,6 +444,9 @@ stardewmapi-nx mods validate --mods "<path-to-Mods>"
 stardewmapi-nx analyze --mods "<path-to-Mods>" --assembly "<mod.dll>" --json
 stardewmapi-nx plugin probe switch-smapi --switch-smapi-bin "<dir-with-compat-dlls>"
 stardewmapi-nx plan --game "<path-to-Stardew-Valley>" --mods "<path-to-Mods>" --renderer vulkan --json
+
+# Standalone analyzer report (Markdown/text/JSON: stardewmapi-nx.analyzer-report/1)
+dotnet run --project src/StardewMAPI.Nx.Analyzer.Cli -- analyze "<mod.dll>" --report "<out>/mod-report.md" --format markdown
 ```
 
 ---
@@ -429,18 +471,23 @@ stardewmapi-nx plan --game "<path-to-Stardew-Valley>" --mods "<path-to-Mods>" --
 **In progress / next:**
 
 1. **Save loading** — save loading currently fails for all saves on the unified NRO (hardware-confirmed). Find and fix the remaining reflection `XmlSerializer`/`SaveGame` load-path failure, then verify new game → save → exit → load → re-save on hardware, including the full `Farmer`/`GameLocation` graph. Also: zlib-compressed save output and save-time speed improvements.
-2. **Display finishing** — fix **Fullscreen HD** (currently broken) so all four modes work; implement the chosen **720p default render** with Full HD selectable; validate docked/undocked VI scaling and visual quality on hardware.
+2. **Display v2 hardware validation** — Design C (`577949c`) is merged and NeXium-verified (4-combo matrix: Windowed/Borderless/Fullscreen HD/Fullscreen Full HD at 60 Hz, 0 errors; `mg-smoke2` PASS): fixed 1920×1080 logical layout, **720p default physical output**, Fullscreen+HD fixed, Full HD selectable via `MGG_GraphicsDevice_SetOutputResolution` + compat `SwitchDisplay`/`DisplayModeCollection`; rebuild `native/mgruntime` libs and `native/monogame-compat` DLL and relink. Remaining: hardware visual test for all four modes, live 1280↔1920 output switch, `startup_preferences` auto-heal, and docked/undocked VI scaling.
 3. **Rumble** — implement the Switch HID/SDL rumble bridge (and SMAPI host hook); currently silent. Validate Joy-Con input/rumble behavior.
-4. **NSP end-to-end** — GamePatcher `nsp-content-root` pass + `stage_patch.sh --content-root romfs:/Content`, launcher/ROMFS handling for `smapi-internal` and mod data, align `BakingOptions.HostModsPath`/`BakedModEntry.DirectoryPath` to `/stardew/Mods`, CLI `nsp` stage/doctor/`build --nsp`, relink an NSP where the game reads Content from RomFS without SD Content, then DBI install + home-menu launch on hardware. Optional `.nsz`.
-5. **On-device mods** — the 82-module extras NRO boots in NeXium but mods loading/running on hardware is unvalidated (SMAPI host paths, `smapi-internal`, mod data on SD, `BakedMods.dll` entry). Validate NPCMapLocations 3.5.2 on device, then a Harmony-using mod; widen `Patcher` beyond attribute prefix/postfix/finalizer to transpilers, dynamic `Harmony.Patch` and instance/EH targets. The link budget is tight (1.31 MiB CALL26 headroom, 0.19 MiB below NeXium's 256 MiB loader cap for the 82-module NRO), so more mods will need trimming or budget work.
-6. **GUI / single entry point** — one user-facing app to select game, mods, `prod.keys`, title id/name/icon and options, run preflight/doctor, show stage progress/logs, and produce a single NSP or SD package with manifest.
-7. **Remaining runtime hardening** — save-game `Delegate.CreateDelegate`/`MakeGenericMethod` sites, BmFont `XmlSerializer`, runtime reflection details from `aot-runtime-hazards.md`; **system on-screen keyboard** (in-game typing works); NeXium visual verification is limited (NVK compute texture upload unsupported there), so visual/FPS checks require hardware; docked/VI scaling checks; release versioning/docs and broader CI.
+4. **Mod content images/assets (blocker for NPCMapLocations)** — implement managed PNG/TMX mod-content loading (SkiaSharp shim or a GamePatcher redirect to a managed decoder / MonoGame texture path) and update the Analyzer gate/ContentReaders. The Analyzer currently marks NPCMapLocations 3.5.2 **Fail/Blocked** on `MOD_CONTENT_PNG_UNSUPPORTED` (`IModContentHelper.Load<Texture2D>("assets/buildings.png")` → `ModContentManager.LoadRawImageData` → SkiaSharp/`libSkiaSharp`, whose 901 P/Invokes are stubbed; no managed PNG decoder yet); its 2 `GetApi<T>` requests are resolved.
+5. **On-device mods** — the 82-module extras NRO boots in NeXium, but mods loading/running on hardware is unvalidated (SMAPI host paths, `smapi-internal`, mod data on SD, `BakedMods.dll` entry). After the PNG/TMX loading blocker, validate NPCMapLocations 3.5.2 on device, then a Harmony-using mod. The link budget is tight (1.31 MiB CALL26 headroom, 0.19 MiB below NeXium's 256 MiB loader cap for the 82-module NRO), so more mods will need trimming or budget work.
+6. **Transpilers / dynamic Harmony / EH targets** — design delivered in [`docs/research/transpiler-harmony.md`](docs/research/transpiler-harmony.md): an offline build-time transpiler host using real Harmony 2.3.3 (isolated ALC, `CodeInstruction`/`ILGenerator` capture back to Cecil IL), link-time facade surface, EH-aware injector and a static site evaluator for dynamic `Harmony.Patch`/`PatchProcessor` calls, plus fixes for identified plan-contract bugs (scan-only plan embedded by `stage_bake`, owner IDs, nested type `/` vs `+`; 9.9% of game methods have EH). Implementation milestones M0–M5 are pending; the current Patcher remains attribute prefix/postfix/finalizer only.
+7. **NSP end-to-end** — `nsp`, `build --nsp`, `--from-stage nsp`, doctor NSP checks, built-in NSP `--zip`, the `nsp-content-root` GamePatcher pass, `stage_patch.sh --content-root [ROOT]`, launcher mirroring of `romfs:/Content/ContentHashes.json`/`smapi-internal`/`Mods`, `/stardew/Mods` alignment and the CLI content-root wiring (`build --nsp` defaults to `--content-root romfs:/Content`, `--content-root`/`--no-content-root`, `nsp-content-root` doctor check) have landed. Remaining: relink an NSP with the pass, run a real CLI-driven in-container NSP build with SD Content removed, then DBI install + home-menu launch on hardware. Optional `.nsz`.
+8. **GUI polish** — the WPF builder (`StardewMAPI.nx.Builder`) and Core are in `main`; verify the interactive UI on a Windows desktop, optionally prefill `ContentRoot` with `romfs:/Content` for NSP output / add a `--no-content-root` toggle, and enable **Full** mod AOT options once the CLI advertises them.
+9. **Remaining runtime hardening** — the delegate/reflection audit is complete ([`docs/research/aot-delegate-sites.md`](docs/research/aot-delegate-sites.md)): no game IL/BCL fix is needed for the five delegate registries (`TokenParser`, `GameStateQuery`, `Event`, `ItemQueryResolver`, `TriggerActionManager`), `StaticDelegateBuilder` or BmFont; residual risks are mod-path `TMXTile` trimmed members (TMX mods), the latent generic `GeneratedApiProxyRuntime.InvokeMethod`, exotic Newtonsoft generics, netcode/multiplayer-only `NetRefTypes` generics and 23 skipped generic wrappers. Remaining work: **system on-screen keyboard** (in-game typing works); NeXium visual verification is limited (NVK compute texture upload unsupported there), so visual/FPS checks require hardware; docked/VI scaling checks; release checkpoint/artifacts, Containerfile rebuild and a final docs pass after pending fixes.
 
 **Known limitations by design:**
 
 - No JIT/interpreter: mods relying on `Reflection.Emit`, dynamic Harmony patches, unsupported desktop APIs or native desktop libraries are flagged/rejected; changing mods requires rebuilding.
-- Only a curated subset of SMAPI/Harmony patterns is supported; NPCMapLocations 3.5.2 (pure SMAPI, no Harmony) is the first real test subject.
-- NRO/NSP files contain game content built from the user's own copy and are not release artifacts.
+- Only a curated subset of SMAPI/Harmony patterns is supported: static attribute prefix/postfix/finalizer via `Patcher` (transpilers, dynamic `Harmony.Patch` and instance/EH targets are designed or gated but not implemented). NPCMapLocations 3.5.2 (pure SMAPI, no Harmony) is the first real test subject and is currently gated as Blocked on PNG mod-content loading.
+- The analyzer gates are static IL heuristics (no data-flow/reflection discovery); a passing mod can still fail later in bake/compile/runtime, and the analyzer CLI exit code stays 0 on Fail/Warn — inspect the report/verdict.
+- The WPF GUI is Windows-only and currently compile-verified headless (no interactive UI automation); `--content-root` is supported by the CLI (optional; `--nsp` defaults to `romfs:/Content`), while Full mod AOT inputs stay disabled until CLI flags exist.
+- NSP files contain game content built from the user's own copy and are not release artifacts; the content-root pass and CLI wiring exist, but the e2e NSP still needs a relink with the pass and a hardware install/launch test.
+- The AOT delegate/reflection audit finds no fix needed for the default single-player path; mod-path residuals (`TMXTile` trimmed model members for TMX mods, generic API proxy calls, exotic Newtonsoft generics) and multiplayer netcode generics remain documented risks.
 - The official Switch build uses sgen XML serializers; our port uses the reflection serializer path and therefore needs the BCL `System.Private.Xml.dll` fix for full save/load support.
 
 ---
@@ -456,17 +503,18 @@ stardewmapi-nx plan --game "<path-to-Stardew-Valley>" --mods "<path-to-Mods>" --
 - [System design](docs/superpowers/specs/2026-12-19-stardewmapi-nx-design.md) — goals, non-goals, constraints.
 - [Third-party notices](THIRD_PARTY_NOTICES.md) — licenses and upstream links.
 - [Build scripts README](scripts/README.md) — every stage script, option, manifest and exit code.
+- [WPF GUI README](src/StardewMAPI.Nx.Gui/README.md) — `StardewMAPI.nx.Builder` form, preflight checks, build runner and settings.
 - [Native launcher README](src/native/README.md) · [mgruntime README](native/mgruntime/README.md) · [monogame-compat README](native/monogame-compat/README.md) · [mtp-tool README](tools/mtp-tool/README.md)
 
 **Research notes (`docs/research/`) — key documents**
 
 - **Runtime bring-up:** [`vanilla-nro-bringup-v5.md`](docs/research/vanilla-nro-bringup-v5.md) (title-screen render loop, ContentReaders, DXT fonts) · [`vanilla-nro-bringup-v4.md`](docs/research/vanilla-nro-bringup-v4.md) · [`aot-trampolines.md`](docs/research/aot-trampolines.md) · [`aot-stage-hardening.md`](docs/research/aot-stage-hardening.md) · [`stardew-aot-spike.md`](docs/research/stardew-aot-spike.md)
-- **Hardware defects:** [`hw-defect-audio.md`](docs/research/hw-defect-audio.md) · [`hw-defect-ui-scaling.md`](docs/research/hw-defect-ui-scaling.md) · [`aot-runtime-hazards.md`](docs/research/aot-runtime-hazards.md)
+- **Hardware defects:** [`hw-defect-audio.md`](docs/research/hw-defect-audio.md) · [`hw-defect-ui-scaling.md`](docs/research/hw-defect-ui-scaling.md) · [`aot-runtime-hazards.md`](docs/research/aot-runtime-hazards.md) · [`aot-delegate-sites.md`](docs/research/aot-delegate-sites.md) (delegate/reflection audit: default single-player path needs no fix; mod-path TMX/proxy residuals)
 - **Saves:** [`xml-save-crash.md`](docs/research/xml-save-crash.md) (writer NRE + reader AmbiguousMatch + BCL patch + automatic `patch-bcl`) · [`switch-save-compat.md`](docs/research/switch-save-compat.md) (official save layout, read-only import, zlib inflate addendum) · [`xmlserializer-aot.md`](docs/research/xmlserializer-aot.md)
-- **Mods and SMAPI:** [`mod-bake-stage.md`](docs/research/mod-bake-stage.md) · [`baked-mod-catalog.md`](docs/research/baked-mod-catalog.md) · [`mods-link-budget.md`](docs/research/mods-link-budget.md) · [`getapi-proxies.md`](docs/research/getapi-proxies.md) · [`harmony-stub-facade.md`](docs/research/harmony-stub-facade.md) · [`smapi-nojit-implementation.md`](docs/research/smapi-nojit-implementation.md) · [`smapi-bootstrap.md`](docs/research/smapi-bootstrap.md) · [`real-mod-test-subject.md`](docs/research/real-mod-test-subject.md)
+- **Analyzer, mods and SMAPI:** [`analyzer-gates.md`](docs/research/analyzer-gates.md) (gates, bake decisions, Markdown/text/JSON report, NPCMapLocations Fail/Blocked on PNG mod content) · [`transpiler-harmony.md`](docs/research/transpiler-harmony.md) (design for offline transpilers, dynamic Harmony, EH targets) · [`mod-bake-stage.md`](docs/research/mod-bake-stage.md) · [`baked-mod-catalog.md`](docs/research/baked-mod-catalog.md) · [`mods-link-budget.md`](docs/research/mods-link-budget.md) · [`getapi-proxies.md`](docs/research/getapi-proxies.md) · [`harmony-stub-facade.md`](docs/research/harmony-stub-facade.md) · [`smapi-nojit-implementation.md`](docs/research/smapi-nojit-implementation.md) · [`smapi-bootstrap.md`](docs/research/smapi-bootstrap.md) · [`real-mod-test-subject.md`](docs/research/real-mod-test-subject.md)
 - **Patching and content:** [`game-patcher-v2.md`](docs/research/game-patcher-v2.md) · [`content-readers.md`](docs/research/content-readers.md) · [`native-stubs.md`](docs/research/native-stubs.md) · [`xnb-effects-audit.md`](docs/research/xnb-effects-audit.md) · [`switch-assets-input.md`](docs/research/switch-assets-input.md)
 - **Rendering and platform:** [`monogame-mgruntime-build.md`](docs/research/monogame-mgruntime-build.md) · [`monogame-managed-compat.md`](docs/research/monogame-managed-compat.md) · [`monogame-smoke-ladder.md`](docs/research/monogame-smoke-ladder.md) · [`monogame-vulkan.md`](docs/research/monogame-vulkan.md) · [`vk-smoke-nro.md`](docs/research/vk-smoke-nro.md) · [`hello-aot-nro.md`](docs/research/hello-aot-nro.md) · [`native-launcher.md`](docs/research/native-launcher.md) · [`mono-nx.md`](docs/research/mono-nx.md) · [`nexium.md`](docs/research/nexium.md) · [`nexium-memory.md`](docs/research/nexium-memory.md)
-- **Packaging and pipeline:** [`nsp-packaging.md`](docs/research/nsp-packaging.md) · [`nsp-implementation.md`](docs/research/nsp-implementation.md) · [`cli-build-pipeline.md`](docs/research/cli-build-pipeline.md) · [`toolchain-layout.md`](docs/research/toolchain-layout.md) · [`ci.md`](docs/research/ci.md)
+- **Packaging and pipeline:** [`nsp-packaging.md`](docs/research/nsp-packaging.md) · [`nsp-implementation.md`](docs/research/nsp-implementation.md) · [`cli-build-pipeline.md`](docs/research/cli-build-pipeline.md) (build orchestrator; §6 NSP CLI, `build --nsp`, doctor NSP checks, `--zip`) · [`toolchain-layout.md`](docs/research/toolchain-layout.md) · [`ci.md`](docs/research/ci.md)
 
 ---
 
