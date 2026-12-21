@@ -1,8 +1,11 @@
 # Internal save format for the Switch port — options research, measurements, recommendation
 
-**Status: research/design only (no format change implemented). Branch `work/save-format` (from `main` @ `eb12b2f`,
-which already contains the BCL reflection-cache perf patch and the opt-in `save-timing` pass). Prototype/benchmark
-harness: `tools/save-format-bench/` (committed) and scratch `C:\Users\DreadLord\AppData\Local\Temp\opencode\save-perf\format-research\`.**
+**Status: research/design (format change now implemented on branch `work/generated-json` — see
+[`save-format-implementation.md`](save-format-implementation.md) for the generated typed JSON serializer, the
+`json-saves` GamePatcher pass / stage wiring, host validation on real saves and the hardware test plan; §8 below
+summarizes the decision and hardware evidence). Branch `work/save-format` (from `main` @ `eb12b2f`, which already
+contains the BCL reflection-cache perf patch and the opt-in `save-timing` pass). Prototype/benchmark harness:
+`tools/save-format-bench/` (committed) and scratch `C:\Users\DreadLord\AppData\Local\Temp\opencode\save-perf\format-research\`.**
 
 Question: official Switch **import** must stay as-is (console NAND official save → launcher inflates zlib → game XML
 reader), and existing port saves (plain XML and zlib-XML) must keep loading; the port's **own save/load cycle** may use
@@ -225,6 +228,33 @@ etc.); (5) generated code must not allocate worse than the current reader (reuse
 | Scratch (full) | `save-perf\format-research\` (`new-save.json`, `official-save.json`, `stj-size/` trimmed publish output, `jsonnet-bench/`, `floors/`) |
 | Earlier perf measurements / probe | `docs/research/save-load-performance.md`, `save-perf\probe`, `save-perf\bench-*.log` |
 | Budget numbers | `docs/research/mods-link-budget.md` §2 (81 modules, AOT `.text` 121,296,128 B, tables end 0x7f162c4, 957,756 B CALL26 margin, NRO 265,459,488 B) |
+
+## 8. Decision and implementation outcome (added with `work/generated-json`)
+
+**Hardware baseline (Switch, perf-cache build, `--save-timing`, official save ~3.5 MB XML):** load ~34 s total —
+`load.file.read` 0.12 s, `load.xml.deserialize` 13.49 s, `load.newgame` 8.60 s, `load.locations` 10.25 s; save
+~6.5 s — `save.main.xml` 5.13 s, `save.main.write` 0.68 s, `save.info.xml` 0.60 s, rename 0.02 s; reload
+`load.xml.deserialize` 12.02 s, `newgame` 4.62 s, `locations` 9.11 s.
+
+**Decision (user):** the port's own save format does not need bidirectional interchange with official/desktop saves;
+official XML import stays; existing plain-XML and zlib-XML port saves must keep loading; mod add/remove robustness is
+desirable; SMAPI-enabled builds only. Chosen: **port-only generated typed JSON container** ("SJ01" magic + zlib flag
++ payload) written/read by a build-time generated reflection-free serializer in a helper assembly
+(`SaveSerialization.dll`), hooked into `SaveGame.getSaveEnumerator`/`TryReadSaveFile` by the opt-in GamePatcher pass
+`json-saves` (mutually exclusive with `compress-saves-zlib`). `SaveGameInfo` stays XML. Full details, schema,
+integration and risks: [`save-format-implementation.md`](save-format-implementation.md).
+
+**Host validation on the real hardware saves** (desktop .NET 10.0.12, perf-patched reflection BCL): official save
+3,554,103 B XML base → 3,449,776 B raw JSON → **105,218 B** `SJ01`+zlib (reserialized XML identical canonical tree,
+order aside); new-save 3,106,389 B XML base → 3,018,694 B raw JSON → **84,584 B** `SJ01`+zlib (identical canonical
+tree). Median deserialize XML 653 ms vs JSON 522 ms (360 ms incl. zlib) official; serialize 115 ms vs 64 ms; legacy
+plain-XML and zlib-XML fallbacks load; unknown members/types and missing members are tolerated. Expected Switch gain
+is larger than desktop because the XML path pays Mono reflection + XmlReader/Writer per member; AOT `.text` cost of
+the 1.30 MB generated assembly (~3–4.5 MB est.) and the hardware timing still need to be measured.
+
+**`Saving without compression...`:** unconditional vanilla `LogVerbose` string in `MoveNext` (1.6.15 IL_0925), not
+a flag; the zlib pass compresses independent of it and the JSON pass always writes a zlib-compressed `SJ01` payload;
+the log line is cosmetic.
 
 ### Sources consulted
 

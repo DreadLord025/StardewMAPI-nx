@@ -1,0 +1,208 @@
+# Internal save format implementation — generated typed JSON serializer (staged, host-validated)
+
+**Status: generator + runtime codec implemented and validated on the real hardware saves on the desktop host (full
+graph round-trip, canonical XML equality); GamePatcher `json-saves` pass, CLI flag, `stage_patch.sh` wiring and
+GamePatcher tests implemented and verified on the real desktop 1.6.15 DLL; AOT build and hardware test NOT done yet
+(coordinator builds).** Branch `work/generated-json` (from `main` @ `f9564b4`). Scratch: `save-perf\json-impl\`
+(`mapdump/`, `gen/` generated project, `roundtrip/` harness, logs). No game files in the repo.
+
+## 1. What was chosen and why
+
+User hardware results (`--save-timing`, official save 3.5 MB, perf-cache build): load ~34 s (`load.xml.deserialize`
+13.5 s, `load.newgame` 8.6 s, `load.locations` 10.25 s), save ~6.5 s (`save.main.xml` 5.13 s, write 0.68 s,
+`save.info.xml` 0.60 s). Decision: port-internal format may be **JSON** (no bidirectional official/desktop save
+interchange needed; official XML import stays; existing plain-XML/zlib-XML saves must still load; mod add/remove
+robust).
+
+Implemented: a **build-time generated typed JSON serializer** for the whole `SaveGame` graph, compiled into a helper
+assembly (`SaveSerialization.dll`) with a small hand-written UTF-8 JSON writer/reader — **no System.Text.Json**
+(STJ engine adds ~1.1–1.3 MB `.text`, `src/...` design doc §3.4), **no Newtonsoft**, **no runtime reflection**
+(except `Enum.Parse` for enum names), no `Reflection.Emit`.
+
+Deliverables on branch:
+
+| path | role |
+|---|---|
+| `src/StardewMAPI.Nx.SaveSerialization/SaveJsonGenerator.cs` | host generator (Cecil): scans game + mod DLLs, classifies every serialized type/member (primitives, enums, nullable, structs/classes, `NetField` wrappers → `.Value`, `NetRef<T>`, collections via `ICollection<T>`/`Add(T)`/arrays, `NetDictionary`/`SerializableDictionary`/`StatsDictionary`/`OverlaidDictionary` dictionaries, polymorphic dispatch for all concrete subclasses), emits `GeneratedSaveJson.g.cs` + project; writes `SaveSerialization.csproj` |
+| `src/StardewMAPI.Nx.SaveSerialization/Runtime/JsonOut.cs`, `JsonIn.cs`, `SaveJsonCodec.cs` | embedded runtime: `JsonOut` (UTF-8 writer, `Utf8Formatter`, `ArrayBufferWriter`-free growable buffer, escaping, NaN/Inf as strings), `JsonIn` (recursive-descent reader with container state stack, skip-unknown, lenient numbers), `SaveJsonCodec` container + legacy fallback |
+| `src/StardewMAPI.Nx.SaveSerialization/Cli/` | CLI `stardewmapi-nx-save-json generate --game <Stardew Valley.dll> --out <dir> [--ref-dir <managed dir>] [--mod <mod dll>...] [--tfm net9.0] [--no-compile]` (generates + `dotnet build`s `SaveSerialization.dll`) |
+| `tools/save-format-bench/roundtrip/` | host round-trip/benchmark harness (not built in CI) |
+
+Generated against the vanilla 1.6.15 DLL: **282 types / 7,781 members**, `SaveSerialization.dll` **1.30 MB IL**
+(generated file 3.3+ MB C#, `GeneratedSaveJson.g.cs`), 0 compile errors/warnings with `TreatWarningsAsErrors`.
+
+## 2. On-disk format
+
+- Main save file: container `"SJ01"` (4 bytes) + flags byte (bit 0 = zlib) + payload.
+  - flags=1: `Ionic.Zlib.ZlibStream.CompressBuffer(json)` (level 9, pure managed DotNetZip already in `Stardew Valley.dll`)
+  - flags=0: raw UTF-8 JSON (for debugging / tests)
+  - JSON document: `{"$type":"StardewValley.SaveGame","player":{"$type":"StardewValley.Farmer",...}}` — every struct
+    object carries `$type` = CLR full type name (polymorphic dispatch, mod-removal detection), member keys = serialized
+    member names (declaration order, base-first, derived hiding wins), enums by name, nullable/primitives native,
+    `NetInt`/`NetBool`/`NetString`/`NetFloat`/`NetRef<T>`/… as their `.Value` (scalars/objects), collections as JSON
+    arrays (null elements preserved for `xsi:nil` slots such as `Item.attachments`), dictionaries as JSON objects
+    (string keys) or `[key,value]` pair arrays (Vector2/long keys), dynamic `object` slots
+    (`DescriptionElement.substitutions`) as primitives or `$type` objects (writer enumerates all generated concrete
+    types; reader dispatches by `$type`).
+- `SaveGameInfo` stays plain XML (load menu unchanged).
+- Legacy detection (`SaveJsonCodec.Deserialize(byte[]/Stream)`): bytes starting `SJ01` → new format; anything else →
+  `SaveSerializer.Deserialize<SaveGame>(MemoryStream)` (plain XML, or already-inflated old zlib save — `TryReadSaveFile`
+  wraps `0x78` saves in `Ionic.Zlib.ZlibStream` before the call, and the codec reads the stream to a buffer and hands
+  it to the vanilla XML reader → old plain-XML and old zlib saves both load).
+- Robustness on read: unknown JSON member → recursive skip; missing member → default (collections pre-created empty,
+  matching the XML reader's post-loop); unknown `$type` (mod class removed) → value skipped / returns null (collections
+  drop null entries, no exception); truncated/malformed JSON → `SaveJsonFormatException`; unknown/missing dynamic types →
+  null/skip.
+- XML-reader parity for side-effectful Net fields: members are replaced with **fresh** containers/wrappers where the XML
+  reader does (`GetExistingCollection`/`ReflectionCreateObject`): settable members, and readonly fields via
+  `Unsafe.AsRef(in o.field) = fresh` (fresh `NetDictionary`/`NetString`/… have no owner `addedEvent`/`cleanSet`
+  listeners, avoiding game callbacks during load); `NetDictionary`-family dictionaries are filled with one
+  `Add(SerializableDictionary<K,V>)` batch (same `Set` path the XML reader uses); get-only properties are filled in
+  place.
+
+## 3. Integration (implemented in this branch; AOT build / hardware run left to the coordinator)
+
+Public API of the generated assembly (namespace `StardewMAPI.Nx.SaveSerialization`):
+
+```csharp
+static class SaveJsonCodec {
+    static byte[] Serialize(SaveGame save, bool compress = true);   // SJ01 container
+    static SaveGame Deserialize(byte[] data);                       // SJ01 or legacy XML/zlib-bytes
+    static SaveGame Deserialize(Stream stream);                     // reads stream, then as above
+    static void Write(Stream target, SaveGame save);                // Serialize(compress:true) + target.Write
+}
+```
+
+Implemented in the repo (branch `work/generated-json`):
+
+1. **Build-time generation** — `stardewmapi-nx-save-json generate --game <workdir>/build/patch/game/managed/"Stardew
+   Valley.dll" --ref-dir <same dir> --mod <baked BakedMods.dll + mod dlls...> --out <workdir>/build/save-json
+   --tfm net9.0` (after mods are baked; generator scans mod assemblies for subclasses of game save types and emits
+   `$type` dispatch/all concrete types). Host projects `src/StardewMAPI.Nx.SaveSerialization/` and
+   `src/StardewMAPI.Nx.SaveSerialization/Cli/` are in `StardewMAPI-nx.sln` (net11.0; `dotnet build` of the solution
+   builds the generator CLI too). The generated csproj pins `<AssemblyVersion>0.1.0.0</AssemblyVersion>` (matches
+   `GamePatchCatalog.SaveSerializationAssemblyVersion`). Stage the produced `SaveSerialization.dll` into
+   `game/managed/` (same slot as `ContentReaders.dll`) and into the AOT/Ilink inputs (`--extra-assemblies-dir` /
+   `aot-inputs`).
+2. **GamePatcher pass `json-saves`** — `src/StardewMAPI.Nx.GamePatcher/Patching/Passes/JsonSavesPass.cs`,
+   `GamePatchCatalog.JsonSavesId`, `GamePatcherApplyOptions.JsonSaves`, CLI `--json-saves`:
+   - Save hook — `StardewValley.SaveGame/<getSaveEnumerator>d__94::MoveNext`: replaces the main-save XML block
+     (`ldarg.0; ldfld <mstream1>5__8` … `new XmlWriterSettings`, `XmlWriter.Create`, `WriteStartDocument`,
+     `Serialize<SaveGame>`, `WriteEndDocument`, `Flush`, `Close`, `Stream::Close`; 1.6.15 IL_092f–IL_097e, 27
+     instructions) with `ldarg.0; ldfld <mstream1>5__8; ldarg.0; ldfld <saveData>5__2; call
+     SaveJsonCodec::Write(Stream, SaveGame)`. The `LogVerbose("Saving without compression...")`, the following
+     `mstream1.ToArray() -> buffer1`, `fstream.Write(buffer1, 0, buffer1.Length)`, `SaveGameInfo` (Farmer XML),
+     renames and `_old` backups are untouched. Adds/keeps `AssemblyNameReference("SaveSerialization", 0.1.0.0)`.
+   - Load hook — `SaveGame.TryReadSaveFile`: replaces `call SaveSerializer::Deserialize<SaveGame>(Stream)` (1.6.15
+     IL_0092) with `call SaveJsonCodec::Deserialize(Stream)`; the byte peek, 0x78 zlib wrap, try/catch,
+     `TryReadSaveFileWithFallback`, `_old`/tmp fallback and error reporting are unchanged.
+   - `SaveTimingPass` updated to accept the JSON build: `save.main.xml.begin/end` now bracket the
+     `SaveJsonCodec.Write` call when the `Serialize<SaveGame>` call is gone (label names kept for log/tooling
+     stability; the end mark sits right after `Write`, before `mstream1.ToArray()`), and `load.xml.deserialize.*`
+     accepts `SaveJsonCodec.Deserialize` as the deserialize caller. `--json-saves --save-timing` therefore works.
+   - Mutual exclusion: `JsonSaves && ZlibSaves` (options or explicit pass list, or CLI `--json-saves --zlib-saves`)
+     is rejected with an error in both `GamePatcher.SelectPasses` and the CLI.
+   - `scripts/stage_patch.sh`: `--json-saves` (+ `--save-serialization PATH` /
+     `STARDEWMAPI_NX_SAVE_SERIALIZATION`): passes `--json-saves` to the GamePatcher CLI, copies
+     `SaveSerialization.dll` into `<patch>/game/managed/SaveSerialization.dll` (AOT stage compiles it), rejects
+     `--json-saves --zlib-saves` and `--json-saves` without a `SaveSerialization.dll`, records
+     `jsonSaves: { mode, pass, saveSerialization: { mode, source, installedSha256, installedBytes } }` + note in
+     `patch.json`.
+   - Tests: `tests/StardewMAPI.Nx.GamePatcher.Tests/JsonSavesPassTests.cs` (real-DLL scan/apply/IL shape/idempotency/
+     mutual-exclusion/CLI; no-op when the desktop game is absent, `STARDEWMAPI_NX_GAME_DLL` override) and existing
+     catalog/CLI count expectations updated. **`dotnet test tests/StardewMAPI.Nx.GamePatcher.Tests` with
+     `STARDEWMAPI_NX_GAME_DLL=<desktop 1.6.15 dll>`: 173/173 passed.**
+   - Verified on the real desktop assembly: applied `json-saves` + `save-timing` to the 1.6.15 DLL, output verified
+     (`verified=True`), IL dumped and inspected (Write call in `MoveNext` at the old IL_092f site followed by the
+     timing mark and `mstream1.ToArray()`; `TryReadSaveFile` calls `SaveJsonCodec.Deserialize(Stream)` inside the
+     original try/catch), and the patched DLL loaded next to `SaveSerialization.dll` runs the full round-trip harness
+     unchanged.
+3. **ILLink / AOT**: helper assembly references only `Stardew Valley.dll` (types, `SaveSerializer`, `Ionic.Zlib`) and
+   BCL; root it like `ContentReaders.dll` (`stage_aot.sh --extra-assemblies-dir` / `mod-extras-roots.xml` when the
+   mods pipeline trims it). **AOT `.text` cost of `SaveSerialization.dll` (1.30 MB IL) is not measured yet** — rough
+   extrapolation from `System.Private.Xml`/`Newtonsoft.Json` (IL→`.text` ≈ 3.5×) is 3–4.5 MB, above the current mods
+   CALL26 margin (0.91 MiB); LLVM AOT / dedup work in flight is expected to free headroom, otherwise reduce generated
+   code (smaller runtime, shared per-kind helpers, only hot types generated with reflection fallback). Verify no
+   `RequiresDynamicCode` APIs: only `Enum.Parse`, `Unsafe.AsRef` (CoreLib), `Encoding.UTF8`, `Ionic.Zlib` are used.
+4. **Hardware test plan**: build SMAPI-enabled NRO/NSP with `--json-saves --save-timing`; (a) load existing plain XML
+   save and imported official save (must load via legacy fallback; save once → new main file starts `SJ01`, ~85–105 KB,
+   `SaveGameInfo` still plain XML, `_old` backup plain XML); (b) fresh boot reload of the `SJ01` save; (c) compare
+   `load.xml.deserialize`/`save.main.*` timings against the perf build (13.5 s / 5.13 s). Note `load.newgame` +
+   `load.locations` (≈ 13–14 s on hardware) are outside the serializer — separate optimization needed for total load
+   time.
+
+## 4. Host validation (desktop .NET 10.0.12, perf-patched reflection BCL 4.7 build, real hardware saves)
+Harness `tools/save-format-bench/roundtrip` (scratch run `save-perf\json-impl\roundtrip-bench.log`), XML baseline =
+`SaveSerializer.Deserialize<SaveGame>` then `Serialize<SaveGame>` from the vanilla XML (reflection BCL); JSON path =
+`SaveJsonCodec.Serialize` → `Deserialize` → XML reserialize.
+
+| save | XML baseline | JSON round-trip | canonical XML equality |
+|---|---|---|---|
+| official-save (`Deepland_457105222`, 3,511,691 B XML) | 3,554,103 B XML | 3,449,776 B raw JSON, **105,218 B** `SJ01`+zlib; reserialized XML 3,554,103 B | **identical canonical tree** (all tags/attrs/text equal; only dictionary/list order differs — `xmllint`-style canonical compare: `tag count diffs: {}`, canonical equal True) |
+| new-save (`sdfghjkl_457467913`, 3,066,741 B XML) | 3,106,389 B XML | 3,018,694 B raw JSON, **84,584 B** `SJ01`+zlib; reserialized XML 3,106,389 B | **identical canonical tree** |
+
+Robustness checks (both saves, harness output): extra unknown JSON member → parsed; unknown `$type`
+(`StardewValley.Farm` → `BakedMod.MissingLocation`) → location dropped, no exception (locs 83→82 / 80→79); missing
+member (`year`) → default 0; truncated JSON → `SaveJsonFormatException`; legacy plain-XML fallback → loads both saves
+(official reserialized XML differs from baseline only in dictionary/list order, same canonical tree; new-save
+reserialization is byte-identical); legacy zlib-XML fallback (the original zlib-compressed official file through
+`Codec.Deserialize(Stream)`, i.e. the `SaveGame.TryReadSaveFile` 0x78 wrap path) → loads. Note the round trip is
+order-insensitive for dictionary/repeated-collection iteration (`identicalToBaseline=False` is ordering only); the
+canonical comparison (`save-perf\json-impl\cmpxml.py`) reports `canonical equal: True` and `tag count diffs: {}` for
+both saves.
+
+Desktop benchmark (median of 5 alternating rounds after warm-up, ms; noisy shared host):
+
+| operation | XML reflection (perf BCL) | generated JSON | JSON + zlib container |
+|---|---:|---:|---:|
+| official-save deserialize | 653 | 522 (min 235) | 360 |
+| official-save serialize | 115 | 64 | 115 |
+| new-save deserialize | 597 | 402 (min 193) | 418 |
+| new-save serialize | 146 | 17 | 96 |
+
+Interpretation: on CoreCLR the perf-cached XML reflection is already relatively cheap, so the desktop gain is modest
+for deserialize (1.2–2.5×) and large for serialize (4–8×); the JSON codec's own reader is a byte-by-byte recursive
+parser with per-key string allocation (can be optimized: span key matching, pooled string buffer). On Switch/AOT the
+XML path additionally pays Mono runtime reflection (`PropertyInfo.GetValue/SetValue`, `FieldInfo`, `ctor.Invoke`,
+`MethodInfo.Invoke`) that the generated JSON code has none of — hardware timing is needed to confirm the real gain
+(expected large, since 100 % of reflection invokes and `.NET` XML reader/writer overhead are removed). Sizes:
+compressed main save 105 KB (official XML zlib 113–120 KB) and 84.6 KB (new-save XML zlib 90–99 KB), i.e. ≈7–12 %
+smaller; JSON raw is ~0.97× XML raw (all `$type` tags and all derived-type/obsolete fields are written).
+
+## 5. Limitations / risks / remaining work
+
+- **Not yet AOT-built or hardware-tested** (see §3): the `json-saves` pass, CLI flag, `stage_patch.sh` wiring and
+  GamePatcher tests are implemented and verified on the desktop 1.6.15 assembly (`verified=True`, IL inspected, patched
+  DLL loads and runs the round-trip harness with `SaveSerialization.dll`); what remains is ILLink/AOT roots + the
+  Switch build and hardware run, and orchestrator (`BuildOrchestrator`) passthrough if the pipeline should run
+  `stardewmapi-nx-save-json` + `stage_patch.sh --json-saves` automatically. The generated assembly has only been
+  compiled and executed on desktop CoreCLR with the probe-patched desktop game DLL (no content/graphics;
+  content-dependent callbacks were avoided by matching the XML reader's fresh-collection/fresh-wrapper semantics).
+- **Ordering**: dictionary and repeated-collection iteration order after JSON round-trip differs from the original
+  insert order (canonical equality holds; game semantics are order-independent for these maps, but if byte-identical
+  XML export ever matters, order is not preserved).
+- **AOT `.text` size** unmeasured (est. 3–4.5 MB); needs LLVM/dedup headroom or generated-code slimming.
+- **Skipped/unsupported shapes** (warned at generation, not present in the real saves, but possible with mods or
+  legacy saves): members of non-constructible types (`VolcanoDungeon.backLayer` → skipped), read-only scalar members
+  (skipped), dynamic `object` values that are BCL types not in the generated list (written `null`), wrappers whose
+  collection is nested inside a collection element, dictionary values with `null` in non-batch path (skipped).
+- **`SaveGameInfo`** remains reflection XML (0.6 s hardware save; load-menu read) — can later be routed to generated
+  JSON or XML.
+- **Mods**: generator accepts `--mod` assemblies and emits writers/readers for their subclasses (not yet exercised
+  against real baked mods); a save whose object has an unknown `$type` yields null/skip (safe) but a required non-null
+  scalar slot from a newer mod class could produce a later NRE in mod code; missing members use defaults.
+- **`Saving without compression...` message (hardware question)**: `SaveGame/<getSaveEnumerator>d__94::MoveNext`
+  unconditionally calls `LogVerbose("Saving without compression...")` before the main-save block (1.6.15 IL_0925).
+  It is a static log string in vanilla 1.6.15, not a branch: the zlib pass still compresses (its
+  `CompressBuffer` insertion before `fstream.Write` is independent of the message, and the message text is
+  unchanged), and the JSON pass writes the `SJ01` container whose payload is zlib-compressed by `SaveJsonCodec.Write`
+  (`Ionic.Zlib.ZlibStream.CompressBuffer`, flags=1) — the message remains in the log for both passes and is
+  cosmetic/misleading; message left untouched to keep the patch minimal (a build with either pass is saving
+  compressed). For the zlib pass `save.main.write` (0.68 s hardware) covers compress + write; the pass had run when
+  the saved main file started `78 DA` (~90–112 KB). `stage_patch.sh` rejects `--zlib-saves --json-saves` (double
+  compression).
+- **Next steps**: (1) run generator on the baked-mods managed dir and stage `SaveSerialization.dll`; (2) measure
+  `SaveSerialization.dll` AOT `.text`/CALL26 and add ILLink/AOT roots if trimmed; (3) hardware load/save test with
+  `--json-saves --save-timing` (see §3 step 4); (4) optionally wire `stardewmapi-nx-save-json` + `--json-saves` into
+  `BuildOrchestrator`; (5) tune JSON reader (span key matching, pre-sized buffers, fewer string allocations) and
+  optionally reader-side parallelism if needed; (6) `SaveGameInfo` JSON if its 0.6 s save/load-menu XML time matters.

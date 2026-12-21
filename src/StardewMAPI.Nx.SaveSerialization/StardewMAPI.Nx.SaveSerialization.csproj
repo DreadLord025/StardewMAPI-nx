@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <AssemblyName>StardewMAPI.Nx.SaveSerialization</AssemblyName>
+    <RootNamespace>StardewMAPI.Nx.SaveSerialization</RootNamespace>
+    <IsPackable>false</IsPackable>
+    <Description>Build-time typed JSON serializer generator for the StardewMAPI-nx internal save format (game + baked-mod types, no runtime reflection).</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Mono.Cecil" Version="0.11.6" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Runtime\JsonOut.cs" LogicalName="Runtime.JsonOut.cs" />
+    <EmbeddedResource Include="Runtime\JsonIn.cs" LogicalName="Runtime.JsonIn.cs" />
+    <EmbeddedResource Include="Runtime\SaveJsonCodec.cs" LogicalName="Runtime.SaveJsonCodec.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Remove="Runtime\**" />
+    <Compile Remove="Cli\**" />
+    <EmbeddedResource Remove="Cli\**" />
+    <None Remove="Cli\**" />
+    <Content Remove="Cli\**" />
+  </ItemGroup>
+
+</Project>
