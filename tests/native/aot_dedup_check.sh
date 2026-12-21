@@ -13,10 +13,15 @@
 #     aot-instances object exists and its .text is counted in totals;
 #   - non-dedup: dedup.enabled=false and aotObjectCount == modulesOk;
 #   - AOT_DEDUP=bad and dedup-skip in AOT_FLAGS fail; --dry-run --aot-dedup is 0.
+# Optional (env STARDEWMAPI_NX_LLVM_AOT_DIR=/path/to/llvm-aot-compiler): also
+# compiles the fixture with --llvm --aot-dedup and asserts the combined LLVM +
+# dedup manifest contract (llvm + dedup blocks, 12 main + 12 *-llvm.o sidecars
+# incl. obj/aot-instances.dll[-llvm].o, header symbols, combined totals).
 #
 # Usage: bash tests/native/aot_dedup_check.sh
 # Env: STARDEWMAPI_NX_TOOLCHAIN_IMAGE (default stardewmapi-nx-toolchain:20260219-rel3)
 #      STARDEWMAPI_NX_TEST_DIR (optional scratch dir; default mktemp -d)
+#      STARDEWMAPI_NX_LLVM_AOT_DIR (optional LLVM AOT compiler dir for the --llvm --aot-dedup check)
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -184,6 +189,45 @@ assert dedup['totals']['romfsDllBytes'] == base['totals']['romfsDllBytes']
 print('AOT-DEDUP-CHECK: PASS')
 EOF
 
+cat > "$SCRATCH/assert_llvm.py" <<'EOF'
+import json, os, re, sys
+root = sys.argv[1]
+m = json.load(open(os.path.join(root, 'work-both', 'build', 'aot', 'aot-manifest.json')))
+aot = os.path.join(root, 'work-both', 'build', 'aot')
+assert m['flags']['nodebug'] is True
+assert m['dedup']['enabled'] is True and m['dedup']['status'] == 'ok' and m['dedup']['backend'] == 'llvm'
+assert m['llvm']['enabled'] is True and m['llvm']['backend'] == 'llvm'
+assert m['totals']['trimmedDlls'] == 11 and m['totals']['aotObjectCount'] == 12
+assert m['dedup']['module']['object'] == 'obj/aot-instances.dll.o'
+assert m['dedup']['module']['llvmObject'] == 'obj/aot-instances.dll-llvm.o'
+assert m['dedup']['module']['llvmTextBytes'] > 0 and m['dedup']['module']['mainTextBytes'] > 0
+assert m['dedup']['module']['textBytes'] == m['dedup']['module']['mainTextBytes'] + m['dedup']['module']['llvmTextBytes']
+assert m['llvm']['sidecarCount'] == 12 and m['totals']['llvmSidecars'] == 12
+assert m['llvm']['dedup']['enabled'] is True and m['llvm']['dedup']['sidecar'] == 'obj/aot-instances.dll-llvm.o'
+objs = [f for f in os.listdir(os.path.join(aot, 'obj')) if f.endswith('.o')]
+mains = [f for f in objs if not f.endswith('-llvm.o')]
+sidecars = [f for f in objs if f.endswith('-llvm.o')]
+assert len(mains) == 12 and len(sidecars) == 12, (len(mains), len(sidecars))
+assert 'aot-instances.dll.o' in mains and 'aot-instances.dll-llvm.o' in sidecars
+for s in sidecars:
+    assert s[:-len('-llvm.o')] + '.o' in mains, 'sidecar without main object: ' + s
+for x in mains:
+    assert x[:-len('.o')] + '-llvm.o' in sidecars, 'main object without sidecar: ' + x
+assert not os.path.exists(os.path.join(aot, 'romfs', 'aot-instances.dll'))
+hdr = open(os.path.join(aot, 'mono_aot_modules.h')).read()
+syms = re.findall(r'STATIC_MONO_SYM\(([^)]+)\);', hdr)
+assert syms[0] == 'mono_aot_module_System_Private_CoreLib_info' and syms[-1] == 'mono_aot_module_aot_instances_info' and len(syms) == 12
+t = m['totals']
+assert t['textBytes'] == t['moduleTextBytes'] + t['dedupTextBytes']
+assert t['dedupTextBytes'] == t['dedupMainTextBytes'] + t['dedupLlvmTextBytes'] == m['dedup']['module']['textBytes']
+assert t['textBytes'] == t['llvmMainTextBytes'] + t['llvmTextBytes'] == m['llvm']['textBytes']
+assert t['compiledMethods'] == t['moduleCompiledMethods'] + t['dedupCompiledMethods']
+assert t['objectBytes'] == t['moduleObjectBytes'] + t['dedupObjectBytes']
+assert t['llvmObjectBytes'] == m['llvm']['sidecarBytes'] == m['dedup']['module']['llvmObjectBytes'] + sum(
+    os.path.getsize(os.path.join(aot, 'obj', s)) for s in sidecars if s != 'aot-instances.dll-llvm.o')
+print('AOT-LLVM-DEDUP-CHECK: PASS text=%d (main=%d llvm=%d) sidecars=%d' % (t['textBytes'], t['llvmMainTextBytes'], t['llvmTextBytes'], len(sidecars)))
+EOF
+
 cat > "$SCRATCH/run.sh" <<'EOF'
 #!/bin/bash
 set -euo pipefail
@@ -202,12 +246,30 @@ AOT_DEDUP=1 bash "$AOT" --workdir /work/work-dry --assemblies-dir /work/out --no
 grep -q 'dry-run: --aot-dedup' /work/dry.log
 [ ! -e /work/work-dry ]
 echo "AOT-DEDUP-DRY-RUN: PASS"
+if [ -x /llvm/mono-aot-cross ]; then
+  bash "$AOT" --workdir /work/work-both --assemblies-dir /work/out --no-bcl-patch --llvm --llvm-aot-dir /llvm --aot-dedup > /work/both.log 2>&1 || { tail -40 /work/both.log; exit 1; }
+  python3 /work/assert_llvm.py /work
+fi
 EOF
 
 echo "[aot-dedup-check] image=$IMAGE scratch=$SCRATCH"
+LLVM_DOCKER_ARGS=()
+if [[ -n "${STARDEWMAPI_NX_LLVM_AOT_DIR:-}" ]]; then
+    if [[ ! -f "$STARDEWMAPI_NX_LLVM_AOT_DIR/mono-aot-cross" ]]; then
+        echo "[aot-dedup-check] STARDEWMAPI_NX_LLVM_AOT_DIR is not an LLVM AOT compiler dir: $STARDEWMAPI_NX_LLVM_AOT_DIR" >&2
+        exit 1
+    fi
+    if command -v cygpath >/dev/null 2>&1; then
+        HOST_LLVM="$(cygpath -m "$STARDEWMAPI_NX_LLVM_AOT_DIR")"
+    else
+        HOST_LLVM="$STARDEWMAPI_NX_LLVM_AOT_DIR"
+    fi
+    LLVM_DOCKER_ARGS=(-v "$HOST_LLVM:/llvm:ro")
+    echo "[aot-dedup-check] LLVM AOT compiler: $STARDEWMAPI_NX_LLVM_AOT_DIR (also running --llvm --aot-dedup check)"
+fi
 # Heredocs above may carry CRLF when the script itself is checked out on Windows.
-sed -i 's/\r$//' "$SCRATCH/run.sh" "$SCRATCH/assert.py" 2>/dev/null || true
+sed -i 's/\r$//' "$SCRATCH/run.sh" "$SCRATCH/assert.py" "$SCRATCH/assert_llvm.py" 2>/dev/null || true
 MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' docker run --rm --platform linux/amd64 \
-    -v "$HOST_REPO:/repo:ro" -v "$HOST_SCRATCH:/work" \
+    -v "$HOST_REPO:/repo:ro" -v "$HOST_SCRATCH:/work" "${LLVM_DOCKER_ARGS[@]}" \
     --entrypoint /bin/bash "$IMAGE" /work/run.sh
 echo "[aot-dedup-check] PASS"

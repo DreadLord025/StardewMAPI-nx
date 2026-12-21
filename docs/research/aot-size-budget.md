@@ -729,3 +729,69 @@ handling/messages/traces with method names are intact.
   `nodebug` only removes per-method debug/sequence-point data; stack traces retain method names
   (file/line were already absent from RomFS-only runs). AOT PLT (2.70 MB across the full build)
   and the fixed native costs (Vulkan 13.2 MB, ICU data 31.9 MB RomFS) are unchanged.
+
+### 9.5 Merge with LLVM AOT (`main` @ `7fafb22`, 2026-12-21)
+
+LLVM AOT (`scripts/fetch_llvm_aot.sh`, `stage_aot.sh --llvm`/`AOT_LLVM=1`, `*-llvm.o` sidecars,
+`aot-method-tables-llvm.ld`, manifest `llvm` block) is now merged with `nodebug` + `--aot-dedup`
+on `work/aot-dedup`. All four combinations are supported and were validated on the same 11-module
+fixture (`hello.dll` + `DedupLib.dll`, LLVM 19.1.0 compiler component cached under
+`%TEMP%\opencode\llvm-aot\work\toolchain\llvm-aot-compiler`):
+
+| Combo (all default `nodebug`) | objects | compiled methods | AOT `.text` B | ELF `.text` B | method tables B | ELF B | NRO B | NeXium boot |
+|---|---|---:|---:|---:|---:|---:|---:|---|
+| standard (`AOT_FLAGS` debug, no nodebug) | 11 main | 38,869 / 39,318 | 21,273,072 | 25,423,296 | 165,496 | 83,901,528 | 72,633,260 | PASS checksum 5518 |
+| standard (`nodebug` default) | 11 main | 38,869 / 39,318 | 21,273,072 | 25,423,296 | 165,496 | 83,901,528 | 68,402,076 | PASS checksum 5518 |
+| `--aot-dedup` | 12 main (11 + aot-instances) | 14,941 + 8,863 pool | 15,556,560 | 19,706,752 | 104,360 | 74,491,832 | 59,657,116 | PASS checksum 5518 |
+| `--llvm` | 11 main + 11 sidecars | 38,897 / 39,346 | 18,338,440 (main 8,739,992 + llvm 9,598,448) | 22,488,768 | 165,636 | 87,466,768 | 64,334,764 | PASS checksum 5518 |
+| `--llvm --aot-dedup` | 12 main + 12 sidecars | 14,997 + 8,864 pool | **13,965,896** (main 8,591,544 + llvm 5,374,352; module 11,205,368 + dedup pool 2,760,528 = main 132,744 + llvm 2,627,784) | **18,116,288** | **104,580** | 76,614,928 | **57,457,580** | PASS checksum 5518 |
+
+LLVM + dedup implementation notes:
+
+- Pass 1 runs `${AOT_PASS1_FLAGS}` (includes `nodebug`, and `dedup-skip` when dedup is on) through
+  the LLVM-enabled `mono-aot-cross --llvm` (`LD_LIBRARY_PATH=$LLVM_AOT_DIR`, `llvm-path=`,
+  `llvm-outfile=<obj>-llvm.o.pending`, `temp-path=`), so each trimmed module still emits
+  `<module>.o` + `<module>-llvm.o`; `nodebug` is accepted by the LLVM compiler.
+- Pass 2 (`--aot-dedup` + `--llvm`): generates the empty `aot-instances.dll` as before, copies
+  `trimmed/*.dll` + container to `dedup-inputs/`, and runs one LLVM `mono-aot-cross --llvm` over
+  all of them with `dedup-include=aot-instances.dll` and **explicit** `outfile=`,
+  `llvm-outfile=` and `temp-path=` (needed because LLVM mode always names a sidecar). mono
+  reorders the dedup-include assembly last, so the emitted pair is `aot-instances.dll.o` +
+  `aot-instances.dll-llvm.o` (added 9,842 methods, compiled 8,864/8,877, main object 2,673,360 B +
+  sidecar 12,300,160 B, `.text` 2,760,528 B = main 132,744 + LLVM 2,627,784). Both are moved to
+  `obj/`; the sidecar symbol check mirrors the per-module LLVM check
+  (`mono_aot_module_aot_instances_info` in the sidecar, `mono_aot_aot_instancesjit_code_start` in
+  the main object). `aot-instances.dll` is still not staged to RomFS.
+- Link: `stage_link.sh` classifies `*-llvm.o` as sidecars (12 main + 12 sidecars in LLVM+dedup),
+  pairs every main object with its sidecar including `aot-instances.dll.o` <-> `
+  aot-instances.dll-llvm.o`, requires `obj/aot-instances.dll.o` when the header registers the dedup
+  symbol, and writes both `"aotDedup": true` and `"llvm": {"enabled": true, "backend": "llvm",
+  "sidecars": 12, "sidecarBytes": 25,927,040}` to `link-manifest.json`. `src/native/Makefile`
+  concatenates `aot-method-tables.ld + aot-method-tables-llvm.ld` when sidecars exist; the
+  `*-llvm.o` pattern covers `aot-instances.dll-llvm.o` too (ELF `.mono_llvm_rodata` 2,669,624 B,
+  flags 0x3 = SHF_WRITE|SHF_ALLOC, before `.data.rel.ro`; `.text` 18,116,288 B; 0 strong
+  undefined symbols; 12 module symbols). Non-LLVM links keep the original ld script and are
+  byte-identical: relinking the pre-merge standard and dedup workdirs with the merged
+  `stage_link.sh` reproduced NRO sha256 `1c27c653...` (68,402,076 B) and `66f52825...` (59,657,116 B).
+- Manifest (`--llvm --aot-dedup`): both blocks present; `dedup.backend: "llvm"`,
+  `dedup.module.llvmObject/llvmObjectBytes/llvmObjectSha256/mainTextBytes/llvmTextBytes`,
+  `llvm.dedup` (`sidecar`, bytes, text), totals `dedupLlvmObjectBytes`, `dedupMainTextBytes`,
+  `dedupLlvmTextBytes`, `llvmSidecars: 12`, `llvmObjectBytes: 25,927,040`,
+  `llvmMainTextBytes: 8,591,544`, `llvmTextBytes: 5,374,352`,
+  `textBytes = moduleTextBytes + dedupTextBytes = llvmMainTextBytes + llvmTextBytes = 13,965,896`,
+  `aotObjectCount: 12`, header still 12 symbols (CoreLib first, dedup container last).
+- Dry-run: all four combos (`std`, `--llvm`, `--aot-dedup`, `--llvm --aot-dedup`) exit 0 and print
+  consistent planned pass-1/pass-2 commands (LLVM+dedup dry-run shows `--llvm`, `llvm-outfile=`,
+  `outfile=` and the LLVM container sidecar).
+- Regression test: `tests/native/aot_dedup_check.sh` PASS after merge; with
+  `STARDEWMAPI_NX_LLVM_AOT_DIR=<llvm-aot-compiler>` it also runs stage_aot `--llvm --aot-dedup`
+  and asserts the combined manifest/object/sidecar/header contract (`AOT-LLVM-DEDUP-CHECK: PASS`,
+  12 sidecars, fixture variant `.text` 13,929,032 B).
+- Build time (not a priority): LLVM+dedup fixture stage 108 s AOT (CoreLib 50.6 s + pooled pass
+  45.1 s) vs ~25 s standard; standard+dedup ~16 s.
+- Remaining risks: full-game (81-module mods) LLVM+dedup build and real Switch hardware boot/save
+  validation are still pending; LLVM sidecar objects are large on disk (25.9 MB sidecars for this
+  fixture; not in NRO except `.text`/`.mono_llvm_rodata`), and `aot-instances.dll-llvm.o` itself is
+  12.3 MB; external compiler component is the terrabuilder LLVM 19.1.0 bundle (see
+  `docs/research/mono-llvm-aot.md`). AOT PLT and trampoline-pool costs are unchanged by either
+  feature.

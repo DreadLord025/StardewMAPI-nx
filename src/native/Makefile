@@ -171,10 +171,27 @@ endif
 # aot-method-tables.specs with the absolute .ld path) is required so binutils
 # 2.45 sees the augmenting -T before switch.ld (INSERT BEFORE fails when the
 # augmenting script follows the main linker script).
-AOT_METHOD_TABLES_LD := $(NATIVE_DIR)/aot-method-tables.ld
+AOT_METHOD_TABLES_LD_BASE := $(NATIVE_DIR)/aot-method-tables.ld
+AOT_METHOD_TABLES_LLVM_LD := $(NATIVE_DIR)/aot-method-tables-llvm.ld
 AOT_METHOD_TABLES_SPECS_TEMPLATE := $(NATIVE_DIR)/aot-method-tables.specs
 AOT_METHOD_TABLES_SPECS := $(BUILD_DIR)/aot-method-tables.specs
 AOT_METHOD_TABLES_SPECS_DEP :=
+AOT_METHOD_TABLES_LD := $(AOT_METHOD_TABLES_LD_BASE)
+AOT_METHOD_TABLES_LD_DEPS := $(AOT_METHOD_TABLES_LD_BASE)
+AOT_METHOD_TABLES_LD_TARGET :=
+# Opt-in LLVM AOT (scripts/stage_aot.sh --llvm) emits a *-llvm.o sidecar next
+# to every main object. Sidecars keep absolute pointers in .rodata, so when any
+# sidecar is present the Makefile builds a combined augmenting script
+# (aot-method-tables.ld + aot-method-tables-llvm.ld) that puts the sidecar
+# .data/.rodata into a writable .mono_llvm_rodata section before .data.rel.ro.
+# Non-LLVM links keep using the original script unchanged.
+AOT_LLVM_SIDECARS := $(wildcard $(AOT_OBJECTS)/*-llvm.o)
+ifneq ($(strip $(AOT_LLVM_SIDECARS)),)
+AOT_METHOD_TABLES_LD := $(BUILD_DIR)/aot-method-tables.ld
+AOT_METHOD_TABLES_LD_TARGET := $(BUILD_DIR)/aot-method-tables.ld
+AOT_METHOD_TABLES_LD_DEPS := $(AOT_METHOD_TABLES_LD_BASE) $(AOT_METHOD_TABLES_LLVM_LD)
+endif
+AOT_LLVM_NOTE := $(if $(strip $(AOT_LLVM_SIDECARS)), incl. $(words $(AOT_LLVM_SIDECARS)) LLVM sidecar(s))
 ifeq ($(strip $(AOT_METHOD_TABLES)),0)
 else
 CONDITIONAL_LDFLAGS += -specs=$(AOT_METHOD_TABLES_SPECS)
@@ -281,6 +298,8 @@ check-inputs:
 	@if grep -q 'mono_aot_module_aot_instances_info' "$(AOT_HEADER)" 2>/dev/null && [ ! -f "$(AOT_OBJECTS)/aot-instances.dll.o" ]; then \
 		echo "ERROR: $(AOT_HEADER) registers the Mono AOT dedup container (mono_aot_module_aot_instances_info) but $(AOT_OBJECTS)/aot-instances.dll.o is missing (re-run scripts/stage_aot.sh --aot-dedup)" >&2; exit 1; \
 	fi
+	@for s in $(AOT_LLVM_SIDECARS); do m="$${s%-llvm.o}.o"; if [ ! -f "$$m" ]; then \
+		echo "ERROR: LLVM sidecar without its main object: $$s (expected $$m; re-run scripts/stage_aot.sh --llvm and link the complete obj/ directory)" >&2; exit 1; fi; done
 
 check-romfs:
 	@if [ ! -f "$(ROMFS_DIR)/icudt77l.dat" ]; then \
@@ -331,13 +350,18 @@ $(BUILD_DIR)/obj/extra/$(notdir $(patsubst %.c,%.o,$(1))): $(1) | $(BUILD_DIR)/o
 endef
 $(foreach src,$(ALL_EXTRA_SOURCES),$(eval $(call EXTRA_COMPILE_RULE,$(src))))
 
-$(AOT_METHOD_TABLES_SPECS): $(AOT_METHOD_TABLES_SPECS_TEMPLATE) $(AOT_METHOD_TABLES_LD) | $(BUILD_DIR)
+$(BUILD_DIR)/aot-method-tables.ld: $(AOT_METHOD_TABLES_LD_DEPS) | $(BUILD_DIR)
+	@mkdir -p $(dir $@)
+	@echo "[native] generating $(notdir $@) (aot-method-tables.ld + aot-method-tables-llvm.ld for LLVM AOT sidecars)"
+	@cat $(AOT_METHOD_TABLES_LD_BASE) $(AOT_METHOD_TABLES_LLVM_LD) > $@
+
+$(AOT_METHOD_TABLES_SPECS): $(AOT_METHOD_TABLES_SPECS_TEMPLATE) $(AOT_METHOD_TABLES_LD_DEPS) $(AOT_METHOD_TABLES_LD_TARGET) | $(BUILD_DIR)
 	@mkdir -p $(dir $@)
 	@echo "[native] generating $(notdir $@) (-T $(AOT_METHOD_TABLES_LD) before switch.ld)"
 	@sed 's|@AOT_METHOD_TABLES_LD@|$(AOT_METHOD_TABLES_LD)|g' "$(AOT_METHOD_TABLES_SPECS_TEMPLATE)" > "$@"
 
-$(ELF): $(LAUNCHER_OBJS) $(SHARED_OBJS) $(EXTRA_OBJS) $(AOT_OBJ_FILES) $(AOT_METHOD_TABLES_SPECS_DEP) | $(OUT_DIR) check-sdk check-inputs check-romfs install-romfs-config
-	@echo "[native] linking $@ ($(words $(AOT_OBJ_FILES)) AOT object(s))"
+$(ELF): $(LAUNCHER_OBJS) $(SHARED_OBJS) $(EXTRA_OBJS) $(AOT_OBJ_FILES) $(AOT_METHOD_TABLES_SPECS_DEP) $(AOT_METHOD_TABLES_LD_TARGET) | $(OUT_DIR) check-sdk check-inputs check-romfs install-romfs-config
+	@echo "[native] linking $@ ($(words $(AOT_OBJ_FILES)) AOT object(s)$(AOT_LLVM_NOTE))"
 	$(CC) $(LDFLAGS) \
 		$(LAUNCHER_OBJS) $(SHARED_OBJS) $(EXTRA_OBJS) \
 		$(NATIVE_OVERLAY_OBJS) \

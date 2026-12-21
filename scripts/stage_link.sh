@@ -261,12 +261,59 @@ if ! grep -q '"status": "complete"' "$AOT_DIR/aot-manifest.json"; then
     exit 1
 fi
 shopt -s nullglob
-aot_objects=("$AOT_DIR"/obj/*.o)
+aot_all_objects=("$AOT_DIR"/obj/*.o)
+aot_objects=()
+llvm_sidecars=()
+for _aot_obj in "${aot_all_objects[@]}"; do
+    case "$_aot_obj" in
+        *-llvm.o) llvm_sidecars+=("$_aot_obj") ;;
+        *) aot_objects+=("$_aot_obj") ;;
+    esac
+done
 shopt -u nullglob
 if (( ${#aot_objects[@]} == 0 )); then
     error "No AOT objects found in $AOT_DIR/obj"
     log "Run scripts/stage_aot.sh first (inside the pinned toolchain image)."
     exit 3
+fi
+# Opt-in LLVM AOT: stage_aot.sh --llvm writes obj/<module>.o + obj/<module>-llvm.o
+# sidecars and records "llvm": {"backend": "llvm", ...} in aot-manifest.json.
+# Both objects are linked (the Makefile picks up obj/*.o and adds the
+# .mono_llvm_rodata ld-script block when sidecars exist). Refuse mixed/stale sets.
+llvm_enabled=0
+if grep -q '"backend": "llvm"' "$AOT_DIR/aot-manifest.json"; then
+    llvm_enabled=1
+fi
+if (( llvm_enabled )); then
+    if (( ${#llvm_sidecars[@]} == 0 )); then
+        error "AOT manifest says LLVM AOT is enabled but no *-llvm.o sidecars exist in $AOT_DIR/obj"
+        log "Re-run scripts/stage_aot.sh --llvm to regenerate the objects and sidecars."
+        exit 1
+    fi
+    if (( ${#llvm_sidecars[@]} != ${#aot_objects[@]} )); then
+        error "AOT object/sidecar count mismatch: ${#aot_objects[@]} main object(s) vs ${#llvm_sidecars[@]} LLVM sidecar(s) in $AOT_DIR/obj"
+        log "Every module compiled with --llvm emits <module>.o and <module>-llvm.o; re-run scripts/stage_aot.sh --llvm."
+        exit 1
+    fi
+    for _sidecar in "${llvm_sidecars[@]}"; do
+        if [[ ! -f "${_sidecar%-llvm.o}.o" ]]; then
+            error "LLVM sidecar without its main object: $_sidecar"
+            exit 1
+        fi
+    done
+    for _main_obj in "${aot_objects[@]}"; do
+        if [[ ! -f "${_main_obj%.o}-llvm.o" ]]; then
+            error "main AOT object without its LLVM sidecar: $_main_obj"
+            log "Re-run scripts/stage_aot.sh --llvm (all modules must be LLVM-compiled in --llvm mode)."
+            exit 1
+        fi
+    done
+else
+    if (( ${#llvm_sidecars[@]} > 0 )); then
+        error "found ${#llvm_sidecars[@]} LLVM sidecar object(s) in $AOT_DIR/obj but aot-manifest.json is not an LLVM-mode manifest"
+        log "The AOT directory mixes standard and LLVM objects; re-run scripts/stage_aot.sh (standard) or scripts/stage_aot.sh --llvm."
+        exit 1
+    fi
 fi
 if [[ ! -f "$AOT_DIR/mono_aot_modules.h" ]]; then
     error "AOT registration header missing: $AOT_DIR/mono_aot_modules.h"
@@ -396,9 +443,13 @@ fi
 log "Work directory: $WORKDIR"
 log "devkitPro: $DEVKITPRO"
 log "mono-nx SDK: $SDK_DIR"
-log "AOT objects: ${#aot_objects[@]}"
+if (( llvm_enabled )); then
+    log "AOT objects: ${#aot_objects[@]} main + ${#llvm_sidecars[@]} LLVM sidecar(s) (LLVM AOT mode)"
+else
+    log "AOT objects: ${#aot_objects[@]}"
+fi
 if (( AOT_DEDUP_MODULE )); then
-    log "AOT dedup container: aot-instances (obj/aot-instances.dll.o, registered as mono_aot_module_aot_instances_info)"
+    log "AOT dedup container: aot-instances (obj/aot-instances.dll.o$( (( llvm_enabled )) && printf ' + obj/aot-instances.dll-llvm.o' || true ), registered as mono_aot_module_aot_instances_info)"
 fi
 log "RomFS stage: $ROMS_STAGE ($(dir_file_count "$ROMS_STAGE") files, $(dir_byte_count "$ROMS_STAGE") bytes)"
 log "Native launcher: $NATIVE_DIR"
@@ -446,6 +497,13 @@ if [[ ! -f "$ELF_PATH" && -f "$NATIVE_DIR/StardewMAPI-nx.elf" ]]; then
     cp "$NATIVE_DIR/StardewMAPI-nx.elf" "$ELF_PATH"
 fi
 
+LLVM_SIDECAR_BYTES=0
+if (( llvm_enabled )); then
+    for _sidecar in "${llvm_sidecars[@]}"; do
+        LLVM_SIDECAR_BYTES=$(( LLVM_SIDECAR_BYTES + $(file_size "$_sidecar") ))
+    done
+fi
+
 log "Writing $OUT_DIR/link-manifest.json"
 {
     printf '{\n'
@@ -466,6 +524,9 @@ log "Writing $OUT_DIR/link-manifest.json"
     else
         printf '  "aotDedup": false,\n'
     fi
+    if (( llvm_enabled )); then
+        printf '  "llvm": {"enabled": true, "backend": "llvm", "sidecars": %s, "sidecarBytes": %s},\n' "${#llvm_sidecars[@]}" "$LLVM_SIDECAR_BYTES"
+    fi
     printf '  "romfs": "romfs",\n'
     printf '  "romfsFiles": %s,\n' "$(dir_file_count "$ROMS_STAGE")"
     printf '  "romfsBytes": %s,\n' "$(dir_byte_count "$ROMS_STAGE")"
@@ -484,12 +545,14 @@ log "Writing $OUT_DIR/link-manifest.json"
     printf '  "buildLog": "build.log",\n'
     printf '  "notes": [\n'
     printf '    "Native launcher src/native links the AOT objects, mono-nx static runtime libraries and libnx with aarch64-none-elf-gcc, then packages the staged RomFS with nacptool and elf2nro.",\n'
-    if (( AOT_DEDUP_MODULE )); then
-        printf '    "End-to-end validated with hello.dll (stage_aot -> stage_link -> NRO boot in NeXium 0.1.0) and with the full vanilla Stardew Valley AOT set (patch-stage P/Invoke stubs picked up from <patch>/native-stubs, MonoGame/SDL2/FAudio/Vulkan hooks via the environment; see docs/research/vanilla-nro-bringup-v2.md).",\n'
-        printf '    "AOT dedup is enabled (stage_aot.sh --aot-dedup): obj/aot-instances.dll.o is linked with the other AOT objects and registered through mono_aot_modules.h as mono_aot_module_aot_instances_info (EAGER_LOAD container module, resolved lazily by the runtime; aot-instances.dll is not staged to RomFS)."\n'
-    else
-        printf '    "End-to-end validated with hello.dll (stage_aot -> stage_link -> NRO boot in NeXium 0.1.0) and with the full vanilla Stardew Valley AOT set (patch-stage P/Invoke stubs picked up from <patch>/native-stubs, MonoGame/SDL2/FAudio/Vulkan hooks via the environment; see docs/research/vanilla-nro-bringup-v2.md)."\n'
+    printf '    "End-to-end validated with hello.dll (stage_aot -> stage_link -> NRO boot in NeXium 0.1.0) and with the full vanilla Stardew Valley AOT set (patch-stage P/Invoke stubs picked up from <patch>/native-stubs, MonoGame/SDL2/FAudio/Vulkan hooks via the environment; see docs/research/vanilla-nro-bringup-v2.md)."'
+    if (( llvm_enabled )); then
+        printf ',\n    "LLVM AOT: linked %s main objects + %s -llvm.o sidecar objects; src/native/Makefile appended aot-method-tables-llvm.ld (.mono_llvm_rodata writable block for the absolute .rodata pointers in LLVM objects)"\n' "${#aot_objects[@]}" "${#llvm_sidecars[@]}"
     fi
+    if (( AOT_DEDUP_MODULE )); then
+        printf ',\n    "AOT dedup is enabled (stage_aot.sh --aot-dedup): obj/aot-instances.dll.o%s is linked with the other AOT objects and registered through mono_aot_modules.h as mono_aot_module_aot_instances_info (EAGER_LOAD container module, resolved lazily by the runtime; aot-instances.dll is not staged to RomFS)."\n' "$( (( llvm_enabled )) && printf ' + obj/aot-instances.dll-llvm.o' || true )"
+    fi
+    printf '\n'
     printf '  ]\n'
     printf '}\n'
 } > "$OUT_DIR/link-manifest.json"

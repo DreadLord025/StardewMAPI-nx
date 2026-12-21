@@ -285,6 +285,21 @@ and adds `-specs=$(BUILD_DIR)/aot-method-tables.specs` to `LDFLAGS` after
 script/specs. Small sets (hello: 7 objects) link and boot unchanged; their
 `.mono_aot_method_tables` is 0x225f0 B in the R-only segment.
 
+**LLVM AOT sidecars (`aot-method-tables-llvm.ld`).** With `scripts/stage_aot.sh --llvm`
+every AOT object has a `*-llvm.o` sidecar whose `.rodata` keeps absolute pointers
+(LLVM's `llc` runs with `-relocation-model=static` because the AOT flags include
+`static`); a PIE NRO must relocate them at load time. When `AOT_OBJECTS` contains
+any `*-llvm.o`, the Makefile concatenates `aot-method-tables.ld` +
+`aot-method-tables-llvm.ld` into `$(BUILD_DIR)/aot-method-tables.ld` and points the
+specs wrapper at it; the appended block places `*-llvm.o(.data .data.*)` first, then
+`*-llvm.o(.rodata .rodata.*)` in `.mono_llvm_rodata` `:data` before `.data.rel.ro`
+so ld marks the output `SHF_WRITE`. With `--aot-dedup --llvm`, `obj/aot-instances.dll-llvm.o` (the
+dedup container sidecar) matches `*-llvm.o` too, so its `.data/.rodata` lands in the same
+writable `.mono_llvm_rodata` section and `check-inputs` pairs it with `obj/aot-instances.dll.o`.
+Non-LLVM links use the original script unchanged (no `.mono_llvm_rodata` section). Verified on the hello smoke: 7 sidecars,
+`.mono_llvm_rodata` 0x4774b8 B in the RW PT_LOAD, no RWX segment, 0 undefined
+symbols, NRO 61,965,732 B vs 68,273,556 B standard (`docs/research/mono-llvm-aot.md` §10).
+
 **BCL-native stubs (`stubs/bcl_native_stubs.c`).** The mono-nx SDK rel-3 ships
 `libSystem.Native.a`, `libSystem.Globalization.Native.a` and
 `libSystem.IO.Compression.Native.a` but not the OpenSSL/GSS shims
