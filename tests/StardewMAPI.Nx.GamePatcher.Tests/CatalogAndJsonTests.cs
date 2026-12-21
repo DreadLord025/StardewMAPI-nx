@@ -21,6 +21,7 @@ public sealed class CatalogAndJsonTests
         "register-baked-content-readers",
         "nsp-content-root",
         "use-managed-mod-content-images",
+        "compress-saves-zlib",
     ];
 
     [Fact]
@@ -69,7 +70,7 @@ public sealed class CatalogAndJsonTests
         Assert.NotNull(roundTripped.Game);
         Assert.Equal(report.Game!.Sha256, roundTripped.Game!.Sha256);
         Assert.Equal(
-            ExpectedPassIds.Where(id => id is not ("disable-newtonsoft-dynamic-delegates" or "register-baked-content-readers" or "nsp-content-root" or "use-managed-mod-content-images")).ToArray(),
+            ExpectedPassIds.Where(id => id is not ("disable-newtonsoft-dynamic-delegates" or "register-baked-content-readers" or "nsp-content-root" or "use-managed-mod-content-images" or "compress-saves-zlib")).ToArray(),
             roundTripped.Passes.Select(pass => pass.Id).ToArray());
         Assert.All(roundTripped.Passes, pass => Assert.Equal(GamePatchStatus.Available, pass.Status));
         Assert.All(roundTripped.Passes, pass => Assert.NotEmpty(pass.Changes));

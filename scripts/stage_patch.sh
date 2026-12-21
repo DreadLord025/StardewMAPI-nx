@@ -35,6 +35,15 @@
 #      LocalizedContentManager.GetContentRoot() returns "/stardew/Content".
 #      Off by default; recorded as contentRoot in patch.json.
 #
+#   2d. Optional zlib-compressed main save (--zlib-saves): enables the
+#      GamePatcher compress-saves-zlib pass (--zlib-saves). SaveGame.
+#      getSaveEnumerator() writes the main save file zlib-compressed with
+#      the game's own Ionic.Zlib.ZlibStream.CompressBuffer (first byte 0x78,
+#      ~30x smaller, official Switch save format); SaveGameInfo stays plain
+#      XML and SaveGame.TryReadSaveFile auto-detects zlib on load. Off by
+#      default until a hardware save+reload round-trip passes; recorded as
+#      zlibSaves in patch.json.
+#
 #   3. StardewMAPI.Nx.Patcher.Cli (mod Harmony patcher, only when mod DLLs are
 #      staged under <prepare>/mods):
 #        apply --mod <mod.dll...> --target-dir <patch>/game/managed \
@@ -122,6 +131,15 @@ Options:
                         otherwise (NRO/SD layout), and GetContentRoot() to
                         return /stardew/Content. Off when the flag is omitted;
                         recorded as contentRoot in patch.json.
+  --zlib-saves          Enable the GamePatcher compress-saves-zlib pass:
+                        StardewValley.SaveGame.getSaveEnumerator() writes the
+                        main save file zlib-compressed with the game's own
+                        Ionic.Zlib.ZlibStream.CompressBuffer (first byte 0x78,
+                        ~30x smaller, official Switch save format) while
+                        SaveGameInfo stays plain XML and SaveGame.
+                        TryReadSaveFile auto-detects zlib on load. Off when the
+                        flag is omitted until a hardware save+reload round-trip
+                        passes; recorded as zlibSaves in patch.json.
   --nativestubs-policy PATH
                         Optional stardewmapi-nx-native-stubs policy JSON
                         (default: $STARDEWMAPI_NX_NATIVESTUBS_POLICY, else
@@ -165,6 +183,7 @@ MONOGAME_DLL=""
 CONTENT_READERS=""
 CONTENT_ROOT=""
 CONTENT_ROOT_SET=0
+ZLIB_SAVES=0
 NATIVESTUBS_POLICY=""
 DOTNET_BIN="${DOTNET:-dotnet}"
 DRY_RUN=0
@@ -221,6 +240,8 @@ while [[ $# -gt 0 ]]; do
             fi ;;
         --content-root=*)
             CONTENT_ROOT="${1#*=}"; CONTENT_ROOT_SET=1; shift ;;
+        --zlib-saves)
+            ZLIB_SAVES=1; shift ;;
         --nativestubs-policy)
             [[ $# -ge 2 ]] || die "--nativestubs-policy requires a path"
             NATIVESTUBS_POLICY="$2"; shift 2 ;;
@@ -512,6 +533,13 @@ fi
 if (( CONTENT_ROOT_SET )); then
     gamepatcher_cmd+=(--content-root "$CONTENT_ROOT")
 fi
+if (( ZLIB_SAVES )); then
+    gamepatcher_cmd+=(--zlib-saves)
+fi
+zlib_saves_mode="skipped"
+if (( ZLIB_SAVES )); then
+    zlib_saves_mode="enabled"
+fi
 
 if (( ${#mod_dlls[@]} > 0 )); then
     patcher_cmd=(
@@ -560,6 +588,9 @@ if (( DRY_RUN )); then
     fi
     if (( CONTENT_ROOT_SET )); then
         log "dry-run: would enable GamePatcher nsp-content-root pass (--content-root $CONTENT_ROOT)"
+    fi
+    if (( ZLIB_SAVES )); then
+        log "dry-run: would enable GamePatcher compress-saves-zlib pass (--zlib-saves)"
     fi
     if [[ "$patch_mode" == "patcher-cli" ]]; then
         log "dry-run: would execute mod patcher on the game-patched managed set:"
@@ -839,6 +870,14 @@ log "Writing $SUMMARY_PATH"
         printf '    "root": null\n'
     fi
     printf '  },\n'
+    printf '  "zlibSaves": {\n'
+    printf '    "mode": "%s",\n' "$zlib_saves_mode"
+    if (( ZLIB_SAVES )); then
+        printf '    "pass": "compress-saves-zlib"\n'
+    else
+        printf '    "pass": null\n'
+    fi
+    printf '  },\n'
     printf '  "managedDir": "game/managed",\n'
     printf '  "stardewValleyDll": {"path": "game/managed/Stardew Valley.dll", "bytes": %s, "sha256": "%s"},\n' \
         "$(file_size "$PATCHED_MANAGED/Stardew Valley.dll")" "$(sha256 "$PATCHED_MANAGED/Stardew Valley.dll")"
@@ -905,7 +944,9 @@ log "Writing $SUMMARY_PATH"
     printf '    "When the mgruntime MonoGame.Framework.dll is swapped in, native-stubs-policy.json lists mgruntime as a real library so its 172 P/Invokes resolve against libmgruntime.a instead of being stubbed.",\n'
     printf '    "If monogame.mode is skipped the game desktop MonoGame.Framework.dll is kept; pass --monogame-dll with the mgruntime 3.8.6.1 Native build for the Switch link.",\n'
     printf '    "When --content-readers is set, GamePatcher runs the register-baked-content-readers pass (Game1::.ctor calls ContentReaderRegistration.Register()) and ContentReaders.dll is added to the patched managed set for the AOT stage.",\n'
-    printf '    "When --content-root is set, GamePatcher runs the nsp-content-root pass: GameRunner..ctor uses the chosen root when STARDEWMAPI_NX_CONTENT_ROOT is set (NSP RomFS Content) and keeps \\"Content\\" otherwise (NRO/SD layout); LocalizedContentManager.GetContentRoot() returns /stardew/Content (SD mirror of ContentHashes.json)."\n'
+    printf '    "When --content-root is set, GamePatcher runs the nsp-content-root pass: GameRunner..ctor uses the chosen root when STARDEWMAPI_NX_CONTENT_ROOT is set (NSP RomFS Content) and keeps \\"Content\\" otherwise (NRO/SD layout); LocalizedContentManager.GetContentRoot() returns /stardew/Content (SD mirror of ContentHashes.json).",\n'
+    printf '    "When --zlib-saves is set, GamePatcher runs the compress-saves-zlib pass: StardewValley.SaveGame.getSaveEnumerator() writes the main save file as a zlib stream (Ionic.Zlib.ZlibStream.CompressBuffer, first byte 0x78, ~30x smaller) like the official Switch save; SaveGameInfo stays plain XML and SaveGame.TryReadSaveFile auto-detects zlib on load. Off by default until a hardware save+reload round-trip passes.",\n'
+    printf '    "The compress-saves-zlib pass (zlibSaves.mode) is opt-in until hardware-verified; enable it with --zlib-saves once a save+reload round-trip on device has passed."\n'
     printf '  ]\n'
     printf '}\n'
 } > "$SUMMARY_PATH"

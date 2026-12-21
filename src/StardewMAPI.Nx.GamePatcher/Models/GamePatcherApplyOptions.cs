@@ -39,6 +39,15 @@ public sealed record GamePatcherApplyOptions
     /// </summary>
     public IReadOnlyList<string>? ReferenceDirectories { get; init; }
 
+    /// <summary>
+    /// Gets a value indicating whether the opt-in <c>compress-saves-zlib</c> pass is included in the default pass set
+    /// for <see cref="GamePatcher.Scan"/>, <see cref="GamePatcher.Apply"/> and the assembly-set variants. When
+    /// <see langword="true"/> the pass runs in addition to every other applicable default pass; when
+    /// <see langword="false"/> (the default) it runs only when <see cref="PassIds"/> lists
+    /// <see cref="GamePatchCatalog.CompressSavesZlibId"/> explicitly.
+    /// </summary>
+    public bool ZlibSaves { get; init; }
+
     /// <summary>Gets the default options that apply every pass.</summary>
     public static GamePatcherApplyOptions All { get; } = new();
 }
