@@ -913,7 +913,7 @@ diff --strip-trailing-cr -ruN a/MonoGame.Framework/Graphics/Texture2D.cs b/MonoG
              this.TexelWidth = 1f / (float)width;
              this.TexelHeight = 1f / (float)height;
  
-@@ -266,6 +278,20 @@
+@@ -266,6 +278,38 @@
          }
  
          /// <summary>
@@ -931,10 +931,28 @@ diff --strip-trailing-cr -ruN a/MonoGame.Framework/Graphics/Texture2D.cs b/MonoG
 +        }
 +
 +        /// <summary>
++        /// Copies the texture data and size from another texture (MonoGame 3.8.0.1641 API;
++        /// absent from MonoGame 3.8.6.1, implemented as in 3.8.0.1641).
++        /// </summary>
++        /// <param name="other">The texture to copy from.</param>
++        public void CopyFromTexture(Texture2D other)
++        {
++            Color[] data = new Color[other.width * other.height];
++            other.GetData(data);
++            width = other.width;
++            height = other.height;
++            ActualWidth = other.ActualWidth;
++            ActualHeight = other.ActualHeight;
++            TexelWidth = other.TexelWidth;
++            TexelHeight = other.TexelHeight;
++            SetData(data);
++        }
++
++        /// <summary>
          /// Copies an array of data to the texture.
          /// </summary>
          /// <typeparam name="T">The type of the elements in the array.</typeparam>
-@@ -788,7 +814,7 @@
+@@ -788,7 +832,7 @@
          private void CommonValidations<T>(int level, int arraySlice, Rectangle? rect,
               int elementCount, out Rectangle checkedRect) where T : struct
          {

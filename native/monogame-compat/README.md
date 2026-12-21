@@ -1,12 +1,16 @@
 # `native/monogame-compat` — Stardew Valley 1.6.15-compatible `MonoGame.Framework.dll`
 
-**Status: DONE (2026-12-20).** Builds a managed `MonoGame.Framework.dll` from pinned MonoGame
-**v3.8.6.1** sources with the 3.8.0.1641 API surface that Stardew Valley 1.6.15.24356 was compiled
-against. `Stardew Valley.dll` now resolves **100 %** of its MonoGame references (96 types /
-454 members, 0 missing, 0 class-vs-valuetype mismatches), `mono-aot-cross` compiles
-**46,265 / 46,288** Stardew methods (was 46,241 / 46,288; skipped 47 → 23) with **0**
-MonoGame-related skips and `StardewValley.GameRunner..ctor` compiled, and a re-link with the same
-temp link hooks succeeds with **0 undefined symbols**.
+**Status: DONE (2026-12-20; SMAPI `Texture2D.CopyFromTexture` added 2026-12-21).** Builds a managed
+`MonoGame.Framework.dll` from pinned MonoGame **v3.8.6.1** sources with the 3.8.0.1641 API surface
+that Stardew Valley 1.6.15.24356 (and SMAPI 4.5.2 / baked mods) was compiled against.
+`Stardew Valley.dll` resolves **100 %** of its MonoGame references (96 types / 454 members, 0
+missing, 0 class-vs-valuetype mismatches), `mono-aot-cross` compiles **46,265 / 46,288** Stardew
+methods (was 46,241 / 46,288; skipped 47 → 23) with **0** MonoGame-related skips and
+`StardewValley.GameRunner..ctor` compiled, and a re-link with the same temp link hooks succeeds
+with **0 undefined symbols**. The prebuilt `StardewModdingAPI.dll` (39 types / 105 members) also
+resolved only `Texture2D.CopyFromTexture(Texture2D)` as missing; that method is now restored
+(`docs/research/smapi-aot-propagatetexture.md`), so SMAPI's `CoreAssetPropagator.PropagateTexture`
+is AOT-compiled instead of being skipped and throwing `ExecutionEngineException` at runtime.
 
 Full report: [`docs/research/monogame-managed-compat.md`](../../docs/research/monogame-managed-compat.md).
 
@@ -20,9 +24,9 @@ No `libmgruntime.a` rebuild is needed: every added API is implemented on top of 
 | Path | Purpose |
 | --- | --- |
 | `build.sh` | Host re-exec in `stardewmapi-nx-toolchain:20260219-rel3`; downloads + SHA-256-verifies MonoGame v3.8.6.1 and the two StbSharp submodule sources, stages into `build/src/`, applies the patches, runs `dotnet build MonoGame.Framework.Native.csproj -c Release` → `out/MonoGame.Framework.dll` + `.sha256`. |
-| `patches/monogame-stardew-compat.patch` | **The compatibility patch** (44,162 B, SHA-256 `0cc868b3…20d9e4`): 13 modified + 2 new files under `MonoGame.Framework/`. |
+| `patches/monogame-stardew-compat.patch` | **The compatibility patch** (64,639 B, SHA-256 `90ba8596…fb97` after the `CopyFromTexture` addition; 63,897 B `9b8c679b…7209` before it): 13 modified + 2 new files under `MonoGame.Framework/`. |
 | `patches/mgruntime/monogame-switch.patch` | Vendored snapshot (5,007 B, SHA-256 `4a4df192…db862f`, 2026-12-20) of `native/mgruntime/patches/monogame-switch.patch` (MonoGame Ms-PL, native Switch fixes). Applied for parity with the `mgruntime` staged tree; it touches only `native/monogame/**` and does **not** affect the managed DLL. **Sync note:** `build.sh` prints a NOTE on the host when the live `native/mgruntime/patches/monogame-switch.patch` differs from this snapshot. The SDL2 patches (`sdl2-vulkan.patch`, `sdl2-audio.patch`) apply to the SDL2 tree and are not needed by this managed-only build. |
-| `verify-refs.sh` | Host-only verification: builds `tools/RefCheck` and resolves all MonoGame references of `Stardew Valley.dll`, `StardewValley.GameData.dll`, `xTile.dll`, `BmFont.dll` against `out/MonoGame.Framework.dll` (or `--dll PATH`). |
+| `verify-refs.sh` | Host-only verification: builds `tools/RefCheck` and resolves all MonoGame references of `Stardew Valley.dll`, `StardewValley.GameData.dll`, `xTile.dll`, `BmFont.dll` (plus the prebuilt SMAPI DLL when `external/Switch-Smapi` is populated, or `--extra-ref PATH`...) against `out/MonoGame.Framework.dll` (or `--dll PATH`). |
 | `tools/RefCheck/` | Small Mono.Cecil 0.11.6 console tool (net11.0) that performs the reference resolution + class/valuetype kind check. |
 | `.gitignore` | Ignores `.cache/`, `build/`, `out/`, `tools/RefCheck/{bin,obj}/`. |
 
@@ -33,8 +37,9 @@ bash native/monogame-compat/build.sh
 ```
 
 * Output: `native/monogame-compat/out/MonoGame.Framework.dll` —
-  **766,976 B**, SHA-256 **`497b6c590c80095e09ed6a0af2b947822b5c597761889f5abc09dcee695e5d4d`**,
-  assembly `MonoGame.Framework, Version=3.8.3.1` (MonoGame tag 3.8.6.1), MVID `ff0324aa-9fb9-4e55-98b0-dcae02c73214`.
+  **768,512 B**, SHA-256 **`bd2c83f84f6ea2fa6bf6214c97731acf62c9c157949f6350ceb22afe77942bbf`**
+  (before `CopyFromTexture`: 768,512 B `daf83eba53483ac80a55eb9b50bdfaba2ad90e925858f60c32a592d22f6ecb9b`),
+  assembly `MonoGame.Framework, Version=3.8.3.1` (MonoGame tag 3.8.6.1), MVID `b0cc9f39-ee21-4e82-b9f9-ad6e888b9003`.
 * Build result: **0 errors, 29 unique warnings** — identical to the unpatched v3.8.6.1 baseline
   (documentation-only warnings from upstream; no new warnings from the patch).
 * Pinned inputs (SHA-256 verified): MonoGame v3.8.6.1 `dac6605f…7c925`, StbImageSharp
@@ -51,9 +56,22 @@ bash native/monogame-compat/build.sh
 
 ```bash
 bash native/monogame-compat/verify-refs.sh
-# 96 MonoGame type refs and 454 MonoGame member refs across 4 assemblies;
+# 96 MonoGame type refs and 454 MonoGame member refs across 4 assemblies (+ the prebuilt
+# StardewModdingAPI.dll when external/Switch-Smapi is populated: 135 type refs / 559 member
+# refs across 5 assemblies);
 # missing: 0 types, 0 kind mismatches, 0 members.   (exit 0)
 ```
+
+* SMAPI (2026-12-21, `docs/research/smapi-aot-propagatetexture.md`): the prebuilt
+  `StardewModdingAPI.dll` has 39 MonoGame type refs / 105 member refs; against `daf83eba…` its only
+  missing member was `Microsoft.Xna.Framework.Graphics.Texture2D::CopyFromTexture(Texture2D)`
+  (`mono-aot-cross` then skipped `CoreAssetPropagator.PropagateTexture` with `Unable to compile
+  method ... Method not found: Texture2D.CopyFromTexture`). With the restored method:
+  `verify-refs.sh --extra-ref <SMAPI dll>` reports 0 missing across 5 assemblies, and a mods
+  `stage_aot.sh` run compiles `StardewModdingAPI.dll` **12,886/12,887 (skipped 1)** — was
+  12,885/12,887 with the `Unable to compile method` line — and `MonoGame.Framework.dll`
+  **12,281/12,359** (was 12,280/12,358); `Compiled: 12886/12887` with 0 `Unable to compile`
+  lines, `PropagateTexture` emitted (1,964 B of AArch64 code).
 
 * Baseline (the previous `mgruntime` 3.8.6.1 DLL, `0883d1a2…`): **2 missing types**
   (`CueDefinition`, `OggStreamSoundEffect`), **1 kind mismatch** (`AudioCategory`: referenced as
@@ -94,7 +112,7 @@ MonoGame 3.8.6.1 → Stardew 1.6.15 (3.8.0.1641) compatibility; all paths under 
 | --- | --- |
 | `Game.cs` | `Exiting` event back to `EventHandler<EventArgs>` (3.8.0.1641); `OnExiting(object, EventArgs)`; exit path raises `Exiting(this, EventArgs.Empty)` without cancellation. |
 | `GameWindow.cs`, `Platform/Native/GameWindow.Native.cs` | `GetDisplayIndex()` (0), `GetDisplayBounds(int)` (display 0 → adapter current mode, else `Empty`), `CenterOnDisplay(int)` (true iff index 0) — virtual on `GameWindow`, overridden in `NativeGameWindow`. |
-| `Graphics/Texture2D.cs`, `Platform/Native/Texture2D.Native.cs` | Public `ActualWidth`/`ActualHeight`, `SetImageSize(int,int)` (3.8.0.1641 semantics: save allocated size, set content size), initialized in both constructors; data validation bounds use `ActualWidth/ActualHeight`. |
+| `Graphics/Texture2D.cs`, `Platform/Native/Texture2D.Native.cs` | Public `ActualWidth`/`ActualHeight`, `SetImageSize(int,int)` (3.8.0.1641 semantics: save allocated size, set content size), `CopyFromTexture(Texture2D)` (3.8.0.1641 implementation: `GetData` + size fields + `SetData`), initialized in both constructors; data validation bounds use `ActualWidth/ActualHeight`. |
 | `Graphics/SpriteBatch.cs` | Public static field `TextureTuckAmount` and `_TuckTextureCoordinates` applied at all 10 sprite/glyph texcoord sites (before flips), matching 3.8.0.1641. Stardew sets `0.001f` in `GameRunner..ctor`. |
 | `Audio/SoundEffect.cs`, `Platform/Native/SoundEffect.Native.cs` | Unsealed `SoundEffect` + protected parameterless ctor; added `FromStream(Stream, bool vorbis = false)` overload (`vorbis=true` throws `NotSupportedException` — no Vorbis decoder in the Native backend). |
 | `Audio/OggStreamSoundEffect.cs` **(new)** | Public `OggStreamSoundEffect : SoundEffect` with `(string)` ctor; throws `NotSupportedException` (caught by the game's per-file handler; mod-only `Data/AudioChanges` OGG path, no vanilla `.ogg` assets). |
