@@ -4,7 +4,7 @@ StardewMAPI-nx builds on the Mono runtime port to the Switch homebrew toolchain 
 components. Our improvements to the foundation are published as proper GitHub forks that keep the original authors'
 history, attribution and licenses intact.
 
-This page lists the forks, what changed and why, how they relate to this repository, the SDK release we publish, and
+This page lists the forks, what changed and why, how they relate to this repository, the SDK releases we publish, and
 the credits/upstream links.
 
 ---
@@ -13,11 +13,12 @@ the credits/upstream links.
 
 | Fork / release | Upstream | Branch / commit / tag | What it contains |
 | --- | --- | --- | --- |
-| [`DreadLord025/mono-nx`](https://github.com/DreadLord025/mono-nx) | [`exelix11/mono-nx`](https://github.com/exelix11/mono-nx) (MIT) `master` @ `285b277` | `switch-improvements` @ `2a6a804` (8 commits on top of upstream); `master` @ `675bcfb` (= `switch-improvements` + README title tweak) | Fork README and notes; constrained-heap split; unbuffered file log and non-truncating `io_debugf`; `strftime` templates + collision suffix for `file_io_redirect` (`log_path.c/.h`); INI fixes (`enable_debug_server`, `runtime_logging`); `CONFIGURATION=Debug|Release` and `LLVM=1` (LLVM 19 AOT compiler) build support; `patches/runtime/0001..0004` for `dotnet_runtime`; Dockerfile/workflow updates. |
-| **Release [`sdk-release-v9023`](https://github.com/DreadLord025/mono-nx/releases/tag/sdk-release-v9023)** (on `DreadLord025/mono-nx`) | — | tag `sdk-release-v9023` → `675bcfb`; built from `DreadLord025/dotnet_runtime` `libnx-v9.0.23` @ `4ccf7cb0d` | Assets: `mono-nx-sdk-linux-x64-release.zip` (119,094,436 B, SHA-256 `e195962a…`), `SHA256SUMS`, `mono-nx-sdk-linux-x64-release.files.sha256`. Release + LLVM 19 SDK (`.NET 9.0.23`, `mono-aot-cross` `LLVM: yes(1900)`, `opt`/`llc`/`libc++`). |
-| [`DreadLord025/dotnet_runtime`](https://github.com/DreadLord025/dotnet_runtime) | [`exelix11/dotnet_runtime`](https://github.com/exelix11/dotnet_runtime) (which forks [`dotnet/runtime`](https://github.com/dotnet/runtime), MIT) | `libnx` @ `289cdaa5` (unchanged from upstream, default branch); `libnx-v9.0.23` @ `4ccf7cb0d` (annotated tag `sdk-release-v9023`); `fork-docs` @ `6fd5fc049` (`FORK_NOTES.md`); tag `v9.0.23` = `9d2830390` | `libnx-v9.0.23`: .NET **v9.0.23** servicing merge (0 conflicts) + 7 runtime fixes from JohnUzoka/terrabuilder-nx + 3 patches (newlib `strftime`, coop managed allocator / LLVM `dmb ishst`, AOT ALC resolve). `FORK_NOTES.md`: port architecture, fixes, Release/SDK validation, .NET 10 status, LLVM recipe, limitations, credits. |
+| [`DreadLord025/mono-nx`](https://github.com/DreadLord025/mono-nx) | [`exelix11/mono-nx`](https://github.com/exelix11/mono-nx) (MIT) `master` @ `285b277` | `master` = `switch-improvements` @ `deadfb7` (10 commits on top of upstream) | Fork README and notes; constrained-heap split; unbuffered file log and non-truncating `io_debugf`; `strftime` templates + collision suffix for `file_io_redirect` (`log_path.c/.h`); INI fixes (`enable_debug_server`, `runtime_logging`); `CONFIGURATION=Debug|Release` and `LLVM=1` (LLVM 19 AOT compiler) build support; `patches/runtime/0001..0004` for `dotnet_runtime`; Dockerfile/workflow updates; README sections for both SDK releases. |
+| **Release [`sdk-release-v9023`](https://github.com/DreadLord025/mono-nx/releases/tag/sdk-release-v9023)** (on `DreadLord025/mono-nx`) | — | tag `sdk-release-v9023` → `675bcfb`; built from `DreadLord025/dotnet_runtime` `libnx-v9.0.23` @ `4ccf7cb0d` | `.NET 9.0.23` Release + LLVM 19 SDK. Assets: `mono-nx-sdk-linux-x64-release.zip` (119,094,436 B, SHA-256 `e195962a…`), `SHA256SUMS`, `mono-nx-sdk-linux-x64-release.files.sha256`. |
+| **Release [`sdk-release-net10`](https://github.com/DreadLord025/mono-nx/releases/tag/sdk-release-net10)** (on `DreadLord025/mono-nx`) | — | tag `sdk-release-net10` → `675bcfb`; built from `DreadLord025/dotnet_runtime` `libnx-net10` @ `3d5179750` | `.NET 10.0.16` LTS Release + LLVM 19 SDK. Assets: `mono-nx-sdk-net10-linux-x64-release.tar.gz` (127,659,627 B, SHA-256 `b38c0abf…`), `SHA256SUMS`. |
+| [`DreadLord025/dotnet_runtime`](https://github.com/DreadLord025/dotnet_runtime) | [`exelix11/dotnet_runtime`](https://github.com/exelix11/dotnet_runtime) (which forks [`dotnet/runtime`](https://github.com/dotnet/runtime), MIT) | `libnx` @ `289cdaa5` (unchanged from upstream, default branch); `libnx-v9.0.23` @ `4ccf7cb0d` (annotated tag `sdk-release-v9023`, tag `v9.0.23` = `9d2830390`); `libnx-net10` @ `3d5179750` (annotated tag `sdk-release-net10`, tag `v10.0.16` = `e90aefe1c`); `fork-docs` @ `8cae42674` (`FORK_NOTES.md`) | `libnx-v9.0.23`: .NET **v9.0.23** servicing merge (0 conflicts) + 7 runtime fixes from JohnUzoka/terrabuilder-nx + 3 patches. `libnx-net10`: .NET **10.0.16** LTS libnx port (18 conflict files resolved + 7 terrabuilder fixes + coop allocator/strftime + .NET 10 build/boot fixes + `libnx-net10/` build recipe). `FORK_NOTES.md`: port architecture, fixes, SDK validation, .NET 10 port, LLVM recipe, limitations, credits. |
 
-### Release SDK `sdk-release-v9023`
+### Release SDK `sdk-release-v9023` (.NET 9.0.23)
 
 - **Release page:** <https://github.com/DreadLord025/mono-nx/releases/tag/sdk-release-v9023>
 - **Assets:**
@@ -42,6 +43,38 @@ the credits/upstream links.
   - LLVM `--aot=llvm` module trials: `.text` −19.4 % (`System.Private.Xml`), −23.2 % (`ContentReaders`);
   - **not yet run:** real Switch hardware, full 81-module mods build against the Release BCL, LLVM sidecar link/boot in
     this SDK version. `src/native/Makefile` needs `MONO_NX_CONFIG=Release` for linking; `stage_aot.sh` works unchanged.
+
+### Release SDK `sdk-release-net10` (.NET 10 LTS)
+
+- **Release page:** <https://github.com/DreadLord025/mono-nx/releases/tag/sdk-release-net10>
+- **Assets:**
+  - `mono-nx-sdk-net10-linux-x64-release.tar.gz` — 127,659,627 B, SHA-256
+    `b38c0abfaf1c79211c74188ccee32bc3ba4596a8c949c25c44c10c1257f24830` (GitHub asset digest `sha256:b38c0abf…`
+    verified). Download URL:
+    `https://github.com/DreadLord025/mono-nx/releases/download/sdk-release-net10/mono-nx-sdk-net10-linux-x64-release.tar.gz`
+  - `SHA256SUMS` (109 B, `b38c0abf…  mono-nx-sdk-net10-linux-x64-release.tar.gz`).
+- **Source:** runtime from `DreadLord025/dotnet_runtime` branch `libnx-net10` @ `3d5179750` (annotated tag
+  `sdk-release-net10`), built with the `libnx-net10/` recipe in that branch (Docker: rel-3 image + `clang-19 lld-19
+  libclang-19-dev llvm-19` + .NET SDK 10.0.115).
+- **Contents:** rel-3 layout with `net10.0` / `Release` paths — ICU 77.1 (`icudt77l.dat`), `mono/libnx.arm64.Release/`
+  (`System.Private.CoreLib.dll` 4,983,296 B + Mono headers), `runtime/net10.0-libnx-Release-arm64/` (171 framework
+  DLLs, 16,640,512 B), `Mono.Linker/Release/net10.0/illink.dll`, native static libs (`libSystem.Native.a`,
+  `libSystem.Globalization.Native.a`, `libSystem.IO.Compression.Native.a` 44 KB + separate `libbrotlienc.a`,
+  `libbrotlidec.a`, `libbrotlicommon.a`, `libz.a`), `libmonosgen-2.0.a` (50,941,294 B) + mono component libs, and
+  `linux.x64.Release/cross/linux-x64/libnx-arm64/` with LLVM-enabled `mono-aot-cross` (Mono 10.0.16.0,
+  `LLVM: yes(1900)`), `opt` + `llc` (LLVM 19.1), `libc++.so.1`, `libc++abi.so.1`.
+- **Validation** (details: [`docs/research/mono-dotnet10-port.md`](research/mono-dotnet10-port.md)):
+  - `net10.0` hello NRO (56,337,892 B) builds (ILLink + AOT 7/7 modules + link) and boots in NeXium 0.1.0:
+    `Are we on switch? True`, **`Runtime: 10.0.16`**, clean exit;
+  - `patch-bcl` on the .NET 10 Release `System.Private.Xml.dll`: `Status: Applied, verified=True` (no BCL patch
+    re-port needed);
+  - LLVM `--aot=llvm` on `hello.dll`: `Compiled: 1320/1320`, object `.text` 403,748 B vs 727,372 B plain (−44.5 %,
+    object-level only);
+  - `libmonosgen-2.0.a` `.text` 2,378,884 B (rel-3 2,384,388 B) — .NET 10 is an LTS/BCL step, not a native speed lever;
+  - **not yet run:** full Stardew/SMAPI/ModContent ILLink → AOT → link → NRO build and NeXium boot on net10, real Switch
+    hardware, interpreter/Mono JIT, ILLink Release on game roots, LLVM sidecar link/boot, custom-ALC
+    (`mono-aot-alc-resolve` is reverted on `libnx-net10`). Consumer path changes are listed in the research doc §6
+    (`stage_aot.sh`, `src/native/Makefile`, `Containerfile.toolchain`, `native/hello`).
 
 ### `DreadLord025/mono-nx` — fork of `exelix11/mono-nx`
 
@@ -74,6 +107,9 @@ the credits/upstream links.
      `llvm` input; patches already committed in the checkout are skipped.
   8. `2a6a804` `docs: document LLVM=1 build, patches 0003/0004 and the sdk-release-v9023 SDK` — README Release SDK
      section + LLVM rows, `notes/build.md` LLVM/tested-recipe sections, `notes/aot.md` update.
+  9. `675bcfb` `Update README title to remove fork mention` — README title tweak (contributed on the fork).
+  10. `deadfb7` `docs(readme): add the .NET 10 LTS SDK release (sdk-release-net10)` — README section for the .NET 10
+      LTS SDK release + `dotnet_runtime` branch list; `master` and `switch-improvements` both point here.
 - **How it relates to this repo:** `src/native/shared/` in StardewMAPI-nx (`heap.c`, `io_util.c`, `core.c`,
   `log_path.c/.h`) carries the same launcher fixes; `src/native/aot_config.ini` uses a dated `file_io_redirect`
   template. The fork is the upstreamable, generalized home of those changes (plus the Release/LLVM build and the
@@ -99,18 +135,40 @@ the credits/upstream links.
     `mini-llvm.c`; from terrabuilder's `mono-coop-managed-allocator.patch`), `4ccf7cb0d` AOT module assembly
     references resolve in the loading ALC (`aot-runtime.c`; from terrabuilder's `mono-aot-alc-resolve.patch`).
   - diff vs `v9.0.23`: 101 files, +2,730 / −243; 11 commits ahead of `libnx`.
-- **Notes branch `fork-docs`** @ `6fd5fc049` — adds `FORK_NOTES.md` only (compare:
+- **`libnx-net10`** @ `3d5179750` (annotated tag **`sdk-release-net10`** → tag object `1e82b91c9…` → commit
+  `3d5179750`; upstream tag `v10.0.16` = `e90aefe1c` pushed for provenance) — the **.NET 10 LTS** libnx port, 11
+  commits ahead of `v10.0.16`, diff vs `v10.0.16`: 110 files, +3,157 / −247 (103 code/props + 7 recipe files):
+  - `4e8c5a8f5` 3-way merge of the 9.0.3-era `libnx` port (`289cdaa5`, base `c97d3a41`) onto `v10.0.16` (18 conflict
+    files resolved: `Directory.Build.props` → `OSArch.props`/`RuntimeIdentifier.props`, `toolchain.cmake`,
+    `configureplatform.cmake`, `Microsoft.NETCore.App.Runtime.*.sfxproj`, sockets/NameResolution/Crypto csproj,
+    `RuntimeMetrics.cs`, `CoreLib.Shared.projitems`, `mono.proj`, `mono-threads-posix.c`, `apphost/static`,
+    `System.Native/CMakeLists.txt`, `pal_networking.c`, `pal_threading.c`, `pal_time.c`, `configure.cmake`; moved
+    `offsets-tool.py` auto-merged);
+  - 7 runtime fixes cherry-picked from JohnUzoka/terrabuilder-nx (`45d9eb013`..`2372da25b`: AOT-only switch-table
+    codeman aliasing, Release sockets `#if DEBUG` guard, fake-mmap absolute alignment, emulated TLS NULL-value
+    destructor semantics, interpreter unwind ×2, POSIX `rename()` overwrite + `fchmod` `ENOSYS`);
+  - `548fff7bc` cooperative-suspend managed allocator + LLVM `dmb ishst` barrier + newlib `strftime` numeric format;
+  - `1a8c66811` .NET 10 portability/build/boot fixes: `System.Net.Sockets` 10.0 API/item-group changes
+    (`UnixDomainSocketEndPoint.Unix.cs`, `Interop.SocketEvent.cs`, `SocketAsyncContext` `UnregisterSocket` call,
+    literal error string), minipal host/target split (`TARGET_LIBNX && __SWITCH__` guards in `random.c`/`thread.h`),
+    `mono.proj` libclang package path + offsets-tool re-run condition, `assembly.c` `assemblies_path` fallback (fixes
+    the early AOT dependency-load deadlock on `mono_image_lock(corlib)`); `mono-aot-alc-resolve` reverted on net10;
+  - `3d5179750` `libnx-net10/` build recipe (Dockerfile, `build_target.sh`, `build_aot.sh`, `gather_sdk.sh`,
+    `rebuild_runtime.sh`, `hello_net10.sh`, README).
+- **Notes branch `fork-docs`** @ `8cae42674` — adds `FORK_NOTES.md` only (compare:
   <https://github.com/DreadLord025/dotnet_runtime/compare/libnx...fork-docs>): branch map, what the `libnx` port is
-  (8 added files, build glue, outputs, build commands), runtime fixes table, Release builds, .NET 9.0.23 servicing,
-  .NET 10 LTS status, LLVM AOT recipe, `sdk-release-v9023` SDK details/validation, supported configurations,
-  what works / does not work, port caveats, migration notes, credits and license.
-- **Pending branch (not published yet):**
-  - `libnx-net10` — .NET 10 LTS rebase (70/89 files clean, 18 trivial conflicts, `offsets-tool.py` moved upstream);
-    work in progress, not validated.
+  (8 added files, build glue, outputs, build commands), runtime fixes tables, Release builds, .NET 9.0.23 servicing,
+  .NET 10 LTS (`libnx-net10`) details/validation, LLVM AOT recipe, `sdk-release-v9023` and `sdk-release-net10` SDK
+  details/validation, supported configurations, what works / does not work, port caveats, migration notes, credits and
+  license.
+- **Fork branches (4):** `libnx` (default, unchanged upstream), `fork-docs`, `libnx-v9.0.23`, `libnx-net10`. No pending
+  branches remain.
 - **How it relates to this repo:** `src/native/Makefile` links against the Release SDK paths (`MONO_NX_CONFIG=Release`);
-  the toolchain image installs the `sdk-release-v9023` SDK. `mono-nx`'s `patches/runtime/0001..0004` are the same
-  fixes for a plain `libnx` checkout (0001 Release sockets guard, 0002 strftime, 0003 coop managed allocator,
-  0004 AOT ALC resolve); `build_mono.sh` skips them when already committed on `libnx-v9.0.23`.
+  the toolchain image installs the `sdk-release-v9023` SDK; the .NET 10 SDK (`sdk-release-net10`) is the next platform
+  step, with the mechanical repo changes listed in `docs/research/mono-dotnet10-port.md` §6. `mono-nx`'s
+  `patches/runtime/0001..0004` are the same fixes for a plain `libnx` checkout (0001 Release sockets guard, 0002
+  strftime, 0003 coop managed allocator, 0004 AOT ALC resolve — 0004 is not used on `libnx-net10`, where that patch is
+  reverted); `build_mono.sh` skips patches already committed in the checkout.
 
 ---
 
@@ -122,10 +180,10 @@ the projects and people behind the foundation we forked or borrowed from.
 | Project / person | Link | Role / credit |
 | --- | --- | --- |
 | **exelix11** — `mono-nx`, `dotnet_runtime` (`libnx`) | <https://github.com/exelix11/mono-nx>, <https://github.com/exelix11/dotnet_runtime> | Original Mono runtime port to the Switch homebrew toolchain (interpreter, AOT, launcher, SDK, write-ups). Source of both forks (MIT). |
-| **JohnUzoka** — `terrabuilder-nx`, `dotnet_runtime` (`terrabuilder-nx`), `mono-nx` (`fna-support`) | <https://github.com/JohnUzoka/terrabuilder-nx>, <https://github.com/JohnUzoka/dotnet_runtime/tree/terrabuilder-nx> | Universal libnx runtime fixes (POSIX rename overwrite, `fchmod` ENOSYS, fake-mmap alignment, TLS destructor semantics, AOT switch-table aliasing, interpreter unwind, Release sockets DEBUG guard), cooperative-suspend managed allocator patch, AOT ALC resolve patch, Release BCL build and LLVM AOT cross-compiler recipes. |
+| **JohnUzoka** — `terrabuilder-nx`, `dotnet_runtime` (`terrabuilder-nx`), `mono-nx` (`fna-support`) | <https://github.com/JohnUzoka/terrabuilder-nx>, <https://github.com/JohnUzoka/dotnet_runtime/tree/terrabuilder-nx> | Universal libnx runtime fixes (POSIX rename overwrite, `fchmod` ENOSYS, fake-mmap alignment, TLS destructor semantics, AOT switch-table aliasing, interpreter unwind, Release sockets DEBUG guard), cooperative-suspend managed allocator patch, AOT ALC resolve patch (used on `libnx-v9.0.23`, reverted on `libnx-net10`), Release BCL build and LLVM AOT cross-compiler recipes. |
 | **pixelomer** — `mono-nx`, `dotnet-runtime` | <https://github.com/pixelomer/mono-nx>, <https://github.com/pixelomer/dotnet-runtime> | Independent mono-nx LLVM AOT helpers; .NET 10 CoreCLR/RyuJIT + NativeAOT runtime on Horizon (context, not used here). |
 | **zxkzxx** — `mono-nx`, `SVPC-NX` | <https://github.com/zxkzxx/mono-nx>, <https://github.com/zxkzxx/SVPC-NX> | Release SDK build, ARM64 JIT experiments; independent Stardew-on-Switch port confirming the constrained-heap ratio. |
-| **dotnet / Mono** | <https://github.com/dotnet/runtime>, <https://github.com/mono/mono> | dotnet/runtime, Mono runtime, AOT compiler, CoreLib and BCL (MIT); v9.0.23 servicing; Mono LLVM NuGet packages (`Microsoft.NETCore.Runtime.Mono.LLVM.{Sdk,Tools}`). |
+| **dotnet / Mono** | <https://github.com/dotnet/runtime>, <https://github.com/mono/mono> | dotnet/runtime, Mono runtime, AOT compiler, CoreLib and BCL (MIT); v9.0.23 servicing and .NET 10.0.16 LTS base; Mono LLVM NuGet packages (`Microsoft.NETCore.Runtime.Mono.LLVM.{Sdk,Tools}`). |
 | **MonoGame team**, **Sickhead Games** | <https://github.com/MonoGame/MonoGame> | MonoGame framework and DesktopVK/Vulkan backend. |
 | **devkitPro / libnx / switchbrew** | <https://github.com/devkitPro>, <https://github.com/switchbrew/libnx> | devkitA64 toolchain, libnx, newlib glue. |
 | **Mesa / NVK**, **SDL2**, **FAudio** | <https://gitlab.freedesktop.org/mesa/mesa>, <https://github.com/libsdl-org/SDL>, <https://github.com/FNA-XNA/FAudio> | Vulkan driver, window/input/audio and XACT audio backend used by the runtime. |
@@ -144,13 +202,15 @@ credits.
 
 | Item | Status |
 | --- | --- |
-| `DreadLord025/mono-nx` fork created (fork of `exelix11/mono-nx`) | Done — `switch-improvements` @ `2a6a804` (8 commits), `master` @ `675bcfb` |
-| `DreadLord025/dotnet_runtime` fork created (fork of `exelix11/dotnet_runtime`) | Done — default `libnx` @ `289cdaa5` (unchanged), `fork-docs` @ `6fd5fc049` (`FORK_NOTES.md`) |
+| `DreadLord025/mono-nx` fork created (fork of `exelix11/mono-nx`) | Done — `master` = `switch-improvements` @ `deadfb7` (10 commits) |
+| `DreadLord025/dotnet_runtime` fork created (fork of `exelix11/dotnet_runtime`) | Done — 4 branches: `libnx` @ `289cdaa5` (unchanged), `fork-docs` @ `8cae42674` (`FORK_NOTES.md`), `libnx-v9.0.23` @ `4ccf7cb0d`, `libnx-net10` @ `3d5179750` |
 | mono-nx fork README + internal docs (`notes/launcher.md`, `notes/build.md`, `notes/aot.md`, `notes/interpreter.md`, `notes/testing.md`, config comments) | Done |
 | mono-nx fork LLVM build support (`LLVM=1`, patches 0003/0004, Dockerfile/workflow) | Done (`1083f72`, docs `2a6a804`) |
 | `libnx-v9.0.23` (Release + .NET 9.0.23 servicing) branch + tag `sdk-release-v9023` on `DreadLord025/dotnet_runtime` | **Done** — @ `4ccf7cb0d` |
 | Release SDK `sdk-release-v9023` on `DreadLord025/mono-nx` (zip + `SHA256SUMS` + per-file manifest) | **Done** — release id `491866767`, asset digest verified |
-| dotnet_runtime `FORK_NOTES.md` update (published branch + SDK section) | Done (`6fd5fc049`) |
-| `libnx-net10` (.NET 10 LTS) branch | Pending — push when the .NET 10 rebase validation completes |
+| `libnx-net10` (.NET 10 LTS, v10.0.16) branch + tag `sdk-release-net10` on `DreadLord025/dotnet_runtime` | **Done** — @ `3d5179750` |
+| Release SDK `sdk-release-net10` on `DreadLord025/mono-nx` (tar.gz + `SHA256SUMS`) | **Done** — release id `491942057`, asset digest verified |
+| dotnet_runtime `FORK_NOTES.md` updates (published branches + SDK sections) | Done (`6fd5fc049`, `8cae42674`) |
+| mono-nx fork README updates (both SDK releases) | Done (`2a6a804`, `deadfb7`) |
 
-Last updated: 2026-12-21.
+Last updated: 2026-12-22.
