@@ -17,7 +17,15 @@ public sealed class ModAnalyzer
     public ModAnalysisReport Analyze(
         string assemblyPath,
         AnalyzerOptions? options = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        AnalyzeCore(assemblyPath, options, null, null, cancellationToken);
+
+    private ModAnalysisReport AnalyzeCore(
+        string assemblyPath,
+        AnalyzerOptions? options,
+        ModManifestInfo? manifestOverride,
+        bool? manifestEntryDllMatchesOverride,
+        CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(assemblyPath);
         cancellationToken.ThrowIfCancellationRequested();
@@ -51,12 +59,12 @@ public sealed class ModAnalyzer
         }
 
         var issues = new List<AnalysisIssue>();
-        ModManifestInfo? manifest = null;
-        bool? manifestEntryDllMatches = null;
+        ModManifestInfo? manifest = manifestOverride;
+        bool? manifestEntryDllMatches = manifestEntryDllMatchesOverride;
 
         try
         {
-            if (options.ScanModFolder)
+            if (options.ScanModFolder && manifestOverride is null)
             {
                 var manifestResult = FolderManifestReader.TryRead(fullPath, cancellationToken);
                 manifest = manifestResult.Manifest;
@@ -168,17 +176,37 @@ public sealed class ModAnalyzer
 
         if (!string.IsNullOrWhiteSpace(manifest.EntryDll))
         {
+            var entryDll = manifest.EntryDll.Trim();
+            // Manifests are written on Windows and Linux; treat both separators as path separators on every host
+            // so traversal/outside-folder checks behave identically regardless of the analyzer OS.
+            var normalizedEntryDll = entryDll.Replace('\\', '/');
+            var isAbsolute = normalizedEntryDll.StartsWith('/')
+                || (normalizedEntryDll.Length >= 2
+                    && char.IsLetter(normalizedEntryDll[0])
+                    && normalizedEntryDll[1] == ':');
+            if (isAbsolute)
+            {
+                issues.Add(new AnalysisIssue(
+                    IssueSeverity.Error,
+                    "ENTRY_DLL_OUTSIDE_MOD",
+                    $"Manifest EntryDll '{entryDll}' is an absolute path; it must be a relative file name inside the mod folder.",
+                    "Set EntryDll to a relative DLL file name inside the mod folder.",
+                    AnalysisGates.ModEntry));
+                return CreateReport(fullPath, folderName, manifest, null, ModKind.SmapiCodeMod, CompatibilityLevel.Red, issues, folderInfo);
+            }
+
             string entryPath;
             try
             {
-                entryPath = Path.GetFullPath(Path.Combine(folder, manifest.EntryDll.Trim()));
+                var hostRelative = normalizedEntryDll.Replace('/', Path.DirectorySeparatorChar);
+                entryPath = Path.GetFullPath(Path.Combine(folder, hostRelative));
             }
             catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
             {
                 var invalid = new AnalysisIssue(
                     IssueSeverity.Error,
                     "ENTRY_DLL_INVALID_PATH",
-                    $"Manifest EntryDll '{manifest.EntryDll}' is not a valid path: {ex.Message}",
+                    $"Manifest EntryDll '{entryDll}' is not a valid path: {ex.Message}",
                     "Set EntryDll to a DLL file name inside the mod folder.",
                     AnalysisGates.ModEntry);
                 issues.Add(invalid);
@@ -189,12 +217,13 @@ public sealed class ModAnalyzer
             var rootPrefix = root.EndsWith(Path.DirectorySeparatorChar)
                 ? root
                 : root + Path.DirectorySeparatorChar;
-            if (!entryPath.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase))
+            var pathComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            if (!entryPath.StartsWith(rootPrefix, pathComparison))
             {
                 issues.Add(new AnalysisIssue(
                     IssueSeverity.Error,
                     "ENTRY_DLL_OUTSIDE_MOD",
-                    $"Manifest EntryDll '{manifest.EntryDll}' resolves outside the mod folder ('{entryPath}').",
+                    $"Manifest EntryDll '{entryDll}' resolves outside the mod folder ('{entryPath}').",
                     "Set EntryDll to a DLL inside the mod folder.",
                     AnalysisGates.ModEntry));
                 return CreateReport(fullPath, folderName, manifest, null, ModKind.SmapiCodeMod, CompatibilityLevel.Red, issues, folderInfo);
@@ -219,7 +248,15 @@ public sealed class ModAnalyzer
                     folderInfo);
             }
 
-            return Analyze(entryPath, options, cancellationToken);
+            var entryDllName = Path.GetFileName(entryPath);
+            return AnalyzeCore(
+                entryPath,
+                options,
+                options.ScanModFolder ? manifest : null,
+                options.ScanModFolder
+                    ? string.Equals(entryDllName, Path.GetFileName(normalizedEntryDll), StringComparison.OrdinalIgnoreCase)
+                    : null,
+                cancellationToken);
         }
 
         if (!string.IsNullOrWhiteSpace(manifest.ContentPackFor))

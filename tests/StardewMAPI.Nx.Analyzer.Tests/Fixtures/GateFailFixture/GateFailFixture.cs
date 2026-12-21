@@ -21,6 +21,8 @@ public sealed class ModEntry : Mod
         _ = value.Length;
         _ = SkiaTest();
         _ = AccessTools.FieldRefAccess("field");
+        _ = helper.ModContent.Load<Texture2D>("assets/photo.jpg");
+        _ = helper.ModContent.Load<Texture2D>("assets/anim.webp");
     }
 
     [DllImport("libSkiaSharp")]

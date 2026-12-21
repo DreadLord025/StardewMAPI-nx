@@ -50,7 +50,8 @@ internal static class FolderManifestReader
         else
         {
             var assemblyFileName = Path.GetFileName(assemblyPath);
-            matches = string.Equals(assemblyFileName, manifest.EntryDll.Trim(), StringComparison.OrdinalIgnoreCase);
+            var manifestEntryName = Path.GetFileName(manifest.EntryDll.Trim().Replace('\\', '/'));
+            matches = string.Equals(assemblyFileName, manifestEntryName, StringComparison.OrdinalIgnoreCase);
             if (matches is false)
             {
                 issues.Add(new AnalysisIssue(

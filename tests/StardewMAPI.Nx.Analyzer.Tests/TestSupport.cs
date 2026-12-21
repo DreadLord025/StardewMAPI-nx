@@ -10,6 +10,7 @@ internal static class TestSupport
     public static string CleanFixturePath => typeof(global::CleanModFixture.CleanModEntry).Assembly.Location;
     public static string WarnFixturePath => typeof(global::GateWarnFixture.ModEntry).Assembly.Location;
     public static string FailFixturePath => typeof(global::GateFailFixture.ModEntry).Assembly.Location;
+    public static string PngFixturePath => typeof(global::PngModFixture.ModEntry).Assembly.Location;
     public static string ContractsAssemblyPath => typeof(global::GateContracts.IExternalGateApi).Assembly.Location;
 
     public static string CopyDllToDirectory(string destinationDirectory, string sourceDllPath)

@@ -1,6 +1,6 @@
 # Analyzer compatibility gates + user report
 
-**Date:** 2026-12-21
+**Date:** 2026-12-21 (updated: managed PNG mod-content gate + cross-platform manifest `EntryDll` paths)
 **Scope:** `src/StardewMAPI.Nx.Analyzer/` (library), `src/StardewMAPI.Nx.Analyzer.Cli/` (CLI),
 `tests/StardewMAPI.Nx.Analyzer.Tests/` (tests, fixtures), and this report. No other project,
 docs, scripts, or game/mod files were modified. Mod files stay out of the repository; the real
@@ -38,6 +38,15 @@ What it did **not** do (the gap this change closes):
 - No `ModContent` asset-load check (the known SkiaSharp PNG blocker / TMX trim risk), and no
   large-folder/asset heuristic.
 - No user report (Markdown/text/JSON) and no `--report`/`--format` CLI options.
+
+**Follow-up (2026-12-21, after `dff16bf`).** The managed PNG mod-content decoder + GamePatcher
+pass `use-managed-mod-content-images` landed (`docs/research/mod-content-images.md`).
+`MOD_CONTENT_PNG_UNSUPPORTED` is retired: a literal `.png` `ModContent.Load` now emits Info
+`MOD_CONTENT_PNG_MANAGED_DECODER` (gate `content`), with non-PNG file contents / non-PNG image
+extensions still Error `MOD_CONTENT_NON_PNG_IMAGE_UNSUPPORTED`. Direct SkiaSharp P/Invoke in a mod
+remains `UNSUPPORTED_SKIASHARP` Error (`native`). NPCMapLocations 3.5.2 is now
+`Pass`/`Green`/`Bakeable` (see §4). Manifest `EntryDll` paths now normalize both `\` and `/` and
+reject absolute/traversal paths with `ENTRY_DLL_OUTSIDE_MOD` on Windows and Linux.
 
 ## 2. Gate model
 
@@ -172,9 +181,10 @@ method, IL offset) regardless of the finding severity skipped when Info issues a
 | `UNSUPPORTED_WIN32`, `UNSUPPORTED_STEAMWORKS`, `UNSUPPORTED_DIRECTX`, `UNSUPPORTED_SKIASHARP` | Error (`native` when P/Invoke, else `unsupported-api`) | P/Invoke module classification (`libSkiaSharp` = SkiaSharp, stubbed native imports) or assembly/type references |
 | `UNSUPPORTED_WINFORMS`, `UNSUPPORTED_REGISTRY`, `UNSUPPORTED_SYSTEM_MANAGEMENT`, `UNSUPPORTED_SERVICE_PROCESS`, `UNSUPPORTED_PROCESS_START` | Error (`unsupported-api`) | desktop-only APIs |
 | `PINVOKE_IMPORT` | Warning (`native`) | other native P/Invoke; the pipeline does not ship arbitrary native libraries |
-| `SKIASHARP_REFERENCE` | Warning (`native`) | `SkiaSharp` assembly/type reference |
-| `MOD_CONTENT_PNG_UNSUPPORTED` | Error (`native`) | `IModContentHelper.Load` / `ModContentHelper.Load` with a literal/const/static-readonly `*.png` path. SMAPI's `ModContentManager.LoadRawImageData` decodes PNG via SkiaSharp (`libSkiaSharp`, 901 stubbed P/Invokes) and there is no managed PNG decoder yet (`smapi-nojit-implementation.md` §5 item 3) |
-| `MOD_CONTENT_TMX_TRIM_RISK` | Warning (`content`) | `ModContent.Load` with a literal `*.tmx` path; `TMXTile` is a trimmed reference library with serialization IL2026 warnings (`aot-runtime-hazards.md` §3.4) |
+| `SKIASHARP_REFERENCE` | Warning (`native`) | `SkiaSharp` assembly/type reference; direct SkiaSharp usage in a mod is still unsupported |
+| `MOD_CONTENT_PNG_MANAGED_DECODER` | Info (`content`) | `IModContentHelper.Load` / `ModContentHelper.Load` with a literal/const/static-readonly `*.png` path. PNG is supported: GamePatcher pass `use-managed-mod-content-images` (wired by `stage_bake.sh`) rewrites SMAPI's `ModContentManager.LoadRawImageData` to decode with the managed `StardewMAPI.Nx.ModContent.dll` (no SkiaSharp/libSkiaSharp; `mod-content-images.md`). The analyzer sniffs the file's first 16 bytes in the mod folder and notes whether the PNG signature was verified |
+| `MOD_CONTENT_NON_PNG_IMAGE_UNSUPPORTED` | Error (`content`) | (a) a literal `*.png` `ModContent.Load` whose file in the mod folder is not PNG (header sniffed: JPEG/WebP/BMP/GIF/TIFF/ICO/other non-PNG data), or (b) a literal load with a non-PNG image extension (`.jpg`, `.jpeg`, `.webp`, `.bmp`, `.gif`, `.tif`, `.tiff`, `.ico`). The managed decoder supports PNG only; desktop SkiaSharp may sniff some other formats, but the Switch build fails |
+| `MOD_CONTENT_TMX_TRIM_RISK` | Warning (`content`) | `ModContent.Load` with a literal `*.tmx` path; `TMXTile` is a trimmed reference library with serialization IL2026 warnings (`aot-runtime-hazards.md` §3.4). Unchanged follow-up; tilesheet PNGs loaded through `LoadExact<Texture2D>` are covered by the managed decoder (`mod-content-images.md` §1.3) |
 
 Other `GetApi`-adjacent API note: `AssetRequested` events and `ModContentManager.RawLoad`/
 `ApplyEditors` are implemented in the no-JIT SMAPI engine (`BaseContentManager.cs`,
@@ -206,7 +216,8 @@ still fail proxy generation later.
 #### `content`, `assets`, `runtime`
 
 - `content`: content pack classification and unsupported frameworks/dependencies above, `USES_*`
-  markers, TMX warning. Large content heuristics live in `assets`.
+  markers, PNG managed-decoder Info / non-PNG image Error / TMX Warning. Large content heuristics
+  live in `assets`.
 - `assets`: recursive folder scan (`ModFolderInfo`: file count, total bytes, largest file relative
   path/bytes, top-level `content.json`). Heuristic thresholds: single file > **64 MiB**
   (`LARGE_MOD_FILE`), total folder > **256 MiB** (`LARGE_MOD_DATA`), both Warning. These are
@@ -259,78 +270,90 @@ stardewmapi-nx-analyzer scan <mods-dir> [--json <out>] [--report <out>] [--forma
 
 ## 4. Real example: NPCMapLocations 3.5.2 (temp copy)
 
-Copy: `C:\Users\DreadLord\Desktop\NPCMapLocations` → temp copy
+Copy: `C:\Users\DreadLord\Desktop\NPCMapLocations` -> temp copy
 `C:\Users\DreadLord\AppData\Local\Temp\opencode\analyzer-gates\NPCMapLocations` (SHA-256 of the
 copied DLL `5198A381238F10E991DA70A9A06E730541711C9945E6D866B35D8DCA5921B5CB`, identical to the
 untouched desktop original; nothing was written to the desktop folder or committed).
 
-Command:
+Commands (Markdown, text, and JSON reports):
 
 ```powershell
-dotnet src\StardewMAPI.Nx.Analyzer.Cli\bin\Release\net11.0\stardewmapi-nx-analyzer.dll analyze `
-  C:\Users\DreadLord\AppData\Local\Temp\opencode\analyzer-gates\NPCMapLocations\NPCMapLocations.dll `
-  --report C:\Users\DreadLord\AppData\Local\Temp\opencode\analyzer-gates\npcml-report.md
+$exe = 'src\StardewMAPI.Nx.Analyzer.Cli\bin\Release\net11.0\stardewmapi-nx-analyzer.dll'
+$dll = 'C:\Users\DreadLord\AppData\Local\Temp\opencode\analyzer-gates\NPCMapLocations\NPCMapLocations.dll'
+dotnet $exe analyze $dll --report C:\Users\DreadLord\AppData\Local\Temp\opencode\analyzer-gates\npcml-report.md
+dotnet $exe analyze $dll --report C:\Users\DreadLord\AppData\Local\Temp\opencode\analyzer-gates\npcml-report.txt
+dotnet $exe analyze $dll --report C:\Users\DreadLord\AppData\Local\Temp\opencode\analyzer-gates\npcml-report.json
 ```
 
-Result: exit 0; legacy table row `Red | NPCMapLocations | 1 | yes | 0/0 | 1/0/4`; report written
-(5,052 bytes).
+Result (all three exit 0):
 
-**Interpretation — legacy "Green" vs. real gates.** `docs/research/real-mod-test-subject.md`
-records the old analyzer verdict `Green` (0 issues). The new gates surface one **genuine blocker**
-that the old checks could not see: `NPCMapLocations` calls
+- CLI table row: `Green | NPCMapLocations | 1 | yes | 0/0 | 0/0/5`.
+- Report files: Markdown **5,144 B**, text **4,469 B**, JSON **9,215 B**.
+- Report verdicts: `OverallVerdict = Pass` (pass 1, warn 0, fail 0, unknown 0);
+  `Verdict = Pass` (`CompatibilityLevel = Green`), `BakeDecision = Bakeable`,
+  `BakeableMods = ["NPC Map Locations 3.5.2 [Bouhm.NPCMapLocations]"]`, `BlockedMods = []`.
+- Findings: **0 Error / 0 Warning / 5 Info** (Markdown/text/JSON agree).
+
+**Interpretation - blocker resolved by the managed PNG decoder.** Before `dff16bf` the analyzer
+reported `MOD_CONTENT_PNG_UNSUPPORTED` (Error, `native`) because `NPCMapLocations` calls
 `helper.ModContent.Load<Texture2D>("assets/buildings.png")` inside its `AssetRequested` handler
-(IL: `ldstr "assets/buildings.png"` → `IModContentHelper::Load<Texture2D>(string)`). SMAPI's
-`ModContentManager.LoadRawImageData` decodes PNG with SkiaSharp (`SKBitmap.Decode`), and the Switch
-build stubs all 901 `libSkiaSharp` P/Invokes (`native-stubs.md`) with no managed PNG decoder yet
-(`smapi-nojit-implementation.md` §5 item 3), so that asset load will fail at runtime until a
-decoder or XNB conversion/patch is added. This is a pipeline gap, not a false positive; all other
-gates pass:
+(IL: `ldstr "assets/buildings.png"` -> `IModContentHelper::Load<Texture2D>(string)`) and desktop
+SMAPI decoded PNG with SkiaSharp (`libSkiaSharp`, whose 901 P/Invokes are stubbed on Switch). The
+managed decoder + GamePatcher pass `use-managed-mod-content-images` and `stage_bake.sh` helper
+wiring (`StardewMAPI.Nx.ModContent.dll`) now make PNG assets work on Switch
+(`mod-content-images.md`). The gate therefore emits Info `MOD_CONTENT_PNG_MANAGED_DECODER` (gate
+`content`) instead of an Error; the report notes `PNG signature verified in the mod folder`. No
+errors or warnings remain:
 
-- `framework`: `.NETCoreApp,Version=v6.0` pass; `MinimumApiVersion 4.1.10` ≤ SMAPI 4.5.2 pass.
+- `framework`: `.NETCoreApp,Version=v6.0` pass; `MinimumApiVersion 4.1.10` <= SMAPI 4.5.2 pass.
 - `dependencies`: refs (`StardewModdingAPI`, `SMAPI.Toolkit.CoreInterfaces`, `Stardew Valley`,
   `StardewValley.GameData`, `MonoGame.Framework`, `xTile`, `Newtonsoft.Json`, `System.*`) are all
   known runtime assemblies; no missing dependency; no `0Harmony` reference.
 - `harmony`: 0 attribute patches, 0 dynamic calls (pure SMAPI mod).
+- `native`: pass (no direct SkiaSharp P/Invoke or other native import in the mod; PNG decoding is
+  inside SMAPI and handled by the managed helper).
 - `api-proxy`: 2 `GetApi<T>` requests, both resolved public interfaces declared in
   `NPCMapLocations.dll`:
-  `Bouhm.Shared.Integrations.BetterGameMenu.IBetterGameMenuApi` → `leclair.bettergamemenu`
+  `Bouhm.Shared.Integrations.BetterGameMenu.IBetterGameMenuApi` -> `leclair.bettergamemenu`
   (`BetterGameMenuIntegration.Register` IL_0008) and
-  `Bouhm.Shared.Integrations.GenericModConfigMenu.IGenericModConfigMenuApi` →
+  `Bouhm.Shared.Integrations.GenericModConfigMenu.IGenericModConfigMenuApi` ->
   `spacechase0.GenericModConfigMenu` (`GenericModConfigMenuIntegration..ctor` IL_0016). Matches
   the `stardewmapi-nx-proxies` scan in `real-mod-test-subject.md`.
-- `assets`: 20 files, 274.5 KiB, largest `NPCMapLocations.dll` 158 KiB — no warning.
-- `dynamic-code`, `native`, `unsupported-api`, `content`: no dynamic code, no direct P/Invoke, no
-  unsupported APIs, no Content Patcher/SpaceCore/PyTK markers.
-- Info: 2 `API_PROXY_REQUEST`, `INFO_FILE_IO`, `INFO_STATIC_CONSTRUCTOR`.
+- `content`: pass with Info `MOD_CONTENT_PNG_MANAGED_DECODER`; no TMX load, no non-PNG image load,
+  no Content Patcher/SpaceCore/PyTK markers.
+- `assets`: 20 files, 274.5 KiB, largest `NPCMapLocations.dll` 158 KiB - no warning.
+- `dynamic-code`, `unsupported-api`: pass (no dynamic code / unsupported APIs).
+- Info: 2 `API_PROXY_REQUEST`, `MOD_CONTENT_PNG_MANAGED_DECODER`, `INFO_FILE_IO`,
+  `INFO_STATIC_CONSTRUCTOR`.
 
-### Full generated report (verbatim)
+### Full generated Markdown report (verbatim)
 
 ```markdown
 # StardewMAPI-nx mod compatibility report
 
 - **Schema:** `stardewmapi-nx.analyzer-report/1`
-- **Overall verdict:** **FAIL**
-- **Mods scanned:** 1 (pass 0, warn 0, fail 1, unknown 0)
+- **Overall verdict:** **PASS**
+- **Mods scanned:** 1 (pass 1, warn 0, fail 0, unknown 0)
 
 ## Summary
 
 | Mod | Kind | Verdict | Bake decision | Target framework | Harmony attr/dyn | API proxies | Findings E/W/I |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| NPC Map Locations 3.5.2 [Bouhm.NPCMapLocations] | SmapiCodeMod | Fail | Blocked | .NETCoreApp,Version=v6.0 | 0/0 | 2 | 1/0/4 |
+| NPC Map Locations 3.5.2 [Bouhm.NPCMapLocations] | SmapiCodeMod | Pass | Bakeable | .NETCoreApp,Version=v6.0 | 0/0 | 2 | 0/0/5 |
 
 ## Mods scanned
 
-### NPC Map Locations 3.5.2 [Bouhm.NPCMapLocations] - FAIL
+### NPC Map Locations 3.5.2 [Bouhm.NPCMapLocations] - PASS
 
 - **Assembly:** `NPCMapLocations` (`C:\Users\DreadLord\AppData\Local\Temp\opencode\analyzer-gates\NPCMapLocations\NPCMapLocations.dll`)
 - **Kind:** SmapiCodeMod
-- **Verdict:** Fail (`CompatibilityLevel`: Red)
-- **Bake decision:** Blocked
+- **Verdict:** Pass (`CompatibilityLevel`: Green)
+- **Bake decision:** Bakeable
 - **Target framework:** `.NETCoreApp,Version=v6.0`
 - **Entry:** `NPCMapLocations.ModEntry` - Entry(IModHelper) found
 - **Manifest:** NPC Map Locations 3.5.2 by Bouhm; UniqueID `Bouhm.NPCMapLocations`; EntryDll `NPCMapLocations.dll` (matches); MinimumApiVersion `4.1.10`; dependencies: none
 - **Folder:** 20 file(s), 274.5 KiB; largest `NPCMapLocations.dll` (158 KiB)
-- **Gates:** input: pass; mod-entry: pass; manifest: pass; framework: pass; dependencies: pass; dynamic-code: pass; harmony: pass; native: fail (MOD_CONTENT_PNG_UNSUPPORTED); unsupported-api: pass; api-proxy: pass (API_PROXY_REQUEST); content: pass; assets: pass; runtime: pass (INFO_FILE_IO, INFO_STATIC_CONSTRUCTOR)
+- **Gates:** input: pass; mod-entry: pass; manifest: pass; framework: pass; dependencies: pass; dynamic-code: pass; harmony: pass; native: pass; unsupported-api: pass; api-proxy: pass (API_PROXY_REQUEST); content: pass (MOD_CONTENT_PNG_MANAGED_DECODER); assets: pass; runtime: pass (INFO_FILE_IO, INFO_STATIC_CONSTRUCTOR)
 - **Harmony patches:** 0 attribute patch(es) (prefix 0, postfix 0, finalizer 0, transpiler 0, reverse 0); 0 dynamic call(s)
   _No Harmony attributes or Harmony.Patch* calls detected._
 - **API proxy requests (2):**
@@ -341,12 +364,12 @@ gates pass:
   | `Bouhm.Shared.Integrations.GenericModConfigMenu.IGenericModConfigMenuApi` | `spacechase0.GenericModConfigMenu` | `NPCMapLocations.Framework.GenericModConfigMenuIntegration..ctor @ IL_0016` | `NPCMapLocations` | resolved public interface (proxy supported) |
 
 - **Findings (5):**
-  - **[error] `MOD_CONTENT_PNG_UNSUPPORTED`** (gate `native`): Loads PNG mod content 'assets/buildings.png' through IModContentHelper.Load; SMAPI's ModContentManager.LoadRawImageData decodes PNGs with SkiaSharp (libSkiaSharp), whose native P/Invokes are stubbed in the Switch build and there is no managed PNG decoder yet, so this asset load fails at runtime.
-    - Recommendation: Convert the asset to XNB (loaded through the baked content readers) or wait for a managed PNG decoder in the build pipeline.
   - **[info] `API_PROXY_REQUEST`** (gate `api-proxy`): GetApi<Bouhm.Shared.Integrations.BetterGameMenu.IBetterGameMenuApi>('leclair.bettergamemenu') in NPCMapLocations.Framework.BetterGameMenuIntegration.Register at IL_0008 requests a public interface from 'NPCMapLocations'; a baked proxy can be generated.
     - Recommendation: Handled automatically by StardewMAPI.Nx.Proxies/Baking (--api-proxies); when the provider mod is absent GetApi<T> returns null at runtime.
   - **[info] `API_PROXY_REQUEST`** (gate `api-proxy`): GetApi<Bouhm.Shared.Integrations.GenericModConfigMenu.IGenericModConfigMenuApi>('spacechase0.GenericModConfigMenu') in NPCMapLocations.Framework.GenericModConfigMenuIntegration..ctor at IL_0016 requests a public interface from 'NPCMapLocations'; a baked proxy can be generated.
     - Recommendation: Handled automatically by StardewMAPI.Nx.Proxies/Baking (--api-proxies); when the provider mod is absent GetApi<T> returns null at runtime.
+  - **[info] `MOD_CONTENT_PNG_MANAGED_DECODER`** (gate `content`): Loads PNG mod content 'assets/buildings.png' through IModContentHelper.Load; SMAPI's ModContentManager.LoadRawImageData is rewritten by GamePatcher pass use-managed-mod-content-images to decode PNGs with StardewMAPI.Nx.ModContent.dll (managed, no SkiaSharp/libSkiaSharp). PNG signature verified in the mod folder.
+    - Recommendation: No action needed for PNG assets: the bake stage (stage_bake.sh) patches StardewModdingAPI.dll and stages StardewMAPI.Nx.ModContent.dll when the helper is built (or pass --mod-content-images). Non-PNG formats (JPEG/WebP/BMP/GIF) inside a .png file are not decoded.
   - **[info] `INFO_FILE_IO`** (gate `runtime`): Uses System.IO APIs; Switch file paths must be redirected to the SD card or emulated paths.
     - Recommendation: Resolve files through SMAPI helpers (Helper.Data, ModContent, config) rather than hard-coded desktop paths.
   - **[info] `INFO_STATIC_CONSTRUCTOR`** (gate `runtime`): Mod type 'NPCMapLocations.ModEntry' has a static constructor (.cctor); it runs when the type is first accessed.
@@ -354,42 +377,51 @@ gates pass:
 
 ## Bake decisions
 
-- **Bakeable:** none
+- **Bakeable:** NPC Map Locations 3.5.2 [Bouhm.NPCMapLocations]
 - **Bakeable with warnings:** none
-- **Blocked:** NPC Map Locations 3.5.2 [Bouhm.NPCMapLocations]
+- **Blocked:** none
 - **No code (content packs / asset-only):** none
 - **Not SMAPI mods:** none
 
 ## Next steps
 
-1. Fix or exclude NPC Map Locations 3.5.2 [Bouhm.NPCMapLocations] before baking: MOD_CONTENT_PNG_UNSUPPORTED.
-2. Re-run the analyzer after fixing blockers; do not run `stardewmapi-nx build` with blocked mods.
-3. Bake 2 GetApi<T> request(s) with StardewMAPI.Nx.Proxies (automatic in `stardewmapi-nx-baking` / build); unresolved or non-public interfaces block proxy generation.
-4. After baking and deploying, check the Switch/SMAPI log for runtime errors and missing APIs.
+1. All mods passed compatibility gates; run `stardewmapi-nx plan` / `build` to bake the catalog, API proxies and Harmony patch plan.
+2. Bake 2 GetApi<T> request(s) with StardewMAPI.Nx.Proxies (automatic in `stardewmapi-nx-baking` / build); unresolved or non-public interfaces block proxy generation.
+3. After baking and deploying, check the Switch/SMAPI log for runtime errors and missing APIs.
 ```
 
-(Paths in the example point to the temporary copy; nothing from the mod was copied into the repo.)
+(Paths in the example point to the temporary copy; nothing from the mod was copied into the repo.
+The text and JSON reports were generated from the same copy: JSON `OverallVerdict` is `"Pass"`,
+`Counts` is `{ Pass: 1, Warn: 0, Fail: 0, Unknown: 0 }`, `BakeableMods` contains
+`NPC Map Locations 3.5.2 [Bouhm.NPCMapLocations]`, and `Mods[0].Issues` has the same 5 Info entries
+including `MOD_CONTENT_PNG_MANAGED_DECODER`.)
 
 ## 5. Tests and verification
 
 Fixtures: existing `TestModFixture` (rich), `CleanModFixture`, `FixtureStubs`, `HarmonyStub`,
-`StardewModdingAPI.Stub` (extended with `IModRegistry.GetApi<T>`/`IModHelper.ModRegistry`), plus new
+`StardewModdingAPI.Stub` (extended with `IModRegistry.GetApi<T>`/`IModHelper.ModRegistry`,
+`IModContentHelper.Load<T>`/`IModHelper.ModContent` and a `Texture2D` stand-in), plus new
 `GateContracts`, `GateWarnFixture` (resolved local `GetApi<T>`, `Expression.Compile`,
 `Delegate.CreateDelegate`, `MakeGenericType/MakeGenericMethod`, valid static prefix/postfix/finalizer
-including supported special args) and `GateFailFixture` (dynamic/`Microsoft.CSharp`, unresolved and
+including supported special args), `GateFailFixture` (dynamic/`Microsoft.CSharp`, unresolved and
 non-public `GetApi<T>`, transpiler, convention-only postfix, instance postfix, invalid prefix return,
-`__args`, reverse patch, `libSkiaSharp` P/Invoke, `AccessTools.FieldRefAccess`). Cecil-mutated
-copies of `CleanModFixture` cover `.NETFramework`/`.NETStandard`/Windows TFM, `0Harmony 2.3.3`
-reference version, and an added missing assembly reference. Sparse files cover the large-asset
-thresholds. Reports/CLI cover Markdown/text/JSON, stdout `-`, format inference, `scan` with content
+`__args`, reverse patch, `libSkiaSharp` P/Invoke, `AccessTools.FieldRefAccess`, non-PNG image paths
+`assets/photo.jpg`/`assets/anim.webp`) and `PngModFixture`
+(`ModContent.Load<Texture2D>("assets/buildings.png")`). Cecil-mutated copies of `CleanModFixture`
+cover `.NETFramework`/`.NETStandard`/Windows TFM, `0Harmony 2.3.3` reference version, and an added
+missing assembly reference. Sparse files cover the large-asset thresholds. Manifest `EntryDll`
+path theory covers `..\Escape.dll`, `../Escape.dll`, `..\sub\..\Escape.dll`, `/tmp/Escape.dll`,
+`C:\Escape.dll`, `\\server\share\Escape.dll` (all `ENTRY_DLL_OUTSIDE_MOD` on every host). PNG tests
+cover verified/unverified PNG Info and mislabeled JPEG/WebP/BMP/GIF/non-PNG data blocked.
+Reports/CLI cover Markdown/text/JSON, stdout `-`, format inference, `scan` with content
 packs/asset-only folders, and every usage error.
 
 Verification (2026-12-21, Release):
 
 ```text
 dotnet test tests\StardewMAPI.Nx.Analyzer.Tests -c Release --nologo
-  Passed! - Failed: 0, Passed: 34, Skipped: 0, Total: 34
-  (11 pre-existing analyzer tests + 23 new gate/report/CLI tests)
+  Passed! - Failed: 0, Passed: 47, Skipped: 0, Total: 47
+  (11 pre-existing analyzer tests + 36 gate/report/CLI/PNG/path cases)
 
 dotnet build src\StardewMAPI.Nx.Analyzer\StardewMAPI.Nx.Analyzer.csproj -c Release --nologo
   0 Warning(s), 0 Error(s)
@@ -398,7 +430,7 @@ dotnet build src\StardewMAPI.Nx.Analyzer.Cli\StardewMAPI.Nx.Analyzer.Cli.csproj 
   0 Warning(s), 0 Error(s)
 
 dotnet test tests\StardewMAPI.Nx.Cli.Tests -c Release --nologo
-  Passed! - Failed: 0, Passed: 101, Skipped: 0, Total: 101   (existing CLI tests unaffected)
+  Passed! - Failed: 0, Passed: 117, Skipped: 0, Total: 117   (existing CLI tests unaffected)
 ```
 
 ## 6. Limitations / known gaps
@@ -429,10 +461,30 @@ dotnet test tests\StardewMAPI.Nx.Cli.Tests -c Release --nologo
   dependency probing is recursive under the mod folder only. Native P/Invokes into non-Windows,
   non-DirectX, non-Steam, non-Skia libraries are only `PINVOKE_IMPORT` warnings (no symbol-level
   check against the stub/link set).
-- **Content/asset checks are heuristics.** PNG/TMX checks only see direct
-  `IModContentHelper.Load` literals; XNB `.fnt`/`.json`/`.tbin` paths and dynamically built paths
-  are not verified. Large-file thresholds (64 MiB / 256 MiB) are review heuristics, not enforced
-  pipeline limits. Folder scanning is recursive and can be slow on very large mod folders.
+- **Content/asset checks are heuristics.** ModContent checks only see direct
+  `IModContentHelper.Load` literals (literal/`const`/`static readonly` string immediately before the
+  call); XNB `.fnt`/`.json`/`.tbin` paths and dynamically built paths are not verified. Large-file
+  thresholds (64 MiB / 256 MiB) are review heuristics, not enforced pipeline limits. Folder scanning
+  is recursive and can be slow on very large mod folders.
+- **ModContent PNG gate assumptions.** `MOD_CONTENT_PNG_MANAGED_DECODER` (Info) assumes the normal
+  bake pipeline runs `stage_bake.sh` with the helper built (auto-detected
+  `src/StardewMAPI.Nx.ModContent/bin/{Release,Debug}/net8.0/StardewMAPI.Nx.ModContent.dll`, or
+  `--mod-content-images`) so `StardewModdingAPI.dll` is patched by `use-managed-mod-content-images`;
+  if the helper is missing, `stage_bake.sh` only warns and records `mode = skipped`, leaving SMAPI on
+  the stubbed SkiaSharp path despite the analyzer Info. The analyzer sniffs only the first 16 bytes
+  of literal `*.png` files located inside the mod folder: missing/outside/unreadable files still
+  produce Info with an "unverified" note; files whose magic bytes are JPEG/WebP/BMP/GIF/TIFF/ICO or
+  any other non-PNG data, and literal non-PNG image extensions (`.jpg`, `.jpeg`, `.webp`, `.bmp`,
+  `.gif`, `.tif`, `.tiff`, `.ico`), are Error `MOD_CONTENT_NON_PNG_IMAGE_UNSUPPORTED` because the
+  managed decoder supports PNG only (desktop SkiaSharp may sniff some other formats); dynamic paths
+  are not seen. TMX stays a Warning/follow-up (`MOD_CONTENT_TMX_TRIM_RISK`; tilesheet PNGs loaded
+  through `LoadExact<Texture2D>` are covered by the managed decoder). Direct SkiaSharp use inside a
+  mod remains `SKIASHARP_REFERENCE` (Warning) and `libSkiaSharp` P/Invoke `UNSUPPORTED_SKIASHARP`
+  (Error, `native`); only SMAPI's own `LoadRawImageData` path is rewritten.
+- **Manifest `EntryDll` paths.** Both `\` and `/` are normalized to the host separator and absolute
+  paths (leading `/`, `X:\`, UNC) are rejected as `ENTRY_DLL_OUTSIDE_MOD` on every platform;
+  backslash-containing names inside the mod folder resolve to their subdirectory. `EntryDll`
+  matching in manifest diagnostics compares normalized file names.
 - **Verdict/exit-code semantics.** `CompatibilityLevel`/`GateVerdict` reflect static findings only;
   a passing mod (`Bakeable`) can still fail at bake/compile/runtime (e.g. proxy shapes, Patcher
   target resolution, AOT coverage). The analyzer CLI keeps exit code 0 on Fail/Warn; callers must

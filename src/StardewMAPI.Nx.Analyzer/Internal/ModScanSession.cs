@@ -29,6 +29,7 @@ internal sealed class ModScanSession
     private readonly Dictionary<string, UnsupportedApiUsage> _unsupportedApis = new(StringComparer.Ordinal);
     private readonly List<string> _modContentPngLoads = [];
     private readonly List<string> _modContentTmxLoads = [];
+    private readonly List<string> _modContentUnsupportedImageLoads = [];
     private readonly HashSet<string> _unsupportedHarmonyFacadeMembers = new(StringComparer.Ordinal);
 
     private string? _targetFrameworkAttribute;
@@ -586,6 +587,13 @@ internal sealed class ModScanSession
             if (!_modContentTmxLoads.Contains(path, StringComparer.OrdinalIgnoreCase))
             {
                 _modContentTmxLoads.Add(path);
+            }
+        }
+        else if (extension.ToLowerInvariant() is ".jpg" or ".jpeg" or ".webp" or ".bmp" or ".gif" or ".tif" or ".tiff" or ".ico")
+        {
+            if (!_modContentUnsupportedImageLoads.Contains(path, StringComparer.OrdinalIgnoreCase))
+            {
+                _modContentUnsupportedImageLoads.Add(path);
             }
         }
     }
@@ -1735,17 +1743,50 @@ internal sealed class ModScanSession
 
     private void EvaluateModContentLoads()
     {
-        foreach (var path in _modContentPngLoads.OrderBy(value => value, StringComparer.OrdinalIgnoreCase))
+        var modDirectory = Path.GetDirectoryName(_assemblyPath);
+        foreach (var path in _modContentPngLoads
+                     .OrderBy(value => value, StringComparer.OrdinalIgnoreCase)
+                     .ThenBy(value => value, StringComparer.Ordinal))
         {
+            var (probe, format) = ProbePngContent(modDirectory, path, _cancellationToken);
+            if (probe == PngContentProbe.NonPng)
+            {
+                AddIssue(
+                    IssueSeverity.Error,
+                    "MOD_CONTENT_NON_PNG_IMAGE_UNSUPPORTED",
+                    $"Loads '{path}' as PNG through IModContentHelper.Load, but the file in the mod folder contains {format} data; the managed PNG decoder (StardewMAPI.Nx.ModContent) supports PNG only, so this asset load fails at runtime. Desktop SkiaSharp may decode some non-PNG formats, but the Switch build will not.",
+                    "Convert the asset to a real PNG or XNB (or fix the file extension/content).",
+                    AnalysisGates.Content);
+                continue;
+            }
+
+            var verification = probe == PngContentProbe.Png
+                ? "PNG signature verified in the mod folder."
+                : "File contents could not be verified in the mod folder; assuming a valid PNG.";
             AddIssue(
-                IssueSeverity.Error,
-                "MOD_CONTENT_PNG_UNSUPPORTED",
-                $"Loads PNG mod content '{path}' through IModContentHelper.Load; SMAPI's ModContentManager.LoadRawImageData decodes PNGs with SkiaSharp (libSkiaSharp), whose native P/Invokes are stubbed in the Switch build and there is no managed PNG decoder yet, so this asset load fails at runtime.",
-                "Convert the asset to XNB (loaded through the baked content readers) or wait for a managed PNG decoder in the build pipeline.",
-                AnalysisGates.Native);
+                IssueSeverity.Info,
+                "MOD_CONTENT_PNG_MANAGED_DECODER",
+                $"Loads PNG mod content '{path}' through IModContentHelper.Load; SMAPI's ModContentManager.LoadRawImageData is rewritten by GamePatcher pass use-managed-mod-content-images to decode PNGs with StardewMAPI.Nx.ModContent.dll (managed, no SkiaSharp/libSkiaSharp). {verification}",
+                "No action needed for PNG assets: the bake stage (stage_bake.sh) patches StardewModdingAPI.dll and stages StardewMAPI.Nx.ModContent.dll when the helper is built (or pass --mod-content-images). Non-PNG formats (JPEG/WebP/BMP/GIF) inside a .png file are not decoded.",
+                AnalysisGates.Content);
         }
 
-        foreach (var path in _modContentTmxLoads.OrderBy(value => value, StringComparer.OrdinalIgnoreCase))
+        foreach (var path in _modContentUnsupportedImageLoads
+                     .OrderBy(value => value, StringComparer.OrdinalIgnoreCase)
+                     .ThenBy(value => value, StringComparer.Ordinal))
+        {
+            var extension = Path.GetExtension(path).ToLowerInvariant();
+            AddIssue(
+                IssueSeverity.Error,
+                "MOD_CONTENT_NON_PNG_IMAGE_UNSUPPORTED",
+                $"Loads image mod content '{path}' through IModContentHelper.Load; SMAPI's ModContentManager only decodes '.png' images and the Switch build uses the managed PNG decoder (PNG only), so a '{extension}' asset fails at runtime.",
+                "Convert image assets to PNG (managed decoder) or XNB; JPEG/WebP/BMP/GIF/TIFF/ICO are not decoded.",
+                AnalysisGates.Content);
+        }
+
+        foreach (var path in _modContentTmxLoads
+                     .OrderBy(value => value, StringComparer.OrdinalIgnoreCase)
+                     .ThenBy(value => value, StringComparer.Ordinal))
         {
             AddIssue(
                 IssueSeverity.Warning,
@@ -1754,6 +1795,112 @@ internal sealed class ModScanSession
                 "Prefer .tbin maps or add TMXTile serialization descriptors/preserve metadata before baking.",
                 AnalysisGates.Content);
         }
+    }
+
+    private enum PngContentProbe
+    {
+        Unverified,
+        Png,
+        NonPng,
+    }
+
+    private static (PngContentProbe Probe, string Format) ProbePngContent(
+        string? modDirectory,
+        string relativePath,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (string.IsNullOrWhiteSpace(modDirectory) || Path.IsPathRooted(relativePath))
+        {
+            return (PngContentProbe.Unverified, "unknown");
+        }
+
+        string fullPath;
+        try
+        {
+            var root = Path.GetFullPath(modDirectory);
+            var normalized = relativePath
+                .Replace('/', Path.DirectorySeparatorChar)
+                .Replace('\\', Path.DirectorySeparatorChar);
+            fullPath = Path.GetFullPath(Path.Combine(root, normalized));
+            var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            var prefix = root.EndsWith(Path.DirectorySeparatorChar) ? root : root + Path.DirectorySeparatorChar;
+            if (!fullPath.StartsWith(prefix, comparison))
+            {
+                return (PngContentProbe.Unverified, "unknown");
+            }
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return (PngContentProbe.Unverified, "unknown");
+        }
+
+        if (!File.Exists(fullPath))
+        {
+            return (PngContentProbe.Unverified, "unknown");
+        }
+
+        var header = new byte[16];
+        int read;
+        try
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            using var stream = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            read = stream.Read(header, 0, header.Length);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
+        {
+            return (PngContentProbe.Unverified, "unknown");
+        }
+
+        return ClassifyImageHeader(header.AsSpan(0, read));
+    }
+
+    private static (PngContentProbe Probe, string Format) ClassifyImageHeader(ReadOnlySpan<byte> header)
+    {
+        if (header.Length >= 8
+            && header[0] == 0x89 && header[1] == 0x50 && header[2] == 0x4E && header[3] == 0x47
+            && header[4] == 0x0D && header[5] == 0x0A && header[6] == 0x1A && header[7] == 0x0A)
+        {
+            return (PngContentProbe.Png, "PNG");
+        }
+
+        if (header.Length >= 3 && header[0] == 0xFF && header[1] == 0xD8 && header[2] == 0xFF)
+        {
+            return (PngContentProbe.NonPng, "JPEG");
+        }
+
+        if (header.Length >= 12
+            && header[0] == (byte)'R' && header[1] == (byte)'I' && header[2] == (byte)'F' && header[3] == (byte)'F'
+            && header[8] == (byte)'W' && header[9] == (byte)'E' && header[10] == (byte)'B' && header[11] == (byte)'P')
+        {
+            return (PngContentProbe.NonPng, "WebP");
+        }
+
+        if (header.Length >= 2 && header[0] == (byte)'B' && header[1] == (byte)'M')
+        {
+            return (PngContentProbe.NonPng, "BMP");
+        }
+
+        if (header.Length >= 4
+            && header[0] == (byte)'G' && header[1] == (byte)'I' && header[2] == (byte)'F' && header[3] == (byte)'8')
+        {
+            return (PngContentProbe.NonPng, "GIF");
+        }
+
+        if (header.Length >= 4
+            && ((header[0] == 0x49 && header[1] == 0x49 && header[2] == 0x2A && header[3] == 0x00)
+                || (header[0] == 0x4D && header[1] == 0x4D && header[2] == 0x00 && header[3] == 0x2A)))
+        {
+            return (PngContentProbe.NonPng, "TIFF");
+        }
+
+        if (header.Length >= 4 && header[0] == 0x00 && header[1] == 0x00 && header[2] == 0x01 && header[3] == 0x00)
+        {
+            return (PngContentProbe.NonPng, "ICO");
+        }
+
+        return (PngContentProbe.NonPng, "non-PNG");
     }
 
     private static bool TryParseNetCoreMajor(string frameworkName, out int major)

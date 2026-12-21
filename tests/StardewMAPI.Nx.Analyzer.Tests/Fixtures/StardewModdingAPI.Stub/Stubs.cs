@@ -8,9 +8,22 @@ namespace StardewModdingAPI
         object? GetApi(string uniqueID);
     }
 
+    public interface IModContentHelper
+    {
+        T Load<T>(string relativePath)
+            where T : notnull;
+    }
+
+    // Fixture-only stand-in for Microsoft.Xna.Framework.Graphics.Texture2D.
+    public sealed class Texture2D
+    {
+    }
+
     public interface IModHelper
     {
         IModRegistry ModRegistry { get; }
+
+        IModContentHelper ModContent { get; }
     }
 
     public abstract class Mod

@@ -31,6 +31,7 @@
     <ProjectReference Include="Fixtures\GateContracts\GateContracts.csproj" />
     <ProjectReference Include="Fixtures\GateWarnFixture\GateWarnFixture.csproj" />
     <ProjectReference Include="Fixtures\GateFailFixture\GateFailFixture.csproj" />
+    <ProjectReference Include="Fixtures\PngModFixture\PngModFixture.csproj" />
   </ItemGroup>
 
 </Project>

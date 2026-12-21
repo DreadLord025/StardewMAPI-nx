@@ -1,3 +1,4 @@
+using System.Text.Json;
 using StardewMAPI.Nx.Analyzer.Models;
 using Xunit;
 
@@ -102,6 +103,9 @@ public sealed class GateTests
         Assert.Contains("HARMONY_TRANSPILER_UNSUPPORTED", codes);
         Assert.Contains("HARMONY_FACADE_MEMBER_UNSUPPORTED", codes);
         Assert.Contains("UNSUPPORTED_SKIASHARP", codes);
+        Assert.Contains("MOD_CONTENT_NON_PNG_IMAGE_UNSUPPORTED", codes);
+        Assert.DoesNotContain("MOD_CONTENT_PNG_UNSUPPORTED", codes);
+        Assert.DoesNotContain("MOD_CONTENT_PNG_MANAGED_DECODER", codes);
         Assert.DoesNotContain("DYNAMIC_DLR_TYPE", codes);
         Assert.DoesNotContain("API_PROXY_INTERFACE_UNRESOLVED", codes);
         Assert.DoesNotContain("MISSING_ASSEMBLY_DEPENDENCY", codes);
@@ -137,11 +141,22 @@ public sealed class GateTests
         Assert.True(skia.IsNativeImport);
         Assert.Equal(IssueSeverity.Error, skia.Severity);
 
+        var jpgIssue = Assert.Single(report.Issues, issue =>
+            issue.Code == "MOD_CONTENT_NON_PNG_IMAGE_UNSUPPORTED" && issue.Message.Contains("assets/photo.jpg", StringComparison.Ordinal));
+        Assert.Equal(IssueSeverity.Error, jpgIssue.Severity);
+        Assert.Equal(AnalysisGates.Content, jpgIssue.Gate);
+        var webpIssue = Assert.Single(report.Issues, issue =>
+            issue.Code == "MOD_CONTENT_NON_PNG_IMAGE_UNSUPPORTED" && issue.Message.Contains("assets/anim.webp", StringComparison.Ordinal));
+        Assert.Equal(IssueSeverity.Error, webpIssue.Severity);
+        Assert.Equal(AnalysisGates.Content, webpIssue.Gate);
+
         var gates = report.Gates.ToDictionary(gate => gate.Gate, StringComparer.Ordinal);
         Assert.Equal(GateVerdict.Fail, gates[AnalysisGates.Harmony].Verdict);
         Assert.Equal(GateVerdict.Fail, gates[AnalysisGates.DynamicCode].Verdict);
         Assert.Equal(GateVerdict.Fail, gates[AnalysisGates.ApiProxy].Verdict);
         Assert.Equal(GateVerdict.Fail, gates[AnalysisGates.Native].Verdict);
+        Assert.Equal(GateVerdict.Fail, gates[AnalysisGates.Content].Verdict);
+        Assert.Contains("MOD_CONTENT_NON_PNG_IMAGE_UNSUPPORTED", gates[AnalysisGates.Content].Codes);
         Assert.Equal(GateVerdict.Pass, gates[AnalysisGates.Dependencies].Verdict);
         Assert.Equal(GateVerdict.Pass, gates[AnalysisGates.Framework].Verdict);
     }
@@ -356,6 +371,69 @@ public sealed class GateTests
         Assert.Contains(missingFile.Issues, issue => issue.Code == "FILE_NOT_FOUND" && issue.Gate == AnalysisGates.Input);
     }
 
+    [Theory]
+    [InlineData("..\\Escape.dll")]
+    [InlineData("../Escape.dll")]
+    [InlineData("..\\sub\\..\\Escape.dll")]
+    [InlineData("/tmp/Escape.dll")]
+    [InlineData("C:\\Escape.dll")]
+    [InlineData("\\\\server\\share\\Escape.dll")]
+    public void AnalyzeManifest_EntryDllTraversalOrAbsolutePath_IsOutsideModOnAllPlatforms(string entryDll)
+    {
+        using var temporary = new TemporaryDirectory();
+        var directory = Path.Combine(temporary.Path, "OutsideEntry");
+        var manifestPath = TestSupport.WriteManifest(
+            directory,
+            JsonSerializer.Serialize(new
+            {
+                Name = "Outside Entry",
+                Author = "Tester",
+                Version = "1.0.0",
+                UniqueID = "Tester.OutsideEntry",
+                EntryDll = entryDll,
+            }));
+
+        var report = new ModAnalyzer().AnalyzeManifest(manifestPath);
+
+        Assert.Equal(ModKind.SmapiCodeMod, report.Kind);
+        Assert.Equal(CompatibilityLevel.Red, report.CompatibilityLevel);
+        Assert.Equal(GateVerdict.Fail, report.Verdict);
+        Assert.Equal(BakeDecision.Blocked, report.BakeDecision);
+        var issue = Assert.Single(report.Issues);
+        Assert.Equal("ENTRY_DLL_OUTSIDE_MOD", issue.Code);
+        Assert.Equal(IssueSeverity.Error, issue.Severity);
+        Assert.Equal(AnalysisGates.ModEntry, issue.Gate);
+        Assert.Contains(entryDll, issue.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(report.Issues, candidate => candidate.Code is "ENTRY_DLL_NOT_FOUND" or "ENTRY_DLL_INVALID_PATH");
+    }
+
+    [Fact]
+    public void AnalyzeManifest_EntryDllWithBackslashSubdirectory_IsNormalizedOnAllPlatforms()
+    {
+        using var temporary = new TemporaryDirectory();
+        var directory = Path.Combine(temporary.Path, "NestedEntry");
+        TestSupport.CopyDllToDirectory(Path.Combine(directory, "bin"), TestSupport.CleanFixturePath);
+        var manifestPath = TestSupport.WriteManifest(
+            directory,
+            """
+            {
+              "Name": "Nested Entry",
+              "Author": "Tester",
+              "Version": "1.0.0",
+              "UniqueID": "Tester.NestedEntry",
+              "EntryDll": "bin\\CleanModFixture.dll"
+            }
+            """);
+
+        var report = new ModAnalyzer().AnalyzeManifest(manifestPath);
+
+        Assert.Equal("CleanModFixture", report.AssemblyName);
+        Assert.Equal(CompatibilityLevel.Green, report.CompatibilityLevel);
+        Assert.Equal(GateVerdict.Pass, report.Verdict);
+        Assert.True(report.ManifestEntryDllMatches);
+        Assert.Empty(report.Issues);
+    }
+
     [Fact]
     public void AnalyzeManifest_CleanModWithSmapiVersionCheck_FlagsTooNewMinimumApiVersion()
     {
@@ -496,6 +574,74 @@ public sealed class GateTests
     }
 
     [Fact]
+    public void Analyze_PngModFixture_IsBakeableWithManagedDecoderInfo()
+    {
+        using var temporary = new TemporaryDirectory();
+        var dllPath = CreatePngMod(temporary, "PngMod", PngSignatureWithIhdr);
+        var report = new ModAnalyzer().Analyze(dllPath);
+
+        Assert.Equal(CompatibilityLevel.Green, report.CompatibilityLevel);
+        Assert.Equal(GateVerdict.Pass, report.Verdict);
+        Assert.Equal(BakeDecision.Bakeable, report.BakeDecision);
+        Assert.Equal(ModKind.SmapiCodeMod, report.Kind);
+
+        var issue = Assert.Single(report.Issues);
+        Assert.Equal("MOD_CONTENT_PNG_MANAGED_DECODER", issue.Code);
+        Assert.Equal(IssueSeverity.Info, issue.Severity);
+        Assert.Equal(AnalysisGates.Content, issue.Gate);
+        Assert.Contains("use-managed-mod-content-images", issue.Message, StringComparison.Ordinal);
+        Assert.Contains("StardewMAPI.Nx.ModContent.dll", issue.Message, StringComparison.Ordinal);
+        Assert.Contains("PNG signature verified in the mod folder", issue.Message, StringComparison.Ordinal);
+        Assert.Contains("stage_bake.sh", issue.Recommendation ?? string.Empty, StringComparison.Ordinal);
+        Assert.Contains("--mod-content-images", issue.Recommendation ?? string.Empty, StringComparison.Ordinal);
+        Assert.DoesNotContain(report.Issues, candidate => candidate.Code == "MOD_CONTENT_PNG_UNSUPPORTED");
+
+        var gates = report.Gates.ToDictionary(gate => gate.Gate, StringComparer.Ordinal);
+        Assert.Equal(GateVerdict.Pass, gates[AnalysisGates.Content].Verdict);
+        Assert.Contains("MOD_CONTENT_PNG_MANAGED_DECODER", gates[AnalysisGates.Content].Codes);
+        Assert.Equal(GateVerdict.Pass, gates[AnalysisGates.Native].Verdict);
+        Assert.Equal(GateVerdict.Pass, gates[AnalysisGates.Dependencies].Verdict);
+        Assert.Equal(GateVerdict.Pass, gates[AnalysisGates.Framework].Verdict);
+
+        // When the asset is not beside the analyzed DLL the gate still passes with an unverified note.
+        var unverified = new ModAnalyzer().Analyze(TestSupport.PngFixturePath);
+        Assert.Equal(CompatibilityLevel.Green, unverified.CompatibilityLevel);
+        Assert.Equal(GateVerdict.Pass, unverified.Verdict);
+        var unverifiedIssue = Assert.Single(unverified.Issues);
+        Assert.Equal("MOD_CONTENT_PNG_MANAGED_DECODER", unverifiedIssue.Code);
+        Assert.Contains("could not be verified in the mod folder", unverifiedIssue.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("JPEG", "JPEG")]
+    [InlineData("WebP", "WebP")]
+    [InlineData("BMP", "BMP")]
+    [InlineData("GIF", "GIF")]
+    [InlineData("unknown", "non-PNG")]
+    public void Analyze_MislabeledPngAsset_IsBlocked(string kind, string expectedFormat)
+    {
+        using var temporary = new TemporaryDirectory();
+        var dllPath = CreatePngMod(temporary, "PngMod-" + kind, CreateNonPngBytes(kind));
+
+        var report = new ModAnalyzer().Analyze(dllPath);
+
+        Assert.Equal(CompatibilityLevel.Red, report.CompatibilityLevel);
+        Assert.Equal(GateVerdict.Fail, report.Verdict);
+        Assert.Equal(BakeDecision.Blocked, report.BakeDecision);
+        var issue = Assert.Single(report.Issues);
+        Assert.Equal("MOD_CONTENT_NON_PNG_IMAGE_UNSUPPORTED", issue.Code);
+        Assert.Equal(IssueSeverity.Error, issue.Severity);
+        Assert.Equal(AnalysisGates.Content, issue.Gate);
+        Assert.Contains("assets/buildings.png", issue.Message, StringComparison.Ordinal);
+        Assert.Contains($"contains {expectedFormat} data", issue.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(report.Issues, candidate => candidate.Code == "MOD_CONTENT_PNG_MANAGED_DECODER");
+
+        var gates = report.Gates.ToDictionary(gate => gate.Gate, StringComparer.Ordinal);
+        Assert.Equal(GateVerdict.Fail, gates[AnalysisGates.Content].Verdict);
+        Assert.Equal(GateVerdict.Pass, gates[AnalysisGates.Native].Verdict);
+    }
+
+    [Fact]
     public void Analyze_LargeFiles_AddAssetGateWarnings()
     {
         using var temporary = new TemporaryDirectory();
@@ -546,4 +692,44 @@ public sealed class GateTests
         Assert.True(totalReport.Folder.TotalBytes > 256L * 1024 * 1024);
         Assert.Contains(totalReport.Issues, candidate => candidate.Code == "LARGE_MOD_FILE");
     }
+
+    private static readonly byte[] PngSignatureWithIhdr =
+    [
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+        0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+    ];
+
+    private static string CreatePngMod(TemporaryDirectory temporary, string directoryName, byte[]? imageBytes)
+    {
+        var directory = Path.Combine(temporary.Path, directoryName);
+        var dllPath = TestSupport.CopyDllToDirectory(directory, TestSupport.PngFixturePath);
+        TestSupport.WriteManifest(
+            directory,
+            """
+            {
+              "Name": "PNG Mod",
+              "Author": "Tester",
+              "Version": "1.0.0",
+              "UniqueID": "Tester.PngMod",
+              "EntryDll": "PngModFixture.dll"
+            }
+            """);
+        if (imageBytes is not null)
+        {
+            var assetsDirectory = Path.Combine(directory, "assets");
+            Directory.CreateDirectory(assetsDirectory);
+            File.WriteAllBytes(Path.Combine(assetsDirectory, "buildings.png"), imageBytes);
+        }
+
+        return dllPath;
+    }
+
+    private static byte[] CreateNonPngBytes(string kind) => kind switch
+    {
+        "JPEG" => [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46],
+        "WebP" => [0x52, 0x49, 0x46, 0x46, 0x10, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50],
+        "BMP" => [0x42, 0x4D, 0x36, 0x00, 0x00, 0x00, 0x00, 0x00],
+        "GIF" => [0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x01, 0x00],
+        _ => [0x6E, 0x6F, 0x74, 0x20, 0x61, 0x20, 0x50, 0x4E, 0x47],
+    };
 }
