@@ -292,6 +292,7 @@ internal static class Program
                 Usage (targets the SD card storage of the Switch MTP device):
                   mtp-tool ls [--path switch/StardewMAPI-nx]
                   mtp-tool delete <path> [--recycle]        e.g. delete switch/StardewMAPI-nx/foo.nro
+                  mtp-tool delete-dir <folder>              recursively delete the files in an SD folder
                   mtp-tool copy <localFile> <destFolder> [name]
                   mtp-tool copy-list <destFolder> <listFile>  batch copy (one local file path per line)
                   mtp-tool copy-dir <localDir> <destFolder> [name]   recursive directory copy
@@ -311,6 +312,7 @@ internal static class Program
             {
                 "ls" => Ls(shell, args[1..]),
                 "delete" => Delete(shell, args[1..]),
+                "delete-dir" => DeleteDir(shell, args[1..]),
                 "copy" => Copy(shell, args[1..]),
                 "copy-list" => CopyList(shell, args[1..]),
                 "copy-dir" => CopyDir(shell, args[1..]),
@@ -422,13 +424,28 @@ internal static class Program
         object folderItem = Shell.GetFolderItem(shell, segments[..^1]);
         var fileName = segments[^1];
         object? fileItem = Shell.GetFileItem(folderItem, fileName);
-        if (fileItem is null)
+        object targetItem;
+        if (fileItem is not null)
         {
-            Console.Error.WriteLine($"file not found on device: {path}");
+            targetItem = fileItem;
+        }
+        else
+        {
+            try
+            {
+                targetItem = Shell.GetFolderItem(shell, segments);
+            }
+            catch (FileNotFoundException)
+            {
+                Console.Error.WriteLine($"file not found on device: {path}");
+                return 1;
+            }
+
+            Console.WriteLine($"folder delete is not supported by the device MTP responder; use delete-dir for '{path}'");
             return 1;
         }
 
-        var item = NativeMethods.ComObjectToShellItem(fileItem, path);
+        var item = NativeMethods.ComObjectToShellItem(targetItem, path);
         uint flags = SafeFlags | (recycle ? 0x00080000u : 0u);
         var op = NativeMethods.CreateFileOperation(flags);
         NativeMethods.CheckHr(op.DeleteItem(item, IntPtr.Zero), "DeleteItem");
@@ -442,6 +459,98 @@ internal static class Program
 
         Console.WriteLine($"deleted: {path}");
         return 0;
+    }
+
+    private static int DeleteDir(dynamic shell, string[] args)
+    {
+        if (args.Length < 1)
+        {
+            Console.Error.WriteLine("delete-dir requires <folder>");
+            return 2;
+        }
+
+        var path = args[0];
+        var segments = ParsePath(path);
+        if (segments.Length < 1)
+        {
+            Console.Error.WriteLine("delete-dir requires a folder path, e.g. stardew/Content");
+            return 2;
+        }
+
+        object folderItem;
+        try
+        {
+            folderItem = Shell.GetFolderItem(shell, segments);
+        }
+        catch (FileNotFoundException)
+        {
+            Console.Error.WriteLine($"folder not found on device: {path}");
+            return 1;
+        }
+
+        var files = new List<object>();
+        CollectFiles(folderItem, files);
+        Console.WriteLine($"delete-dir: {files.Count} file(s) under {path}");
+        const int BatchSize = 64;
+        int deleted = 0;
+        for (int start = 0; start < files.Count; start += BatchSize)
+        {
+            int end = Math.Min(start + BatchSize, files.Count);
+            var shellItems = new List<IShellItem>(end - start);
+            var op = NativeMethods.CreateFileOperation(SafeFlags);
+            for (int i = start; i < end; i++)
+            {
+                var item = NativeMethods.ComObjectToShellItem(files[i], path);
+                shellItems.Add(item);
+                NativeMethods.CheckHr(op.DeleteItem(item, IntPtr.Zero), "DeleteItem");
+            }
+
+            try
+            {
+                NativeMethods.CheckHr(op.PerformOperations(), "PerformOperations");
+                NativeMethods.CheckHr(op.GetAnyOperationsAborted(out bool aborted), "GetAnyOperationsAborted");
+                if (aborted)
+                {
+                    Console.Error.WriteLine($"delete-dir aborted after {deleted} of {files.Count} file(s)");
+                    return 1;
+                }
+            }
+            finally
+            {
+                foreach (var shellItem in shellItems)
+                {
+                    Marshal.ReleaseComObject(shellItem);
+                }
+            }
+
+            deleted = end;
+            if (deleted % (BatchSize * 8) == 0 || deleted == files.Count)
+            {
+                Console.WriteLine($"delete-dir: {deleted}/{files.Count}");
+            }
+        }
+
+        Console.WriteLine($"deleted {deleted} file(s) under {path}");
+        return 0;
+    }
+
+    private static void CollectFiles(object folderItem, List<object> files)
+    {
+        dynamic folder = ((dynamic)folderItem).GetFolder;
+        dynamic items = folder.Items();
+        int count = items.Count;
+        for (int i = 0; i < count; i++)
+        {
+            dynamic item = items.Item(i);
+            if ((bool)item.IsFolder)
+            {
+                CollectFiles((object)item, files);
+            }
+            else
+            {
+                files.Add((object)item);
+            }
+        }
     }
 
     private static int Copy(dynamic shell, string[] args)
