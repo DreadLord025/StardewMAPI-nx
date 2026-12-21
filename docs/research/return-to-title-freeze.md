@@ -258,6 +258,7 @@ dotnet build external/Switch-Smapi/upstream/SMAPI/src/SMAPI/SMAPI.csproj -c Rele
 | same + GamePatcher `use-managed-mod-content-images` (what `stage_bake.sh` produces) | 934,400 B | `6ae8744e920a0971e5980791de41f3c41e7f5ee0afcc8ba52a2c999d5db72abd` | MVID unchanged, `verified=True`, pass `Applied` (81→10 instr); `propagation-perf\gp-out2\StardewModdingAPI.dll`, report `game-patch-report.json` |
 | worktree no-JIT SMAPI, *unmodified* `c3eaa12` source (same SDK) | 1,038,848 B | `936430bde8d842470c32c663365c214dc4ca4f246023ab9f5cce290f9c7c083` | baseline before the patch |
 | prebuilt DLL currently in main's `external/Switch-Smapi/…/bin/Release` | 1,036,288 B | `a82cce6e2af27891bbee174e78f958b0f4258901c53bf9397fa538025db89a3e` | **stale vs `c3eaa12`**: built 00:31:34, commit `c3eaa12` is 00:38:44; decompiled `EmbeddedEntry.Run` lacks `HarmonyRuntimeIntegration.ConfigureBridge(host.LogSink)`. Any rebuild from the submodule changes this hash regardless of this fix. |
+| main checkout no-JIT SMAPI after merging `6ca17d3` (same source + SDK 11.0.101) | 1,040,384 B | `507a0e01a2670ee311781c2e7d9775bc6c17f035c966da3a67b6a1cbb2334722` | rebuilt in the main repo path; same size/MVID-affecting inputs but path-dependent deterministic hash vs the worktree build (`56ae7850…`); contains `CanPropagateChanges`/`ShouldPropagate`; supersedes the stale prebuilt DLL row above |
 | current main `final-builds` `aot-inputs/StardewModdingAPI.dll` (stale prebuilt + GamePatcher) | 931,328 B | `44d9695e67f501b1c06695483c9d83582c621c6a8b4e525f55943b62638676b9` | historical; superseded by `6ae8744e…` after rebuild + bake |
 
 ### 4.2 Host tests
@@ -330,7 +331,8 @@ hardware run in §5.3 is the confirmation. English locale never ran this path an
    `dotnet build external/Switch-Smapi/upstream/SMAPI/src/SMAPI/SMAPI.csproj -c Release
    -p:GamePath="<Stardew Valley>" -p:CopyToGameFolder=false -p:SMAPI_NO_JIT=true -t:Rebuild`.
    Expect `external/Switch-Smapi/upstream/SMAPI/src/SMAPI/bin/Release/StardewModdingAPI.dll`
-   1,040,384 B SHA-256 `56ae7850…` (SDK 11.0.101; another SDK may produce a different hash — just
+   1,040,384 B (worktree rebuild: SHA-256 `56ae7850…`; main checkout rebuild: `507a0e01…`;
+   the deterministic hash includes the source root path, so another SDK/path may differ — just
    verify `StardewModdingAPI.Hosting.EmbeddedEntry/IBakedModCatalog` are present and the
    `CanPropagateChanges`/`ShouldPropagate` methods are in the DLL). Optional:
    `bash native/monogame-compat/verify-refs.sh` (0 missing).
