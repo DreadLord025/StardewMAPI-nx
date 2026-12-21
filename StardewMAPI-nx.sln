@@ -137,7 +137,7 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "StardewMAPI.Nx.ModContent.T
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "MonoGame.Framework.Reference", "src\MonoGame.Framework.Reference\MonoGame.Framework.Reference.csproj", "{88E6767A-B6EB-4079-9AD9-54C13C2DB26F}"
 EndProject
-Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "StardewMAPI.Nx.SaveSerialization", "StardewMAPI.Nx.SaveSerialization", "{E42CE3C2-1599-E8E7-DFD7-F7A8A6AE4368}"
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "SaveSerialization", "StardewMAPI.Nx.SaveSerialization", "{E42CE3C2-1599-E8E7-DFD7-F7A8A6AE4368}"
 EndProject
 Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "Cli", "Cli", "{2A1D45FE-0448-C0EE-F5CA-8207D1A0F092}"
 EndProject
