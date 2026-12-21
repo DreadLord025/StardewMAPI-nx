@@ -1,4 +1,4 @@
-﻿# Extra DLLs treated as reference libraries (not ILLink root assemblies) by
+# Extra DLLs treated as reference libraries (not ILLink root assemblies) by
 # scripts/stage_aot.sh --extra-library-trim. One file name per line; '#' starts
 # a comment. Any extra DLL not listed here (BakedMods.dll, mod DLLs) stays an
 # ILLink root assembly (all members kept). Matched case-insensitively.
