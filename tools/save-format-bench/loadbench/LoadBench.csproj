@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net9.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>LoadBench</AssemblyName>
+    <EnableDefaultCompileItems>true</EnableDefaultCompileItems>
+    <!-- Host harness: copy the desktop game managed DLLs (game + probe-patched Stardew Valley.dll) into .\gamelibs and generate SaveSerialization into ..\gen with stardewmapi-nx-save-json (see docs/research/save-format-implementation.md). Defaults assume the user's hardware saves under %TEMP%\opencode\perf-hw1\save and %TEMP%\opencode\json-hw1\saves; pass another saves dir as arg 1 only after editing SavesDir. -->
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="Stardew Valley"><HintPath>gamelibs\Stardew Valley.dll</HintPath><Private>true</Private></Reference>
+    <Reference Include="StardewValley.GameData"><HintPath>gamelibs\StardewValley.GameData.dll</HintPath><Private>true</Private></Reference>
+    <Reference Include="MonoGame.Framework"><HintPath>gamelibs\MonoGame.Framework.dll</HintPath><Private>true</Private></Reference>
+    <Reference Include="xTile"><HintPath>gamelibs\xTile.dll</HintPath><Private>true</Private></Reference>
+    <Reference Include="BmFont"><HintPath>gamelibs\BmFont.dll</HintPath><Private>true</Private></Reference>
+    <Reference Include="CPExtBmFont"><HintPath>gamelibs\CPExtBmFont.dll</HintPath><Private>true</Private></Reference>
+    <Reference Include="Steamworks.NET"><HintPath>gamelibs\Steamworks.NET.dll</HintPath><Private>true</Private></Reference>
+    <Reference Include="Lidgren.Network"><HintPath>gamelibs\Lidgren.Network.dll</HintPath><Private>true</Private></Reference>
+    <Reference Include="GalaxyCSharp"><HintPath>gamelibs\GalaxyCSharp.dll</HintPath><Private>true</Private></Reference>
+    <Reference Include="TextCopy"><HintPath>gamelibs\TextCopy.dll</HintPath><Private>true</Private></Reference>
+    <Reference Include="Microsoft.Extensions.DependencyInjection.Abstractions"><HintPath>gamelibs\Microsoft.Extensions.DependencyInjection.Abstractions.dll</HintPath><Private>true</Private></Reference>
+    <Reference Include="SaveSerialization"><HintPath>..\gen\bin\Release\net9.0\SaveSerialization.dll</HintPath><Private>true</Private></Reference>
+  </ItemGroup>
+</Project>

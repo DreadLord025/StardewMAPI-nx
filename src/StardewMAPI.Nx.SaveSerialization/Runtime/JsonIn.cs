@@ -72,8 +72,35 @@ namespace StardewMAPI.Nx.SaveSerialization
             return _buf[_pos];
         }
 
+        /// <summary>Returned by <see cref="BeginTypedObj"/> when the value is JSON <c>null</c> (the literal is consumed).</summary>
+        public const int TypeNull = -1;
+
+        private int _keyStart;
+        private int _keyLen;
+        private int _typeStart;
+        private int _typeLen;
+
+        private static int Fnv1a(byte[] buf, int start, int len)
+        {
+            uint h = 2166136261u;
+            int end = start + len;
+            for (int i = start; i < end; i++)
+            {
+                h = unchecked((h ^ buf[i]) * 16777619u);
+            }
+
+            int r = unchecked((int)h);
+            return r == 0 ? 1 : r;
+        }
+
         private void SkipWs()
         {
+            // Fast path: our writer emits compact JSON, so the next byte is a token character > 0x20.
+            if (_pos < _len && _buf[_pos] > 32)
+            {
+                return;
+            }
+
             while (_pos < _len)
             {
                 byte b = _buf[_pos];
@@ -99,33 +126,71 @@ namespace StardewMAPI.Nx.SaveSerialization
             _pos++;
         }
 
-        /// <summary>Starts a typed object: expects <c>{"$type":"..."</c> and returns the type tag, or null when the value is null.</summary>
-        public string? BeginTypedObj()
+        /// <summary>
+        /// Starts a typed object: expects <c>{"$type":"..."</c>. Returns <see cref="TypeNull"/> (-1) when the value is
+        /// JSON <c>null</c> (consumed), 0 when the object has no <c>$type</c> member (caller reads members from here,
+        /// falling back to the declared type), otherwise the FNV-1a hash of the type name (see <see cref="TypeIs"/>).
+        /// </summary>
+        public int BeginTypedObj()
         {
             SkipWs();
             if (Peek() == (byte)'n')
             {
                 ConsumeNull();
-                return null;
+                return TypeNull;
             }
 
             Expect((byte)'{');
             PushIter(isObject: true);
             SkipWs();
-            int save = _pos;
-            string? first = ReadStringValue();
-            if (first != "$type")
+            int p = _pos;
+            if (p + 7 <= _len
+                && _buf[p] == (byte)'"'
+                && _buf[p + 1] == (byte)'$'
+                && _buf[p + 2] == (byte)'t'
+                && _buf[p + 3] == (byte)'y'
+                && _buf[p + 4] == (byte)'p'
+                && _buf[p + 5] == (byte)'e'
+                && _buf[p + 6] == (byte)'"')
             {
-                _pos = save;
-                return string.Empty; // object without $type: caller falls back to the declared type
+                _pos = p + 7;
+                SkipWs();
+                Expect((byte)':');
+                SkipWs();
+                if (Peek() != (byte)'"')
+                {
+                    throw new SaveJsonFormatException("$type value must be a string at byte " + _pos + ".");
+                }
+
+                int start = ++_pos;
+                int i = start;
+                while (i < _len)
+                {
+                    byte c = _buf[i];
+                    if (c == (byte)'"' || c == (byte)'\\')
+                    {
+                        break;
+                    }
+
+                    i++;
+                }
+
+                if (i >= _len || _buf[i] != (byte)'"')
+                {
+                    throw new SaveJsonFormatException("Unterminated or escaped $type value at byte " + i + ".");
+                }
+
+                _typeStart = start;
+                _typeLen = i - start;
+                _pos = i + 1;
+                _depth++;
+                _first = false;
+                return Fnv1a(_buf, start, _typeLen);
             }
 
-            SkipWs();
-            Expect((byte)':');
-            string? type = ReadStringValue();
-            _depth++;
-            _first = false;
-            return type;
+            // No $type member: the caller falls back to the declared type and reads members with NextKeyHash/NextKey.
+            _first = true;
+            return 0;
         }
 
         /// <summary>Starts a plain (untyped) object: returns false for <c>null</c> (consumed) or true after consuming '{'.</summary>
@@ -171,6 +236,101 @@ namespace StardewMAPI.Nx.SaveSerialization
             SkipWs();
             Expect((byte)':');
             return key;
+        }
+
+        /// <summary>
+        /// Reads the next member name of the current object without allocating a string: returns its FNV-1a hash
+        /// (non-zero) and keeps the key span for <see cref="KeyIs"/>, or returns 0 after consuming '}'.
+        /// </summary>
+        public int NextKeyHash()
+        {
+            SkipWs();
+            byte b = Peek();
+            if (b == (byte)'}')
+            {
+                _pos++;
+                _depth--;
+                PopIter(expectObject: true);
+                return 0;
+            }
+
+            if (_first)
+            {
+                _first = false;
+            }
+            else
+            {
+                if (b != (byte)',')
+                {
+                    throw new SaveJsonFormatException("Expected ',' at byte " + _pos + ".");
+                }
+
+                _pos++;
+                SkipWs();
+                b = Peek();
+            }
+
+            if (b != (byte)'"')
+            {
+                throw new SaveJsonFormatException("Expected object key at byte " + _pos + ".");
+            }
+
+            int start = _pos + 1;
+            int i = start;
+            while (i < _len)
+            {
+                byte c = _buf[i];
+                if (c == (byte)'"')
+                {
+                    break;
+                }
+
+                if (c == (byte)'\\')
+                {
+                    throw new SaveJsonFormatException("Escaped object key is not supported at byte " + i + ".");
+                }
+
+                i++;
+            }
+
+            if (i >= _len)
+            {
+                throw new SaveJsonFormatException("Unterminated object key.");
+            }
+
+            _keyStart = start;
+            _keyLen = i - start;
+            _pos = i + 1;
+            SkipWs();
+            if (_pos >= _len || _buf[_pos] != (byte)':')
+            {
+                throw new SaveJsonFormatException("Expected ':' at byte " + _pos + ".");
+            }
+
+            _pos++;
+            return Fnv1a(_buf, start, _keyLen);
+        }
+
+        /// <summary>True when the key returned by the last <see cref="NextKeyHash"/> is exactly <paramref name="name"/> (UTF-8 literal).</summary>
+        public bool KeyIs(ReadOnlySpan<byte> name)
+        {
+            if (_keyLen != name.Length)
+            {
+                return false;
+            }
+
+            return _buf.AsSpan(_keyStart, _keyLen).SequenceEqual(name);
+        }
+
+        /// <summary>True when the $type returned by the last <see cref="BeginTypedObj"/> is exactly <paramref name="name"/> (UTF-8 literal).</summary>
+        public bool TypeIs(ReadOnlySpan<byte> name)
+        {
+            if (_typeLen != name.Length)
+            {
+                return false;
+            }
+
+            return _buf.AsSpan(_typeStart, _typeLen).SequenceEqual(name);
         }
 
         /// <summary>Enters an array and positions the reader at its first item (returns false for an empty array and consumes ']').</summary>
@@ -222,8 +382,7 @@ namespace StardewMAPI.Nx.SaveSerialization
         /// <summary>Skips the body of an object after <see cref="BeginTypedObj"/> (the reader is inside the object).</summary>
         public void SkipObjectBody()
         {
-            string? key;
-            while ((key = NextKey()) != null)
+            while (NextKeyHash() != 0)
             {
                 SkipValue();
             }
@@ -329,6 +488,33 @@ namespace StardewMAPI.Nx.SaveSerialization
             throw new SaveJsonFormatException("Unterminated JSON string.");
         }
 
+        private string DecodeString(int start, int length)
+        {
+            // ASCII fast path (most save strings): one allocation, char-by-char copy; UTF-8 fallback otherwise.
+            byte[] buf = _buf;
+            int end = start + length;
+            int i = start;
+            while (i < end && buf[i] < 0x80)
+            {
+                i++;
+            }
+
+            if (i == end)
+            {
+                return string.Create(length, (buf, start), static (span, state) =>
+                {
+                    byte[] src = state.buf;
+                    int s = state.start;
+                    for (int k = 0; k < span.Length; k++)
+                    {
+                        span[k] = (char)src[s + k];
+                    }
+                });
+            }
+
+            return Encoding.UTF8.GetString(buf, start, length);
+        }
+
         private string? ReadStringValue()
         {
             SkipWs();
@@ -364,7 +550,7 @@ namespace StardewMAPI.Nx.SaveSerialization
                 byte c = _buf[_pos];
                 if (c == (byte)'"')
                 {
-                    string fast = Encoding.UTF8.GetString(_buf, runStart, _pos - runStart);
+                    string fast = DecodeString(runStart, _pos - runStart);
                     _pos++;
                     return fast;
                 }
@@ -384,7 +570,7 @@ namespace StardewMAPI.Nx.SaveSerialization
 
             // Escaped string: decode the prefix then the escape sequences.
             var sb = new StringBuilder();
-            sb.Append(Encoding.UTF8.GetString(_buf, runStart, _pos - runStart));
+            sb.Append(DecodeString(runStart, _pos - runStart));
             while (_pos < _len)
             {
                 byte c = _buf[_pos++];
