@@ -21,7 +21,7 @@ public sealed class CliTests
 
         Assert.Equal(0, exitCode);
         Assert.Equal(string.Empty, stderr);
-        Assert.Contains("Available game patch passes (14):", stdout, StringComparison.Ordinal);
+        Assert.Contains("Available game patch passes (15):", stdout, StringComparison.Ordinal);
         foreach (GamePatchDefinition definition in GamePatcher.Passes)
         {
             Assert.Contains(definition.Id, stdout, StringComparison.Ordinal);

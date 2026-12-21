@@ -71,4 +71,7 @@ public static class GamePatchCatalog
 
     /// <summary>Replaces <c>ModContentManager.LoadRawImageData</c>'s SkiaSharp decode with the managed <c>ModContentImages</c> helper.</summary>
     public const string UseManagedModContentImagesId = "use-managed-mod-content-images";
+
+    /// <summary>Compresses the main save file (<c>SaveGame.getSaveEnumerator</c>) with the game's own <c>Ionic.Zlib.ZlibStream.CompressBuffer</c> (official Switch save format); opt-in.</summary>
+    public const string CompressSavesZlibId = "compress-saves-zlib";
 }
