@@ -9,7 +9,11 @@
 # managed PNG decoder helper also default-exclude SkiaSharp.dll), trimmed with
 # ILLink (--keep-metadata parametername is always passed), AOT-compiled with the
 # mono-nx SDK net9.0 BCL search path, MVID/SHA-256 bound to the RomFS DLLs, and
-# summarized in aot-manifest.json. Stardew/MonoGame
+# summarized in aot-manifest.json. Opt-in LLVM AOT (--llvm / AOT_LLVM=1) uses an
+# LLVM-enabled mono-aot-cross + opt/llc + libc++ component (scripts/fetch_llvm_aot.sh,
+# default <workdir>/toolchain/llvm-aot-compiler): every module is compiled with
+# `mono-aot-cross --llvm` into a normal object plus a <module>-llvm.o sidecar
+# (docs/research/mono-llvm-aot.md). Stardew/MonoGame
 # trimming descriptors, LLVM objects and the final launcher module policy remain
 # TODO. If the mono-nx SDK, dotnet, python3 or devkitA64 is missing it fails
 # early with instructions and exit status 3.
@@ -97,6 +101,12 @@
 #                    nunbox-arbitrary-trampolines; ntrampolines is accepted too and
 #                    overrides the default, but conflicts with an explicit
 #                    AOT_TRAMPOLINES value).
+#   AOT_LLVM         set to 1 to enable LLVM AOT for all AOT modules (same as
+#                    --llvm; default off = standard Mono AOT backend, unchanged)
+#   AOT_LLVM_DIR     LLVM AOT compiler component directory (same as
+#                    --llvm-aot-dir; default <workdir>/toolchain/llvm-aot-compiler,
+#                    then /opt/llvm-aot-compiler). Install it with
+#                    scripts/fetch_llvm_aot.sh --workdir <workdir>
 #   AOT_BCL_PATCH    BCL patch mode for the SDK System.Private.Xml.dll:
 #                    1 (--bcl-patch) = required (exit 3 if the GamePatcher CLI is
 #                    missing), 0 (--no-bcl-patch) = disabled, unset = auto
@@ -114,11 +124,12 @@
 # Outputs:
 #   <workdir>/build/aot/inputs/*.dll
 #   <workdir>/build/aot/trimmed/*.dll
-#   <workdir>/build/aot/obj/*.o
+#   <workdir>/build/aot/obj/*.o (+ *-llvm.o sidecars in --llvm mode)
 #   <workdir>/build/aot/romfs/*.dll + icudt77l.dat (if present in SDK)
 #   <workdir>/build/aot/bcl/ (patched System.Private.Xml.dll + SDK backup when applied)
 #   <workdir>/build/aot/mono_aot_modules.h
 #   <workdir>/build/aot/aot-modules.txt / aot-modules.tsv / aot-inputs.tsv
+#   <workdir>/build/aot/aot-llvm.tsv (--llvm mode only: sidecar manifest)
 #   <workdir>/build/aot/input-filter.tsv
 #   <workdir>/build/aot/aot-manifest.json
 #   <workdir>/build/aot/logs/*.log (+ *.symbols, input-filter.log, illink-warnings.tsv)
@@ -208,6 +219,22 @@ Options:
                           AOT_BCL_PATCH=1.
   --no-bcl-patch          Skip the BCL patch and record bclPatch.status=skipped
                           in aot-manifest.json. Env: AOT_BCL_PATCH=0.
+  --llvm                  Opt-in LLVM AOT: compile every module with an
+                          LLVM-enabled mono-aot-cross (--llvm) + opt/llc from
+                          the aot-compiler component. Emits the normal object
+                          plus a <module>-llvm.o sidecar per module (both are
+                          linked by stage_link.sh), records sidecar SHA-256/
+                          bytes and .text sizes in aot-manifest.json under
+                          "llvm" and in aot-llvm.tsv, and logs compile times.
+                          Slower to compile (minutes per large module), smaller
+                          and faster runtime code. Requires the component from
+                          scripts/fetch_llvm_aot.sh (or --llvm-aot-dir). Env:
+                          AOT_LLVM=1. Default off: the standard AOT path is
+                          byte-for-byte unchanged.
+  --llvm-aot-dir PATH     LLVM AOT compiler directory holding mono-aot-cross,
+                          opt, llc, libc++.so.1, libc++abi.so.1 (default:
+                          $AOT_LLVM_DIR, then <workdir>/toolchain/
+                          llvm-aot-compiler, then /opt/llvm-aot-compiler).
   --dotnet PATH           dotnet executable (default: $DOTNET or "dotnet")
   --dry-run               Validate prerequisites, print selection and commands
   --clean                 Accepted for symmetry (the AOT stage is always rebuilt)
@@ -224,7 +251,8 @@ Environment:
   AOT_TRAMPOLINES (type 0 / MONO_AOT_TRAMP_SPECIFIC pool size -> ntrampolines=<N>;
                   default 65536; set empty to omit it and use mono's default 4096),
   AOT_TRAMPOLINE_OPTIONS (extra comma-separated pool sizes, e.g.
-                  nrgctx-trampolines=8192,nimt-trampolines=1024)
+                  nrgctx-trampolines=8192,nimt-trampolines=1024),
+  AOT_LLVM (=1 enables --llvm), AOT_LLVM_DIR (LLVM AOT compiler directory)
 
 Module registration/AOT order: System.Private.CoreLib.dll first, then all
 non-extra (game/framework) trimmed modules sorted C-locale, then extra trimmed
@@ -258,6 +286,13 @@ SDK_ARG=""
 DOTNET_BIN="${DOTNET:-dotnet}"
 DRY_RUN=0
 EXTRA_LIBRARY_TRIM=0
+LLVM_AOT=0
+LLVM_AOT_DIR_ARG=""
+case "${AOT_LLVM:-}" in
+    ""|0) ;;
+    1) LLVM_AOT=1 ;;
+    *) die "AOT_LLVM must be 1 or 0 (got '$AOT_LLVM')" ;;
+esac
 if [[ "${AOT_EXTRA_LIBRARY_TRIM:-0}" == "1" ]]; then
     EXTRA_LIBRARY_TRIM=1
 fi
@@ -329,6 +364,15 @@ while [[ $# -gt 0 ]]; do
             BCL_PATCH_MODE="required"; shift ;;
         --no-bcl-patch)
             BCL_PATCH_MODE="disabled"; shift ;;
+        --llvm)
+            LLVM_AOT=1; shift ;;
+        --no-llvm)
+            LLVM_AOT=0; shift ;;
+        --llvm-aot-dir)
+            [[ $# -ge 2 ]] || die "--llvm-aot-dir requires a path"
+            LLVM_AOT_DIR_ARG="$2"; shift 2 ;;
+        --llvm-aot-dir=*)
+            LLVM_AOT_DIR_ARG="${1#*=}"; shift ;;
         --dotnet)
             [[ $# -ge 2 ]] || die "--dotnet requires a path"
             DOTNET_BIN="$2"; shift 2 ;;
@@ -715,6 +759,83 @@ if [[ ! -x "$MONO_AOT_CROSS" ]]; then
 fi
 if [[ ! -x "$MONO_AOT_CROSS" ]]; then
     missing_toolchain "mono-aot-cross is not executable: $MONO_AOT_CROSS (chmod +x it or re-extract the SDK)"
+fi
+
+# --- Opt-in LLVM AOT compiler component (--llvm / AOT_LLVM=1) ---------------
+# The rel-3 SDK mono-aot-cross and target runtime have no LLVM code generator
+# (docs/research/mono-llvm-aot.md). LLVM mode uses a separate LLVM-enabled
+# mono-aot-cross + opt + llc + libc++ component (scripts/fetch_llvm_aot.sh
+# installs it under <workdir>/toolchain/llvm-aot-compiler by default). The
+# target runtime (rel-3 libmonosgen-2.0.a) already carries the LLVM runtime
+# helpers and needs no rebuild.
+LLVM_AOT_DIR="${LLVM_AOT_DIR:-}"
+LLVM_AOT_COMPILER_VERSION=""
+LLVM_AOT_LLVM_LINE=""
+LLVM_AOT_OPT_VERSION=""
+LLVM_AOT_LLC_VERSION=""
+LLVM_AOT_COMPILER_SHA=""
+LLVM_AOT_OPT_SHA=""
+LLVM_AOT_LLC_SHA=""
+LLVM_AOT_LIBCXX_SHA=""
+LLVM_AOT_LIBCXXABI_SHA=""
+LLVM_AOT_STAMP=""
+if (( LLVM_AOT )); then
+    if [[ -n "$LLVM_AOT_DIR_ARG" ]]; then
+        LLVM_AOT_DIR="$LLVM_AOT_DIR_ARG"
+    elif [[ -n "${AOT_LLVM_DIR:-}" ]]; then
+        LLVM_AOT_DIR="$AOT_LLVM_DIR"
+    elif [[ -n "${LLVM_AOT_DIR:-}" ]]; then
+        : # env override (resolved below)
+    else
+        LLVM_AOT_DIR="$(toolchain_dir_for "$WORKDIR")/llvm-aot-compiler"
+        if [[ ! -d "$LLVM_AOT_DIR" && -d /opt/llvm-aot-compiler ]]; then
+            LLVM_AOT_DIR="/opt/llvm-aot-compiler"
+        fi
+    fi
+    LLVM_AOT_DIR="$(abspath "$LLVM_AOT_DIR")"
+    _llvm_missing=()
+    for _f in mono-aot-cross opt llc libc++.so.1 libc++abi.so.1; do
+        if [[ ! -f "$LLVM_AOT_DIR/$_f" ]]; then
+            _llvm_missing+=("$_f")
+        fi
+    done
+    if (( ${#_llvm_missing[@]} > 0 )); then
+        error "LLVM AOT compiler component is missing or incomplete at $LLVM_AOT_DIR (missing: ${_llvm_missing[*]})"
+        log "Install it with: /repo/scripts/fetch_llvm_aot.sh --workdir $WORKDIR"
+        log "  (downloads and SHA-256-verifies the pinned terrabuilder-nx toolchain bundle, extracts mono-aot-cross, opt, llc, libc++.so.1, libc++abi.so.1)"
+        log "or pass --llvm-aot-dir PATH / set AOT_LLVM_DIR to an existing component directory; pass --no-llvm / AOT_LLVM=0 for standard AOT."
+        exit 3
+    fi
+    for _f in mono-aot-cross opt llc; do
+        if [[ ! -x "$LLVM_AOT_DIR/$_f" ]]; then
+            chmod +x "$LLVM_AOT_DIR/$_f" 2>/dev/null || true
+        fi
+        if [[ ! -x "$LLVM_AOT_DIR/$_f" ]]; then
+            missing_toolchain "LLVM AOT tool is not executable: $LLVM_AOT_DIR/$_f (chmod +x it or re-run scripts/fetch_llvm_aot.sh --force)"
+        fi
+    done
+    _llvm_ld_path="$LLVM_AOT_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    LLVM_AOT_VERSION_OUTPUT="$(LD_LIBRARY_PATH="$_llvm_ld_path" "$LLVM_AOT_DIR/mono-aot-cross" --version 2>&1 || true)"
+    LLVM_AOT_COMPILER_VERSION="$(printf '%s\n' "$LLVM_AOT_VERSION_OUTPUT" | head -n 1 || true)"
+    LLVM_AOT_LLVM_LINE="$(printf '%s\n' "$LLVM_AOT_VERSION_OUTPUT" | grep -E 'LLVM:[[:space:]]' | head -n 1 | sed 's/^[[:space:]]*//' || true)"
+    if ! printf '%s\n' "$LLVM_AOT_VERSION_OUTPUT" | grep -Eq 'LLVM:[[:space:]]+yes'; then
+        error "$LLVM_AOT_DIR/mono-aot-cross is not an LLVM-enabled compiler (${LLVM_AOT_LLVM_LINE:-no LLVM line in --version}); it would fail with '--aot=llvm requires a runtime compiled with llvm support'"
+        log "Reinstall with scripts/fetch_llvm_aot.sh --force --workdir $WORKDIR or point --llvm-aot-dir at the aot-compiler component."
+        exit 3
+    fi
+    LLVM_AOT_OPT_VERSION="$(LD_LIBRARY_PATH="$_llvm_ld_path" "$LLVM_AOT_DIR/opt" --version 2>&1 | grep -m1 'LLVM version' | sed 's/^[[:space:]]*//' || true)"
+    LLVM_AOT_LLC_VERSION="$(LD_LIBRARY_PATH="$_llvm_ld_path" "$LLVM_AOT_DIR/llc" --version 2>&1 | grep -m1 'LLVM version' | sed 's/^[[:space:]]*//' || true)"
+    if [[ -z "$LLVM_AOT_OPT_VERSION" || -z "$LLVM_AOT_LLC_VERSION" ]]; then
+        missing_toolchain "LLVM tools opt/llc in $LLVM_AOT_DIR do not run (opt: '${LLVM_AOT_OPT_VERSION:-?}', llc: '${LLVM_AOT_LLC_VERSION:-?}')"
+    fi
+    LLVM_AOT_COMPILER_SHA="$(sha256 "$LLVM_AOT_DIR/mono-aot-cross")"
+    LLVM_AOT_OPT_SHA="$(sha256 "$LLVM_AOT_DIR/opt")"
+    LLVM_AOT_LLC_SHA="$(sha256 "$LLVM_AOT_DIR/llc")"
+    LLVM_AOT_LIBCXX_SHA="$(sha256 "$LLVM_AOT_DIR/libc++.so.1")"
+    LLVM_AOT_LIBCXXABI_SHA="$(sha256 "$LLVM_AOT_DIR/libc++abi.so.1")"
+    if [[ -f "$LLVM_AOT_DIR/llvm-aot-compiler.json" ]]; then
+        LLVM_AOT_STAMP="$LLVM_AOT_DIR/llvm-aot-compiler.json"
+    fi
 fi
 
 if [[ "$DOTNET_BIN" == */* || "$DOTNET_BIN" == *\\* ]]; then
@@ -1307,6 +1428,12 @@ log "AOT stage: $AOT_DIR"
 log "AOT flags: $AOT_FLAGS"
 log "AOT trampoline pools (--aot): $TRAMP_SUMMARY"
 log "AOT flags effective: $AOT_EFFECTIVE_FLAGS"
+if (( LLVM_AOT )); then
+    log "LLVM AOT: enabled (compiler=$LLVM_AOT_DIR/mono-aot-cross; ${LLVM_AOT_COMPILER_VERSION:-?}; ${LLVM_AOT_LLVM_LINE:-LLVM: yes}; ${LLVM_AOT_LLC_VERSION:-?}; opt sha256 ${LLVM_AOT_OPT_SHA:0:12}, llc sha256 ${LLVM_AOT_LLC_SHA:0:12}, mono-aot-cross sha256 ${LLVM_AOT_COMPILER_SHA:0:12})"
+    log "LLVM AOT invocation: mono-aot-cross --llvm ... --aot=<flags>,outfile=<obj>.pending,llvm-path=$LLVM_AOT_DIR/,llvm-outfile=<obj>-llvm.o.pending,temp-path=<aot>/tmp/llvm-<module>,tool-prefix=$AOT_TOOL_PREFIX"
+else
+    log "LLVM AOT: disabled (standard Mono AOT backend; pass --llvm or AOT_LLVM=1 for LLVM AOT)"
+fi
 log "BCL search paths: CoreLib=$MONO_DLL_DIR framework=$RUNTIME_DLL_DIR"
 
 # ILLink options:
@@ -1360,6 +1487,9 @@ if (( DRY_RUN )); then
     printf '%q ' "${illink_cmd[@]}"
     printf '\n'
     log "dry-run: then mono-aot-cross --path=${TRIMMED_DIR} --path=${MONO_DLL_DIR} --path=${RUNTIME_DLL_DIR} --aot=${AOT_EFFECTIVE_FLAGS},outfile=<obj>.pending,tool-prefix=${AOT_TOOL_PREFIX} <trimmed-dll> for every trimmed DLL ($CORELIB_NAME first)"
+    if (( LLVM_AOT )); then
+        log "dry-run: LLVM AOT enabled: LD_LIBRARY_PATH=$LLVM_AOT_DIR ${LLVM_AOT_DIR}/mono-aot-cross --llvm --path=${TRIMMED_DIR} --path=${MONO_DLL_DIR} --path=${RUNTIME_DLL_DIR} --aot=${AOT_EFFECTIVE_FLAGS},outfile=<obj>.pending,llvm-path=${LLVM_AOT_DIR}/,llvm-outfile=<obj>-llvm.o.pending,temp-path=${AOT_DIR}/tmp/llvm-<module>,tool-prefix=${AOT_TOOL_PREFIX} <trimmed-dll> for every trimmed DLL ($CORELIB_NAME first); sidecars obj/<module>-llvm.o are linked by stage_link.sh"
+    fi
     if [[ "$BCL_PATCH_STATUS" == "skipped" ]]; then
         log "dry-run: BCL patch skipped: $BCL_PATCH_REASON"
     elif [[ -z "$BCL_PATCH_STATUS" ]]; then
@@ -1658,6 +1788,22 @@ TOTAL_METHODS=0
 TOTAL_SKIPPED=0
 TOTAL_OBJ_BYTES=0
 TOTAL_TEXT_BYTES=0
+# LLVM AOT mode totals (only populated when --llvm / AOT_LLVM=1).
+LLVM_TSV=""
+LLVM_TMP_ROOT="$AOT_DIR/tmp/llvm"
+LLVM_SIDECAR_COUNT=0
+TOTAL_LLVM_OBJ_BYTES=0
+TOTAL_MAIN_TEXT_BYTES=0
+TOTAL_LLVM_TEXT_BYTES=0
+NM_BIN="${AOT_TOOL_PREFIX}nm"
+if (( LLVM_AOT )); then
+    LLVM_TSV="$AOT_DIR/aot-llvm.tsv"
+    : > "$LLVM_TSV"
+    mkdir -p "$LLVM_TMP_ROOT"
+    if ! command -v "$NM_BIN" >/dev/null 2>&1; then
+        missing_toolchain "'$NM_BIN' not found in PATH (devkitA64; required to verify the LLVM sidecar module symbol and the main object jit_code_start symbol)"
+    fi
+fi
 
 for _base in "${ORDERED_MODULES[@]}"; do
     _dll="$TRIMMED_DIR/$_base"
@@ -1665,10 +1811,14 @@ for _base in "${ORDERED_MODULES[@]}"; do
     _safe="$(printf '%s' "$_stem" | sed 's/[^A-Za-z0-9_.-]/_/g')"
     _obj="$AOT_OBJ_DIR/${_safe}.o"
     _pending="${_obj}.pending"
+    _llvm_obj="$AOT_OBJ_DIR/${_safe}-llvm.o"
+    _llvm_pending="${_llvm_obj}.pending"
+    _llvm_tmp="$LLVM_TMP_ROOT/${_safe}"
     _log="$AOT_LOG_DIR/${_safe}.log"
     _symbols="$AOT_LOG_DIR/${_safe}.symbols"
     _rel_trimmed="trimmed/${_base}"
     _rel_obj="obj/$(basename "$_obj")"
+    _rel_llvm_obj="obj/$(basename "$_llvm_obj")"
     _rel_log="logs/$(basename "$_log")"
     _rel_symbols="logs/$(basename "$_symbols")"
 
@@ -1676,14 +1826,33 @@ for _base in "${ORDERED_MODULES[@]}"; do
         warn "trimmed DLL is not a managed PE with CLI metadata: $_base (${TRIM_PEERR[$_base]:-})"
     fi
 
-    log "mono-aot-cross: $_base -> $_rel_obj"
+    if (( LLVM_AOT )); then
+        log "mono-aot-cross --llvm: $_base -> $_rel_obj + $_rel_llvm_obj"
+    else
+        log "mono-aot-cross: $_base -> $_rel_obj"
+    fi
     rm -f "$_pending" "$_obj" "$_log" "$_symbols"
-    aot_cmd=(
-        "$MONO_AOT_CROSS"
-        "${PATH_FLAGS[@]}"
-        "--aot=${AOT_EFFECTIVE_FLAGS},outfile=${_pending},tool-prefix=${AOT_TOOL_PREFIX}"
-        "$_dll"
-    )
+    if (( LLVM_AOT )); then
+        rm -f "$_llvm_pending" "$_llvm_obj"
+        rm -rf "$_llvm_tmp"
+        mkdir -p "$_llvm_tmp"
+        _aot_ld_path="$LLVM_AOT_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+        aot_cmd=(
+            env "LD_LIBRARY_PATH=$_aot_ld_path"
+            "$LLVM_AOT_DIR/mono-aot-cross"
+            --llvm
+            "${PATH_FLAGS[@]}"
+            "--aot=${AOT_EFFECTIVE_FLAGS},outfile=${_pending},llvm-path=${LLVM_AOT_DIR}/,llvm-outfile=${_llvm_pending},temp-path=${_llvm_tmp},tool-prefix=${AOT_TOOL_PREFIX}"
+            "$_dll"
+        )
+    else
+        aot_cmd=(
+            "$MONO_AOT_CROSS"
+            "${PATH_FLAGS[@]}"
+            "--aot=${AOT_EFFECTIVE_FLAGS},outfile=${_pending},tool-prefix=${AOT_TOOL_PREFIX}"
+            "$_dll"
+        )
+    fi
     _ta0="$(_now_ms)"
     set +e
     "${aot_cmd[@]}" >"$_log" 2>&1
@@ -1700,6 +1869,20 @@ for _base in "${ORDERED_MODULES[@]}"; do
     if [[ ! -s "$_pending" ]]; then
         error "mono-aot-cross reported success but emitted no object: $_pending (log: $_log)"
         exit 1
+    fi
+    _llvm_obj_bytes=""
+    _llvm_obj_sha=""
+    _text_main=""
+    _text_llvm=""
+    if (( LLVM_AOT )); then
+        if [[ ! -s "$_llvm_pending" ]]; then
+            error "mono-aot-cross --llvm reported success but emitted no LLVM sidecar object: $_llvm_pending (log: $_log)"
+            log "Expected llvm-outfile=${_llvm_pending} (llvm-path=${LLVM_AOT_DIR}/, temp-path=${_llvm_tmp}); check the log for 'Executing opt:'/'Executing llc:' and a working opt/llc in $LLVM_AOT_DIR."
+            exit 1
+        fi
+        _llvm_obj_bytes="$(file_size "$_llvm_pending")"
+        _llvm_obj_sha="$(sha256 "$_llvm_pending")"
+        mv "$_llvm_pending" "$_llvm_obj"
     fi
     mv "$_pending" "$_obj"
 
@@ -1742,15 +1925,68 @@ for _base in "${ORDERED_MODULES[@]}"; do
     TOTAL_OBJ_BYTES=$(( TOTAL_OBJ_BYTES + _obj_bytes ))
     _text_bytes=""
     if (( have_size )); then
-        _text_size="$("$SIZE_BIN" -A "$_obj" 2>/dev/null | awk '$1 == ".text" { print $2; exit }' || true)"
-        if [[ "$_text_size" =~ ^[0-9]+$ ]]; then
-            _text_bytes="$_text_size"
-            TOTAL_TEXT_BYTES=$(( TOTAL_TEXT_BYTES + _text_bytes ))
+        if (( LLVM_AOT )); then
+            # LLVM mode: the sidecar holds the LLVM-compiled methods in one
+            # .text.<method> section each; the main object keeps the Mono-backend
+            # fallback code in .text. size -A prints decimal sizes.
+            _text_main="$("$SIZE_BIN" -A "$_obj" 2>/dev/null | awk '$1 == ".text" || $1 ~ /^\.text\./ { s += $2 } END { printf "%d", s + 0 }' || true)"
+            _text_llvm="$("$SIZE_BIN" -A "$_llvm_obj" 2>/dev/null | awk '$1 == ".text" || $1 ~ /^\.text\./ { s += $2 } END { printf "%d", s + 0 }' || true)"
+            if [[ "$_text_main" =~ ^[0-9]+$ && "$_text_llvm" =~ ^[0-9]+$ ]]; then
+                _text_bytes=$(( _text_main + _text_llvm ))
+                TOTAL_TEXT_BYTES=$(( TOTAL_TEXT_BYTES + _text_bytes ))
+            else
+                _text_main=""
+                _text_llvm=""
+            fi
+        else
+            _text_size="$("$SIZE_BIN" -A "$_obj" 2>/dev/null | awk '$1 == ".text" { print $2; exit }' || true)"
+            if [[ "$_text_size" =~ ^[0-9]+$ ]]; then
+                _text_bytes="$_text_size"
+                TOTAL_TEXT_BYTES=$(( TOTAL_TEXT_BYTES + _text_bytes ))
+            fi
         fi
     fi
 
     sed -n "s/.*Linking symbol: '\([^']*\)'.*/\1/p" "$_log" | LC_ALL=C sort -u > "$_symbols"
     _primary_symbol="$(head -n 1 "$_symbols" || true)"
+    if (( LLVM_AOT )); then
+        # In LLVM mode the module info symbol / image_table / aot_file_info live
+        # in the -llvm.o sidecar; the main object keeps jit_code_start/end and
+        # method_addresses. Verify both before anything links them.
+        _sidecar_syms="$("$NM_BIN" -g --defined-only "$_llvm_obj" 2>/dev/null | awk '$2 ~ /^[BDR]$/ && $3 ~ /^mono_aot_module_[A-Za-z0-9_]+_info$/ { print $3 }' | LC_ALL=C sort -u || true)"
+        _sidecar_count=0
+        if [[ -n "$_sidecar_syms" ]]; then
+            _sidecar_count="$(printf '%s\n' "$_sidecar_syms" | wc -l | tr -d ' ')"
+        fi
+        if (( _sidecar_count != 1 )); then
+            error "LLVM sidecar $_llvm_obj defines ${_sidecar_count} mono_aot_module_*_info symbol(s) (expected exactly 1): ${_sidecar_syms:-<none>}"
+            exit 1
+        fi
+        if [[ -n "$_primary_symbol" && "$_sidecar_syms" != "$_primary_symbol" ]]; then
+            error "LLVM sidecar symbol '$_sidecar_syms' does not match the 'Linking symbol:' log entry '$_primary_symbol' for $_base"
+            exit 1
+        fi
+        if [[ -z "$_primary_symbol" ]]; then
+            _primary_symbol="$_sidecar_syms"
+        fi
+        if [[ "$_base" == "$CORELIB_NAME" ]]; then
+            _jit_prefix="corlib"
+        else
+            _jit_prefix="${_primary_symbol#mono_aot_module_}"
+            _jit_prefix="${_jit_prefix%_info}"
+        fi
+        _main_defined="$("$NM_BIN" -g --defined-only "$_obj" 2>/dev/null | awk '{print $3}' || true)"
+        if ! grep -qx "mono_aot_${_jit_prefix}jit_code_start" <<< "$_main_defined"; then
+            error "LLVM main object $_obj does not define mono_aot_${_jit_prefix}jit_code_start (module symbol '$_primary_symbol'); main object and sidecar look mismatched"
+            exit 1
+        fi
+        TOTAL_LLVM_OBJ_BYTES=$(( TOTAL_LLVM_OBJ_BYTES + _llvm_obj_bytes ))
+        LLVM_SIDECAR_COUNT=$(( LLVM_SIDECAR_COUNT + 1 ))
+        if [[ -n "$_text_main" && -n "$_text_llvm" ]]; then
+            TOTAL_MAIN_TEXT_BYTES=$(( TOTAL_MAIN_TEXT_BYTES + _text_main ))
+            TOTAL_LLVM_TEXT_BYTES=$(( TOTAL_LLVM_TEXT_BYTES + _text_llvm ))
+        fi
+    fi
     _trimmed_sha="${TRIM_SHA[$_base]:-}"
     _trimmed_bytes="${TRIM_BYTES[$_base]:-0}"
     _trimmed_mvid="${TRIM_MVID[$_base]:-}"
@@ -1810,7 +2046,14 @@ for _base in "${ORDERED_MODULES[@]}"; do
         "$_compiled" "$_total" "$_skipped" "$_rel_obj" "$_obj_sha" "$_obj_bytes" "$_text_bytes" "$_primary_symbol" \
         "$_rel_symbols" "$_rel_log" "$_aot_ms" "ok" >> "$RICH_TSV"
 
-    log "  $_base: compiled ${_compiled}/${_total} (skipped ${_skipped}), object ${_obj_bytes} B, .text ${_text_bytes:-?} B, ${_aot_ms} ms"
+    if (( LLVM_AOT )); then
+        printf '%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\n' \
+            "$_base" "$_rel_llvm_obj" "$_llvm_obj_sha" "$_llvm_obj_bytes" "$_text_main" "$_text_llvm" "$_aot_ms" "$_primary_symbol" "${_compiled}/${_total}" >> "$LLVM_TSV"
+        rm -rf "$_llvm_tmp"
+        log "  $_base: compiled ${_compiled}/${_total} (skipped ${_skipped}), objects main ${_obj_bytes} B + llvm ${_llvm_obj_bytes} B, .text ${_text_bytes:-?} B (main ${_text_main:-?} + llvm ${_text_llvm:-?}), ${_aot_ms} ms"
+    else
+        log "  $_base: compiled ${_compiled}/${_total} (skipped ${_skipped}), object ${_obj_bytes} B, .text ${_text_bytes:-?} B, ${_aot_ms} ms"
+    fi
 done
 
 # --- Symbols and registration header (CoreLib first) ------------------------
@@ -2057,6 +2300,27 @@ export M_ICU_DATA=""
 if (( ICU_STAGED )); then
     export M_ICU_DATA="romfs/icudt77l.dat"
 fi
+# LLVM AOT provenance (exported in both modes; the manifest only adds the
+# "llvm" section when M_LLVM_ENABLED=1, so standard manifests are unchanged).
+export M_LLVM_ENABLED="$LLVM_AOT"
+if (( LLVM_AOT )); then
+    export M_LLVM_DIR="$LLVM_AOT_DIR"
+    export M_LLVM_COMPILER_VERSION="$LLVM_AOT_COMPILER_VERSION"
+    export M_LLVM_LINE="$LLVM_AOT_LLVM_LINE"
+    export M_LLVM_OPT_VERSION="$LLVM_AOT_OPT_VERSION"
+    export M_LLVM_LLC_VERSION="$LLVM_AOT_LLC_VERSION"
+    export M_LLVM_COMPILER_SHA="$LLVM_AOT_COMPILER_SHA"
+    export M_LLVM_OPT_SHA="$LLVM_AOT_OPT_SHA"
+    export M_LLVM_LLC_SHA="$LLVM_AOT_LLC_SHA"
+    export M_LLVM_LIBCXX_SHA="$LLVM_AOT_LIBCXX_SHA"
+    export M_LLVM_LIBCXXABI_SHA="$LLVM_AOT_LIBCXXABI_SHA"
+    export M_LLVM_STAMP="$LLVM_AOT_STAMP"
+    export M_TSV_LLVM="$LLVM_TSV"
+    export M_LLVM_SIDECAR_COUNT="$LLVM_SIDECAR_COUNT"
+    export M_LLVM_OBJ_BYTES="$TOTAL_LLVM_OBJ_BYTES"
+    export M_LLVM_MAIN_TEXT_BYTES="$TOTAL_MAIN_TEXT_BYTES"
+    export M_LLVM_TEXT_BYTES="$TOTAL_LLVM_TEXT_BYTES"
+fi
 
 log "Writing $AOT_DIR/aot-manifest.json"
 python3 - "$AOT_DIR/aot-manifest.json.tmp" <<'PY'
@@ -2100,6 +2364,26 @@ def read_tsv(path, sep):
 
 
 sep = "\x1f"
+llvm_by_name = {}
+if env("M_LLVM_ENABLED") == "1":
+    for parts in read_tsv(env("M_TSV_LLVM"), sep):
+        if len(parts) < 9:
+            raise SystemExit("aot-llvm.tsv: expected 9 columns, got %d" % len(parts))
+        (llvm_name, sidecar, sidecar_sha, sidecar_bytes, text_main, text_llvm,
+         llvm_aot_ms, llvm_symbol, llvm_compiled) = parts[:9]
+        _main_text = as_int(text_main, nullable=True)
+        _llvm_text = as_int(text_llvm, nullable=True)
+        llvm_by_name[llvm_name] = {
+            "sidecar": sidecar,
+            "sidecarSha256": sidecar_sha,
+            "sidecarBytes": as_int(sidecar_bytes),
+            "mainTextBytes": _main_text,
+            "llvmTextBytes": _llvm_text,
+            "totalTextBytes": (_main_text or 0) + (_llvm_text or 0) if _main_text is not None and _llvm_text is not None else None,
+            "aotMillis": as_int(llvm_aot_ms),
+            "symbol": opt(llvm_symbol),
+            "compiled": llvm_compiled,
+        }
 inputs = []
 modules = []
 for parts in read_tsv(env("M_TSV_INPUTS"), sep):
@@ -2110,6 +2394,7 @@ for parts in read_tsv(env("M_TSV_INPUTS"), sep):
      trimmed_mdefs, trimmed_mbody, compiled, total, skipped, obj_path, obj_sha,
      obj_bytes, text_bytes, primary_symbol, symbols_file, log_path, aot_ms,
      status, romfs_mvid, mvid_match, sha_match) = parts[:29]
+    llvm_entry = llvm_by_name.get(name)
     inputs.append({
         "name": name,
         "source": opt(raw_source),
@@ -2141,6 +2426,10 @@ for parts in read_tsv(env("M_TSV_INPUTS"), sep):
         "romfsMvid": opt(romfs_mvid),
         "mvidMatchesRomfs": None if mvid_match == "" else (mvid_match == "true"),
         "sha256MatchesRomfs": sha_match == "true",
+        **({"llvmObject": llvm_entry["sidecar"], "llvmObjectSha256": llvm_entry["sidecarSha256"],
+            "llvmObjectBytes": llvm_entry["sidecarBytes"], "mainTextBytes": llvm_entry["mainTextBytes"],
+            "llvmTextBytes": llvm_entry["llvmTextBytes"],
+            "llvmTotalTextBytes": llvm_entry["totalTextBytes"]} if llvm_entry else {}),
     })
     modules.append({
         "fileName": name,
@@ -2158,6 +2447,10 @@ for parts in read_tsv(env("M_TSV_INPUTS"), sep):
         "total": as_int(total),
         "skipped": as_int(skipped),
         "status": status,
+        **({"llvmObject": llvm_entry["sidecar"], "llvmObjectSha256": llvm_entry["sidecarSha256"],
+            "llvmObjectBytes": llvm_entry["sidecarBytes"], "mainTextBytes": llvm_entry["mainTextBytes"],
+            "llvmTextBytes": llvm_entry["llvmTextBytes"],
+            "llvmTotalTextBytes": llvm_entry["totalTextBytes"]} if llvm_entry else {}),
     })
 
 extra_roots_list = [item for item in env("M_EXTRA_ROOTS").splitlines() if item]
@@ -2358,6 +2651,61 @@ mvid_validation = {
     "coreLibFirst": env("M_CORELIB_FIRST") == "1",
 }
 
+llvm_meta = None
+if env("M_LLVM_ENABLED") == "1":
+    if len(llvm_by_name) != len(inputs):
+        raise SystemExit("aot-llvm.tsv: sidecar records (%d) do not match module count (%d)" % (len(llvm_by_name), len(inputs)))
+    stamp = {}
+    stamp_path = env("M_LLVM_STAMP")
+    if stamp_path and os.path.isfile(stamp_path):
+        try:
+            with open(stamp_path, encoding="utf-8") as handle:
+                stamp = json.load(handle)
+        except (OSError, ValueError):
+            stamp = {}
+    llvm_dir = env("M_LLVM_DIR")
+    llvm_main_text = as_int(env("M_LLVM_MAIN_TEXT_BYTES"))
+    llvm_text = as_int(env("M_LLVM_TEXT_BYTES"))
+    totals["llvmSidecars"] = as_int(env("M_LLVM_SIDECAR_COUNT"))
+    totals["llvmObjectBytes"] = as_int(env("M_LLVM_OBJ_BYTES"))
+    totals["llvmMainTextBytes"] = llvm_main_text
+    totals["llvmTextBytes"] = llvm_text
+    llvm_meta = {
+        "enabled": True,
+        "backend": "llvm",
+        "compiler": {
+            "path": os.path.join(llvm_dir, "mono-aot-cross"),
+            "version": opt(env("M_LLVM_COMPILER_VERSION")),
+            "llvm": opt(env("M_LLVM_LINE")),
+            "sha256": env("M_LLVM_COMPILER_SHA"),
+            "cliOptions": ["--llvm"],
+            "aotTokens": ["llvm-path=" + llvm_dir + "/", "llvm-outfile=<module>-llvm.o.pending", "temp-path=<aot>/tmp/llvm-<module>"],
+        },
+        "tools": {
+            "dir": llvm_dir,
+            "opt": {"version": opt(env("M_LLVM_OPT_VERSION")), "sha256": env("M_LLVM_OPT_SHA")},
+            "llc": {"version": opt(env("M_LLVM_LLC_VERSION")), "sha256": env("M_LLVM_LLC_SHA")},
+            "libc++": {"name": "libc++.so.1", "sha256": env("M_LLVM_LIBCXX_SHA")},
+            "libc++abi": {"name": "libc++abi.so.1", "sha256": env("M_LLVM_LIBCXXABI_SHA")},
+        },
+        "source": {
+            "description": "terrabuilder-nx prebuilt toolchain bundle toolchain/aot-compiler component (installed by scripts/fetch_llvm_aot.sh); clean-room from-source recipe in docs/research/mono-llvm-aot.md",
+            "bundleUrl": "https://github.com/JohnUzoka/terrabuilder-nx/releases/download/toolchain-2026-11-01/terrabuilder-toolchain-2026-11-01.tar.xz",
+            "bundleSha256": "952ef74b0e346e635c10bf58dde64ab66235eeb78ce1dc670d06dfc749802a87",
+            "componentDigest": "5331a8bce8aa60b4c5a3b76bd8b45d28d9353045d666fa005f53a3ee252c5d5a",
+            "stamp": stamp or None,
+        },
+        "sidecarSuffix": "-llvm.o",
+        "sidecarCount": as_int(env("M_LLVM_SIDECAR_COUNT")),
+        "sidecarBytes": as_int(env("M_LLVM_OBJ_BYTES")),
+        "mainTextBytes": llvm_main_text,
+        "llvmTextBytes": llvm_text,
+        "textBytes": llvm_main_text + llvm_text,
+        "mainObjectFields": "object/objectSha256/objectBytes are the normal main object (Mono-backend fallback code + tables); llvmObject*/llvmTextBytes describe the -llvm.o sidecar; inputs[].textBytes and totals.textBytes are main .text + sidecar .text.* totals",
+        "runtimeRebuildRequired": False,
+        "runtimeNote": "rel-3 libmonosgen-2.0.a already defines the LLVM runtime helpers (mono_aot_init_llvm_method, mono_llvm_*); stage_link.sh links both objects and src/native/Makefile adds the .mono_llvm_rodata ld-script block for *-llvm.o when sidecars are present",
+    }
+
 notes = [
     "Stardew/MonoGame/XmlSerializer ILLink descriptors still need to be added before trimming is safe at runtime (ILLink warnings list reflection paths such as NetRefTypes, DeepCloner, XmlSerializer, MonoGame ContentTypeReaderManager, Lidgren NetBuffer and Galaxy SWIG callbacks).",
     "MVID binding is validated between the AOT-compiled trimmed DLLs and the RomFS copies; parsing the object image_table against the DLL MVID is not implemented yet.",
@@ -2373,6 +2721,10 @@ if tramp_pools:
         for key in tramp_pools
     ) + ". Pools are emitted into the corlib AOT image (System.Private.CoreLib) only; ntrampolines costs ~28 B .text and ~124 B object per trampoline (65536 vs mono's 4096: +1.72 MB .text, +7.62 MB objects)."
     notes.insert(0, tramp_note)
+if llvm_meta is not None:
+    notes.insert(0, "LLVM AOT enabled (--llvm / AOT_LLVM=1): %d module(s) compiled with %s (%s; %s); each module emits the normal object plus a <module>-llvm.o sidecar (%d sidecars, %d B). AOT .text total %d B = main %d B + LLVM %d B. Per-module textBytes is main .text + sidecar .text.* total; objectBytes is the main object only (llvmObjectBytes/llvmTextBytes describe the sidecar). Link with stage_link.sh (links both objects and adds the .mono_llvm_rodata ld-script block for *-llvm.o; no target runtime rebuild needed). The standard non-LLVM path is unchanged when --llvm is not passed." % (
+        len(inputs), llvm_meta["compiler"]["path"], llvm_meta["compiler"]["version"] or "?", llvm_meta["compiler"]["llvm"] or "LLVM: yes",
+        llvm_meta["sidecarCount"], llvm_meta["sidecarBytes"], llvm_meta["textBytes"], llvm_meta["mainTextBytes"], llvm_meta["llvmTextBytes"]))
 if extra_dirs:
     notes.insert(0, "Extra AOT roots from --extra-assemblies-dir/AOT_EXTRA_DIRS (%d): %s. Staged from %s; recorded with source \"extra\" (game roots win on duplicate file names). Module order: CoreLib first, non-extra modules sorted C-locale, extra modules sorted C-locale." % (
         len(extra_selected), ", ".join(extra_selected) if extra_selected else "(none selected)",
@@ -2428,6 +2780,8 @@ manifest = {
     "icuData": opt(env("M_ICU_DATA")),
     "notes": notes,
 }
+if llvm_meta is not None:
+    manifest["llvm"] = llvm_meta
 
 out_path = sys.argv[1]
 with open(out_path, "w", encoding="utf-8", newline="\n") as handle:
@@ -2437,6 +2791,12 @@ PY
 mv "$AOT_DIR/aot-manifest.json.tmp" "$AOT_DIR/aot-manifest.json"
 
 log "AOT stage complete: $AOT_DIR"
-log "objects: $(find "$AOT_OBJ_DIR" -maxdepth 1 -type f -name '*.o' | wc -l | tr -d ' '), header: $AOT_DIR/mono_aot_modules.h"
-log "compiled: ${TOTAL_COMPILED}/${TOTAL_METHODS} methods (skipped ${TOTAL_SKIPPED}), objects: ${TOTAL_OBJ_BYTES} B, .text: ${TOTAL_TEXT_BYTES} B, AOT time: ${TOTAL_AOT_MS} ms, ILLink: ${ILLINK_MS} ms"
+if (( LLVM_AOT )); then
+    log "objects: $(find "$AOT_OBJ_DIR" -maxdepth 1 -type f -name '*.o' | wc -l | tr -d ' ') (${LLVM_SIDECAR_COUNT} main + ${LLVM_SIDECAR_COUNT} LLVM sidecars), header: $AOT_DIR/mono_aot_modules.h"
+    log "compiled: ${TOTAL_COMPILED}/${TOTAL_METHODS} methods (skipped ${TOTAL_SKIPPED}), objects: main ${TOTAL_OBJ_BYTES} B + llvm sidecars ${TOTAL_LLVM_OBJ_BYTES} B, .text: main ${TOTAL_MAIN_TEXT_BYTES} B + llvm ${TOTAL_LLVM_TEXT_BYTES} B = ${TOTAL_TEXT_BYTES} B, AOT time: ${TOTAL_AOT_MS} ms, ILLink: ${ILLINK_MS} ms"
+    log "LLVM AOT: $LLVM_SIDECAR_COUNT module(s) via $LLVM_AOT_DIR/mono-aot-cross (${LLVM_AOT_LLVM_LINE:-LLVM: yes}, ${LLVM_AOT_LLC_VERSION:-?})"
+else
+    log "objects: $(find "$AOT_OBJ_DIR" -maxdepth 1 -type f -name '*.o' | wc -l | tr -d ' '), header: $AOT_DIR/mono_aot_modules.h"
+    log "compiled: ${TOTAL_COMPILED}/${TOTAL_METHODS} methods (skipped ${TOTAL_SKIPPED}), objects: ${TOTAL_OBJ_BYTES} B, .text: ${TOTAL_TEXT_BYTES} B, AOT time: ${TOTAL_AOT_MS} ms, ILLink: ${ILLINK_MS} ms"
+fi
 log "manifest: $AOT_DIR/aot-manifest.json"

@@ -523,3 +523,141 @@ Key URLs:
 - `src/terra/`, `src/mono-nx/`, `src/dotnet_runtime/`, `src/pixelomer-mono-nx/` — fetched raw sources/docs
 
 No game files, keys or binaries were added to the repository; only this document was created.
+
+---
+
+## 10. Implementation addendum — opt-in LLVM AOT path (2026-12-21)
+
+User decision: build time is not a concern; the GUI/CLI should offer a choice between **fast (standard AOT)** and
+**optimized (LLVM AOT)** builds. The opt-in LLVM path is implemented on branch **`work/llvm-aot`** (base `main` @
+`3e64662`) and verified end-to-end on a hello-size NRO; standard AOT remains the default and is unchanged
+(same commands, objects, manifest keys, ld script and logs apart from one informational `LLVM AOT: disabled` line).
+Scratch: `C:\Users\DreadLord\AppData\Local\Temp\opencode\llvm-aot\` (`work/`, `logs/`, `boot/`, `scripts/`).
+
+### 10.1 Files
+
+| File | Change |
+| --- | --- |
+| `scripts/fetch_llvm_aot.sh` (new) | Downloads the pinned terrabuilder-nx `toolchain-2026-11-01` bundle (287,313,340 B, SHA-256 `952ef74b0e346e635c10bf58dde64ab66235eeb78ce1dc670d06dfc749802a87`) into `<workdir>/.cache/llvm-aot/`, extracts only `toolchain/aot-compiler` + `toolchain/notices`, SHA-256-verifies the 5 files, runs `mono-aot-cross --version` (requires `LLVM: yes`) and installs `<workdir>/toolchain/llvm-aot-compiler/{mono-aot-cross,opt,llc,libc++.so.1,libc++abi.so.1,notices/,llvm-aot-compiler.json}`. Options `--archive`, `--check`, `--force`, `--dry-run`, `--out`, `--workdir`; nothing is committed to the repo |
+| `scripts/stage_aot.sh` | `--llvm` / `AOT_LLVM=1` (plus `--no-llvm`), `--llvm-aot-dir PATH` / `AOT_LLVM_DIR` (default `<workdir>/toolchain/llvm-aot-compiler`, then `/opt/llvm-aot-compiler`). Validates the 5-file component + `LLVM: yes` (exit 3 with fetch instructions when missing/incomplete/non-LLVM), runs `env LD_LIBRARY_PATH=<dir>… <dir>/mono-aot-cross --llvm --path=… --aot=<effective flags>,outfile=…,llvm-path=<dir>/,llvm-outfile=<module>-llvm.o.pending,temp-path=<aot>/tmp/llvm-<module>,tool-prefix=…` per module, requires both main + sidecar objects, validates the sidecar's single `mono_aot_module_*_info` against the log and `mono_aot_<prefix>jit_code_start` (`corlib` for CoreLib) in the main object, removes temp dirs after success, records per-module `llvmObject*`/`mainTextBytes`/`llvmTextBytes` and top-level `llvm` + `totals.llvm*` in `aot-manifest.json` (LLVM mode only) and `aot-llvm.tsv`; logs compile times and `.text` split |
+| `scripts/stage_link.sh` | Splits `obj/*.o` into main objects and `*-llvm.o` sidecars; reads the manifest's `"backend": "llvm"` marker and enforces a 1:1 sidecar/main mapping (missing sidecar, count mismatch, or stray sidecar in a non-LLVM manifest fail with exit 1 and a re-run message); passes the whole `obj/` directory to the Makefile; logs/records `llvm: {enabled, backend, sidecars, sidecarBytes}` in `link-manifest.json` (LLVM mode only) |
+| `src/native/Makefile`, `src/native/aot-method-tables-llvm.ld` (new) | When `AOT_OBJECTS` contains any `*-llvm.o`, concatenates `aot-method-tables.ld` + `aot-method-tables-llvm.ld` into `$(BUILD_DIR)/aot-method-tables.ld` and points the specs wrapper at it; the appended block puts `*-llvm.o(.data .data.*)` then `*-llvm.o(.rodata .rodata.*)` in `.mono_llvm_rodata :data` before `.data.rel.ro` (writable, PIE-relocatable; LLVM's `.rodata` holds absolute pointers). Non-LLVM links keep the original script byte-for-byte and add no section. `check-inputs` rejects an orphan sidecar |
+| `scripts/README.md`, `src/native/README.md`, `THIRD_PARTY_NOTICES.md` | Documented usage/manifest/ld-script behaviour; added the LLVM tools / dotnet-runtime fork notice row (LLVM Apache-2.0 WITH LLVM-exception; Mono MIT; component not vendored; notices copied next to tools) |
+
+### 10.2 Usage (inside the toolchain image; no image rebuild needed)
+
+```sh
+# once per workdir: fetch + verify the LLVM aot-compiler component (<workdir>/toolchain/llvm-aot-compiler)
+/repo/scripts/fetch_llvm_aot.sh --workdir /workdir
+# optional offline: --archive /path/to/terrabuilder-toolchain-2026-11-01.tar.xz
+
+# opt-in LLVM AOT stage (add --llvm to the normal stage_aot invocation; everything else unchanged)
+/repo/scripts/stage_aot.sh --workdir /workdir --llvm [--llvm-aot-dir PATH] [--dry-run]
+# env equivalent: AOT_LLVM=1 (AOT_LLVM_DIR for the component directory)
+
+# link as usual; stage_link.sh detects the LLVM manifest and links main + sidecar objects
+/repo/scripts/stage_link.sh --workdir /workdir --version <ver>
+```
+
+`fetch_llvm_aot.sh --check` verifies an existing installation or archive. The target runtime (`libmonosgen-2.0.a`),
+launcher, `mono_aot_modules.h`/registration and `stage_nsp.sh` need no changes.
+
+### 10.3 Smoke verification (hello.dll, 7 modules; toolchain image `stardewmapi-nx-toolchain:20260219-rel3`)
+
+Built `native/hello/App` (`net9.0`, hello.dll 5.5 KB) in the container, ran
+`stage_aot.sh --assemblies-dir … --assemblies hello.dll --aot-dir /scratch/work/build/aot-hello-{std,llvm}` in
+standard and `--llvm` modes (default flags `full,static,direct-icalls,direct-pinvoke` + all 7 trampoline pools),
+then `stage_link.sh` with `DEFAULT_ASSEMBLY=/hello.dll`, `LAUNCHER_LOG=sdmc:/switch/StardewMAPI-nx/hello-{std,llvm}.log`:
+
+| Step | Standard AOT | LLVM AOT (`--llvm`) |
+| --- | --- | --- |
+| AOT compiled methods | 32,841 / 33,287 (446 skipped) | 32,857 / 33,303 (446 skipped) |
+| Per-module `.text` (B) | CoreLib 14,762,048; Collections.Concurrent 972,888; Console 933,576; DiagnosticSource 1,324,560; Formatters 192; Runtime 32; hello 913,040 | CoreLib 13,215,888 (main 8,287,400 + llvm 4,928,488); Concurrent 764,188; Console 728,192; DiagnosticSource 1,066,816; Formatters 760; Runtime 608; hello 704,468 |
+| AOT `.text` total (B) | 18,906,336 | **16,480,920** (main 8,531,424 + LLVM 7,949,496; **−12.8 %**) |
+| Objects (B) | 66,771,056 | main 32,931,768 + 7 sidecars 38,717,320 = 71,649,088 on disk (sidecars are `.text.<method>`/`.rela.*` heavy; smaller in the ELF) |
+| AOT time (7 modules) | 18,692 ms (CoreLib 13,457 ms) | 171,870 ms (CoreLib 124,403 ms; hello 9,565 ms; ~9.2×) |
+| ELF size / `.text` | 94,798,264 B / 23,056,448 B | 84,503,480 B / **20,636,224 B (−10.5 %)** |
+| ELF extra section | — | `.mono_llvm_rodata` 0x4774b8 (4,681,400 B) in the RW `PT_LOAD` before `.data.rel.ro`; no RWX segment |
+| Undefined strong symbols / module symbols | 0 / 7 | 0 / 7 |
+| **NRO** | **68,273,556 B** SHA-256 `f3e74672f3b716b29caec4ebb3a8c2dd9a7b02bb6f81017a37b035b9cc92c9e5` | **61,965,732 B (−6,307,824 B, −9.24 %)** SHA-256 `35fd2548767272e79cc14bf9643f8db32c44c353c5d33ed03c9f538e59ddf29e` |
+
+**NeXium boot (patched dynarmic, fresh data root `llvm-aot\nexium-data`, debug log, 40 s harness):** both NROs print
+identically in the launcher log (`sdmc:/switch/StardewMAPI-nx/hello-{std,llvm}.log`) and as `OutputDebugString`:
+`stardewmapi-nx: registering AOT modules` → `Hello from StardewMAPI-nx Mono AOT!` → `HELLO_AOT_NX_MARKER` →
+`Are we on switch? True` → `Runtime: 9.0.3` → `Sum of squares 1..10 = 385` → `managed Main returned` →
+`Terminating application` → `mono_nx_jit_force_dispose finished`; no `Fatal`/`PANIC`/assert/`null-deref`/trampoline
+lines (logs: `llvm-aot\boot\nexium-hello-{std,llvm}.log`, `launcher-hello-{std,llvm}.log`). As with earlier hello
+runs, NeXium keeps the guest in the applet-exit loop and the harness stops its own PID after 40 s.
+Implementation notes: the LLVM NRO really executes LLVM-compiled code — method-table evidence on the objects:
+`hello.o` has 2,398 `R_AARCH64_CALL26` entries, 2,373 of them target symbols defined in `hello-llvm.o`
+(e.g. `hello_Program__Main__string__`); CoreLib 26,059 → 19,630 in `System.Private.CoreLib-llvm.o`; Console
+2,532 → 2,490; Concurrent 2,584 → 2,475; DiagnosticSource 3,734 → 3,446.
+
+Checks exercised: `fetch_llvm_aot.sh` cached-archive verify + extract + stamp JSON (`--check`, `--force`); `stage_aot.sh`
+standard and `--llvm` full runs, `--dry-run` / `AOT_LLVM=1` / `--llvm-aot-dir` paths; missing component exit 3
+(`LLVM AOT compiler component is missing or incomplete … missing: mono-aot-cross opt llc libc++.so.1 libc++abi.so.1`),
+wrong directory (SDK cross dir) exit 3, bad `AOT_LLVM=bogus` exit 1; `stage_link.sh` standard + LLVM links,
+missing sidecar exit 1 (`AOT object/sidecar count mismatch: 7 main object(s) vs 6 LLVM sidecar(s)`), stray sidecar
+in a standard AOT dir exit 1; standard manifest has no `llvm` key and no `aot-llvm.tsv`.
+
+### 10.4 Remaining risks / not yet verified
+
+1. **Full-game LLVM AOT not run yet** (coordinator / after the final-builds agent finishes; heavy: **[estimate]**
+   30–90 min with 3 parallel jobs for the 81-module set; CoreLib 36,582 methods and `Stardew Valley.dll` 46,470
+   methods dominate, measured throughput ~144–152 methods/s on 12–15k-method modules and ~47/s on terrabuilder's
+   Release CoreLib). The LLVM hello smoke is 33k methods total and took 172 s.
+2. **Runtime behaviour paths not exercised by hello**: managed exceptions/try-catch through LLVM EH frames
+   (`mono_aot_<Module>_eh_frame`, rel-3 runtime has `mono_unwind_decode_llvm_mono_fde`/`mono_llvm_*` helpers),
+   reflection-invoked methods, generic sharing/trampolines under load, SMAPI/mod paths, save/load XML. Only
+   `MONO_AOT_MODE_FULL` entry/exit and console/string/loop code ran natively.
+3. **Large-module ELF/object handling**: the hello smoke's CoreLib sidecar already has 37,740 ELF section
+   headers (hello 4,726; Console 4,954; Concurrent 4,929; earlier trials: System.Collections 20,549, SMAPI 24,600,
+   System.Private.Xml 28,913). The real trimmed CoreLib (36,582 methods vs hello's 21,845) and the Stardew modules
+   will have more and may cross 65,279 section headers (ELF extended section numbering, `e_shnum == 0`/`SHN_XINDEX`);
+   `stage_aot.sh` only uses `size -A`/`nm` on objects (both handle extended numbering) and the linked ELF merges
+   sections into a handful. A future `image_table` MVID parser should read the sidecar (not the main object).
+4. **Link budget / PIE**: `.mono_llvm_rodata` is writable data (4.68 MB for the 7-module hello; expected ~20–30 MB
+   for the full game), adding RW data content (not `.text`, so no CALL26 cost). LLVM `.text` savings should free
+   CALL26 headroom (earlier per-module measurements −15…−23 %), but the full-game `.mono_llvm_rodata` placement and
+   NRO size must be measured at link time.
+5. **Method count / skipped methods**: LLVM compiled slightly more methods than standard (e.g. SMAPI +26,
+   hello +16, CoreLib +2); skipped counts matched in hello (369 CoreLib, 77 DiagnosticSource). The 23 skipped
+   `Stardew Valley.dll` methods concern standard AOT; check LLVM's own skip list on the full game.
+6. **Licensing/provenance**: the shipped toolchain should either keep fetching the pinned bundle with the
+   installed `notices/` (external tool, not vendored; terrabuilder-nx repo has no LICENSE) or build the component
+   ourselves with the §3B clean-room recipe and pin the resulting hashes; `THIRD_PARTY_NOTICES.md` now lists the
+   component.
+7. **`stage_nsp.sh`/packaging**: untested with an LLVM AOT NRO (it packages the link `romfs/` + NRO; no
+   sidecar/object dependency expected).
+8. **NRO size / performance measurement on the full game** is the actual acceptance test for the "optimized"
+   build mode (save/load timing, fps, CALL26 headroom, NeXium 256 MiB cap).
+
+### 10.5 GUI / CLI integration plan (not implemented here; wiring later)
+
+- **CLI (`src/StardewMAPI.Nx.Cli`)**: add a build-optimization option (e.g. `--aot-mode fast|llvm` or
+  `--llvm-aot`) persisted in build settings/plan; in `BuildOrchestrator` (aot stage, ~line 479 `aotArgs`):
+  - when LLVM mode is selected, ensure the component exists first: run
+    `scripts/fetch_llvm_aot.sh --workdir <workdir>` in the toolchain container (idempotent; cached under
+    `<workdir>/.cache/llvm-aot` + `<workdir>/toolchain/llvm-aot-compiler`; `--archive`/mounted cache for offline),
+    then append `--llvm` to `aotArgs` (and optionally `--llvm-aot-dir` if a custom dir is used). The link stage
+    needs no extra flag (manifest detection).
+  - `StageScripts.cs` plan should include the fetch step (or a `llvm-fetch` pseudo-stage) before `aot` and the
+    `--llvm` argument when selected; `DoctorCommand`/`Preflight.cs` should check LLVM prerequisites only when
+    LLVM mode is requested (standard fast mode must not require the 141 MB component).
+- **GUI (`src/StardewMAPI.Nx.Gui.Core`)**: add an `AotMode`/`BuildOptimizationMode { Fast, Llvm }` setting in
+  `GuiSettings.cs`, expose it in `BuildArguments.cs` (maps to the CLI flag, with the same capability gate pattern
+  as `ModAotMode`/`SupportsFullModAot`), and probe CLI support in `CliDiscovery.cs` (e.g.
+  `SupportsLlvmAot = HasFlag(text, "--llvm-aot") || HasFlag(text, "--aot-mode")`). Two visible choices:
+  "Fast — standard AOT (shorter build)" (default) and "Optimized — LLVM AOT (longer build, faster and smaller
+  code)". The batch/PowerShell tool scripts (`tools/stardewmapi-nx.*`) just forward the flag.
+- **Plan/manifest surfacing**: `aot-manifest.json.llvm.enabled` / `compiler.*` can drive the GUI stage summary
+  and `doctor` output; `link-manifest.json.llvm` records linked sidecar counts.
+
+### 10.6 Suggested next experiment
+
+Full-game validation run (when the final-builds work settles):
+`fetch_llvm_aot.sh --workdir <workdir>` → `stage_aot.sh --workdir <workdir> --llvm --real-args` →
+`stage_link.sh` → inspect `.text`/CALL26 headroom/`.mono_llvm_rodata`/NRO size → NeXium boot to 60 Hz and hardware
+save/load + fps comparison against the standard NRO (archive the per-module `logs/*.log` `JIT/Generation/Assembly+Link`
+times and `aot-llvm.tsv` for the report). If build time needs trimming, a selective `--llvm-modules` list
+(top `.text` consumers) can be added on top of the current all-module `--llvm` switch.
