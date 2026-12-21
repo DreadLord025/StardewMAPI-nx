@@ -32,7 +32,7 @@
 #      romfs:/Content). GameRunner..ctor uses ROOT when the launcher sets
 #      STARDEWMAPI_NX_CONTENT_ROOT (NSP with Content in the Program NCA
 #      RomFS) and keeps "Content" otherwise (NRO/SD layout), and
-#      LocalizedContentManager.GetContentRoot() returns "/stardew/Content".
+#      LocalizedContentManager.GetContentRoot() returns "/switch/StardewMAPI-nx/Content".
 #      Off by default; recorded as contentRoot in patch.json.
 #
 #   2d. Optional zlib-compressed main save (--zlib-saves): enables the
@@ -129,7 +129,7 @@ Options:
                         omitted). Patches GameRunner..ctor to use ROOT when the
                         launcher sets STARDEWMAPI_NX_CONTENT_ROOT and "Content"
                         otherwise (NRO/SD layout), and GetContentRoot() to
-                        return /stardew/Content. Off when the flag is omitted;
+                        return /switch/StardewMAPI-nx/Content. Off when the flag is omitted;
                         recorded as contentRoot in patch.json.
   --zlib-saves          Enable the GamePatcher compress-saves-zlib pass:
                         StardewValley.SaveGame.getSaveEnumerator() writes the
@@ -944,7 +944,7 @@ log "Writing $SUMMARY_PATH"
     printf '    "When the mgruntime MonoGame.Framework.dll is swapped in, native-stubs-policy.json lists mgruntime as a real library so its 172 P/Invokes resolve against libmgruntime.a instead of being stubbed.",\n'
     printf '    "If monogame.mode is skipped the game desktop MonoGame.Framework.dll is kept; pass --monogame-dll with the mgruntime 3.8.6.1 Native build for the Switch link.",\n'
     printf '    "When --content-readers is set, GamePatcher runs the register-baked-content-readers pass (Game1::.ctor calls ContentReaderRegistration.Register()) and ContentReaders.dll is added to the patched managed set for the AOT stage.",\n'
-    printf '    "When --content-root is set, GamePatcher runs the nsp-content-root pass: GameRunner..ctor uses the chosen root when STARDEWMAPI_NX_CONTENT_ROOT is set (NSP RomFS Content) and keeps \\"Content\\" otherwise (NRO/SD layout); LocalizedContentManager.GetContentRoot() returns /stardew/Content (SD mirror of ContentHashes.json).",\n'
+    printf '    "When --content-root is set, GamePatcher runs the nsp-content-root pass: GameRunner..ctor uses the chosen root when STARDEWMAPI_NX_CONTENT_ROOT is set (NSP RomFS Content) and keeps \\"Content\\" otherwise (NRO/SD layout); LocalizedContentManager.GetContentRoot() returns /switch/StardewMAPI-nx/Content (SD mirror of ContentHashes.json).",\n'
     printf '    "When --zlib-saves is set, GamePatcher runs the compress-saves-zlib pass: StardewValley.SaveGame.getSaveEnumerator() writes the main save file as a zlib stream (Ionic.Zlib.ZlibStream.CompressBuffer, first byte 0x78, ~30x smaller) like the official Switch save; SaveGameInfo stays plain XML and SaveGame.TryReadSaveFile auto-detects zlib on load. Off by default until a hardware save+reload round-trip passes.",\n'
     printf '    "The compress-saves-zlib pass (zlibSaves.mode) is opt-in until hardware-verified; enable it with --zlib-saves once a save+reload round-trip on device has passed."\n'
     printf '  ]\n'

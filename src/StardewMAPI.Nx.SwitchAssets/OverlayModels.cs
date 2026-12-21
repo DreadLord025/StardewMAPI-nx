@@ -53,7 +53,7 @@ public sealed record OverlaySelection
 
 /// <summary>One file in an overlay manifest.</summary>
 /// <param name="RelativePath">Path relative to the Switch Content directory, using forward slashes.</param>
-/// <param name="TargetPath">Path relative to the output payload root (always <c>stardew/Content/...</c>).</param>
+/// <param name="TargetPath">Path relative to the output payload root (always <c>switch/StardewMAPI-nx/Content/...</c>).</param>
 /// <param name="SizeBytes">File size in bytes.</param>
 /// <param name="Sha256">Lowercase SHA-256 of the source file.</param>
 /// <param name="Reasons">Why the file was selected (heuristic reasons and/or <c>explicit</c>).</param>
@@ -76,7 +76,7 @@ public sealed record OverlayManifest
     /// <summary>Absolute path of the extracted Switch Content directory files are copied from.</summary>
     public required string SourceContentDirectory { get; init; }
 
-    /// <summary>Payload-relative overlay directory (<c>stardew/Content</c>).</summary>
+    /// <summary>Payload-relative overlay directory (<c>switch/StardewMAPI-nx/Content</c>).</summary>
     public required string OverlayDirectory { get; init; }
 
     /// <summary>Selected files, sorted by relative path.</summary>
@@ -91,7 +91,7 @@ public sealed record OverlayManifest
 
 /// <summary>Result of materializing an overlay into a payload output directory.</summary>
 /// <param name="OutputDirectory">Absolute output directory that was written.</param>
-/// <param name="ContentDirectory">Absolute overlay Content directory (<c>stardew/Content</c>).</param>
+/// <param name="ContentDirectory">Absolute overlay Content directory (<c>switch/StardewMAPI-nx/Content</c>).</param>
 /// <param name="ManifestPath">Absolute path of the written <c>overlay-manifest.json</c>.</param>
 /// <param name="CopiedFileCount">Number of files copied.</param>
 /// <param name="CopiedBytes">Total size in bytes of copied files.</param>

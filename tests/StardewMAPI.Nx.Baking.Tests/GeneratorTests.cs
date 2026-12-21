@@ -41,7 +41,7 @@ public sealed class GeneratorTests
         Assert.Equal("FixtureModZulu.dll", zulu.EntryDll);
         Assert.NotNull(zulu.Hash);
         Assert.Matches("^[0-9a-f]{64}$", zulu.Hash);
-        Assert.Equal("/stardew/Mods/Zulu Core", zulu.HostDirectory);
+        Assert.Equal("/switch/StardewMAPI-nx/Mods/Zulu Core", zulu.HostDirectory);
         Assert.Null(zulu.ContentPackFor);
         Assert.Equal("2.1.0", zulu.Version);
 
@@ -49,7 +49,7 @@ public sealed class GeneratorTests
         Assert.Equal("FixtureModAlpha.ModEntry", alpha.EntryType);
         Assert.Equal("FixtureModAlpha", alpha.AssemblyName);
         Assert.Equal("FixtureModAlpha.dll", alpha.EntryDll);
-        Assert.Equal("/stardew/Mods/Alpha Mod", alpha.HostDirectory);
+        Assert.Equal("/switch/StardewMAPI-nx/Mods/Alpha Mod", alpha.HostDirectory);
 
         BakedCatalogModRecord pack = manifest.Mods.Single(mod => mod.UniqueID == "b.pack");
         Assert.True(pack.IsContentPack);
@@ -58,7 +58,7 @@ public sealed class GeneratorTests
         Assert.Null(pack.EntryDll);
         Assert.Null(pack.Hash);
         Assert.Equal("z.core", pack.ContentPackFor);
-        Assert.Equal("/stardew/Mods/Pack", pack.HostDirectory);
+        Assert.Equal("/switch/StardewMAPI-nx/Mods/Pack", pack.HostDirectory);
 
         List<string> order = manifest.Mods.Select(mod => mod.UniqueID).ToList();
         Assert.True(order.IndexOf("z.core") < order.IndexOf("a.alpha"), "Dependency z.core must precede a.alpha.");
@@ -75,7 +75,7 @@ public sealed class GeneratorTests
         Assert.Contains("typeof(global::FixtureModZulu.ModEntry)", source);
         Assert.Equal(2, CountOccurrences(source, "typeof(global::"));
         Assert.Contains("ModType: null", source);
-        Assert.Contains("DirectoryPath: \"/stardew/Mods/Alpha Mod\"", source);
+        Assert.Contains("DirectoryPath: \"/switch/StardewMAPI-nx/Mods/Alpha Mod\"", source);
         Assert.Contains("contentPackFor: new global::StardewModdingAPI.Toolkit.Serialization.Models.ManifestContentPackFor(", source);
         Assert.Contains("uniqueId: \"z.core\"", source);
         Assert.Contains("minimumVersion: new global::StardewModdingAPI.SemanticVersion(\"2.0.0\")", source);
@@ -316,7 +316,7 @@ public sealed class GeneratorTests
         Assert.True(result.Success, string.Join("\n", result.Diagnostics));
         string[] hostDirectories = result.Manifest!.Mods.Select(mod => mod.HostDirectory).ToArray();
         Assert.Equal(2, hostDirectories.Distinct(StringComparer.OrdinalIgnoreCase).Count());
-        Assert.All(hostDirectories, directory => Assert.StartsWith("/stardew/Mods/", directory));
+        Assert.All(hostDirectories, directory => Assert.StartsWith("/switch/StardewMAPI-nx/Mods/", directory));
         Assert.Contains(result.Diagnostics, diagnostic => diagnostic.Code == "HOST_DIRECTORY_COLLISION" && diagnostic.Severity == BakingSeverity.Warning);
         Assert.Equal(["z.core", "a.alpha"], result.Manifest.Mods.Select(mod => mod.UniqueID).ToArray());
     }

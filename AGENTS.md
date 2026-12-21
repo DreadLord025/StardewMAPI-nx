@@ -13,4 +13,10 @@ Project constraints:
 - Shared working tree: stage/commit explicit paths only; in-progress agents' files may transiently break builds.
 - Hardware tests run on real Switch V2 (Mariko, UltraNX/DBI MTP/hbmenu) and NeXium emulator on Windows;
   clean SD test artifacts after each run.
+- **SD data layout (user rule, 2026-12-21):** all runtime data on the Switch SD card lives under
+  `/switch/StardewMAPI-nx/` (`sdmc:/switch/StardewMAPI-nx/`): `home/` (saves, config, ErrorLogs), `logs/`,
+  `tmp/`, `Content/ContentHashes.json` (manifest mirror), `Mods/`, `smapi-internal/`, `official-save-data/`,
+  `saves-import/`, alongside the NRO/NSP (`sdmc:/switch/StardewMAPI-nx.nro`). Never scatter data under
+  `sdmc:/stardew/`. The native launcher, `SwitchHostPaths`, Baking, Packaging, GamePatcher
+  (`SdContentRoot`), CLI, stage scripts and tests must all use the `/switch/StardewMAPI-nx` root.
 - Plan: `docs/plans/2026-12-19-initial-plan.md`; research/evidence: `docs/research/*.md`.

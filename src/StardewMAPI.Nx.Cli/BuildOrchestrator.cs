@@ -138,7 +138,7 @@ internal static class BuildOrchestrator
 
     public const string DefaultGameAssembly = "/Stardew Valley.dll";
 
-    public const string LauncherLogPath = "sdmc:/stardew/logs/launcher.log";
+    public const string LauncherLogPath = "sdmc:/switch/StardewMAPI-nx/logs/launcher.log";
 
     private const string GeneratedContentReadersFileName = "ContentReaders.dll";
 
@@ -551,7 +551,7 @@ internal static class BuildOrchestrator
             if (contentRoot is null)
             {
                 warnings.Add(
-                    "[NSP_CONTENT_ROOT_DISABLED] The NSP embeds Content at romfs:/Content but --no-content-root disables stage_patch.sh --content-root; unless the linked ELF already carries the GamePatcher nsp-content-root pass the game will still read Content from SD (/stardew/Content).");
+                    "[NSP_CONTENT_ROOT_DISABLED] The NSP embeds Content at romfs:/Content but --no-content-root disables stage_patch.sh --content-root; unless the linked ELF already carries the GamePatcher nsp-content-root pass the game will still read Content from SD (/switch/StardewMAPI-nx/Content).");
             }
             else if (!string.Equals(NspSupport.ContentRootMode(contentRoot), "romfs", StringComparison.Ordinal))
             {
@@ -1512,7 +1512,7 @@ internal static class BuildOrchestrator
             ("nro", Path.Combine(state.Layout.LinkDir, "StardewMAPI-nx.nro")),
             ("package-manifest", Path.Combine(outputDir, "package-manifest.json")),
             ("sdcard-nro", Path.Combine(outputDir, "sdcard", "switch", "StardewMAPI-nx.nro")),
-            ("sdcard-version", Path.Combine(outputDir, "sdcard", "stardew", "version.json")),
+            ("sdcard-version", Path.Combine(outputDir, "sdcard", "switch", "StardewMAPI-nx", "version.json")),
         };
         var safeVersion = NspSupport.SafeVersion(state.Version);
         candidates.Add(("nsp", Path.Combine(outputDir, $"StardewMAPI-nx-{safeVersion}.nsp")));

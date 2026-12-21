@@ -1,6 +1,6 @@
 namespace StardewMAPI.Nx.Packaging;
 
-/// <summary>Version metadata emitted as <c>stardew/version.json</c>.</summary>
+/// <summary>Version metadata emitted as <c>switch/StardewMAPI-nx/version.json</c>.</summary>
 public sealed record VersionMetadata
 {
     /// <summary>Version of the StardewMAPI-nx tooling.</summary>

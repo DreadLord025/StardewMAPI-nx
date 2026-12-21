@@ -93,11 +93,11 @@ public sealed class CliAppTests
             Assert.That(stdout, Does.Contain("Mode: SwitchAssetsOnly"));
             Assert.That(stdout, Does.Contain("Overlay: copied 2 file(s)"));
 
-            string cursorsPath = Path.Combine(output, "stardew", "Content", "LooseSprites", "Cursors.xnb");
-            string glyphsPath = Path.Combine(output, "stardew", "Content", "LooseSprites", "ControllerGlyphs.xnb");
+            string cursorsPath = Path.Combine(output, "switch", "StardewMAPI-nx", "Content", "LooseSprites", "Cursors.xnb");
+            string glyphsPath = Path.Combine(output, "switch", "StardewMAPI-nx", "Content", "LooseSprites", "ControllerGlyphs.xnb");
             Assert.That(File.ReadAllText(cursorsPath), Is.EqualTo("switch-cursor"));
             Assert.That(File.ReadAllText(glyphsPath), Is.EqualTo("glyphs-bytes"));
-            Assert.That(File.Exists(Path.Combine(output, "stardew", "Content", "Data", "Other.xnb")), Is.False);
+            Assert.That(File.Exists(Path.Combine(output, "switch", "StardewMAPI-nx", "Content", "Data", "Other.xnb")), Is.False);
 
             string manifestPath = Path.Combine(output, "overlay-manifest.json");
             Assert.That(File.Exists(manifestPath), Is.True);
@@ -121,9 +121,9 @@ public sealed class CliAppTests
             Assert.That(exitCode, Is.EqualTo(0), stderr);
             Assert.That(stdout, Does.Contain("Mode: AllSwitchOverrides"));
             Assert.That(stdout, Does.Contain("Overlay: copied 3 file(s)"));
-            Assert.That(File.ReadAllText(Path.Combine(output, "stardew", "Content", "Data", "Other.xnb")),
+            Assert.That(File.ReadAllText(Path.Combine(output, "switch", "StardewMAPI-nx", "Content", "Data", "Other.xnb")),
                 Is.EqualTo("other-switch"));
-            Assert.That(File.Exists(Path.Combine(output, "stardew", "Content", "Data", "Objects.xnb")), Is.False,
+            Assert.That(File.Exists(Path.Combine(output, "switch", "StardewMAPI-nx", "Content", "Data", "Objects.xnb")), Is.False,
                 "Identical files are not copied in AllSwitchOverrides mode.");
         }
     }
@@ -148,9 +148,9 @@ public sealed class CliAppTests
             Assert.That(exitCode, Is.EqualTo(0), stderr);
             Assert.That(stdout, Does.Contain("Mode: ExplicitList"));
             Assert.That(stdout, Does.Contain("Overlay: copied 1 file(s)"));
-            Assert.That(File.ReadAllText(Path.Combine(output, "stardew", "Content", "Data", "Other.xnb")),
+            Assert.That(File.ReadAllText(Path.Combine(output, "switch", "StardewMAPI-nx", "Content", "Data", "Other.xnb")),
                 Is.EqualTo("other-switch"));
-            Assert.That(File.Exists(Path.Combine(output, "stardew", "Content", "LooseSprites", "Cursors.xnb")), Is.False);
+            Assert.That(File.Exists(Path.Combine(output, "switch", "StardewMAPI-nx", "Content", "LooseSprites", "Cursors.xnb")), Is.False);
         }
     }
 

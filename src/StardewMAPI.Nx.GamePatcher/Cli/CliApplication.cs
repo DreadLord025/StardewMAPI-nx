@@ -714,7 +714,7 @@ public static class CliApplication
         writer.WriteLine("          default when this option is supplied) and adds a ContentReaders assembly reference/call to Game1..ctor.");
         writer.WriteLine("          --content-root [<root>] enables the nsp-content-root pass (selected by default when supplied; root");
         writer.WriteLine("          defaults to romfs:/Content): GameRunner..ctor uses the root when STARDEWMAPI_NX_CONTENT_ROOT is set");
-        writer.WriteLine("          and keeps Content on SD otherwise; LocalizedContentManager.GetContentRoot() returns /stardew/Content.");
+        writer.WriteLine("          and keeps Content on SD otherwise; LocalizedContentManager.GetContentRoot() returns /switch/StardewMAPI-nx/Content.");
         writer.WriteLine("          --mod-content-images <StardewMAPI.Nx.ModContent.dll> enables the use-managed-mod-content-images pass");
         writer.WriteLine("          (target StardewModdingAPI; selected by default when this option is supplied) and rewrites");
         writer.WriteLine("          ModContentManager.LoadRawImageData to decode PNG mod content with the managed helper instead of SkiaSharp.");

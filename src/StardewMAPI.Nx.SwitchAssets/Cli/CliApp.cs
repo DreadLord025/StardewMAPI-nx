@@ -576,7 +576,7 @@ public static class CliApp
         writer.WriteLine("  --mode SwitchAssetsOnly    Changed/added switch-specific candidates only (default)");
         writer.WriteLine("  --mode AllSwitchOverrides  Every added or differing Switch file");
         writer.WriteLine("  --mode ExplicitList        Only files named by one or more --explicit <relative-path>");
-        writer.WriteLine("  --output <dir>             Copies files to <dir>/stardew/Content/... and writes <dir>/overlay-manifest.json");
+        writer.WriteLine("  --output <dir>             Copies files to <dir>/switch/StardewMAPI-nx/Content/... and writes <dir>/overlay-manifest.json");
         writer.WriteLine("  --ignore-locales           Exclude locale variants during the diff");
     }
 

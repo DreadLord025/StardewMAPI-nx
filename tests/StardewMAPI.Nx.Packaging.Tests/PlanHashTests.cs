@@ -35,7 +35,7 @@ public sealed class PlanHashTests
                 Description = "Copy content.",
                 Status = BuildStageStatus.Done,
                 Inputs = ["C:/Games/Stardew Valley/Content"],
-                Outputs = ["stardew/Content"],
+                Outputs = ["switch/StardewMAPI-nx/Content"],
             },
         ],
         Warnings = [],

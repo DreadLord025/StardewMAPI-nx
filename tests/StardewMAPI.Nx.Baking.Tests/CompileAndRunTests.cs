@@ -73,7 +73,7 @@ public sealed class CompileAndRunTests
 
         BakedModEntry alpha = catalog.Mods.Single(entry => entry.UniqueId == "a.alpha");
         Assert.False(alpha.IsContentPack);
-        Assert.Equal("/stardew/Mods/Alpha Mod", alpha.DirectoryPath);
+        Assert.Equal("/switch/StardewMAPI-nx/Mods/Alpha Mod", alpha.DirectoryPath);
         Assert.NotNull(alpha.ModType);
         Assert.Equal("FixtureModAlpha.ModEntry", alpha.ModType!.FullName);
         Assert.Equal("FixtureModAlpha", alpha.ModType.Assembly.GetName().Name);
@@ -90,7 +90,7 @@ public sealed class CompileAndRunTests
         BakedModEntry pack = catalog.Mods.Single(entry => entry.UniqueId == "b.pack");
         Assert.True(pack.IsContentPack);
         Assert.Null(pack.ModType);
-        Assert.Equal("/stardew/Mods/Pack", pack.DirectoryPath);
+        Assert.Equal("/switch/StardewMAPI-nx/Mods/Pack", pack.DirectoryPath);
         Assert.Null(pack.Manifest.EntryDll);
         Assert.NotNull(pack.Manifest.ContentPackFor);
         Assert.Equal("z.core", pack.Manifest.ContentPackFor!.UniqueID);

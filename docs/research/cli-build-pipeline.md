@@ -1,9 +1,14 @@
 # CLI build pipeline (`stardewmapi-nx build`) and SD mod/SMAPI staging
 
+> **SD root update (2026-12-21, `work/sd-data-root`):** all SD runtime paths moved from `sdmc:/stardew/...`
+> to `sdmc:/switch/StardewMAPI-nx/...` (POSIX `/switch/StardewMAPI-nx/...`), next to the NRO/NSP. Paths below
+> were mechanically updated; earlier run logs and code excerpts that still show `sdmc/stardew/...` host mount
+> paths or `stardew/...` payload-relative paths refer to the previous layout.
+
 **Status (2026-12-21).** `stardewmapi-nx build` is now a real orchestrator for the canonical
 `scripts/stage_*.sh` pipeline (`prepare → patch → [bake] → aot → link → package`, plus an optional
 `nsp` stage with `--nsp`); `plan` and `build --dry-run` stay read-only. `scripts/stage_package.sh` stages
-the baked-mod SD payload (`stardew/smapi-internal/`, data-only `stardew/Mods/<folder>/`,
+the baked-mod SD payload (`switch/StardewMAPI-nx/smapi-internal/`, data-only `switch/StardewMAPI-nx/Mods/<folder>/`,
 `mods-builtin.json` derived from `bake.json`, updated `version.json`/`package-manifest.json`).
 The standalone `stardewmapi-nx nsp` command, `build --nsp`, `doctor` NSP checks and the built-in
 NSP zip are described in §6 (2026-12-21).
@@ -213,15 +218,15 @@ data-only mod folders). Existing `--user-mods` keeps the raw copy (including DLL
 ```text
 <out>/sdcard/
   switch/StardewMAPI-nx.nro
-  stardew/Content/...                prepared Content + overlays
-  stardew/smapi-internal/...         <bake>/smapi-internal (config.json, metadata.json,
+  switch/StardewMAPI-nx/Content/...                prepared Content + overlays
+  switch/StardewMAPI-nx/smapi-internal/...         <bake>/smapi-internal (config.json, metadata.json,
                                      blacklist.json, i18n/*.json) — host InternalFilesPath
-  stardew/Mods/<folder>/...          mod DATA only: manifest.json, assets/, i18n/, content,
+  switch/StardewMAPI-nx/Mods/<folder>/...          mod DATA only: manifest.json, assets/, i18n/, content,
                                      config/data; compiled *.dll and *.pdb are excluded because
                                      the mod assemblies are AOT-compiled into the NRO RomFS
-                                     (BakedModEntry.DirectoryPath = sdmc:/stardew/Mods/<folder>)
-  stardew/mods-builtin.json          overlay manifest if supplied, else generated from bake.json
-  stardew/version.json               + modStaging, builtinMods.source, smapiInternal,
+                                     (BakedModEntry.DirectoryPath = sdmc:/switch/StardewMAPI-nx/Mods/<folder>)
+  switch/StardewMAPI-nx/mods-builtin.json          overlay manifest if supplied, else generated from bake.json
+  switch/StardewMAPI-nx/version.json               + modStaging, builtinMods.source, smapiInternal,
                                        bakeManifestSha256, baked-layout note
   package-manifest.json              same additions + zip
 ```
@@ -253,7 +258,7 @@ All commands run on the Windows host (DevKitPro MSYS2 bash on `PATH`) on 2026-12
 | `bash -n scripts/*.sh` | clean |
 | Real `build --dry-run --json -` with the Steam game dir (default options) | exit 0; 6 planned stages; discovered `GamePatcher`/`Patcher`/`NativeStubs` CLI DLLs, compat MonoGame DLL and ContentReaders CLI command; `aot`/`link` wrapped in `docker run … stardewmapi-nx-toolchain:20260219-rel3 /bin/bash /repo/scripts/stage_*.sh` with `/workdir` paths; no output/work dirs created |
 | Real `build --from-stage package --workdir <minimal> --output <out> --version 0.1.0-cli-e2e` (runs the real `stage_package.sh`) | exit 0 in 7.1 s; `build-manifest.json` + `build-plan.json`; 5 artifacts with hashes; `package` stage completed, earlier stages skipped by `--from-stage`; NRO/version JSON valid |
-| Real `stage_package.sh` with real `smapi-boot/work/build/bake` (19 `smapi-internal` files/113,480 B, real NPCMapLocations 3.5.2 mod data, real `bake.json`) + real `bringup-v5` NRO (`234,897,104 B`, SHA-256 `18d79caa27c44f4f17c63bdea2faa7b7fb1fe938142fdbdbb1e2252b1d9ed8cd`) | exit 0 in 12.5 s; `stardew/smapi-internal/` 19 files; `stardew/Mods/NPCMapLocations/{manifest.json,assets/*,i18n/*}` (no DLLs); `mods-builtin.json` `status: baked`, `Bouhm.NPCMapLocations` → `sdmc:/stardew/Mods/NPCMapLocations`; `version.json`/`package-manifest.json` valid JSON with `modStaging: baked-data-only`, `smapiInternal`, `bakeManifestSha256 3c760418…`; NRO sha matches |
+| Real `stage_package.sh` with real `smapi-boot/work/build/bake` (19 `smapi-internal` files/113,480 B, real NPCMapLocations 3.5.2 mod data, real `bake.json`) + real `bringup-v5` NRO (`234,897,104 B`, SHA-256 `18d79caa27c44f4f17c63bdea2faa7b7fb1fe938142fdbdbb1e2252b1d9ed8cd`) | exit 0 in 12.5 s; `switch/StardewMAPI-nx/smapi-internal/` 19 files; `switch/StardewMAPI-nx/Mods/NPCMapLocations/{manifest.json,assets/*,i18n/*}` (no DLLs); `mods-builtin.json` `status: baked`, `Bouhm.NPCMapLocations` → `sdmc:/switch/StardewMAPI-nx/Mods/NPCMapLocations`; `version.json`/`package-manifest.json` valid JSON with `modStaging: baked-data-only`, `smapiInternal`, `bakeManifestSha256 3c760418…`; NRO sha matches |
 | Minimal fixture `stage_package.sh` (baked: 2 mod folders, 2 smapi-internal files; vanilla: same without bake; baked `--mods-dir` override) | all exit 0; baked staged 0 `*.dll`/`*.pdb` under `Mods`, vanilla kept `NPCMapLocations.dll`, placeholder vs `bake.json` builtin manifest, JSON validated (`JSON OK`) |
 
 Not run on hardware/SD; no MTP access.
@@ -441,7 +446,7 @@ and warns when Content is embedded but `patch.json` `contentRoot.mode != "romfs"
 **An NSP with embedded Content needs the `nsp-content-root` pass**: the launcher sets
 `STARDEWMAPI_NX_CONTENT_ROOT=romfs:/Content` and the patched `GameRunner..ctor` reads that root
 (falling back to `"Content"` on NRO/SD builds) while `LocalizedContentManager.GetContentRoot()`
-returns `/stardew/Content` for the SD `ContentHashes.json` mirror. A plain NRO/SD build must not
+returns `/switch/StardewMAPI-nx/Content` for the SD `ContentHashes.json` mirror. A plain NRO/SD build must not
 enable it.
 
 **CLI options** (`build` and `plan`):

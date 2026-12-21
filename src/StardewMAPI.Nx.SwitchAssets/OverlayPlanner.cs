@@ -4,12 +4,12 @@ namespace StardewMAPI.Nx.SwitchAssets;
 
 /// <summary>
 /// Creates an overlay plan from a diff report and copies the selected Switch files into
-/// <c>&lt;output&gt;/stardew/Content/...</c>, writing <c>overlay-manifest.json</c>.
+/// <c>&lt;output&gt;/switch/StardewMAPI-nx/Content/...</c>, writing <c>overlay-manifest.json</c>.
 /// </summary>
 public static class OverlayPlanner
 {
     /// <summary>Payload-relative directory that receives the selected files.</summary>
-    public const string OverlayDirectoryName = "stardew/Content";
+    public const string OverlayDirectoryName = "switch/StardewMAPI-nx/Content";
 
     /// <summary>Name of the manifest written to the output directory root.</summary>
     public const string ManifestFileName = "overlay-manifest.json";
@@ -176,7 +176,7 @@ public static class OverlayPlanner
 
     /// <summary>
     /// Copies every file in the manifest from its Switch Content source into
-    /// <c>&lt;output&gt;/stardew/Content/...</c> and writes <c>overlay-manifest.json</c>
+    /// <c>&lt;output&gt;/switch/StardewMAPI-nx/Content/...</c> and writes <c>overlay-manifest.json</c>
     /// into the output directory root.
     /// </summary>
     public static OverlayCopyResult CopyToPayload(OverlayManifest manifest, string outputDirectory)

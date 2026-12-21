@@ -58,7 +58,7 @@ public static class GamePatchCatalog
     public const string NspContentRootEnvVar = "STARDEWMAPI_NX_CONTENT_ROOT";
 
     /// <summary>SD-card content root returned by the patched <c>LocalizedContentManager.GetContentRoot()</c> (the launcher mirrors <c>ContentHashes.json</c> there).</summary>
-    public const string SdContentRoot = "/stardew/Content";
+    public const string SdContentRoot = "/switch/StardewMAPI-nx/Content";
 
     /// <summary>Simple name of the no-JIT SMAPI engine assembly targeted by <see cref="UseManagedModContentImagesId"/>.</summary>
     public const string StardewModdingApiAssemblyName = "StardewModdingAPI";

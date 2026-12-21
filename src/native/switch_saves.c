@@ -3,7 +3,8 @@
  * save data into the desktop-layout saves folder used by this build.
  *
  * Runs in the native launcher after application_initialize() (so io_debugf()
- * reaches sdmc:/stardew/logs/launcher.log) and before mono_jit_init().
+ * reaches sdmc:/switch/StardewMAPI-nx/logs/launcher.log) and before
+ * mono_jit_init().
  *
  * Source: the console save data of the official title, enumerated through
  * fsp-srv (fsOpenSaveDataInfoReader + fsSaveDataInfoReaderRead), opened
@@ -12,12 +13,15 @@
  * The official save data filesystem is only ever read, never written or
  * committed.
  *
- * Destination: a raw mirror copy at sdmc:/stardew/official-save-data/ plus,
- * for every directory in the mirror (or in the SD fallback import folder
+ * Destination: a raw mirror copy at sdmc:/switch/StardewMAPI-nx/official-save-data/
+ * plus, for every directory in the mirror (or in the SD fallback import folder
  * sdmc:/switch/StardewMAPI-nx/saves-import/) that contains a SaveGameInfo
- * file, a copy under sdmc:/stardew/home/.config/StardewValley/Saves/<name>/
- * (the directory the desktop code resolves from HOME=/stardew/home,
- * XDG_CONFIG_HOME=/stardew/home/.config via Program.GetSavesFolder()).
+ * file, a copy under
+ * sdmc:/switch/StardewMAPI-nx/home/.config/StardewValley/Saves/<name>/
+ * (the directory the desktop code resolves from
+ * HOME=/switch/StardewMAPI-nx/home,
+ * XDG_CONFIG_HOME=/switch/StardewMAPI-nx/home/.config via
+ * Program.GetSavesFolder()).
  * The console layout (save:/Saves/<farm>_<id>/..., save:/<farm>_<id>/... or
  * save:/SaveGameInfo + save:/<farm>_<id>) is detected by content, not assumed.
  * Hardware run 3 showed the layout save:/<farm>_<id>/{SaveGameInfo,<farm>_<id>}
@@ -50,13 +54,15 @@
 
 #include "switch_saves.h"
 
-#define SD_HOME_DIR       "sdmc:/stardew/home"
+/* All runtime data lives under one SD folder: sdmc:/switch/StardewMAPI-nx. */
+#define SD_ROOT_DIR       "sdmc:/switch/StardewMAPI-nx"
+#define SD_HOME_DIR       SD_ROOT_DIR "/home"
 #define SD_CONFIG_DIR     SD_HOME_DIR "/.config"
 #define SD_APP_DIR        SD_CONFIG_DIR "/StardewValley"
 #define SD_SAVES_DIR      SD_APP_DIR "/Saves"
-#define SD_STAGING_ROOT   "sdmc:/stardew"
+#define SD_STAGING_ROOT   SD_ROOT_DIR
 #define SD_MIRROR_DIR     SD_STAGING_ROOT "/official-save-data"
-#define SD_IMPORT_DIR     "sdmc:/switch/StardewMAPI-nx/saves-import"
+#define SD_IMPORT_DIR     SD_ROOT_DIR "/saves-import"
 #define SRC_DEVICE        "stardofficial"
 
 #define SAVE_NAME_MAX     256
@@ -722,8 +728,9 @@ void switch_saves_import(void)
 {
     io_debugf("switch-saves: start");
 
-    /* Parent first: SD_STAGING_ROOT is sdmc:/stardew (normally already created
-     * by launcher_ensure_sdmc_log_dirs()); the config tree hangs off it. */
+    /* Parent first: SD_STAGING_ROOT is sdmc:/switch/StardewMAPI-nx (normally
+     * already created by launcher_ensure_sdmc_log_dirs()); the config tree
+     * hangs off it. */
     save_ensure_dir(SD_STAGING_ROOT);
     save_ensure_dir(SD_HOME_DIR);
     save_ensure_dir(SD_CONFIG_DIR);

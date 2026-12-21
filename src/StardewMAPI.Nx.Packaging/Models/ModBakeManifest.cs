@@ -1,6 +1,6 @@
 namespace StardewMAPI.Nx.Packaging;
 
-/// <summary>Manifest of mods baked into the NRO, emitted as <c>stardew/mods-builtin.json</c>.</summary>
+/// <summary>Manifest of mods baked into the NRO, emitted as <c>switch/StardewMAPI-nx/mods-builtin.json</c>.</summary>
 public sealed record ModBakeManifest
 {
     /// <summary>Manifest schema version.</summary>

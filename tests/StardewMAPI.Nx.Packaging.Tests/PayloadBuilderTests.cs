@@ -78,15 +78,15 @@ public sealed class PayloadBuilderTests
         var expected = new[]
         {
             "BUILD-REPORT.md",
-            "stardew/Content/Data/Objects.json",
-            "stardew/Content/Maps/Farm.tmx",
-            "stardew/Content/nested/deep/Readme.txt",
-            "stardew/mods-builtin.json",
-            "stardew/overlay/glyphs/button-a.png",
-            "stardew/overlay/ui/strings.txt",
-            "stardew/saves/.keep",
-            "stardew/version.json",
             "switch/StardewMAPI-nx.nro",
+            "switch/StardewMAPI-nx/Content/Data/Objects.json",
+            "switch/StardewMAPI-nx/Content/Maps/Farm.tmx",
+            "switch/StardewMAPI-nx/Content/nested/deep/Readme.txt",
+            "switch/StardewMAPI-nx/mods-builtin.json",
+            "switch/StardewMAPI-nx/overlay/glyphs/button-a.png",
+            "switch/StardewMAPI-nx/overlay/ui/strings.txt",
+            "switch/StardewMAPI-nx/saves/.keep",
+            "switch/StardewMAPI-nx/version.json",
         };
 
         Assert.Equal(expected, result.Files.Select(file => file.RelativePath).ToArray());
@@ -181,23 +181,23 @@ public sealed class PayloadBuilderTests
         // Content copied recursively and byte-identical.
         Assert.Equal(
             "{\"fake\":true}",
-            await File.ReadAllTextAsync(Path.Combine(output, "stardew", "Content", "Data", "Objects.json")));
+            await File.ReadAllTextAsync(Path.Combine(output, "switch", "StardewMAPI-nx", "Content", "Data", "Objects.json")));
         Assert.Equal(
             "nested content",
-            await File.ReadAllTextAsync(Path.Combine(output, "stardew", "Content", "nested", "deep", "Readme.txt")));
+            await File.ReadAllTextAsync(Path.Combine(output, "switch", "StardewMAPI-nx", "Content", "nested", "deep", "Readme.txt")));
         Assert.Equal(
             [1, 2, 3, 4, 5],
-            await File.ReadAllBytesAsync(Path.Combine(output, "stardew", "overlay", "glyphs", "button-a.png")));
-        Assert.Equal("Press A", await File.ReadAllTextAsync(Path.Combine(output, "stardew", "overlay", "ui", "strings.txt")));
+            await File.ReadAllBytesAsync(Path.Combine(output, "switch", "StardewMAPI-nx", "overlay", "glyphs", "button-a.png")));
+        Assert.Equal("Press A", await File.ReadAllTextAsync(Path.Combine(output, "switch", "StardewMAPI-nx", "overlay", "ui", "strings.txt")));
         Assert.Equal(await File.ReadAllBytesAsync(nro), await File.ReadAllBytesAsync(Path.Combine(output, "switch", "StardewMAPI-nx.nro")));
 
-        var keepPath = Path.Combine(output, "stardew", "saves", ".keep");
+        var keepPath = Path.Combine(output, "switch", "StardewMAPI-nx", "saves", ".keep");
         Assert.True(File.Exists(keepPath));
         Assert.Equal(0, new FileInfo(keepPath).Length);
 
         // Bake manifest: deterministic order (Content.Pack and Mod.B share order key 0 -> input order;
         // Mod.A has explicit order 1).
-        var manifestJson = await File.ReadAllTextAsync(Path.Combine(output, "stardew", "mods-builtin.json"));
+        var manifestJson = await File.ReadAllTextAsync(Path.Combine(output, "switch", "StardewMAPI-nx", "mods-builtin.json"));
         var manifest = PackagingJson.Deserialize<ModBakeManifest>(manifestJson);
         Assert.Equal(["Content.Pack", "Mod.B", "Mod.A"], manifest.Mods.Select(mod => mod.UniqueId).ToArray());
         Assert.Equal([0, 1, 2], manifest.Mods.Select(mod => mod.OrderIndex).ToArray());
@@ -220,7 +220,7 @@ public sealed class PayloadBuilderTests
         Assert.Equal("Pack.Inner", Assert.Single(modA.ContentPacks).UniqueId);
 
         // Version metadata.
-        var versionJson = await File.ReadAllTextAsync(Path.Combine(output, "stardew", "version.json"));
+        var versionJson = await File.ReadAllTextAsync(Path.Combine(output, "switch", "StardewMAPI-nx", "version.json"));
         Assert.Contains("\"renderer\": \"opengl\"", versionJson, StringComparison.Ordinal);
         Assert.Contains("\"toolVersion\": \"1.2.3\"", versionJson, StringComparison.Ordinal);
         Assert.Contains("\"gameVersion\": \"1.6.15.13\"", versionJson, StringComparison.Ordinal);
@@ -434,8 +434,8 @@ public sealed class PayloadBuilderTests
         Assert.True(result.Success, string.Join("; ", result.Errors));
         Assert.Equal(
             "override",
-            await File.ReadAllTextAsync(Path.Combine(output, "stardew", "Content", "OnlyFile.txt")));
-        Assert.False(File.Exists(Path.Combine(output, "stardew", "Content", "ShouldNotBeUsed.txt")));
+            await File.ReadAllTextAsync(Path.Combine(output, "switch", "StardewMAPI-nx", "Content", "OnlyFile.txt")));
+        Assert.False(File.Exists(Path.Combine(output, "switch", "StardewMAPI-nx", "Content", "ShouldNotBeUsed.txt")));
         Assert.Contains(result.Warnings, warning => warning.Contains("Native NRO was not supplied", StringComparison.Ordinal));
     }
 
@@ -484,7 +484,7 @@ public sealed class PayloadBuilderTests
         Assert.True(result.Success, string.Join("; ", result.Errors));
         Assert.Contains(result.Warnings, warning => warning.Contains("Entry DLL not found", StringComparison.Ordinal));
         var manifest = PackagingJson.Deserialize<ModBakeManifest>(
-            await File.ReadAllTextAsync(Path.Combine(output, "stardew", "mods-builtin.json")));
+            await File.ReadAllTextAsync(Path.Combine(output, "switch", "StardewMAPI-nx", "mods-builtin.json")));
         var mod = Assert.Single(manifest.Mods);
         Assert.Null(mod.EntryDllSha256);
         Assert.Contains("Warnings (1)", await File.ReadAllTextAsync(Path.Combine(output, "BUILD-REPORT.md")), StringComparison.Ordinal);
@@ -554,12 +554,12 @@ public sealed class PayloadBuilderTests
         var reportB = NormalizeOutput(await File.ReadAllTextAsync(Path.Combine(outputB, "BUILD-REPORT.md")), outputB);
         Assert.Equal(reportA, reportB);
 
-        var manifestA = await File.ReadAllTextAsync(Path.Combine(outputA, "stardew", "mods-builtin.json"));
-        var manifestB = await File.ReadAllTextAsync(Path.Combine(outputB, "stardew", "mods-builtin.json"));
+        var manifestA = await File.ReadAllTextAsync(Path.Combine(outputA, "switch", "StardewMAPI-nx", "mods-builtin.json"));
+        var manifestB = await File.ReadAllTextAsync(Path.Combine(outputB, "switch", "StardewMAPI-nx", "mods-builtin.json"));
         Assert.Equal(manifestA, manifestB);
 
-        var versionA = await File.ReadAllTextAsync(Path.Combine(outputA, "stardew", "version.json"));
-        var versionB = await File.ReadAllTextAsync(Path.Combine(outputB, "stardew", "version.json"));
+        var versionA = await File.ReadAllTextAsync(Path.Combine(outputA, "switch", "StardewMAPI-nx", "version.json"));
+        var versionB = await File.ReadAllTextAsync(Path.Combine(outputB, "switch", "StardewMAPI-nx", "version.json"));
         Assert.Equal(versionA, versionB);
     }
 }

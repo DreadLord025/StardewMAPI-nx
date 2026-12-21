@@ -1,5 +1,10 @@
 # NSP packaging: a single installable homebrew NSP with embedded Content (research + feasibility)
 
+> **SD root update (2026-12-21, `work/sd-data-root`):** all SD runtime paths moved from `sdmc:/stardew/...`
+> to `sdmc:/switch/StardewMAPI-nx/...` (POSIX `/switch/StardewMAPI-nx/...`), next to the NRO/NSP. Paths below
+> were mechanically updated; earlier run logs and code excerpts that still show `sdmc/stardew/...` host mount
+> paths or `stardew/...` payload-relative paths refer to the previous layout.
+
 **Status (2026-12-20). Verdict: FEASIBLE-WITH-CAVEATS.** A single unsigned homebrew `.nsp` containing the
 linked runtime (NSO), the AOT RomFS (trimmed DLLs + ICU + `aot_config.ini`) and the 561 MB `Content/` tree
 **builds today** with `hacbrewpack` v3.05 and the user's `prod.keys` (prototype: `0100535444570000.nsp`
@@ -13,10 +18,10 @@ Two caveats decide the follow-up work:
 1. **The installed title runs as a normal Application** (application memory, 3 cores, `romfsInit()` mounts the
    Program NCA's RomFS) **but the game does not yet look in the RomFS.** Content is resolved from the
    *cwd device*: a bare `chdir("romfs:/")` is **not** the fix (it breaks SD `HOME`/saves/logs, already proven
-   in `vanilla-nro-bringup-v2.md` §2.4). The working change set is: keep cwd = `sdmc:/stardew`, set
+   in `vanilla-nro-bringup-v2.md` §2.4). The working change set is: keep cwd = `sdmc:/switch/StardewMAPI-nx`, set
    `Content.RootDirectory = "romfs:/Content"` and patch `LocalizedContentManager.GetContentRoot()` to
-   `/stardew/Content` (small GamePatcher IL pass), and have the launcher mirror the single 243 KB
-   `Content/ContentHashes.json` from RomFS to `sdmc:/stardew/Content/` (the only content file the game opens
+   `/switch/StardewMAPI-nx/Content` (small GamePatcher IL pass), and have the launcher mirror the single 243 KB
+   `Content/ContentHashes.json` from RomFS to `sdmc:/switch/StardewMAPI-nx/Content/` (the only content file the game opens
    through .NET `System.IO` instead of MonoGame's native `MG_Asset_Open`/`fopen`). Nothing was changed in the
    repo for this — it is the design for the follow-up `stage_nsp`/launcher task (§7, §8).
 2. **The NSP is unsigned, ticket-less and certificate-less** (hacbrewpack self-signs the NCAs and puts no
@@ -36,7 +41,7 @@ Scratch: `C:\Users\DreadLord\AppData\Local\Temp\opencode\nsp\` (artifacts in §6
 |---|---|---|
 | 1 | How does a homebrew NSP work? | PFS0 with 3 NCAs (Program / Control / Meta) made by `hacbrewpack`: ExeFS `main` = **NSO** (`elf2nso`, LZ4-compressed), `main.npdm` (`npdmtool`), Program NCA RomFS = `--romfsdir`, Control NCA = NACP + icon. Launched from the home menu by the loader as an **Application** (full app memory, all cores); `romfsInit()` (`romfsMountFromCurrentProcess` → `fsOpenDataStorageByCurrentProcess`) mounts the Program NCA RomFS at `romfs:`. `hbl.nsp` / nx-hbloader / hbmenu forwarders are a different mechanism (an NSO that loads an NRO from SD) and are only the fallback. Needs sigpatches/sys-patch (present via UltraNX sys-patch). |
 | 2 | Keys | `prod.keys` only (`-k keyset`): `header_key` + `key_area_key_application_XX` (keygen 1 = `_00`), optionally derived from `header_key_source`/`header_kek_source` and `key_area_key_application_source` + `aes_kek_generation_source` + `aes_key_generation_source`. No `title.keys`, no hactool `--keygen` (that derives console keys from boot0 keyblobs). User's `prod.keys` (254 keys) has everything; keygen 1 and up to 0x16 available. |
-| 3 | Content in RomFS/NCA | Works; 64-bit sizes in hacbrewpack, 6-level IVFC (16 KiB hash blocks), 3,636 files → Program NCA 677,575,168 B. No system or game change needed for size; read-only is fine (all asset opens are native `fopen`; only `ContentHashes.json` uses `System.IO`). Saves/logs stay on SD (`/stardew/home`, `/stardew/logs`). |
+| 3 | Content in RomFS/NCA | Works; 64-bit sizes in hacbrewpack, 6-level IVFC (16 KiB hash blocks), 3,636 files → Program NCA 677,575,168 B. No system or game change needed for size; read-only is fine (all asset opens are native `fopen`; only `ContentHashes.json` uses `System.IO`). Saves/logs stay on SD (`/switch/StardewMAPI-nx/home`, `/switch/StardewMAPI-nx/logs`). |
 | 4 | DBI install | DBI's MTP responder exposes `5: SD Card install` and `6: NAND install` at the MTP device root (enumerated via `Shell.Application`, read-only). Paste the NSP there (Explorer) → DBI installs and deletes the source. Fallback: copy to `1: SD Card` (`mtp-tool`) → DBI "Browse SD Card". DBI installs `.nsz` too. |
 | 5 | Prototype | Built `hacbrewpack` v3.05 in the toolchain image; smoke NSP from the smoke ELF (309,464 B) and full vanilla NSP from `bringup-v5` ELF + `link/romfs` + `Content/` (677,697,240 B, 354 s in Docker on Windows bind mounts). `hactool -y`: IVFC hashes / NPDM signature GOOD, header sig1 zeros (expected). Extracted RomFS == staged tree (3,636/3,636 files, sample SHA-256 match). |
 | 6 | Stage design | `scripts/stage_nsp.sh` (toolchain image; `elf2nso` + `npdmtool` + `nacptool` + `hacbrewpack` + `hactool --disablekeywarns`) → `dist/StardewMAPI-nx-<version>.nsp` + `nsp-manifest.json`; inputs from `link/`, `prepare/`, `patch/`, `bake/`; keys read-only via `--keys`; NSP build variant needs `stage_patch.sh --content-root romfs:/Content`. §8. |
@@ -97,9 +102,9 @@ game inside the title. They are only useful if a real embedded-content NSP is re
   hash tree on read).
 * The same ELF that produced the working NRO is used (`elf2nso` is the only extra step), so libnx crt0, ICU,
   AOT registration, `mono_jit_init`/`mono_jit_exec`, Vulkan/NVK, SDL/FAudio are unchanged.
-* Saves/logs/appdata stay where the launcher points `HOME`/`XDG_*`/`TMPDIR`: SD `/stardew/home`,
-  `/stardew/tmp`, `file_io_redirect = sdmc:/stardew/logs/launcher.log`. The NRO layout's saves
-  (`sdmc:/stardew/home/.local/share/StardewValley/Saves`) are therefore reused by the NSP build (the game
+* Saves/logs/appdata stay where the launcher points `HOME`/`XDG_*`/`TMPDIR`: SD `/switch/StardewMAPI-nx/home`,
+  `/switch/StardewMAPI-nx/tmp`, `file_io_redirect = sdmc:/switch/StardewMAPI-nx/logs/launcher.log`. The NRO layout's saves
+  (`sdmc:/switch/StardewMAPI-nx/home/.local/share/StardewValley/Saves`) are therefore reused by the NSP build (the game
   does not use the NAND save-data filesystem).
 
 ### 2.3 Firmware reality (HOS 15–23.6.0) and the CFW requirement
@@ -197,9 +202,9 @@ Local check of the user's copy (`C:\Users\DreadLord\AppData\Local\Temp\opencode\
   * `ContentHashes.json` (3,560 MD5 entries, 243,130 B) is a name manifest for `DoesAssetExist`; no hashing of
     XNBs at startup. SMAPI's own integrity check (`SCore.CheckContentIntegrity`) reads `ContentHashes.json`
     via `Constants.ContentPath` and warns only if absent (see §7.4).
-* **Writable state** stays outside Content: SD `/stardew/home` (`XDG_DATA_HOME`/`XDG_CONFIG_HOME`/
-  `XDG_CACHE_HOME`: saves, `startup_preferences`, NVK shader cache, ErrorLogs), `/stardew/logs`
-  (`launcher.log`, SMAPI log), `/stardew/tmp`.
+* **Writable state** stays outside Content: SD `/switch/StardewMAPI-nx/home` (`XDG_DATA_HOME`/`XDG_CONFIG_HOME`/
+  `XDG_CACHE_HOME`: saves, `startup_preferences`, NVK shader cache, ErrorLogs), `/switch/StardewMAPI-nx/logs`
+  (`launcher.log`, SMAPI log), `/switch/StardewMAPI-nx/tmp`.
 
 ---
 
@@ -217,7 +222,7 @@ children) lists the MTP device `Switch` (`\\?\usb#vid_057e&pid_201d#...`) with t
 | `8: Album` | `SID-{10008,,0}` | — |
 
 (`mtp-tool ls` reads the `1: SD Card` storage only: SD root has `atmosphere bootloader config SaltySD switch
-Nintendo DBIsaves stardew …`; `/switch/StardewMAPI-nx/StardewMAPI-nx.nro`, `/stardew/{Content,logs,home,tmp}`
+Nintendo DBIsaves stardew …`; `/switch/StardewMAPI-nx/StardewMAPI-nx.nro`, `/switch/StardewMAPI-nx/{Content,logs,home,tmp}`
 exist from the v5 hardware run.)
 
 **Install routes (no extra SD file copying):**
@@ -238,7 +243,7 @@ exist from the v5 hardware run.)
 
 After install: home menu tile "StardewMAPI-nx" (icon from `control/icon_AmericanEnglish.dat`); DBI "Browse
 installed applications" shows Title ID `0100535444570000`, type Application. Uninstall through DBI removes
-the NCA/records; SD `/stardew/home` (saves/config) is untouched.
+the NCA/records; SD `/switch/StardewMAPI-nx/home` (saves/config) is untouched.
 
 ---
 
@@ -275,7 +280,7 @@ temp`. Result `test-smoke/out/0100535444570000.nsp` **309,464 B**, SHA-256
 ### 6.3 Full vanilla NSP (v5 ELF + link RomFS + Content)
 
 Script `build-full.sh`; inputs: `bringup-v5/work/build/link/{StardewMAPI-nx.elf, romfs/, build/StardewMAPI-nx.nacp}`,
-`bringup-v5/nexium-data/sdmc/stardew/Content` (3,561 files, 561,627,419 B), `nsp/npdm.json` (title id
+`bringup-v5/nexium-data/sdmc/switch/StardewMAPI-nx/Content` (3,561 files, 561,627,419 B), `nsp/npdm.json` (title id
 `0100535444570000`), `nsp/icon-256.jpg`, keys mounted `-v …/switch-keys:/keys:ro`. (The prototype reuses the
 retained v5 link outputs; later commits such as `a68020b` only change the AOT trampoline defaults, i.e. the ELF
 input for a rebuild — `elf2nso`/`npdmtool`/`hacbrewpack` steps are identical.)
@@ -285,7 +290,7 @@ docker run --rm --platform linux/amd64 \
   -v "…/nsp:/work" -v "…/bringup-v5:/v5:ro" -v "…/switch-keys:/keys:ro" \
   stardewmapi-nx-toolchain:20260219-rel3 /bin/bash /work/build-full.sh
 # inside: cp -a /v5/work/build/link/romfs/. /work/full/romfs/
-#         cp -a /v5/nexium-data/sdmc/stardew/Content /work/full/romfs/Content   (parallel)
+#         cp -a /v5/nexium-data/sdmc/switch/StardewMAPI-nx/Content /work/full/romfs/Content   (parallel)
 #         elf2nso /v5/work/build/link/StardewMAPI-nx.elf /work/full/exefs/main
 #         npdmtool /work/npdm.json /work/full/exefs/main.npdm
 #         cp /v5/work/build/link/build/StardewMAPI-nx.nacp /work/full/control/control.nacp
@@ -341,7 +346,7 @@ RomFS parity: extracted with `hactool -k keys -t nca -x --exefsdir=… --romfsdi
 (243,130), `Content/Data/Objects.xnb` (23,772), `Content/XACT/Wave Bank.xwb` (460,453,688),
 `Content/Effects/ShadowRemoveMG3.8.0.xnb` (1,416). Staged tree: `link/romfs` = 75 files / 47,548,795 B
 (73 `aot/romfs` files + `aot_config.ini` 868 B, the hardware template with
-`file_io_redirect = sdmc:/stardew/logs/launcher.log`, `exit_process_on_end = true`, + a 199 B leftover
+`file_io_redirect = sdmc:/switch/StardewMAPI-nx/logs/launcher.log`, `exit_process_on_end = true`, + a 199 B leftover
 `aot_config.ini.svc-bak` from the v5 bring-up) + `Content/` 3,561 files / 561,627,419 B (includes the
 `Effects/ShadowRemoveMG3.8.0.xnb` overlay) = 3,636 files / 609,176,214 B of file data. A production
 `stage_nsp.sh` should stage from a clean link stage (no `*.svc-bak`).
@@ -376,12 +381,12 @@ RomFS parity: extracted with `hactool -k keys -t nca -x --exefsdir=… --romfsdi
 3. `AppContext.BaseDirectory` (mono-nx `System.Private.CoreLib`): `GetData("APP_CONTEXT_BASE_DIRECTORY")` is
    not set → `GetBaseDirectoryCore()` = directory of `Assembly.GetEntryAssembly()?.Location` + "/" → in
    mono-nx `Assembly.GetEntryAssembly()?.Location` yields no directory (inferred from the CoreLib code and
-   from every observed open path: relative `Content/…` → `/stardew//Content/…`), so
+   from every observed open path: relative `Content/…` → `/switch/StardewMAPI-nx//Content/…`), so
    **`AppContext.BaseDirectory == ""`** and `TitleContainer.Location == ""`. Hence
    `MakePath("", "Content/Data/x.xnb") == "Content/Data/x.xnb"` (a *relative* path) — which is why the NeXium
-   logs showed `IFileSystem.OpenFile path="/stardew//Content/…"`
+   logs showed `IFileSystem.OpenFile path="/switch/StardewMAPI-nx//Content/…"`
    (libnx `fsdev_getfspath`: relative path → `cwd + "/" + path`, and `fsdev_chdir` stores cwd with a trailing
-   `/`, so `/stardew/` + `/` + `Content/…` = `/stardew//Content/…`).
+   `/`, so `/switch/StardewMAPI-nx/` + `/` + `Content/…` = `/switch/StardewMAPI-nx//Content/…`).
 4. libnx `fsdev_getfspath` (`libnx/nx/source/runtime/devices/fs_dev.c:212-220`): `path[0] == '/'` → path used
    **as-is on the cwd/default device** (device-root-relative, NOT cwd-relative); otherwise → cwd + "/" +
    path. Device prefixes (`sdmc:`, `romfs:`) are matched at the first character; any other path goes to the
@@ -390,22 +395,22 @@ RomFS parity: extracted with `hactool -k keys -t nca -x --exefsdir=… --romfsdi
    `Path.Combine(TitleContainer.Location, RootDirectory)` and is used **only** at line 121:
    `File.Exists(Path.Combine(GetContentRoot(), "ContentHashes.json"))` + `ContentHashParser.ParseFromFile` —
    plain .NET `System.IO`, which calls `Path.GetFullPath`: rooted paths stay, **relative paths are prefixed
-   with `Environment.CurrentDirectory` (getcwd → `"sdmc:/stardew/"` or `"romfs:/"`)**. That is why the log
-   shows ContentHashes at `/stardew/Content/ContentHashes.json` (single slash: `GetFullPath` produced
-   `sdmc:/stardew/Content/ContentHashes.json`) while XNBs are opened relative (double slash).
-6. Managed SD paths (`HOME=/stardew/home`, XDG dirs, TMPDIR) are POSIX-rooted and therefore land on the **cwd
+   with `Environment.CurrentDirectory` (getcwd → `"sdmc:/switch/StardewMAPI-nx/"` or `"romfs:/"`)**. That is why the log
+   shows ContentHashes at `/switch/StardewMAPI-nx/Content/ContentHashes.json` (single slash: `GetFullPath` produced
+   `sdmc:/switch/StardewMAPI-nx/Content/ContentHashes.json`) while XNBs are opened relative (double slash).
+6. Managed SD paths (`HOME=/switch/StardewMAPI-nx/home`, XDG dirs, TMPDIR) are POSIX-rooted and therefore land on the **cwd
    device**: `vanilla-nro-bringup-v2.md` §2.4 documents both failed variants — `HOME=sdmc:/…` (`Path.GetFullPath`
-   joins the cwd → `romfs:/sdmc:/…` → Debug.Assert in `FileSystem.CreateDirectory`) and rooted `/stardew/home`
+   joins the cwd → `romfs:/sdmc:/…` → Debug.Assert in `FileSystem.CreateDirectory`) and rooted `/switch/StardewMAPI-nx/home`
    with cwd still `romfs:/` (`Sys.Access` stat on romfs fails → `GetFolderPath` returns `""` →
    `CreateDirectory("StardewValley")` relative → same assert). The working launcher (v2–v5) sets HOME/XDG
-   rooted, creates the SD dirs with explicit `sdmc:` paths, and `chdir("sdmc:/stardew")` before `mono_jit_exec`.
+   rooted, creates the SD dirs with explicit `sdmc:` paths, and `chdir("sdmc:/switch/StardewMAPI-nx")` before `mono_jit_exec`.
 
 ### 7.2 Why a bare `chdir("romfs:/")` is NOT the fix
 
 With cwd = `romfs:/`, managed `System.IO` and `HOME`/XDG all resolve on **romfs** (read-only): saves,
 `startup_preferences`, NVK cache, `ErrorLogs`, SMAPI logs and the ContentHashes check break (v2 §2.4 attempt
-2). Conversely with cwd = `sdmc:/stardew`, `System.IO` can only reach SD (paths not starting with `/` get
-`CurrentDirectory` prefixed → `sdmc:/stardew/romfs:/…`; rooted paths have no device prefix → cwd device
+2). Conversely with cwd = `sdmc:/switch/StardewMAPI-nx`, `System.IO` can only reach SD (paths not starting with `/` get
+`CurrentDirectory` prefixed → `sdmc:/switch/StardewMAPI-nx/romfs:/…`; rooted paths have no device prefix → cwd device
 sdmc). A process-wide cwd flip cannot serve both filesystems; managed code can only read RomFS through a
 path that carries the `romfs:` device prefix **and bypasses .NET's `Path.GetFullPath`** — which is exactly
 what the native `MG_Asset_Open` path does (`TitleContainer` → `MGP_Platform_MakePath("", "romfs:/Content/…")`
@@ -416,17 +421,17 @@ what the native `MG_Asset_Open` path does (`TitleContainer` → `MGP_Platform_Ma
 | File | Symbol / place | Change | Why |
 |---|---|---|---|
 | GamePatcher (new pass, e.g. `nsp-content-root`; option `stage_patch.sh --content-root romfs:/Content` or env) | `StardewValley.GameRunner::.ctor` — the single `ldstr "Content"` stored into `Content.RootDirectory` (verify shape as `IsLdarg0`…`stfld ContentManager.RootDirectory`; the pass must fail clean if not found) | replace with `ldstr "romfs:/Content"` | all XNB / XACT / xTile / temporary content loads then build `"romfs:/Content/…"` → not rooted → `TitleContainer.OpenStream` → `PlatformOpenStream` → `MakePath("", …)` → native `fopen("romfs:/Content/…")` → libnx `romfs:` devoptab (including spaces/parentheses after `NormalizeRelativePath`'s `Uri` round-trip: `file:///romfs%3A/Content/Data/Big%20Craftables.xnb` → `romfs:/Content/Data/Big Craftables.xnb`, checked) |
-| same GamePatcher pass | `StardewValley.LocalizedContentManager::GetContentRoot()` (`LocalizedContentManager.cs:292`; only caller line 121) | replace body with `if (_CachedContentRoot == null) _CachedContentRoot = "/stardew/Content"; return _CachedContentRoot;` (or return the string directly; one `ldstr` + `stfld`) | `ContentHashes.json` is read with `System.IO`, which cannot reach romfs under cwd = sdmc; it must point at the SD mirror |
-| `src/native/main.c` | new helper before `mono_jit_exec` (after `romfsInit()`, before/after env setup; keep `chdir("sdmc:/stardew")` unchanged) | if `access("romfs:/Content/ContentHashes.json", R_OK) == 0`: `mkdir("sdmc:/stardew/Content")`, then copy `romfs:/Content/ContentHashes.json` (243,130 B) to `sdmc:/stardew/Content/ContentHashes.json` when missing or size differs (C `fopen`/`fread`/`fwrite`; log `stardewmapi-nx: NSP romfs Content detected, ContentHashes.json mirrored to SD` via `io_debugf`) | 243 KB single file on SD; the game's own manifest check passes with the real 3,560 entries; auto-detected so the SD/NRO layout (no `romfs:/Content`) is unaffected and one launcher source serves both |
-| `src/native/aot_config.ini` | — | **no change** (`file_io_redirect = sdmc:/stardew/logs/launcher.log`, `exit_process_on_end = true`, `default_assembly = /Stardew Valley.dll`, `icu = romfs:/icudt77l.dat`) | launcher.log stays on SD and is the test oracle |
+| same GamePatcher pass | `StardewValley.LocalizedContentManager::GetContentRoot()` (`LocalizedContentManager.cs:292`; only caller line 121) | replace body with `if (_CachedContentRoot == null) _CachedContentRoot = "/switch/StardewMAPI-nx/Content"; return _CachedContentRoot;` (or return the string directly; one `ldstr` + `stfld`) | `ContentHashes.json` is read with `System.IO`, which cannot reach romfs under cwd = sdmc; it must point at the SD mirror |
+| `src/native/main.c` | new helper before `mono_jit_exec` (after `romfsInit()`, before/after env setup; keep `chdir("sdmc:/switch/StardewMAPI-nx")` unchanged) | if `access("romfs:/Content/ContentHashes.json", R_OK) == 0`: `mkdir("sdmc:/switch/StardewMAPI-nx/Content")`, then copy `romfs:/Content/ContentHashes.json` (243,130 B) to `sdmc:/switch/StardewMAPI-nx/Content/ContentHashes.json` when missing or size differs (C `fopen`/`fread`/`fwrite`; log `stardewmapi-nx: NSP romfs Content detected, ContentHashes.json mirrored to SD` via `io_debugf`) | 243 KB single file on SD; the game's own manifest check passes with the real 3,560 entries; auto-detected so the SD/NRO layout (no `romfs:/Content`) is unaffected and one launcher source serves both |
+| `src/native/aot_config.ini` | — | **no change** (`file_io_redirect = sdmc:/switch/StardewMAPI-nx/logs/launcher.log`, `exit_process_on_end = true`, `default_assembly = /Stardew Valley.dll`, `icu = romfs:/icudt77l.dat`) | launcher.log stays on SD and is the test oracle |
 | SMAPI host (`src/StardewMAPI.Nx.Host/SwitchHostPaths.cs`, `SwitchPlatformHost.cs`) — other agent's work, not verified here | `ContentPath` | `romfs:/Content` for the NSP build (SMAPI passes it to `IPlatformHost.ContentPath`; `SCore.CheckContentIntegrity` then logs a warning and returns, or set `smapi-internal/config.json` `CheckContentIntegrity: false`) | SMAPI's `Directory.GetFiles(ContentPath…)` / `FileInfo.Exists` are `System.IO` → they cannot enumerate romfs; warn-only |
-| same | `ModsPath`, `LogDir`, `DataPath`, `SavesPath`, `InternalFilesPath` | keep SD but use **POSIX-rooted** strings (`/stardew/Mods`, `/stardew/logs`, `/stardew/home/.local/share/StardewValley`, `/stardew/smapi-internal`) instead of `sdmc:/…` | by `vanilla-nro-bringup-v2.md` §2.4 a `sdmc:/…` string sent through .NET `System.IO` is treated as relative and mangled (`sdmc:/stardew/sdmc:/stardew/…`); flag for the SMAPI-host owner |
-| mod data (`Mods/<folder>/{manifest.json,assets,i18n,config.json}`), `smapi-internal/{config.json,i18n}` | `stage_bake`/`stage_package`/launcher | remain on SD (`sdmc:/stardew/Mods/<folder>`, `sdmc:/stardew/smapi-internal`) or are mirrored from romfs by the launcher like ContentHashes.json; baked DLLs live in the NSP RomFS root (already in `aot/romfs` via `stage_aot --extra-assemblies-dir`) | SMAPI/mod code uses `System.IO` on those paths; open design point of the SMAPI bootstrap task |
+| same | `ModsPath`, `LogDir`, `DataPath`, `SavesPath`, `InternalFilesPath` | keep SD but use **POSIX-rooted** strings (`/switch/StardewMAPI-nx/Mods`, `/switch/StardewMAPI-nx/logs`, `/switch/StardewMAPI-nx/home/.local/share/StardewValley`, `/switch/StardewMAPI-nx/smapi-internal`) instead of `sdmc:/…` | by `vanilla-nro-bringup-v2.md` §2.4 a `sdmc:/…` string sent through .NET `System.IO` is treated as relative and mangled (`sdmc:/switch/StardewMAPI-nx/sdmc:/switch/StardewMAPI-nx/…`); flag for the SMAPI-host owner |
+| mod data (`Mods/<folder>/{manifest.json,assets,i18n,config.json}`), `smapi-internal/{config.json,i18n}` | `stage_bake`/`stage_package`/launcher | remain on SD (`sdmc:/switch/StardewMAPI-nx/Mods/<folder>`, `sdmc:/switch/StardewMAPI-nx/smapi-internal`) or are mirrored from romfs by the launcher like ContentHashes.json; baked DLLs live in the NSP RomFS root (already in `aot/romfs` via `stage_aot --extra-assemblies-dir`) | SMAPI/mod code uses `System.IO` on those paths; open design point of the SMAPI bootstrap task |
 
 Tested/derived, not yet implemented: the three repo-side changes are IL pass + `main.c` helper (+ option
 plumbing in `stage_patch.sh`). If a GamePatcher pass is undesirable, a second option is a custom devoptab
 wrapper in the launcher that mounts the real RomFS under another name and re-exports a `romfs` device routing
-`/stardew/...` to `sdmc:` (no managed patch, but a non-trivial C devoptab to maintain) — not recommended
+`/switch/StardewMAPI-nx/...` to `sdmc:` (no managed patch, but a non-trivial C devoptab to maintain) — not recommended
 first. Patching `PlatformEnsureManifestInitialized` instead of `GetContentRoot()` is harder (method has
 exception handlers) and equally needs the SD copy or a native open.
 
@@ -435,7 +440,7 @@ exception handlers) and equally needs the SD copy or a native open.
 * AOT objects, `stage_aot.sh`, `stage_link.sh` (the linked ELF is the NRO input AND the `elf2nso` input).
 * `content-readers` (`BakedContentReaders`) — they read from the `ContentReader` stream opened via
   `TitleContainer` → romfs works.
-* Saves: `HOME=/stardew/home` unchanged → NRO saves are picked up by the NSP title; no save migration.
+* Saves: `HOME=/switch/StardewMAPI-nx/home` unchanged → NRO saves are picked up by the NSP title; no save migration.
 * `Content/` file list or `ContentHashes.json` content (the overlay `Effects/ShadowRemoveMG3.8.0.xnb` with
   its updated MD5 is already in the prototype RomFS).
 
@@ -515,8 +520,8 @@ sdmc:/switch/StardewMAPI-nx/StardewMAPI-nx.nro`, or a title-override stub) — e
 | Unsigned NSP needs sys-patch / sigpatches | no ticket/cert, sig1 zeros, self-signed NPDM/ACID. UltraNX 3.1 R4 ships sys-patch (`420000000000000B`, boot2, config groups es_19.0.0+, fs noncasigchk_17.0.0+/nocntchk_21.0.0+, ldr noacidsigchk) and the SD has it. Not tested on HOS 23.6.0 yet; check `/config/sys-patch/log.ini` / overlay. Stock OFW: will not work (by design). |
 | Install/launch on HOS 23.6.0 not yet tested on hardware | DBI/ES may still refuse a ticket-less NSP on 23.6 (unverified). Prototype artifacts exist for the test (§6.4, §10). |
 | NPDM details | `Allow Debug: YES` (template default) and `main_thread_stack_size 0x100000`; if loader refuses allow_debug → set false; if managed main overflows stack → raise in `npdm.json` (no AOT impact). `npdmtool` in the image rejects the 2019 template's `allow_debug+force_debug` both true (already fixed in `nsp/npdm.json`). |
-| Content root changes not implemented | until §7.3 lands, the NSP behaves like the SD-content NRO (reads `sdmc:/stardew/Content`; fails if absent). Needs the GamePatcher pass + launcher mirror + re-patch/AOT/link + NSP rebuild. |
-| ContentHashes.json on SD | 243 KB SD mirror + hardcoded `/stardew/Content` in `GetContentRoot` (same coupling as `HOME=/stardew/home`). |
+| Content root changes not implemented | until §7.3 lands, the NSP behaves like the SD-content NRO (reads `sdmc:/switch/StardewMAPI-nx/Content`; fails if absent). Needs the GamePatcher pass + launcher mirror + re-patch/AOT/link + NSP rebuild. |
+| ContentHashes.json on SD | 243 KB SD mirror + hardcoded `/switch/StardewMAPI-nx/Content` in `GetContentRoot` (same coupling as `HOME=/switch/StardewMAPI-nx/home`). |
 | SMAPI / mods | host paths `sdmc:/…` likely need POSIX form (§7.3); `ContentPath` → `romfs:/Content`; mod data files / `smapi-internal` stay on SD or must be mirrored; SMAPI content integrity check warns on romfs. Owned by the SMAPI bootstrap task. |
 | Read-only Content | fine for vanilla (verified); mods that write into Content cannot. Saves/logs stay on SD. |
 | Space | 677.7 MB installed + optional NSP file on SD; NAND 26.0 GiB / SD 233 GiB free. FAT32-safe (<4 GiB). |
@@ -532,37 +537,37 @@ sdmc:/switch/StardewMAPI-nx/StardewMAPI-nx.nro`, or a title-override stub) — e
 
 **A. Prototype NSP (current v5 ELF, validates packaging/install/launch mechanics only).** It still resolves
 Content through cwd → SD, so:
-1. With `/stardew/Content` **still present** on the SD (current state): install
+1. With `/switch/StardewMAPI-nx/Content` **still present** on the SD (current state): install
    `C:\Users\DreadLord\AppData\Local\Temp\opencode\nsp\full\out\0100535444570000.nsp` via DBI MTP (Explorer →
    `Switch` → `6: NAND install` or `5: SD Card install` → paste; wait for "Installation complete"; the source
    is removed by DBI), or copy it to the SD (`mtp-tool`) and use DBI → Browse SD Card → Install.
    Expect: home-menu tile "StardewMAPI-nx"; launch (no title takeover) → black screen during init → game
-   title screen; `sdmc:/stardew/logs/launcher.log` (read via `tools\mtp-tool ls --path stardew/logs`, copy it
+   title screen; `sdmc:/switch/StardewMAPI-nx/logs/launcher.log` (read via `tools\mtp-tool ls --path switch/StardewMAPI-nx/logs`, copy it
    read-only) shows `--- starting log ---`, `libnx heap: … (~15xx MB)`, `mono heap: … (~15xx MB)` (proves the
    **Application memory split**, not the 1024/512 MB applet/NeXium numbers), `ICU initialized`, `CLDR
-   version: 47.0.0.0`, `registering AOT modules`, `managed HOME=/stardew/home`, `mono_jit_init`, `Loading
+   version: 47.0.0.0`, `registering AOT modules`, `managed HOME=/switch/StardewMAPI-nx/home`, `mono_jit_init`, `Loading
    assembly /Stardew Valley.dll`, `mono_jit_exec`, then SDL/Vulkan/NVK lines and game log lines; **no**
-   `ErrorLogs/` under `sdmc:/stardew/home/.local/share/StardewValley/`, `startup_preferences` updated, NVK
+   `ErrorLogs/` under `sdmc:/switch/StardewMAPI-nx/home/.local/share/StardewValley/`, `startup_preferences` updated, NVK
    cache written. Exit with HOME; relaunch once.
-2. Negative content-root probe (same prototype): temporarily rename SD `/stardew/Content` →
-   `/stardew/Content.bak` (or delete after a backup) → launch the prototype NSP → it must fail at content
+2. Negative content-root probe (same prototype): temporarily rename SD `/switch/StardewMAPI-nx/Content` →
+   `/switch/StardewMAPI-nx/Content.bak` (or delete after a backup) → launch the prototype NSP → it must fail at content
    load (launcher.log ends in a content/FileNotFound error; the ErrorLogs dir or a fatal error applet may
    appear). This proves the content root is still SD and that the RomFS Content is not being used yet; restore
    the folder afterwards. (If you only want to test whether RomFS Content is visible at all without the
    follow-up patch, no managed observation exists — skip this and wait for the follow-up build.)
 3. Uninstall via DBI → Browse installed applications → delete title → confirm space returns; confirm
-   `/stardew/home` (saves/config) is untouched.
+   `/switch/StardewMAPI-nx/home` (saves/config) is untouched.
 
 **B. Follow-up NSP build (after §7.3 lands: GamePatcher content-root pass + launcher mirror).**
 1. Build with `stage_patch.sh --content-root romfs:/Content` → `stage_aot.sh` → `stage_link.sh` →
    `stage_nsp.sh`; install via DBI MTP.
-2. Move `/stardew/Content` away (keep a backup elsewhere on the PC). Launch the NSP from the home menu.
+2. Move `/switch/StardewMAPI-nx/Content` away (keep a backup elsewhere on the PC). Launch the NSP from the home menu.
    Success: title screen + 60 Hz loop (as in v5 NeXium), `launcher.log` contains the NSP-content line
    (`NSP romfs Content detected, ContentHashes.json mirrored to SD`) and reaches the game loop; SD now has
-   only `/stardew/Content/ContentHashes.json` (243,130 B), `/stardew/{logs,home,tmp}`; no `ErrorLogs/`,
+   only `/switch/StardewMAPI-nx/Content/ContentHashes.json` (243,130 B), `/switch/StardewMAPI-nx/{logs,home,tmp}`; no `ErrorLogs/`,
    no per-asset errors in the log; `launcher.log` shows the 1.5 GB/1.5 GB heap split.
 3. Save the game once (new farm or load) and verify files under
-   `sdmc:/stardew/home/.local/share/StardewValley/Saves/…`; reload, quit, relaunch.
+   `sdmc:/switch/StardewMAPI-nx/home/.local/share/StardewValley/Saves/…`; reload, quit, relaunch.
 4. If install fails: note DBI's exact error; check `/config/sys-patch/log.ini` (or sys-patch overlay) that
    `es`, `fs` (nocntchk/noncasigchk), `ldr` patches are "Patched"; reboot CFW (UltraNX) so sys-patch runs at
    boot2; retry. If launch fails with "corrupted data": DBI "Check integrity" on the title, sys-patch status,
@@ -585,7 +590,7 @@ Content through cwd → SD, so:
 * Homebrew guide FAQ (sigpatches): https://switch.homebrew.guide/faq.html
 * Homebrew title IDs / hacbrewpack range: https://wiki.gbatemp.net/wiki/List_of_Switch_homebrew_titleID
 * hbloader-based NSP forwarder (fallback): https://gamebrew.org/wiki/Homebrew_Menu_Loader_Switch , https://github.com/Lesking72/HBMenu-Forwarder , forwarder `nextNroPath`: https://gbatemp.net/threads/generate-retroarch-nsp-forwarders-with-proper-icon-and-title.528775
-* Project docs referenced: `vanilla-nro-bringup-v2.md` §2.4 (HOME/chdir evidence), `vanilla-nro-bringup-v3.md` §2/§3 (content opens at `/stardew//Content/…`), `vanilla-nro-bringup-v5.md`, `mod-bake-stage.md`, `native-launcher.md`.
+* Project docs referenced: `vanilla-nro-bringup-v2.md` §2.4 (HOME/chdir evidence), `vanilla-nro-bringup-v3.md` §2/§3 (content opens at `/switch/StardewMAPI-nx//Content/…`), `vanilla-nro-bringup-v5.md`, `mod-bake-stage.md`, `native-launcher.md`.
 
 ---
 
@@ -603,9 +608,9 @@ changes, e2e results and remaining gaps.
 **Update 2026-12-21 (branch `work/nsp-content-root`):** the GamePatcher `nsp-content-root` pass and
 `stage_patch.sh --content-root [ROOT]` are now implemented (`GameRunner..ctor` becomes an environment-gated root:
 `romfs:/Content` when the launcher sets `STARDEWMAPI_NX_CONTENT_ROOT`, `"Content"` on SD otherwise;
-`LocalizedContentManager.GetContentRoot()` returns `"/stardew/Content"`), the launcher mirrors `romfs:/smapi-internal`
+`LocalizedContentManager.GetContentRoot()` returns `"/switch/StardewMAPI-nx/Content"`), the launcher mirrors `romfs:/smapi-internal`
 and `romfs:/Mods` to the SD paths SMAPI reads (preserving user config files), and Baking's default
-`HostModsPath`/`BakedModEntry.DirectoryPath` moved to `/stardew/Mods`. The NSP itself must be rebuilt through
+`HostModsPath`/`BakedModEntry.DirectoryPath` moved to `/switch/StardewMAPI-nx/Mods`. The NSP itself must be rebuilt through
 `stage_patch --content-root romfs:/Content` → `stage_aot` → `stage_link` → `stage_nsp` and hardware-tested; see
 [nsp-implementation.md](nsp-implementation.md) §8 for the pass IL, resolution matrix, mirror policy, real-DLL proof
 and verification.
