@@ -67,6 +67,11 @@ public class HarmonyMethod
     }
 }
 
+public static class AccessTools
+{
+    public static object? FieldRefAccess(string fieldName) => null;
+}
+
 public class Harmony
 {
     public Harmony(string id)

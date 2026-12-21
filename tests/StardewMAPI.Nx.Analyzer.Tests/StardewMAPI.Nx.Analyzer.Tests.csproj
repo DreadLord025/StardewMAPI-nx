@@ -15,6 +15,7 @@
 
   <ItemGroup>
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.13.0" />
+    <PackageReference Include="Mono.Cecil" Version="0.11.6" />
     <PackageReference Include="xunit" Version="2.9.3" />
     <PackageReference Include="xunit.runner.visualstudio" Version="3.1.5">
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
@@ -24,8 +25,12 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\StardewMAPI.Nx.Analyzer\StardewMAPI.Nx.Analyzer.csproj" />
+    <ProjectReference Include="..\..\src\StardewMAPI.Nx.Analyzer.Cli\StardewMAPI.Nx.Analyzer.Cli.csproj" />
     <ProjectReference Include="Fixtures\TestModFixture\TestModFixture.csproj" />
     <ProjectReference Include="Fixtures\CleanModFixture\CleanModFixture.csproj" />
+    <ProjectReference Include="Fixtures\GateContracts\GateContracts.csproj" />
+    <ProjectReference Include="Fixtures\GateWarnFixture\GateWarnFixture.csproj" />
+    <ProjectReference Include="Fixtures\GateFailFixture\GateFailFixture.csproj" />
   </ItemGroup>
 
 </Project>

@@ -10,6 +10,7 @@ internal static class ApiNameScanner
     {
         "Patch",
         "PatchAll",
+        "PatchAllUncategorized",
         "PatchCategory",
         "Unpatch",
         "UnpatchAll",
@@ -123,6 +124,25 @@ internal static class ApiNameScanner
         fullName.Equals("System.Reflection.Emit.AssemblyBuilder", StringComparison.Ordinal)
         || fullName.StartsWith("System.Reflection.Emit.AssemblyBuilder.", StringComparison.Ordinal);
 
+    private static readonly HashSet<string> UnsupportedHarmonyAccessToolsMembers = new(StringComparer.Ordinal)
+    {
+        "FieldRefAccess",
+        "StructFieldRefAccess",
+        "StaticFieldRefAccess",
+        "MethodDelegate",
+        "MakeDeepCopy",
+    };
+
+    public static bool IsUnsupportedHarmonyFacadeMember(MethodReference method)
+    {
+        if (method.DeclaringType is null || !UnsupportedHarmonyAccessToolsMembers.Contains(method.Name))
+        {
+            return false;
+        }
+
+        return CecilHelpers.GetTypeFullName(method.DeclaringType).Equals("HarmonyLib.AccessTools", StringComparison.Ordinal);
+    }
+
     public static bool IsHarmonyDynamicPatchCall(MethodReference method)
     {
         if (method.DeclaringType is null || !DynamicHarmonyMethods.Contains(method.Name))
@@ -144,6 +164,146 @@ internal static class ApiNameScanner
 
         return CecilHelpers.GetTypeFullName(method.DeclaringType)
             .Equals("System.Diagnostics.Process", StringComparison.Ordinal);
+    }
+
+    public static bool IsDynamicRuntimeTypeName(string fullName) =>
+        fullName.Equals("Microsoft.CSharp", StringComparison.Ordinal)
+        || fullName.StartsWith("Microsoft.CSharp.", StringComparison.Ordinal);
+
+    public static bool IsDlrTypeName(string fullName) =>
+        fullName.Equals("System.Dynamic", StringComparison.Ordinal)
+        || fullName.StartsWith("System.Dynamic.", StringComparison.Ordinal)
+        || fullName.StartsWith("System.Runtime.CompilerServices.CallSite", StringComparison.Ordinal);
+
+    public static bool IsSkiaSharpAssemblyName(string name) =>
+        name.Equals("SkiaSharp", StringComparison.OrdinalIgnoreCase)
+        || name.StartsWith("SkiaSharp.", StringComparison.OrdinalIgnoreCase);
+
+    public static bool IsSkiaSharpTypeName(string fullName) =>
+        fullName.Equals("SkiaSharp", StringComparison.Ordinal)
+        || fullName.StartsWith("SkiaSharp.", StringComparison.Ordinal);
+
+    public static bool IsMonoModAssemblyName(string name) =>
+        name.Equals("MonoMod", StringComparison.OrdinalIgnoreCase)
+        || name.StartsWith("MonoMod.", StringComparison.OrdinalIgnoreCase);
+
+    public static bool IsExpressionCompileCall(MethodReference method)
+    {
+        if (method.DeclaringType is null
+            || method.Name is not ("Compile" or "CompileToMethod" or "CompileDynamic"))
+        {
+            return false;
+        }
+
+        var declaringType = CecilHelpers.GetTypeFullName(method.DeclaringType);
+        return declaringType is "System.Linq.Expressions.Expression" or "System.Linq.Expressions.LambdaExpression"
+            || declaringType.StartsWith("System.Linq.Expressions.Expression`1", StringComparison.Ordinal);
+    }
+
+    public static bool IsCreateDelegateCall(MethodReference method)
+    {
+        if (method.DeclaringType is null || !method.Name.Equals("CreateDelegate", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        var declaringType = CecilHelpers.GetTypeFullName(method.DeclaringType);
+        return declaringType is "System.Delegate"
+            or "System.MulticastDelegate"
+            or "System.Reflection.MethodInfo"
+            or "System.Reflection.MethodBase"
+            or "System.Reflection.Emit.DynamicMethod";
+    }
+
+    public static bool IsMakeGenericMethodCall(MethodReference method)
+    {
+        if (method.DeclaringType is null || !method.Name.Equals("MakeGenericMethod", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        var declaringType = CecilHelpers.GetTypeFullName(method.DeclaringType);
+        return declaringType is "System.Reflection.MethodInfo"
+            or "System.Reflection.MethodBase"
+            or "System.Reflection.Emit.MethodBuilder";
+    }
+
+    public static bool IsMakeGenericTypeCall(MethodReference method)
+    {
+        if (method.DeclaringType is null || !method.Name.Equals("MakeGenericType", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        var declaringType = CecilHelpers.GetTypeFullName(method.DeclaringType);
+        return declaringType is "System.Type"
+            or "System.Reflection.Emit.TypeBuilder"
+            or "System.Reflection.Emit.GenericTypeParameterBuilder";
+    }
+
+    public static bool IsGetApiCall(GenericInstanceMethod method)
+    {
+        if (method.GenericArguments.Count != 1)
+        {
+            return false;
+        }
+
+        var element = method.ElementMethod;
+        if (!element.Name.Equals("GetApi", StringComparison.Ordinal)
+            || element.Parameters.Count != 1
+            || !element.Parameters[0].ParameterType.FullName.Equals("System.String", StringComparison.Ordinal)
+            || element.DeclaringType is null)
+        {
+            return false;
+        }
+
+        var declaringNamespace = element.DeclaringType.Namespace;
+        return declaringNamespace.Equals("StardewModdingAPI", StringComparison.Ordinal)
+            || declaringNamespace.StartsWith("StardewModdingAPI.", StringComparison.Ordinal);
+    }
+
+    public static bool IsModContentLoadCall(MethodReference method)
+    {
+        if (method.DeclaringType is null || !method.Name.Equals("Load", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        var declaringType = CecilHelpers.GetTypeFullName(method.DeclaringType);
+        return declaringType.Equals("StardewModdingAPI.IModContentHelper", StringComparison.Ordinal)
+            || declaringType.Equals("StardewModdingAPI.Framework.ModHelpers.ModContentHelper", StringComparison.Ordinal);
+    }
+
+    public static bool IsUnsupportedContentFramework(string? uniqueId)
+    {
+        if (string.IsNullOrWhiteSpace(uniqueId))
+        {
+            return false;
+        }
+
+        return ContainsContentPatcherMarker(uniqueId)
+            || ContainsSpaceCoreMarker(uniqueId)
+            || ContainsPyTkMarker(uniqueId);
+    }
+
+    /// <summary>Assemblies expected to be present in the baked game/SMAPI/BCL runtime set.</summary>
+    public static bool IsKnownRuntimeAssemblyName(string name)
+    {
+        if (name is "mscorlib" or "netstandard" or "System" or "0Harmony"
+            or "StardewModdingAPI" or "SwitchSMAPI"
+            or "Stardew Valley" or "StardewValley.GameData"
+            or "MonoGame.Framework" or "xTile" or "BmFont" or "TMXTile" or "Newtonsoft.Json")
+        {
+            return true;
+        }
+
+        return name.StartsWith("System.", StringComparison.Ordinal)
+            || name.StartsWith("StardewModdingAPI.", StringComparison.Ordinal)
+            || name.StartsWith("SwitchSMAPI.", StringComparison.Ordinal)
+            || name.StartsWith("SMAPI.Toolkit", StringComparison.Ordinal)
+            || name.StartsWith("StardewValley.GameData.", StringComparison.Ordinal)
+            || name.StartsWith("MonoGame.Framework.", StringComparison.Ordinal)
+            || name.StartsWith("Pathoschild.", StringComparison.Ordinal);
     }
 
     public static UnsupportedApiMatch? MatchAssembly(string assemblyName)
@@ -238,6 +398,12 @@ internal static class ApiNameScanner
             return "Steamworks";
         }
 
+        if (normalized.StartsWith("libskiasharp", StringComparison.Ordinal)
+            || normalized.Contains("skiasharp", StringComparison.Ordinal))
+        {
+            return "SkiaSharp";
+        }
+
         foreach (var prefix in DirectXNativePrefixes)
         {
             if (normalized.StartsWith(prefix, StringComparison.Ordinal))
@@ -264,6 +430,7 @@ internal static class ApiNameScanner
         "Microsoft.Win32.Registry" => "UNSUPPORTED_REGISTRY",
         "DirectX" => "UNSUPPORTED_DIRECTX",
         "Steamworks" => "UNSUPPORTED_STEAMWORKS",
+        "SkiaSharp" => "UNSUPPORTED_SKIASHARP",
         "System.Management" => "UNSUPPORTED_SYSTEM_MANAGEMENT",
         "System.ServiceProcess" => "UNSUPPORTED_SERVICE_PROCESS",
         _ => "UNSUPPORTED_API",

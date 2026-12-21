@@ -12,6 +12,7 @@ internal static class FolderManifestReader
 {
     public const string ManifestFileName = "manifest.json";
 
+    /// <summary>Read manifest.json next to an analyzed assembly and check EntryDll matching.</summary>
     public static ManifestReadResult TryRead(string assemblyPath, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -28,6 +29,54 @@ internal static class FolderManifestReader
             return Empty;
         }
 
+        var result = ReadFile(manifestPath, IssueSeverity.Warning, cancellationToken);
+        if (result.Manifest is null)
+        {
+            return result;
+        }
+
+        var manifest = result.Manifest;
+        var issues = new List<AnalysisIssue>(result.Issues);
+        bool? matches = null;
+        if (string.IsNullOrWhiteSpace(manifest.EntryDll))
+        {
+            issues.Add(new AnalysisIssue(
+                IssueSeverity.Warning,
+                "MANIFEST_NO_ENTRY_DLL",
+                $"Manifest '{manifestPath}' does not declare an EntryDll; this is probably a content pack or an incomplete manifest.",
+                "Add EntryDll for a code mod, or declare ContentPackFor for a content pack.",
+                AnalysisGates.Manifest));
+        }
+        else
+        {
+            var assemblyFileName = Path.GetFileName(assemblyPath);
+            matches = string.Equals(assemblyFileName, manifest.EntryDll.Trim(), StringComparison.OrdinalIgnoreCase);
+            if (matches is false)
+            {
+                issues.Add(new AnalysisIssue(
+                    IssueSeverity.Warning,
+                    "ENTRY_DLL_MISMATCH",
+                    $"Manifest EntryDll '{manifest.EntryDll}' does not match analyzed assembly '{assemblyFileName}'.",
+                    "Set manifest EntryDll to the analyzed DLL file name.",
+                    AnalysisGates.Manifest));
+            }
+        }
+
+        return new ManifestReadResult(manifest, matches, issues);
+    }
+
+    /// <summary>Read a manifest.json file on its own (without an analyzed assembly context).</summary>
+    public static ManifestReadResult ReadManifestFile(
+        string manifestPath,
+        IssueSeverity errorSeverity,
+        CancellationToken cancellationToken) =>
+        ReadFile(manifestPath, errorSeverity, cancellationToken);
+
+    private static ManifestReadResult ReadFile(
+        string manifestPath,
+        IssueSeverity errorSeverity,
+        CancellationToken cancellationToken)
+    {
         cancellationToken.ThrowIfCancellationRequested();
 
         string json;
@@ -38,9 +87,11 @@ internal static class FolderManifestReader
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             var issue = new AnalysisIssue(
-                IssueSeverity.Warning,
+                errorSeverity,
                 "MANIFEST_UNREADABLE",
-                $"Could not read manifest '{manifestPath}': {ex.Message}");
+                $"Could not read manifest '{manifestPath}': {ex.Message}",
+                "Check file permissions and encoding for manifest.json.",
+                AnalysisGates.Manifest);
             return new ManifestReadResult(null, null, [issue]);
         }
 
@@ -59,14 +110,17 @@ internal static class FolderManifestReader
             if (root.ValueKind is not JsonValueKind.Object)
             {
                 var issue = new AnalysisIssue(
-                    IssueSeverity.Warning,
+                    errorSeverity,
                     "MANIFEST_INVALID",
-                    $"Manifest '{manifestPath}' is not a JSON object.");
+                    $"Manifest '{manifestPath}' is not a JSON object.",
+                    "Fix manifest.json so its root is a JSON object.",
+                    AnalysisGates.Manifest);
                 return new ManifestReadResult(null, null, [issue]);
             }
 
             var entryDll = GetString(root, "EntryDll");
             var dependencies = ReadDependencies(root);
+            var (contentPackFor, contentPackForMinimumVersion) = ReadContentPackFor(root);
             var manifest = new ModManifestInfo
             {
                 ManifestPath = manifestPath,
@@ -76,39 +130,21 @@ internal static class FolderManifestReader
                 UniqueId = GetString(root, "UniqueID"),
                 EntryDll = entryDll,
                 MinimumApiVersion = GetString(root, "MinimumApiVersion"),
+                ContentPackFor = contentPackFor,
+                ContentPackForMinimumVersion = contentPackForMinimumVersion,
                 Dependencies = dependencies,
             };
 
-            var issues = new List<AnalysisIssue>();
-            bool? matches = null;
-            if (string.IsNullOrWhiteSpace(entryDll))
-            {
-                issues.Add(new AnalysisIssue(
-                    IssueSeverity.Warning,
-                    "MANIFEST_NO_ENTRY_DLL",
-                    $"Manifest '{manifestPath}' does not declare an EntryDll; this is probably a content pack or an incomplete manifest."));
-            }
-            else
-            {
-                var assemblyFileName = Path.GetFileName(assemblyPath);
-                matches = string.Equals(assemblyFileName, entryDll.Trim(), StringComparison.OrdinalIgnoreCase);
-                if (matches is false)
-                {
-                    issues.Add(new AnalysisIssue(
-                        IssueSeverity.Warning,
-                        "ENTRY_DLL_MISMATCH",
-                        $"Manifest EntryDll '{entryDll}' does not match analyzed assembly '{assemblyFileName}'."));
-                }
-            }
-
-            return new ManifestReadResult(manifest, matches, issues);
+            return new ManifestReadResult(manifest, null, []);
         }
         catch (JsonException ex)
         {
             var issue = new AnalysisIssue(
-                IssueSeverity.Warning,
+                errorSeverity,
                 "MANIFEST_INVALID",
-                $"Manifest '{manifestPath}' contains invalid JSON: {ex.Message}");
+                $"Manifest '{manifestPath}' contains invalid JSON: {ex.Message}",
+                "Fix manifest.json syntax (valid JSON object).",
+                AnalysisGates.Manifest);
             return new ManifestReadResult(null, null, [issue]);
         }
     }
@@ -125,9 +161,26 @@ internal static class FolderManifestReader
         return value.GetString();
     }
 
+    private static (string? UniqueId, string? MinimumVersion) ReadContentPackFor(JsonElement root)
+    {
+        if (!TryGetProperty(root, "ContentPackFor", out var contentPackFor))
+        {
+            return (null, null);
+        }
+
+        if (contentPackFor.ValueKind == JsonValueKind.Object)
+        {
+            return (GetString(contentPackFor, "UniqueID"), GetString(contentPackFor, "MinimumVersion"));
+        }
+
+        return contentPackFor.ValueKind == JsonValueKind.String
+            ? (contentPackFor.GetString(), null)
+            : (null, null);
+    }
+
     private static IReadOnlyList<string> ReadDependencies(JsonElement root)
     {
-        if (!TryGetProperty(root, "Dependencies", out var dependencies) || dependencies.ValueKind is not JsonValueKind.Array)
+        if (!TryGetProperty(root, "Dependencies", out var dependencies) || dependencies.ValueKind != JsonValueKind.Array)
         {
             return [];
         }

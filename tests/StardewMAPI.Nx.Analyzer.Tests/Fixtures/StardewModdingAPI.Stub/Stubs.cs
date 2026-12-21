@@ -1,7 +1,16 @@
 namespace StardewModdingAPI
 {
+    public interface IModRegistry
+    {
+        T? GetApi<T>(string uniqueID)
+            where T : class;
+
+        object? GetApi(string uniqueID);
+    }
+
     public interface IModHelper
     {
+        IModRegistry ModRegistry { get; }
     }
 
     public abstract class Mod

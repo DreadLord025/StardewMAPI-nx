@@ -10,4 +10,7 @@ public sealed record UnsupportedApiUsage
     public string? UsedByMethod { get; init; }
     public string? Description { get; init; }
     public IssueSeverity Severity { get; init; } = IssueSeverity.Error;
+
+    /// <summary>True when the usage is a P/Invoke declaration (native gate) rather than an API/assembly reference.</summary>
+    public bool IsNativeImport { get; init; }
 }

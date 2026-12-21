@@ -10,5 +10,7 @@ public sealed record ModManifestInfo
     public string? UniqueId { get; init; }
     public string? EntryDll { get; init; }
     public string? MinimumApiVersion { get; init; }
+    public string? ContentPackFor { get; init; }
+    public string? ContentPackForMinimumVersion { get; init; }
     public IReadOnlyList<string> Dependencies { get; init; } = [];
 }

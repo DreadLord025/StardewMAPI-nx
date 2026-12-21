@@ -39,6 +39,7 @@ internal static class HarmonyScanner
 
             var classTarget = HarmonyTargetInfo.Empty;
             var classKinds = new List<HarmonyPatchKind>();
+            var classHasPatchTarget = false;
 
             foreach (var attribute in type.CustomAttributes)
             {
@@ -48,6 +49,7 @@ internal static class HarmonyScanner
                 {
                     case HarmonyAttributeRole.PatchTarget:
                         classTarget = HarmonyTargetInfo.Merge(classTarget, ParseTarget(attribute));
+                        classHasPatchTarget = true;
                         break;
                     case HarmonyAttributeRole.Prefix:
                         classKinds.Add(HarmonyPatchKind.Prefix);
@@ -73,6 +75,7 @@ internal static class HarmonyScanner
 
                 var methodTarget = HarmonyTargetInfo.Empty;
                 var kinds = new List<HarmonyPatchKind>(classKinds);
+                var methodHasPatchTarget = false;
 
                 foreach (var attribute in method.CustomAttributes)
                 {
@@ -82,6 +85,7 @@ internal static class HarmonyScanner
                     {
                         case HarmonyAttributeRole.PatchTarget:
                             methodTarget = HarmonyTargetInfo.Merge(methodTarget, ParseTarget(attribute));
+                            methodHasPatchTarget = true;
                             break;
                         case HarmonyAttributeRole.Prefix:
                             kinds.Add(HarmonyPatchKind.Prefix);
@@ -101,12 +105,22 @@ internal static class HarmonyScanner
                     }
                 }
 
+                var hasRoleAttribute = kinds.Count > 0;
+                if (!hasRoleAttribute
+                    && (classHasPatchTarget || methodHasPatchTarget)
+                    && GetConventionKind(method.Name) is { } conventionKind)
+                {
+                    kinds.Add(conventionKind);
+                }
+
                 if (kinds.Count == 0)
                 {
                     continue;
                 }
 
                 var target = HarmonyTargetInfo.Merge(methodTarget, classTarget);
+                var isGeneric = method.HasGenericParameters || type.HasGenericParameters;
+                var parameterNames = method.Parameters.Select(parameter => parameter.Name ?? string.Empty).ToArray();
                 foreach (var kind in kinds.Distinct())
                 {
                     patches.Add(new HarmonyPatchInfo
@@ -117,6 +131,11 @@ internal static class HarmonyScanner
                         TargetMethod = target.TargetMethod,
                         ArgumentTypes = target.ArgumentTypes,
                         Kind = kind,
+                        IsStatic = method.IsStatic,
+                        ReturnType = method.ReturnType.FullName,
+                        ParameterNames = parameterNames,
+                        IsGeneric = isGeneric,
+                        HasRoleAttribute = hasRoleAttribute,
                     });
                 }
             }
@@ -186,6 +205,15 @@ internal static class HarmonyScanner
     private static bool MatchesSimpleName(string fullName, string simpleName) =>
         fullName.Equals($"HarmonyLib.{simpleName}", StringComparison.Ordinal)
         || fullName.Equals($"HarmonyLib.{simpleName}Attribute", StringComparison.Ordinal);
+
+    private static HarmonyPatchKind? GetConventionKind(string methodName) => methodName switch
+    {
+        "Prefix" => HarmonyPatchKind.Prefix,
+        "Postfix" => HarmonyPatchKind.Postfix,
+        "Transpiler" => HarmonyPatchKind.Transpiler,
+        "Finalizer" => HarmonyPatchKind.Finalizer,
+        _ => null,
+    };
 
     private static HarmonyTargetInfo ParseTarget(CustomAttribute attribute)
     {

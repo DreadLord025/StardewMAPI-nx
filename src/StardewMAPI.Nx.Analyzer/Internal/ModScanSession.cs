@@ -1,11 +1,16 @@
+using System.Globalization;
 using System.Text;
 using Mono.Cecil;
+using Mono.Cecil.Cil;
 using StardewMAPI.Nx.Analyzer.Models;
 
 namespace StardewMAPI.Nx.Analyzer.Internal;
 
 internal sealed class ModScanSession
 {
+    private static readonly Version StubHarmonyVersion = new(2, 2, 2, 0);
+    private static readonly Version SupportedSmapiVersion = new(4, 5, 2, 0);
+
     private readonly string _assemblyPath;
     private readonly AssemblyDefinition _assembly;
     private readonly ModuleDefinition _module;
@@ -17,11 +22,19 @@ internal sealed class ModScanSession
     private readonly List<ModTypeInfo> _modTypes = [];
     private readonly List<HarmonyPatchInfo> _harmonyPatches = [];
     private readonly List<DynamicHarmonyCall> _dynamicHarmonyCalls = [];
+    private readonly List<ApiProxyRequest> _apiProxyRequests = [];
     private readonly List<PInvokeImport> _pInvokeImports = [];
     private readonly List<string> _referencedAssemblies = [];
+    private readonly List<AssemblyNameReference> _assemblyReferences = [];
     private readonly Dictionary<string, UnsupportedApiUsage> _unsupportedApis = new(StringComparer.Ordinal);
+    private readonly List<string> _modContentPngLoads = [];
+    private readonly List<string> _modContentTmxLoads = [];
+    private readonly HashSet<string> _unsupportedHarmonyFacadeMembers = new(StringComparer.Ordinal);
 
     private string? _targetFrameworkAttribute;
+    private string? _targetPlatformAttribute;
+    private ModFolderInfo? _folderInfo;
+    private ModKind _modKind = ModKind.Unknown;
     private bool _referencesSmapi;
     private bool _isSmapiMod;
     private bool _hasEntryMethod;
@@ -40,6 +53,19 @@ internal sealed class ModScanSession
     private bool _usesFileIo;
     private bool _usesSocket;
     private bool _usesHttp;
+
+    private bool _usesDynamicRuntime;
+    private bool _usesDlrTypes;
+    private bool _usesMonoMod;
+    private bool _referencesSkiaSharp;
+    private int _expressionCompileCount;
+    private string? _expressionCompileFirst;
+    private int _createDelegateCount;
+    private string? _createDelegateFirst;
+    private int _makeGenericMethodCount;
+    private string? _makeGenericMethodFirst;
+    private int _makeGenericTypeCount;
+    private string? _makeGenericTypeFirst;
 
     public ModScanSession(
         string assemblyPath,
@@ -65,18 +91,16 @@ internal sealed class ModScanSession
         _cancellationToken.ThrowIfCancellationRequested();
 
         _targetFrameworkAttribute = ReadTargetFramework();
+        _targetPlatformAttribute = ReadTargetPlatform();
         ScanAssemblyReferences();
         ScanReferenceMetadata();
         ScanTypes();
+        ScanFolderContent();
 
         _harmonyPatches.AddRange(HarmonyScanner.Scan(_module, _cancellationToken));
         FinalizeIssues();
 
-        var sortedIssues = _issues
-            .OrderByDescending(issue => issue.Severity)
-            .ThenBy(issue => issue.Code, StringComparer.Ordinal)
-            .ThenBy(issue => issue.Message, StringComparer.Ordinal)
-            .ToList();
+        var sortedIssues = IssueOrdering.Sort(_issues);
 
         return new ModAnalysisReport
         {
@@ -98,6 +122,12 @@ internal sealed class ModScanSession
                 .ThenBy(call => call.CallerMethod, StringComparer.Ordinal)
                 .ThenBy(call => call.IlOffset)
                 .ThenBy(call => call.MethodName, StringComparer.Ordinal)],
+            ApiProxyRequests = [.. _apiProxyRequests
+                .OrderBy(request => request.Interface, StringComparer.Ordinal)
+                .ThenBy(request => request.TargetUniqueId ?? string.Empty, StringComparer.Ordinal)
+                .ThenBy(request => request.CallerType ?? string.Empty, StringComparer.Ordinal)
+                .ThenBy(request => request.CallerMethod ?? string.Empty, StringComparer.Ordinal)
+                .ThenBy(request => request.IlOffset)],
             UsesReflectionEmit = _usesReflectionEmit,
             UsesDynamicMethod = _usesDynamicMethod,
             UsesTypeBuilder = _usesTypeBuilder,
@@ -120,6 +150,8 @@ internal sealed class ModScanSession
             UsesSocket = _usesSocket,
             UsesHttp = _usesHttp,
             CompatibilityLevel = ComputeCompatibility(),
+            Kind = _modKind,
+            Folder = _folderInfo,
             Issues = sortedIssues,
             Manifest = _manifest,
             ManifestEntryDllMatches = _manifestEntryDllMatches,
@@ -147,6 +179,27 @@ internal sealed class ModScanSession
         return null;
     }
 
+    private string? ReadTargetPlatform()
+    {
+        foreach (var attribute in _assembly.CustomAttributes.Concat(_module.CustomAttributes))
+        {
+            _cancellationToken.ThrowIfCancellationRequested();
+            if (!CecilHelpers.GetTypeFullName(attribute.AttributeType)
+                    .Equals("System.Runtime.Versioning.TargetPlatformAttribute", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            if (attribute.ConstructorArguments.Count > 0
+                && attribute.ConstructorArguments[0].Value is string platformName)
+            {
+                return platformName;
+            }
+        }
+
+        return null;
+    }
+
     private void ScanAssemblyReferences()
     {
         foreach (var reference in _module.AssemblyReferences)
@@ -159,6 +212,7 @@ internal sealed class ModScanSession
             }
 
             _referencedAssemblies.Add(name);
+            _assemblyReferences.Add(reference);
 
             if (ApiNameScanner.IsSmapiAssemblyName(name))
             {
@@ -183,6 +237,21 @@ internal sealed class ModScanSession
             if (ApiNameScanner.IsReflectionEmitAssemblyName(name))
             {
                 _usesReflectionEmit = true;
+            }
+
+            if (name.Equals("Microsoft.CSharp", StringComparison.OrdinalIgnoreCase))
+            {
+                _usesDynamicRuntime = true;
+            }
+
+            if (ApiNameScanner.IsMonoModAssemblyName(name))
+            {
+                _usesMonoMod = true;
+            }
+
+            if (ApiNameScanner.IsSkiaSharpAssemblyName(name))
+            {
+                _referencesSkiaSharp = true;
             }
 
             if (name.Equals("System.Net.Http", StringComparison.OrdinalIgnoreCase))
@@ -278,10 +347,20 @@ internal sealed class ModScanSession
                     _issues.Add(new AnalysisIssue(
                         IssueSeverity.Warning,
                         "IL_SCAN_INCOMPLETE",
-                        $"Could not scan IL of '{type.FullName}.{method.Name}': {ex.GetType().Name}: {ex.Message}"));
+                        $"Could not scan IL of '{type.FullName}.{method.Name}': {ex.GetType().Name}: {ex.Message}",
+                        "Report this mod to the analyzer maintainers; findings from the unscanned method may be missing.",
+                        AnalysisGates.Input));
                 }
             }
         }
+    }
+
+    private void ScanFolderContent()
+    {
+        var directory = Path.GetDirectoryName(_assemblyPath);
+        var (info, issues) = FolderContentScanner.Scan(directory, _cancellationToken);
+        _folderInfo = info;
+        _issues.AddRange(issues);
     }
 
     private void ScanModType(TypeDefinition type)
@@ -388,30 +467,49 @@ internal sealed class ModScanSession
                 "DirectX" => "P/Invoke into a DirectX native library is not available on the Switch Vulkan target.",
                 "Steamworks" => "P/Invoke into Steamworks is not available in a Switch homebrew build.",
                 "Win32" => "P/Invoke into a Windows system library is not available on Switch.",
+                "SkiaSharp" => "P/Invoke into SkiaSharp (libSkiaSharp) hits stubbed native imports on the Switch build and cannot decode images.",
                 _ => "Native library is not available on Switch.",
             };
             var match = new UnsupportedApiMatch(category, "P/Invoke", description);
-            RecordUnsupportedApi(match, $"{moduleName}!{entryPoint}", type.FullName, method.Name, IssueSeverity.Error);
+            RecordUnsupportedApi(match, $"{moduleName}!{entryPoint}", type.FullName, method.Name, IssueSeverity.Error, isNativeImport: true);
             return;
         }
 
         _issues.Add(new AnalysisIssue(
             IssueSeverity.Warning,
             "PINVOKE_IMPORT",
-            $"Method '{type.FullName}.{method.Name}' P/Invokes native library '{moduleName}' (entry point '{entryPoint}'); verify a Switch/ARM64 build of that library is available."));
+            $"Method '{type.FullName}.{method.Name}' P/Invokes native library '{moduleName}' (entry point '{entryPoint}'); verify a Switch/ARM64 build of that library is available.",
+            "Provide an ARM64 Switch build of the native library and link it explicitly, or remove the P/Invoke; the pipeline does not ship arbitrary native libraries.",
+            AnalysisGates.Native));
     }
 
     private void ScanMethodBody(TypeDefinition type, MethodDefinition method)
     {
-        foreach (var instruction in method.Body.Instructions)
+        var instructions = method.Body.Instructions;
+        for (var index = 0; index < instructions.Count; index++)
         {
             _cancellationToken.ThrowIfCancellationRequested();
+            var instruction = instructions[index];
             switch (instruction.Operand)
             {
                 case string literal:
                     AnalyzeMarkerText(literal);
                     break;
                 case MethodReference calledMethod:
+                    if (calledMethod is GenericInstanceMethod generic
+                        && ApiNameScanner.IsGetApiCall(generic))
+                    {
+                        RecordGetApiRequest(generic, instructions, index, type, method, instruction.Offset);
+                    }
+
+                    var elementMethod = calledMethod is GenericInstanceMethod instance
+                        ? instance.ElementMethod
+                        : calledMethod;
+                    if (ApiNameScanner.IsModContentLoadCall(elementMethod))
+                    {
+                        RecordModContentLoad(instructions, index);
+                    }
+
                     AnalyzeMemberReference(calledMethod, type.FullName, method.Name, instruction.Offset);
                     break;
                 case FieldReference field:
@@ -422,6 +520,151 @@ internal sealed class ModScanSession
                     break;
             }
         }
+    }
+
+    private void RecordGetApiRequest(
+        GenericInstanceMethod generic,
+        IList<Instruction> instructions,
+        int callIndex,
+        TypeDefinition type,
+        MethodDefinition method,
+        int offset)
+    {
+        var interfaceType = generic.GenericArguments[0];
+        var definition = CecilHelpers.TryResolve(interfaceType);
+        var resolved = definition is not null;
+        var isInterface = !resolved || definition!.IsInterface;
+        var isPublic = resolved && isInterface && CecilHelpers.IsEffectivelyPublic(definition!);
+
+        string? assemblyName = definition?.Module.Assembly?.Name.Name;
+        if (assemblyName is null)
+        {
+            var element = interfaceType is GenericInstanceType genericInstance
+                ? genericInstance.ElementType
+                : interfaceType;
+            assemblyName = element.Scope switch
+            {
+                AssemblyNameReference assemblyReference => assemblyReference.Name,
+                ModuleDefinition module => module.Assembly?.Name.Name,
+                _ => null,
+            };
+        }
+
+        _apiProxyRequests.Add(new ApiProxyRequest
+        {
+            Interface = interfaceType.FullName,
+            TargetUniqueId = TryReadPrecedingString(instructions, callIndex),
+            CallerType = type.FullName,
+            CallerMethod = method.Name,
+            IlOffset = offset,
+            InterfaceAssembly = assemblyName,
+            Resolved = resolved,
+            IsInterface = isInterface,
+            IsPublic = isPublic,
+        });
+    }
+
+    private void RecordModContentLoad(IList<Instruction> instructions, int callIndex)
+    {
+        var literal = TryReadPrecedingString(instructions, callIndex);
+        if (string.IsNullOrWhiteSpace(literal))
+        {
+            return;
+        }
+
+        var path = literal.Trim();
+        var extension = Path.GetExtension(path);
+        if (extension.Equals(".png", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!_modContentPngLoads.Contains(path, StringComparer.OrdinalIgnoreCase))
+            {
+                _modContentPngLoads.Add(path);
+            }
+        }
+        else if (extension.Equals(".tmx", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!_modContentTmxLoads.Contains(path, StringComparer.OrdinalIgnoreCase))
+            {
+                _modContentTmxLoads.Add(path);
+            }
+        }
+    }
+
+    private static string? TryReadPrecedingString(IList<Instruction> instructions, int callIndex)
+    {
+        for (var i = callIndex - 1; i >= 0 && i >= callIndex - 8; i--)
+        {
+            var instruction = instructions[i];
+            switch (instruction.OpCode.Code)
+            {
+                case Code.Nop:
+                case Code.Dup:
+                    continue;
+                case Code.Ldstr:
+                    return instruction.Operand as string;
+                case Code.Ldsfld:
+                    return instruction.Operand is FieldReference field ? TryGetFieldString(field) : null;
+                default:
+                    return null;
+            }
+        }
+
+        return null;
+    }
+
+    private static string? TryGetFieldString(FieldReference field)
+    {
+        try
+        {
+            var definition = field.Resolve();
+            if (definition is null)
+            {
+                return null;
+            }
+
+            if (definition.HasConstant && definition.Constant is string literal)
+            {
+                return literal;
+            }
+
+            if (!definition.IsStatic || !definition.IsInitOnly || definition.DeclaringType is not TypeDefinition declaringType)
+            {
+                return null;
+            }
+
+            foreach (var method in declaringType.Methods)
+            {
+                if (!method.Name.Equals(".cctor", StringComparison.Ordinal) || !method.HasBody)
+                {
+                    continue;
+                }
+
+                var instructions = method.Body.Instructions;
+                for (var i = 1; i < instructions.Count; i++)
+                {
+                    if (instructions[i].OpCode.Code != Code.Stsfld
+                        || instructions[i].Operand is not FieldReference stored
+                        || stored.FullName != definition.FullName)
+                    {
+                        continue;
+                    }
+
+                    for (var j = i - 1; j >= 0 && j >= i - 3; j--)
+                    {
+                        if (instructions[j].OpCode.Code == Code.Ldstr)
+                        {
+                            return instructions[j].Operand as string;
+                        }
+                    }
+                }
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return null;
+        }
+
+        return null;
     }
 
     private void AnalyzeTypeReference(TypeReference type, string? usedByType, string? usedByMethod)
@@ -475,6 +718,39 @@ internal sealed class ModScanSession
                 "Starting external processes is not available on Switch.");
             var member = declaringFullName.Length > 0 ? $"{declaringFullName}.{method.Name}" : method.Name;
             RecordUnsupportedApi(match, member, callerType, callerMethod, IssueSeverity.Error);
+        }
+
+        if (callerType is not null && offset.HasValue)
+        {
+            var site = $"{callerType}.{callerMethod ?? "?"} @ IL_{offset.Value:X4}";
+            if (ApiNameScanner.IsExpressionCompileCall(method))
+            {
+                _expressionCompileCount++;
+                _expressionCompileFirst ??= site;
+            }
+
+            if (ApiNameScanner.IsCreateDelegateCall(method))
+            {
+                _createDelegateCount++;
+                _createDelegateFirst ??= site;
+            }
+
+            if (ApiNameScanner.IsMakeGenericMethodCall(method))
+            {
+                _makeGenericMethodCount++;
+                _makeGenericMethodFirst ??= site;
+            }
+
+            if (ApiNameScanner.IsMakeGenericTypeCall(method))
+            {
+                _makeGenericTypeCount++;
+                _makeGenericTypeFirst ??= site;
+            }
+
+            if (ApiNameScanner.IsUnsupportedHarmonyFacadeMember(method))
+            {
+                _unsupportedHarmonyFacadeMembers.Add(method.Name);
+            }
         }
 
         if (callerType is not null
@@ -545,6 +821,21 @@ internal sealed class ModScanSession
             _usesHttp = true;
         }
 
+        if (ApiNameScanner.IsDynamicRuntimeTypeName(fullName))
+        {
+            _usesDynamicRuntime = true;
+        }
+
+        if (ApiNameScanner.IsDlrTypeName(fullName))
+        {
+            _usesDlrTypes = true;
+        }
+
+        if (ApiNameScanner.IsSkiaSharpTypeName(fullName))
+        {
+            _referencesSkiaSharp = true;
+        }
+
         if (ApiNameScanner.IsDynamicMethodTypeName(fullName))
         {
             _usesDynamicMethod = true;
@@ -598,7 +889,8 @@ internal sealed class ModScanSession
         string member,
         string? usedByType,
         string? usedByMethod,
-        IssueSeverity severity)
+        IssueSeverity severity,
+        bool isNativeImport = false)
     {
         var key = match.Api;
         if (_unsupportedApis.TryGetValue(key, out var existing))
@@ -610,11 +902,16 @@ internal sealed class ModScanSession
                     Member = string.IsNullOrWhiteSpace(member) ? existing.Member : member,
                     UsedByType = usedByType ?? existing.UsedByType,
                     UsedByMethod = usedByMethod ?? existing.UsedByMethod,
+                    IsNativeImport = existing.IsNativeImport || isNativeImport,
                 };
             }
             else if (string.IsNullOrWhiteSpace(existing.Member) && !string.IsNullOrWhiteSpace(member))
             {
                 _unsupportedApis[key] = existing with { Member = member };
+            }
+            else if (isNativeImport && !existing.IsNativeImport)
+            {
+                _unsupportedApis[key] = existing with { IsNativeImport = true };
             }
 
             return;
@@ -629,6 +926,7 @@ internal sealed class ModScanSession
             UsedByMethod = usedByMethod,
             Description = match.Description,
             Severity = severity,
+            IsNativeImport = isNativeImport,
         };
     }
 
@@ -640,6 +938,7 @@ internal sealed class ModScanSession
 
         _isSmapiMod = _modTypes.Count > 0;
         _hasEntryMethod = _modTypes.Any(type => type.HasEntryMethod);
+        _modKind = _modTypes.Count > 0 ? ModKind.SmapiCodeMod : ModKind.NonModAssembly;
 
         var entryCandidate = publicConcreteModTypes.FirstOrDefault(type => type.HasEntryMethod)
             ?? publicConcreteModTypes.FirstOrDefault()
@@ -656,14 +955,18 @@ internal sealed class ModScanSession
                 AddIssue(
                     IssueSeverity.Error,
                     "NO_MOD_TYPE",
-                    "Assembly references SMAPI but defines no subclass of StardewModdingAPI.Mod or SwitchSMAPI.Framework.Mod; it cannot be loaded as a mod entry DLL.");
+                    "Assembly references SMAPI but defines no subclass of StardewModdingAPI.Mod or SwitchSMAPI.Framework.Mod; it cannot be loaded as a mod entry DLL.",
+                    "Reference SMAPI and define a public class deriving from StardewModdingAPI.Mod with an Entry method (or provide manifest ContentPackFor for a content pack).",
+                    AnalysisGates.ModEntry);
             }
             else
             {
                 AddIssue(
                     IssueSeverity.Warning,
                     "NOT_SMAPI_MOD",
-                    "Assembly does not reference SMAPI and defines no Mod subclass; it is probably a library or non-mod assembly.");
+                    "Assembly does not reference SMAPI and defines no Mod subclass; it is probably a library or non-mod assembly.",
+                    "Only SMAPI Mod assemblies or content packs are baked; this assembly is ignored by the mod catalog generator.",
+                    AnalysisGates.ModEntry);
             }
         }
         else
@@ -673,7 +976,9 @@ internal sealed class ModScanSession
                 AddIssue(
                     IssueSeverity.Error,
                     "NO_PUBLIC_MOD_TYPE",
-                    "Assembly defines Mod subclass(es) but no public non-abstract Mod class; SMAPI requires exactly one public Mod entry class.");
+                    "Assembly defines Mod subclass(es) but no public non-abstract Mod class; SMAPI requires exactly one public Mod entry class.",
+                    "Make the Mod entry class public and non-abstract.",
+                    AnalysisGates.ModEntry);
             }
             else if (publicConcreteModTypes.Count > 1)
             {
@@ -681,7 +986,9 @@ internal sealed class ModScanSession
                 AddIssue(
                     IssueSeverity.Error,
                     "MULTIPLE_MOD_TYPES",
-                    $"Assembly defines {publicConcreteModTypes.Count} public Mod subclasses ({names}); SMAPI requires exactly one Mod entry class.");
+                    $"Assembly defines {publicConcreteModTypes.Count} public Mod subclasses ({names}); SMAPI requires exactly one Mod entry class.",
+                    "Keep exactly one public concrete Mod subclass.",
+                    AnalysisGates.ModEntry);
             }
 
             if (!_hasEntryMethod)
@@ -689,10 +996,306 @@ internal sealed class ModScanSession
                 AddIssue(
                     IssueSeverity.Warning,
                     "NO_ENTRY_METHOD",
-                    "No Mod subclass implements public void Entry(IModHelper helper).");
+                    "No Mod subclass implements public void Entry(IModHelper helper).",
+                    "Implement public override void Entry(IModHelper helper) so SMAPI can initialize the mod.",
+                    AnalysisGates.ModEntry);
             }
         }
 
+        EvaluateHarmonyPatches();
+        EvaluateReflectionAndDlr();
+        EvaluateDynamicHarmonyCalls();
+        EvaluateUnsupportedApis();
+        EvaluateDependencies();
+        EvaluateFrameworkAndManifest();
+        EvaluateApiProxyRequests();
+        EvaluateModContentLoads();
+
+        if (_usesContentPatcher)
+        {
+            AddIssue(
+                IssueSeverity.Warning,
+                "USES_CONTENT_PATCHER",
+                "Assembly references, type names, or strings mention Content Patcher; runtime content patching is not available in the offline AOT build.",
+                "Remove the Content Patcher integration or pre-bake its effects; Content Patcher itself is not supported by the no-JIT runtime.",
+                AnalysisGates.Content);
+        }
+
+        if (_usesSpaceCore)
+        {
+            AddIssue(
+                IssueSeverity.Warning,
+                "USES_SPACECORE",
+                "Assembly references, type names, or strings mention SpaceCore; SpaceCore is not part of the Switch-SMAPI runtime and must be ported or removed.",
+                "Remove the SpaceCore dependency or port the required behavior into the mod.",
+                AnalysisGates.Content);
+        }
+
+        if (_usesPyTk)
+        {
+            AddIssue(
+                IssueSeverity.Warning,
+                "USES_PYTK",
+                "Assembly references, type names, or strings mention PyTK; PyTK relies on runtime patching and is not compatible with the offline AOT build.",
+                "Remove the PyTK dependency or port the required behavior into the mod.",
+                AnalysisGates.Content);
+        }
+
+        if (!_options.IncludeInformationalIssues)
+        {
+            return;
+        }
+
+        foreach (var request in _apiProxyRequests.Where(request => request.ProxySupported))
+        {
+            var site = $"{request.CallerType}.{request.CallerMethod}";
+            AddIssue(
+                IssueSeverity.Info,
+                "API_PROXY_REQUEST",
+                $"GetApi<{request.Interface}>('{request.TargetUniqueId ?? "?"}') in {site} at IL_{request.IlOffset:X4} requests a public interface from '{request.InterfaceAssembly ?? "?"}'; a baked proxy can be generated.",
+                "Handled automatically by StardewMAPI.Nx.Proxies/Baking (--api-proxies); when the provider mod is absent GetApi<T> returns null at runtime.",
+                AnalysisGates.ApiProxy);
+        }
+
+        if (_expressionCompileCount > 0)
+        {
+            AddIssue(
+                IssueSeverity.Info,
+                "INFO_EXPRESSION_COMPILE",
+                $"Calls Expression.Compile/CompileToMethod {_expressionCompileCount} time(s) (first at {_expressionCompileFirst}); mono-nx has no JIT, so System.Linq.Expressions falls back to the managed interpreter (works for common shapes, slower, not guaranteed for every expression shape).",
+                "Prefer static code; keep compiled expressions small/simple if the interpreter fallback is needed.",
+                AnalysisGates.DynamicCode);
+        }
+
+        foreach (var modType in _modTypes.Where(type => type.HasStaticConstructor))
+        {
+            AddIssue(
+                IssueSeverity.Info,
+                "INFO_STATIC_CONSTRUCTOR",
+                $"Mod type '{modType.FullName}' has a static constructor (.cctor); it runs when the type is first accessed.",
+                "Keep static constructors deterministic and free of AOT-unsafe reflection/dynamic code.",
+                AnalysisGates.Runtime);
+        }
+
+        if (_usesAsync)
+        {
+            AddIssue(
+                IssueSeverity.Info,
+                "INFO_ASYNC",
+                "Uses async/Task APIs; Mono AOT requires metadata and generic instantiation coverage for async state machines.",
+                "Verify the mod's async paths under mono-nx AOT; prefer simple Task flows already exercised by the pipeline.",
+                AnalysisGates.Runtime);
+        }
+
+        if (_usesThreads)
+        {
+            AddIssue(
+                IssueSeverity.Info,
+                "INFO_THREADS",
+                "Uses threading APIs; verify Mono AOT thread support and Switch scheduling.",
+                "Test thread usage on hardware; avoid blocking the main thread.",
+                AnalysisGates.Runtime);
+        }
+
+        if (_usesFileIo)
+        {
+            AddIssue(
+                IssueSeverity.Info,
+                "INFO_FILE_IO",
+                "Uses System.IO APIs; Switch file paths must be redirected to the SD card or emulated paths.",
+                "Resolve files through SMAPI helpers (Helper.Data, ModContent, config) rather than hard-coded desktop paths.",
+                AnalysisGates.Runtime);
+        }
+
+        if (_usesSocket)
+        {
+            AddIssue(
+                IssueSeverity.Info,
+                "INFO_SOCKET",
+                "Uses socket or websocket APIs; Switch homebrew network access may be restricted.",
+                "Verify network access on hardware or make the feature optional/offline.",
+                AnalysisGates.Runtime);
+        }
+
+        if (_usesHttp)
+        {
+            AddIssue(
+                IssueSeverity.Info,
+                "INFO_HTTP",
+                "Uses HTTP APIs; Switch homebrew network access may be restricted.",
+                "Verify network access on hardware or make the feature optional/offline.",
+                AnalysisGates.Runtime);
+        }
+    }
+
+    private void EvaluateHarmonyPatches()
+    {
+        foreach (var patch in _harmonyPatches)
+        {
+            var site = $"{patch.PatchType}.{patch.PatchMethod}";
+            var target = patch.TargetType is null
+                ? "(unknown target)"
+                : $"{patch.TargetType}.{patch.TargetMethod ?? "?"}";
+
+            if (!patch.HasRoleAttribute)
+            {
+                AddIssue(
+                    IssueSeverity.Error,
+                    "HARMONY_NON_ATTRIBUTE_PATCH",
+                    $"Harmony patch method '{site}' is recognized only by its conventional name '{patch.PatchMethod}' ({patch.Kind}) in a [HarmonyPatch] class; the offline Patcher scans only attributed patch methods.",
+                    "Add [HarmonyPrefix]/[HarmonyPostfix]/[HarmonyFinalizer] to the patch method.",
+                    AnalysisGates.Harmony);
+            }
+
+            if (patch.Kind == HarmonyPatchKind.Transpiler)
+            {
+                AddIssue(
+                    IssueSeverity.Error,
+                    "HARMONY_TRANSPILER_UNSUPPORTED",
+                    $"Harmony transpiler patch '{site}' -> '{target}' is not supported: the offline Patcher never executes transpilers and the no-JIT 0Harmony facade omits CodeInstruction/CodeMatcher/Transpilers helper types.",
+                    "Rewrite the patch as a prefix/postfix/finalizer, or pre-apply the IL change offline in the game/bake pipeline.",
+                    AnalysisGates.Harmony);
+                continue;
+            }
+
+            if (patch.Kind == HarmonyPatchKind.ReversePatch)
+            {
+                AddIssue(
+                    IssueSeverity.Error,
+                    "HARMONY_REVERSE_PATCH_UNSUPPORTED",
+                    $"Harmony reverse patch '{site}' -> '{target}' is not supported: reverse patching requires dynamic IL generation and is a logged no-op returning null in the no-JIT facade.",
+                    "Replace the reverse patch with a direct call or a manually copied implementation.",
+                    AnalysisGates.Harmony);
+                continue;
+            }
+
+            if (!patch.IsStatic)
+            {
+                AddIssue(
+                    IssueSeverity.Error,
+                    "HARMONY_INSTANCE_PATCH_UNSUPPORTED",
+                    $"Harmony {patch.Kind} patch '{site}' -> '{target}' is an instance method; the offline Patcher only emits calls to static patch methods.",
+                    "Make the patch method static; use __instance and ___field for instance state.",
+                    AnalysisGates.Harmony);
+            }
+
+            if (patch.IsGeneric)
+            {
+                AddIssue(
+                    IssueSeverity.Error,
+                    "HARMONY_GENERIC_PATCH_UNSUPPORTED",
+                    $"Harmony {patch.Kind} patch '{site}' -> '{target}' is generic or declared on a generic type; generic patch methods/types are not supported by the offline Patcher.",
+                    "Move the patch to a non-generic class/method.",
+                    AnalysisGates.Harmony);
+            }
+
+            if (patch.ReturnType is not null && !IsSupportedPatchReturnType(patch.Kind, patch.ReturnType))
+            {
+                AddIssue(
+                    IssueSeverity.Error,
+                    "HARMONY_PATCH_RETURN_TYPE_UNSUPPORTED",
+                    $"Harmony {patch.Kind} patch '{site}' -> '{target}' returns '{patch.ReturnType}', which the offline Patcher does not support for this patch kind.",
+                    SupportedPatchReturnRecommendation(patch.Kind),
+                    AnalysisGates.Harmony);
+            }
+
+            var unsupportedArguments = patch.ParameterNames
+                .Where(name => IsUnsupportedHarmonyArgument(name, patch.Kind))
+                .Distinct(StringComparer.Ordinal)
+                .ToList();
+            if (unsupportedArguments.Count > 0)
+            {
+                AddIssue(
+                    IssueSeverity.Error,
+                    "HARMONY_PATCH_ARGUMENT_UNSUPPORTED",
+                    $"Harmony {patch.Kind} patch '{site}' -> '{target}' uses unsupported special argument(s): {string.Join(", ", unsupportedArguments)}. The offline Patcher supports __instance, __result, __state, __exception (finalizers), __0..__N and ___field.",
+                    "Use only supported Harmony arguments or compute the value inside the patch.",
+                    AnalysisGates.Harmony);
+            }
+
+            if (patch.TargetType is null)
+            {
+                AddIssue(
+                    IssueSeverity.Warning,
+                    "HARMONY_PATCH_TARGET_UNKNOWN",
+                    $"Harmony {patch.Kind} patch '{site}' has no [HarmonyPatch] target type metadata.",
+                    "Add [HarmonyPatch(typeof(TargetType), nameof(TargetType.Method))] so the offline Patcher can resolve the target.",
+                    AnalysisGates.Harmony);
+            }
+        }
+
+        foreach (var member in _unsupportedHarmonyFacadeMembers.OrderBy(name => name, StringComparer.Ordinal))
+        {
+            AddIssue(
+                IssueSeverity.Error,
+                "HARMONY_FACADE_MEMBER_UNSUPPORTED",
+                $"Calls HarmonyLib.AccessTools.{member}, which is not implemented by the no-JIT 0Harmony stub facade (it requires dynamic delegate or field-ref generation).",
+                "Use reflection FieldInfo.GetValue/SetValue, Traverse, or a plain delegate instead.",
+                AnalysisGates.Harmony);
+        }
+    }
+
+    private static bool IsSupportedPatchReturnType(HarmonyPatchKind kind, string returnType) => kind switch
+    {
+        HarmonyPatchKind.Prefix => returnType is "System.Void" or "System.Boolean",
+        HarmonyPatchKind.Postfix => returnType.Equals("System.Void", StringComparison.Ordinal),
+        HarmonyPatchKind.Finalizer => returnType is "System.Void" or "System.Exception",
+        _ => true,
+    };
+
+    private static string SupportedPatchReturnRecommendation(HarmonyPatchKind kind) => kind switch
+    {
+        HarmonyPatchKind.Prefix => "Return void (always run the original) or bool (false skips the original).",
+        HarmonyPatchKind.Postfix => "Return void.",
+        HarmonyPatchKind.Finalizer => "Return void (swallow) or System.Exception (null suppresses, non-null replaces).",
+        _ => "Use a supported patch return type.",
+    };
+
+    private static bool IsUnsupportedHarmonyArgument(string name, HarmonyPatchKind kind)
+    {
+        if (string.IsNullOrEmpty(name) || !name.StartsWith("__", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        if (name.StartsWith("___", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        switch (name)
+        {
+            case "__instance":
+            case "__result":
+            case "__state":
+                return false;
+            case "__exception":
+                return kind != HarmonyPatchKind.Finalizer;
+        }
+
+        if (name.Length > 2)
+        {
+            var allDigits = true;
+            for (var i = 2; i < name.Length; i++)
+            {
+                if (name[i] is < '0' or > '9')
+                {
+                    allDigits = false;
+                    break;
+                }
+            }
+
+            if (allDigits)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private void EvaluateReflectionAndDlr()
+    {
         if (_usesReflectionEmit)
         {
             var specifics = new List<string>();
@@ -715,9 +1318,77 @@ internal sealed class ModScanSession
             AddIssue(
                 IssueSeverity.Error,
                 "DYNAMIC_CODE",
-                $"Uses Reflection.Emit dynamic code generation{suffix}; Mono AOT without JIT cannot compile runtime-generated code.");
+                $"Uses Reflection.Emit dynamic code generation{suffix}; Mono AOT without JIT cannot compile runtime-generated code.",
+                "Remove Reflection.Emit/DynamicMethod/TypeBuilder/AssemblyBuilder usage; move code generation offline into the build pipeline.",
+                AnalysisGates.DynamicCode);
         }
 
+        if (_usesDynamicRuntime)
+        {
+            AddIssue(
+                IssueSeverity.Error,
+                "DYNAMIC_DLR_UNSUPPORTED",
+                "Uses C# dynamic / the Microsoft.CSharp runtime binder; Microsoft.CSharp is not linked in the trimmed AOT build and the DLR binder requires dynamic code generation.",
+                "Replace dynamic with static types or Newtonsoft.Json JObject/JToken APIs.",
+                AnalysisGates.DynamicCode);
+        }
+
+        if (_usesDlrTypes && !_usesDynamicRuntime)
+        {
+            AddIssue(
+                IssueSeverity.Warning,
+                "DYNAMIC_DLR_TYPE",
+                "Uses System.Dynamic / DLR CallSite types; runtime dynamic dispatch may fail or be trimmed in the AOT build.",
+                "Prefer static types/interfaces over DLR types.",
+                AnalysisGates.DynamicCode);
+        }
+
+        if (_usesMonoMod)
+        {
+            AddIssue(
+                IssueSeverity.Error,
+                "UNSUPPORTED_MONOMOD",
+                "References MonoMod (MonoMod.Core/RuntimeDetour/Utils); MonoMod runtime detours require dynamic code generation/JIT and are not available in the no-JIT build.",
+                "Remove the MonoMod dependency and use static [HarmonyPatch] attribute patches handled by the offline Patcher.",
+                AnalysisGates.DynamicCode);
+        }
+
+        if (_createDelegateCount > 0)
+        {
+            AddIssue(
+                IssueSeverity.Warning,
+                "REFLECTION_CREATE_DELEGATE",
+                $"Calls Delegate.CreateDelegate/MethodInfo.CreateDelegate {_createDelegateCount} time(s) (first at {_createDelegateFirst}); Mono AOT can bind delegates to compiled methods, but runtime-resolved generic or trimmed targets can fail.",
+                "Keep delegate targets static, non-generic and rooted so AOT compiles them; avoid creating delegates from reflection-only or trimmed members.",
+                AnalysisGates.DynamicCode);
+        }
+
+        var makeGenericTotal = _makeGenericMethodCount + _makeGenericTypeCount;
+        if (makeGenericTotal > 0)
+        {
+            var first = _makeGenericMethodFirst ?? _makeGenericTypeFirst;
+            AddIssue(
+                IssueSeverity.Warning,
+                "REFLECTION_MAKE_GENERIC",
+                $"Calls MakeGenericMethod {_makeGenericMethodCount} time(s) and MakeGenericType {_makeGenericTypeCount} time(s) (first at {first}); AOT compiles only generic instantiations referenced statically in IL, so runtime/data-driven type arguments can throw ExecutionEngineException.",
+                "Prefer concrete types or pre-instantiated helpers; closed generic types already named in IL are safe.",
+                AnalysisGates.DynamicCode);
+        }
+
+        if (_referencesSkiaSharp)
+        {
+            AddIssue(
+                IssueSeverity.Warning,
+                "SKIASHARP_REFERENCE",
+                "References SkiaSharp; libSkiaSharp P/Invokes are stubbed in the Switch build, so SkiaSharp image decoding cannot work.",
+                "Avoid SkiaSharp image decoding; use pre-baked XNB content or a managed decoder.",
+                AnalysisGates.Native);
+        }
+    }
+
+    private void EvaluateDynamicHarmonyCalls()
+    {
+        var hasAttributePatches = _harmonyPatches.Count > 0;
         foreach (var group in _dynamicHarmonyCalls
                      .GroupBy(call => $"{call.DeclaringType}.{call.MethodName}", StringComparer.Ordinal)
                      .OrderBy(group => group.Key, StringComparer.Ordinal))
@@ -727,100 +1398,410 @@ internal sealed class ModScanSession
                 .ThenBy(call => call.CallerMethod, StringComparer.Ordinal)
                 .ThenBy(call => call.IlOffset)
                 .First();
+            var (severity, consequence, recommendation) = ClassifyDynamicHarmonyCall(first.MethodName, hasAttributePatches);
+            if (severity == IssueSeverity.Info && !_options.IncludeInformationalIssues)
+            {
+                continue;
+            }
+
             AddIssue(
-                IssueSeverity.Error,
+                severity,
                 "DYNAMIC_HARMONY_CALL",
-                $"Dynamic Harmony call '{group.Key}' detected {group.Count()} time(s) (first in '{first.CallerType}.{first.CallerMethod}' at IL_{first.IlOffset:X4}); offline AOT baking requires [HarmonyPatch] attributes or offline patch handling.");
+                $"Dynamic Harmony call '{group.Key}' detected {group.Count()} time(s) (first in '{first.CallerType}.{first.CallerMethod}' at IL_{first.IlOffset:X4}); {consequence}",
+                recommendation,
+                AnalysisGates.Harmony);
+        }
+    }
+
+    private static (IssueSeverity Severity, string Consequence, string Recommendation) ClassifyDynamicHarmonyCall(
+        string methodName,
+        bool hasAttributePatches)
+    {
+        if (methodName is "Patch" or "ReversePatch")
+        {
+            return (
+                IssueSeverity.Error,
+                "manual runtime Harmony patching cannot run in the no-JIT build and is not applied offline.",
+                "Replace manual Harmony.Patch/ReversePatch calls with static [HarmonyPatch] attribute patch classes.");
         }
 
+        if (methodName.StartsWith("Unpatch", StringComparison.Ordinal))
+        {
+            return (
+                IssueSeverity.Warning,
+                "runtime unpatching is a logged no-op in the no-JIT 0Harmony facade, so offline-applied patches stay active.",
+                "Remove runtime unpatch calls or rely on the offline patch scope.");
+        }
+
+        if (methodName is "PatchAll" or "PatchAllUncategorized" or "PatchCategory" or "PatchAllUncategorized")
+        {
+            return hasAttributePatches
+                ? (
+                    IssueSeverity.Info,
+                    "handled by the no-JIT 0Harmony facade: [HarmonyPatch] attribute patches in this assembly are collected and applied offline by the Patcher; the runtime call is a logged no-op.",
+                    "Keep the attribute patch classes; ensure the Patcher plan is generated/applied during bake (stage_bake/Patcher).")
+                : (
+                    IssueSeverity.Warning,
+                    "no [HarmonyPatch] attribute patches were found in this assembly, so this runtime call applies nothing offline.",
+                    "Add [HarmonyPatch] attribute patch classes or remove the call.");
+        }
+
+        return (
+            IssueSeverity.Warning,
+            "dynamic Harmony API call is not applied offline.",
+            "Use static [HarmonyPatch] attribute patch classes or remove the call.");
+    }
+
+    private void EvaluateUnsupportedApis()
+    {
         foreach (var usage in _unsupportedApis.Values
                      .OrderBy(usage => usage.Api, StringComparer.Ordinal)
                      .ThenBy(usage => usage.Member, StringComparer.Ordinal)
                      .ThenBy(usage => usage.UsedByType, StringComparer.Ordinal)
                      .ThenBy(usage => usage.UsedByMethod, StringComparer.Ordinal))
         {
+            var gate = usage.IsNativeImport ? AnalysisGates.Native : AnalysisGates.UnsupportedApi;
             AddIssue(
                 usage.Severity,
                 ApiNameScanner.GetIssueCodeForUnsupportedApi(usage.Api),
-                BuildUnsupportedApiMessage(usage));
+                BuildUnsupportedApiMessage(usage),
+                BuildUnsupportedApiRecommendation(usage),
+                gate);
+        }
+    }
+
+    private static string BuildUnsupportedApiRecommendation(UnsupportedApiUsage usage) => usage.Api switch
+    {
+        "Process.Start" => "Do not spawn external processes on Switch; use SMAPI/BCL APIs instead.",
+        "Win32" => "Remove the Win32 P/Invoke or replace it with an ARM64 Switch native library.",
+        "System.Windows.Forms" => "Remove WinForms usage; there is no desktop UI stack on Switch.",
+        "Microsoft.Win32.Registry" => "Remove Windows registry access; store settings through SMAPI config/data files.",
+        "DirectX" => "Use the MonoGame/Vulkan path instead of DirectX or DirectX wrappers.",
+        "Steamworks" => "Remove or guard the Steamworks integration; it is unavailable in Switch homebrew builds.",
+        "SkiaSharp" => "Avoid SkiaSharp native image decoding; use pre-baked XNB content or a managed decoder.",
+        "System.Management" => "Remove WMI usage; it is unavailable on Switch.",
+        "System.ServiceProcess" => "Remove Windows service usage; it is unavailable on Switch.",
+        _ => "Remove or replace the desktop-only API with a Switch-compatible equivalent.",
+    };
+
+    private void EvaluateDependencies()
+    {
+        var localAssemblies = GetLocalAssemblyNames();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var reference in _assemblyReferences)
+        {
+            var name = reference.Name;
+            if (string.IsNullOrWhiteSpace(name) || !seen.Add(name))
+            {
+                continue;
+            }
+
+            if (ApiNameScanner.IsMonoModAssemblyName(name))
+            {
+                continue; // reported by UNSUPPORTED_MONOMOD
+            }
+
+            if (name.Equals("Microsoft.CSharp", StringComparison.OrdinalIgnoreCase))
+            {
+                continue; // reported by DYNAMIC_DLR_UNSUPPORTED
+            }
+
+            if (ApiNameScanner.IsSkiaSharpAssemblyName(name))
+            {
+                continue; // reported by SKIASHARP_REFERENCE
+            }
+
+            if (name.Equals("0Harmony", StringComparison.OrdinalIgnoreCase))
+            {
+                if (reference.Version is not null && reference.Version > StubHarmonyVersion)
+                {
+                    AddIssue(
+                        IssueSeverity.Warning,
+                        "HARMONY_REFERENCE_VERSION",
+                        $"References 0Harmony {reference.Version}; the AOT-safe 0Harmony stub facade is version {StubHarmonyVersion} and strict binding of a newer reference (for example Lib.Harmony 2.3.3) needs an assembly reference rewrite/redirect that the bake pipeline does not automate yet.",
+                        "Recompile the mod against the bundled 0Harmony 2.2.2.0 facade, or add a 0Harmony reference redirect in the baker/linker before baking.",
+                        AnalysisGates.Dependencies);
+                }
+
+                continue;
+            }
+
+            if (ApiNameScanner.IsKnownRuntimeAssemblyName(name))
+            {
+                continue;
+            }
+
+            if (ApiNameScanner.MatchAssembly(name) is not null)
+            {
+                continue; // reported as an unsupported API
+            }
+
+            if (localAssemblies.Contains(name))
+            {
+                continue;
+            }
+
+            var version = reference.Version is null ? "unknown version" : reference.Version.ToString();
+            AddIssue(
+                IssueSeverity.Warning,
+                "MISSING_ASSEMBLY_DEPENDENCY",
+                $"Referenced assembly '{name}' ({version}) was not found next to the mod or in the known game/SMAPI/BCL runtime set.",
+                "Ship the dependency DLL in the mod folder (stage_bake collects it as a dependency AOT input) or remove the reference; confirm the assembly exists in the game/SMAPI set.",
+                AnalysisGates.Dependencies);
+        }
+    }
+
+    private HashSet<string> GetLocalAssemblyNames()
+    {
+        var result = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var directory = Path.GetDirectoryName(_assemblyPath);
+        if (string.IsNullOrEmpty(directory) || !Directory.Exists(directory))
+        {
+            return result;
         }
 
-        if (_usesContentPatcher)
+        try
+        {
+            foreach (var path in Directory.EnumerateFiles(directory, "*.dll", SearchOption.AllDirectories))
+            {
+                _cancellationToken.ThrowIfCancellationRequested();
+                result.Add(Path.GetFileNameWithoutExtension(path));
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Best-effort: unresolved references fall through to a warning.
+        }
+
+        return result;
+    }
+
+    private void EvaluateFrameworkAndManifest()
+    {
+        if (string.IsNullOrWhiteSpace(_targetFrameworkAttribute))
         {
             AddIssue(
                 IssueSeverity.Warning,
-                "USES_CONTENT_PATCHER",
-                "Assembly references, type names, or strings mention Content Patcher; runtime content patching is not available in the offline AOT build.");
+                "TARGET_FRAMEWORK_UNKNOWN",
+                "Assembly has no TargetFrameworkAttribute; cannot verify it targets a runtime supported by SMAPI 4.5.2 / mono-nx AOT.",
+                "Rebuild the mod for net6.0 or later.",
+                AnalysisGates.Framework);
+        }
+        else
+        {
+            var tfm = _targetFrameworkAttribute.Trim();
+            if (tfm.StartsWith(".NETFramework", StringComparison.OrdinalIgnoreCase))
+            {
+                AddIssue(
+                    IssueSeverity.Error,
+                    "TARGET_FRAMEWORK_UNSUPPORTED",
+                    $"Target framework '{tfm}' targets .NET Framework; the Switch runtime uses the .NET 9 BCL with SMAPI 4.5.2 (net6.0+).",
+                    "Rebuild the mod for net6.0 or later.",
+                    AnalysisGates.Framework);
+            }
+            else if (tfm.StartsWith(".NETStandard", StringComparison.OrdinalIgnoreCase))
+            {
+                AddIssue(
+                    IssueSeverity.Warning,
+                    "TARGET_FRAMEWORK_LEGACY",
+                    $"Target framework '{tfm}' is .NET Standard; it can load on .NET Core when only compatible BCL APIs are used, but it is not verified against the trimmed AOT runtime.",
+                    "Rebuild for net6.0 or later to match SMAPI 4.5.2.",
+                    AnalysisGates.Framework);
+            }
+            else if (tfm.StartsWith(".NETCoreApp", StringComparison.OrdinalIgnoreCase))
+            {
+                if (TryParseNetCoreMajor(tfm, out var major))
+                {
+                    if (major < 6)
+                    {
+                        AddIssue(
+                            IssueSeverity.Warning,
+                            "TARGET_FRAMEWORK_LEGACY",
+                            $"Target framework '{tfm}' is older than net6.0 (the SMAPI 4.5.2 / mono-nx runtime target).",
+                            "Rebuild for net6.0 or later.",
+                            AnalysisGates.Framework);
+                    }
+                }
+                else
+                {
+                    AddIssue(
+                        IssueSeverity.Warning,
+                        "TARGET_FRAMEWORK_UNKNOWN",
+                        $"Could not parse target framework '{tfm}'; expected .NETCoreApp,Version=v6.0 or later.",
+                        "Rebuild the mod for net6.0 or later.",
+                        AnalysisGates.Framework);
+                }
+            }
+            else
+            {
+                AddIssue(
+                    IssueSeverity.Warning,
+                    "TARGET_FRAMEWORK_UNKNOWN",
+                    $"Unrecognized target framework '{tfm}'; expected .NETCoreApp,Version=v6.0 or later.",
+                    "Rebuild the mod for net6.0 or later.",
+                    AnalysisGates.Framework);
+            }
         }
 
-        if (_usesSpaceCore)
+        if (!string.IsNullOrWhiteSpace(_targetPlatformAttribute)
+            && _targetPlatformAttribute.Trim().StartsWith("Windows", StringComparison.OrdinalIgnoreCase))
         {
             AddIssue(
-                IssueSeverity.Warning,
-                "USES_SPACECORE",
-                "Assembly references, type names, or strings mention SpaceCore; SpaceCore is not part of the Switch-SMAPI runtime and must be ported or removed.");
+                IssueSeverity.Error,
+                "TARGET_PLATFORM_WINDOWS",
+                $"Assembly targets Windows-specific platform '{_targetPlatformAttribute}'; Windows-only BCL/WinForms/WPF APIs are not available on Switch.",
+                "Rebuild with a platform-neutral net6.0+ target.",
+                AnalysisGates.Framework);
         }
 
-        if (_usesPyTk)
-        {
-            AddIssue(
-                IssueSeverity.Warning,
-                "USES_PYTK",
-                "Assembly references, type names, or strings mention PyTK; PyTK relies on runtime patching and is not compatible with the offline AOT build.");
-        }
-
-        if (!_options.IncludeInformationalIssues)
+        if (_manifest is null)
         {
             return;
         }
 
-        foreach (var modType in _modTypes.Where(type => type.HasStaticConstructor))
+        if (!string.IsNullOrWhiteSpace(_manifest.MinimumApiVersion))
         {
-            AddIssue(
-                IssueSeverity.Info,
-                "INFO_STATIC_CONSTRUCTOR",
-                $"Mod type '{modType.FullName}' has a static constructor (.cctor); it runs when the type is first accessed.");
+            if (!TryParseSemanticVersion(_manifest.MinimumApiVersion, out var minimum))
+            {
+                AddIssue(
+                    IssueSeverity.Warning,
+                    "MANIFEST_MINIMUM_API_INVALID",
+                    $"Manifest MinimumApiVersion '{_manifest.MinimumApiVersion}' is not a valid semantic version.",
+                    "Set MinimumApiVersion to a version such as 4.0.0.",
+                    AnalysisGates.Framework);
+            }
+            else if (minimum > SupportedSmapiVersion)
+            {
+                AddIssue(
+                    IssueSeverity.Error,
+                    "SMAPI_VERSION_UNSUPPORTED",
+                    $"Manifest MinimumApiVersion '{_manifest.MinimumApiVersion}' is newer than the bundled no-JIT SMAPI 4.5.2; SMAPI's manifest validation will skip this mod.",
+                    "Use SMAPI 4.5.2 or lower the mod's MinimumApiVersion if compatible.",
+                    AnalysisGates.Framework);
+            }
         }
 
-        if (_usesAsync)
+        foreach (var dependency in _manifest.Dependencies)
+        {
+            if (ApiNameScanner.IsUnsupportedContentFramework(dependency))
+            {
+                AddIssue(
+                    IssueSeverity.Info,
+                    "MANIFEST_UNSUPPORTED_DEPENDENCY",
+                    $"Manifest depends on '{dependency}', which is not supported by the offline no-JIT runtime.",
+                    "Remove the dependency or pre-bake its effects; Content Patcher/SpaceCore/PyTK runtime patching is unavailable.",
+                    AnalysisGates.Content);
+            }
+        }
+    }
+
+    private void EvaluateApiProxyRequests()
+    {
+        foreach (var request in _apiProxyRequests)
+        {
+            var site = $"{request.CallerType}.{request.CallerMethod}";
+            var target = request.TargetUniqueId ?? "(dynamic target id)";
+            var location = $"{site} at IL_{request.IlOffset:X4}";
+
+            if (!request.Resolved)
+            {
+                AddIssue(
+                    IssueSeverity.Error,
+                    "API_PROXY_INTERFACE_UNRESOLVED",
+                    $"GetApi<{request.Interface}>('{target}') in {location}: the interface definition could not be resolved; StardewMAPI.Nx.Proxies requires the declaring assembly beside the mod (or in a search dir) to generate a proxy (INTERFACE_NOT_RESOLVED).",
+                    "Ship the contract assembly in the mod folder or remove the GetApi request.",
+                    AnalysisGates.ApiProxy);
+            }
+            else if (!request.IsInterface)
+            {
+                AddIssue(
+                    IssueSeverity.Error,
+                    "API_PROXY_NOT_AN_INTERFACE",
+                    $"GetApi<{request.Interface}>('{target}') in {location}: the requested type is not an interface, so proxy generation will fail (NOT_AN_INTERFACE).",
+                    "Request a public interface type.",
+                    AnalysisGates.ApiProxy);
+            }
+            else if (!request.IsPublic)
+            {
+                AddIssue(
+                    IssueSeverity.Error,
+                    "API_PROXY_INTERFACE_NOT_PUBLIC",
+                    $"GetApi<{request.Interface}>('{target}') in {location}: the requested interface is not public; SMAPI's GetApi<T> requires a public interface and proxy generation fails (INTERFACE_NOT_PUBLIC).",
+                    "Make the interface and its declaring types public.",
+                    AnalysisGates.ApiProxy);
+            }
+        }
+    }
+
+    private void EvaluateModContentLoads()
+    {
+        foreach (var path in _modContentPngLoads.OrderBy(value => value, StringComparer.OrdinalIgnoreCase))
         {
             AddIssue(
-                IssueSeverity.Info,
-                "INFO_ASYNC",
-                "Uses async/Task APIs; Mono AOT requires metadata and generic instantiation coverage for async state machines.");
+                IssueSeverity.Error,
+                "MOD_CONTENT_PNG_UNSUPPORTED",
+                $"Loads PNG mod content '{path}' through IModContentHelper.Load; SMAPI's ModContentManager.LoadRawImageData decodes PNGs with SkiaSharp (libSkiaSharp), whose native P/Invokes are stubbed in the Switch build and there is no managed PNG decoder yet, so this asset load fails at runtime.",
+                "Convert the asset to XNB (loaded through the baked content readers) or wait for a managed PNG decoder in the build pipeline.",
+                AnalysisGates.Native);
         }
 
-        if (_usesThreads)
+        foreach (var path in _modContentTmxLoads.OrderBy(value => value, StringComparer.OrdinalIgnoreCase))
         {
             AddIssue(
-                IssueSeverity.Info,
-                "INFO_THREADS",
-                "Uses threading APIs; verify Mono AOT thread support and Switch scheduling.");
+                IssueSeverity.Warning,
+                "MOD_CONTENT_TMX_TRIM_RISK",
+                $"Loads TMX map content '{path}' through IModContentHelper.Load; TMXTile is a trimmed reference library with serialization warnings, so TMX parsing may lose members at runtime.",
+                "Prefer .tbin maps or add TMXTile serialization descriptors/preserve metadata before baking.",
+                AnalysisGates.Content);
+        }
+    }
+
+    private static bool TryParseNetCoreMajor(string frameworkName, out int major)
+    {
+        major = 0;
+        var marker = frameworkName.IndexOf("Version=v", StringComparison.OrdinalIgnoreCase);
+        if (marker < 0)
+        {
+            return false;
         }
 
-        if (_usesFileIo)
+        var start = marker + "Version=v".Length;
+        var end = start;
+        while (end < frameworkName.Length && char.IsDigit(frameworkName[end]))
         {
-            AddIssue(
-                IssueSeverity.Info,
-                "INFO_FILE_IO",
-                "Uses System.IO APIs; Switch file paths must be redirected to the SD card or emulated paths.");
+            end++;
         }
 
-        if (_usesSocket)
+        return end > start && int.TryParse(frameworkName.AsSpan(start, end - start), NumberStyles.None, CultureInfo.InvariantCulture, out major);
+    }
+
+    private static bool TryParseSemanticVersion(string text, out Version version)
+    {
+        version = new Version(0, 0, 0, 0);
+        var value = text.Trim();
+        var suffix = value.IndexOfAny(['-', '+']);
+        if (suffix >= 0)
         {
-            AddIssue(
-                IssueSeverity.Info,
-                "INFO_SOCKET",
-                "Uses socket or websocket APIs; Switch homebrew network access may be restricted.");
+            value = value[..suffix];
         }
 
-        if (_usesHttp)
+        var parts = value.Split('.');
+        if (parts.Length is < 2 or > 4)
         {
-            AddIssue(
-                IssueSeverity.Info,
-                "INFO_HTTP",
-                "Uses HTTP APIs; Switch homebrew network access may be restricted.");
+            return false;
         }
+
+        var numbers = new int[4];
+        for (var i = 0; i < parts.Length; i++)
+        {
+            if (!int.TryParse(parts[i], NumberStyles.None, CultureInfo.InvariantCulture, out numbers[i]) || numbers[i] < 0)
+            {
+                return false;
+            }
+        }
+
+        version = new Version(numbers[0], numbers[1], numbers[2], numbers[3]);
+        return true;
     }
 
     private CompatibilityLevel ComputeCompatibility()
@@ -840,8 +1821,8 @@ internal sealed class ModScanSession
             : CompatibilityLevel.Green;
     }
 
-    private void AddIssue(IssueSeverity severity, string code, string message) =>
-        _issues.Add(new AnalysisIssue(severity, code, message));
+    private void AddIssue(IssueSeverity severity, string code, string message, string? recommendation, string gate) =>
+        _issues.Add(new AnalysisIssue(severity, code, message, recommendation, gate));
 
     private static string BuildUnsupportedApiMessage(UnsupportedApiUsage usage)
     {

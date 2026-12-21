@@ -1,6 +1,6 @@
 namespace StardewMAPI.Nx.Analyzer.Models;
 
-/// <summary>Static compatibility report for one mod DLL.</summary>
+/// <summary>Structured static compatibility report for one mod DLL or manifest-only mod folder.</summary>
 public sealed record ModAnalysisReport
 {
     public required string AssemblyPath { get; init; }
@@ -18,6 +18,7 @@ public sealed record ModAnalysisReport
     public IReadOnlyList<string> ReferencedAssemblies { get; init; } = [];
     public IReadOnlyList<HarmonyPatchInfo> HarmonyPatches { get; init; } = [];
     public IReadOnlyList<DynamicHarmonyCall> DynamicHarmonyCalls { get; init; } = [];
+    public IReadOnlyList<ApiProxyRequest> ApiProxyRequests { get; init; } = [];
 
     public bool UsesReflectionEmit { get; init; }
     public bool UsesDynamicMethod { get; init; }
@@ -38,8 +39,46 @@ public sealed record ModAnalysisReport
     public bool UsesHttp { get; init; }
 
     public CompatibilityLevel CompatibilityLevel { get; init; } = CompatibilityLevel.Unknown;
+
+    /// <summary>Classification of the analyzed target (code mod, content pack, asset-only folder, non-mod assembly).</summary>
+    public ModKind Kind { get; init; } = ModKind.Unknown;
+
+    /// <summary>Size/content summary of the mod folder, when a folder could be scanned.</summary>
+    public ModFolderInfo? Folder { get; init; }
+
     public IReadOnlyList<AnalysisIssue> Issues { get; init; } = [];
 
     public ModManifestInfo? Manifest { get; init; }
     public bool? ManifestEntryDllMatches { get; init; }
+
+    /// <summary>Decision-oriented verdict mapped from <see cref="CompatibilityLevel"/>.</summary>
+    public GateVerdict Verdict => CompatibilityLevel switch
+    {
+        CompatibilityLevel.Green => GateVerdict.Pass,
+        CompatibilityLevel.Amber => GateVerdict.Warn,
+        CompatibilityLevel.Red => GateVerdict.Fail,
+        _ => GateVerdict.Unknown,
+    };
+
+    /// <summary>What the offline bake pipeline can do with this mod.</summary>
+    public BakeDecision BakeDecision => Kind switch
+    {
+        ModKind.SmapiCodeMod => Verdict switch
+        {
+            GateVerdict.Pass => BakeDecision.Bakeable,
+            GateVerdict.Warn => BakeDecision.BakeableWithWarnings,
+            GateVerdict.Fail => BakeDecision.Blocked,
+            _ => BakeDecision.Unknown,
+        },
+        ModKind.ContentPack => Verdict == GateVerdict.Fail ? BakeDecision.Blocked : BakeDecision.ContentPack,
+        ModKind.AssetOnly => Verdict == GateVerdict.Fail ? BakeDecision.Blocked : BakeDecision.NoCode,
+        ModKind.NonModAssembly => BakeDecision.NotAMod,
+        _ => Verdict == GateVerdict.Fail ? BakeDecision.Blocked : BakeDecision.Unknown,
+    };
+
+    /// <summary>Per-gate evaluation computed from <see cref="Issues"/>, in <see cref="AnalysisGates.All"/> order.</summary>
+    public IReadOnlyList<GateResult> Gates => AnalysisGates.Evaluate(Issues);
+
+    /// <summary>Number of Harmony attribute patches of the given kind.</summary>
+    public int CountHarmonyPatches(HarmonyPatchKind kind) => HarmonyPatches.Count(patch => patch.Kind == kind);
 }
