@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net11.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <AssemblyName>StardewMAPI.nx.Builder</AssemblyName>
+    <RootNamespace>StardewMAPI.Nx.Gui</RootNamespace>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <IsPackable>false</IsPackable>
+    <Version>0.1.0</Version>
+    <Product>StardewMAPI-nx Builder</Product>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\StardewMAPI.Nx.Gui.Core\StardewMAPI.Nx.Gui.Core.csproj" />
+  </ItemGroup>
+
+</Project>

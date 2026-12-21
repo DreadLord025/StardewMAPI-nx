@@ -1,0 +1,421 @@
+using StardewMAPI.Nx.Gui.Core;
+using Xunit;
+
+namespace StardewMAPI.Nx.Gui.Core.Tests;
+
+public sealed class BuildArgumentsTests
+{
+    private static readonly CliCapabilities FullNspCapabilities = new(
+        SupportsNsp: true,
+        SupportsKeys: true,
+        SupportsTitleId: true,
+        SupportsTitle: true,
+        SupportsAuthor: true,
+        SupportsIcon: true,
+        SupportsContentRoot: true);
+
+    private static BuildRequest Request(Action<BuildRequestBuilder>? configure = null)
+    {
+        var builder = new BuildRequestBuilder();
+        configure?.Invoke(builder);
+        return builder.Build();
+    }
+
+    private sealed class BuildRequestBuilder
+    {
+        public string RepoRoot { get; set; } = @"C:\repo";
+
+        public string GameDir { get; set; } = @"C:\game";
+
+        public string ModsDir { get; set; } = @"C:\mods";
+
+        public string KeysFile { get; set; } = @"C:\keys\prod.keys";
+
+        public string OutputDir { get; set; } = @"C:\out";
+
+        public string WorkDir { get; set; } = @"C:\work";
+
+        public string TitleId { get; set; } = GuiSettings.DefaultTitleId;
+
+        public string TitleName { get; set; } = "My Stardew Build";
+
+        public string Author { get; set; } = "Tester";
+
+        public string Version { get; set; } = "1.2.3";
+
+        public string IconPath { get; set; } = string.Empty;
+
+        public OutputKind OutputKind { get; set; } = OutputKind.Nsp;
+
+        public ModAotMode ModAot { get; set; } = ModAotMode.Minimal;
+
+        public bool BakeMods { get; set; } = true;
+
+        public bool GenerateContentReaders { get; set; } = true;
+
+        public bool Zip { get; set; }
+
+        public bool Fresh { get; set; }
+
+        public string FromStage { get; set; } = string.Empty;
+
+        public DockerMode Docker { get; set; } = DockerMode.Auto;
+
+        public string DockerImage { get; set; } = GuiSettings.DefaultDockerImage;
+
+        public string InputsDir { get; set; } = string.Empty;
+
+        public string ContentRoot { get; set; } = string.Empty;
+
+        public BuildRequest Build() => new()
+        {
+            RepoRoot = RepoRoot,
+            GameDir = GameDir,
+            ModsDir = ModsDir,
+            KeysFile = KeysFile,
+            OutputDir = OutputDir,
+            WorkDir = WorkDir,
+            TitleId = TitleId,
+            TitleName = TitleName,
+            Author = Author,
+            Version = Version,
+            IconPath = IconPath,
+            OutputKind = OutputKind,
+            ModAot = ModAot,
+            BakeMods = BakeMods,
+            GenerateContentReaders = GenerateContentReaders,
+            Zip = Zip,
+            Fresh = Fresh,
+            FromStage = FromStage,
+            Docker = Docker,
+            DockerImage = DockerImage,
+            InputsDir = InputsDir,
+            ContentRoot = ContentRoot,
+        };
+    }
+
+    [Fact]
+    public void SdPackage_BaselineArgs_AreBuiltInOrder()
+    {
+        var result = BuildArguments.Build(Request(b => b.OutputKind = OutputKind.SdPackage), CliCapabilities.None);
+
+        Assert.True(result.IsValid, string.Join("; ", result.Errors));
+        Assert.Equal(
+            [
+                "build",
+                "--game-dir", @"C:\game",
+                "--mods-dir", @"C:\mods",
+                "--workdir", @"C:\work",
+                "--out-dir", @"C:\out",
+                "--version", "1.2.3",
+                "--docker-image", GuiSettings.DefaultDockerImage,
+                "--no-color",
+            ],
+            result.Arguments);
+        Assert.Equal(@"C:\repo", result.Environment[RepoLocator.RootEnvironmentVariable]);
+        Assert.DoesNotContain(BuildArguments.ProdKeysEnvironmentVariable, result.Environment.Keys);
+        Assert.Empty(result.Warnings);
+    }
+
+    [Fact]
+    public void SdPackage_Zip_IsForwarded_AndFreshFromStageToggles()
+    {
+        var result = BuildArguments.Build(Request(b =>
+        {
+            b.OutputKind = OutputKind.SdPackage;
+            b.Zip = true;
+            b.Fresh = true;
+            b.FromStage = "PACKAGE";
+            b.GameDir = string.Empty;
+        }), CliCapabilities.None);
+
+        Assert.True(result.IsValid, string.Join("; ", result.Errors));
+        Assert.Contains("--zip", result.Arguments);
+        Assert.Contains("--fresh", result.Arguments);
+        Assert.Equal("package", result.Arguments[result.Arguments.ToList().IndexOf("--from-stage") + 1]);
+        Assert.DoesNotContain("--game-dir", result.Arguments);
+    }
+
+    [Fact]
+    public void ModsAndContentReadersToggles_AreForwarded_AndZipAppliesToNspToo()
+    {
+        var result = BuildArguments.Build(Request(b =>
+        {
+            b.OutputKind = OutputKind.Nsp;
+            b.Zip = true;
+            b.BakeMods = false;
+            b.GenerateContentReaders = false;
+        }), FullNspCapabilities);
+
+        Assert.True(result.IsValid, string.Join("; ", result.Errors));
+        Assert.Contains("--no-bake", result.Arguments);
+        Assert.Contains("--no-content-readers", result.Arguments);
+        Assert.Contains("--zip", result.Arguments);
+        Assert.Contains("--nsp", result.Arguments);
+        Assert.Contains(result.Warnings, warning => warning.Contains("Bake mods", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void FromStageNsp_RequiresNspCapability_AndIsAcceptedWithIt()
+    {
+        var unsupported = BuildArguments.Build(Request(b =>
+        {
+            b.OutputKind = OutputKind.SdPackage;
+            b.FromStage = "nsp";
+        }), CliCapabilities.None);
+        Assert.False(unsupported.IsValid);
+        Assert.Contains(unsupported.Errors, error => error.Contains("'nsp'", StringComparison.Ordinal));
+
+        var supported = BuildArguments.Build(Request(b =>
+        {
+            b.OutputKind = OutputKind.Nsp;
+            b.FromStage = "nsp";
+            b.GameDir = string.Empty;
+        }), FullNspCapabilities);
+        Assert.True(supported.IsValid, string.Join("; ", supported.Errors));
+        Assert.Equal("nsp", supported.Arguments[supported.Arguments.ToList().IndexOf("--from-stage") + 1]);
+        Assert.DoesNotContain("--game-dir", supported.Arguments);
+    }
+
+    [Fact]
+    public void MissingOutputFolder_AndMissingGameFolder_AreErrors()
+    {
+        var result = BuildArguments.Build(Request(b =>
+        {
+            b.OutputDir = " ";
+            b.GameDir = string.Empty;
+        }), CliCapabilities.None);
+
+        Assert.False(result.IsValid);
+        Assert.Contains(result.Errors, error => error.Contains("Output folder", StringComparison.Ordinal));
+        Assert.Contains(result.Errors, error => error.Contains("Game folder", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void InvalidFromStage_IsError()
+    {
+        var result = BuildArguments.Build(Request(b => b.FromStage = "bogus"), CliCapabilities.None);
+
+        Assert.False(result.IsValid);
+        Assert.Contains(result.Errors, error => error.Contains("Invalid 'from stage'", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void FromStageBake_DoesNotRequireGameFolder()
+    {
+        var result = BuildArguments.Build(Request(b =>
+        {
+            b.OutputKind = OutputKind.SdPackage;
+            b.FromStage = "bake";
+            b.GameDir = string.Empty;
+        }), CliCapabilities.None);
+
+        Assert.True(result.IsValid, string.Join("; ", result.Errors));
+        Assert.DoesNotContain("--game-dir", result.Arguments);
+    }
+
+    [Fact]
+    public void ModAot_Full_IsAnErrorWithoutCliSupport_AndFlaggedWhenSupported()
+    {
+        var unsupported = BuildArguments.Build(Request(b =>
+        {
+            b.OutputKind = OutputKind.SdPackage;
+            b.ModAot = ModAotMode.Full;
+        }), CliCapabilities.None);
+        Assert.False(unsupported.IsValid);
+        Assert.Contains(unsupported.Errors, error => error.Contains("Full mod AOT", StringComparison.Ordinal));
+        Assert.DoesNotContain("--full-aot-inputs", unsupported.Arguments);
+
+        var supported = BuildArguments.Build(Request(b =>
+        {
+            b.OutputKind = OutputKind.SdPackage;
+            b.ModAot = ModAotMode.Full;
+        }), new CliCapabilities(SupportsFullModAot: true));
+        Assert.True(supported.IsValid, string.Join("; ", supported.Errors));
+        Assert.Contains("--full-aot-inputs", supported.Arguments);
+
+        var minimal = BuildArguments.Build(Request(b => b.OutputKind = OutputKind.SdPackage), FullNspCapabilities);
+        Assert.DoesNotContain("--full-aot-inputs", minimal.Arguments);
+    }
+
+    [Fact]
+    public void ModAot_Full_WithoutMods_IsWarnedAndHasNoEffect()
+    {
+        var result = BuildArguments.Build(Request(b =>
+        {
+            b.OutputKind = OutputKind.SdPackage;
+            b.ModAot = ModAotMode.Full;
+            b.ModsDir = string.Empty;
+        }), CliCapabilities.None);
+
+        Assert.True(result.IsValid, string.Join("; ", result.Errors));
+        Assert.Contains(result.Warnings, warning => warning.Contains("no mods folder", StringComparison.Ordinal));
+        Assert.DoesNotContain("--mods-dir", result.Arguments);
+    }
+
+    [Fact]
+    public void DockerModesAndPaths_AreForwarded()
+    {
+        var force = BuildArguments.Build(Request(b =>
+        {
+            b.OutputKind = OutputKind.SdPackage;
+            b.Docker = DockerMode.Force;
+            b.InputsDir = @"C:\inputs";
+            b.DockerImage = "custom-image:1";
+        }), CliCapabilities.None);
+        Assert.Contains("--docker", force.Arguments);
+        Assert.DoesNotContain("--no-docker", force.Arguments);
+        Assert.Equal(@"C:\inputs", force.Arguments[force.Arguments.ToList().IndexOf("--inputs-dir") + 1]);
+        Assert.Equal("custom-image:1", force.Arguments[force.Arguments.ToList().IndexOf("--docker-image") + 1]);
+
+        var disable = BuildArguments.Build(Request(b =>
+        {
+            b.OutputKind = OutputKind.SdPackage;
+            b.Docker = DockerMode.Disable;
+        }), CliCapabilities.None);
+        Assert.Contains("--no-docker", disable.Arguments);
+        Assert.DoesNotContain("--docker", disable.Arguments);
+    }
+
+    [Fact]
+    public void Nsp_WithoutCliSupport_IsAnError()
+    {
+        var result = BuildArguments.Build(Request(), CliCapabilities.None);
+
+        Assert.False(result.IsValid);
+        Assert.Contains(result.Errors, error => error.Contains("--nsp", StringComparison.Ordinal));
+        Assert.DoesNotContain("--nsp", result.Arguments);
+    }
+
+    [Fact]
+    public void Nsp_WithFullSupport_ForwardsAllNspOptionsAndEnvironment()
+    {
+        var result = BuildArguments.Build(Request(b =>
+        {
+            b.TitleId = "0X010053544457ABCD";
+            b.ContentRoot = "romfs:/Content";
+        }), FullNspCapabilities);
+
+        Assert.True(result.IsValid, string.Join("; ", result.Errors));
+        Assert.Empty(result.Warnings);
+        var args = result.Arguments.ToList();
+        Assert.Contains("--nsp", args);
+        Assert.Equal(@"C:\keys\prod.keys", args[args.IndexOf("--keys") + 1]);
+        Assert.Equal("010053544457abcd", args[args.IndexOf("--title-id") + 1]);
+        Assert.Equal("My Stardew Build", args[args.IndexOf("--title") + 1]);
+        Assert.Equal("Tester", args[args.IndexOf("--author") + 1]);
+        Assert.Equal(Path.Combine(@"C:\repo", "scripts", "nsp", "icon-256.jpg"), args[args.IndexOf("--icon") + 1]);
+        Assert.Equal("romfs:/Content", args[args.IndexOf("--content-root") + 1]);
+        Assert.Equal(@"C:\keys\prod.keys", result.Environment[BuildArguments.ProdKeysEnvironmentVariable]);
+    }
+
+    [Fact]
+    public void Nsp_MissingKeys_AndInvalidTitleId_AreErrors()
+    {
+        var result = BuildArguments.Build(Request(b =>
+        {
+            b.KeysFile = "  ";
+            b.TitleId = "0100XYZ";
+        }), FullNspCapabilities);
+
+        Assert.False(result.IsValid);
+        Assert.Contains(result.Errors, error => error.Contains("prod.keys is required", StringComparison.Ordinal));
+        Assert.Contains(result.Errors, error => error.Contains("Title ID", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Nsp_WithoutOptionalCliFlags_WarnsAndFallsBackToEnv()
+    {
+        var caps = new CliCapabilities(SupportsNsp: true, SupportsTitleName: true);
+        var result = BuildArguments.Build(Request(b => b.IconPath = @"C:\art\custom.jpg"), caps);
+
+        Assert.True(result.IsValid, string.Join("; ", result.Errors));
+        Assert.Contains("--nsp", result.Arguments);
+        Assert.DoesNotContain("--keys", result.Arguments);
+        Assert.DoesNotContain("--title-id", result.Arguments);
+        Assert.DoesNotContain("--icon", result.Arguments);
+        Assert.Equal("My Stardew Build", result.Arguments[result.Arguments.ToList().IndexOf("--title-name") + 1]);
+        Assert.Equal(@"C:\keys\prod.keys", result.Environment[BuildArguments.ProdKeysEnvironmentVariable]);
+        Assert.Contains(result.Warnings, warning => warning.Contains("--keys", StringComparison.Ordinal));
+        Assert.Contains(result.Warnings, warning => warning.Contains("--title-id", StringComparison.Ordinal));
+        Assert.Contains(result.Warnings, warning => warning.Contains("--icon", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Nsp_IconAbsolutePath_IsPreserved_AndEmptyUsesRepoDefault()
+    {
+        var absolute = BuildArguments.Build(Request(b => b.IconPath = @"C:\art\custom.jpg"), FullNspCapabilities);
+        Assert.Equal(@"C:\art\custom.jpg", absolute.Arguments[absolute.Arguments.ToList().IndexOf("--icon") + 1]);
+
+        var fallback = BuildArguments.Build(Request(b => b.IconPath = ""), FullNspCapabilities);
+        Assert.Equal(Path.Combine(@"C:\repo", "scripts", "nsp", "icon-256.jpg"), fallback.Arguments[fallback.Arguments.ToList().IndexOf("--icon") + 1]);
+    }
+
+    [Fact]
+    public void ContentRoot_UnsupportedCli_IsWarnedAndIgnored()
+    {
+        var result = BuildArguments.Build(Request(b => b.ContentRoot = "romfs:/Content"), FullNspCapabilities with { SupportsContentRoot = false });
+
+        Assert.True(result.IsValid, string.Join("; ", result.Errors));
+        Assert.DoesNotContain("--content-root", result.Arguments);
+        Assert.Contains(result.Warnings, warning => warning.Contains("--content-root", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void FromSettings_MapsAllFieldsAndDefaultWorkDir()
+    {
+        var settings = new GuiSettings
+        {
+            GameDir = " C:\\game ",
+            ModsDir = "C:\\mods",
+            KeysFile = "C:\\keys\\prod.keys",
+            OutputDir = "C:\\out",
+            WorkDir = "",
+            TitleId = "0100535444570000",
+            TitleName = "Title",
+            Author = "Author",
+            Version = "0.9.0",
+            IconPath = "scripts/nsp/icon-256.jpg",
+            OutputKind = OutputKind.SdPackage,
+            ModAot = ModAotMode.Full,
+            BakeMods = false,
+            GenerateContentReaders = false,
+            Zip = true,
+            Fresh = true,
+            FromStage = "aot",
+            Docker = DockerMode.Disable,
+            DockerImage = "img:1",
+            InputsDir = "C:\\inputs",
+            RepoRoot = "C:\\configured-repo",
+            CliDll = "C:\\cli\\stardewmapi-nx.dll",
+            ContentRoot = "romfs:/Content",
+        };
+
+        var request = BuildRequest.FromSettings(settings, resolvedRepoRoot: "C:\\resolved-repo");
+
+        Assert.Equal("C:\\resolved-repo", request.RepoRoot);
+        Assert.Equal("C:\\game", request.GameDir);
+        Assert.Equal(GuiSettings.DefaultWorkDir(), request.WorkDir);
+        Assert.Equal(OutputKind.SdPackage, request.OutputKind);
+        Assert.Equal(ModAotMode.Full, request.ModAot);
+        Assert.False(request.BakeMods);
+        Assert.False(request.GenerateContentReaders);
+        Assert.True(request.Zip);
+        Assert.True(request.Fresh);
+        Assert.Equal("aot", request.FromStage);
+        Assert.Equal(DockerMode.Disable, request.Docker);
+        Assert.Equal("img:1", request.DockerImage);
+        Assert.Equal("C:\\inputs", request.InputsDir);
+        Assert.Equal("romfs:/Content", request.ContentRoot);
+        Assert.Equal("Title", request.TitleName);
+        Assert.Equal("Author", request.Author);
+    }
+
+    [Fact]
+    public void FormatForDisplay_QuotesArgumentsWithSpaces()
+    {
+        var text = BuildArguments.FormatForDisplay(["build", "--game-dir", @"C:\My Games\Stardew Valley", "--title", "My \"Build\""]);
+
+        Assert.Equal("build --game-dir \"C:\\My Games\\Stardew Valley\" --title \"My \\\"Build\\\"\"", text);
+    }
+}

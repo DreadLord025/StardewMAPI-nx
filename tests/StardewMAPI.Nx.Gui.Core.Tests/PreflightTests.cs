@@ -1,0 +1,442 @@
+using StardewMAPI.Nx.Gui.Core;
+using Xunit;
+
+namespace StardewMAPI.Nx.Gui.Core.Tests;
+
+public sealed class PreflightTests
+{
+    private static PreflightCheck Find(PreflightReport report, string id) => report.Checks.Single(check => check.Id == id);
+
+    [Fact]
+    public void Nsp_AllGood_HasNoFailuresOrWarnings_AndParsesCapabilities()
+    {
+        using var temp = new TemporaryDirectory();
+        var repo = FakeRepo.Create(temp, FakeRepo.NspHelp);
+
+        var report = PreflightChecker.Check(repo.Request(OutputKind.Nsp), repo.Probe);
+
+        var failing = report.Checks.Where(check => check.Status is CheckStatus.Fail or CheckStatus.Warn).ToArray();
+        Assert.True(failing.Length == 0, string.Join("; ", failing.Select(check => $"{check.Id}: {check.Status}: {check.Detail}")));
+        Assert.False(report.HasFailures);
+        Assert.Equal(Path.GetFullPath(repo.Root), report.RepoRoot);
+        Assert.Equal(Path.GetFullPath(repo.CliDll), report.CliDll);
+        Assert.True(report.Capabilities.SupportsNsp);
+        Assert.True(report.Capabilities.SupportsKeys);
+        Assert.True(report.Capabilities.SupportsTitleId);
+        Assert.True(report.Capabilities.SupportsTitle);
+        Assert.True(report.Capabilities.SupportsIcon);
+        Assert.True(report.Capabilities.SupportsContentRoot);
+        Assert.Equal(CheckStatus.Ok, Find(report, "repo").Status);
+        Assert.Equal(CheckStatus.Ok, Find(report, "dotnet").Status);
+        Assert.Equal(CheckStatus.Ok, Find(report, "cli").Status);
+        Assert.Equal(CheckStatus.Ok, Find(report, "nsp-support").Status);
+        Assert.Equal(CheckStatus.Ok, Find(report, "content-root").Status);
+        Assert.Equal(CheckStatus.Ok, Find(report, "docker").Status);
+        Assert.Equal(CheckStatus.Ok, Find(report, "tools").Status);
+        Assert.Equal(CheckStatus.Ok, Find(report, "monogame-compat").Status);
+        Assert.Equal(CheckStatus.Ok, Find(report, "smapi").Status);
+        Assert.Equal(CheckStatus.Ok, Find(report, "game").Status);
+        Assert.Equal(CheckStatus.Ok, Find(report, "mods").Status);
+        Assert.Equal(CheckStatus.Ok, Find(report, "keys").Status);
+        Assert.Equal(CheckStatus.Ok, Find(report, "icon").Status);
+        Assert.Equal(CheckStatus.Ok, Find(report, "output").Status);
+        Assert.Equal(CheckStatus.Skipped, Find(report, "zip").Status);
+    }
+
+    [Fact]
+    public void Nsp_BaselineCli_FailsNspSupportWithConcreteFix()
+    {
+        using var temp = new TemporaryDirectory();
+        var repo = FakeRepo.Create(temp);
+
+        var report = PreflightChecker.Check(repo.Request(OutputKind.Nsp), repo.Probe);
+
+        Assert.True(report.HasFailures);
+        var nsp = Find(report, "nsp-support");
+        Assert.Equal(CheckStatus.Fail, nsp.Status);
+        Assert.Contains("--nsp", nsp.Detail);
+        Assert.NotNull(nsp.Fix);
+        Assert.Contains("SD package", nsp.Fix);
+        Assert.False(report.Capabilities.SupportsNsp);
+        Assert.Equal(CheckStatus.Ok, Find(report, "cli").Status);
+        Assert.Equal(CheckStatus.Skipped, Find(report, "content-root").Status);
+    }
+
+    [Fact]
+    public void SdPackage_BaselineCli_IgnoresNspInputs()
+    {
+        using var temp = new TemporaryDirectory();
+        var repo = FakeRepo.Create(temp);
+
+        var request = repo.Request(OutputKind.SdPackage) with
+        {
+            KeysFile = string.Empty,
+            IconPath = "missing-icon.jpg",
+            Zip = true,
+        };
+        var report = PreflightChecker.Check(request, repo.Probe);
+
+        Assert.False(report.HasFailures);
+        Assert.Equal(CheckStatus.Skipped, Find(report, "nsp-support").Status);
+        Assert.Equal(CheckStatus.Skipped, Find(report, "keys").Status);
+        Assert.Equal(CheckStatus.Skipped, Find(report, "icon").Status);
+        Assert.Equal(CheckStatus.Ok, Find(report, "zip").Status);
+    }
+
+    [Fact]
+    public void Keys_MissingRequiredName_FailsWithoutLeakingValues()
+    {
+        using var temp = new TemporaryDirectory();
+        var repo = FakeRepo.Create(temp, FakeRepo.NspHelp);
+        repo.Probe.AddFile(repo.KeysFile, "key_area_key_application_00 = superSecretValue12345\nother_key = alsoSecret\n");
+
+        var report = PreflightChecker.Check(repo.Request(), repo.Probe);
+
+        var keys = Find(report, "keys");
+        Assert.Equal(CheckStatus.Fail, keys.Status);
+        Assert.Contains("header_key", keys.Detail);
+        Assert.DoesNotContain("superSecretValue12345", keys.Detail);
+        Assert.DoesNotContain("alsoSecret", keys.Detail);
+        Assert.DoesNotContain("superSecretValue12345", keys.Fix ?? string.Empty);
+    }
+
+    [Fact]
+    public void Keys_MissingFileOrInsideRepo_Fails()
+    {
+        using var temp = new TemporaryDirectory();
+        var repo = FakeRepo.Create(temp, FakeRepo.NspHelp);
+
+        var missing = PreflightChecker.Check(repo.Request() with { KeysFile = temp.Combine("nope.keys") }, repo.Probe);
+        Assert.Equal(CheckStatus.Fail, Find(missing, "keys").Status);
+
+        var insideRepo = Path.Combine(repo.Root, "prod.keys");
+        repo.Probe.AddFile(insideRepo, "header_key = 00\nkey_area_key_application_00 = 00\n");
+        var inside = PreflightChecker.Check(repo.Request() with { KeysFile = insideRepo }, repo.Probe);
+        var keys = Find(inside, "keys");
+        Assert.Equal(CheckStatus.Fail, keys.Status);
+        Assert.Contains("inside the repository", keys.Detail);
+        Assert.Contains("outside the repository", keys.Fix);
+    }
+
+    [Fact]
+    public void Game_MissingContentOrDll_Fails_AndMissingExeWarns()
+    {
+        using var temp = new TemporaryDirectory();
+        var repo = FakeRepo.Create(temp, FakeRepo.NspHelp);
+        repo.Probe.RemoveDirectory(Path.Combine(repo.GameDir, "Content"));
+
+        var missingContent = PreflightChecker.Check(repo.Request(), repo.Probe);
+        var game = Find(missingContent, "game");
+        Assert.Equal(CheckStatus.Fail, game.Status);
+        Assert.Contains("Content/", game.Detail);
+
+        repo.Probe.AddDirectory(Path.Combine(repo.GameDir, "Content"));
+        repo.Probe.RemoveFile(Path.Combine(repo.GameDir, "Stardew Valley.exe"));
+        var noExe = PreflightChecker.Check(repo.Request(), repo.Probe);
+        Assert.Equal(CheckStatus.Warn, Find(noExe, "game").Status);
+        Assert.False(noExe.HasFailures);
+    }
+
+    [Fact]
+    public void Game_EmptyFolder_Fails()
+    {
+        using var temp = new TemporaryDirectory();
+        var repo = FakeRepo.Create(temp, FakeRepo.NspHelp);
+
+        var report = PreflightChecker.Check(repo.Request() with { GameDir = string.Empty }, repo.Probe);
+
+        Assert.Equal(CheckStatus.Fail, Find(report, "game").Status);
+        Assert.Contains("No game folder selected", Find(report, "game").Detail);
+    }
+
+    [Fact]
+    public void Mods_EmptyDirectoryWarns_MissingDirectoryFails()
+    {
+        using var temp = new TemporaryDirectory();
+        var repo = FakeRepo.Create(temp, FakeRepo.NspHelp);
+        repo.Probe.RemoveFile(Path.Combine(repo.ModsDir, "MyMod", "manifest.json"));
+
+        var empty = PreflightChecker.Check(repo.Request(), repo.Probe);
+        Assert.Equal(CheckStatus.Warn, Find(empty, "mods").Status);
+        Assert.Equal(CheckStatus.Ok, Find(empty, "smapi").Status);
+        var missing = PreflightChecker.Check(repo.Request() with { ModsDir = temp.Combine("no-mods") }, repo.Probe);
+        Assert.Equal(CheckStatus.Fail, Find(missing, "mods").Status);
+    }
+
+    [Fact]
+    public void Smapi_ModsSelectedWithoutSmapiBuild_Fails_AndVanillaWarnsOrSkips()
+    {
+        using var temp = new TemporaryDirectory();
+        var repo = FakeRepo.Create(temp, FakeRepo.NspHelp);
+        repo.Probe.RemoveFile(Path.Combine(repo.Root, PreflightChecker.SmapiRelativePath));
+
+        var withMods = PreflightChecker.Check(repo.Request(), repo.Probe);
+        var smapi = Find(withMods, "smapi");
+        Assert.Equal(CheckStatus.Fail, smapi.Status);
+        Assert.Contains("submodule", smapi.Fix);
+
+        var vanilla = PreflightChecker.Check(repo.Request() with { ModsDir = string.Empty }, repo.Probe);
+        Assert.Equal(CheckStatus.Warn, Find(vanilla, "smapi").Status);
+        Assert.Contains("only needed when a mods folder", Find(vanilla, "smapi").Detail);
+    }
+
+    [Fact]
+    public void Docker_ImageMissingOrDockerMissing_Fails_AndDisabledIsSkipped()
+    {
+        using var temp = new TemporaryDirectory();
+        var repo = FakeRepo.Create(temp, FakeRepo.NspHelp);
+        repo.Probe.SetRun("docker", ["image", "inspect", GuiSettings.DefaultDockerImage, "--format", "{{.Id}}"],
+            new ProcessProbeResult(true, 1, string.Empty, "Error response from daemon: No such image"));
+
+        var noImage = PreflightChecker.Check(repo.Request(), repo.Probe);
+        var docker = Find(noImage, "docker");
+        Assert.Equal(CheckStatus.Fail, docker.Status);
+        Assert.Contains("Containerfile.toolchain", docker.Fix);
+        Assert.Contains("not present", docker.Detail);
+
+        repo.Probe.SetRun("docker", ["--version"], ProcessProbeResult.NotFound);
+        var noDocker = PreflightChecker.Check(repo.Request(), repo.Probe);
+        Assert.Equal(CheckStatus.Fail, Find(noDocker, "docker").Status);
+
+        repo.Probe.SetRun("docker", ["--version"], new ProcessProbeResult(true, 0, "Docker version 29.10.1, build c48360f\n", ""));
+        var disabled = PreflightChecker.Check(repo.Request() with { Docker = DockerMode.Disable }, repo.Probe);
+        Assert.Equal(CheckStatus.Skipped, Find(disabled, "docker").Status);
+    }
+
+    [Fact]
+    public void Docker_NotStarted_OnWindowsFails_OnNonWindowsWarns()
+    {
+        using var temp = new TemporaryDirectory();
+        var repo = FakeRepo.Create(temp, FakeRepo.NspHelp);
+        repo.Probe.SetRun("docker", ["--version"], ProcessProbeResult.NotFound);
+
+        Assert.Equal(CheckStatus.Fail, Find(PreflightChecker.Check(repo.Request(), repo.Probe), "docker").Status);
+
+        repo.Probe.IsWindows = false;
+        Assert.Equal(CheckStatus.Warn, Find(PreflightChecker.Check(repo.Request(), repo.Probe), "docker").Status);
+    }
+
+    [Fact]
+    public void Zip_RequestedWithoutZipTool_Fails_ForSdAndNsp()
+    {
+        using var temp = new TemporaryDirectory();
+        var repo = FakeRepo.Create(temp, FakeRepo.NspHelp);
+        repo.Probe.SetRun("zip", ["-v"], ProcessProbeResult.NotFound);
+
+        var sd = PreflightChecker.Check(repo.Request(OutputKind.SdPackage) with { Zip = true }, repo.Probe);
+        var sdZip = Find(sd, "zip");
+        Assert.Equal(CheckStatus.Fail, sdZip.Status);
+        Assert.Contains("zip", sdZip.Fix);
+
+        var nsp = PreflightChecker.Check(repo.Request(OutputKind.Nsp) with { Zip = true }, repo.Probe);
+        Assert.Equal(CheckStatus.Fail, Find(nsp, "zip").Status);
+
+        var nspNoZip = PreflightChecker.Check(repo.Request(OutputKind.Nsp), repo.Probe);
+        Assert.Equal(CheckStatus.Skipped, Find(nspNoZip, "zip").Status);
+    }
+
+    [Fact]
+    public void Icon_WrongSizeOrNotJpeg_Fails()
+    {
+        using var temp = new TemporaryDirectory();
+        var repo = FakeRepo.Create(temp, FakeRepo.NspHelp);
+        var smallIcon = temp.Combine("small.jpg");
+        repo.Probe.AddBytes(smallIcon, TestIcons.Jpeg(128, 128));
+
+        var wrongSize = PreflightChecker.Check(repo.Request() with { IconPath = smallIcon }, repo.Probe);
+        var icon = Find(wrongSize, "icon");
+        Assert.Equal(CheckStatus.Fail, icon.Status);
+        Assert.Contains("128x128", icon.Detail);
+
+        var fakeIcon = temp.Combine("not.jpg");
+        repo.Probe.AddBytes(fakeIcon, "not a jpeg"u8.ToArray());
+        var notJpeg = PreflightChecker.Check(repo.Request() with { IconPath = fakeIcon }, repo.Probe);
+        Assert.Equal(CheckStatus.Fail, Find(notJpeg, "icon").Status);
+        Assert.Contains("not a valid JPEG", Find(notJpeg, "icon").Detail);
+
+        var missingIcon = PreflightChecker.Check(repo.Request() with { IconPath = temp.Combine("missing.jpg") }, repo.Probe);
+        Assert.Equal(CheckStatus.Fail, Find(missingIcon, "icon").Status);
+    }
+
+    [Fact]
+    public void Output_UnwritableOrMissingOrInsideRepo()
+    {
+        using var temp = new TemporaryDirectory();
+        var repo = FakeRepo.Create(temp, FakeRepo.NspHelp);
+
+        var empty = PreflightChecker.Check(repo.Request() with { OutputDir = string.Empty }, repo.Probe);
+        Assert.Equal(CheckStatus.Fail, Find(empty, "output").Status);
+
+        repo.Probe.MarkUnwritable(repo.OutputDir);
+        var unwritable = PreflightChecker.Check(repo.Request(), repo.Probe);
+        Assert.Equal(CheckStatus.Fail, Find(unwritable, "output").Status);
+        Assert.Contains("Not writable", Find(unwritable, "output").Detail);
+
+        var second = FakeRepo.Create(temp, FakeRepo.NspHelp);
+        var insideRepo = temp.Combine("repo", "dist-out");
+        var nspInside = PreflightChecker.Check(second.Request(OutputKind.Nsp) with { OutputDir = insideRepo }, second.Probe);
+        var nspOutput = Find(nspInside, "output");
+        Assert.Equal(CheckStatus.Fail, nspOutput.Status);
+        Assert.Contains("inside the repository", nspOutput.Detail);
+        Assert.Contains("outside the repository", nspOutput.Fix);
+
+        var sdInside = PreflightChecker.Check(second.Request(OutputKind.SdPackage) with { OutputDir = insideRepo }, second.Probe);
+        Assert.Equal(CheckStatus.Warn, Find(sdInside, "output").Status);
+        Assert.Contains("inside the repository", Find(sdInside, "output").Detail);
+    }
+
+    [Fact]
+    public void DotNet_MissingOrNo11Runtime_Fails()
+    {
+        using var temp = new TemporaryDirectory();
+        var repo = FakeRepo.Create(temp, FakeRepo.NspHelp);
+
+        repo.Probe.SetRun("dotnet", ["--list-runtimes"], new ProcessProbeResult(true, 0, "Microsoft.NETCore.App 10.0.12 [x]\n", ""));
+        Assert.Equal(CheckStatus.Fail, Find(PreflightChecker.Check(repo.Request(), repo.Probe), "dotnet").Status);
+
+        repo.Probe.SetRun("dotnet", ["--list-runtimes"], ProcessProbeResult.NotFound);
+        var missing = Find(PreflightChecker.Check(repo.Request(), repo.Probe), "dotnet");
+        Assert.Equal(CheckStatus.Fail, missing.Status);
+        Assert.Contains(".NET 11 SDK", missing.Fix);
+    }
+
+    [Fact]
+    public void Cli_MissingOrConfiguredMissing_Fails_AndNspSupportIsSkipped()
+    {
+        using var temp = new TemporaryDirectory();
+        var repo = FakeRepo.Create(temp, FakeRepo.NspHelp);
+        repo.Probe.RemoveFile(repo.CliDll);
+
+        var missing = PreflightChecker.Check(repo.Request(), repo.Probe);
+        var cli = Find(missing, "cli");
+        Assert.Equal(CheckStatus.Fail, cli.Status);
+        Assert.Contains("StardewMAPI.Nx.Cli.csproj", cli.Fix);
+        Assert.Equal(CheckStatus.Skipped, Find(missing, "nsp-support").Status);
+        Assert.Equal(CheckStatus.Skipped, Find(missing, "content-root").Status);
+        Assert.Null(missing.CliDll);
+
+        var configured = PreflightChecker.Check(repo.Request() with { CliDll = "custom\\missing.dll" }, repo.Probe);
+        Assert.Equal(CheckStatus.Fail, Find(configured, "cli").Status);
+        Assert.Contains("Configured CLI DLL was not found", Find(configured, "cli").Detail);
+    }
+
+    [Fact]
+    public void Cli_HelpProbeFailure_IsWarnWithCapabilitiesUnavailable()
+    {
+        using var temp = new TemporaryDirectory();
+        var repo = FakeRepo.Create(temp, FakeRepo.NspHelp);
+        repo.Probe.SetRun("dotnet", [repo.CliDll, "build", "--help"], ProcessProbeResult.NotFound);
+
+        var report = PreflightChecker.Check(repo.Request(OutputKind.SdPackage), repo.Probe);
+
+        Assert.Equal(CheckStatus.Warn, Find(report, "cli").Status);
+        Assert.Equal(CliCapabilities.None, report.Capabilities);
+        Assert.Equal(CheckStatus.Skipped, Find(report, "content-root").Status);
+    }
+
+    [Fact]
+    public void Cli_NspWithoutOptionalFlags_WarnsAboutMissingFlags()
+    {
+        using var temp = new TemporaryDirectory();
+        var repo = FakeRepo.Create(temp, "stardewmapi-nx build --nsp --keys <path> --no-color");
+        repo.Probe.SetRun("dotnet", [repo.CliDll, "build", "--help"], new ProcessProbeResult(true, 0, "stardewmapi-nx build --nsp --keys <path> --no-color", ""));
+
+        var report = PreflightChecker.Check(repo.Request(), repo.Probe);
+
+        var nsp = Find(report, "nsp-support");
+        Assert.Equal(CheckStatus.Warn, nsp.Status);
+        Assert.Contains("--title-id", nsp.Detail);
+        Assert.Contains("--icon", nsp.Detail);
+        Assert.DoesNotContain("--keys", nsp.Detail);
+        Assert.False(report.HasFailures);
+    }
+
+    [Fact]
+    public void ContentRoot_ValueReportedWhenCliSupportsIt()
+    {
+        using var temp = new TemporaryDirectory();
+        var repo = FakeRepo.Create(temp, FakeRepo.NspHelp);
+
+        var report = PreflightChecker.Check(repo.Request() with { ContentRoot = "romfs:/Content" }, repo.Probe);
+
+        var contentRoot = Find(report, "content-root");
+        Assert.Equal(CheckStatus.Ok, contentRoot.Status);
+        Assert.Contains("romfs:/Content", contentRoot.Detail);
+    }
+
+    [Fact]
+    public void Repo_NotFound_Fails_AndMissingScriptsFail()
+    {
+        using var temp = new TemporaryDirectory();
+        var probe = new FakeProbe();
+        var request = new PreflightRequest
+        {
+            RepoRoot = temp.Combine("not-a-repo"),
+            OutputDir = temp.Combine("out"),
+        };
+
+        var report = PreflightChecker.Check(request, probe, environmentRepoRoot: null);
+        var repo = Find(report, "repo");
+        Assert.Equal(CheckStatus.Fail, repo.Status);
+        Assert.Contains("not a StardewMAPI-nx checkout", repo.Detail);
+        Assert.Null(report.RepoRoot);
+
+        var fake = FakeRepo.Create(temp, FakeRepo.NspHelp);
+        fake.Probe.RemoveFile(Path.Combine(fake.Root, "scripts", "stage_link.sh"));
+        var missingScript = Find(PreflightChecker.Check(fake.Request(), fake.Probe), "repo");
+        Assert.Equal(CheckStatus.Fail, missingScript.Status);
+        Assert.Contains("stage_link.sh", missingScript.Detail);
+    }
+
+    [Fact]
+    public void BuildTools_MissingToolFails_AndSkippedForLateFromStage()
+    {
+        using var temp = new TemporaryDirectory();
+        var repo = FakeRepo.Create(temp, FakeRepo.NspHelp);
+        repo.Probe.RemoveFile(Path.Combine(repo.Root, "src", "StardewMAPI.Nx.Baking", "Cli", "bin", "Release", "net11.0", "stardewmapi-nx-baking.dll"));
+
+        var withMods = PreflightChecker.Check(repo.Request(), repo.Probe);
+        var tools = Find(withMods, "tools");
+        Assert.Equal(CheckStatus.Fail, tools.Status);
+        Assert.Contains("Baking", tools.Detail);
+
+        var late = PreflightChecker.Check(repo.Request() with { FromStage = "link", GameDir = string.Empty }, repo.Probe);
+        Assert.Equal(CheckStatus.Skipped, Find(late, "tools").Status);
+        Assert.Equal(CheckStatus.Skipped, Find(late, "game").Status);
+        Assert.Equal(CheckStatus.Skipped, Find(late, "smapi").Status);
+
+        var contentReadersOff = PreflightChecker.Check(repo.Request() with { GenerateContentReaders = false }, repo.Probe);
+        Assert.DoesNotContain("ContentReaders", Find(contentReadersOff, "tools").Detail);
+    }
+
+    [Fact]
+    public void CompatMonogameMissing_Warns()
+    {
+        using var temp = new TemporaryDirectory();
+        var repo = FakeRepo.Create(temp, FakeRepo.NspHelp);
+        repo.Probe.RemoveFile(Path.Combine(repo.Root, "native", "monogame-compat", "out", "MonoGame.Framework.dll"));
+
+        var report = PreflightChecker.Check(repo.Request(), repo.Probe);
+
+        Assert.Equal(CheckStatus.Warn, Find(report, "monogame-compat").Status);
+        Assert.False(report.HasFailures);
+    }
+
+    [Fact]
+    public void FromSettings_MapsFields()
+    {
+        var settings = GuiSettings.CreateDefault();
+        settings.GameDir = " C:\\game ";
+        settings.OutputKind = OutputKind.SdPackage;
+        settings.Zip = true;
+        settings.DockerImage = " ";
+
+        var request = PreflightRequest.FromSettings(settings, "C:\\repo");
+        Assert.Equal("C:\\repo", request.RepoRoot);
+        Assert.Equal("C:\\game", request.GameDir);
+        Assert.Equal(OutputKind.SdPackage, request.OutputKind);
+        Assert.True(request.Zip);
+        Assert.Equal(GuiSettings.DefaultDockerImage, request.DockerImage);
+        Assert.Equal(GuiSettings.DefaultWorkDir(), request.WorkDir);
+    }
+}

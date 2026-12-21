@@ -1,0 +1,163 @@
+using StardewMAPI.Nx.Gui.Core;
+using Xunit;
+
+namespace StardewMAPI.Nx.Gui.Core.Tests;
+
+public sealed class CliDiscoveryTests
+{
+    [Fact]
+    public void ParseBuildHelp_BaselineHelp_DoesNotAdvertiseNewFlags()
+    {
+        var caps = CliCapabilities.ParseBuildHelp(FakeRepo.BaselineHelp);
+
+        Assert.False(caps.SupportsNsp);
+        Assert.False(caps.SupportsKeys);
+        Assert.False(caps.SupportsTitleId);
+        Assert.False(caps.SupportsTitle);
+        Assert.False(caps.SupportsTitleName);
+        Assert.False(caps.SupportsAuthor);
+        Assert.False(caps.SupportsIcon);
+        Assert.False(caps.SupportsContentRoot);
+        Assert.False(caps.SupportsFullModAot);
+    }
+
+    [Fact]
+    public void ParseBuildHelp_NspHelp_AdvertisesAllNspFlags()
+    {
+        var caps = CliCapabilities.ParseBuildHelp(FakeRepo.NspHelp);
+
+        Assert.True(caps.SupportsNsp);
+        Assert.True(caps.SupportsKeys);
+        Assert.True(caps.SupportsTitleId);
+        Assert.True(caps.SupportsTitle);
+        Assert.True(caps.SupportsAuthor);
+        Assert.True(caps.SupportsIcon);
+        Assert.True(caps.SupportsContentRoot);
+        Assert.False(caps.SupportsTitleName);
+    }
+
+    [Fact]
+    public void ParseBuildHelp_FlagsMatchWholeTokensOnly()
+    {
+        var caps = CliCapabilities.ParseBuildHelp("--nsp-extra --my-nsp --keys-dir --title-name <name> --titles");
+
+        Assert.False(caps.SupportsNsp);
+        Assert.False(caps.SupportsKeys);
+        Assert.False(caps.SupportsTitle);
+        Assert.True(caps.SupportsTitleName);
+    }
+
+    [Fact]
+    public void ParseBuildHelp_StripsAnsiAndHandlesNull()
+    {
+        var caps = CliCapabilities.ParseBuildHelp("\u001b[36m--nsp\u001b[0m build NSP\n  \u001b[33m--full-aot-inputs\u001b[0m");
+
+        Assert.True(caps.SupportsNsp);
+        Assert.True(caps.SupportsFullModAot);
+        Assert.Equal(CliCapabilities.None, CliCapabilities.ParseBuildHelp(null));
+        Assert.Equal(CliCapabilities.None, CliCapabilities.ParseBuildHelp("   "));
+    }
+
+    [Fact]
+    public void RepoLocator_WalksUpFromStartDirectory()
+    {
+        using var temp = new TemporaryDirectory();
+        var repo = temp.Combine("repo");
+        var nested = Path.Combine(repo, "a", "b", "c");
+        var probe = new FakeProbe();
+        probe.AddFile(Path.Combine(repo, "StardewMAPI-nx.sln"));
+        probe.AddFile(Path.Combine(repo, "scripts", "stage_prepare.sh"));
+        probe.AddDirectory(Path.Combine(repo, "scripts"));
+        probe.AddDirectory(repo);
+        probe.AddDirectory(Path.Combine(repo, "a"));
+        probe.AddDirectory(Path.Combine(repo, "a", "b"));
+        probe.AddDirectory(nested);
+
+        var found = RepoLocator.FindRepoRoot(probe, configuredRoot: null, environmentRoot: null, startDirectories: [nested]);
+
+        Assert.Equal(Path.GetFullPath(repo), found);
+    }
+
+    [Fact]
+    public void RepoLocator_PrefersConfiguredThenEnvironment_AndIgnoresIncompleteCheckouts()
+    {
+        using var temp = new TemporaryDirectory();
+        var configured = temp.Combine("configured");
+        var environment = temp.Combine("environment");
+        var probe = new FakeProbe();
+        foreach (var root in new[] { configured, environment })
+        {
+            probe.AddFile(Path.Combine(root, "StardewMAPI-nx.sln"));
+            probe.AddFile(Path.Combine(root, "scripts", "stage_prepare.sh"));
+            probe.AddDirectory(Path.Combine(root, "scripts"));
+        }
+
+        Assert.Equal(Path.GetFullPath(configured), RepoLocator.FindRepoRoot(probe, configured, environment, []));
+        Assert.Equal(Path.GetFullPath(environment), RepoLocator.FindRepoRoot(probe, temp.Combine("missing"), environment, []));
+
+        probe.RemoveFile(Path.Combine(environment, "scripts", "stage_prepare.sh"));
+        Assert.Null(RepoLocator.FindRepoRoot(probe, temp.Combine("missing"), environment, [temp.Combine("empty")]));
+    }
+
+    [Fact]
+    public void CliLocator_FindsRepoReleaseThenDebugThenConfigured()
+    {
+        using var temp = new TemporaryDirectory();
+        var repo = FakeRepo.Create(temp);
+        var probe = repo.Probe;
+
+        var release = CliLocator.FindCliDll(probe, repo.Root);
+        Assert.Equal(repo.CliDll, release.Path);
+        Assert.Equal("repo Release", release.Source);
+
+        var debugDll = Path.Combine(repo.Root, "src", "StardewMAPI.Nx.Cli", "bin", "Debug", "net11.0", "stardewmapi-nx.dll");
+        probe.RemoveFile(repo.CliDll);
+        probe.AddFile(debugDll);
+        var debug = CliLocator.FindCliDll(probe, repo.Root);
+        Assert.Equal(Path.GetFullPath(debugDll), debug.Path);
+        Assert.Equal("repo Debug", debug.Source);
+
+        var relativeCustom = Path.Combine("tools", "cli", "stardewmapi-nx.dll");
+        var customDll = Path.Combine(repo.Root, relativeCustom);
+        probe.AddFile(customDll);
+        var configured = CliLocator.FindCliDll(probe, repo.Root, relativeCustom);
+        Assert.Equal(Path.GetFullPath(customDll), configured.Path);
+        Assert.Equal("configured", configured.Source);
+
+        var missing = CliLocator.FindCliDll(probe, repo.Root, "nope.dll");
+        Assert.Null(missing.Path);
+        Assert.True(missing.ConfiguredMissing);
+    }
+
+    [Fact]
+    public void CliLocator_NoRepoAndNoOverride_ReturnsNull()
+    {
+        var probe = new FakeProbe();
+        var location = CliLocator.FindCliDll(probe, null);
+        Assert.Null(location.Path);
+        Assert.False(location.ConfiguredMissing);
+    }
+
+    [Fact]
+    public void ProbeCapabilities_RunsCliBuildHelp_AndReportsFailures()
+    {
+        using var temp = new TemporaryDirectory();
+        var repo = FakeRepo.Create(temp, FakeRepo.NspHelp);
+
+        var caps = CliLocator.ProbeCapabilities(repo.Probe, repo.CliDll, out var error);
+        Assert.Null(error);
+        Assert.True(caps.SupportsNsp);
+        Assert.True(caps.SupportsKeys);
+
+        repo.Probe.SetRun("dotnet", [repo.CliDll, "build", "--help"], new ProcessProbeResult(true, 2, FakeRepo.BaselineHelp, "warning"));
+        var fallback = CliLocator.ProbeCapabilities(repo.Probe, repo.CliDll, out var exitError);
+        Assert.NotNull(exitError);
+        Assert.Contains("code 2", exitError);
+        Assert.False(fallback.SupportsNsp);
+
+        repo.Probe.SetRun("dotnet", [repo.CliDll, "build", "--help"], ProcessProbeResult.NotFound);
+        var missing = CliLocator.ProbeCapabilities(repo.Probe, repo.CliDll, out var missingError);
+        Assert.NotNull(missingError);
+        Assert.Equal(CliCapabilities.None, missing);
+    }
+}
