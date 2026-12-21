@@ -26,7 +26,8 @@ stardewmapi-nx build --game-dir <game> [--mods-dir <mods>] --workdir <work> --ou
   │      --game-dir <game> --monogame-dll <compat> --output <work>/build/content-readers --compile
   │
   ├─ 1 prepare   scripts/stage_prepare.sh   (skipped when <work>/build/prepare/prepare.json exists; --fresh adds --clean)
-  ├─ 2 patch     scripts/stage_patch.sh     --clean --monogame-dll <compat> --content-readers <dll> --{gamepatcher,patcher,nativestubs}-dll ...
+  ├─ 2 patch     scripts/stage_patch.sh     --clean [--content-root [ROOT]] --monogame-dll <compat>
+  │                                           --content-readers <dll> --{gamepatcher,patcher,nativestubs}-dll ...
   ├─ 3 bake      scripts/stage_bake.sh      (only when mod folders are present and --no-bake is not set)
   ├─ 4 aot       scripts/stage_aot.sh       --game-dir <work>/build/patch/game/managed [--extra-assemblies-dir <work>/build/bake/aot-inputs]
   ├─ 5 link      scripts/stage_link.sh      --version <v> [+ DEFAULT_ASSEMBLY=/BakedMods.dll when baked, hook env]
@@ -64,6 +65,7 @@ failure), the ContentReaders step and key artifacts with byte counts and SHA-256
 | `--version <value>` | Version string for stage manifests/package (default CLI version `0.1.0`). |
 | `--zip` | Forward `--zip` to `stage_package.sh`; with `--nsp` (or the `nsp` command) also create `StardewMAPI-nx-<version>-nsp.zip` with the built-in zip writer (§6). |
 | `--nsp` | build: append the `nsp` stage after `package`. |
+| `--content-root [ROOT]` / `--no-content-root` | build/plan: pass `--content-root ROOT` to `stage_patch.sh` (default ROOT `romfs:/Content`; implied by `--nsp` / `--from-stage nsp`) or disable it even with `--nsp`; plain NRO/SD builds omit it by default (§6.6). |
 | `--keys <path>`, `--content-dir <dir>`, `--no-content`, `--user-content <dir>`, `--link-dir <dir>`, `--title-id <hex>`, `--title <name>`, `--author <name>`, `--icon <path>`, `--key-generation <n>`, `--hacbrewpack <path>`, `--hactool <path>`, `--no-mod-data` | NSP stage inputs forwarded to `stage_nsp.sh` (§6). |
 | `--inputs-dir <dir>` | Link inputs directory (layout: `mgruntime/{lib*.a,include}`, `turbo/{lib,stubs/switch_elf_stubs.c}`, `vulkan-headers`). Mounted at `/inputs:ro` in Docker; sets `MGRUNTIME_LIB_DIR`, `MGRUNTIME_INCLUDE_DIR`, `VULKAN_LIB_DIR`, `VULKAN_HEADERS_DIR`, `EXTRA_SOURCES`, `LAUNCHER_LOG`, `DEFAULT_ASSEMBLY`. |
 | `--docker` / `--no-docker` | Force/disable Docker wrapping of `aot`/`link`/`nsp`. Default (`auto`): Docker on non-Linux hosts when using the repo `scripts/` directory, host bash otherwise. |
@@ -370,9 +372,12 @@ stardewmapi-nx nsp --workdir <work> --output <out> --keys <prod.keys> [options]
   (output dir mounted at `/nsp-out` when outside the workdir).
 - Failures stop the pipeline and propagate the stage exit code (log tail printed/recorded as for
   other stages); preflight failures abort before any stage.
-- `build-manifest.json` additions: `Nsp` object (`Requested`, `Status`, `TitleId`, `NoContent`,
-  `NspPath`, `Bytes`, `Sha256`, `ManifestPath`, `ZipPath`, `ZipBytes`, `ZipSha256`) plus the `nsp`
-  stage record and `nsp` / `nsp-manifest` / `nsp-zip` artifacts (path, bytes, SHA-256). If the
+- `build-manifest.json` additions: top-level `ContentRoot` (effective `stage_patch.sh
+  --content-root`, null when disabled) and the `Nsp` object (`Requested`, `Status`, `TitleId`,
+  `NoContent`, `ContentRoot`, `PatchContentRootMode`, `NspPath`, `Bytes`, `Sha256`,
+  `ManifestPath`, `ZipPath`, `ZipBytes`, `ZipSha256`) plus the `nsp` stage record and
+  `nsp` / `nsp-manifest` / `nsp-zip` artifacts (path, bytes, SHA-256); `PatchContentRootMode` is
+  read from `patch.json` `contentRoot.mode` (§6.6). If the
   stage exits 0 without producing the NSP: `[NSP_NOT_PRODUCED]` error, exit 1. With `--zip`:
   `StardewMAPI-nx-<version>-nsp.zip` is created via stdlib (zip error: `[NSP_ZIP_FAILED]`, exit 1);
   the SD-package zip is still requested from `stage_package.sh` via the forwarded `--zip`.
@@ -390,6 +395,7 @@ New read-only checks (ok/warn/skipped, never fatal; existing checks unchanged):
 | `nsp-hacbrewpack` | hacbrewpack (NSP) | explicit `--hacbrewpack`/`STARDEWMAPI_NX_HACBREWPACK` → PATH → `<workdir>/toolchain/hacbrewpack` → `/opt/devkitpro/tools/bin/hacbrewpack` (Windows `C:\devkitPro\tools\bin`). Hint: `scripts/build_hacbrewpack.sh` or rebuild the toolchain image. |
 | `nsp-keys` | NSP prod.keys | resolves path; checks exists/readable, outside repo, and required key **names** only (`header_key` or `header_kek_source`+`header_key_source`; `key_area_key_application_00` or the three derivation sources). Values are never read into output/logs. |
 | `nsp-content` | NSP Content dir | `--content-dir` or `<workdir>/build/prepare/game/Content`: `ContentHashes.json` present and recursive file count vs 3,561 expected (1.6.15). `skipped` before prepare ran; `warn` when prepare exists but Content is missing/incomplete. |
+| `nsp-content-root` | NSP content-root | `<workdir>/build/patch/patch.json` `contentRoot.mode`: `ok` when `romfs`, `warn` when another mode (e.g. `skipped`/`custom`) or the `contentRoot` block is missing/unreadable, `skipped` when `patch.json` does not exist yet (§6.6). |
 | `nsp-output` | NSP output dir | `--output`/`$STARDEWMAPI_NX_OUT_DIR`/`<workdir>/dist`: outside repo (warn inside unless `STARDEWMAPI_NX_ALLOW_OUT_IN_REPO=1`) and writability probe (temp file created/deleted in the nearest existing dir). |
 
 New doctor options: `--workdir`, `--keys`, `--content-dir`, `--output` (plus `STARDEWMAPI_NX_PROD_KEYS`
@@ -400,7 +406,7 @@ etc. env fallbacks). `--help` (general, `build`, `doctor`, new `nsp` topic) docu
 | Check | Result |
 | --- | --- |
 | `dotnet build StardewMAPI-nx.sln -c Release --nologo -v q` | **0 warnings, 0 errors** (44.5 s; whole solution built clean) |
-| `dotnet test tests\StardewMAPI.Nx.Cli.Tests\StardewMAPI.Nx.Cli.Tests.csproj -c Release --nologo` | **101 passed / 0 failed** (70 existing + 31 new: `nsp` args/exit codes/dry-run/Docker mounts/zip/preflight, `build --nsp` ordering/manifest/failure/preflight/zip/Docker dry-run, `NspSupport.BuildStage` validation, doctor NSP checks with temp paths, parser/help) |
+| `dotnet test tests\StardewMAPI.Nx.Cli.Tests\StardewMAPI.Nx.Cli.Tests.csproj -c Release --nologo` | **117 passed / 0 failed** after §6.6 (was 101 before: 70 existing + 31 NSP tests + 16 content-root tests; details in §6.6) |
 | Real `nsp --no-content --keys <temp> --dry-run --json -` | exit 0; Docker-wrapped command with `/workdir`, `/nsp-out`, `/keys/prod.keys:ro` mounts and translated args; no dirs created |
 | Real `build --nsp --no-content --keys <temp> --dry-run --json -` | exit 0; 7 stages (`nsp` planned, Docker true); same container argv/mounts; `Nsp.Requested=true`, `Status=planned` |
 | Real `doctor --workdir <temp> --keys <temp> --output <temp>` | new rows render: `nsp-files OK 4/4`, `nsp-toolchain OK (Docker image provides elf2nso/npdmtool)`, `nsp-hacbrewpack WARN`, `nsp-keys OK`, `nsp-content SKIPPED`, `nsp-output OK`; exit 0 (no FAIL) |
@@ -408,13 +414,13 @@ etc. env fallbacks). `--help` (general, `build`, `doctor`, new `nsp` topic) docu
 
 Not executed here: a real in-container `stage_nsp.sh` run from the CLI (NSP build is handled
 serially by the coordinator; the CLI side is verified by dry-run Docker argv and fake-script
-execution), hardware install test, or `stage_patch.sh --content-root` integration.
+execution) or a hardware install test (see §6.6 for the later content-root wiring).
 
 ### 6.5 Remaining gaps
 
-- **`stage_patch.sh --content-root` / GamePatcher `nsp-content-root`** (separate agent): not wired
-  in the CLI; `stage_nsp.sh` and the CLI path already work generically once the linked ELF carries
-  the pass. No CLI flag was added.
+- **`stage_patch.sh --content-root` / GamePatcher `nsp-content-root`**: merged on main `ada1b78`
+  and wired through the CLI in §6.6 (`build --nsp` defaults to `--content-root romfs:/Content`).
+  Remaining: relink/e2e NSP with Content-in-RomFS + hardware install test (separate step).
 - **SD-package zip** remains `stage_package.sh --zip` (requires `zip` on the host PATH); only the
   NSP zip uses the built-in zip writer.
 - **NSP Content default during `build --nsp`** is validated by the stage script itself at run time
@@ -424,3 +430,105 @@ execution), hardware install test, or `stage_patch.sh --content-root` integratio
   `/workdir/build` (same existing limitation as `aot`/`link`); pass explicit
   `--content-dir`/`--link-dir` or mount paths outside the workdir to override.
 - **No hardware/SD/MTP** work and no real NSP build were performed in this CLI change.
+
+### 6.6 Content-root wiring (2026-12-21, main `ada1b78`)
+
+`scripts/stage_patch.sh` now accepts `--content-root [ROOT]` (default ROOT `romfs:/Content`;
+enables the GamePatcher `nsp-content-root` pass, writes `patch.json` `contentRoot { mode, root }`
+where `mode` is `romfs` for `romfs:*` roots and `custom` otherwise, `skipped` when omitted), and
+`scripts/stage_nsp.sh` records `patch.json` `contentRoot` into `nsp-manifest.json` (`contentRoot`)
+and warns when Content is embedded but `patch.json` `contentRoot.mode != "romfs"`.
+**An NSP with embedded Content needs the `nsp-content-root` pass**: the launcher sets
+`STARDEWMAPI_NX_CONTENT_ROOT=romfs:/Content` and the patched `GameRunner..ctor` reads that root
+(falling back to `"Content"` on NRO/SD builds) while `LocalizedContentManager.GetContentRoot()`
+returns `/stardew/Content` for the SD `ContentHashes.json` mirror. A plain NRO/SD build must not
+enable it.
+
+**CLI options** (`build` and `plan`):
+
+| Option | Behaviour |
+| --- | --- |
+| `--content-root [ROOT]` | Optional value (same parsing as stage_patch: `--content-root` alone → `romfs:/Content`; `--content-root ROOT` or `--content-root=ROOT` → ROOT). Passes `--content-root ROOT` to `stage_patch.sh`. Works with or without `--nsp` (explicit opt-in for custom roots). |
+| `--no-content-root` | Disables the pass (no `--content-root` argument), even with `--nsp`. Mutually exclusive with `--content-root` (parse error, exit 2). |
+| (neither) | With `--nsp` or `--from-stage nsp` the effective root defaults to `romfs:/Content`; without them it is disabled (null). |
+
+Effective root = `--no-content-root` → null; else explicit `--content-root` value; else
+`romfs:/Content` when NSP is requested; else null. Values are validated before running (mirrors
+`stage_patch.sh`: non-empty, no whitespace/control characters, ≤ 255 chars → `[CONTENT_ROOT_INVALID]`,
+exit 1; dry-run reports it as a warning). The value is not path-translated for Docker (it is an
+in-game root such as `romfs:/Content`, not a host path).
+
+**Recording / preflight / warnings:**
+
+- `build-plan.json`: `Plan.ContentRoot` (effective root or null); the planned `patch` stage
+  arguments/command include `--content-root <root>` when enabled (`plan --nsp` records the default).
+- `build-manifest.json`: top-level `ContentRoot`; `Nsp.ContentRoot` (same) and
+  `Nsp.PatchContentRootMode` (read from `<workdir>/build/patch/patch.json` after the run; null when
+  patch.json/block is absent). Planned patch arguments include `--content-root <root>` in
+  `--dry-run`.
+- **Plan-time warnings** (when the `nsp` stage will run and Content is embedded):
+  - `--no-content-root` with `--nsp` → `[NSP_CONTENT_ROOT_DISABLED]`;
+  - custom root not under `romfs:` → `[NSP_CONTENT_ROOT_CUSTOM]` (stage_patch would record `custom`
+    and `stage_nsp.sh` expects `romfs` for embedded Content);
+  - when the patch stage is skipped in this invocation (`--from-stage nsp`, `--from-stage aot|link|package|nsp`,
+    `--skip patch`), the existing `patch.json` is checked: missing/unrecorded →
+    `[NSP_CONTENT_ROOT_NOT_RECORDED]`; mode other than `romfs` → `[NSP_CONTENT_ROOT_NOT_ROMFS]`.
+- **Post-run check** (`build --nsp` after the `nsp` stage completes, without `--no-content`): reads
+  `patch.json` `contentRoot.mode`; records it in `Nsp.PatchContentRootMode`; if it is not `romfs`
+  and no plan-time content-root warning was already emitted, adds `[NSP_CONTENT_ROOT_NOT_ROMFS]`
+  (or `[NSP_CONTENT_ROOT_NOT_RECORDED]`) as a warning (not an error; `stage_nsp.sh` also warns in
+  `logs/nsp.log`). `--no-content` skips the warning.
+- **Standalone `nsp`**: before running, checks `<workdir>/build/patch/patch.json` when Content is
+  embedded and adds the same warning to its result (JSON `Warnings` / human output); it never runs
+  `stage_patch`.
+- **`doctor`**: new `nsp-content-root` check reads `<workdir>/build/patch/patch.json`:
+  `skipped` when absent, `ok` when `contentRoot.mode == "romfs"`, `warn` with hint otherwise
+  (missing block/unreadable or mode `skipped`/`custom`).
+
+**`--from-stage` / `--skip patch` flows:** `--from-stage patch --nsp` (and later stages) passes the
+default `--content-root romfs:/Content` to the patch stage when it runs. `--from-stage nsp` and
+`--skip patch` do not run `stage_patch`, so the previously produced `patch.json`/ELF determines
+the result: the CLI records the effective root and reads/warns on the existing `patch.json`
+(`PatchContentRootMode`), and `stage_nsp.sh` warns when the mode is not `romfs`. To apply the pass
+after a skip, rerun with `--from-stage patch --nsp` (or omit `--skip patch`).
+
+**Usage:**
+
+```text
+# NSP build: content-root defaults to romfs:/Content and is passed to stage_patch
+stardewmapi-nx build --game-dir <game> --workdir <work> --output <out> --nsp --keys <prod.keys> --dry-run
+
+# custom root (stage_patch records mode=custom unless it starts with romfs:; stage_nsp warns)
+stardewmapi-nx build --game-dir <game> --workdir <work> --output <out> --nsp --content-root romfs:/AltContent --keys <prod.keys>
+
+# plain NRO/SD build with the pass explicitly enabled
+stardewmapi-nx build --game-dir <game> --workdir <work> --output <out> --content-root romfs:/Content
+
+# NSP with Content embedded but without patching the ELF (explicit opt-out)
+stardewmapi-nx build --game-dir <game> --workdir <work> --output <out> --nsp --no-content-root --keys <prod.keys>
+```
+
+**Verification (2026-12-21):**
+
+| Check | Result |
+| --- | --- |
+| `dotnet build src\StardewMAPI.Nx.Cli\StardewMAPI.Nx.Cli.csproj -c Release --nologo` | **0 warnings, 0 errors** |
+| `dotnet test tests\StardewMAPI.Nx.Cli.Tests\StardewMAPI.Nx.Cli.Tests.csproj -c Release --nologo` | **117 passed / 0 failed** (101 existing + 16 new: default/custom/disabled content-root pass-through, plain build omits it, explicit opt-in, `--from-stage patch --nsp`, dry-run manifest, `--from-stage nsp` patch.json warnings and mode recording, missing patch.json warning, invalid root preflight, standalone `nsp` patch.json warnings, doctor `nsp-content-root`, `ResolveContentRoot`/`ValidateContentRoot`/`PatchContentRoot` unit checks, parser optional-value/conflicts, `plan` recording + patch stage args, `StageScripts` args, help/GUI flag detection) |
+| Real `build --nsp --content-root /custom/Content --dry-run --json -` | exit 0; planned patch stage arguments include `--content-root /custom/Content`; `Manifest.ContentRoot=/custom/Content`; `[NSP_CONTENT_ROOT_CUSTOM]` warning |
+| Real `build --nsp --no-content --dry-run --json -` (no content-root flag) | planned `patch` command includes `--content-root romfs:/Content`; `ContentRoot=romfs:/Content`; `Nsp.ContentRoot=romfs:/Content` |
+| Help/GUI | `build --help` advertises `--content-root` / `--no-content-root` (matches `StardewMAPI.Nx.Gui.Core` `CliCapabilities.HasFlag("--content-root")`); `plan --help`, general `--help` and the `nsp` topic updated |
+
+**GUI (`StardewMAPI.Nx.Gui.Core`):** `BuildArguments` already emits `--content-root <value>` when
+the user supplies a content root and `CliCapabilities.ParseBuildHelp` detects `--content-root`;
+that check now passes against the updated `build --help`. Because the CLI defaults the root to
+`romfs:/Content` for `--nsp` even when the flag is absent, GUI NSP builds get the pass without
+GUI changes. Follow-up (outside CLI scope): optionally prefill `GuiSettings.ContentRoot` with
+`romfs:/Content` when NSP output is selected (or label the field default) and add a
+`--no-content-root` toggle if the GUI needs to override; `Preflight.CheckContentRoot` currently
+reports "Supported by the CLI (optional; e.g. romfs:/Content)".
+
+**Remaining gaps:** no real `stage_patch`/`stage_aot`/`stage_link`/`stage_nsp` end-to-end or
+hardware install test was run in this change (dry-run + fake-script tests only); custom roots not
+under `romfs:` produce `patch.json` mode `custom`, which `stage_nsp.sh` warns about when Content is
+embedded (by design of the script, kept as a CLI warning); `--skip patch` relies on a previously
+produced `patch.json` (the CLI warns when it is missing or not `romfs`).

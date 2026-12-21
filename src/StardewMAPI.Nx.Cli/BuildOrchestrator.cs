@@ -113,6 +113,10 @@ internal sealed class BuildExecutionPlan
 
     public bool NspNoContent { get; init; }
 
+    public string? ContentRoot { get; init; }
+
+    public string? PatchContentRootMode { get; set; }
+
     public List<BuildError> Errors { get; } = [];
 
     public List<string> Warnings { get; } = [];
@@ -365,6 +369,25 @@ internal static class BuildOrchestrator
         }
 
         var patchArgs = new List<string> { "--workdir", layout.Workdir, "--clean" };
+        var contentRoot = NspSupport.ResolveContentRoot(options, nspRequested);
+        if (contentRoot is not null)
+        {
+            var contentRootError = NspSupport.ValidateContentRoot(contentRoot);
+            if (contentRootError is not null)
+            {
+                if (validate)
+                {
+                    AddError("CONTENT_ROOT_INVALID", contentRootError, 1);
+                }
+                else
+                {
+                    warnings.Add($"[CONTENT_ROOT_INVALID] {contentRootError}");
+                }
+            }
+
+            patchArgs.AddRange(["--content-root", contentRoot]);
+        }
+
         if (patchSkip is null && validate)
         {
             RequirePatchTools(tools, AddError);
@@ -520,6 +543,33 @@ internal static class BuildOrchestrator
                 contentWillBePrepared: prepareSkip is null);
         }
 
+        // Content-root verification: NSP builds embed Content at romfs:/Content and need the
+        // GamePatcher nsp-content-root pass (patch.json contentRoot.mode == "romfs").
+        string? plannedPatchContentRootMode = null;
+        if (nspRequested && nspSkip is null && nspBuild is { NoContent: false })
+        {
+            if (contentRoot is null)
+            {
+                warnings.Add(
+                    "[NSP_CONTENT_ROOT_DISABLED] The NSP embeds Content at romfs:/Content but --no-content-root disables stage_patch.sh --content-root; unless the linked ELF already carries the GamePatcher nsp-content-root pass the game will still read Content from SD (/stardew/Content).");
+            }
+            else if (!string.Equals(NspSupport.ContentRootMode(contentRoot), "romfs", StringComparison.Ordinal))
+            {
+                warnings.Add(
+                    $"[NSP_CONTENT_ROOT_CUSTOM] --content-root '{contentRoot}' is not under romfs:; stage_patch.sh records contentRoot.mode 'custom' and stage_nsp.sh expects 'romfs' when Content is embedded at romfs:/Content.");
+            }
+
+            if (patchSkip is not null)
+            {
+                var patchCheck = NspSupport.CheckPatchContentRoot(layout.PatchDir);
+                plannedPatchContentRootMode = patchCheck.Info.Mode;
+                if (patchCheck.Code is not null)
+                {
+                    warnings.Add($"[{patchCheck.Code}] {patchCheck.Message}");
+                }
+            }
+        }
+
         foreach (var name in stageNames)
         {
             var order = Array.IndexOf(stageNames, name) + 1;
@@ -639,6 +689,8 @@ internal static class BuildOrchestrator
             NspContentDir = nspBuild is { NoContent: false } ? nspBuild.ContentDir : null,
             NspTitleId = nspBuild?.TitleId ?? NspSupport.DefaultTitleId,
             NspNoContent = nspBuild?.NoContent ?? false,
+            ContentRoot = contentRoot,
+            PatchContentRootMode = plannedPatchContentRootMode,
         };
         result.Stages.AddRange(stages);
         result.Errors.AddRange(planErrors);
@@ -864,6 +916,23 @@ internal static class BuildOrchestrator
                     extraErrors.Add($"[NSP_ZIP_FAILED] {message}");
                     ui.Error(message);
                     exitCodeResult = 1;
+                }
+            }
+        }
+
+        if (state.NspRequested && nspStageCompleted)
+        {
+            var patchCheck = NspSupport.CheckPatchContentRoot(state.Layout.PatchDir);
+            state.PatchContentRootMode = patchCheck.Info.Mode;
+            if (!state.NspNoContent &&
+                patchCheck.Code is not null &&
+                !state.Warnings.Any(static warning => warning.Contains("NSP_CONTENT_ROOT_", StringComparison.Ordinal)))
+            {
+                var warning = $"[{patchCheck.Code}] {patchCheck.Message}";
+                state.Warnings.Add(warning);
+                if (!quiet)
+                {
+                    ui.Warning(warning);
                 }
             }
         }
@@ -1387,6 +1456,8 @@ internal static class BuildOrchestrator
                 Status = nspStage?.Status,
                 TitleId = state.NspTitleId,
                 NoContent = state.NspNoContent,
+                ContentRoot = state.ContentRoot,
+                PatchContentRootMode = state.PatchContentRootMode,
                 NspPath = nspArtifact?.Path,
                 Bytes = nspArtifact?.Bytes,
                 Sha256 = nspArtifact?.Sha256,
@@ -1416,6 +1487,7 @@ internal static class BuildOrchestrator
             MonogameDll = state.MonogameDll,
             Smapi = state.Smapi,
             DockerImage = state.Stages.Any(static stage => stage.UseDocker && stage.SkipReason is null) ? state.DockerImage : null,
+            ContentRoot = state.ContentRoot,
             Warnings = [.. warnings],
             Errors = [],
             ContentReaders = contentReaders,

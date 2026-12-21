@@ -1020,6 +1020,254 @@ public sealed class BuildOrchestrationTests
         Assert.DoesNotContain(h.OutputDir, command);
     }
 
+    [Fact]
+    public async Task Build_WithNsp_PassesDefaultContentRootToPatchAndRecordsManifest()
+    {
+        using var h = CreateHarness(withMods: false);
+        var nsp = CreateNspInputs(h, withContent: false);
+        h.Scripts.WriteStage("patch", body: FakeStageScripts.PatchBody());
+
+        var result = await CliRunner.RunAsync(BuildArgs(h, "--nsp", "--keys", nsp.Keys, "--icon", nsp.Icon));
+
+        Assert.True(result.ExitCode == 0, result.Output);
+        var patch = h.Scripts.Find("patch")!;
+        Assert.Equal("romfs:/Content", ArgAfter(patch.Arguments, "--content-root"));
+
+        using var document = ReadManifest(h);
+        var manifest = document.RootElement;
+        Assert.Equal("romfs:/Content", manifest.GetProperty("ContentRoot").GetString());
+        var nspInfo = manifest.GetProperty("Nsp");
+        Assert.True(nspInfo.GetProperty("Requested").GetBoolean());
+        Assert.Equal("romfs:/Content", nspInfo.GetProperty("ContentRoot").GetString());
+        Assert.Equal("romfs", nspInfo.GetProperty("PatchContentRootMode").GetString());
+        var warnings = manifest.GetProperty("Warnings").EnumerateArray().Select(static warning => warning.GetString()!).ToArray();
+        Assert.DoesNotContain(warnings, static warning => warning.Contains("NSP_CONTENT_ROOT_", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Build_WithNspAndCustomContentRoot_PassesRootToPatch()
+    {
+        using var h = CreateHarness(withMods: false);
+        var nsp = CreateNspInputs(h, withContent: false);
+        h.Scripts.WriteStage("patch", body: FakeStageScripts.PatchBody());
+
+        var romfs = await CliRunner.RunAsync(BuildArgs(
+            h,
+            "--nsp",
+            "--keys",
+            nsp.Keys,
+            "--icon",
+            nsp.Icon,
+            "--content-root",
+            "romfs:/AltContent"));
+        Assert.True(romfs.ExitCode == 0, romfs.Output);
+        Assert.Equal("romfs:/AltContent", ArgAfter(h.Scripts.Find("patch")!.Arguments, "--content-root"));
+        using (var document = ReadManifest(h))
+        {
+            var manifest = document.RootElement;
+            Assert.Equal("romfs:/AltContent", manifest.GetProperty("ContentRoot").GetString());
+            Assert.Equal("romfs:/AltContent", manifest.GetProperty("Nsp").GetProperty("ContentRoot").GetString());
+            Assert.Equal("romfs", manifest.GetProperty("Nsp").GetProperty("PatchContentRootMode").GetString());
+            Assert.DoesNotContain(
+                manifest.GetProperty("Warnings").EnumerateArray().Select(static warning => warning.GetString()!),
+                static warning => warning.Contains("NSP_CONTENT_ROOT_", StringComparison.Ordinal));
+        }
+
+        h.Scripts.ResetLog();
+        var custom = await CliRunner.RunAsync(BuildArgs(
+            h,
+            "--nsp",
+            "--keys",
+            nsp.Keys,
+            "--icon",
+            nsp.Icon,
+            "--content-root",
+            "/custom/Content"));
+        Assert.True(custom.ExitCode == 0, custom.Output);
+        Assert.Equal("/custom/Content", ArgAfter(h.Scripts.Find("patch")!.Arguments, "--content-root"));
+        using (var document = ReadManifest(h))
+        {
+            var manifest = document.RootElement;
+            Assert.Equal("/custom/Content", manifest.GetProperty("ContentRoot").GetString());
+            Assert.Equal("custom", manifest.GetProperty("Nsp").GetProperty("PatchContentRootMode").GetString());
+            var warnings = manifest.GetProperty("Warnings").EnumerateArray().Select(static warning => warning.GetString()!).ToArray();
+            Assert.Contains(warnings, static warning => warning.Contains("NSP_CONTENT_ROOT_CUSTOM", StringComparison.Ordinal));
+        }
+    }
+
+    [Fact]
+    public async Task Build_WithNspAndNoContentRoot_DisablesPass()
+    {
+        using var h = CreateHarness(withMods: false);
+        var nsp = CreateNspInputs(h, withContent: false);
+        h.Scripts.WriteStage("patch", body: FakeStageScripts.PatchBody());
+
+        var result = await CliRunner.RunAsync(BuildArgs(h, "--nsp", "--no-content-root", "--keys", nsp.Keys, "--icon", nsp.Icon));
+
+        Assert.True(result.ExitCode == 0, result.Output);
+        var patch = h.Scripts.Find("patch")!;
+        Assert.DoesNotContain("--content-root", patch.Arguments);
+        using var document = ReadManifest(h);
+        var manifest = document.RootElement;
+        Assert.Equal(JsonValueKind.Null, manifest.GetProperty("ContentRoot").ValueKind);
+        var nspInfo = manifest.GetProperty("Nsp");
+        Assert.Equal(JsonValueKind.Null, nspInfo.GetProperty("ContentRoot").ValueKind);
+        Assert.Equal("skipped", nspInfo.GetProperty("PatchContentRootMode").GetString());
+        var warnings = manifest.GetProperty("Warnings").EnumerateArray().Select(static warning => warning.GetString()!).ToArray();
+        Assert.Contains(warnings, static warning => warning.Contains("NSP_CONTENT_ROOT_DISABLED", StringComparison.Ordinal));
+        Assert.DoesNotContain(warnings, static warning => warning.Contains("NSP_CONTENT_ROOT_NOT_ROMFS", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Build_Plain_OmitsContentRoot_AndExplicitContentRootEnablesPass()
+    {
+        using (var h = CreateHarness(withMods: false))
+        {
+            var plain = await CliRunner.RunAsync(BuildArgs(h));
+            Assert.True(plain.ExitCode == 0, plain.Output);
+            Assert.DoesNotContain("--content-root", h.Scripts.Find("patch")!.Arguments);
+            using var document = ReadManifest(h);
+            Assert.Equal(JsonValueKind.Null, document.RootElement.GetProperty("ContentRoot").ValueKind);
+            Assert.Equal(JsonValueKind.Null, document.RootElement.GetProperty("Nsp").ValueKind);
+        }
+
+        using (var h = CreateHarness(withMods: false))
+        {
+            h.Scripts.WriteStage("patch", body: FakeStageScripts.PatchBody());
+            var explicitRoot = await CliRunner.RunAsync(BuildArgs(h, "--content-root", "romfs:/CustomContent"));
+            Assert.True(explicitRoot.ExitCode == 0, explicitRoot.Output);
+            Assert.Equal("romfs:/CustomContent", ArgAfter(h.Scripts.Find("patch")!.Arguments, "--content-root"));
+            Assert.Equal(["prepare", "patch", "aot", "link", "package"], h.Scripts.RunOrder.ToArray());
+            using var document = ReadManifest(h);
+            Assert.Equal("romfs:/CustomContent", document.RootElement.GetProperty("ContentRoot").GetString());
+            Assert.Equal(JsonValueKind.Null, document.RootElement.GetProperty("Nsp").ValueKind);
+        }
+    }
+
+    [Fact]
+    public async Task Build_FromStagePatchWithNsp_PassesDefaultContentRootAndSkipsPrepare()
+    {
+        using var h = CreateHarness(withMods: false);
+        var nsp = CreateNspInputs(h, withContent: false);
+        h.Scripts.WriteStage("patch", body: FakeStageScripts.PatchBody());
+
+        var result = await CliRunner.RunAsync(BuildArgs(
+            h,
+            "--nsp",
+            "--from-stage",
+            "patch",
+            "--no-content",
+            "--keys",
+            nsp.Keys,
+            "--icon",
+            nsp.Icon));
+
+        Assert.True(result.ExitCode == 0, result.Output);
+        Assert.Equal(["patch", "aot", "link", "package", "nsp"], h.Scripts.RunOrder.ToArray());
+        Assert.Equal("romfs:/Content", ArgAfter(h.Scripts.Find("patch")!.Arguments, "--content-root"));
+        using var document = ReadManifest(h);
+        Assert.Equal("romfs:/Content", document.RootElement.GetProperty("ContentRoot").GetString());
+        Assert.Equal("romfs", document.RootElement.GetProperty("Nsp").GetProperty("PatchContentRootMode").GetString());
+    }
+
+    [Fact]
+    public async Task Build_DryRun_WithNsp_PlansContentRootInPatchCommand()
+    {
+        using var h = CreateHarness(withMods: false);
+        var nsp = CreateNspInputs(h);
+
+        var result = await CliRunner.RunAsync(BuildArgs(
+            h,
+            "--nsp",
+            "--no-content",
+            "--keys",
+            nsp.Keys,
+            "--icon",
+            nsp.Icon,
+            "--dry-run",
+            "--json",
+            "-"));
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.False(Directory.Exists(h.OutputDir));
+        Assert.False(Directory.Exists(h.Workdir));
+        using var document = result.ParseJson();
+        var manifest = document.RootElement.GetProperty("Manifest");
+        Assert.Equal("romfs:/Content", manifest.GetProperty("ContentRoot").GetString());
+        var patch = manifest.GetProperty("Stages").EnumerateArray().Single(static stage => stage.GetProperty("Name").GetString() == "patch");
+        var patchArguments = patch.GetProperty("Arguments").EnumerateArray().Select(static argument => argument.GetString()!).ToArray();
+        Assert.Equal("romfs:/Content", ArgAfter(patchArguments, "--content-root"));
+        Assert.Contains("--content-root", patch.GetProperty("Command").EnumerateArray().Select(static argument => argument.GetString()));
+        Assert.Contains("romfs:/Content", patch.GetProperty("Command").EnumerateArray().Select(static argument => argument.GetString()));
+        var nspInfo = manifest.GetProperty("Nsp");
+        Assert.Equal("romfs:/Content", nspInfo.GetProperty("ContentRoot").GetString());
+        Assert.Equal(JsonValueKind.Null, nspInfo.GetProperty("PatchContentRootMode").ValueKind);
+    }
+
+    [Fact]
+    public async Task Build_FromStageNsp_ReportsPatchContentRootModeAndWarnsWhenNotRomfs()
+    {
+        using var h = CreateHarness(withMods: false);
+        var nsp = CreateNspInputs(h, withContent: false);
+        h.Temp.CreateFile("work/build/prepare/game/Content/ContentHashes.json", "{}");
+        h.Temp.CreateFile("work/build/patch/patch.json", "{\"contentRoot\":{\"mode\":\"skipped\",\"root\":null}}");
+
+        var notRomfs = await CliRunner.RunAsync(BuildArgs(h, "--nsp", "--from-stage", "nsp", "--keys", nsp.Keys, "--icon", nsp.Icon));
+        Assert.True(notRomfs.ExitCode == 0, notRomfs.Output);
+        Assert.Equal(["nsp"], h.Scripts.RunOrder.ToArray());
+        using (var document = ReadManifest(h))
+        {
+            var manifest = document.RootElement;
+            Assert.Equal("romfs:/Content", manifest.GetProperty("ContentRoot").GetString());
+            Assert.Equal("skipped", manifest.GetProperty("Nsp").GetProperty("PatchContentRootMode").GetString());
+            var warnings = manifest.GetProperty("Warnings").EnumerateArray().Select(static warning => warning.GetString()!).ToArray();
+            Assert.Contains(warnings, static warning => warning.Contains("NSP_CONTENT_ROOT_NOT_ROMFS", StringComparison.Ordinal));
+        }
+
+        h.Temp.CreateFile("work/build/patch/patch.json", "{\"contentRoot\":{\"mode\":\"romfs\",\"root\":\"romfs:/Content\"}}");
+        h.Scripts.ResetLog();
+        var romfs = await CliRunner.RunAsync(BuildArgs(h, "--nsp", "--from-stage", "nsp", "--keys", nsp.Keys, "--icon", nsp.Icon));
+        Assert.True(romfs.ExitCode == 0, romfs.Output);
+        using (var document = ReadManifest(h))
+        {
+            var manifest = document.RootElement;
+            Assert.Equal("romfs", manifest.GetProperty("Nsp").GetProperty("PatchContentRootMode").GetString());
+            var warnings = manifest.GetProperty("Warnings").EnumerateArray().Select(static warning => warning.GetString()!).ToArray();
+            Assert.DoesNotContain(warnings, static warning => warning.Contains("NSP_CONTENT_ROOT_", StringComparison.Ordinal));
+        }
+    }
+
+    [Fact]
+    public async Task Build_WithNsp_MissingPatchManifest_WarnsNotRecorded()
+    {
+        using var h = CreateHarness(withMods: false);
+        var nsp = CreateNspInputs(h, withContent: false);
+
+        var result = await CliRunner.RunAsync(BuildArgs(h, "--nsp", "--keys", nsp.Keys, "--icon", nsp.Icon));
+
+        Assert.True(result.ExitCode == 0, result.Output);
+        using var document = ReadManifest(h);
+        var manifest = document.RootElement;
+        Assert.Equal(JsonValueKind.Null, manifest.GetProperty("Nsp").GetProperty("PatchContentRootMode").ValueKind);
+        var warnings = manifest.GetProperty("Warnings").EnumerateArray().Select(static warning => warning.GetString()!).ToArray();
+        Assert.Contains(warnings, static warning => warning.Contains("NSP_CONTENT_ROOT_NOT_RECORDED", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Build_Nsp_PreflightInvalidContentRoot_Exits1()
+    {
+        using var h = CreateHarness(withMods: false);
+        var nsp = CreateNspInputs(h, withContent: false);
+
+        var result = await CliRunner.RunAsync(BuildArgs(h, "--nsp", "--no-content", "--keys", nsp.Keys, "--icon", nsp.Icon, "--content-root", "bad root"));
+
+        Assert.Equal(1, result.ExitCode);
+        Assert.Empty(h.Scripts.ReadLog());
+        using var document = ReadManifest(h);
+        var errors = document.RootElement.GetProperty("Errors").EnumerateArray().Select(static error => error.GetString()!).ToArray();
+        Assert.Contains(errors, static error => error.Contains("CONTENT_ROOT_INVALID", StringComparison.Ordinal));
+    }
+
     private static (string Keys, string Icon, string ContentDir) CreateNspInputs(Harness h, bool withContent = true)
     {
         var keys = h.Temp.CreateFile("nsp/keys/prod.keys", "header_key = 00\nkey_area_key_application_00 = 00\n");

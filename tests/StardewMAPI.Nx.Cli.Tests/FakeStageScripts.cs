@@ -81,6 +81,29 @@ internal sealed class FakeStageScripts
         {{extra}}
         """;
 
+    /// <summary>Bash body for a fake patch stage that records contentRoot in patch.json like stage_patch.sh.</summary>
+    public static string PatchBody() =>
+        $$"""
+        patch_args=("$@")
+        patch_workdir=""; patch_root=""
+        for ((i=0; i<${#patch_args[@]}; i++)); do
+          case "${patch_args[$i]}" in
+            --workdir) patch_workdir="${patch_args[$((i+1))]}" ;;
+            --content-root) patch_root="${patch_args[$((i+1))]}" ;;
+          esac
+        done
+        mkdir -p "$patch_workdir/build/patch"
+        patch_mode="skipped"; patch_root_json="null"
+        if [[ -n "$patch_root" ]]; then
+          patch_root_json="\"$patch_root\""
+          case "$patch_root" in
+            romfs:*) patch_mode="romfs" ;;
+            *) patch_mode="custom" ;;
+          esac
+        fi
+        printf '{"contentRoot":{"mode":"%s","root":%s} }\n' "$patch_mode" "$patch_root_json" > "$patch_workdir/build/patch/patch.json"
+        """;
+
     public IReadOnlyList<StageInvocation> Invocations
     {
         get

@@ -106,6 +106,7 @@ internal static class DoctorCommand
             CheckNspHacbrewpack(options, paths.Workdir),
             CheckNspKeys(options, repositoryRoot),
             CheckNspContent(options, paths.Workdir, repositoryRoot),
+            CheckNspContentRoot(paths.Workdir),
             CheckNspOutput(options, paths.Workdir, repositoryRoot),
             CheckNativeTestNros(repositoryRoot),
             CheckMtpTool(repositoryRoot),
@@ -863,6 +864,44 @@ internal static class DoctorCommand
             ? $"{fileCount.ToString("N0", CultureInfo.InvariantCulture)}/{expected} files"
             : $"{fileCount.ToString("N0", CultureInfo.InvariantCulture)} files ({expected} expected for Stardew Valley 1.6.15)";
         return Make("nsp-content", Title, "ok", $"{contentDir}: {countText}, ContentHashes.json present");
+    }
+
+    internal static DoctorCheck CheckNspContentRoot(string workdir)
+    {
+        const string Title = "NSP content-root";
+        var patchDir = BuildLayout.Resolve(workdir).PatchDir;
+        var manifestPath = Path.Combine(patchDir, "patch.json");
+        var info = NspSupport.ReadPatchContentRoot(patchDir);
+        if (!info.ManifestExists)
+        {
+            return Make(
+                "nsp-content-root",
+                Title,
+                "skipped",
+                $"patch.json not found at {manifestPath}; content-root mode was not checked (run the patch stage first).");
+        }
+
+        if (info.Error is not null || string.IsNullOrWhiteSpace(info.Mode))
+        {
+            return Make(
+                "nsp-content-root",
+                Title,
+                "warn",
+                $"patch.json at {manifestPath} does not record contentRoot.mode ({info.Error ?? "missing"}).",
+                "Rebuild the patch stage with 'stardewmapi-nx build --nsp' (or stage_patch.sh --content-root romfs:/Content); NSP builds with embedded Content need contentRoot.mode == romfs.");
+        }
+
+        if (!string.Equals(info.Mode, "romfs", StringComparison.Ordinal))
+        {
+            return Make(
+                "nsp-content-root",
+                Title,
+                "warn",
+                $"contentRoot.mode is '{info.Mode}' (root: {info.Root ?? "null"}), expected 'romfs'; stage_nsp.sh warns when Content is embedded without the pass.",
+                "Rebuild the patch stage with --content-root romfs:/Content (or run 'stardewmapi-nx build --nsp' without --no-content-root).");
+        }
+
+        return Make("nsp-content-root", Title, "ok", $"contentRoot.mode is 'romfs' (root: {info.Root ?? "null"}): GamePatcher nsp-content-root pass applied.");
     }
 
     internal static DoctorCheck CheckNspOutput(CommandOptions options, string? workdir, string? repositoryRoot)

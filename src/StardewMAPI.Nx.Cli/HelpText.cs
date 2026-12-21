@@ -49,6 +49,8 @@ internal static class HelpText
           --keys <path>                prod.keys for NSP packaging (default: $STARDEWMAPI_NX_PROD_KEYS / $STARDEWMAPI_NX_KEYS / ~/.switch/prod.keys; read-only, never copied or printed)
           --content-dir <dir>          Content/ directory embedded in the NSP (default: <workdir>/build/prepare/game/Content)
           --no-content                 Build a structure-only NSP without embedded Content (smoke/debug)
+          --content-root [ROOT]        build/plan: pass --content-root ROOT to stage_patch.sh (default ROOT: romfs:/Content); implied by --nsp/--from-stage nsp
+          --no-content-root            build/plan: disable the stage_patch.sh content-root pass even with --nsp (plain NRO/SD builds omit it by default)
           --user-content <dir>         Extra Content overlay merged into the NSP RomFS (repeatable)
           --link-dir <dir>             NSP link stage directory (default: <workdir>/build/link)
           --title-id <hex>             NSP title id (default: 0100535444570000)
@@ -96,6 +98,7 @@ internal static class HelpText
           {CliInfo.Name} plan --game ./StardewValley --mods ./Mods --renderer vulkan --json
           {CliInfo.Name} build --game-dir ./StardewValley --mods ./Mods --workdir ./work --output ./dist --dry-run
           {CliInfo.Name} build --game-dir ./StardewValley --workdir ./work --output ./dist --nsp --keys ./prod.keys --zip
+          {CliInfo.Name} build --game-dir ./StardewValley --workdir ./work --output ./dist --nsp --keys ./prod.keys --content-root romfs:/Content --dry-run
           {CliInfo.Name} nsp --workdir ./work --output ./dist --keys ./prod.keys --no-content --dry-run
         """;
 
@@ -154,7 +157,8 @@ internal static class HelpText
         scripts/nsp/icon-256.jpg, scripts/build_hacbrewpack.sh), NSP toolchain tools (elf2nso/npdmtool on PATH or in
         the Docker toolchain image), hacbrewpack, prod.keys (exists, outside repo, required
         key NAMES only; values are never logged), NSP Content dir (ContentHashes.json and
-        file count, 3,561 expected) and NSP output dir writability,
+        file count, 3,561 expected), NSP content-root (patch.json contentRoot.mode == romfs)
+        and NSP output dir writability,
         native/hello/out/hello.nro and native/vk-smoke/out/vk-smoke.nro, tools/mtp-tool,
         and Docker image presence for stardewmapi-nx-toolchain:20260219-rel3 and
         devkitpro/devkita64:latest (only when docker is on PATH, 5 s timeout each).
@@ -319,6 +323,8 @@ internal static class HelpText
           --overlay <dir>               Switch assets overlay forwarded to scripts/stage_prepare.sh
           --allow-missing-overlay       Continue prepare without an overlay (forwarded to scripts/stage_prepare.sh)
           --zip                         Forward --zip to scripts/stage_package.sh in the plan
+          --content-root [ROOT]         stage_patch.sh content root (default ROOT: romfs:/Content; implied by --nsp/--from-stage nsp)
+          --no-content-root             Disable the stage_patch.sh content-root pass even with --nsp
           --renderer <vulkan|gl>        Renderer backend (default: vulkan)
           --switch-smapi-root <dir>     Override external/Switch-Smapi location
           --switch-smapi-bin <dir>      Directory with prebuilt Switch-SMAPI assemblies
@@ -335,7 +341,7 @@ internal static class HelpText
         Probes plugins, runs game/mod validation and analysis, then executes the canonical
         offline pipeline scripts in order through bash:
           stage_prepare.sh  (skipped when <workdir>/build/prepare/prepare.json exists; --fresh reruns with --clean)
-          stage_patch.sh    (--clean, --monogame-dll, --content-readers, discovered tool DLLs)
+          stage_patch.sh    (--clean, --content-root [ROOT] for NSP builds, --monogame-dll, --content-readers, discovered tool DLLs)
           stage_bake.sh     (only when mods are present and --no-bake is not set)
           stage_aot.sh      (--game-dir <workdir>/build/patch/game/managed [--extra-assemblies-dir <bake>/aot-inputs])
           stage_link.sh     (--version; DEFAULT_ASSEMBLY=/BakedMods.dll when baked; --inputs-dir hook env)
@@ -356,6 +362,11 @@ internal static class HelpText
         With --nsp the NSP stage runs after package and build-manifest.json records the NSP
         stage, artifact paths and SHA-256 hashes; --nsp --zip also creates
         StardewMAPI-nx-<version>-nsp.zip with the built-in zip writer.
+        NSP builds embed Content at romfs:/Content, so --nsp / --from-stage nsp pass
+        --content-root romfs:/Content to stage_patch.sh by default (GamePatcher nsp-content-root
+        pass; recorded in patch.json contentRoot). Plain NRO/SD builds omit it; override the root
+        with --content-root ROOT or disable it with --no-content-root. When patch.json contentRoot.mode
+        is not 'romfs' for an NSP with Content, build warns (stage_nsp.sh warns too).
 
         Options:
           --game-dir <dir>, --game <dir>, --path <dir>
@@ -383,6 +394,8 @@ internal static class HelpText
           --keys <path>                 prod.keys for the NSP stage (default: STARDEWMAPI_NX_PROD_KEYS / STARDEWMAPI_NX_KEYS / ~/.switch/prod.keys; never copied or printed)
           --content-dir <dir>           Content/ directory embedded in the NSP (default: <workdir>/build/prepare/game/Content)
           --no-content                  Build a structure-only NSP without embedded Content (smoke/debug)
+          --content-root [ROOT]         Enable the GamePatcher nsp-content-root pass in stage_patch.sh (default ROOT: romfs:/Content; implied by --nsp/--from-stage nsp)
+          --no-content-root             Disable the content-root pass even when --nsp is selected (plain NRO/SD builds omit it by default)
           --user-content <dir>          Extra Content overlay merged into the NSP RomFS (repeatable)
           --link-dir <dir>              NSP link stage directory (default: <workdir>/build/link)
           --title-id <hex>              NSP title id (default: 0100535444570000)
@@ -461,6 +474,10 @@ internal static class HelpText
           log tail and propagate the stage exit code (0 success, 1 invalid input/keys/Content/
           validation failure, 3 missing toolchain tool or script). Preflight errors use the
           same codes (missing prod.keys/Content/icon: 1, missing script/Docker repo: 3).
+          When Content is embedded, <workdir>/build/patch/patch.json is checked for
+          contentRoot.mode == 'romfs' (GamePatcher nsp-content-root pass applied by
+          `build --nsp` / stage_patch.sh --content-root romfs:/Content) and a warning is
+          reported when the pass is missing or not recorded.
 
         Environment:
           STARDEWMAPI_NX_PROD_KEYS, STARDEWMAPI_NX_KEYS, STARDEWMAPI_NX_OUT_DIR,

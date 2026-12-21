@@ -771,7 +771,7 @@ public sealed class NspTests
         using var document = result.ParseJson();
         var root = document.RootElement;
         var checks = root.GetProperty("Checks").EnumerateArray().ToArray();
-        foreach (var id in new[] { "nsp-files", "nsp-toolchain", "nsp-hacbrewpack", "nsp-keys", "nsp-content", "nsp-output" })
+        foreach (var id in new[] { "nsp-files", "nsp-toolchain", "nsp-hacbrewpack", "nsp-keys", "nsp-content", "nsp-content-root", "nsp-output" })
         {
             var check = checks.Single(candidate => candidate.GetProperty("Id").GetString() == id);
             var status = check.GetProperty("Status").GetString();
@@ -784,6 +784,269 @@ public sealed class NspTests
         var fail = summary.GetProperty("Fail").GetInt32();
         Assert.Equal(fail == 0 ? 0 : 1, result.ExitCode);
         Assert.Equal(checks.Length, summary.GetProperty("Ok").GetInt32() + summary.GetProperty("Warn").GetInt32() + fail + summary.GetProperty("Skipped").GetInt32());
+    }
+
+    [Fact]
+    public async Task Nsp_Command_PatchContentRootCheck_WarnsWhenMissingOrNotRomfs()
+    {
+        using var h = CreateHarness();
+        var patchPath = Path.Combine(BuildLayout.Resolve(h.Workdir).PatchDir, "patch.json");
+
+        var missing = await CliRunner.RunAsync(BaseArgs(h, "--keys", h.Keys, "--icon", h.Icon, "--content-dir", h.ContentDir, "--json", "-"));
+        Assert.True(missing.ExitCode == 0, missing.Output);
+        using (var document = missing.ParseJson())
+        {
+            var warnings = document.RootElement.GetProperty("Warnings").EnumerateArray().Select(static warning => warning.GetString()!).ToArray();
+            Assert.Contains(warnings, static warning => warning.Contains("NSP_CONTENT_ROOT_NOT_RECORDED", StringComparison.Ordinal));
+        }
+
+        Directory.CreateDirectory(Path.GetDirectoryName(patchPath)!);
+        File.WriteAllText(patchPath, "{\"contentRoot\":{\"mode\":\"skipped\",\"root\":null}}");
+        h.Scripts.ResetLog();
+        var notRomfs = await CliRunner.RunAsync(BaseArgs(h, "--keys", h.Keys, "--icon", h.Icon, "--content-dir", h.ContentDir, "--json", "-"));
+        Assert.True(notRomfs.ExitCode == 0, notRomfs.Output);
+        using (var document = notRomfs.ParseJson())
+        {
+            var warnings = document.RootElement.GetProperty("Warnings").EnumerateArray().Select(static warning => warning.GetString()!).ToArray();
+            Assert.Contains(warnings, static warning => warning.Contains("NSP_CONTENT_ROOT_NOT_ROMFS", StringComparison.Ordinal));
+        }
+
+        File.WriteAllText(patchPath, "{\"contentRoot\":{\"mode\":\"romfs\",\"root\":\"romfs:/Content\"}}");
+        h.Scripts.ResetLog();
+        var romfs = await CliRunner.RunAsync(BaseArgs(h, "--keys", h.Keys, "--icon", h.Icon, "--content-dir", h.ContentDir, "--json", "-"));
+        Assert.True(romfs.ExitCode == 0, romfs.Output);
+        using (var document = romfs.ParseJson())
+        {
+            var warnings = document.RootElement.GetProperty("Warnings").EnumerateArray().Select(static warning => warning.GetString()!).ToArray();
+            Assert.DoesNotContain(warnings, static warning => warning.Contains("NSP_CONTENT_ROOT_", StringComparison.Ordinal));
+        }
+    }
+
+    [Fact]
+    public void Doctor_CheckNspContentRoot_MissingSkippedRomfsOkOtherWarn()
+    {
+        using var temp = new TemporaryDirectory();
+        var workdir = Path.Combine(temp.Path, "work");
+
+        var skipped = DoctorCommand.CheckNspContentRoot(workdir);
+        Assert.Equal("nsp-content-root", skipped.Id);
+        Assert.Equal("skipped", skipped.Status);
+        Assert.Contains("patch.json not found", skipped.Details);
+
+        var patchPath = Path.Combine(BuildLayout.Resolve(workdir).PatchDir, "patch.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(patchPath)!);
+        File.WriteAllText(patchPath, "{\"contentRoot\":{\"mode\":\"romfs\",\"root\":\"romfs:/Content\"}}");
+        var ok = DoctorCommand.CheckNspContentRoot(workdir);
+        Assert.Equal("ok", ok.Status);
+        Assert.Contains("romfs", ok.Details);
+
+        File.WriteAllText(patchPath, "{\"contentRoot\":{\"mode\":\"skipped\",\"root\":null}}");
+        var warn = DoctorCommand.CheckNspContentRoot(workdir);
+        Assert.Equal("warn", warn.Status);
+        Assert.Contains("skipped", warn.Details);
+        Assert.NotNull(warn.Hint);
+
+        File.WriteAllText(patchPath, "{\"schema\":\"stardewmapi-nx.patch/1\"}");
+        var noBlock = DoctorCommand.CheckNspContentRoot(workdir);
+        Assert.Equal("warn", noBlock.Status);
+        Assert.Contains("contentRoot", noBlock.Details);
+
+        File.WriteAllText(patchPath, "not json");
+        var malformed = DoctorCommand.CheckNspContentRoot(workdir);
+        Assert.Equal("warn", malformed.Status);
+    }
+
+    [Fact]
+    public void ContentRootSupport_ResolvesValidatesAndChecksPatchManifest()
+    {
+        Assert.Null(NspSupport.ResolveContentRoot(new CommandOptions(), nspRequested: false));
+        Assert.Equal("romfs:/Content", NspSupport.ResolveContentRoot(new CommandOptions(), nspRequested: true));
+        Assert.Equal("romfs:/Content", NspSupport.ResolveContentRoot(new CommandOptions { ContentRoot = "romfs:/Content" }, nspRequested: false));
+        Assert.Equal("/custom/Content", NspSupport.ResolveContentRoot(new CommandOptions { ContentRoot = "/custom/Content" }, nspRequested: false));
+        Assert.Null(NspSupport.ResolveContentRoot(new CommandOptions { NoContentRoot = true }, nspRequested: true));
+        Assert.Null(NspSupport.ResolveContentRoot(new CommandOptions { ContentRoot = "romfs:/Content", NoContentRoot = true }, nspRequested: true));
+
+        Assert.NotNull(NspSupport.ValidateContentRoot(string.Empty));
+        Assert.NotNull(NspSupport.ValidateContentRoot("bad root"));
+        Assert.NotNull(NspSupport.ValidateContentRoot("bad\troot"));
+        Assert.NotNull(NspSupport.ValidateContentRoot(new string('a', 256)));
+        Assert.Null(NspSupport.ValidateContentRoot("romfs:/Content"));
+        Assert.Null(NspSupport.ValidateContentRoot("/custom/Content"));
+        Assert.Equal("romfs", NspSupport.ContentRootMode("romfs:/Content"));
+        Assert.Equal("custom", NspSupport.ContentRootMode("ROMFS:/Content"));
+        Assert.Equal("custom", NspSupport.ContentRootMode("/custom/Content"));
+
+        using var temp = new TemporaryDirectory();
+        var patchDir = temp.CreateDirectory("work/build/patch");
+        var missing = NspSupport.CheckPatchContentRoot(patchDir);
+        Assert.Equal("NSP_CONTENT_ROOT_NOT_RECORDED", missing.Code);
+        Assert.False(missing.Info.ManifestExists);
+
+        var patchPath = Path.Combine(patchDir, "patch.json");
+        File.WriteAllText(patchPath, "{\"contentRoot\":{\"mode\":\"romfs\",\"root\":\"romfs:/Content\"}}");
+        var ok = NspSupport.CheckPatchContentRoot(patchDir);
+        Assert.Null(ok.Code);
+        Assert.Equal("romfs", ok.Info.Mode);
+        Assert.Equal("romfs:/Content", ok.Info.Root);
+
+        File.WriteAllText(patchPath, "{\"contentRoot\":{\"mode\":\"custom\",\"root\":\"/custom/Content\"}}");
+        var custom = NspSupport.CheckPatchContentRoot(patchDir);
+        Assert.Equal("NSP_CONTENT_ROOT_NOT_ROMFS", custom.Code);
+        Assert.Contains("custom", custom.Message);
+
+        File.WriteAllText(patchPath, "not json");
+        var malformed = NspSupport.CheckPatchContentRoot(patchDir);
+        Assert.Equal("NSP_CONTENT_ROOT_NOT_RECORDED", malformed.Code);
+    }
+
+    [Fact]
+    public async Task ArgumentParser_ContentRootOption_OptionalValueAndConflicts()
+    {
+        var flagOnly = ArgumentParser.Parse(["build", "--content-root"]);
+        Assert.True(flagOnly.IsSuccess, flagOnly.Error);
+        Assert.Equal("romfs:/Content", flagOnly.GetValueOrThrow().ContentRoot);
+        Assert.False(flagOnly.GetValueOrThrow().NoContentRoot);
+
+        var inline = ArgumentParser.Parse(["build", "--content-root=romfs:/Alt"]);
+        Assert.True(inline.IsSuccess, inline.Error);
+        Assert.Equal("romfs:/Alt", inline.GetValueOrThrow().ContentRoot);
+
+        var separated = ArgumentParser.Parse(["build", "--content-root", "/custom/Content", "--nsp"]);
+        Assert.True(separated.IsSuccess, separated.Error);
+        Assert.Equal("/custom/Content", separated.GetValueOrThrow().ContentRoot);
+        Assert.True(separated.GetValueOrThrow().Nsp);
+
+        var disabled = ArgumentParser.Parse(["build", "--no-content-root", "--nsp"]);
+        Assert.True(disabled.IsSuccess, disabled.Error);
+        Assert.Null(disabled.GetValueOrThrow().ContentRoot);
+        Assert.True(disabled.GetValueOrThrow().NoContentRoot);
+
+        var conflict = ArgumentParser.Parse(["build", "--content-root", "--no-content-root"]);
+        Assert.False(conflict.IsSuccess);
+        Assert.Contains("mutually exclusive", conflict.Error);
+
+        var repeatedValues = ArgumentParser.Parse(["build", "--content-root=a", "--content-root=b"]);
+        Assert.False(repeatedValues.IsSuccess);
+        Assert.Contains("only be specified once", repeatedValues.Error);
+
+        var repeatedMixed = ArgumentParser.Parse(["build", "--content-root=a", "--content-root"]);
+        Assert.False(repeatedMixed.IsSuccess);
+        Assert.Contains("only be specified once", repeatedMixed.Error);
+
+        var conflictRun = await CliRunner.RunAsync("build", "--content-root", "--no-content-root");
+        Assert.Equal(2, conflictRun.ExitCode);
+        Assert.Contains("mutually exclusive", conflictRun.StdErr);
+    }
+
+    [Fact]
+    public async Task Plan_ContentRoot_RecordedInPlanAndPatchStage()
+    {
+        var plain = await CliRunner.RunAsync("plan", "--json", "-");
+        Assert.Equal(0, plain.ExitCode);
+        using (var document = plain.ParseJson())
+        {
+            var root = document.RootElement;
+            Assert.Equal(JsonValueKind.Null, root.GetProperty("ContentRoot").ValueKind);
+            var patch = root.GetProperty("Stages").EnumerateArray().Single(static stage => stage.GetProperty("Name").GetString() == "patch");
+            Assert.DoesNotContain("--content-root", patch.GetProperty("Arguments").EnumerateArray().Select(static argument => argument.GetString()));
+        }
+
+        var nsp = await CliRunner.RunAsync("plan", "--nsp", "--json", "-");
+        Assert.Equal(0, nsp.ExitCode);
+        using (var document = nsp.ParseJson())
+        {
+            var root = document.RootElement;
+            Assert.Equal("romfs:/Content", root.GetProperty("ContentRoot").GetString());
+            var patch = root.GetProperty("Stages").EnumerateArray().Single(static stage => stage.GetProperty("Name").GetString() == "patch");
+            var arguments = patch.GetProperty("Arguments").EnumerateArray().Select(static argument => argument.GetString()!).ToArray();
+            Assert.Equal("romfs:/Content", ArgAfter(arguments, "--content-root"));
+        }
+
+        var disabled = await CliRunner.RunAsync("plan", "--nsp", "--no-content-root", "--json", "-");
+        Assert.Equal(0, disabled.ExitCode);
+        using (var document = disabled.ParseJson())
+        {
+            var root = document.RootElement;
+            Assert.Equal(JsonValueKind.Null, root.GetProperty("ContentRoot").ValueKind);
+            var patch = root.GetProperty("Stages").EnumerateArray().Single(static stage => stage.GetProperty("Name").GetString() == "patch");
+            Assert.DoesNotContain("--content-root", patch.GetProperty("Arguments").EnumerateArray().Select(static argument => argument.GetString()));
+        }
+
+        var custom = await CliRunner.RunAsync("plan", "--content-root", "/custom/Content", "--json", "-");
+        Assert.Equal(0, custom.ExitCode);
+        using (var document = custom.ParseJson())
+        {
+            var root = document.RootElement;
+            Assert.Equal("/custom/Content", root.GetProperty("ContentRoot").GetString());
+            var patch = root.GetProperty("Stages").EnumerateArray().Single(static stage => stage.GetProperty("Name").GetString() == "patch");
+            var arguments = patch.GetProperty("Arguments").EnumerateArray().Select(static argument => argument.GetString()!).ToArray();
+            Assert.Equal("/custom/Content", ArgAfter(arguments, "--content-root"));
+        }
+    }
+
+    [Fact]
+    public void StageScripts_BuildStages_WithContentRoot_AddsPatchArgument()
+    {
+        var withRoot = StageScripts.BuildStages(
+            new StageScriptInputs(
+                RepositoryRoot: @"C:\repo",
+                GamePath: @"C:\Game",
+                ModsRoots: [],
+                Workdir: @"C:\work",
+                Version: "1.2.3",
+                OverlayDir: null,
+                AllowMissingOverlay: false,
+                Zip: false,
+                PatcherDll: null,
+                ContentRoot: "romfs:/Content"),
+            [],
+            (_, _, _) => { });
+        var patch = withRoot.Single(static stage => stage.Name == "patch");
+        Assert.Equal("romfs:/Content", ArgAfter(patch.Arguments, "--content-root"));
+        Assert.Contains("--content-root", patch.Command);
+        Assert.Contains("romfs:/Content", patch.Command);
+
+        var withoutRoot = StageScripts.BuildStages(
+            new StageScriptInputs(
+                RepositoryRoot: @"C:\repo",
+                GamePath: @"C:\Game",
+                ModsRoots: [],
+                Workdir: @"C:\work",
+                Version: "1.2.3",
+                OverlayDir: null,
+                AllowMissingOverlay: false,
+                Zip: false,
+                PatcherDll: null),
+            [],
+            (_, _, _) => { });
+        var plainPatch = withoutRoot.Single(static stage => stage.Name == "patch");
+        Assert.DoesNotContain("--content-root", plainPatch.Arguments);
+    }
+
+    [Fact]
+    public async Task Help_ContentRootOptions_AreAdvertisedForGuiDetection()
+    {
+        var buildHelp = await CliRunner.RunAsync("build", "--help");
+        Assert.Equal(0, buildHelp.ExitCode);
+        Assert.Contains("--content-root", buildHelp.StdOut);
+        Assert.Contains("--no-content-root", buildHelp.StdOut);
+        // Mirrors StardewMAPI.Nx.Gui.Core CliCapabilities.HasFlag("--content-root").
+        Assert.Matches(@"(?<![\w-])--content-root(?![\w-])", buildHelp.StdOut);
+
+        var general = await CliRunner.RunAsync("--help");
+        Assert.Equal(0, general.ExitCode);
+        Assert.Contains("--content-root", general.StdOut);
+        Assert.Contains("--no-content-root", general.StdOut);
+
+        var planHelp = await CliRunner.RunAsync("plan", "--help");
+        Assert.Equal(0, planHelp.ExitCode);
+        Assert.Contains("--content-root", planHelp.StdOut);
+        Assert.Contains("--no-content-root", planHelp.StdOut);
+
+        var nspHelp = await CliRunner.RunAsync("nsp", "--help");
+        Assert.Equal(0, nspHelp.ExitCode);
+        Assert.Contains("contentRoot.mode", nspHelp.StdOut);
+        Assert.Contains("stage_patch.sh --content-root romfs:/Content", nspHelp.StdOut);
     }
 
     private static string? ArgAfter(IReadOnlyList<string> arguments, string name)

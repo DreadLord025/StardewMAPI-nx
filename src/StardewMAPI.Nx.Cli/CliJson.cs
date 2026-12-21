@@ -842,6 +842,8 @@ internal sealed record BuildPlanDto
 
     public string? PatcherDll { get; init; }
 
+    public string? ContentRoot { get; init; }
+
     public string Renderer { get; init; } = "vulkan";
 
     public string? GamePath { get; init; }
@@ -1006,6 +1008,10 @@ internal sealed record BuildNspDto
 
     public bool? NoContent { get; init; }
 
+    public string? ContentRoot { get; init; }
+
+    public string? PatchContentRootMode { get; init; }
+
     public string? NspPath { get; init; }
 
     public long? Bytes { get; init; }
@@ -1107,6 +1113,8 @@ internal sealed record BuildManifestDto
     public string? Smapi { get; init; }
 
     public string? DockerImage { get; init; }
+
+    public string? ContentRoot { get; init; }
 
     public string[] Warnings { get; init; } = [];
 

@@ -83,6 +83,15 @@ internal static class NspCommand
             warnings.Add($"Stage script not found (dry run): {scriptPath}");
         }
 
+        if (!spec.NoContent)
+        {
+            var patchCheck = NspSupport.CheckPatchContentRoot(layout.PatchDir);
+            if (patchCheck.Code is not null)
+            {
+                warnings.Add($"[{patchCheck.Code}] {patchCheck.Message}");
+            }
+        }
+
         var state = new BuildExecutionPlan
         {
             Layout = layout,

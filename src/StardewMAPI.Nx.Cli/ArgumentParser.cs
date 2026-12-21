@@ -66,6 +66,10 @@ internal sealed record CommandOptions
 
     public bool Nsp { get; init; }
 
+    public string? ContentRoot { get; init; }
+
+    public bool NoContentRoot { get; init; }
+
     public string? KeysPath { get; init; }
 
     public string? ContentDir { get; init; }
@@ -287,12 +291,14 @@ internal static class ArgumentParser
             ["build-harmony"] = "build-harmony",
             ["fresh"] = "fresh",
             ["nsp"] = "nsp",
+            ["no-content-root"] = "no-content-root",
             ["docker"] = "docker",
             ["no-docker"] = "no-docker",
         },
         new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
             ["json"] = "json",
+            ["content-root"] = "content-root",
         });
 
     private static readonly OptionSet NspOptions = new(
@@ -803,7 +809,8 @@ internal static class ArgumentParser
             !TryGetSingle(raw, "patcher-dll", out var patcherDll, out error) ||
             !TryGetSingle(raw, "gamepatcher-dll", out var gamePatcherDll, out error) ||
             !TryGetSingle(raw, "nativestubs-dll", out var nativeStubsDll, out error) ||
-            !TryGetSingle(raw, "baking-dll", out var bakingDll, out error))
+            !TryGetSingle(raw, "baking-dll", out var bakingDll, out error) ||
+            !TryGetSingle(raw, "content-root", out var contentRootValue, out error))
         {
             return Result<CommandOptions>.Fail(error!);
         }
@@ -847,6 +854,7 @@ internal static class ArgumentParser
             ("--gamepatcher-dll", gamePatcherDll),
             ("--nativestubs-dll", nativeStubsDll),
             ("--baking-dll", bakingDll),
+            ("--content-root", contentRootValue),
         };
         foreach (var (name, value) in nonEmptyChecks)
         {
@@ -854,6 +862,18 @@ internal static class ArgumentParser
             {
                 return Result<CommandOptions>.Fail($"Option '{name}' requires a non-empty value.");
             }
+        }
+
+        var contentRootFlag = raw.Flags.Contains("content-root");
+        if (contentRootFlag && contentRootValue is not null)
+        {
+            return Result<CommandOptions>.Fail("Option '--content-root' can only be specified once.");
+        }
+
+        var noContentRoot = raw.Flags.Contains("no-content-root");
+        if (noContentRoot && (contentRootFlag || contentRootValue is not null))
+        {
+            return Result<CommandOptions>.Fail("Options '--content-root' and '--no-content-root' are mutually exclusive.");
         }
 
         if (includePlugin && pluginId is not null && string.IsNullOrWhiteSpace(pluginId))
@@ -951,6 +971,8 @@ internal static class ArgumentParser
             DockerImage = dockerImage,
             InputsDir = inputsDir,
             Nsp = raw.Flags.Contains("nsp"),
+            ContentRoot = contentRootValue ?? (contentRootFlag ? NspSupport.DefaultContentRoot : null),
+            NoContentRoot = noContentRoot,
             KeysPath = keys,
             ContentDir = contentDir,
             NoContent = raw.Flags.Contains("no-content"),

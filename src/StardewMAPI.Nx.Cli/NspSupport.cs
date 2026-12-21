@@ -24,6 +24,8 @@ internal static class NspSupport
 {
     public const string DefaultTitleId = "0100535444570000";
 
+    public const string DefaultContentRoot = "romfs:/Content";
+
     public const string ProdKeysEnvironmentVariable = "STARDEWMAPI_NX_PROD_KEYS";
 
     public const string KeysEnvironmentVariable = "STARDEWMAPI_NX_KEYS";
@@ -42,6 +44,130 @@ internal static class NspSupport
 
     public static string SafeVersion(string version) =>
         string.Concat(version.Select(static character => char.IsAsciiLetterOrDigit(character) || character is '.' or '_' or '-' ? character : '_'));
+
+    /// <summary>
+    /// Effective <c>--content-root</c> passed to <c>stage_patch.sh</c>: <c>--no-content-root</c> disables it,
+    /// an explicit <c>--content-root [ROOT]</c> wins, and NSP builds (<c>--nsp</c> / <c>--from-stage nsp</c>)
+    /// default to <c>romfs:/Content</c>. Plain NRO/SD builds keep the pass off.
+    /// </summary>
+    public static string? ResolveContentRoot(CommandOptions options, bool nspRequested)
+    {
+        if (options.NoContentRoot)
+        {
+            return null;
+        }
+
+        if (options.ContentRoot is not null)
+        {
+            return options.ContentRoot;
+        }
+
+        return nspRequested ? DefaultContentRoot : null;
+    }
+
+    /// <summary>Mirrors the validation in <c>scripts/stage_patch.sh</c>; returns an error message or null.</summary>
+    public static string? ValidateContentRoot(string root)
+    {
+        if (string.IsNullOrEmpty(root))
+        {
+            return "--content-root requires a non-empty root (for example romfs:/Content)";
+        }
+
+        foreach (var character in root)
+        {
+            if (char.IsWhiteSpace(character) || char.IsControl(character))
+            {
+                return $"--content-root must not contain whitespace or control characters: {root}";
+            }
+        }
+
+        if (root.Length > 255)
+        {
+            return $"--content-root is too long ({root.Length} characters; maximum 255)";
+        }
+
+        return null;
+    }
+
+    /// <summary>Mode recorded by <c>stage_patch.sh</c>: <c>romfs:</c> roots are <c>romfs</c>, anything else is <c>custom</c>.</summary>
+    public static string ContentRootMode(string root) =>
+        root.StartsWith("romfs:", StringComparison.Ordinal) ? "romfs" : "custom";
+
+    internal sealed record PatchContentRootInfo(string? Mode, string? Root, bool ManifestExists, string? Error);
+
+    internal sealed record PatchContentRootCheck(PatchContentRootInfo Info, string? Code, string? Message);
+
+    /// <summary>Reads <c>contentRoot</c> from <c>&lt;patch-dir&gt;/patch.json</c> (fast, read-only; missing file is not an error).</summary>
+    public static PatchContentRootInfo ReadPatchContentRoot(string patchDir)
+    {
+        var manifestPath = Path.Combine(patchDir, "patch.json");
+        try
+        {
+            if (!File.Exists(manifestPath))
+            {
+                return new PatchContentRootInfo(null, null, false, null);
+            }
+
+            using var document = JsonDocument.Parse(File.ReadAllText(manifestPath));
+            if (document.RootElement.ValueKind == JsonValueKind.Object &&
+                document.RootElement.TryGetProperty("contentRoot", out var block) &&
+                block.ValueKind == JsonValueKind.Object)
+            {
+                var mode = block.TryGetProperty("mode", out var modeElement) && modeElement.ValueKind == JsonValueKind.String
+                    ? modeElement.GetString()
+                    : null;
+                var root = block.TryGetProperty("root", out var rootElement) && rootElement.ValueKind == JsonValueKind.String
+                    ? rootElement.GetString()
+                    : null;
+                return new PatchContentRootInfo(
+                    mode,
+                    root,
+                    true,
+                    string.IsNullOrWhiteSpace(mode) ? "contentRoot.mode missing" : null);
+            }
+
+            return new PatchContentRootInfo(null, null, true, "contentRoot block missing");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or NotSupportedException)
+        {
+            return new PatchContentRootInfo(null, null, true, ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// Verifies that the patch output records <c>contentRoot.mode == "romfs"</c> (required when Content is embedded
+    /// in the NSP RomFS). Returns a warning code/message when missing or different; <c>Code</c> is null when verified.
+    /// </summary>
+    public static PatchContentRootCheck CheckPatchContentRoot(string patchDir)
+    {
+        var info = ReadPatchContentRoot(patchDir);
+        var manifestPath = Path.Combine(patchDir, "patch.json");
+        if (!info.ManifestExists)
+        {
+            return new PatchContentRootCheck(
+                info,
+                "NSP_CONTENT_ROOT_NOT_RECORDED",
+                $"patch manifest not found at {manifestPath}: cannot confirm the GamePatcher nsp-content-root pass (stage_patch.sh --content-root romfs:/Content); the NSP embeds Content at romfs:/Content but the game will still look for Content on SD (/stardew/Content) unless the linked ELF already carries the pass.");
+        }
+
+        if (info.Error is not null || info.Mode is null)
+        {
+            return new PatchContentRootCheck(
+                info,
+                "NSP_CONTENT_ROOT_NOT_RECORDED",
+                $"patch manifest {manifestPath} does not record contentRoot.mode ({info.Error ?? "missing"}); rebuild the patch stage with --content-root romfs:/Content (for example 'stardewmapi-nx build --nsp') so the NSP content-root pass is applied.");
+        }
+
+        if (!string.Equals(info.Mode, "romfs", StringComparison.Ordinal))
+        {
+            return new PatchContentRootCheck(
+                info,
+                "NSP_CONTENT_ROOT_NOT_ROMFS",
+                $"patch manifest contentRoot.mode is '{info.Mode}' (root: {info.Root ?? "null"}; expected 'romfs'): the linked ELF was probably built without 'stage_patch.sh --content-root romfs:/Content'; the NSP embeds Content at romfs:/Content but the game will still look for Content on SD (/stardew/Content).");
+        }
+
+        return new PatchContentRootCheck(info, null, null);
+    }
 
     public static bool AllowOutInRepo =>
         string.Equals(Environment.GetEnvironmentVariable(AllowOutInRepoEnvironmentVariable), "1", StringComparison.Ordinal);

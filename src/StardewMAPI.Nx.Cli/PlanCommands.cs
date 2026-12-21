@@ -216,6 +216,7 @@ internal static class PlanCommands
             ("Overlay directory", plan.OverlayDir),
             ("Allow missing overlay", plan.AllowMissingOverlay ? "yes" : "no"),
             ("Zip package", plan.Zip ? "yes" : "no"),
+            ("Content root", plan.ContentRoot ?? "disabled"),
             ("Patcher DLL", plan.PatcherDll),
             ("Dry run", plan.DryRun ? "yes" : "no"),
         ]);

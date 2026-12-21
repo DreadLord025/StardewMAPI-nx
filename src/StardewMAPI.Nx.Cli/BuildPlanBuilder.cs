@@ -225,6 +225,16 @@ internal static class BuildPlanBuilder
         var version = string.IsNullOrWhiteSpace(options.Version) ? CliInfo.Version : options.Version.Trim();
         var overlayDir = CommandSupport.ResolveOptionalPath(options.OverlayDir);
         var patcherDll = StageScripts.FindPatcherDll(paths.RepositoryRoot);
+        var nspRequested = options.Nsp || string.Equals(options.FromStage, "nsp", StringComparison.OrdinalIgnoreCase);
+        var contentRoot = NspSupport.ResolveContentRoot(options, nspRequested);
+        if (contentRoot is not null)
+        {
+            var contentRootError = NspSupport.ValidateContentRoot(contentRoot);
+            if (contentRootError is not null)
+            {
+                AddWarning("CONTENT_ROOT_INVALID", contentRootError, contentRoot);
+            }
+        }
 
         if (overlayDir is not null && !Directory.Exists(overlayDir) && !options.AllowMissingOverlay)
         {
@@ -256,7 +266,8 @@ internal static class BuildPlanBuilder
                 overlayDir,
                 options.AllowMissingOverlay,
                 options.Zip,
-                patcherDll),
+                patcherDll,
+                contentRoot),
             contributionDtos,
             AddWarning);
 
@@ -296,6 +307,7 @@ internal static class BuildPlanBuilder
             AllowMissingOverlay = options.AllowMissingOverlay,
             Zip = options.Zip,
             PatcherDll = patcherDll,
+            ContentRoot = contentRoot,
             Renderer = ArgumentParser.ToRendererName(options.Renderer),
             GamePath = paths.Game?.ResolvedPath ?? options.GamePath,
             ModsRoots = [.. paths.ModsRoots],

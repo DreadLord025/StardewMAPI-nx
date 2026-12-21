@@ -13,7 +13,8 @@ internal sealed record StageScriptInputs(
     string? OverlayDir,
     bool AllowMissingOverlay,
     bool Zip,
-    string? PatcherDll);
+    string? PatcherDll,
+    string? ContentRoot = null);
 
 /// <summary>
 /// Defines the canonical <c>scripts/stage_*.sh</c> pipeline order and renders the thin
@@ -330,6 +331,12 @@ internal static class StageScripts
             case "patch":
                 arguments.Add("--workdir");
                 arguments.Add(inputs.Workdir);
+                if (inputs.ContentRoot is not null)
+                {
+                    arguments.Add("--content-root");
+                    arguments.Add(inputs.ContentRoot);
+                }
+
                 if (inputs.PatcherDll is not null)
                 {
                     arguments.Add("--patcher-dll");
