@@ -599,3 +599,13 @@ fixes (`src/StardewMAPI.Nx.Host`), README/notices updates and an end-to-end NSP 
 `nsp-content-root` pass + `stage_patch.sh --content-root`, CLI `nsp` stage and the hardware test remain follow-ups;
 see [nsp-implementation.md](nsp-implementation.md) for the stage contract, outputs, tooling, host/launcher
 changes, e2e results and remaining gaps.
+
+**Update 2026-12-21 (branch `work/nsp-content-root`):** the GamePatcher `nsp-content-root` pass and
+`stage_patch.sh --content-root [ROOT]` are now implemented (`GameRunner..ctor` becomes an environment-gated root:
+`romfs:/Content` when the launcher sets `STARDEWMAPI_NX_CONTENT_ROOT`, `"Content"` on SD otherwise;
+`LocalizedContentManager.GetContentRoot()` returns `"/stardew/Content"`), the launcher mirrors `romfs:/smapi-internal`
+and `romfs:/Mods` to the SD paths SMAPI reads (preserving user config files), and Baking's default
+`HostModsPath`/`BakedModEntry.DirectoryPath` moved to `/stardew/Mods`. The NSP itself must be rebuilt through
+`stage_patch --content-root romfs:/Content` → `stage_aot` → `stage_link` → `stage_nsp` and hardware-tested; see
+[nsp-implementation.md](nsp-implementation.md) §8 for the pass IL, resolution matrix, mirror policy, real-DLL proof
+and verification.

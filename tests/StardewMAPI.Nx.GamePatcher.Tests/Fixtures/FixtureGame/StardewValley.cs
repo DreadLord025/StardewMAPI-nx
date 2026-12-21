@@ -139,8 +139,11 @@ public class GameRunner
     public bool shouldLoadContent;
     public bool ConstructorRan;
 
+    public Microsoft.Xna.Framework.Content.ContentManager Content { get; } = new Microsoft.Xna.Framework.Content.ContentManager();
+
     public GameRunner()
     {
+        Content.RootDirectory = "Content";
         LocalMultiplayer.Initialize();
         ConstructorRan = true;
         Exiting += ExitHandler;
@@ -265,6 +268,23 @@ public class GameRunner
     {
         ExecuteForInstances(instance => instance.exitEvent(sender, args));
         System.Diagnostics.Process.GetCurrentProcess().Kill();
+    }
+}
+
+/// <summary>Synthetic mirror of StardewValley.LocalizedContentManager (1.6.15 shape: cached TitleContainer.Location + ContentManager.RootDirectory).</summary>
+public class LocalizedContentManager : Microsoft.Xna.Framework.Content.ContentManager
+{
+    private string _CachedContentRoot;
+
+    public string GetContentRoot()
+    {
+        if (_CachedContentRoot == null)
+        {
+            string location = Microsoft.Xna.Framework.TitleContainer.Location;
+            _CachedContentRoot = System.IO.Path.Combine(location, RootDirectory);
+        }
+
+        return _CachedContentRoot;
     }
 }
 

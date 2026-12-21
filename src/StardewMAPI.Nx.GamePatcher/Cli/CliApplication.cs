@@ -8,7 +8,7 @@ namespace StardewMAPI.Nx.GamePatcher.Cli;
 /// <code>
 /// list
 /// scan &lt;gameDir|assembly.dll&gt; [--json &lt;out.json&gt;]
-/// apply --game-dir &lt;dir|dll&gt; --output-dir &lt;dir&gt; [--pass &lt;id&gt;...] [--content-readers &lt;ContentReaders.dll&gt;] [--json &lt;report.json&gt;]
+/// apply --game-dir &lt;dir|dll&gt; --output-dir &lt;dir&gt; [--pass &lt;id&gt;...] [--content-readers &lt;ContentReaders.dll&gt;] [--content-root [&lt;root&gt;]] [--json &lt;report.json&gt;]
 /// </code>
 /// </summary>
 public static class CliApplication
@@ -168,6 +168,7 @@ public static class CliApplication
         string? outputDir = null;
         string? reportPath = null;
         string? contentReadersPath = null;
+        string? contentRoot = null;
         var passIds = new List<string>();
 
         for (int i = 0; i < args.Length; i++)
@@ -214,6 +215,27 @@ public static class CliApplication
                 if (string.IsNullOrWhiteSpace(contentReadersPath))
                 {
                     return UsageError(stderr, "--content-readers requires a non-empty path.");
+                }
+            }
+            else if (arg == "--content-root")
+            {
+                // The root value is optional: "--content-root" alone enables the pass with the default
+                // NSP content root (romfs:/Content), matching stage_patch.sh --content-root.
+                if (i + 1 < args.Length && !args[i + 1].StartsWith('-'))
+                {
+                    contentRoot = args[++i];
+                }
+                else
+                {
+                    contentRoot = GamePatchCatalog.DefaultNspContentRoot;
+                }
+            }
+            else if (arg.StartsWith("--content-root=", StringComparison.Ordinal))
+            {
+                contentRoot = arg["--content-root=".Length..];
+                if (string.IsNullOrWhiteSpace(contentRoot))
+                {
+                    return UsageError(stderr, "--content-root requires a non-empty root (for example romfs:/Content).");
                 }
             }
             else if (arg == "--pass")
@@ -289,6 +311,7 @@ public static class CliApplication
         {
             PassIds = passIds.Count == 0 ? null : passIds,
             ContentReadersPath = contentReadersPath,
+            ContentRoot = contentRoot,
         };
         if (Directory.Exists(gameDir))
         {
@@ -622,7 +645,7 @@ public static class CliApplication
         writer.WriteLine("Usage:");
         writer.WriteLine("  StardewMAPI.Nx.GamePatcher.Cli list");
         writer.WriteLine("  StardewMAPI.Nx.GamePatcher.Cli scan <gameDir|assembly.dll> [--json <out.json>]");
-        writer.WriteLine("  StardewMAPI.Nx.GamePatcher.Cli apply --game-dir <dir|dll> --output-dir <dir> [--pass <id>...] [--content-readers <ContentReaders.dll>] [--json <report.json>]");
+        writer.WriteLine("  StardewMAPI.Nx.GamePatcher.Cli apply --game-dir <dir|dll> --output-dir <dir> [--pass <id>...] [--content-readers <ContentReaders.dll>] [--content-root [<root>]] [--json <report.json>]");
         writer.WriteLine("  StardewMAPI.Nx.GamePatcher.Cli patch-bcl --input <System.Private.Xml.dll> --output <System.Private.Xml.dll>");
         writer.WriteLine();
         writer.WriteLine("Commands:");
@@ -636,6 +659,9 @@ public static class CliApplication
         writer.WriteLine("          atomically and independently; an absent additional target is reported as skipped, never as an error.");
         writer.WriteLine("          --content-readers <ContentReaders.dll> enables the register-baked-content-readers pass (selected by");
         writer.WriteLine("          default when this option is supplied) and adds a ContentReaders assembly reference/call to Game1..ctor.");
+        writer.WriteLine("          --content-root [<root>] enables the nsp-content-root pass (selected by default when supplied; root");
+        writer.WriteLine("          defaults to romfs:/Content): GameRunner..ctor uses the root when STARDEWMAPI_NX_CONTENT_ROOT is set");
+        writer.WriteLine("          and keeps Content on SD otherwise; LocalizedContentManager.GetContentRoot() returns /stardew/Content.");
         writer.WriteLine("  patch-bcl");
         writer.WriteLine("          Patches an IL-only System.Private.Xml.dll (mono-nx SDK net9.0-libnx copy) so the .NET 9 reflection XML");
         writer.WriteLine("          serializer resolves inherited ShouldSerialize methods and collection Add methods unambiguously (Stardew");

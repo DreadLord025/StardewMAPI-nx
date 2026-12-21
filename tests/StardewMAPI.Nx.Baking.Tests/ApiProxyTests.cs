@@ -398,7 +398,7 @@ public sealed class ApiProxyTests : IDisposable
             Assert.NotNull(entry.ModType);
             Assert.Equal("FixtureConsumerMod.ModEntry", entry.ModType.FullName);
             Assert.Equal("FixtureModConsumer", entry.ModType.Assembly.GetName().Name);
-            Assert.Equal("sdmc:/stardew/Mods/fixture.consumer", entry.DirectoryPath);
+            Assert.Equal("/stardew/Mods/fixture.consumer", entry.DirectoryPath);
 
             Type registryType = compiled.Assembly.GetType("StardewMAPI.Nx.Baked.GeneratedApiProxyRegistry", throwOnError: true)!;
             Assert.True(typeof(IBakedProxyProvider).IsAssignableFrom(registryType));

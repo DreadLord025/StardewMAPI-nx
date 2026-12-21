@@ -226,7 +226,7 @@ public static class Program
             BootstrapClassName = bootstrapClass ?? "BakedModBootstrap",
             ProjectName = projectName ?? "BakedMods",
             TargetFramework = targetFramework ?? "net8.0",
-            HostModsPath = hostModsPath ?? "sdmc:/stardew/Mods",
+            HostModsPath = hostModsPath ?? "/stardew/Mods",
             Configuration = configuration ?? "Release",
             Compile = compile,
             EnableApiProxies = enableApiProxies,
@@ -446,7 +446,7 @@ public static class Program
         writer.WriteLine("  --catalog-class <name>   Class name of the generated catalog (default: GeneratedBakedModCatalog).");
         writer.WriteLine("  --project-name <name>    Assembly/project name of the emitted project (default: BakedMods).");
         writer.WriteLine("  --tfm <tfm>              Target framework of the emitted project (default: net8.0).");
-        writer.WriteLine("  --host-mods-path <path>  Host mods root for DirectoryPath values (default: sdmc:/stardew/Mods).");
+        writer.WriteLine("  --host-mods-path <path>  Host mods root for DirectoryPath values (default: /stardew/Mods).");
         writer.WriteLine("  --configuration <name>   Build configuration for --compile (default: Release).");
         writer.WriteLine("  --api-proxies            Scan mods and SMAPI for GetApi<T> calls and generate interface proxies (default).");
         writer.WriteLine("  --no-api-proxies         Disable GetApi<T> interface proxy generation.");

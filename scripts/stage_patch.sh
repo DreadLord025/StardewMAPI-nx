@@ -27,6 +27,14 @@
 #      ContentReaderRegistration.Register()), and the DLL is copied into
 #      <patch>/game/managed/ContentReaders.dll so the AOT stage compiles it.
 #
+#   2c. Optional NSP content root (--content-root [ROOT]): enables the
+#      GamePatcher nsp-content-root pass (--content-root ROOT; default
+#      romfs:/Content). GameRunner..ctor uses ROOT when the launcher sets
+#      STARDEWMAPI_NX_CONTENT_ROOT (NSP with Content in the Program NCA
+#      RomFS) and keeps "Content" otherwise (NRO/SD layout), and
+#      LocalizedContentManager.GetContentRoot() returns "/stardew/Content".
+#      Off by default; recorded as contentRoot in patch.json.
+#
 #   3. StardewMAPI.Nx.Patcher.Cli (mod Harmony patcher, only when mod DLLs are
 #      staged under <prepare>/mods):
 #        apply --mod <mod.dll...> --target-dir <patch>/game/managed \
@@ -106,6 +114,14 @@ Options:
                         register-baked-content-readers pass) and copied into
                         <patch>/game/managed (default:
                         $STARDEWMAPI_NX_CONTENT_READERS)
+  --content-root [ROOT]
+                        Enable the GamePatcher nsp-content-root pass for NSP
+                        builds (default ROOT: romfs:/Content when the value is
+                        omitted). Patches GameRunner..ctor to use ROOT when the
+                        launcher sets STARDEWMAPI_NX_CONTENT_ROOT and "Content"
+                        otherwise (NRO/SD layout), and GetContentRoot() to
+                        return /stardew/Content. Off when the flag is omitted;
+                        recorded as contentRoot in patch.json.
   --nativestubs-policy PATH
                         Optional stardewmapi-nx-native-stubs policy JSON
                         (default: $STARDEWMAPI_NX_NATIVESTUBS_POLICY, else
@@ -147,6 +163,8 @@ GAMEPATCHER_DLL=""
 NATIVESTUBS_DLL=""
 MONOGAME_DLL=""
 CONTENT_READERS=""
+CONTENT_ROOT=""
+CONTENT_ROOT_SET=0
 NATIVESTUBS_POLICY=""
 DOTNET_BIN="${DOTNET:-dotnet}"
 DRY_RUN=0
@@ -194,6 +212,15 @@ while [[ $# -gt 0 ]]; do
             CONTENT_READERS="$2"; shift 2 ;;
         --content-readers=*)
             CONTENT_READERS="${1#*=}"; shift ;;
+        --content-root)
+            CONTENT_ROOT_SET=1
+            if [[ $# -ge 2 && "$2" != -* ]]; then
+                CONTENT_ROOT="$2"; shift 2
+            else
+                CONTENT_ROOT="romfs:/Content"; shift
+            fi ;;
+        --content-root=*)
+            CONTENT_ROOT="${1#*=}"; CONTENT_ROOT_SET=1; shift ;;
         --nativestubs-policy)
             [[ $# -ge 2 ]] || die "--nativestubs-policy requires a path"
             NATIVESTUBS_POLICY="$2"; shift 2 ;;
@@ -240,6 +267,25 @@ CONTENT_READERS="${CONTENT_READERS:-${STARDEWMAPI_NX_CONTENT_READERS:-}}"
 if [[ -n "$CONTENT_READERS" ]]; then
     CONTENT_READERS="$(abspath "$CONTENT_READERS")"
     require_file "$CONTENT_READERS" "ContentReaders.dll requested but file not found"
+fi
+
+# Optional NSP content root (--content-root [ROOT]; opt-in, default romfs:/Content).
+CONTENT_ROOT_MODE="skipped"
+if (( CONTENT_ROOT_SET )); then
+    if [[ -z "$CONTENT_ROOT" ]]; then
+        die "--content-root requires a non-empty root (for example romfs:/Content)"
+    fi
+    case "$CONTENT_ROOT" in
+        *[[:space:]]*|*[[:cntrl:]]*)
+            die "--content-root must not contain whitespace or control characters: $CONTENT_ROOT" ;;
+    esac
+    if (( ${#CONTENT_ROOT} > 255 )); then
+        die "--content-root is too long (${#CONTENT_ROOT} characters; maximum 255)"
+    fi
+    case "$CONTENT_ROOT" in
+        romfs:*) CONTENT_ROOT_MODE="romfs" ;;
+        *) CONTENT_ROOT_MODE="custom" ;;
+    esac
 fi
 
 # Optional native-stubs policy override (explicit option wins over the env var).
@@ -463,6 +509,9 @@ gamepatcher_cmd=(
 if [[ -n "$CONTENT_READERS" ]]; then
     gamepatcher_cmd+=(--content-readers "$CONTENT_READERS")
 fi
+if (( CONTENT_ROOT_SET )); then
+    gamepatcher_cmd+=(--content-root "$CONTENT_ROOT")
+fi
 
 if (( ${#mod_dlls[@]} > 0 )); then
     patcher_cmd=(
@@ -508,6 +557,9 @@ if (( DRY_RUN )); then
     fi
     if [[ -n "$CONTENT_READERS" ]]; then
         log "dry-run: would register ContentReaders.dll <- $CONTENT_READERS and copy it into game/managed"
+    fi
+    if (( CONTENT_ROOT_SET )); then
+        log "dry-run: would enable GamePatcher nsp-content-root pass (--content-root $CONTENT_ROOT)"
     fi
     if [[ "$patch_mode" == "patcher-cli" ]]; then
         log "dry-run: would execute mod patcher on the game-patched managed set:"
@@ -779,6 +831,14 @@ log "Writing $SUMMARY_PATH"
         printf '    "installedBytes": null\n'
     fi
     printf '  },\n'
+    printf '  "contentRoot": {\n'
+    printf '    "mode": "%s",\n' "$CONTENT_ROOT_MODE"
+    if (( CONTENT_ROOT_SET )); then
+        printf '    "root": "%s"\n' "$(json_escape "$CONTENT_ROOT")"
+    else
+        printf '    "root": null\n'
+    fi
+    printf '  },\n'
     printf '  "managedDir": "game/managed",\n'
     printf '  "stardewValleyDll": {"path": "game/managed/Stardew Valley.dll", "bytes": %s, "sha256": "%s"},\n' \
         "$(file_size "$PATCHED_MANAGED/Stardew Valley.dll")" "$(sha256 "$PATCHED_MANAGED/Stardew Valley.dll")"
@@ -844,7 +904,8 @@ log "Writing $SUMMARY_PATH"
     printf '    "native-stubs/pinvoke_stubs.c is generated from the final patched managed set for the link stage (EXTRA_SOURCES); its stubs return 0 and are not runnable implementations.",\n'
     printf '    "When the mgruntime MonoGame.Framework.dll is swapped in, native-stubs-policy.json lists mgruntime as a real library so its 172 P/Invokes resolve against libmgruntime.a instead of being stubbed.",\n'
     printf '    "If monogame.mode is skipped the game desktop MonoGame.Framework.dll is kept; pass --monogame-dll with the mgruntime 3.8.6.1 Native build for the Switch link.",\n'
-    printf '    "When --content-readers is set, GamePatcher runs the register-baked-content-readers pass (Game1::.ctor calls ContentReaderRegistration.Register()) and ContentReaders.dll is added to the patched managed set for the AOT stage."\n'
+    printf '    "When --content-readers is set, GamePatcher runs the register-baked-content-readers pass (Game1::.ctor calls ContentReaderRegistration.Register()) and ContentReaders.dll is added to the patched managed set for the AOT stage.",\n'
+    printf '    "When --content-root is set, GamePatcher runs the nsp-content-root pass: GameRunner..ctor uses the chosen root when STARDEWMAPI_NX_CONTENT_ROOT is set (NSP RomFS Content) and keeps \\"Content\\" otherwise (NRO/SD layout); LocalizedContentManager.GetContentRoot() returns /stardew/Content (SD mirror of ContentHashes.json)."\n'
     printf '  ]\n'
     printf '}\n'
 } > "$SUMMARY_PATH"

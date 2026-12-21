@@ -791,7 +791,7 @@ if [[ -n "$SMAPI_INTERNAL_SRC" ]]; then
     cp -a "$SMAPI_INTERNAL_SRC/." "$NSP_ROOT/romfs/smapi-internal/"
     smapi_internal_files="$(dir_file_count "$NSP_ROOT/romfs/smapi-internal")"
     smapi_internal_bytes="$(dir_byte_count "$NSP_ROOT/romfs/smapi-internal")"
-    log "Staged smapi-internal/ in RomFS: $smapi_internal_files files, $smapi_internal_bytes bytes (dormant until the launcher mirrors it to SD; SMAPI still reads SD /stardew/smapi-internal)"
+    log "Staged smapi-internal/ in RomFS: $smapi_internal_files files, $smapi_internal_bytes bytes (the launcher mirrors romfs:/smapi-internal to sdmc:/stardew/smapi-internal at startup)"
 fi
 mod_data_files=0
 mod_data_bytes=0
@@ -799,7 +799,7 @@ if [[ -n "$MODS_SRC" ]]; then
     copy_mod_data_dir "$MODS_SRC" "$NSP_ROOT/romfs/Mods"
     mod_data_files="$(dir_file_count "$NSP_ROOT/romfs/Mods")"
     mod_data_bytes="$(dir_byte_count "$NSP_ROOT/romfs/Mods")"
-    log "Staged mod data in RomFS Mods/ (non-DLL files): $mod_data_files files, $mod_data_bytes bytes (dormant until the launcher mirrors it to SD; SMAPI still reads SD /stardew/Mods)"
+    log "Staged mod data in RomFS Mods/ (non-DLL files): $mod_data_files files, $mod_data_bytes bytes (the launcher mirrors romfs:/Mods to sdmc:/stardew/Mods at startup)"
 fi
 
 romfs_files="$(dir_file_count "$NSP_ROOT/romfs")"
@@ -976,6 +976,30 @@ prepare_manifest_sha=""
 if [[ -f "$PREPARE_DIR/prepare.json" ]]; then prepare_manifest_sha="$(sha256 "$PREPARE_DIR/prepare.json")"; fi
 bake_manifest_sha=""
 if [[ -f "$BAKE_DIR/bake.json" ]]; then bake_manifest_sha="$(sha256 "$BAKE_DIR/bake.json")"; fi
+
+# Record the content-root mode from the patch stage manifest (optional: older patch
+# stages have no contentRoot block). An NSP with embedded Content needs the linked
+# ELF to carry the GamePatcher nsp-content-root pass (stage_patch.sh --content-root).
+patch_content_root_mode=""
+patch_content_root_root=""
+if [[ -f "$PATCH_DIR/patch.json" ]]; then
+    patch_content_root_info="$(python3 - "$PATCH_DIR/patch.json" <<'PY' 2>/dev/null || true
+import json, sys
+try:
+    data = json.load(open(sys.argv[1], encoding="utf-8"))
+    block = data.get("contentRoot") or {}
+    print("%s\t%s" % (block.get("mode") or "skipped", block.get("root") or ""))
+except Exception:
+    pass
+PY
+)"
+    if [[ -n "$patch_content_root_info" ]]; then
+        IFS=$'\t' read -r patch_content_root_mode patch_content_root_root <<< "$patch_content_root_info" || true
+    fi
+fi
+if (( ! NO_CONTENT )) && [[ "$patch_content_root_mode" != "romfs" ]]; then
+    warn "patch manifest contentRoot.mode is '${patch_content_root_mode:-not-recorded}' (expected 'romfs'): the linked ELF was probably built without 'stage_patch.sh --content-root romfs:/Content'; the NSP embeds Content at romfs:/Content but the game will still look for Content on SD (/stardew/Content)."
+fi
 build_seconds=$(( $(date +%s) - T0 ))
 install_hint="Install with DBI MTP: paste $NSP_NAME into the MTP storage '5: SD Card install' or '6: NAND install' (Explorer). Fallback: copy to the SD card and use DBI > Browse SD Card > Install. The NSP is unsigned and ticket-less; ES/FS/loader signature patches (UltraNX sys-patch) are required. Saves/logs stay on the SD card under /stardew."
 
@@ -993,6 +1017,8 @@ M_CONTENT_FILES="$content_files" \
 M_CONTENT_BYTES="$content_bytes" \
 M_CONTENT_HASHES_SHA="$hashes_json_sha" \
 M_OVERLAY_COUNT="${#overlay_dirs[@]}" \
+M_CONTENT_ROOT_MODE="$patch_content_root_mode" \
+M_CONTENT_ROOT_ROOT="$patch_content_root_root" \
 M_SMAPI_FILES="$smapi_internal_files" \
 M_SMAPI_BYTES="$smapi_internal_bytes" \
 M_MOD_FILES="$mod_data_files" \
@@ -1074,9 +1100,15 @@ manifest = {
         "contentHashesJsonSha256": str_or_none("M_CONTENT_HASHES_SHA"),
         "overlaysApplied": int_env("M_OVERLAY_COUNT"),
     },
+    "contentRoot": {
+        "patchMode": str_or_none("M_CONTENT_ROOT_MODE"),
+        "patchRoot": str_or_none("M_CONTENT_ROOT_ROOT"),
+        "envVar": "STARDEWMAPI_NX_CONTENT_ROOT",
+        "sdManifestMirror": "sdmc:/stardew/Content/ContentHashes.json",
+    },
     "modData": {
-        "smapiInternal": {"embedded": int_env("M_SMAPI_FILES") > 0, "romfsPath": "smapi-internal", "files": int_env("M_SMAPI_FILES"), "bytes": int_env("M_SMAPI_BYTES")},
-        "mods": {"embedded": int_env("M_MOD_FILES") > 0, "romfsPath": "Mods", "files": int_env("M_MOD_FILES"), "bytes": int_env("M_MOD_BYTES")},
+        "smapiInternal": {"embedded": int_env("M_SMAPI_FILES") > 0, "romfsPath": "smapi-internal", "sdPath": "sdmc:/stardew/smapi-internal", "files": int_env("M_SMAPI_FILES"), "bytes": int_env("M_SMAPI_BYTES")},
+        "mods": {"embedded": int_env("M_MOD_FILES") > 0, "romfsPath": "Mods", "sdPath": "sdmc:/stardew/Mods", "files": int_env("M_MOD_FILES"), "bytes": int_env("M_MOD_BYTES")},
     },
     "romfs": {
         "files": int_env("M_ROMFS_FILES"),
@@ -1122,8 +1154,8 @@ manifest = {
     "installHint": e["M_INSTALL_HINT"],
     "notes": [
         "Unsigned homebrew NSP: NCA header sig1 is zero, the NPDM/ACID is self-signed by hacbrewpack; installing/launching requires ES/FS/loader signature patches (UltraNX sys-patch).",
-        "Content is embedded at romfs:/Content in the Program NCA RomFS; the game still resolves Content through the content-root change set (GamePatcher nsp-content-root pass) and the launcher mirrors Content/ContentHashes.json to sdmc:/stardew/Content.",
-        "smapi-internal/ and Mods/ data are embedded only when present; the launcher does not mirror them to SD yet (SMAPI reads SD /stardew/smapi-internal and /stardew/Mods).",
+        "Content is embedded at romfs:/Content in the Program NCA RomFS; the launcher sets STARDEWMAPI_NX_CONTENT_ROOT=romfs:/Content and mirrors Content/ContentHashes.json to sdmc:/stardew/Content, and the game loads Content from romfs:/Content when the linked ELF carries the GamePatcher nsp-content-root pass (stage_patch.sh --content-root romfs:/Content).",
+        "smapi-internal/ and Mods/ data are embedded only when present; the launcher mirrors romfs:/smapi-internal and romfs:/Mods to sdmc:/stardew/smapi-internal and sdmc:/stardew/Mods at startup (SD files with identical bytes are skipped, missing/changed files are copied, existing SD config.json/config.user.json/SMAPI-config.json are kept, and SD files absent from the RomFS are never touched).",
         "No key material is recorded here: only key names and file hashes.",
     ],
 }
