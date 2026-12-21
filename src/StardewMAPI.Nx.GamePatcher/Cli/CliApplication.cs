@@ -1,4 +1,4 @@
-using System.Globalization;
+﻿using System.Globalization;
 using StardewMAPI.Nx.GamePatcher.Bcl;
 
 namespace StardewMAPI.Nx.GamePatcher.Cli;
@@ -173,6 +173,7 @@ public static class CliApplication
         var referenceDirectories = new List<string>();
         var passIds = new List<string>();
         bool zlibSaves = false;
+        bool saveTiming = false;
 
         for (int i = 0; i < args.Length; i++)
         {
@@ -295,6 +296,10 @@ public static class CliApplication
             {
                 zlibSaves = true;
             }
+            else if (arg == "--save-timing")
+            {
+                saveTiming = true;
+            }
             else if (arg.StartsWith("--pass=", StringComparison.Ordinal))
             {
                 string value = arg["--pass=".Length..];
@@ -357,6 +362,13 @@ public static class CliApplication
             passIds.Add(GamePatchCatalog.CompressSavesZlibId);
         }
 
+        if (saveTiming && passIds.Count > 0 && !passIds.Contains(GamePatchCatalog.SaveTimingId, StringComparer.OrdinalIgnoreCase))
+        {
+            // --save-timing adds the diagnostic save-timing pass on top of an explicit --pass list; with no --pass
+            // it joins the default pass set through SaveTiming.
+            passIds.Add(GamePatchCatalog.SaveTimingId);
+        }
+
         var options = new GamePatcherApplyOptions
         {
             PassIds = passIds.Count == 0 ? null : passIds,
@@ -365,6 +377,7 @@ public static class CliApplication
             ModContentImagesPath = modContentImagesPath,
             ReferenceDirectories = referenceDirectories.Count == 0 ? null : referenceDirectories,
             ZlibSaves = zlibSaves,
+            SaveTiming = saveTiming,
         };
         if (Directory.Exists(gameDir))
         {
@@ -698,7 +711,7 @@ public static class CliApplication
         writer.WriteLine("Usage:");
         writer.WriteLine("  StardewMAPI.Nx.GamePatcher.Cli list");
         writer.WriteLine("  StardewMAPI.Nx.GamePatcher.Cli scan <gameDir|assembly.dll> [--json <out.json>]");
-        writer.WriteLine("  StardewMAPI.Nx.GamePatcher.Cli apply --game-dir <dir|dll> --output-dir <dir> [--pass <id>...] [--zlib-saves] [--content-readers <ContentReaders.dll>] [--content-root [<root>]] [--mod-content-images <StardewMAPI.Nx.ModContent.dll>] [--reference-dir <dir>...] [--json <report.json>]");
+        writer.WriteLine("  StardewMAPI.Nx.GamePatcher.Cli apply --game-dir <dir|dll> --output-dir <dir> [--pass <id>...] [--zlib-saves] [--save-timing] [--content-readers <ContentReaders.dll>] [--content-root [<root>]] [--mod-content-images <StardewMAPI.Nx.ModContent.dll>] [--reference-dir <dir>...] [--json <report.json>]");
         writer.WriteLine("  StardewMAPI.Nx.GamePatcher.Cli patch-bcl --input <System.Private.Xml.dll> --output <System.Private.Xml.dll>");
         writer.WriteLine();
         writer.WriteLine("Commands:");
@@ -723,6 +736,10 @@ public static class CliApplication
         writer.WriteLine("          zlib-compressed (Ionic.Zlib.ZlibStream.CompressBuffer; first byte 0x78, ~30x smaller, like the");
         writer.WriteLine("          official Switch save) while SaveGameInfo stays plain XML. Off by default until hardware-verified;");
         writer.WriteLine("          SaveGame.TryReadSaveFile already auto-detects zlib (0x78) on load.");
+        writer.WriteLine("          --save-timing enables the opt-in diagnostic save-timing pass (selected in addition to the default");
+        writer.WriteLine("          passes; with --pass it is added to that list): adds StardewMAPI.Nx.Diagnostics.SaveTiming.Mark(string)");
+        writer.WriteLine("          calls that print 'save-timing: <label> t=<ms>ms' to stdout (launcher.log) at the save/load phase");
+        writer.WriteLine("          boundaries. Diagnostic builds only; never enabled by default.");
         writer.WriteLine("          --reference-dir <dir> adds a Cecil assembly-resolver search directory (repeatable) for metadata");
         writer.WriteLine("          constants whose types live in assemblies not next to the input (e.g. MonoGame.Framework.dll when");
         writer.WriteLine("          patching StardewModdingAPI.dll outside the game directory).");

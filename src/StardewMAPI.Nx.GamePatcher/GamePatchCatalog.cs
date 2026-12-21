@@ -74,4 +74,7 @@ public static class GamePatchCatalog
 
     /// <summary>Compresses the main save file (<c>SaveGame.getSaveEnumerator</c>) with the game's own <c>Ionic.Zlib.ZlibStream.CompressBuffer</c> (official Switch save format); opt-in.</summary>
     public const string CompressSavesZlibId = "compress-saves-zlib";
+
+    /// <summary>Diagnostic: logs save/load phase timings (<c>save-timing: &lt;label&gt; t=&lt;ms&gt;ms</c>) to stdout (launcher log); opt-in.</summary>
+    public const string SaveTimingId = "save-timing";
 }

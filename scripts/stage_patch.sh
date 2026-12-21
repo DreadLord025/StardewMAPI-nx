@@ -44,6 +44,13 @@
 #      default until a hardware save+reload round-trip passes; recorded as
 #      zlibSaves in patch.json.
 #
+#   2e. Optional diagnostic save/load phase timing (--save-timing): enables the
+#      GamePatcher save-timing pass, which injects
+#      StardewMAPI.Nx.Diagnostics.SaveTiming.Mark(string) calls that print
+#      'save-timing: <label> t=<ms>ms' to stdout (launcher.log) at the
+#      save/load phase boundaries. Diagnostic builds only; recorded as
+#      saveTiming in patch.json.
+#
 #   3. StardewMAPI.Nx.Patcher.Cli (mod Harmony patcher, only when mod DLLs are
 #      staged under <prepare>/mods):
 #        apply --mod <mod.dll...> --target-dir <patch>/game/managed \
@@ -140,6 +147,14 @@ Options:
                         TryReadSaveFile auto-detects zlib on load. Off when the
                         flag is omitted until a hardware save+reload round-trip
                         passes; recorded as zlibSaves in patch.json.
+  --save-timing         Enable the diagnostic GamePatcher save-timing pass:
+                        adds StardewMAPI.Nx.Diagnostics.SaveTiming.Mark(string)
+                        calls that print 'save-timing: <label> t=<ms>ms' to
+                        stdout (launcher.log) at the save/load phase
+                        boundaries (main XML serialize, file write,
+                        SaveGameInfo, file read, XML deserialize, load phases).
+                        Diagnostic builds only; off by default; recorded as
+                        saveTiming in patch.json.
   --nativestubs-policy PATH
                         Optional stardewmapi-nx-native-stubs policy JSON
                         (default: $STARDEWMAPI_NX_NATIVESTUBS_POLICY, else
@@ -184,6 +199,7 @@ CONTENT_READERS=""
 CONTENT_ROOT=""
 CONTENT_ROOT_SET=0
 ZLIB_SAVES=0
+SAVE_TIMING=0
 NATIVESTUBS_POLICY=""
 DOTNET_BIN="${DOTNET:-dotnet}"
 DRY_RUN=0
@@ -242,6 +258,8 @@ while [[ $# -gt 0 ]]; do
             CONTENT_ROOT="${1#*=}"; CONTENT_ROOT_SET=1; shift ;;
         --zlib-saves)
             ZLIB_SAVES=1; shift ;;
+        --save-timing)
+            SAVE_TIMING=1; shift ;;
         --nativestubs-policy)
             [[ $# -ge 2 ]] || die "--nativestubs-policy requires a path"
             NATIVESTUBS_POLICY="$2"; shift 2 ;;
@@ -536,9 +554,16 @@ fi
 if (( ZLIB_SAVES )); then
     gamepatcher_cmd+=(--zlib-saves)
 fi
+if (( SAVE_TIMING )); then
+    gamepatcher_cmd+=(--save-timing)
+fi
 zlib_saves_mode="skipped"
 if (( ZLIB_SAVES )); then
     zlib_saves_mode="enabled"
+fi
+save_timing_mode="skipped"
+if (( SAVE_TIMING )); then
+    save_timing_mode="enabled"
 fi
 
 if (( ${#mod_dlls[@]} > 0 )); then
@@ -591,6 +616,9 @@ if (( DRY_RUN )); then
     fi
     if (( ZLIB_SAVES )); then
         log "dry-run: would enable GamePatcher compress-saves-zlib pass (--zlib-saves)"
+    fi
+    if (( SAVE_TIMING )); then
+        log "dry-run: would enable GamePatcher diagnostic save-timing pass (--save-timing)"
     fi
     if [[ "$patch_mode" == "patcher-cli" ]]; then
         log "dry-run: would execute mod patcher on the game-patched managed set:"
@@ -878,6 +906,14 @@ log "Writing $SUMMARY_PATH"
         printf '    "pass": null\n'
     fi
     printf '  },\n'
+    printf '  "saveTiming": {\n'
+    printf '    "mode": "%s",\n' "$save_timing_mode"
+    if (( SAVE_TIMING )); then
+        printf '    "pass": "save-timing"\n'
+    else
+        printf '    "pass": null\n'
+    fi
+    printf '  },\n'
     printf '  "managedDir": "game/managed",\n'
     printf '  "stardewValleyDll": {"path": "game/managed/Stardew Valley.dll", "bytes": %s, "sha256": "%s"},\n' \
         "$(file_size "$PATCHED_MANAGED/Stardew Valley.dll")" "$(sha256 "$PATCHED_MANAGED/Stardew Valley.dll")"
@@ -946,7 +982,9 @@ log "Writing $SUMMARY_PATH"
     printf '    "When --content-readers is set, GamePatcher runs the register-baked-content-readers pass (Game1::.ctor calls ContentReaderRegistration.Register()) and ContentReaders.dll is added to the patched managed set for the AOT stage.",\n'
     printf '    "When --content-root is set, GamePatcher runs the nsp-content-root pass: GameRunner..ctor uses the chosen root when STARDEWMAPI_NX_CONTENT_ROOT is set (NSP RomFS Content) and keeps \\"Content\\" otherwise (NRO/SD layout); LocalizedContentManager.GetContentRoot() returns /stardew/Content (SD mirror of ContentHashes.json).",\n'
     printf '    "When --zlib-saves is set, GamePatcher runs the compress-saves-zlib pass: StardewValley.SaveGame.getSaveEnumerator() writes the main save file as a zlib stream (Ionic.Zlib.ZlibStream.CompressBuffer, first byte 0x78, ~30x smaller) like the official Switch save; SaveGameInfo stays plain XML and SaveGame.TryReadSaveFile auto-detects zlib on load. Off by default until a hardware save+reload round-trip passes.",\n'
-    printf '    "The compress-saves-zlib pass (zlibSaves.mode) is opt-in until hardware-verified; enable it with --zlib-saves once a save+reload round-trip on device has passed."\n'
+    printf '    "The compress-saves-zlib pass (zlibSaves.mode) is opt-in until hardware-verified; enable it with --zlib-saves once a save+reload round-trip on device has passed.",\n'
+    printf '    "When --save-timing is set, GamePatcher runs the diagnostic save-timing pass: StardewMAPI.Nx.Diagnostics.SaveTiming.Mark(string) calls print save-timing: <label> t=<ms>ms to stdout (launcher.log) at the save/load phase boundaries (save.main.xml.*, save.main.write.*, save.info.xml.*, save.rename.end, load.task.*, load.file.read.*, load.xml.deserialize.*, load.newgame.*, load.farmer.*, load.locations.*, load.done, load.menu.info.*). Diagnostic builds only; off by default.",\n'
+    printf '    "The save-timing pass (saveTiming.mode) is a diagnostic aid; enable it with --save-timing for timing builds and leave it off for release builds."\n'
     printf '  ]\n'
     printf '}\n'
 } > "$SUMMARY_PATH"

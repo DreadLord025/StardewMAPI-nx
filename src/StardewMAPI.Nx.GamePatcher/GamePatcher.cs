@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using System.Security.Cryptography;
 using Mono.Cecil;
 using StardewMAPI.Nx.GamePatcher.Patching;
@@ -39,6 +39,7 @@ public static class GamePatcher
         new NspContentRootPass(),
         new UseManagedModContentImagesPass(),
         new CompressSavesZlibPass(),
+        new SaveTimingPass(),
     ];
 
     private static readonly TargetAssemblySlot[] TargetSlots = BuildTargetSlots();
@@ -73,7 +74,7 @@ public static class GamePatcher
         bool contentReadersAvailable = !string.IsNullOrWhiteSpace(options.ContentReadersPath);
         bool modContentImagesAvailable = !string.IsNullOrWhiteSpace(options.ModContentImagesPath);
         string? contentRoot = NormalizeContentRoot(options.ContentRoot, errors);
-        List<IGamePatchPass> selected = SelectPasses(options.PassIds, contentReadersAvailable, contentRoot is not null, modContentImagesAvailable, options.ZlibSaves, errors);
+        List<IGamePatchPass> selected = SelectPasses(options.PassIds, contentReadersAvailable, contentRoot is not null, modContentImagesAvailable, options, errors);
         ContentReadersReference? contentReaders = ResolveContentReadersReference(options.ContentReadersPath, errors);
         ModContentImagesReference? modContentImages = ResolveModContentImagesReference(options.ModContentImagesPath, errors);
         if (errors.Count > 0)
@@ -87,7 +88,7 @@ public static class GamePatcher
             using AssemblyDefinition assembly = AssemblyReader.Read(bytes, path);
             GameAssemblyInfo game = CreateAssemblyInfo(path, assembly, bytes.LongLength, ComputeSha256(bytes));
             IReadOnlyList<IGamePatchPass> passes = options.PassIds is null || options.PassIds.Count == 0
-                ? SelectSingleAssemblyPasses(assembly.Name.Name, includeContentReadersPass: contentReaders is not null, includeContentRootPass: contentRoot is not null, includeModContentImagesPass: modContentImages is not null, includeOptInPasses: options.ZlibSaves)
+                ? SelectSingleAssemblyPasses(assembly.Name.Name, includeContentReadersPass: contentReaders is not null, includeContentRootPass: contentRoot is not null, includeModContentImagesPass: modContentImages is not null, options: options)
                 : selected;
             contentRoot = ResolveSelectedContentRoot(passes, contentRoot);
             List<GamePatchResult> results = ExecuteScanPasses(assembly, passes, warnings, contentReaders, contentRoot, modContentImages);
@@ -125,7 +126,7 @@ public static class GamePatcher
         bool contentReadersAvailable = !string.IsNullOrWhiteSpace(options.ContentReadersPath);
         string? contentRoot = NormalizeContentRoot(options.ContentRoot, errors);
         bool modContentImagesAvailable = !string.IsNullOrWhiteSpace(options.ModContentImagesPath);
-        List<IGamePatchPass> selected = SelectPasses(options.PassIds, contentReadersAvailable, contentRoot is not null, modContentImagesAvailable, options.ZlibSaves, errors);
+        List<IGamePatchPass> selected = SelectPasses(options.PassIds, contentReadersAvailable, contentRoot is not null, modContentImagesAvailable, options, errors);
         if (errors.Count > 0)
         {
             return new GamePatchReport(ApplyOperation, null, results, warnings, errors, null);
@@ -167,7 +168,7 @@ public static class GamePatcher
             using AssemblyDefinition assembly = AssemblyReader.Read(inputBytes, inputPath);
             if (options.PassIds is null || options.PassIds.Count == 0)
             {
-                selected = SelectSingleAssemblyPasses(assembly.Name.Name, includeContentReadersPass: contentReaders is not null, includeContentRootPass: contentRoot is not null, includeModContentImagesPass: modContentImages is not null, includeOptInPasses: options.ZlibSaves).ToList();
+                selected = SelectSingleAssemblyPasses(assembly.Name.Name, includeContentReadersPass: contentReaders is not null, includeContentRootPass: contentRoot is not null, includeModContentImagesPass: modContentImages is not null, options: options).ToList();
                 contentRoot = ResolveSelectedContentRoot(selected, contentRoot);
             }
 
@@ -205,7 +206,7 @@ public static class GamePatcher
         bool contentReadersAvailable = !string.IsNullOrWhiteSpace(options.ContentReadersPath);
         bool modContentImagesAvailable = !string.IsNullOrWhiteSpace(options.ModContentImagesPath);
         string? contentRoot = NormalizeContentRoot(options.ContentRoot, setErrors);
-        List<IGamePatchPass> selected = SelectPasses(options.PassIds, contentReadersAvailable, contentRoot is not null, modContentImagesAvailable, options.ZlibSaves, setErrors);
+        List<IGamePatchPass> selected = SelectPasses(options.PassIds, contentReadersAvailable, contentRoot is not null, modContentImagesAvailable, options, setErrors);
         ContentReadersReference? contentReaders = ResolveContentReadersReference(options.ContentReadersPath, setErrors);
         ModContentImagesReference? modContentImages = ResolveModContentImagesReference(options.ModContentImagesPath, setErrors);
         if (setErrors.Count > 0)
@@ -279,7 +280,7 @@ public static class GamePatcher
         bool contentReadersAvailable = !string.IsNullOrWhiteSpace(options.ContentReadersPath);
         string? contentRoot = NormalizeContentRoot(options.ContentRoot, setErrors);
         bool modContentImagesAvailable = !string.IsNullOrWhiteSpace(options.ModContentImagesPath);
-        List<IGamePatchPass> selected = SelectPasses(options.PassIds, contentReadersAvailable, contentRoot is not null, modContentImagesAvailable, options.ZlibSaves, setErrors);
+        List<IGamePatchPass> selected = SelectPasses(options.PassIds, contentReadersAvailable, contentRoot is not null, modContentImagesAvailable, options, setErrors);
         if (setErrors.Count > 0)
         {
             return new GamePatchSetReport(ApplyOperation, gameDir, outputDir, entries, setWarnings, setErrors, new GamePatchSummary(0, 0, 0, 0, 0, 0, 0));
@@ -586,7 +587,7 @@ public static class GamePatcher
         }
     }
 
-    private static List<IGamePatchPass> SelectPasses(IReadOnlyList<string>? passIds, bool contentReadersAvailable, bool contentRootAvailable, bool modContentImagesAvailable, bool optInPassesEnabled, List<string> errors)
+    private static List<IGamePatchPass> SelectPasses(IReadOnlyList<string>? passIds, bool contentReadersAvailable, bool contentRootAvailable, bool modContentImagesAvailable, GamePatcherApplyOptions options, List<string> errors)
     {
         if (passIds is null || passIds.Count == 0)
         {
@@ -594,7 +595,7 @@ public static class GamePatcher
                 .Where(pass => contentReadersAvailable || pass is not IContentReadersPatchPass)
                 .Where(pass => contentRootAvailable || pass is not IContentRootPatchPass)
                 .Where(pass => modContentImagesAvailable || pass is not IModContentImagesPatchPass)
-                .Where(pass => optInPassesEnabled || pass is not IOptInPatchPass)
+                .Where(pass => pass is not IOptInPatchPass || IsOptInPassEnabled(pass, options))
                 .ToList();
         }
 
@@ -637,7 +638,7 @@ public static class GamePatcher
             .ToList();
     }
 
-    private static IReadOnlyList<IGamePatchPass> SelectSingleAssemblyPasses(string assemblySimpleName, bool includeContentReadersPass, bool includeContentRootPass, bool includeModContentImagesPass = false, bool includeOptInPasses = false)
+    private static IReadOnlyList<IGamePatchPass> SelectSingleAssemblyPasses(string assemblySimpleName, bool includeContentReadersPass, bool includeContentRootPass, bool includeModContentImagesPass = false, GamePatcherApplyOptions? options = null)
     {
         bool isDeclaredTarget = PassImplementations.Any(pass => pass.Definition.TargetAssembly is not null
             && string.Equals(pass.Definition.TargetAssembly, assemblySimpleName, StringComparison.OrdinalIgnoreCase));
@@ -657,9 +658,17 @@ public static class GamePatcher
                 && (includeContentReadersPass || pass is not IContentReadersPatchPass)
                 && (includeContentRootPass || pass is not IContentRootPatchPass)
                 && (includeModContentImagesPass || pass is not IModContentImagesPatchPass)
-                && (includeOptInPasses || pass is not IOptInPatchPass))
+                && (pass is not IOptInPatchPass || (options is not null && IsOptInPassEnabled(pass, options))))
             .ToArray();
     }
+
+    /// <summary>Gets whether an opt-in pass is enabled by its own option (each opt-in pass has an independent switch).</summary>
+    private static bool IsOptInPassEnabled(IGamePatchPass pass, GamePatcherApplyOptions options) => pass.Definition.Id switch
+    {
+        GamePatchCatalog.CompressSavesZlibId => options.ZlibSaves,
+        GamePatchCatalog.SaveTimingId => options.SaveTiming,
+        _ => false,
+    };
 
     private static string? NormalizeContentRoot(string? value, List<string> errors)
     {

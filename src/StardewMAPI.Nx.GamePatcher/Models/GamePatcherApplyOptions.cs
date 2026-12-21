@@ -48,6 +48,15 @@ public sealed record GamePatcherApplyOptions
     /// </summary>
     public bool ZlibSaves { get; init; }
 
+    /// <summary>
+    /// Gets a value indicating whether the opt-in diagnostic <c>save-timing</c> pass is included in the default pass
+    /// set for <see cref="GamePatcher.Scan"/>, <see cref="GamePatcher.Apply"/> and the assembly-set variants. The pass
+    /// adds <c>StardewMAPI.Nx.Diagnostics.SaveTiming.Mark(string)</c> calls (which print
+    /// <c>save-timing: &lt;label&gt; t=&lt;ms&gt;ms</c> to stdout / the launcher log) at the save and load phase boundaries.
+    /// Diagnostic builds only; the default is <see langword="false"/>.
+    /// </summary>
+    public bool SaveTiming { get; init; }
+
     /// <summary>Gets the default options that apply every pass.</summary>
     public static GamePatcherApplyOptions All { get; } = new();
 }
