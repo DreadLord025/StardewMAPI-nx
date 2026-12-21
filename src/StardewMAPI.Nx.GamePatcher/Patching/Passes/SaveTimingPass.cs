@@ -94,6 +94,14 @@ internal sealed class SaveTimingPass : IOptInPatchPass
         // --- SaveGame/<getSaveEnumerator>d__*::MoveNext --------------------------------------------------------
         Mono.Collections.Generic.Collection<Instruction> saveInstructions = saveMoveNext.Body.Instructions;
         Instruction? mainSerialize = saveInstructions.FirstOrDefault(instruction => IsSerializerCall(instruction, "SaveGame"));
+        bool isJsonMain = false;
+        if (mainSerialize is null)
+        {
+            // json-saves build: the main-save XML block was replaced by SaveJsonCodec.Write(mstream1, saveData).
+            mainSerialize = saveInstructions.FirstOrDefault(instruction => IsSaveCodecCall(instruction, "Write"));
+            isJsonMain = mainSerialize is not null;
+        }
+
         Instruction? infoSerialize = saveInstructions.FirstOrDefault(instruction => IsSerializerCall(instruction, "Farmer"));
         Instruction? writeCall = saveInstructions.FirstOrDefault(instruction => instruction.OpCode.Code == Code.Callvirt
             && instruction.Operand is MethodReference called
@@ -107,14 +115,18 @@ internal sealed class SaveTimingPass : IOptInPatchPass
 
         var savePoints = new List<MarkPoint>();
         Instruction? mainXmlBegin = FindPrecedingStateStore(saveInstructions, saveInstructions.IndexOf(mainSerialize));
-        Instruction? mainXmlEnd = FindForwardStreamClose(saveInstructions, saveInstructions.IndexOf(mainSerialize));
+        Instruction? mainXmlEnd = isJsonMain
+            ? (saveInstructions.IndexOf(mainSerialize) + 1 < saveInstructions.Count ? saveInstructions[saveInstructions.IndexOf(mainSerialize) + 1] : null)
+            : FindForwardStreamClose(saveInstructions, saveInstructions.IndexOf(mainSerialize));
         if (mainXmlBegin is null || mainXmlEnd is null)
         {
             return execution.Unsupported($"{IlFormatting.MethodDisplayName(saveMoveNext)}: could not locate the main-save XML serialization boundaries; refusing to patch.");
         }
 
         savePoints.Add(new MarkPoint(mainXmlBegin, Before: false, Retarget: false, "save.main.xml.begin"));
-        savePoints.Add(new MarkPoint(mainXmlEnd, Before: false, Retarget: false, "save.main.xml.end"));
+        // json-saves build: the marker goes before the instruction right after the SaveJsonCodec.Write call, i.e. right
+        // after the JSON serialization + zlib compression finished (the label stays save.main.xml.end for log stability).
+        savePoints.Add(new MarkPoint(mainXmlEnd, Before: isJsonMain, Retarget: false, "save.main.xml.end"));
 
         int writeIndex = saveInstructions.IndexOf(writeCall);
         int writeStartIndex = writeIndex - 9;
@@ -179,7 +191,8 @@ internal sealed class SaveTimingPass : IOptInPatchPass
             && m.Name == "Deserialize"
             && m is GenericInstanceMethod generic
             && generic.GenericArguments.Count == 1
-            && generic.GenericArguments[0].FullName == "StardewValley.SaveGame"));
+            && generic.GenericArguments[0].FullName == "StardewValley.SaveGame"))
+            ?? readInstructions.FirstOrDefault(instruction => IsSaveCodecCall(instruction, "Deserialize"));
         if (readAllBytes is null || deserialize is null)
         {
             return execution.Unsupported($"{IlFormatting.MethodDisplayName(tryReadSaveFile)} does not contain File.ReadAllBytes and/or SaveSerializer.Deserialize<SaveGame>; refusing to patch.");
@@ -450,6 +463,18 @@ internal sealed class SaveTimingPass : IOptInPatchPass
             && generic.ElementMethod.Name == "Serialize"
             && generic.GenericArguments.Count == 1
             && generic.GenericArguments[0].FullName == "StardewValley." + genericArgumentTypeName;
+    }
+
+    private static bool IsSaveCodecCall(Instruction instruction, string methodName)
+    {
+        if (instruction.OpCode.Code is not (Code.Call or Code.Callvirt))
+        {
+            return false;
+        }
+
+        return instruction.Operand is MethodReference method
+            && method.DeclaringType.FullName == GamePatchCatalog.SaveCodecTypeName
+            && method.Name == methodName;
     }
 
     private static Instruction? FindPrecedingStateStore(Mono.Collections.Generic.Collection<Instruction> instructions, int beforeIndex)

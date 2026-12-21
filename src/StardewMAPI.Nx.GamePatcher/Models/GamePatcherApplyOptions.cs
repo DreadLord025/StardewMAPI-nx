@@ -1,4 +1,4 @@
-namespace StardewMAPI.Nx.GamePatcher;
+﻿namespace StardewMAPI.Nx.GamePatcher;
 
 /// <summary>Options controlling which passes <see cref="GamePatcher.Apply"/> runs.</summary>
 public sealed record GamePatcherApplyOptions
@@ -47,6 +47,16 @@ public sealed record GamePatcherApplyOptions
     /// <see cref="GamePatchCatalog.CompressSavesZlibId"/> explicitly.
     /// </summary>
     public bool ZlibSaves { get; init; }
+
+    /// <summary>
+    /// Gets a value indicating whether the opt-in <c>json-saves</c> pass is included in the default pass set for
+    /// <see cref="GamePatcher.Scan"/>, <see cref="GamePatcher.Apply"/> and the assembly-set variants. The pass
+    /// replaces the main-save XML serializer with the generated typed JSON serializer
+    /// (<c>SaveSerialization.dll</c>: <c>SaveJsonCodec.Write/Deserialize</c>, <c>SJ01</c> + zlib container; legacy
+    /// plain-XML and zlib-XML saves still load). Mutually exclusive with <see cref="ZlibSaves"/> (the JSON container
+    /// compresses its own payload). The default is <see langword="false"/>.
+    /// </summary>
+    public bool JsonSaves { get; init; }
 
     /// <summary>
     /// Gets a value indicating whether the opt-in diagnostic <c>save-timing</c> pass is included in the default pass

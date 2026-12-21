@@ -1,4 +1,4 @@
-﻿using System.Diagnostics;
+using System.Diagnostics;
 using System.Security.Cryptography;
 using Mono.Cecil;
 using StardewMAPI.Nx.GamePatcher.Patching;
@@ -39,6 +39,7 @@ public static class GamePatcher
         new NspContentRootPass(),
         new UseManagedModContentImagesPass(),
         new CompressSavesZlibPass(),
+        new JsonSavesPass(),
         new SaveTimingPass(),
     ];
 
@@ -589,6 +590,12 @@ public static class GamePatcher
 
     private static List<IGamePatchPass> SelectPasses(IReadOnlyList<string>? passIds, bool contentReadersAvailable, bool contentRootAvailable, bool modContentImagesAvailable, GamePatcherApplyOptions options, List<string> errors)
     {
+        if (options.JsonSaves && options.ZlibSaves)
+        {
+            errors.Add("The 'json-saves' and 'compress-saves-zlib' passes are mutually exclusive: the SJ01 JSON container compresses its own payload; enable only one of --json-saves / --zlib-saves.");
+            return [];
+        }
+
         if (passIds is null || passIds.Count == 0)
         {
             return PassImplementations
@@ -626,6 +633,11 @@ public static class GamePatcher
             {
                 requested.Add(id);
             }
+        }
+
+        if (requested.Contains(GamePatchCatalog.CompressSavesZlibId) && requested.Contains(GamePatchCatalog.JsonSavesId))
+        {
+            errors.Add("Passes 'json-saves' and 'compress-saves-zlib' are mutually exclusive: the SJ01 JSON container compresses its own payload; request only one of them.");
         }
 
         if (errors.Count > 0)
@@ -666,6 +678,7 @@ public static class GamePatcher
     private static bool IsOptInPassEnabled(IGamePatchPass pass, GamePatcherApplyOptions options) => pass.Definition.Id switch
     {
         GamePatchCatalog.CompressSavesZlibId => options.ZlibSaves,
+        GamePatchCatalog.JsonSavesId => options.JsonSaves,
         GamePatchCatalog.SaveTimingId => options.SaveTiming,
         _ => false,
     };

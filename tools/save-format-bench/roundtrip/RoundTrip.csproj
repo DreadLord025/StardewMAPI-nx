@@ -1,0 +1,72 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net9.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>RoundTrip</AssemblyName>
+    <RootNamespace>RoundTrip</RootNamespace>
+    <EnableDefaultCompileItems>true</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="Stardew Valley">
+      <HintPath>gamelibs\Stardew Valley.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="StardewValley.GameData">
+      <HintPath>gamelibs\StardewValley.GameData.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="MonoGame.Framework">
+      <HintPath>gamelibs\MonoGame.Framework.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="xTile">
+      <HintPath>gamelibs\xTile.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="BmFont">
+      <HintPath>gamelibs\BmFont.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="SkiaSharp">
+      <HintPath>gamelibs\SkiaSharp.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="Steamworks.NET">
+      <HintPath>gamelibs\Steamworks.NET.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="Lidgren.Network">
+      <HintPath>gamelibs\Lidgren.Network.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="GalaxyCSharp">
+      <HintPath>gamelibs\GalaxyCSharp.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="TextCopy">
+      <HintPath>gamelibs\TextCopy.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="System.Data.HashFunction.Core">
+      <HintPath>gamelibs\System.Data.HashFunction.Core.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="System.Data.HashFunction.Interfaces">
+      <HintPath>gamelibs\System.Data.HashFunction.Interfaces.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="System.Data.HashFunction.xxHash">
+      <HintPath>gamelibs\System.Data.HashFunction.xxHash.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="Microsoft.Extensions.DependencyInjection.Abstractions">
+      <HintPath>gamelibs\Microsoft.Extensions.DependencyInjection.Abstractions.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="SaveSerialization"><HintPath>..\gen\bin\Release\net9.0\SaveSerialization.dll</HintPath><Private>true</Private></Reference>
+  </ItemGroup>
+</Project>
+
+

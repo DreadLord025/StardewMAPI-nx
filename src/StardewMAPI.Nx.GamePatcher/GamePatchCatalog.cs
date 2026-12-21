@@ -1,4 +1,4 @@
-namespace StardewMAPI.Nx.GamePatcher;
+﻿namespace StardewMAPI.Nx.GamePatcher;
 
 /// <summary>Stable identifiers of the built-in game patch passes.</summary>
 public static class GamePatchCatalog
@@ -74,6 +74,18 @@ public static class GamePatchCatalog
 
     /// <summary>Compresses the main save file (<c>SaveGame.getSaveEnumerator</c>) with the game's own <c>Ionic.Zlib.ZlibStream.CompressBuffer</c> (official Switch save format); opt-in.</summary>
     public const string CompressSavesZlibId = "compress-saves-zlib";
+
+    /// <summary>Simple name of the generated typed-JSON save serializer helper assembly.</summary>
+    public const string SaveSerializationAssemblyName = "SaveSerialization";
+
+    /// <summary>Assembly version of the generated <c>SaveSerialization.dll</c> (generated csproj Version 0.1.0).</summary>
+    public const string SaveSerializationAssemblyVersion = "0.1.0.0";
+
+    /// <summary>Full type name of the container codec inside <see cref="SaveSerializationAssemblyName"/>.</summary>
+    public const string SaveCodecTypeName = "StardewMAPI.Nx.SaveSerialization.SaveJsonCodec";
+
+    /// <summary>Writes/reads the main save file with the generated typed JSON serializer (<c>SJ01</c> + zlib container); opt-in, mutually exclusive with <see cref="CompressSavesZlibId"/>.</summary>
+    public const string JsonSavesId = "json-saves";
 
     /// <summary>Diagnostic: logs save/load phase timings (<c>save-timing: &lt;label&gt; t=&lt;ms&gt;ms</c>) to stdout (launcher log); opt-in.</summary>
     public const string SaveTimingId = "save-timing";

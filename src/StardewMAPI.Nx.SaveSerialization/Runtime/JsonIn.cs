@@ -1,0 +1,638 @@
+﻿#nullable enable
+// Minimal UTF-8 JSON reader for generated typed save serializers (no System.Text.Json dependency).
+using System;
+using System.Buffers.Text;
+using System.Collections.Generic;
+using System.Text;
+
+namespace StardewMAPI.Nx.SaveSerialization
+{
+    /// <summary>Thrown when a save JSON document is malformed or truncated.</summary>
+    public sealed class SaveJsonFormatException : Exception
+    {
+        public SaveJsonFormatException(string message) : base(message)
+        {
+        }
+    }
+
+    /// <summary>Recursive-descent UTF-8 JSON reader over a byte array.</summary>
+    public sealed class JsonIn
+    {
+        private readonly byte[] _buf;
+        private int _pos;
+        private readonly int _len;
+        private int _depth;
+        private bool _first;
+        private bool _iterIsObject;
+        private readonly bool[] _savedFirst = new bool[64];
+        private readonly bool[] _savedIsObject = new bool[64];
+        private int _iterDepth;
+
+        private void PushIter(bool isObject)
+        {
+            if (_iterDepth >= _savedFirst.Length) throw new SaveJsonFormatException("JSON nesting too deep.");
+            _savedFirst[_iterDepth] = _first;
+            _savedIsObject[_iterDepth] = _iterIsObject;
+            _iterDepth++;
+            _iterIsObject = isObject;
+            _first = true;
+        }
+
+        private void PopIter(bool expectObject)
+        {
+            if (!_iterIsObject == expectObject)
+            {
+                throw new SaveJsonFormatException("Mismatched JSON container at byte " + _pos + ".");
+            }
+
+            if (_iterDepth > 0)
+            {
+                _iterDepth--;
+                _first = _savedFirst[_iterDepth];
+                _iterIsObject = _savedIsObject[_iterDepth];
+            }
+        }
+
+        public JsonIn(byte[] buffer, int offset, int length)
+        {
+            _buf = buffer;
+            _pos = offset;
+            _len = offset + length;
+        }
+
+        public int Position => _pos;
+
+        private byte Peek()
+        {
+            if (_pos >= _len)
+            {
+                throw new SaveJsonFormatException("Unexpected end of JSON.");
+            }
+
+            return _buf[_pos];
+        }
+
+        private void SkipWs()
+        {
+            while (_pos < _len)
+            {
+                byte b = _buf[_pos];
+                if (b == (byte)' ' || b == (byte)'\n' || b == (byte)'\r' || b == (byte)'\t')
+                {
+                    _pos++;
+                }
+                else
+                {
+                    break;
+                }
+            }
+        }
+
+        private void Expect(byte expected)
+        {
+            SkipWs();
+            if (_pos >= _len || _buf[_pos] != expected)
+            {
+                throw new SaveJsonFormatException("Expected '" + (char)expected + "' at byte " + _pos + ".");
+            }
+
+            _pos++;
+        }
+
+        /// <summary>Starts a typed object: expects <c>{"$type":"..."</c> and returns the type tag, or null when the value is null.</summary>
+        public string? BeginTypedObj()
+        {
+            SkipWs();
+            if (Peek() == (byte)'n')
+            {
+                ConsumeNull();
+                return null;
+            }
+
+            Expect((byte)'{');
+            PushIter(isObject: true);
+            SkipWs();
+            int save = _pos;
+            string? first = ReadStringValue();
+            if (first != "$type")
+            {
+                _pos = save;
+                return string.Empty; // object without $type: caller falls back to the declared type
+            }
+
+            SkipWs();
+            Expect((byte)':');
+            string? type = ReadStringValue();
+            _depth++;
+            _first = false;
+            return type;
+        }
+
+        /// <summary>Starts a plain (untyped) object: returns false for <c>null</c> (consumed) or true after consuming '{'.</summary>
+        public bool TryBeginObj()
+        {
+            SkipWs();
+            if (Peek() == (byte)'n')
+            {
+                ConsumeNull();
+                return false;
+            }
+
+            Expect((byte)'{');
+            PushIter(isObject: true);
+            return true;
+        }
+
+        /// <summary>Reads the next member name of the current object, or returns null after consuming '}' .</summary>
+        public string? NextKey()
+        {
+            SkipWs();
+            byte b = Peek();
+            if (b == (byte)'}')
+            {
+                _pos++;
+                _depth--;
+                PopIter(expectObject: true);
+                return null;
+            }
+
+            if (_first)
+            {
+                _first = false;
+            }
+            else
+            {
+                Expect((byte)',');
+                SkipWs();
+            }
+
+            string? key = ReadStringValue();
+            if (key is null) throw new SaveJsonFormatException("Null object key.");
+            SkipWs();
+            Expect((byte)':');
+            return key;
+        }
+
+        /// <summary>Enters an array and positions the reader at its first item (returns false for an empty array and consumes ']').</summary>
+        public bool BeginArr()
+        {
+            Expect((byte)'[');
+            PushIter(isObject: false);
+            return NextItem();
+        }
+
+        /// <summary>Advances to the next array item: returns false and consumes ']' when the array ends.</summary>
+        public bool NextItem()
+        {
+            SkipWs();
+            byte b = Peek();
+            if (b == (byte)']')
+            {
+                _pos++;
+                PopIter(expectObject: false);
+                return false;
+            }
+
+            if (_first)
+            {
+                _first = false;
+            }
+            else
+            {
+                Expect((byte)',');
+            }
+
+            return true;
+        }
+
+        /// <summary>Drains the remainder of the current array (empty when called after the last item) and consumes ']'.</summary>
+        public void EndArr()
+        {
+            while (NextItem())
+            {
+                SkipValue();
+            }
+        }
+
+        /// <summary>Consumes the '}' of an object whose members were read with <see cref="NextKey"/> (it already returned null).</summary>
+        public void EndObj()
+        {
+        }
+
+        /// <summary>Skips the body of an object after <see cref="BeginTypedObj"/> (the reader is inside the object).</summary>
+        public void SkipObjectBody()
+        {
+            string? key;
+            while ((key = NextKey()) != null)
+            {
+                SkipValue();
+            }
+        }
+
+        private void ConsumeNull()
+        {
+            if (_pos + 4 > _len || _buf[_pos] != (byte)'n' || _buf[_pos + 1] != (byte)'u' || _buf[_pos + 2] != (byte)'l' || _buf[_pos + 3] != (byte)'l')
+            {
+                throw new SaveJsonFormatException("Invalid literal at byte " + _pos + ".");
+            }
+
+            _pos += 4;
+        }
+
+        /// <summary>Returns true (and consumes the literal) when the next value is <c>null</c>.</summary>
+        public bool TryNull()
+        {
+            SkipWs();
+            if (_pos < _len && _buf[_pos] == (byte)'n')
+            {
+                ConsumeNull();
+                return true;
+            }
+
+            return false;
+        }
+
+        /// <summary>Skips any value (object, array, string, number, literal).</summary>
+        public void SkipValue()
+        {
+            SkipWs();
+            byte b = Peek();
+            switch (b)
+            {
+                case (byte)'"':
+                    SkipString();
+                    return;
+                case (byte)'{':
+                case (byte)'[':
+                    {
+                        int depth = 0;
+                        while (_pos < _len)
+                        {
+                            byte c = _buf[_pos];
+                            if (c == (byte)'"')
+                            {
+                                SkipString();
+                                continue;
+                            }
+
+                            _pos++;
+                            if (c == (byte)'{' || c == (byte)'[')
+                            {
+                                depth++;
+                            }
+                            else if (c == (byte)'}' || c == (byte)']')
+                            {
+                                depth--;
+                                if (depth == 0)
+                                {
+                                    return;
+                                }
+                            }
+                        }
+
+                        throw new SaveJsonFormatException("Unterminated JSON container.");
+                    }
+
+                default:
+                    while (_pos < _len)
+                    {
+                        byte c = _buf[_pos];
+                        if (c == (byte)',' || c == (byte)'}' || c == (byte)']' || c == (byte)' ' || c == (byte)'\n' || c == (byte)'\r' || c == (byte)'\t')
+                        {
+                            break;
+                        }
+
+                        _pos++;
+                    }
+
+                    return;
+            }
+        }
+
+        private void SkipString()
+        {
+            _pos++; // opening quote
+            while (_pos < _len)
+            {
+                byte c = _buf[_pos++];
+                if (c == (byte)'"')
+                {
+                    return;
+                }
+
+                if (c == (byte)'\\')
+                {
+                    _pos++;
+                }
+            }
+
+            throw new SaveJsonFormatException("Unterminated JSON string.");
+        }
+
+        private string? ReadStringValue()
+        {
+            SkipWs();
+            byte b = Peek();
+            if (b == (byte)'n')
+            {
+                ConsumeNull();
+                return null;
+            }
+
+            if (b != (byte)'"')
+            {
+                // Non-string scalar: return its literal text (used for lenient numeric-as-string reads).
+                int start = _pos;
+                while (_pos < _len)
+                {
+                    byte c = _buf[_pos];
+                    if (c == (byte)',' || c == (byte)'}' || c == (byte)']' || c == (byte)' ' || c == (byte)'\n' || c == (byte)'\r' || c == (byte)'\t')
+                    {
+                        break;
+                    }
+
+                    _pos++;
+                }
+
+                return Encoding.UTF8.GetString(_buf, start, _pos - start);
+            }
+
+            _pos++;
+            int runStart = _pos;
+            while (_pos < _len)
+            {
+                byte c = _buf[_pos];
+                if (c == (byte)'"')
+                {
+                    string fast = Encoding.UTF8.GetString(_buf, runStart, _pos - runStart);
+                    _pos++;
+                    return fast;
+                }
+
+                if (c == (byte)'\\')
+                {
+                    break;
+                }
+
+                _pos++;
+            }
+
+            if (_pos >= _len)
+            {
+                throw new SaveJsonFormatException("Unterminated JSON string.");
+            }
+
+            // Escaped string: decode the prefix then the escape sequences.
+            var sb = new StringBuilder();
+            sb.Append(Encoding.UTF8.GetString(_buf, runStart, _pos - runStart));
+            while (_pos < _len)
+            {
+                byte c = _buf[_pos++];
+                if (c == (byte)'"')
+                {
+                    return sb.ToString();
+                }
+
+                if (c != (byte)'\\')
+                {
+                    int segStart = _pos - 1;
+                    while (_pos < _len && _buf[_pos] != (byte)'"' && _buf[_pos] != (byte)'\\')
+                    {
+                        _pos++;
+                    }
+
+                    sb.Append(Encoding.UTF8.GetString(_buf, segStart, _pos - segStart));
+                    continue;
+                }
+
+                if (_pos >= _len)
+                {
+                    throw new SaveJsonFormatException("Unterminated escape.");
+                }
+
+                byte e = _buf[_pos++];
+                switch (e)
+                {
+                    case (byte)'"': sb.Append('"'); break;
+                    case (byte)'\\': sb.Append('\\'); break;
+                    case (byte)'/': sb.Append('/'); break;
+                    case (byte)'b': sb.Append('\b'); break;
+                    case (byte)'f': sb.Append('\f'); break;
+                    case (byte)'n': sb.Append('\n'); break;
+                    case (byte)'r': sb.Append('\r'); break;
+                    case (byte)'t': sb.Append('\t'); break;
+                    case (byte)'u':
+                        if (_pos + 4 > _len)
+                        {
+                            throw new SaveJsonFormatException("Truncated \\u escape.");
+                        }
+
+                        int code = 0;
+                        for (int i = 0; i < 4; i++)
+                        {
+                            int h = Hex(_buf[_pos++]);
+                            code = (code << 4) | h;
+                        }
+
+                        sb.Append((char)code);
+                        break;
+                    default:
+                        throw new SaveJsonFormatException("Invalid escape at byte " + _pos + ".");
+                }
+            }
+
+            throw new SaveJsonFormatException("Unterminated JSON string.");
+
+            static int Hex(byte h)
+            {
+                if (h >= (byte)'0' && h <= (byte)'9') return h - '0';
+                if (h >= (byte)'a' && h <= (byte)'f') return h - 'a' + 10;
+                if (h >= (byte)'A' && h <= (byte)'F') return h - 'A' + 10;
+                throw new SaveJsonFormatException("Invalid hex digit in \\u escape.");
+            }
+        }
+
+        public string? ReadString() => ReadStringValue();
+
+        public string? ReadNullableString()
+        {
+            SkipWs();
+            return Peek() == (byte)'n' ? NullString() : ReadStringValue();
+
+            string? NullString()
+            {
+                ConsumeNull();
+                return null;
+            }
+        }
+
+        /// <summary>Reads a boolean or a lenient string/number literal ("true"/"false"/0/1).</summary>
+        public bool ReadBool()
+        {
+            SkipWs();
+            byte b = Peek();
+            if (b == (byte)'t')
+            {
+                if (_pos + 4 <= _len && _buf[_pos + 1] == (byte)'r' && _buf[_pos + 2] == (byte)'u' && _buf[_pos + 3] == (byte)'e')
+                {
+                    _pos += 4;
+                    return true;
+                }
+            }
+            else if (b == (byte)'f')
+            {
+                if (_pos + 5 <= _len && _buf[_pos + 1] == (byte)'a' && _buf[_pos + 2] == (byte)'l' && _buf[_pos + 3] == (byte)'s' && _buf[_pos + 4] == (byte)'e')
+                {
+                    _pos += 5;
+                    return false;
+                }
+            }
+            else if (b == (byte)'"')
+            {
+                string? text = ReadStringValue();
+                return text == "true" || text == "True" || text == "1";
+            }
+
+            // Numeric literal (0 / 1).
+            long n = ReadInt64();
+            return n != 0;
+        }
+
+        private ReadOnlySpan<byte> ReadNumberSpan()
+        {
+            SkipWs();
+            int start = _pos;
+            if (_pos < _len && (_buf[_pos] == (byte)'-' || _buf[_pos] == (byte)'+'))
+            {
+                _pos++;
+            }
+
+            while (_pos < _len)
+            {
+                byte c = _buf[_pos];
+                if ((c >= (byte)'0' && c <= (byte)'9') || c == (byte)'.' || c == (byte)'e' || c == (byte)'E' || c == (byte)'-' || c == (byte)'+')
+                {
+                    _pos++;
+                }
+                else
+                {
+                    break;
+                }
+            }
+
+            if (_pos == start)
+            {
+                throw new SaveJsonFormatException("Expected number at byte " + _pos + ".");
+            }
+
+            return _buf.AsSpan(start, _pos - start);
+        }
+
+        public long ReadInt64()
+        {
+            SkipWs();
+            byte b = Peek();
+            if (b == (byte)'"')
+            {
+                return long.Parse(ReadStringValue() ?? "0", System.Globalization.CultureInfo.InvariantCulture);
+            }
+
+            ReadOnlySpan<byte> span = ReadNumberSpan();
+            if (Utf8Parser.TryParse(span, out long value, out int consumed) && consumed == span.Length)
+            {
+                return value;
+            }
+
+            // Integral value written with fraction/exponent (e.g. 1.0): parse as double then convert.
+            return (long)double.Parse(Encoding.UTF8.GetString(span), System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+        public ulong ReadUInt64()
+        {
+            SkipWs();
+            if (Peek() == (byte)'"')
+            {
+                return ulong.Parse(ReadStringValue() ?? "0", System.Globalization.CultureInfo.InvariantCulture);
+            }
+
+            ReadOnlySpan<byte> span = ReadNumberSpan();
+            if (Utf8Parser.TryParse(span, out ulong value, out int consumed) && consumed == span.Length)
+            {
+                return value;
+            }
+
+            return (ulong)double.Parse(Encoding.UTF8.GetString(span), System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+        public float ReadSingle()
+        {
+            SkipWs();
+            if (Peek() == (byte)'"')
+            {
+                return float.Parse(ReadStringValue() ?? "NaN", System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture);
+            }
+
+            ReadOnlySpan<byte> span = ReadNumberSpan();
+            if (Utf8Parser.TryParse(span, out float value, out int consumed) && consumed == span.Length)
+            {
+                return value;
+            }
+
+            throw new SaveJsonFormatException("Invalid Single at byte " + _pos + ".");
+        }
+
+        public double ReadDouble()
+        {
+            SkipWs();
+            if (Peek() == (byte)'"')
+            {
+                return double.Parse(ReadStringValue() ?? "NaN", System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture);
+            }
+
+            ReadOnlySpan<byte> span = ReadNumberSpan();
+            if (Utf8Parser.TryParse(span, out double value, out int consumed) && consumed == span.Length)
+            {
+                return value;
+            }
+
+            throw new SaveJsonFormatException("Invalid Double at byte " + _pos + ".");
+        }
+
+        public Guid ReadGuid()
+        {
+            SkipWs();
+            if (Peek() == (byte)'"')
+            {
+                return Guid.Parse(ReadStringValue() ?? Guid.Empty.ToString());
+            }
+
+            // Object form {"a":..,"b":..,"c":..,"d":..} is never produced; fall back to string parse failure.
+            throw new SaveJsonFormatException("Invalid Guid at byte " + _pos + ".");
+        }
+
+        public byte ReadByte() => (byte)ReadUInt64();
+
+        /// <summary>Skips whitespace and returns the first byte of the next value ('{', '[', '"', 't', 'f', 'n', digit, '-').</summary>
+        public char PeekKind()
+        {
+            SkipWs();
+            return (char)Peek();
+        }
+
+        /// <summary>Reads a JSON number as int (when it fits), long or double (for values in dynamic 'object' slots).</summary>
+        public object ReadDynamicNumber()
+        {
+            ReadOnlySpan<byte> span = ReadNumberSpan();
+            string text = Encoding.UTF8.GetString(span);
+            if (text.IndexOf('.') < 0 && text.IndexOf('e') < 0 && text.IndexOf('E') < 0)
+            {
+                if (long.TryParse(text, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out long l))
+                {
+                    if (l >= int.MinValue && l <= int.MaxValue) return (int)l;
+                    return l;
+                }
+            }
+
+            return double.Parse(text, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture);
+        }    }
+}
