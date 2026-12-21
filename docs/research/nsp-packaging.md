@@ -103,7 +103,7 @@ game inside the title. They are only useful if a real embedded-content NSP is re
 * The same ELF that produced the working NRO is used (`elf2nso` is the only extra step), so libnx crt0, ICU,
   AOT registration, `mono_jit_init`/`mono_jit_exec`, Vulkan/NVK, SDL/FAudio are unchanged.
 * Saves/logs/appdata stay where the launcher points `HOME`/`XDG_*`/`TMPDIR`: SD `/switch/StardewMAPI-nx/home`,
-  `/switch/StardewMAPI-nx/tmp`, `file_io_redirect = sdmc:/switch/StardewMAPI-nx/logs/launcher.log`. The NRO layout's saves
+  `/switch/StardewMAPI-nx/tmp`, `file_io_redirect = sdmc:/switch/StardewMAPI-nx/logs/launcher/launcher-%Y%m%d-%H%M%S.log` (per-run dated launcher log, expanded at start-up; kept out of `logs/` so SMAPI's top-level `PurgeNormalLogs()` never stats it, see `native-launcher.md` §9). The NRO layout's saves
   (`sdmc:/switch/StardewMAPI-nx/home/.local/share/StardewValley/Saves`) are therefore reused by the NSP build (the game
   does not use the NAND save-data filesystem).
 
@@ -204,7 +204,7 @@ Local check of the user's copy (`C:\Users\DreadLord\AppData\Local\Temp\opencode\
     via `Constants.ContentPath` and warns only if absent (see §7.4).
 * **Writable state** stays outside Content: SD `/switch/StardewMAPI-nx/home` (`XDG_DATA_HOME`/`XDG_CONFIG_HOME`/
   `XDG_CACHE_HOME`: saves, `startup_preferences`, NVK shader cache, ErrorLogs), `/switch/StardewMAPI-nx/logs`
-  (`launcher.log`, SMAPI log), `/switch/StardewMAPI-nx/tmp`.
+  (SMAPI log, plus the per-run launcher log in `logs/launcher/launcher-<YYYYMMDD-HHMMSS>.log`), `/switch/StardewMAPI-nx/tmp`.
 
 ---
 

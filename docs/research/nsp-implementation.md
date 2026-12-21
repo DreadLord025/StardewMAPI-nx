@@ -174,8 +174,8 @@ Added, before `main()`:
      otherwise copy → log `stardewmapi-nx: NSP romfs Content detected, ContentHashes.json mirrored to SD` (failure
      logs `failed to mirror ContentHashes.json to SD`).
 
-Called right after `application_initialize("romfs:/aot_config.ini")` (so stdio `file_io_redirect =
-sdmc:/switch/StardewMAPI-nx/logs/launcher.log` is active and the line lands in `launcher.log`) and before
+Called right after `application_initialize("romfs:/aot_config.ini")` (so stdio `file_io_redirect` — the per-run
+`sdmc:/switch/StardewMAPI-nx/logs/launcher/launcher-%Y%m%d-%H%M%S.log`, expanded at start-up — is active and the line lands in that launcher log) and before
 `mono_set_assemblies_path("romfs:/")`. `chdir("sdmc:/switch/StardewMAPI-nx")` and all other launcher behaviour are unchanged;
 `aot_config.ini` is untouched.
 

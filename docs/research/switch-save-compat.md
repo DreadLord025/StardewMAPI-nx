@@ -30,7 +30,7 @@ starts**:
    that contains a `SaveGameInfo` file, and copy each one into the **desktop-layout saves folder the game lists**
    as a normal save folder `Saves/<farm>_<id>/{SaveGameInfo,<farm>_<id>}`; an existing folder is kept
    ("first import wins", so progress made in the homebrew build is never clobbered);
-5. log every step with `io_debugf` (→ `sdmc:/switch/StardewMAPI-nx/logs/launcher.log`), never fail the launch.
+5. log every step with `io_debugf` (→ `sdmc:/switch/StardewMAPI-nx/logs/launcher/launcher-%Y%m%d-%H%M%S.log`, the per-run launcher log), never fail the launch.
 
 No managed/GamePatcher changes are needed: the official Switch 1.6.15.13 build is the **same C# game** (Mono AOT,
 pre-generated sgen XML serializers) and its save data is the **same XML format** (`SaveGameInfo` + save file +
@@ -366,7 +366,7 @@ save file.
 * **Case**: source names come from the NAND save fs (case-preserving); `SaveGameInfo` is matched exactly as the
   game writes it. SD exFAT/FAT32 is case-insensitive so no case issues on the destination.
 
-### 3.4 Log lines (`sdmc:/switch/StardewMAPI-nx/logs/launcher.log`, prefix `switch-saves:`)
+### 3.4 Log lines (per-run `sdmc:/switch/StardewMAPI-nx/logs/launcher/launcher-%Y%m%d-%H%M%S.log`, prefix `switch-saves:`)
 
 ```
 switch-saves: start

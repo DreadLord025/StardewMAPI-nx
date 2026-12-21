@@ -138,7 +138,7 @@ internal static class BuildOrchestrator
 
     public const string DefaultGameAssembly = "/Stardew Valley.dll";
 
-    public const string LauncherLogPath = "sdmc:/switch/StardewMAPI-nx/logs/launcher.log";
+    public const string LauncherLogPath = "sdmc:/switch/StardewMAPI-nx/logs/launcher/launcher-%Y%m%d-%H%M%S.log";
 
     private const string GeneratedContentReadersFileName = "ContentReaders.dll";
 

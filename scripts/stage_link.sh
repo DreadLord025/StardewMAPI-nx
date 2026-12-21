@@ -38,11 +38,15 @@
 #            DEFAULT_ASSEMBLY, LAUNCHER_LOG, EXTRA_SOURCES, EXTRA_CFLAGS,
 #            EXTRA_LDFLAGS, EXTRA_LIBS, MGRUNTIME_LIB_DIR,
 #            MGRUNTIME_INCLUDE_DIR, VULKAN_LIB_DIR, VULKAN_HEADERS_DIR (see
-#            src/native/README.md). The patch-stage P/Invoke stubs written by
-#            scripts/stage_patch.sh v2 (<patch>/native-stubs/pinvoke_stubs.c
-#            + pinvoke_stubs.h) are picked up automatically when present:
-#            appended to EXTRA_SOURCES and its directory added to
-#            EXTRA_CFLAGS. STARDEWMAPI_NX_PINVOKE_STUBS=0 disables that.
+#            src/native/README.md). LAUNCHER_LOG may contain strftime tokens
+#            (%Y%m%d-%H%M%S): the launcher expands them at start-up so every
+#            run writes a new dated log under
+#            sdmc:/switch/StardewMAPI-nx/logs/launcher/. The patch-stage
+#            P/Invoke stubs written by scripts/stage_patch.sh v2
+#            (<patch>/native-stubs/pinvoke_stubs.c + pinvoke_stubs.h) are picked
+#            up automatically when present: appended to EXTRA_SOURCES and its
+#            directory added to EXTRA_CFLAGS. STARDEWMAPI_NX_PINVOKE_STUBS=0
+#            disables that.
 #   Outputs: $OUT_DIR/StardewMAPI-nx.nro (or StardewMAPI-nx.nro in NATIVE_DIR),
 #            ideally StardewMAPI-nx.elf and link.map next to it.
 #   The Makefile compiles main.c/shared launcher sources against AOT_HEADER,
@@ -86,7 +90,8 @@ Environment:
   Optional launcher hooks (forwarded to src/native/Makefile when set):
   DEFAULT_ASSEMBLY, LAUNCHER_LOG, EXTRA_SOURCES, EXTRA_CFLAGS, EXTRA_LDFLAGS,
   EXTRA_LIBS, MGRUNTIME_LIB_DIR, MGRUNTIME_INCLUDE_DIR, VULKAN_LIB_DIR,
-  VULKAN_HEADERS_DIR
+  VULKAN_HEADERS_DIR (LAUNCHER_LOG may contain strftime tokens such as
+  %Y%m%d-%H%M%S; the launcher expands them at start-up, local time)
 
   Patch-stage P/Invoke stubs: when <patch>/native-stubs/pinvoke_stubs.c exists
   (output of scripts/stage_patch.sh v2) it is appended to EXTRA_SOURCES and

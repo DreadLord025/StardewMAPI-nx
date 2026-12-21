@@ -17,6 +17,9 @@
 #                          in a generated romfs:/aot_config.ini (template or
 #                          NATIVE_OVERLAY_DIR/aot_config.ini only; a staged
 #                          ROMFS_DIR/aot_config.ini is never rewritten).
+#                          LAUNCHER_LOG may contain strftime tokens (the
+#                          template default is a per-run dated file under
+#                          logs/launcher/); the launcher expands them at start-up.
 #   EXTRA_SOURCES          extra C sources (e.g. P/Invoke stubs) compiled with
 #                          the launcher flags and linked into the NRO.
 #   EXTRA_CFLAGS           extra compiler flags (e.g. -I include dirs).
@@ -197,6 +200,7 @@ SHARED_SOURCES := \
 	shared/heap.c \
 	shared/io_shims.c \
 	shared/io_util.c \
+	shared/log_path.c \
 	shared/third_party/ini/ini.c
 
 LAUNCHER_OBJS := $(patsubst %.c,$(BUILD_DIR)/obj/%.o,$(LAUNCHER_SOURCES))
@@ -275,7 +279,9 @@ check-romfs:
 
 # aot_config.ini precedence: staged $(ROMFS_DIR)/aot_config.ini (from overlay
 # romfs / patch romfs) > $(NATIVE_OVERLAY_DIR)/aot_config.ini > template.
-# DEFAULT_ASSEMBLY / LAUNCHER_LOG rewrite the matching template lines.
+# DEFAULT_ASSEMBLY / LAUNCHER_LOG rewrite the matching template lines;
+# LAUNCHER_LOG may contain strftime tokens (%Y%m%d-%H%M%S), expanded by the
+# launcher at start-up, and keep '%' intact through sed.
 install-romfs-config:
 	@if [ -f "$(ROMFS_DIR)/aot_config.ini" ]; then \
 		echo "[native] romfs: keeping staged aot_config.ini"; \

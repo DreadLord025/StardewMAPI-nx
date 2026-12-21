@@ -315,8 +315,8 @@ bit-identical output, and `SaveTiming.Mark` was invoked on desktop (`save-timing
 - Or directly: `GamePatcher.Cli apply --game-dir <dir> --output-dir <out> --save-timing` (equals
   `--pass save-timing`); `list` now prints 16 passes and the `save-timing` entry documents the labels.
 - Then build the diagnostic NRO/NSP as usual (`stage_aot.sh --bcl-patch` picks up the perf-patched BCL automatically);
-  on device load a save and save once; read the `save-timing:` lines from the launcher stdout log (`launcher.log`,
-  `LAUNCHER_LOG` as configured by the build, under the `/switch/StardewMAPI-nx/` SD data root). Remove
+  on device load a save and save once; read the `save-timing:` lines from the launcher stdout log (the per-run
+  `sdmc:/switch/StardewMAPI-nx/logs/launcher/launcher-<YYYYMMDD-HHMMSS>.log`; `LAUNCHER_LOG` as configured by the build). Remove
   `--save-timing` for release builds.
 
 ---

@@ -3,7 +3,8 @@
  * save data into the desktop-layout saves folder used by this build.
  *
  * Runs in the native launcher after application_initialize() (so io_debugf()
- * reaches sdmc:/switch/StardewMAPI-nx/logs/launcher.log) and before
+ * reaches the per-run launcher log, sdmc:/switch/StardewMAPI-nx/logs/launcher/
+ * launcher-<YYYYMMDD-HHMMSS>.log) and before
  * mono_jit_init().
  *
  * Source: the console save data of the official title, enumerated through
