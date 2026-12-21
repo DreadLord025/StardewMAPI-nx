@@ -50,7 +50,7 @@ internal static class DoctorCommand
 
     private static readonly string[] ToolchainImages =
     [
-        "stardewmapi-nx-toolchain:20260219-rel3",
+        "stardewmapi-nx-toolchain:20260219-rel3-sdk-v9023",
         "devkitpro/devkita64:latest",
     ];
 
@@ -338,7 +338,7 @@ internal static class DoctorCommand
             Title,
             "warn",
             summary,
-            "docker build --platform linux/amd64 -f scripts/docker/Containerfile.toolchain -t stardewmapi-nx-toolchain:20260219-rel3 scripts/docker");
+            "bash scripts/docker/build_release_sdk_image.sh (base: docker build --platform linux/amd64 -f scripts/docker/Containerfile.toolchain -t stardewmapi-nx-toolchain:20260219-rel3 scripts/docker; then Containerfile.release-sdk overlays the Release mono-nx SDK v9.0.23)");
     }
 
     private static bool IsImageMissing(ProcessResult result)

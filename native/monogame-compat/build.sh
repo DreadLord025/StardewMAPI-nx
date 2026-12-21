@@ -39,7 +39,7 @@ if [ "${MONOGAME_COMPAT_IN_CONTAINER:-0}" != "1" ]; then
     else
         HOST_DIR="$SCRIPT_DIR"
     fi
-    IMAGE="${MONOGAME_COMPAT_TOOLCHAIN_IMAGE:-${MGRUNTIME_TOOLCHAIN_IMAGE:-stardewmapi-nx-toolchain:20260219-rel3}}"
+    IMAGE="${MONOGAME_COMPAT_TOOLCHAIN_IMAGE:-${MGRUNTIME_TOOLCHAIN_IMAGE:-stardewmapi-nx-toolchain:20260219-rel3-sdk-v9023}}"
 
     # Attribution/sync note: patches/mgruntime/monogame-switch.patch is a
     # vendored snapshot of native/mgruntime/patches/monogame-switch.patch.

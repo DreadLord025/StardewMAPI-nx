@@ -2,20 +2,22 @@
 # stage_aot.sh - filter/trim game assemblies and AOT-compile them with mono-nx.
 #
 # STATUS: hardened flow validated end-to-end on the desktop Stardew Valley 1.6.15
-# assemblies inside stardewmapi-nx-toolchain:20260219-rel3 (see
-# docs/research/aot-stage-hardening.md and docs/research/stardew-aot-spike.md).
+# assemblies inside the pinned toolchain image
+# (stardewmapi-nx-toolchain:20260219-rel3-sdk-v9023, Release mono-nx SDK v9.0.23 +
+# LLVM 19 AOT; legacy rel-3 Debug SDK also supported, auto-detected; see
+# docs/research/aot-stage-hardening.md, stardew-aot-spike.md and mono-sdk-release.md).
 # Managed game inputs are discovered/filtered (PE CLI metadata check, .NET
 # runtime/BCL exclusion, CPExtBmFont default exclusion; mod builds with the
 # managed PNG decoder helper also default-exclude SkiaSharp.dll), trimmed with
 # ILLink (--keep-metadata parametername is always passed), AOT-compiled with the
 # mono-nx SDK net9.0 BCL search path, MVID/SHA-256 bound to the RomFS DLLs, and
 # summarized in aot-manifest.json. Opt-in LLVM AOT (--llvm / AOT_LLVM=1) uses an
-# LLVM-enabled mono-aot-cross + opt/llc + libc++ component (scripts/fetch_llvm_aot.sh,
-# default <workdir>/toolchain/llvm-aot-compiler): every module is compiled with
-# `mono-aot-cross --llvm` into a normal object plus a <module>-llvm.o sidecar
-# (docs/research/mono-llvm-aot.md). Stardew/MonoGame
-# trimming descriptors, LLVM objects and the final launcher module policy remain
-# TODO. If the mono-nx SDK, dotnet, python3 or devkitA64 is missing it fails
+# LLVM-enabled mono-aot-cross + opt/llc + libc++ component: the Release mono-nx
+# SDK bundles it next to its mono-aot-cross (no setup needed); for the legacy
+# rel-3 Debug SDK install it with scripts/fetch_llvm_aot.sh (default
+# <workdir>/toolchain/llvm-aot-compiler) or pass --llvm-aot-dir. Every module is
+# compiled with `mono-aot-cross --llvm` into a normal object plus a
+# <module>-llvm.o sidecar (docs/research/mono-llvm-aot.md). If the mono-nx SDK, dotnet, python3 or devkitA64 is missing it fails
 # early with instructions and exit status 3.
 #
 # mono-nx flow (see exelix11/mono-nx native/aot/build_aot.sh):
@@ -181,7 +183,10 @@ Options:
                           or <patch-dir>/game/managed)
   --aot-dir PATH          AOT output stage (default: <workdir>/build/aot)
   --sdk PATH              Extracted mono-nx SDK (default: $MONO_NX_SDK, then
-                          <workdir>/toolchain/mono-nx-sdk, then /opt/mono-nx-sdk)
+                          <workdir>/toolchain/mono-nx-sdk, then /opt/mono-nx-sdk).
+                          Release (v9.0.23 Release+LLVM SDK, default image) and
+                          Debug (legacy rel-3 SDK) layouts are auto-detected;
+                          MONO_NX_CONFIG=Release|Debug overrides the detection.
   --assemblies LIST       Comma-separated root DLL names to pass to ILLink
                           (explicit selection bypasses automatic filtering)
   --exclude LIST          Comma-separated DLL names to exclude (env AOT_EXCLUDE).
@@ -267,13 +272,16 @@ Options:
                           bytes and .text sizes in aot-manifest.json under
                           "llvm" and in aot-llvm.tsv, and logs compile times.
                           Slower to compile (minutes per large module), smaller
-                          and faster runtime code. Requires the component from
-                          scripts/fetch_llvm_aot.sh (or --llvm-aot-dir). Env:
-                          AOT_LLVM=1. Default off: the standard AOT path is
-                          byte-for-byte unchanged. Combines with --aot-dedup.
+                          and faster runtime code. The Release mono-nx SDK
+                          bundles the LLVM compiler in its cross-compiler
+                          directory (used automatically); the legacy rel-3 SDK
+                          needs scripts/fetch_llvm_aot.sh or --llvm-aot-dir.
+                          Env: AOT_LLVM=1. Default off: the standard AOT path
+                          is byte-for-byte unchanged. Combines with --aot-dedup.
   --llvm-aot-dir PATH     LLVM AOT compiler directory holding mono-aot-cross,
                           opt, llc, libc++.so.1, libc++abi.so.1 (default:
-                          $AOT_LLVM_DIR, then <workdir>/toolchain/
+                          $AOT_LLVM_DIR, then the SDK-bundled compiler next to
+                          mono-aot-cross when present, then <workdir>/toolchain/
                           llvm-aot-compiler, then /opt/llvm-aot-compiler).
   --dotnet PATH           dotnet executable (default: $DOTNET or "dotnet")
   --dry-run               Validate prerequisites, print selection and commands
@@ -281,7 +289,8 @@ Options:
   -h, --help              Show this help
 
 Environment:
-  MONO_NX_SDK, GAME_DIR, GAME_ASSEMBLIES, AOT_ASSEMBLIES, AOT_EXCLUDE,
+  MONO_NX_SDK, MONO_NX_CONFIG (Release|Debug|auto; default auto-detect),
+  GAME_DIR, GAME_ASSEMBLIES, AOT_ASSEMBLIES, AOT_EXCLUDE,
   AOT_EXTRA_DIRS (comma-separated extra managed DLL directories, same as
                   --extra-assemblies-dir),
   AOT_EXTRA_LIBRARY_TRIM=1 (same as --extra-library-trim),
@@ -762,10 +771,12 @@ SDK_DIR="$(abspath "$SDK_DIR")"
 missing_toolchain() {
     error "$*"
     log "Toolchain prerequisites for stage_aot are not available (exit 3)."
-    log "Set MONO_NX_SDK or --sdk to an extracted mono-nx SDK, or use the pinned toolchain image:"
-    log "  docker build --platform linux/amd64 -f \"$STARDEWMAPI_NX_REPO_ROOT/scripts/docker/Containerfile.toolchain\" -t ${STARDEWMAPI_NX_TOOLCHAIN_IMAGE_DEFAULT} \"$STARDEWMAPI_NX_REPO_ROOT/scripts/docker\""
+    log "Set MONO_NX_SDK or --sdk to an extracted mono-nx SDK (Release v9.0.23+LLVM or legacy rel-3 Debug), or use the pinned toolchain image:"
+    log "  bash \"$STARDEWMAPI_NX_REPO_ROOT/scripts/docker/build_release_sdk_image.sh\" [--sdk-zip PATH]   # builds ${STARDEWMAPI_NX_TOOLCHAIN_IMAGE_DEFAULT} from ${STARDEWMAPI_NX_TOOLCHAIN_BASE_IMAGE_DEFAULT} + the Release SDK zip"
+    log "  (legacy rel-3 base only: docker build --platform linux/amd64 -f \"$STARDEWMAPI_NX_REPO_ROOT/scripts/docker/Containerfile.toolchain\" -t ${STARDEWMAPI_NX_TOOLCHAIN_BASE_IMAGE_DEFAULT} \"$STARDEWMAPI_NX_REPO_ROOT/scripts/docker\")"
     log "  docker run --rm --platform linux/amd64 -v \"$STARDEWMAPI_NX_REPO_ROOT:/repo:ro\" -v \"$WORKDIR:/workdir\" -e STARDEWMAPI_NX_WORKDIR=/workdir ${STARDEWMAPI_NX_TOOLCHAIN_IMAGE_DEFAULT} /bin/bash /repo/scripts/stage_aot.sh --workdir /workdir"
-    log "SDK download: curl -fsSL ${STARDEWMAPI_NX_MONO_NX_SDK_URL_DEFAULT} -o mono-nx-sdk-linux-x64.zip && echo \"${STARDEWMAPI_NX_MONO_NX_SDK_SHA256_DEFAULT}  mono-nx-sdk-linux-x64.zip\" | sha256sum -c -"
+    log "SDK zip (Release, SHA-256 ${STARDEWMAPI_NX_MONO_NX_SDK_SHA256_DEFAULT}): ${STARDEWMAPI_NX_MONO_NX_SDK_URL_DEFAULT} (${STARDEWMAPI_NX_MONO_NX_SDK_ZIP_DEFAULT})"
+    log "or extract it and pass --sdk <dir>: unzip ${STARDEWMAPI_NX_MONO_NX_SDK_ZIP_DEFAULT} -d <dir>"
     exit 3
 }
 
@@ -773,19 +784,24 @@ if [[ ! -d "$SDK_DIR" ]]; then
     missing_toolchain "mono-nx SDK directory not found: $SDK_DIR"
 fi
 
-# Locate the SDK components. The exact rel-3 layout is tried first; the find
-# fallbacks keep the script working if a SDK rebuild moves the output folders.
-ILLINK_DLL="$SDK_DIR/dotnet_runtime/artifacts/bin/Mono.Linker/Debug/net9.0/illink.dll"
+# Locate the SDK components. Configuration folder: Release (v9.0.23
+# Release+LLVM SDK, default when present) or Debug (legacy rel-3 SDK);
+# MONO_NX_CONFIG=Release|Debug overrides. The find fallbacks keep the script
+# working if a SDK rebuild moves the output folders.
+if ! SDK_CONFIG="$(mono_nx_sdk_config_for "$SDK_DIR")"; then
+    missing_toolchain "invalid MONO_NX_CONFIG='${MONO_NX_CONFIG:-}' for mono-nx SDK at $SDK_DIR (expected Release or Debug)"
+fi
+ILLINK_DLL="$SDK_DIR/dotnet_runtime/artifacts/bin/Mono.Linker/$SDK_CONFIG/net9.0/illink.dll"
 ILLINK_DESCRIPTORS="$SDK_DIR/dotnet_runtime/src/mono/System.Private.CoreLib/src/ILLink/ILLink.Descriptors.xml"
 ILLINK_LINK_ATTRIBUTES="$SDK_DIR/dotnet_runtime/src/mono/System.Private.CoreLib/src/ILLink/ILLink.LinkAttributes.xml"
-MONO_DLL_DIR="$SDK_DIR/dotnet_runtime/artifacts/bin/mono/libnx.arm64.Debug"
-RUNTIME_DLL_DIR="$SDK_DIR/dotnet_runtime/artifacts/bin/runtime/net9.0-libnx-Debug-arm64"
+MONO_DLL_DIR="$SDK_DIR/dotnet_runtime/artifacts/bin/mono/libnx.arm64.$SDK_CONFIG"
+RUNTIME_DLL_DIR="$SDK_DIR/dotnet_runtime/artifacts/bin/runtime/net9.0-libnx-$SDK_CONFIG-arm64"
 ICU_DATA="$SDK_DIR/icu/libnx/share/icu/77.1/icudt77l.dat"
 
 if [[ -n "${MONO_AOT_CROSS:-}" ]]; then
     : # explicit override (validated below)
 else
-    MONO_AOT_CROSS="$SDK_DIR/dotnet_runtime/artifacts/bin/mono/linux.x64.Debug/cross/linux-x64/libnx-arm64/mono-aot-cross"
+    MONO_AOT_CROSS="$SDK_DIR/dotnet_runtime/artifacts/bin/mono/linux.x64.$SDK_CONFIG/cross/linux-x64/libnx-arm64/mono-aot-cross"
     if [[ ! -f "$MONO_AOT_CROSS" ]]; then
         _found="$(find "$SDK_DIR" -maxdepth 9 -type f -name 'mono-aot-cross' 2>/dev/null | LC_ALL=C sort | head -n 1 || true)"
         if [[ -n "$_found" ]]; then
@@ -837,13 +853,15 @@ if [[ ! -x "$MONO_AOT_CROSS" ]]; then
 fi
 
 # --- Opt-in LLVM AOT compiler component (--llvm / AOT_LLVM=1) ---------------
-# The rel-3 SDK mono-aot-cross and target runtime have no LLVM code generator
-# (docs/research/mono-llvm-aot.md). LLVM mode uses a separate LLVM-enabled
-# mono-aot-cross + opt + llc + libc++ component (scripts/fetch_llvm_aot.sh
-# installs it under <workdir>/toolchain/llvm-aot-compiler by default). The
-# target runtime (rel-3 libmonosgen-2.0.a) already carries the LLVM runtime
-# helpers and needs no rebuild.
+# The Release mono-nx SDK bundles an LLVM-enabled mono-aot-cross + opt + llc +
+# libc++ directly in its cross-compiler directory (next to mono-aot-cross), so
+# --llvm works there without extra setup. The legacy rel-3 SDK mono-aot-cross
+# has no LLVM code generator: install the separate aot-compiler component with
+# scripts/fetch_llvm_aot.sh under <workdir>/toolchain/llvm-aot-compiler (or
+# /opt/llvm-aot-compiler) or pass --llvm-aot-dir. The target runtime carries the
+# LLVM runtime helpers in both SDKs and needs no rebuild for --llvm.
 LLVM_AOT_DIR="${LLVM_AOT_DIR:-}"
+LLVM_AOT_BUNDLED_IN_SDK=0
 LLVM_AOT_COMPILER_VERSION=""
 LLVM_AOT_LLVM_LINE=""
 LLVM_AOT_OPT_VERSION=""
@@ -862,9 +880,17 @@ if (( LLVM_AOT )); then
     elif [[ -n "${LLVM_AOT_DIR:-}" ]]; then
         : # env override (resolved below)
     else
-        LLVM_AOT_DIR="$(toolchain_dir_for "$WORKDIR")/llvm-aot-compiler"
-        if [[ ! -d "$LLVM_AOT_DIR" && -d /opt/llvm-aot-compiler ]]; then
-            LLVM_AOT_DIR="/opt/llvm-aot-compiler"
+        # 1) LLVM compiler bundled in the SDK next to mono-aot-cross (Release SDK).
+        _sdk_aot_dir="$(dirname "$MONO_AOT_CROSS")"
+        if [[ -f "$_sdk_aot_dir/opt" && -f "$_sdk_aot_dir/llc" && -f "$_sdk_aot_dir/libc++.so.1" && -f "$_sdk_aot_dir/libc++abi.so.1" ]]; then
+            LLVM_AOT_DIR="$_sdk_aot_dir"
+            LLVM_AOT_BUNDLED_IN_SDK=1
+        else
+            # 2) legacy rel-3 flow: separate aot-compiler component.
+            LLVM_AOT_DIR="$(toolchain_dir_for "$WORKDIR")/llvm-aot-compiler"
+            if [[ ! -d "$LLVM_AOT_DIR" && -d /opt/llvm-aot-compiler ]]; then
+                LLVM_AOT_DIR="/opt/llvm-aot-compiler"
+            fi
         fi
     fi
     LLVM_AOT_DIR="$(abspath "$LLVM_AOT_DIR")"
@@ -876,7 +902,8 @@ if (( LLVM_AOT )); then
     done
     if (( ${#_llvm_missing[@]} > 0 )); then
         error "LLVM AOT compiler component is missing or incomplete at $LLVM_AOT_DIR (missing: ${_llvm_missing[*]})"
-        log "Install it with: /repo/scripts/fetch_llvm_aot.sh --workdir $WORKDIR"
+        log "The Release mono-nx SDK (default image ${STARDEWMAPI_NX_TOOLCHAIN_IMAGE_DEFAULT}) bundles opt/llc/libc++ next to its LLVM-enabled mono-aot-cross; use it or pass --sdk."
+        log "For the legacy rel-3 Debug SDK install the component with: /repo/scripts/fetch_llvm_aot.sh --workdir $WORKDIR"
         log "  (downloads and SHA-256-verifies the pinned terrabuilder-nx toolchain bundle, extracts mono-aot-cross, opt, llc, libc++.so.1, libc++abi.so.1)"
         log "or pass --llvm-aot-dir PATH / set AOT_LLVM_DIR to an existing component directory; pass --no-llvm / AOT_LLVM=0 for standard AOT."
         exit 3
@@ -1543,11 +1570,12 @@ else
     log "AOT dedup: disabled"
 fi
 if (( LLVM_AOT )); then
-    log "LLVM AOT: enabled (compiler=$LLVM_AOT_DIR/mono-aot-cross; ${LLVM_AOT_COMPILER_VERSION:-?}; ${LLVM_AOT_LLVM_LINE:-LLVM: yes}; ${LLVM_AOT_LLC_VERSION:-?}; opt sha256 ${LLVM_AOT_OPT_SHA:0:12}, llc sha256 ${LLVM_AOT_LLC_SHA:0:12}, mono-aot-cross sha256 ${LLVM_AOT_COMPILER_SHA:0:12})"
+    log "LLVM AOT: enabled (compiler=$LLVM_AOT_DIR/mono-aot-cross$( (( LLVM_AOT_BUNDLED_IN_SDK )) && printf ' [bundled in SDK]' || true ); ${LLVM_AOT_COMPILER_VERSION:-?}; ${LLVM_AOT_LLVM_LINE:-LLVM: yes}; ${LLVM_AOT_LLC_VERSION:-?}; opt sha256 ${LLVM_AOT_OPT_SHA:0:12}, llc sha256 ${LLVM_AOT_LLC_SHA:0:12}, mono-aot-cross sha256 ${LLVM_AOT_COMPILER_SHA:0:12})"
     log "LLVM AOT invocation: mono-aot-cross --llvm ... --aot=<flags>,outfile=<obj>.pending,llvm-path=$LLVM_AOT_DIR/,llvm-outfile=<obj>-llvm.o.pending,temp-path=<aot>/tmp/llvm-<module>,tool-prefix=$AOT_TOOL_PREFIX"
 else
     log "LLVM AOT: disabled (standard Mono AOT backend; pass --llvm or AOT_LLVM=1 for LLVM AOT)"
 fi
+log "mono-nx SDK: $SDK_DIR ($SDK_CONFIG configuration)"
 log "BCL search paths: CoreLib=$MONO_DLL_DIR framework=$RUNTIME_DLL_DIR"
 
 # ILLink options:

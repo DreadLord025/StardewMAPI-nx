@@ -11,11 +11,11 @@ module AOT). Work was done on clones/branches only; the only file added to this 
 
 | Artifact | Location |
 | --- | --- |
-| Release SDK zip (119,094,436 B, 492 files) | `C:\Users\DreadLord\Downloads\Nintendo\mono-nx-sdk-release\mono-nx-sdk-linux-x64-release.zip` |
-| SHA-256 / per-file manifest | `…\mono-nx-sdk-release\SHA256SUMS`, `mono-nx-sdk-linux-x64-release.files.sha256` |
-| Evidence logs (build, probe, hello, NeXium, trials) | `…\mono-nx-sdk-release\evidence\` and scratch `C:\Users\DreadLord\AppData\Local\Temp\opencode\sdk-release\` |
-| Toolchain image with the SDK already installed | Docker tag `stardewmapi-nx-toolchain:20260219-rel3-sdk-v9023` (image ID `sha256:2c04e85b4041d601af580d740378991963ad7c59a0e6ce41172c63d226b38f1d`, 5.56 GB) |
-| Overlay Dockerfile for that image | `…\sdk-release\toolchain-ctx\Dockerfile.release-sdk` (plus the zip in the same dir) |
+| Release SDK zip (119,094,436 B, 492 files) | published: `https://github.com/DreadLord025/mono-nx/releases/download/sdk-release-v9023/mono-nx-sdk-linux-x64-release.zip`; local copies in scratch `…\Temp\opencode\sdk-release\out\mono-nx-sdk-linux-x64-release.zip` and `…\sdk-release\toolchain-ctx\` |
+| SHA-256 / per-file manifest | `SHA256SUMS`, `mono-nx-sdk-linux-x64-release.files.sha256` on the release page (local copy: `…\Temp\opencode\sdk-release\logs\` / `out\`); the former `…\Nintendo\mono-nx-sdk-release\` folder was removed after publishing |
+| Evidence logs (build, probe, hello, NeXium, trials) | scratch `C:\Users\DreadLord\AppData\Local\Temp\opencode\sdk-release\{logs,out,integration}\` |
+| Toolchain image with the SDK already installed | Docker tag `stardewmapi-nx-toolchain:20260219-rel3-sdk-v9023` (5.56 GB; rebuilt from `scripts/docker/Containerfile.release-sdk` by `scripts/docker/build_release_sdk_image.sh`; image ID recorded in §9.4) |
+| Overlay Dockerfile for that image | `scripts/docker/Containerfile.release-sdk` + `scripts/docker/build_release_sdk_image.sh` in the repo (originally prototyped in `…\sdk-release\toolchain-ctx\Dockerfile.release-sdk`) |
 | Rebased dotnet_runtime clone / branch / tag | `C:\Users\DreadLord\Downloads\Nintendo\dotnet_runtime-v9023`, branch `libnx-v9.0.23` @ `4ccf7cb0dec725094c2b55ea9300c075a4ec1867`, annotated tag `sdk-release-v9023` |
 | mono-nx fork (prototype) branch with the reproducible build scripts | `C:\Users\DreadLord\Downloads\Nintendo\mono-nx`, branch `foundation-proto` @ `1592bdd` (on top of `f85bda6`) |
 
@@ -191,7 +191,11 @@ No `Debug` configuration paths exist in the staged tree (only `System.Diagnostic
 
 ## 4. Integration
 
-### 4.1 Toolchain image (already built locally)
+> **Follow-up (implemented on branch `work/release-sdk-integration`):** the defaults and scripts below are now in
+> the main pipeline — see **§9** for the exact files, defaults, usage and validation evidence. The original
+> hand-over notes in §4.1–§4.2 are kept for history.
+
+### 4.1 Toolchain image (prototype overlay)
 
 `stardewmapi-nx-toolchain:20260219-rel3-sdk-v9023` = rel-3 image with `/opt/mono-nx-sdk` replaced by the Release SDK
 (see `…\sdk-release\toolchain-ctx\Dockerfile.release-sdk`, which verifies the zip SHA-256 and tests paths/exec bits).
@@ -382,5 +386,96 @@ rollback; gate the production switch on the 81-module build + one hardware run.
   `/scripts/probe_release.py`, `/scripts/verify_sdk.sh`, `gather_sdk.sh` (from mono-nx `foundation-proto` @ `1592bdd`).
 - Validate: `boot.ps1 -Nro <hello-release.nro> -Tag release-v9023`; `stage_aot.sh` command in §5.2;
   `/work/trial_mod.sh` with `MODE=rel3|release|release-llvm` and `MOD=<dll>`.
-- Scratch scripts/logs: `C:\Users\DreadLord\AppData\Local\Temp\opencode\sdk-release\{scripts,logs,out,hello-src,toolchain-ctx}`;
-  copy of key logs under `…\Nintendo\mono-nx-sdk-release\evidence\`.
+- Scratch scripts/logs: `C:\Users\DreadLord\AppData\Local\Temp\opencode\sdk-release\{scripts,logs,out,hello-src,toolchain-ctx,integration}`.
+
+---
+
+## 9. Integration into the main pipeline (follow-up, branch `work/release-sdk-integration`)
+
+The Release SDK is now the **default** of the stage scripts, the native launcher Makefile and the CLI/GUI; the
+legacy rel-3 Debug SDK stays supported by auto-detection.
+
+### 9.1 What changed (files)
+
+| File | Change |
+| --- | --- |
+| `scripts/common.sh` | `STARDEWMAPI_NX_TOOLCHAIN_IMAGE_DEFAULT` → `stardewmapi-nx-toolchain:20260219-rel3-sdk-v9023`; new `STARDEWMAPI_NX_TOOLCHAIN_BASE_IMAGE_DEFAULT` (`…:20260219-rel3`); `STARDEWMAPI_NX_MONO_NX_SDK_URL_DEFAULT` → `https://github.com/DreadLord025/mono-nx/releases/download/sdk-release-v9023/mono-nx-sdk-linux-x64-release.zip`, `…_SHA256_DEFAULT` → `e195962a…`, `…_ZIP_DEFAULT`; new helper `mono_nx_sdk_config_for <sdk>`: `MONO_NX_CONFIG=Release|Debug` override, else `Release` when the SDK has `runtime/net9.0-libnx-Release-arm64` + `mono/libnx.arm64.Release`, else `Debug` (`auto`/unset = detect) |
+| `scripts/stage_aot.sh` | SDK component paths resolve `$SDK_CONFIG` (Release by default, Debug for rel-3) with the old `find` fallbacks kept; `--llvm` prefers the **LLVM compiler bundled in the SDK** next to `mono-aot-cross` (opt/llc/libc++.so.1/libc++abi.so.1), then `<workdir>/toolchain/llvm-aot-compiler`, then `/opt/llvm-aot-compiler` (legacy rel-3 flow via `fetch_llvm_aot.sh`); explicit `--llvm-aot-dir`/`AOT_LLVM_DIR`/`LLVM_AOT_DIR` still win; logs `mono-nx SDK: <dir> (Release\|Debug configuration)` and `LLVM AOT: enabled (… [bundled in SDK] …)`; missing-toolchain hints now point at `scripts/docker/build_release_sdk_image.sh` and the published Release zip; usage/header updated (`MONO_NX_CONFIG`) |
+| `scripts/stage_link.sh` | Resolves `SDK_CONFIG` via `mono_nx_sdk_config_for`, passes `MONO_NX_CONFIG=$SDK_CONFIG` to the Makefile, logs `mono-nx SDK: <dir> (<cfg> configuration)`, records `"sdkConfig": "Release"` in `link-manifest.json`; usage/header/hints updated |
+| `src/native/Makefile` | `MONO_NX_CONFIG ?= auto` → `MONO_NX_SDK_CONFIG` (`Release` when `…/obj/mono/libnx.arm64.Release/out/lib/libmonosgen-2.0.a` exists, else `Debug`); `MONO_INC_DIR`, `NATIVE_LIB_DIR`, `MONO_LIB_DIR`, `ZLIB_LIB` use `$(MONO_NX_SDK_CONFIG)`; explicit `MONO_NX_CONFIG=Release\|Debug` from `stage_link.sh`/caller overrides |
+| `scripts/docker/Containerfile.release-sdk` (new) | `ARG BASE_IMAGE=stardewmapi-nx-toolchain:20260219-rel3` → `FROM ${BASE_IMAGE}`; `COPY mono-nx-sdk-linux-x64-release.zip`; verifies SHA-256 (`e195962a…`), replaces `/opt/mono-nx-sdk`, chmods `mono-aot-cross/opt/llc`, tests the Release layout, sets `ENV STARDEWMAPI_NX_TOOLCHAIN_IMAGE=stardewmapi-nx-toolchain:20260219-rel3-sdk-v9023` + labels |
+| `scripts/docker/build_release_sdk_image.sh` (new) | One-command builder: resolves the SDK zip (`--sdk-zip` → `MONO_NX_SDK_RELEASE_ZIP` → `<repo>/../mono-nx-sdk-release/<zip>` → download `--sdk-url`/`STARDEWMAPI_NX_MONO_NX_SDK_URL`/pinned URL into `~/.cache/stardewmapi-nx/downloads`), verifies SHA-256 (`--sha256`/`STARDEWMAPI_NX_MONO_NX_SDK_SHA256`), builds the base image when missing, skips if the target image exists (`--force` rebuilds), runs `docker build -f Containerfile.release-sdk` with the zip's directory as context, then verifies the image (`mono-aot-cross --version` → `9.0.23.0` + `LLVM: yes`, Release files present). `--image`, `--base-image`, `--download-dir`, `--no-build-base`, `--dry-run`, `-h` |
+| `scripts/docker/Containerfile.toolchain` | Header note: this is the **base** (legacy rel-3 Debug SDK) layer that `Containerfile.release-sdk` derives from; behaviour unchanged |
+| `src/StardewMAPI.Nx.Cli/BuildOrchestrator.cs`, `src/StardewMAPI.Nx.Gui.Core/GuiSettings.cs` | `DefaultDockerImage` → `stardewmapi-nx-toolchain:20260219-rel3-sdk-v9023` (CLI `--docker-image`, GUI settings defaults and `doctor` use it) |
+| `src/StardewMAPI.Nx.Cli/DoctorCommand.cs`, `HelpText.cs` | toolchain image list/help text → new tag; rebuild hint → `bash scripts/docker/build_release_sdk_image.sh` |
+| `native/hello/build.sh`, `native/xml-probe/build.sh`, `native/mgruntime/smoke/build_smoke.sh` | `MONO_NX_CONFIG` auto-detect (Release/Debug) for all SDK paths; image default → new tag (`mgruntime`/`monogame-compat` builder wrappers: image default → new tag) |
+| `scripts/stage_nsp.sh`, `scripts/build_hacbrewpack.sh`, `scripts/fetch_llvm_aot.sh` | comments/usage updated: new default tag; `fetch_llvm_aot.sh` documented as legacy rel-3 only (Release SDK bundles the LLVM compiler) |
+| `tests/native/aot_dedup_check.sh` | default image → new tag; LLVM checks (`--llvm --dry-run`, `--llvm --aot-dedup`) now run automatically when the image's SDK bundles the LLVM compiler (`[bundled in SDK]`), `/llvm` mount still supported for the legacy image |
+| `scripts/README.md`, `THIRD_PARTY_NOTICES.md`, this document | defaults/usage/pins updated; LLVM 19.1 notice + fork pins + SDK provenance added (upstream `v9.0.23`, terrabuilder-nx runtime-fix commits, `DreadLord025/mono-nx` `foundation-proto` @ `1592bdd`, NuGet LLVM `19.1.0-alpha.1.26505.5`, ICU) |
+
+Root `README*.md` and `native/*/README.md` were not touched (README docs agent / out of scope); they still mention
+the old rel-3 image tag in historical examples.
+
+### 9.2 Usage
+
+```sh
+# Image (once, or after changing the SDK zip):
+bash scripts/docker/build_release_sdk_image.sh            # downloads the pinned zip if no local copy;
+                                                          # --sdk-zip PATH for an offline copy, --force to rebuild
+# SDK opt-out / override:
+MONO_NX_SDK=/path/to/extracted/sdk  bash scripts/stage_aot.sh ...   # Release or Debug (rel-3) auto-detected
+MONO_NX_CONFIG=Debug                bash scripts/stage_aot.sh ...   # force the legacy layout
+
+# AOT / link in the default image (unchanged invocations):
+docker run --rm --platform linux/amd64 -v "$PWD:/repo:ro" -v "$WORKDIR:/workdir" \
+  -e STARDEWMAPI_NX_WORKDIR=/workdir stardewmapi-nx-toolchain:20260219-rel3-sdk-v9023 \
+  /bin/bash /repo/scripts/stage_aot.sh --workdir /workdir [--llvm] [--aot-dedup]
+# LLVM is now zero-setup: `--llvm` uses /opt/mono-nx-sdk/.../linux.x64.Release/cross/linux-x64/libnx-arm64
+# (mono-aot-cross + opt + llc + libc++*.so); no fetch_llvm_aot.sh needed.
+```
+
+### 9.3 Validation (all in the new image, no full game build)
+
+- **`tests/native/aot_dedup_check.sh`** (fixture hello.dll + DedupLib.dll, 11 trimmed DLLs), default image →
+  **PASS** (`…\sdk-release\integration\aot-check.log`):
+  - std/nodebug `.text` 18,059,072 B, `.rodata` 4,466,624 B; debug flags `.text` 18,059,072 B, `.rodata` 6,568,264 B (−32 % rodata with nodebug); dedup+nodebug `.text` **15,102,544 B**;
+  - `LLVM AOT compiler: SDK-bundled /opt/mono-nx-sdk/…/linux.x64.Release/cross/linux-x64/libnx-arm64`; `--llvm --dry-run` **PASS**;
+  - `--llvm --aot-dedup`: `.text` **13,640,352 B** (main 8,324,664 + LLVM 5,315,688), 12 main + 12 sidecars incl. `aot-instances.dll[-llvm].o` **PASS**.
+- **`stage_aot.sh --dry-run` combos** in the new image (fixture inputs, `--no-bcl-patch`): std, `--llvm`, `--aot-dedup`, `--llvm --aot-dedup` all rc=0; every log shows `mono-nx SDK: /opt/mono-nx-sdk (Release configuration)`, Release CoreLib/framework paths, and for LLVM `LLVM AOT: enabled (compiler=…/linux.x64.Release/cross/linux-x64/libnx-arm64/mono-aot-cross [bundled in SDK]; Mono JIT compiler version 9.0.23.0 …)` (`…\integration\dry-combos.log`).
+- **stage_link + NeXium** for the same fixture workdirs (new image, `src/native` Makefile with `MONO_NX_CONFIG=Release`; logs `…\integration\link-fixtures.log`): all three link rc=0, `link-manifest.json` has `"sdkConfig": "Release"`:
+
+  | Combo | AOT objects | NRO bytes | ELF bytes | NeXium managed output | Exit |
+  | --- | ---: | ---: | ---: | --- | --- |
+  | std (nodebug) | 11 | 62,414,236 | 78,415,848 | `joined=1=one\|2=two stack=InvalidOperationException:boom\|… DEDUP_HELLO_OK checksum=5410` | clean (`svcExitProcess`, `Emulation complete`) |
+  | `--aot-dedup` | 12 (incl. `aot-instances.dll.o`) | 58,273,180 | 73,882,152 | identical | clean |
+  | `--llvm --aot-dedup` | 12 main + 12 LLVM sidecars | 56,343,964 | 75,107,816 | identical | clean |
+
+  Boot logs: `…\integration\nexium\boot\{nexium,launcher}-work-{base,dedup,both}.log`.
+- **`native/hello/build.sh`** in the new image (Release auto-detected, unchanged flags): rc=0, 7 trimmed DLLs, `out/hello.nro` **55,476,228 B**; NeXium boot prints `HELLO_AOT_NX_MARKER`, `Are we on switch? True`, **`Runtime: 9.0.23`**, `Sum of squares 1..10 = 385`, `managed Main returned`, `Terminating application` (`…\integration\hello-build.log`, `…\integration\nexium\boot\hello-pipeline-*.log`; the post-exit NeXium spin is the known `exit_process_on_end=true` applet-exit behaviour also seen on rel-3).
+- **Legacy rel-3 Debug image** with the updated scripts: std and `--aot-dedup` dry-runs rc=0 and logs `Debug configuration` + Debug paths; `--llvm` without a component exits 3 with the explanatory hint (the Release SDK bundles the compiler) — backward compatible.
+- **.NET**: `dotnet build StardewMAPI-nx.sln -c Release` → **0 warnings, 0 errors** (worktree with `external/Switch-Smapi` submodule initialized); `tests\StardewMAPI.Nx.Cli.Tests` **117/117 passed**; `tests\StardewMAPI.Nx.Gui.Core.Tests` **180/180 passed** (`…\integration\solution-build.log`, `test-*.log`).
+- **Image build script**: `scripts/docker/build_release_sdk_image.sh --force` (no local zip) downloaded the published release asset `…/DreadLord025/mono-nx/releases/download/sdk-release-v9023/mono-nx-sdk-linux-x64-release.zip`, verified SHA-256 `e195962a…`, built and verified the image: `Mono JIT compiler version 9.0.23.0`, `LLVM: yes(1900)`, `Release SDK layout OK` → rc=0 (`…\integration\image-build-download.log`). Current image ID `sha256:a43069148cb9d91c7c53b188accc757915368ec8067f47f9c2c72a9fd203160f` (5.56 GB).
+
+### 9.4 Remaining risks / follow-ups
+
+- **Full 81-module Release/LLVM/dedup build + hardware run still pending** (coordinator): only the fixture and
+  hello NROs were built here. Expect changes vs rel-3 in trimmed sets/method counts (Release CoreLib trims
+  differently), in the BCL-patched `System.Private.Xml.dll` path (patch applied/restored cleanly on the Release DLL
+  in the earlier smoke) and in mod-build extras; measure `.text`/CALL26/NRO and run one hardware pass.
+- **Release ILLink**: stage_aot still passes `--disable-opt ipconstprop` on extra/mod runs (a workaround for the
+  Debug ILLink 9.0.0 assert); harmless with the Release ILLink but worth re-evaluating during the full mods build.
+- **Layout detection** relies on `artifacts/bin/runtime/net9.0-libnx-Release-arm64` + `mono/libnx.arm64.Release`
+  (common.sh), `obj/mono/libnx.arm64.Release/out/lib/libmonosgen-2.0.a` (Makefile `auto`) and `$MONO_NX_CONFIG` to
+  force Debug; a mixed SDK tree containing both configs defaults to Release.
+- **Root READMEs / native READMEs** still show the rel-3 tag in examples (docs agent); `docs/research/*` historical
+  logs also keep the old tag.
+- **`native/hello` with `--llvm`** is not added to its build.sh (LLVM is covered through `stage_aot.sh`/`stage_link.sh`
+  fixtures); `native/mgruntime` cached artifacts were not rebuilt against the Release SDK (the image change only
+  affects freshly built native libs; the smoke path auto-detects the config).
+- **SDK zip hosting** depends on the `DreadLord025/mono-nx` `sdk-release-v9023` release staying available (URL is
+  configurable via `STARDEWMAPI_NX_MONO_NX_SDK_URL` / `--sdk-url`; SHA-256 is pinned in `common.sh` and the Containerfile;
+  the former `…\Nintendo\mono-nx-sdk-release\` local folder was removed after publishing, scratch copies remain in
+  `…\Temp\opencode\sdk-release\out\` and the Docker image).
+- Image ID changes on rebuild (timestamps in layers); the tag is the stable reference. The base rel-3 image
+  (`stardewmapi-nx-toolchain:20260219-rel3`, 4.83 GB) must exist or be buildable from `scripts/docker/Containerfile.toolchain`
+  when the Release image is rebuilt (the script builds it automatically if missing and Docker has network access).

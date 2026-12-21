@@ -2,6 +2,13 @@
 # fetch_llvm_aot.sh - fetch and verify the pinned LLVM-enabled Mono AOT compiler
 # component (mono-aot-cross + opt + llc + libc++ runtime) for opt-in LLVM AOT.
 #
+# NOTE: the default Release mono-nx SDK (stardewmapi-nx-toolchain:20260219-rel3-sdk-v9023 /
+# mono-nx-sdk-linux-x64-release.zip, docs/research/mono-sdk-release.md) already bundles an
+# LLVM 19-enabled mono-aot-cross with opt/llc/libc++.so.1/libc++abi.so.1 in its
+# cross-compiler directory, and `stage_aot.sh --llvm` uses that bundled compiler
+# automatically. This script is only needed for the legacy rel-3 Debug SDK
+# (stardewmapi-nx-toolchain:20260219-rel3), whose mono-aot-cross has no LLVM backend.
+#
 # The component is extracted from the terrabuilder-nx prebuilt toolchain bundle
 # (toolchain-2026-11-01): only toolchain/aot-compiler/* and toolchain/notices/*
 # are unpacked (the rest of the 1.5 GB toolchain is not). Every extracted file
@@ -25,9 +32,9 @@
 #   /repo/scripts/fetch_llvm_aot.sh --workdir /workdir
 #   /repo/scripts/fetch_llvm_aot.sh --workdir /workdir --archive /path/to/terrabuilder-toolchain-2026-11-01.tar.xz
 #
-# Its output directory is what `scripts/stage_aot.sh --llvm` uses by default
-# (<workdir>/toolchain/llvm-aot-compiler); override with --llvm-aot-dir PATH or
-# AOT_LLVM_DIR/LLVM_AOT_DIR.
+# Its output directory is what `scripts/stage_aot.sh --llvm` uses by default for
+# the legacy rel-3 Debug SDK (the Release SDK prefers its own bundled LLVM
+# compiler); override with --llvm-aot-dir PATH or AOT_LLVM_DIR/LLVM_AOT_DIR.
 
 set -euo pipefail
 

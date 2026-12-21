@@ -48,7 +48,7 @@ Options:
                         downloading the pinned tarball (offline builds)
   --force               Rebuild even if --out already exists
   --toolchain-image IMG Docker image used when re-executing on a host without
-                        devkitPro (default: stardewmapi-nx-toolchain:20260219-rel3
+                        devkitPro (default: stardewmapi-nx-toolchain:20260219-rel3-sdk-v9023
                         or $STARDEWMAPI_NX_TOOLCHAIN_IMAGE)
   --no-docker           Build with the local gcc/make/curl instead of
                         re-executing in the toolchain image
