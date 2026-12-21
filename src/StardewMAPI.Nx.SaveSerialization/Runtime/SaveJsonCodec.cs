@@ -63,11 +63,83 @@ namespace StardewMAPI.Nx.SaveSerialization
 
                 var reader = new JsonIn(payload, 0, payload.Length);
                 StardewValley.SaveGame? save = Generated.SaveJsonGenerated.Read(reader);
+                ResetCachedDisplayNames(save);
                 return save ?? throw new SaveJsonFormatException("Save JSON has no root object.");
             }
 
             // Legacy path: plain XML or already-inflated zlib XML (vanilla reader, unchanged).
-            return StardewValley.SaveSerialization.SaveSerializer.Deserialize<StardewValley.SaveGame>(new MemoryStream(data, writable: false));
+            StardewValley.SaveGame legacy = StardewValley.SaveSerialization.SaveSerializer.Deserialize<StardewValley.SaveGame>(new MemoryStream(data, writable: false));
+            ResetCachedDisplayNames(legacy);
+            return legacy;
+        }
+
+        /// <summary>
+        /// Resets the cached <c>Character.displayName</c> of every loaded character (farmer, farmhands, location NPCs,
+        /// pets, horses, children and farm animals) so the next read recomputes it from <c>name.Value</c> via the
+        /// virtual <c>translateName()</c>.
+        /// Both readers replace the readonly <c>NetString name</c> field with a fresh instance (XmlSerializer treats
+        /// <c>NetString</c> as a collection and materializes a new one; the generated JSON reader creates new
+        /// wrappers), so the <c>name.fieldChangeVisibleEvent</c> handler that calls <c>resetCachedDisplayName()</c>
+        /// (<c>Pet.initNetFields</c>) never fires. Characters whose constructors pre-set the cache (e.g. the
+        /// parameterless <c>Pet()</c> ctor runs <c>displayName = name.Value</c> while <c>name</c> is the default
+        /// <c>"Dog"</c>, and <c>Pet/Horse/Child.reloadData()</c> are empty so nothing clears it later) would otherwise
+        /// keep the stale constructor name ("Dog") even though <c>name</c>/<c>petType</c> loaded correctly.
+        /// </summary>
+        private static void ResetCachedDisplayNames(StardewValley.SaveGame? save)
+        {
+            if (save is null)
+            {
+                return;
+            }
+
+            ResetCharacterDisplayName(save.player);
+            if (save.farmhands is not null)
+            {
+                foreach (StardewValley.Farmer farmer in save.farmhands)
+                {
+                    ResetCharacterDisplayName(farmer);
+                }
+            }
+
+            if (save.locations is null)
+            {
+                return;
+            }
+
+            foreach (StardewValley.GameLocation? location in save.locations)
+            {
+                if (location is null)
+                {
+                    continue;
+                }
+
+                if (location.characters is not null)
+                {
+                    foreach (StardewValley.NPC npc in location.characters)
+                    {
+                        ResetCharacterDisplayName(npc);
+                    }
+                }
+
+                if (location.animals is not null)
+                {
+                    foreach (var batch in location.animals)
+                    {
+                        foreach (var pair in batch)
+                        {
+                            ResetCharacterDisplayName(pair.Value);
+                        }
+                    }
+                }
+            }
+        }
+
+        private static void ResetCharacterDisplayName(StardewValley.Character? character)
+        {
+            if (character is not null)
+            {
+                character.displayName = null!;
+            }
         }
 
         /// <summary>Reads the whole stream and deserializes it (JSON container or legacy XML/zlib).</summary>

@@ -271,6 +271,16 @@ internal sealed class SaveTimingPass : IOptInPatchPass
         AddVoidMethodBoundary(commits, loadDataToFarmer, "load.farmer.begin", "load.farmer.end", "SaveGame.loadDataToFarmer");
         AddVoidMethodBoundary(commits, loadDataToLocations, "load.locations.begin", "load.locations.end", "SaveGame.loadDataToLocations");
 
+        // Finer sub-phase marks inside the two multi-second load phases (Game1.loadForNewGame ~3 s and
+        // SaveGame.loadDataToLocations ~5 s on Switch) so the launcher log shows where that time goes
+        // (AddLocations builds every map/location, WarpPathfindingCache.PopulateCache, seasonal graphics,
+        // MigrateLostVillagers, and the final Utility.ForEachLocation character pass).
+        TryAddCallBoundary(commits, loadForNewGame, "AddLocations", null, "load.newgame.addlocations.begin", "load.newgame.addlocations.end", "Game1.loadForNewGame AddLocations");
+        TryAddCallBoundary(commits, loadForNewGame, "PopulateCache", "StardewValley.Pathfinding.WarpPathfindingCache", "load.newgame.pathcache.begin", "load.newgame.pathcache.end", "Game1.loadForNewGame WarpPathfindingCache.PopulateCache");
+        TryAddCallBoundary(commits, loadForNewGame, "setGraphicsForSeason", null, "load.newgame.season_graphics.begin", "load.newgame.season_graphics.end", "Game1.loadForNewGame setGraphicsForSeason");
+        TryAddCallBoundary(commits, loadDataToLocations, "MigrateLostVillagers", null, "load.locations.migrate.begin", "load.locations.migrate.end", "SaveGame.loadDataToLocations MigrateLostVillagers");
+        TryAddCallBoundary(commits, loadDataToLocations, "ForEachLocation", "StardewValley.Utility", "load.locations.characters.begin", "load.locations.characters.end", "SaveGame.loadDataToLocations final character pass");
+
         // All targets validated: add the helper type and commit the edits.
         var refs = new TimingReferences(module);
         MethodDefinition mark = EnsureMarkHelper(module, refs);
@@ -292,7 +302,7 @@ internal sealed class SaveTimingPass : IOptInPatchPass
         execution.AddDetail(
             "Log lines (stdout -> launcher.log): 'save-timing: <label> t=<ms>ms' where t is Stopwatch.GetTimestamp() scaled to milliseconds since boot. "
             + "Save: save.main.xml.begin/end, save.main.write.begin/end, save.info.xml.begin/end, save.rename.end. "
-            + "Load: load.begin, load.task.begin/end, load.file.read.begin/end, load.xml.deserialize.begin/end, load.newgame.begin/end, load.farmer.begin/end, load.locations.begin/end, load.done, load.menu.info.begin/end. "
+            + "Load: load.begin, load.task.begin/end, load.file.read.begin/end, load.xml.deserialize.begin/end, load.newgame.begin/end (sub-phases load.newgame.addlocations.*, load.newgame.pathcache.*, load.newgame.season_graphics.*), load.farmer.begin/end, load.locations.begin/end (sub-phases load.locations.migrate.*, load.locations.characters.*), load.done, load.menu.info.begin/end. "
             + "Compare consecutive t values (later minus earlier) to get each phase duration.");
         return execution.Applied(
             $"Added diagnostic save/load phase timing: '{HelperTypeName}.{MarkMethodName}(string)' prints 'save-timing: <label> t=<ms>ms' to stdout at the boundaries of SaveGame save/load, file read, XML (de)serialization and the load phases. Diagnostic build only.");
@@ -378,6 +388,35 @@ internal sealed class SaveTimingPass : IOptInPatchPass
                 editor.Method.Body.MaxStackSize = 4;
             }
         });
+    }
+
+    private static bool TryAddCallBoundary(List<(MethodDefinition Method, IReadOnlyList<MarkPoint> Points, string Edit)> commits, MethodDefinition method, string calleeName, string? calleeDeclaringType, string beginLabel, string endLabel, string name)
+    {
+        Instruction? call = null;
+        foreach (Instruction instruction in method.Body.Instructions)
+        {
+            if (instruction.OpCode.Code is Code.Call or Code.Callvirt
+                && instruction.Operand is MethodReference called
+                && called.Name == calleeName
+                && (calleeDeclaringType is null || called.DeclaringType.FullName == calleeDeclaringType))
+            {
+                call = instruction;
+                break;
+            }
+        }
+
+        if (call is null)
+        {
+            return false;
+        }
+
+        commits.Add((method,
+            [
+                new MarkPoint(call, Before: true, Retarget: false, beginLabel),
+                new MarkPoint(call, Before: false, Retarget: false, endLabel),
+            ],
+            $"log {name} start/end timestamps"));
+        return true;
     }
 
     private static void AddVoidMethodBoundary(List<(MethodDefinition Method, IReadOnlyList<MarkPoint> Points, string Edit)> commits, MethodDefinition method, string beginLabel, string endLabel, string name)

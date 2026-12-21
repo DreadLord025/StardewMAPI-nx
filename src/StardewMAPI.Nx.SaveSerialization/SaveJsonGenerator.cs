@@ -750,6 +750,8 @@ internal sealed class Emitter
     private readonly HashSet<string> _emitted = new(StringComparer.Ordinal);
     private readonly List<TypeModel> _models = new();
     private readonly Dictionary<string, List<TypeDefinition>> _derivedCache = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (string Cs, TypeReference Type)> _enumHelpers = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, int> _hashCache = new(StringComparer.Ordinal);
     private int _indent;
     public int StructCount { get; private set; }
     public int MemberCount { get; private set; }
@@ -820,6 +822,7 @@ internal sealed class Emitter
             }
         }
 
+        EmitEnumHelpers();
         EmitDynamicHelpers();
         _indent--;
         Line("}");
@@ -1000,25 +1003,19 @@ internal sealed class Emitter
         Line($"private static {retCs} R_{model.Key}(global::{_options.Namespace}.JsonIn r)");
         Line("{");
         _indent++;
-        Line("string? __t = r.BeginTypedObj();");
-        Line("switch (__t)");
-        Line("{");
-        _indent++;
+        Line("int __t = r.BeginTypedObj();");
+        Line("if (__t == -1) return default;");
+        var abstractTargets = new List<TypeModel>();
         foreach (string derivedFull in model.DerivedFullNames)
         {
             TypeReference? dref = _scanner.FindType(derivedFull);
             if (dref is null) continue;
-            TypeModel dm = _scanner.StructModels[ScanFullNameOf(dref)];
-            Line($"case {Literal(dm.FullName)}: return R_{dm.Key}_B(r);");
+            abstractTargets.Add(_scanner.StructModels[ScanFullNameOf(dref)]);
         }
 
-        Line("default:");
-        _indent++;
+        EmitTypeHashSwitch(abstractTargets);
         Line("r.SkipObjectBody();");
         Line("return default;");
-        _indent--;
-        _indent--;
-        Line("}");
         _indent--;
         Line("}");
         Line();
@@ -1090,31 +1087,26 @@ internal sealed class Emitter
         Line($"private static {retCs} R_{model.Key}(global::{_options.Namespace}.JsonIn r)");
         Line("{");
         _indent++;
-        Line("string? __t = r.BeginTypedObj();");
+        Line("int __t = r.BeginTypedObj();");
         if (!model.IsValueType && model.DerivedFullNames.Count > 0)
         {
-            Line("switch (__t)");
-            Line("{");
-            _indent++;
+            Line("if (__t == -1) return default;");
+            var dispatchTargets = new List<TypeModel>();
             foreach (string derivedFull in model.DerivedFullNames)
             {
                 TypeReference? dref = _scanner.FindType(derivedFull);
                 if (dref is null) continue;
-                TypeModel dm = _scanner.StructModels[ScanFullNameOf(dref)];
-                Line($"case {Literal(dm.FullName)}: return R_{dm.Key}_B(r);");
+                dispatchTargets.Add(_scanner.StructModels[ScanFullNameOf(dref)]);
             }
 
-            Line($"case {Literal(model.FullName)}: return R_{model.Key}_B(r);");
-            Line("default:");
-            _indent++;
+            dispatchTargets.Add(model);
+            EmitTypeHashSwitch(dispatchTargets);
             Line("r.SkipObjectBody();");
             Line("return default;");
-            _indent--;
-            _indent--;
-            Line("}");
         }
         else
         {
+            if (!model.IsValueType) Line("if (__t == -1) return default;");
             Line($"return R_{model.Key}_B(r);");
         }
 
@@ -1150,18 +1142,44 @@ internal sealed class Emitter
             }
         }
 
-        Line("string? __k;");
-        Line("while ((__k = r.NextKey()) != null)");
-        Line("{");
-        _indent++;
-        Line("switch (__k)");
-        Line("{");
-        _indent++;
+        var keyGroups = new Dictionary<int, List<MemberModel>>();
         foreach (MemberModel m in model.Members)
         {
-            Line($"case {Literal(m.Name)}:");
+            int mh = NameHash(m.Name);
+            if (!keyGroups.TryGetValue(mh, out List<MemberModel>? kmembers)) keyGroups[mh] = kmembers = new List<MemberModel>();
+            kmembers.Add(m);
+        }
+
+        Line("int __h;");
+        Line("while ((__h = r.NextKeyHash()) != 0)");
+        Line("{");
+        _indent++;
+        Line("switch (__h)");
+        Line("{");
+        _indent++;
+        foreach (var pair in keyGroups.OrderBy(static p => p.Key))
+        {
+            Line($"case {pair.Key}:");
             _indent++;
-            ReadMemberInto(m, "o." + m.Name, model.FullName);
+            List<MemberModel> group = pair.Value;
+            for (int gi = 0; gi < group.Count; gi++)
+            {
+                MemberModel m = group[gi];
+                string cond = $"r.KeyIs({U8Literal(m.Name)})";
+                Line(gi == 0 ? $"if ({cond})" : $"else if ({cond})");
+                Line("{");
+                _indent++;
+                ReadMemberInto(m, "o." + m.Name, model.FullName);
+                _indent--;
+                Line("}");
+            }
+
+            Line("else");
+            Line("{");
+            _indent++;
+            Line("r.SkipValue();");
+            _indent--;
+            Line("}");
             Line("break;");
             _indent--;
         }
@@ -1200,7 +1218,7 @@ internal sealed class Emitter
             case JsonKind.Guid: Line($"w.Guid({expr});"); break;
             case JsonKind.TimeSpan: Line($"w.Str(({expr}).ToString(null, global::System.Globalization.CultureInfo.InvariantCulture));"); break;
             case JsonKind.DateTime: Line($"w.Str(({expr}).ToString(\"O\", global::System.Globalization.CultureInfo.InvariantCulture));"); break;
-            case JsonKind.Enum: Line($"w.Str(({expr}).ToString());"); break;
+            case JsonKind.Enum: Line($"w.Int64((long)({expr}));"); break;
             case JsonKind.Nullable:
                 Line($"var __nv_{NextId()} = {expr};");
                 {
@@ -1698,6 +1716,118 @@ internal sealed class Emitter
         }
     }
 
+    private static int Fnv1a(string text)
+    {
+        uint h = 2166136261u;
+        foreach (byte b in Encoding.UTF8.GetBytes(text)) h = unchecked((h ^ b) * 16777619u);
+        int r = unchecked((int)h);
+        return r == 0 ? 1 : r;
+    }
+
+    private int NameHash(string text)
+    {
+        if (!_hashCache.TryGetValue(text, out int h))
+        {
+            h = Fnv1a(text);
+            _hashCache[text] = h;
+        }
+
+        return h;
+    }
+
+    private static string U8Literal(string value) => Literal(value) + "u8";
+
+    private string EnumHelper(KindInfo k)
+    {
+        string cs = k.CsType;
+        string sanitized = cs.Replace("global::", string.Empty);
+        var sb = new StringBuilder(sanitized.Length);
+        foreach (char ch in sanitized) sb.Append(char.IsLetterOrDigit(ch) ? ch : '_');
+        string name = "ReadEnum_" + sb;
+        if (!_enumHelpers.ContainsKey(name)) _enumHelpers[name] = (cs, k.Type);
+        return name + "(r)";
+    }
+
+    private static string EscapeIdent(string name) => name switch
+    {
+        "abstract" or "as" or "base" or "bool" or "break" or "byte" or "case" or "catch" or "char" or "checked" or "class" or "const" or "continue" or "decimal" or "default" or "delegate" or "do" or "double" or "else" or "enum" or "event" or "explicit" or "extern" or "false" or "finally" or "fixed" or "float" or "for" or "foreach" or "goto" or "if" or "implicit" or "in" or "int" or "interface" or "internal" or "is" or "lock" or "long" or "namespace" or "new" or "null" or "object" or "operator" or "out" or "override" or "params" or "private" or "protected" or "public" or "readonly" or "ref" or "return" or "sbyte" or "sealed" or "short" or "sizeof" or "stackalloc" or "static" or "string" or "struct" or "switch" or "this" or "throw" or "true" or "try" or "typeof" or "uint" or "ulong" or "unchecked" or "unsafe" or "ushort" or "using" or "virtual" or "void" or "volatile" or "while" => "@" + name,
+        _ => name,
+    };
+
+    private void EmitEnumHelpers()
+    {
+        foreach (var pair in _enumHelpers.OrderBy(static p => p.Key, StringComparer.Ordinal))
+        {
+            string name = pair.Key;
+            string cs = pair.Value.Cs;
+            TypeDefinition? def = _scanner.ResolveDef(pair.Value.Type);
+            Line($"private static {cs} {name}(global::{_options.Namespace}.JsonIn r)");
+            Line("{");
+            _indent++;
+            Line("if (r.PeekKind() == '\"')");
+            Line("{");
+            _indent++;
+            Line("string? __n = r.ReadString();");
+            if (def is not null && def.IsEnum)
+            {
+                Line("switch (__n)");
+                Line("{");
+                _indent++;
+                var seenNames = new HashSet<string>(StringComparer.Ordinal);
+                foreach (FieldDefinition f in def.Fields)
+                {
+                    if (!f.IsStatic || !f.HasConstant || !seenNames.Add(f.Name)) continue;
+                    Line($"case {Literal(f.Name)}: return {cs}.{EscapeIdent(f.Name)};");
+                }
+
+                _indent--;
+                Line("}");
+            }
+
+            Line($"return ({cs})global::System.Enum.Parse(typeof({cs}), __n!, true);");
+            _indent--;
+            Line("}");
+            Line($"return ({cs})r.ReadInt64();");
+            _indent--;
+            Line("}");
+            Line();
+        }
+    }
+
+    private void EmitTypeHashSwitch(IEnumerable<TypeModel> targets)
+    {
+        var groups = new Dictionary<int, List<TypeModel>>();
+        foreach (TypeModel dm in targets)
+        {
+            int h = NameHash(dm.FullName);
+            if (!groups.TryGetValue(h, out List<TypeModel>? list)) groups[h] = list = new List<TypeModel>();
+            list.Add(dm);
+        }
+
+        Line("switch (__t)");
+        Line("{");
+        _indent++;
+        foreach (var pair in groups.OrderBy(static p => p.Key))
+        {
+            Line($"case {pair.Key}:");
+            _indent++;
+            foreach (TypeModel dm in pair.Value)
+            {
+                Line($"if (r.TypeIs({U8Literal(dm.FullName)})) return R_{dm.Key}_B(r);");
+            }
+
+            Line("break;");
+            _indent--;
+        }
+
+        Line("default:");
+        _indent++;
+        Line("break;");
+        _indent--;
+        _indent--;
+        Line("}");
+    }
+
     private void EmitDynamicHelpers()
     {
         Line("private static void W_Dyn(global::" + _options.Namespace + ".JsonOut w, object? o)");
@@ -1736,19 +1866,11 @@ internal sealed class Emitter
         Line("if (__k == '{')");
         Line("{");
         _indent++;
-        Line("string? __t = r.BeginTypedObj();");
-        Line("switch (__t)");
-        Line("{");
-        _indent++;
-        foreach (TypeModel model in _models)
-        {
-            if (model.IsAbstract) continue;
-            Line($"case {Literal(model.FullName)}: return R_{model.Key}_B(r);");
-        }
-
-        Line("default: r.SkipObjectBody(); return null;");
-        _indent--;
-        Line("}");
+        Line("int __t = r.BeginTypedObj();");
+        Line("if (__t == -1) return null;");
+        EmitTypeHashSwitch(_models.Where(static m => !m.IsAbstract));
+        Line("r.SkipObjectBody();");
+        Line("return null;");
         _indent--;
         Line("}");
         Line("return r.ReadDynamicNumber();");
@@ -1924,7 +2046,7 @@ internal sealed class Emitter
             case JsonKind.Guid: return "r.ReadGuid()";
             case JsonKind.TimeSpan: return "global::System.TimeSpan.Parse(r.ReadString(), global::System.Globalization.CultureInfo.InvariantCulture)";
             case JsonKind.DateTime: return "global::System.DateTime.Parse(r.ReadString(), global::System.Globalization.CultureInfo.InvariantCulture, global::System.Globalization.DateTimeStyles.RoundtripKind)";
-            case JsonKind.Enum: return $"(({k.CsType})global::System.Enum.Parse(typeof({k.CsType}), r.ReadString(), true))";
+            case JsonKind.Enum: return EnumHelper(k);
             case JsonKind.Nullable: return $"r.TryNull() ? ({k.CsType})null : ({k.CsType}){ReadExpr(k.Inner!)}";
             case JsonKind.Struct:
                 {

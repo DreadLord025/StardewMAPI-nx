@@ -206,3 +206,126 @@ smaller; JSON raw is ~0.97× XML raw (all `$type` tags and all derived-type/obso
   `--json-saves --save-timing` (see §3 step 4); (4) optionally wire `stardewmapi-nx-save-json` + `--json-saves` into
   `BuildOrchestrator`; (5) tune JSON reader (span key matching, pre-sized buffers, fewer string allocations) and
   optionally reader-side parallelism if needed; (6) `SaveGameInfo` JSON if its 0.6 s save/load-menu XML time matters.
+## 8. Hardware results (JSON build `e152df40...`) and follow-up fixes (`work/json-fixes`)
+
+### 8.1 Real Switch V2 timings (launcher log `json-hw1\launcher-20261222-002712.log`)
+
+| phase | official XML build (before) | JSON build (`SJ01` + zlib) |
+|---|---:|---:|
+| file read (`load.file.read`) | 0.12 s | 0.05-0.13 s |
+| deserialize (`load.xml.deserialize` = JSON+zlib codec, reload) | 12.0-13.5 s | **5.8 s** (first/cold load 7.0 s) |
+| `load.newgame` (`Game1.loadForNewGame`) | 4.6-8.6 s | **3.1 s** (first load 6.7 s) |
+| `load.locations` (`SaveGame.loadDataToLocations`) | 9.1-10.3 s | **4.9 s** (first load 5.8 s) |
+| save main (`save.main.xml` = JSON serialize+zlib, 105 KB) | 5.13 s | **0.93 s** |
+| save write (`save.main.write`) | 0.68 s (zlib+write) | 0.008 s (write only; compression is inside `SaveJsonCodec.Write`) |
+| `SaveGameInfo` XML save | 0.60 s | 0.19 s |
+| total load, reload | ~27 s | **~14.2 s** |
+| total load, first | ~34 s | **~20.2 s** |
+
+AOT cost of the baseline `SaveSerialization.dll` (1,297,920 B IL): 13,133 methods / 7,059,424 B `.text` (82 modules;
+total `.text` 102.4 MB, CALL26 headroom ~20.8 MiB).
+
+### 8.2 Pet name bug ("Dog" instead of the saved pet name) - root cause and fix
+
+Symptom: the imported official `Deepland_457105222` save (XML: `<characters><NPC xsi:type="Pet"><name>Зефирик</name>`
+`petType=Cat`, `whichBreed=3`) showed the pet as **"Dog"** on hardware.
+
+Root cause (reproduced on host with the desktop DLL + perf BCL, `save-perf\json-fixes\petprobe`): the pet data IS
+loaded (`pet.name.Value="Зефирик"`, `pet.petType="Cat"`, `pet.whichBreed="3"`, `homeLocationName="Farm"`), but
+`Character._displayName` is a **stale cached value** ("Dog"):
+
+- `Character.displayName => _displayName ?? (_displayName = translateName())`; `Pet.translateName() => name.Value.Trim()`.
+- The parameterless `Pet()` ctor sets `Name = petType` ("Dog") and then `displayName = name.Value`, caching
+  `_displayName = "Dog"`.
+- `Pet.initNetFields` wires `name.fieldChangeVisibleEvent += delegate { resetCachedDisplayName(); }` on the `NetString`
+  instance created by the field initializer - but **both readers replace the readonly `NetString name` field with a fresh
+  instance**: `XmlSerializer` treats `NetString` (implements `IEnumerable<string>` + `Add(string)`) as a collection and
+  materializes a new collection for fields with a public parameterless ctor (`GetExistingCollection` returns null), and
+  the generated JSON reader creates fresh `Net*` wrappers (matching the XML reader's fresh-wrapper semantics to avoid
+  owner `cleanSet` callbacks). The fresh `NetString` has no handler, so `resetCachedDisplayName()` never runs.
+- `Pet.reloadData()`, `Horse.reloadData()` and `Child.reloadData()` are empty overrides (while `NPC.reloadData()` sets
+  `displayName` from data) and `SaveGame.initializeCharacter` only calls `reloadData()`, so nothing clears the cache
+  after load. `Pet` display name is used e.g. in `PetLovesYou` ("Dog loves you").
+
+The bug affected the legacy XML fallback path and the JSON path identically (host: `displayName=[Dog]` for both,
+`name=[Зефирик]`).
+
+Fix (`Runtime/SaveJsonCodec.cs`, generated into `SaveSerialization.dll`): after deserialization in both paths
+(`SJ01` JSON and the legacy XML fallback) call `ResetCachedDisplayNames(save)`, which walks `player`, `farmhands`,
+each location's `characters` (`NetCollection<NPC>`) and `animals` (`NetLongDictionary<FarmAnimal,...>` batches) and sets
+`character.displayName = null` through the public setter; the getter then recomputes the name lazily via the virtual
+`translateName()` (Pet: trimmed `name.Value`). Covers pets, horses, children and farm animals; cost is negligible
+(< 100 characters).
+
+Host evidence (`tools/save-format-bench/loadbench`, real `Deepland` save):
+- before fix: JSON path and legacy XML path `displayName=[Dog] _displayName=[Dog]`;
+- after fix: both `pet.name=[Зефирик] petType=[Cat] breed=[3] displayName=[Зефирик] _displayName=[Зефирик]`;
+  XML reserialize of the JSON round trip is byte-identical to the baseline (3,554,105 B); the old-format `werty`
+  `SJ01` save (enum names) still loads (`locs=80 name=asdfg farm=Farm`).
+
+### 8.3 JSON deserialize speed-up (`Runtime/JsonIn.cs` + generator)
+
+Hardware `load.xml.deserialize` is 5.8 s while the host took ~0.29 s (including zlib) - ~20x gap; host counters showed
+the JSON payload is 3.29 MiB with 23,371 objects, 19,516 `$type` tags, **182,967 object keys** (avg 8.4 B), 27,604
+strings, 68,017 ints, 47,098 bools and 54.3 MiB of allocations for parse-only (65.8 MiB with inflate). Optimization
+(port-internal JSON, format-compatible with the previous `SJ01` saves):
+
+1. **Hashed, allocation-free key dispatch**: `JsonIn.NextKeyHash()` returns an FNV-1a 32-bit hash of the key bytes
+   (keeping the key span) instead of allocating a `string` per key; generated readers `switch` on the hash and verify
+   with `r.KeyIs("name"u8)` (UTF-8 literals, span compare); collisions are grouped. Same for `$type`:
+   `BeginTypedObj()` returns `-1` (null) / `0` (no `$type`) / hash, verified with `r.TypeIs("Full.Name"u8)`. String-keyed
+   dictionaries keep `NextKey()` (the key string is the dictionary key).
+2. **Enums as numbers**: the writer emits enums as JSON integers (`w.Int64((long)value)`); the reader has a generated
+   per-enum helper that reads `r.ReadInt64()` directly and still accepts legacy enum-name strings via a generated
+   `switch` (with `Enum.Parse` only as a fallback for flags/combined names). No `Enum.Parse`/string allocation on new
+   saves; old `SJ01` saves keep loading.
+3. **Fast paths**: `SkipWs()` returns immediately when the next byte is > 0x20 (compact writer); string decode has an
+   ASCII fast path (`string.Create` copy) with UTF-8 fallback; `SkipObjectBody` uses `NextKeyHash`.
+
+Host benchmark (same harness, .NET 10.0.12 perf-patched BCL, median of 5 rounds on the Deepland save):
+
+| operation (host) | baseline | optimized |
+|---|---:|---:|
+| inflate (105 KB -> 3.45 MB) | 19 ms | 8-10 ms |
+| JSON parse only (`JsonIn` + generated `Read`) | 263 ms | **131-148 ms** |
+| full `Deserialize` (inflate + parse + fixup) | 287 ms | **102-127 ms** |
+| JSON serialize (`compress:false` / with zlib) | 38 / 90 ms | **22-26 / 65-73 ms** |
+| allocations parse-only / full | 54.3 / 65.8 MiB | **45.6 / 57.1 MiB** |
+| container size (official save) | 105,218 B | 105,031 B (raw 3,448,730 B) |
+
+Generated `SaveSerialization.dll` grows 1,297,920 -> 1,549,312 B IL (per-enum helpers and `u8` comparisons; AOT
+`.text` delta must be measured on the next build, ~+0.3-0.6 MB estimate). Host-only numbers; expected Switch gain from
+the same changes is larger than the 2-2.5x host speedup because Mono/Boehm pays more per short-lived string allocation
+and the removed 222k key/type strings and `Enum.Parse` reflection are pure GC/CPU relief. Remaining host allocations
+are dominated by the game object graph itself (Net* wrappers, collections and dictionary batches).
+
+### 8.4 `load.newgame` (3.1 s) and `load.locations` (4.9 s) - outside the serializer
+
+Both phases are pure game code (`Game1.loadForNewGame(true)` and `SaveGame.loadDataToLocations(List<GameLocation>)`).
+From the decompiled 1.6.15 code:
+- `loadDataToLocations`: builds a second location graph (`gameLocation.TransferDataFromSavedLocation`, `animals.MoveFrom`,
+  `buildings.Set`, `characters.Set`, `furniture.Set`, `largeTerrainFeatures.Set`, `netObjects.Set`, `terrainFeatures.Set`),
+  then `AddDefaultBuildings` / `building.load()`, then per-object `initializeLightSource` and `reloadSprite()` (content
+  loads for every object/terrain feature) and finally a `Utility.ForEachLocation` pass calling `initializeCharacter`
+  (`reloadData`) + `reloadSprite()` for every character.
+- `loadForNewGame(true)`: `new Farm(...)`, `AddLocations()` (constructs all `GameLocation`s and loads their maps/tilesheets
+  through the content manager), `AddDefaultBuildings` for each location, `farm.onNewGame()`,
+  `WarpPathfindingCache.PopulateCache()`, `player.ConvertClothingOverrideToClothesItems()`, `RefreshQuestOfTheDay()`,
+  `setGraphicsForSeason(onLoad: true)`, `updateCellarAssignments()`.
+Without content/graphics these methods cannot run on the host, so this pass adds finer `save-timing` marks (GamePatcher
+`save-timing`, applied and verified on the desktop 1.6.15 DLL) to split the next hardware run:
+`load.newgame.addlocations.begin/end`, `load.newgame.pathcache.begin/end`, `load.newgame.season_graphics.begin/end`,
+`load.locations.migrate.begin/end`, `load.locations.characters.begin/end` (existing `load.newgame.*` /
+`load.locations.*` begin/end stay). Also note the first load is slower than reload (newgame 6.7 vs 3.1 s, locations 5.8
+vs 4.9 s, deserialize 7.0 vs 5.8 s) - cold SD/RomFS reads, cold content/caches and heap growth; deduplicating content
+loads / warming caches or reducing per-object `reloadSprite()` work are the follow-up candidates once the sub-phase
+marks show the split.
+
+### 8.5 Rebuild notes for the coordinator
+
+- Regenerate `SaveSerialization.dll` with this branch's `stardewmapi-nx-save-json` (hash changes: hashed keys/`$type`,
+  numeric enums, ASCII string fast path, display-name fixup). Host-saved `SJ01` files from the previous build still load
+  (legacy enum-name strings supported).
+- Rebuild `GamePatcher.Cli` for the new `save-timing` sub-phase marks (optional, diagnostic).
+- AOT/build NRO/NSP as usual; measure `.text` delta of `SaveSerialization.dll` and the new `save-timing:` lines on
+  hardware.
