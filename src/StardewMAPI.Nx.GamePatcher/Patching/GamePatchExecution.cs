@@ -11,7 +11,7 @@ public sealed class GamePatchExecution
     private readonly List<GamePatchChange> _changes = [];
     private readonly List<string> _details = [];
 
-    internal GamePatchExecution(AssemblyDefinition assembly, GamePatchDefinition definition, ContentReadersReference? contentReaders = null, string? contentRoot = null)
+    internal GamePatchExecution(AssemblyDefinition assembly, GamePatchDefinition definition, ContentReadersReference? contentReaders = null, string? contentRoot = null, ModContentImagesReference? modContentImages = null)
     {
         ArgumentNullException.ThrowIfNull(assembly);
         ArgumentNullException.ThrowIfNull(definition);
@@ -20,6 +20,7 @@ public sealed class GamePatchExecution
         Definition = definition;
         ContentReaders = contentReaders;
         ContentRoot = contentRoot;
+        ModContentImages = modContentImages;
     }
 
     /// <summary>Gets the assembly being patched (in memory; never the input file).</summary>
@@ -36,6 +37,9 @@ public sealed class GamePatchExecution
 
     /// <summary>Gets the NSP content root supplied through <see cref="GamePatcherApplyOptions.ContentRoot"/>, or <see langword="null"/> when none was supplied.</summary>
     public string? ContentRoot { get; }
+
+    /// <summary>Gets the verified <c>StardewMAPI.Nx.ModContent.dll</c> reference supplied through <see cref="GamePatcherApplyOptions.ModContentImagesPath"/>, or <see langword="null"/> when none was supplied.</summary>
+    public ModContentImagesReference? ModContentImages { get; }
 
     /// <summary>Gets the verified edits committed so far by this pass.</summary>
     public IReadOnlyList<GamePatchChange> Changes => _changes;

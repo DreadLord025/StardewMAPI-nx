@@ -23,6 +23,22 @@ public sealed record GamePatcherApplyOptions
     /// </summary>
     public string? ContentRoot { get; init; }
 
+    /// <summary>
+    /// Gets the path of a compiled <c>StardewMAPI.Nx.ModContent.dll</c> (assembly name <c>StardewMAPI.Nx.ModContent</c> with
+    /// <c>StardewMAPI.Nx.ModContent.ModContentImages.LoadRawImageData(FileInfo, out int, out int)</c>). When supplied, the
+    /// <c>use-managed-mod-content-images</c> pass (target <c>StardewModdingAPI</c>) is enabled and selected by default;
+    /// without it the pass is not selected (explicitly requesting it is an error).
+    /// </summary>
+    public string? ModContentImagesPath { get; init; }
+
+    /// <summary>
+    /// Gets optional directories searched by the Cecil assembly resolver when reading/writing target assemblies (in
+    /// addition to the input assembly directory and the application directory). Needed when a target assembly such as
+    /// <c>StardewModdingAPI.dll</c> has metadata constants whose types live in a game assembly (for example
+    /// <c>MonoGame.Framework.dll</c>) that is not next to the input file.
+    /// </summary>
+    public IReadOnlyList<string>? ReferenceDirectories { get; init; }
+
     /// <summary>Gets the default options that apply every pass.</summary>
     public static GamePatcherApplyOptions All { get; } = new();
 }

@@ -20,6 +20,7 @@ public sealed class CatalogAndJsonTests
         "add-item-should-serialize-overrides",
         "register-baked-content-readers",
         "nsp-content-root",
+        "use-managed-mod-content-images",
     ];
 
     [Fact]
@@ -39,11 +40,15 @@ public sealed class CatalogAndJsonTests
         }
 
         Assert.All(
-            GamePatcher.Passes.Where(pass => pass.Id != "disable-newtonsoft-dynamic-delegates"),
+            GamePatcher.Passes.Where(pass => pass.Id is not ("disable-newtonsoft-dynamic-delegates" or "use-managed-mod-content-images")),
             pass => Assert.Null(pass.TargetAssembly));
         GamePatchDefinition newtonsoft = GamePatcher.Passes.Single(pass => pass.Id == "disable-newtonsoft-dynamic-delegates");
         Assert.Equal("Newtonsoft.Json", newtonsoft.TargetAssembly);
         Assert.Equal("Newtonsoft.Json", GamePatchCatalog.NewtonsoftJsonAssemblyName);
+        GamePatchDefinition modContent = GamePatcher.Passes.Single(pass => pass.Id == "use-managed-mod-content-images");
+        Assert.Equal("StardewModdingAPI", modContent.TargetAssembly);
+        Assert.Equal("StardewModdingAPI", GamePatchCatalog.StardewModdingApiAssemblyName);
+        Assert.Equal("StardewMAPI.Nx.ModContent", GamePatchCatalog.ModContentImagesAssemblyName);
     }
 
     [Fact]
@@ -64,7 +69,7 @@ public sealed class CatalogAndJsonTests
         Assert.NotNull(roundTripped.Game);
         Assert.Equal(report.Game!.Sha256, roundTripped.Game!.Sha256);
         Assert.Equal(
-            ExpectedPassIds.Where(id => id is not ("disable-newtonsoft-dynamic-delegates" or "register-baked-content-readers" or "nsp-content-root")).ToArray(),
+            ExpectedPassIds.Where(id => id is not ("disable-newtonsoft-dynamic-delegates" or "register-baked-content-readers" or "nsp-content-root" or "use-managed-mod-content-images")).ToArray(),
             roundTripped.Passes.Select(pass => pass.Id).ToArray());
         Assert.All(roundTripped.Passes, pass => Assert.Equal(GamePatchStatus.Available, pass.Status));
         Assert.All(roundTripped.Passes, pass => Assert.NotEmpty(pass.Changes));

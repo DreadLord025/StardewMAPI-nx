@@ -31,11 +31,21 @@
          EmbeddedEntry.Run when present) uses the same members plus
          HarmonyPatchPlanEntry.EffectiveOwner/ModId/Status.
      Keep-all on these five types (descriptor-only; no SMAPI source change)
-     preserves them and their reachable compiler-generated helpers. -->
+     preserves them and their reachable compiler-generated helpers.
+
+     Mod-content PNG decoder keep: GamePatcher pass use-managed-mod-content-images
+     rewrites ModContentManager.LoadRawImageData to call
+     StardewMAPI.Nx.ModContent.ModContentImages.LoadRawImageData. Rooting the
+     private method keeps the patched body (and, through its call, the trimmed
+     StardewMAPI.Nx.ModContent.dll helper) when StardewModdingAPI.dll is trimmed
+     by reachability from EmbeddedEntry.Run and the mod DLLs. -->
 <linker>
   <assembly fullname="StardewModdingAPI">
     <type fullname="StardewModdingAPI.Hosting.EmbeddedEntry">
       <method name="Run" />
+    </type>
+    <type fullname="StardewModdingAPI.Framework.ContentManagers.ModContentManager">
+      <method name="LoadRawImageData" />
     </type>
     <type fullname="StardewModdingAPI.Hosting.HarmonyPlanRegistry" preserve="all" />
     <type fullname="StardewModdingAPI.Hosting.HarmonyPatchPlanEntry" preserve="all" />

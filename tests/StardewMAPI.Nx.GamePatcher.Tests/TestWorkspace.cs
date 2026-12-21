@@ -21,6 +21,10 @@ internal sealed class TestWorkspace : IDisposable
 
     public static string SystemPrivateXmlFixtureAssemblyPath => Path.Combine(AppContext.BaseDirectory, "FixtureSystemPrivateXml.dll");
 
+    public static string StardewModdingApiFixtureAssemblyPath => Path.Combine(AppContext.BaseDirectory, "StardewModdingAPI.dll");
+
+    public static string ModContentImagesFixtureAssemblyPath => Path.Combine(AppContext.BaseDirectory, "StardewMAPI.Nx.ModContent.dll");
+
     public static string LibraryAssemblyPath => typeof(GamePatcher).Assembly.Location;
 
     public string PathOf(string relativePath) => Path.Combine(Root, relativePath.Replace('/', Path.DirectorySeparatorChar));
@@ -43,6 +47,30 @@ internal sealed class TestWorkspace : IDisposable
         string target = Path.Combine(directory, fileName);
         File.WriteAllBytes(target, bytes ?? File.ReadAllBytes(NewtonsoftFixtureAssemblyPath));
         return target;
+    }
+
+    /// <summary>Creates <c>game/StardewModdingAPI.dll</c> as a copy of the built SMAPI fixture assembly and returns its path.</summary>
+    public string CopyStardewModdingApiFixtureToGameDirectory(string fileName = "StardewModdingAPI.dll", byte[]? bytes = null)
+    {
+        string directory = PathOf("game");
+        Directory.CreateDirectory(directory);
+        string target = Path.Combine(directory, fileName);
+        File.WriteAllBytes(target, bytes ?? File.ReadAllBytes(StardewModdingApiFixtureAssemblyPath));
+        return target;
+    }
+
+    /// <summary>Copies the fixture <c>StardewMAPI.Nx.ModContent.dll</c> to a workspace path and returns it.</summary>
+    public string CopyModContentImagesFixtureTo(string relativePath, byte[]? bytes = null)
+    {
+        string path = PathOf(relativePath);
+        string? directory = Path.GetDirectoryName(path);
+        if (!string.IsNullOrEmpty(directory))
+        {
+            Directory.CreateDirectory(directory);
+        }
+
+        File.WriteAllBytes(path, bytes ?? File.ReadAllBytes(ModContentImagesFixtureAssemblyPath));
+        return path;
     }
 
     /// <summary>Creates the output directory and returns its path.</summary>

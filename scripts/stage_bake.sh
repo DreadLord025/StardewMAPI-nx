@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+﻿#!/usr/bin/env bash
 # stage_bake.sh - bake mods into a managed catalog and collect AOT extra inputs.
 #
 # STATUS: implemented (host-side stage; also runs in the toolchain container).
@@ -137,6 +137,18 @@ Options:
                           on when the GamePatcher CLI is found). Requires the
                           GamePatcher CLI (exit 3 when missing).
   --no-patch-newtonsoft   Keep the staged Newtonsoft.Json.dll unpatched.
+  --mod-content-images PATH
+                          Compiled managed PNG decode helper (assembly
+                          StardewMAPI.Nx.ModContent). Copied into aot-inputs and
+                          passed to GamePatcher --mod-content-images so
+                          aot-inputs/StardewModdingAPI.dll is patched with pass
+                          use-managed-mod-content-images (ModContentManager
+                          PNG decoding uses the managed helper instead of
+                          SkiaSharp/libSkiaSharp). Default:
+                          $STARDEWMAPI_NX_MOD_CONTENT_IMAGES, then
+                          src/StardewMAPI.Nx.ModContent/bin/{Release,Debug}/net8.0/
+                          StardewMAPI.Nx.ModContent.dll. When missing, SMAPI is
+                          left unpatched and a warning is logged.
   --harmony-dll PATH      Explicit AOT-safe 0Harmony facade DLL (default:
                           $STARDEWMAPI_NX_HARMONY_DLL, then <smapi-dir>/0Harmony.dll,
                           then external/Switch-Smapi/upstream/SMAPI/src/0Harmony/bin/Release/0Harmony.dll)
@@ -177,7 +189,7 @@ Options:
 
 Environment:
   STARDEWMAPI_NX_BAKING_DLL, STARDEWMAPI_NX_PATCHER_DLL,
-  STARDEWMAPI_NX_GAMEPATCHER_DLL,
+  STARDEWMAPI_NX_GAMEPATCHER_DLL, STARDEWMAPI_NX_MOD_CONTENT_IMAGES,
   STARDEWMAPI_NX_SMAPI_DLL, STARDEWMAPI_NX_SMAPI_DIR,
   STARDEWMAPI_NX_HARMONY_DLL, STARDEWMAPI_NX_SMAPI_INTERNAL_DIR,
   STARDEWMAPI_NX_BAKE_MONOGAME_DLL,
@@ -195,6 +207,8 @@ the SD card.
 Build the CLIs once with:
   dotnet build src/StardewMAPI.Nx.Baking/Cli/StardewMAPI.Nx.Baking.Cli.csproj -c Release
   dotnet build src/StardewMAPI.Nx.Patcher/Cli/StardewMAPI.Nx.Patcher.Cli.csproj -c Release
+  dotnet build src/StardewMAPI.Nx.GamePatcher/Cli/StardewMAPI.Nx.GamePatcher.Cli.csproj -c Release
+  dotnet build src/StardewMAPI.Nx.ModContent/StardewMAPI.Nx.ModContent.csproj -c Release
   dotnet build external/Switch-Smapi/upstream/SMAPI/src/SMAPI/SMAPI.csproj -c Release \
     -p:GamePath="<Stardew Valley>" -p:CopyToGameFolder=false -p:SMAPI_NO_JIT=true -t:Rebuild
   dotnet build external/Switch-Smapi/upstream/SMAPI/src/0Harmony/0Harmony.csproj -c Release
@@ -224,6 +238,7 @@ BAKING_CLI=""
 PATCHER_CLI=""
 GAMEPATCHER_CLI=""
 HARMONY_DLL_ARG=""
+MOD_CONTENT_IMAGES_ARG="${STARDEWMAPI_NX_MOD_CONTENT_IMAGES:-}"
 SMAPI_INTERNAL_DIR_ARG="${STARDEWMAPI_NX_SMAPI_INTERNAL_DIR:-}"
 DOTNET_BIN="${DOTNET:-dotnet}"
 VERSION_ARG=""
@@ -231,6 +246,14 @@ NO_COMPILE=0
 MINIMAL_AOT_INPUTS=0
 PATCH_NEWTONSOFT=1
 PATCH_NEWTONSOFT_EXPLICIT=0
+MODCONTENT_PATCH_MODE="disabled"
+MODCONTENT_PATCH_STATUS=""
+MODCONTENT_PATCH_INPUT_SHA=""
+MODCONTENT_PATCH_OUTPUT_SHA=""
+MODCONTENT_PATCH_OUTPUT_BYTES=""
+MODCONTENT_PATCH_VERIFIED=""
+MODCONTENT_PATCH_REASON=""
+MODCONTENT_PATCH_PASS="use-managed-mod-content-images"
 BUILD_HARMONY=0
 DRY_RUN=0
 CLEAN=0
@@ -306,6 +329,11 @@ while [[ $# -gt 0 ]]; do
             PATCH_NEWTONSOFT=1; PATCH_NEWTONSOFT_EXPLICIT=1; shift ;;
         --no-patch-newtonsoft)
             PATCH_NEWTONSOFT=0; PATCH_NEWTONSOFT_EXPLICIT=1; shift ;;
+        --mod-content-images)
+            [[ $# -ge 2 ]] || die "--mod-content-images requires a path"
+            MOD_CONTENT_IMAGES_ARG="$2"; shift 2 ;;
+        --mod-content-images=*)
+            MOD_CONTENT_IMAGES_ARG="${1#*=}"; shift ;;
         --harmony-dll)
             [[ $# -ge 2 ]] || die "--harmony-dll requires a path"
             HARMONY_DLL_ARG="$2"; shift 2 ;;
@@ -638,6 +666,27 @@ if (( PATCH_NEWTONSOFT )); then
         fi
         warn "GamePatcher CLI DLL not found; aot-inputs/Newtonsoft.Json.dll will stay unpatched (build StardewMAPI.Nx.GamePatcher.Cli or pass --gamepatcher-dll / --no-patch-newtonsoft)."
     fi
+fi
+
+# Managed mod content PNG decode helper (StardewMAPI.Nx.ModContent.dll) used to patch SMAPI's ModContentManager.
+MOD_CONTENT_IMAGES_DLL=""
+MOD_CONTENT_IMAGES_SOURCE=""
+if [[ -n "$MOD_CONTENT_IMAGES_ARG" ]]; then
+    MOD_CONTENT_IMAGES_DLL="$(abspath "$MOD_CONTENT_IMAGES_ARG")"
+    if [[ ! -f "$MOD_CONTENT_IMAGES_DLL" ]]; then
+        missing_prereq "--mod-content-images helper not found: $MOD_CONTENT_IMAGES_DLL"
+    fi
+    MOD_CONTENT_IMAGES_SOURCE="arg"
+else
+    for _mc_candidate in \
+        "$STARDEWMAPI_NX_REPO_ROOT/src/StardewMAPI.Nx.ModContent/bin/Release/net8.0/StardewMAPI.Nx.ModContent.dll" \
+        "$STARDEWMAPI_NX_REPO_ROOT/src/StardewMAPI.Nx.ModContent/bin/Debug/net8.0/StardewMAPI.Nx.ModContent.dll"; do
+        if [[ -f "$_mc_candidate" ]]; then
+            MOD_CONTENT_IMAGES_DLL="$(abspath "$_mc_candidate")"
+            MOD_CONTENT_IMAGES_SOURCE="repo-build"
+            break
+        fi
+    done
 fi
 
 if ! RESOLVED_BAKING_CLI="$(find_baking_cli "$BAKING_CLI")"; then
@@ -1484,6 +1533,11 @@ if (( DRY_RUN )); then
     else
         log "dry-run: Newtonsoft patch disabled (--no-patch-newtonsoft); aot-inputs/Newtonsoft.Json.dll would stay as staged"
     fi
+    if [[ -n "$MOD_CONTENT_IMAGES_DLL" && -n "$RESOLVED_GAMEPATCHER" ]]; then
+        log "dry-run: would copy StardewMAPI.Nx.ModContent.dll -> aot-inputs and patch aot-inputs/StardewModdingAPI.dll with GamePatcher ($MODCONTENT_PATCH_PASS --mod-content-images ... --reference-dir <aotGameDir> [--reference-dir <monogame-dir>])"
+    else
+        log "dry-run: managed mod-content PNG helper or GamePatcher CLI missing; aot-inputs/StardewModdingAPI.dll would stay unpatched"
+    fi
     log "dry-run: baking emits BakedModBootstrap.g.cs + Switch host sources; BakedMods.dll is an Exe entry assembly (default_assembly = /BakedMods.dll)"
     log "dry-run: would stage SMAPI internal files into $OUTPUT_DIR/smapi-internal (config.json, metadata.json, blacklist.json, i18n/*.json -> sdmc:/stardew/smapi-internal)"
     log "dry-run: stage_link should set DEFAULT_ASSEMBLY=/BakedMods.dll (bake.json.bootstrap.defaultAssembly)"
@@ -1999,6 +2053,146 @@ PY
     log "Newtonsoft patch: $pstatus, verified=$pverified, $pbytes B, sha256 ${psha:0:12}... (input ${input_sha:0:12}...)"
 }
 
+apply_modcontent_patch() {
+    if [[ -z "$MOD_CONTENT_IMAGES_DLL" || ! -f "$MOD_CONTENT_IMAGES_DLL" ]]; then
+        MODCONTENT_PATCH_MODE="skipped"
+        MODCONTENT_PATCH_REASON="StardewMAPI.Nx.ModContent.dll not found"
+        warn "Managed mod-content PNG helper not built; leaving aot-inputs/StardewModdingAPI.dll unpatched (PNG mod content loaded through IModContentHelper.Load will call stubbed libSkiaSharp on the Switch build)."
+        log "Build it with: dotnet build src/StardewMAPI.Nx.ModContent/StardewMAPI.Nx.ModContent.csproj -c Release (or pass --mod-content-images PATH)."
+        return 0
+    fi
+    if [[ ! -f "$AOT_INPUTS_DIR/StardewModdingAPI.dll" || ! -f "$AOT_INPUTS_DIR/StardewMAPI.Nx.ModContent.dll" ]]; then
+        MODCONTENT_PATCH_MODE="skipped"
+        MODCONTENT_PATCH_REASON="StardewModdingAPI.dll or StardewMAPI.Nx.ModContent.dll is not in aot-inputs"
+        log "Mod content patch: skipped ($MODCONTENT_PATCH_REASON)"
+        return 0
+    fi
+    if [[ -z "$RESOLVED_GAMEPATCHER" ]]; then
+        MODCONTENT_PATCH_MODE="skipped"
+        MODCONTENT_PATCH_REASON="GamePatcher CLI not found"
+        warn "GamePatcher CLI not found; leaving aot-inputs/StardewModdingAPI.dll unpatched (PNG mod content loaded through IModContentHelper.Load will call stubbed libSkiaSharp on the Switch build)."
+        return 0
+    fi
+
+    local report="$OUTPUT_DIR/modcontent-patch.json"
+    local patch_log="$OUTPUT_DIR/modcontent-patch.log"
+    local outdir="$OUTPUT_DIR/.stage_bake-modcontent-out"
+    rm -rf "$outdir" "$report" "$patch_log"
+    mkdir -p "$outdir"
+    local input_sha
+    input_sha="$(sha256 "$AOT_INPUTS_DIR/StardewModdingAPI.dll")"
+    MODCONTENT_PATCH_INPUT_SHA="$input_sha"
+    local patch_cmd=(
+        "$DOTNET_BIN" "$RESOLVED_GAMEPATCHER" apply
+        --game-dir "$AOT_INPUTS_DIR/StardewModdingAPI.dll"
+        --output-dir "$outdir"
+        --pass "$MODCONTENT_PATCH_PASS"
+        --mod-content-images "$AOT_INPUTS_DIR/StardewMAPI.Nx.ModContent.dll"
+        --reference-dir "$AOT_GAME_DIR"
+        --json "$report"
+    )
+    if [[ -n "$MONOGAME_DLL" ]]; then
+        patch_cmd+=(--reference-dir "$(dirname "$MONOGAME_DLL")")
+    fi
+    log "Patching aot-inputs/StardewModdingAPI.dll with GamePatcher ($MODCONTENT_PATCH_PASS)..."
+    local patch_status
+    set +e
+    DOTNET_NOLOGO=1 DOTNET_CLI_TELEMETRY_OPTOUT=1 "${patch_cmd[@]}" >"$patch_log" 2>&1
+    patch_status=$?
+    set -e
+    if (( patch_status != 0 )); then
+        error "GamePatcher mod content image apply failed (exit $patch_status, log: $patch_log, report: $report)"
+        tail -n 25 "$patch_log" >&2 || true
+        exit 1
+    fi
+
+    local parsed
+    parsed="$(python3 - "$report" "$outdir/StardewModdingAPI.dll" "$MODCONTENT_PATCH_PASS" <<'PY'
+import hashlib
+import json
+import os
+import sys
+
+report_path, out_path, pass_id = sys.argv[1], sys.argv[2], sys.argv[3]
+try:
+    with open(report_path, "r", encoding="utf-8-sig") as handle:
+        report = json.load(handle)
+except Exception as exc:  # noqa: BLE001
+    print("ERROR\tinvalid report JSON: %s" % exc)
+    sys.exit(0)
+errors = report.get("errors") or []
+if errors:
+    print("ERROR\t" + "; ".join(str(item) for item in errors))
+    sys.exit(0)
+passes = [p for p in (report.get("passes") or []) if isinstance(p, dict) and p.get("id") == pass_id]
+if not passes:
+    print("ERROR\tpass %s is not in the GamePatcher report" % pass_id)
+    sys.exit(0)
+result = passes[0]
+status = str(result.get("status") or "")
+reason = str(result.get("reason") or "")
+output = report.get("output") or {}
+verified = bool(output.get("verified"))
+if status == "Applied":
+    if not (result.get("changes") or []):
+        print("ERROR\tpass reported Applied with no changes")
+        sys.exit(0)
+elif not (status == "Skipped" and reason.startswith("Already patched")):
+    print("ERROR\tpass status %s: %s" % (status, reason))
+    sys.exit(0)
+if not verified or not os.path.isfile(out_path):
+    print("ERROR\tGamePatcher output missing or not verified (verified=%s, exists=%s)" % (verified, os.path.isfile(out_path)))
+    sys.exit(0)
+with open(out_path, "rb") as handle:
+    data = handle.read()
+digest = hashlib.sha256(data).hexdigest()
+want = str(output.get("sha256") or "")
+if want and want.lower() != digest:
+    print("ERROR\toutput SHA-256 %s does not match report %s" % (digest, want))
+    sys.exit(0)
+print("OK\t%s\t%s\t%d\t%s" % (status, digest, len(data), "1" if verified else "0"))
+PY
+)"
+    if [[ "$parsed" != OK$'\t'* ]]; then
+        error "Mod content image patch verification failed: ${parsed#ERROR$'\t'}"
+        log "Report: $report; log: $patch_log"
+        exit 1
+    fi
+    local _tag pstatus psha pbytes pverified
+    IFS=$'\t' read -r _tag pstatus psha pbytes pverified <<< "$parsed"
+    local staged="$AOT_INPUTS_DIR/.StardewModdingAPI.dll.tmp"
+    cp -f "$outdir/StardewModdingAPI.dll" "$staged"
+    if [[ "$(sha256 "$staged")" != "$psha" ]]; then
+        rm -f "$staged"
+        error "patched StardewModdingAPI.dll copy hash mismatch"
+        exit 1
+    fi
+    mv -f "$staged" "$AOT_INPUTS_DIR/StardewModdingAPI.dll"
+    rm -rf "$outdir"
+
+    MODCONTENT_PATCH_STATUS="$pstatus"
+    MODCONTENT_PATCH_OUTPUT_SHA="$psha"
+    MODCONTENT_PATCH_OUTPUT_BYTES="$pbytes"
+    MODCONTENT_PATCH_VERIFIED="$pverified"
+    if [[ "$pstatus" == "Applied" ]]; then
+        MODCONTENT_PATCH_MODE="applied"
+        MODCONTENT_PATCH_REASON=""
+    else
+        MODCONTENT_PATCH_MODE="already-patched"
+        MODCONTENT_PATCH_REASON="pass status $pstatus"
+    fi
+
+    # Keep bake.json's aotInputs entry in sync with the patched file.
+    local _i _name _role _kind _src _bytes _sha
+    for _i in "${!AOT_TSV_LINES[@]}"; do
+        IFS=$'\x1f' read -r _name _role _kind _src _bytes _sha <<< "${AOT_TSV_LINES[$_i]}"
+        if [[ "$_name" == "StardewModdingAPI.dll" ]]; then
+            AOT_TSV_LINES[$_i]="$_name"$'\x1f'"$_role"$'\x1f'"$_kind"$'\x1f'"$_src"$'\x1f'"$MODCONTENT_PATCH_OUTPUT_BYTES"$'\x1f'"$MODCONTENT_PATCH_OUTPUT_SHA"
+        fi
+    done
+    log "Mod content patch: $pstatus, verified=$pverified, $pbytes B, sha256 ${psha:0:12}... (input ${input_sha:0:12}...)"
+}
+
 AOT_INPUTS_DIR="$OUTPUT_DIR/aot-inputs"
 mkdir -p "$AOT_INPUTS_DIR"
 declare -A AOT_BY_LOWER=()
@@ -2075,6 +2269,12 @@ if (( MINIMAL_AOT_INPUTS )); then
         fi
     done
 fi
+if [[ -n "$MOD_CONTENT_IMAGES_DLL" ]]; then
+    aot_add_file "$MOD_CONTENT_IMAGES_DLL" "modcontent-images" "$MOD_CONTENT_IMAGES_SOURCE"
+else
+    log "Mod content image helper not found (skipped): build src/StardewMAPI.Nx.ModContent (dotnet build src/StardewMAPI.Nx.ModContent/StardewMAPI.Nx.ModContent.csproj -c Release) or pass --mod-content-images PATH"
+    AOT_MISSING_LINES+=("StardewMAPI.Nx.ModContent.dll"$'\x1f'"modcontent-images"$'\x1f'"src/StardewMAPI.Nx.ModContent/bin/Release/net8.0/StardewMAPI.Nx.ModContent.dll")
+fi
 if [[ -n "$HARMONY_DLL" ]]; then
     aot_add_file "$HARMONY_DLL" "harmony" "$HARMONY_SOURCE"
 fi
@@ -2103,6 +2303,7 @@ if (( ${#AOT_TSV_LINES[@]} == 0 )); then
 fi
 
 apply_newtonsoft_patch
+apply_modcontent_patch
 
 # Write temporary TSVs for the manifest writer (removed after bake.json).
 AOT_TSV_TMP="$OUTPUT_DIR/.stage_bake-aot-inputs.tsv"
@@ -2206,6 +2407,15 @@ export BAKE_NS_PATCH_OUTPUT_SHA="$NEWTONSOFT_PATCH_OUTPUT_SHA"
 export BAKE_NS_PATCH_OUTPUT_BYTES="$NEWTONSOFT_PATCH_OUTPUT_BYTES"
 export BAKE_NS_PATCH_VERIFIED="$NEWTONSOFT_PATCH_VERIFIED"
 export BAKE_NS_PATCH_PASS="$NEWTONSOFT_JSON_PASS"
+export BAKE_MODCONTENT_PATCH_MODE="$MODCONTENT_PATCH_MODE"
+export BAKE_MODCONTENT_PATCH_STATUS="$MODCONTENT_PATCH_STATUS"
+export BAKE_MODCONTENT_PATCH_REASON="$MODCONTENT_PATCH_REASON"
+export BAKE_MODCONTENT_PATCH_INPUT_SHA="$MODCONTENT_PATCH_INPUT_SHA"
+export BAKE_MODCONTENT_PATCH_OUTPUT_SHA="$MODCONTENT_PATCH_OUTPUT_SHA"
+export BAKE_MODCONTENT_PATCH_OUTPUT_BYTES="$MODCONTENT_PATCH_OUTPUT_BYTES"
+export BAKE_MODCONTENT_PATCH_VERIFIED="$MODCONTENT_PATCH_VERIFIED"
+export BAKE_MODCONTENT_PATCH_PASS="$MODCONTENT_PATCH_PASS"
+export BAKE_MODCONTENT_HELPER_PATH="${MOD_CONTENT_IMAGES_DLL:-}"
 export BAKE_MODS_JSON="$OUTPUT_DIR/mods.json"
 
 log "Writing $OUTPUT_DIR/bake.json"
@@ -2527,6 +2737,24 @@ newtonsoft_patch = {
     "log": "newtonsoft-patch.log" if os.path.isfile(ns_patch_log_path) else None,
 }
 
+# Managed mod-content PNG decoder patch applied to aot-inputs/StardewModdingAPI.dll
+mc_patch_report_path = os.path.join(out_dir, "modcontent-patch.json")
+mc_patch_log_path = os.path.join(out_dir, "modcontent-patch.log")
+modcontent_patch = {
+    "pass": env("BAKE_MODCONTENT_PATCH_PASS"),
+    "mode": env("BAKE_MODCONTENT_PATCH_MODE", "disabled"),
+    "status": opt(env("BAKE_MODCONTENT_PATCH_STATUS")),
+    "reason": opt(env("BAKE_MODCONTENT_PATCH_REASON")),
+    "helper": opt(env("BAKE_MODCONTENT_HELPER_PATH")),
+    "gamePatcherCli": opt(env("BAKE_GAMEPATCHER_CLI")),
+    "inputSha256": opt(env("BAKE_MODCONTENT_PATCH_INPUT_SHA")),
+    "outputSha256": opt(env("BAKE_MODCONTENT_PATCH_OUTPUT_SHA")),
+    "outputBytes": as_int(env("BAKE_MODCONTENT_PATCH_OUTPUT_BYTES"), None) if env("BAKE_MODCONTENT_PATCH_OUTPUT_BYTES") else None,
+    "verified": (env("BAKE_MODCONTENT_PATCH_VERIFIED") == "1") if env("BAKE_MODCONTENT_PATCH_VERIFIED") else None,
+    "report": "modcontent-patch.json" if os.path.isfile(mc_patch_report_path) else None,
+    "log": "modcontent-patch.log" if os.path.isfile(mc_patch_log_path) else None,
+}
+
 # bootstrap
 bootstrap_enabled = env("BAKE_BOOTSTRAP_ENABLED") == "1"
 bootstrap_host_sources = [item for item in env("BAKE_BOOTSTRAP_HOST_SOURCES").split(",") if item]
@@ -2639,6 +2867,10 @@ elif env("BAKE_NS_PATCH_MODE") == "skipped":
     notes.append("aot-inputs/Newtonsoft.Json.dll was left unpatched: %s. Apply GamePatcher pass %s before AOT if the runtime-flag dependency must not be relied on." % (env("BAKE_NS_PATCH_REASON") or "unknown reason", env("BAKE_NS_PATCH_PASS")))
 elif env("BAKE_NS_PATCH_MODE") == "disabled":
     notes.append("aot-inputs/Newtonsoft.Json.dll was left unpatched (--no-patch-newtonsoft).")
+elif env("BAKE_MODCONTENT_PATCH_MODE") == "applied":
+    notes.append("aot-inputs/StardewModdingAPI.dll is patched with GamePatcher pass %s (verified output, SHA-256 %s): ModContentManager.LoadRawImageData decodes PNG mod content (IModContentHelper.Load<Texture2D>/<IRawTextureData>) through the managed StardewMAPI.Nx.ModContent.dll helper staged in aot-inputs, without SkiaSharp/libSkiaSharp. Pass the helper and StardewModdingAPI.dll to stage_aot (--extra-assemblies-dir aot-inputs); with --extra-library-trim the helper is listed in scripts/aot-trim/mod-extras-library.txt and kept by reachability." % (env("BAKE_MODCONTENT_PATCH_PASS"), env("BAKE_MODCONTENT_PATCH_OUTPUT_SHA")))
+elif env("BAKE_MODCONTENT_PATCH_MODE") == "skipped":
+    notes.append("aot-inputs/StardewModdingAPI.dll was left unpatched: %s. Build src/StardewMAPI.Nx.ModContent and rebuild the bake stage so GamePatcher pass %s can wire the managed PNG decoder; otherwise mod PNG content calls stubbed libSkiaSharp at runtime." % (env("BAKE_MODCONTENT_PATCH_REASON") or "unknown reason", env("BAKE_MODCONTENT_PATCH_PASS")))
 if env("BAKE_SMAPI_INTERNAL_STATUS") != "staged":
     notes.append("smapi-internal staging is '%s': copy smapi-internal/ to sdmc:/stardew/smapi-internal; missing config.json falls back to no-JIT defaults, missing i18n logs a warning." % env("BAKE_SMAPI_INTERNAL_STATUS", "missing"))
 
@@ -2694,6 +2926,7 @@ manifest = {
     "baking": baking,
     "bootstrap": bootstrap,
     "newtonsoftPatch": newtonsoft_patch,
+    "modContentImagesPatch": modcontent_patch,
     "aotInputs": aot_inputs,
     "files": files,
     "notes": notes,
@@ -2720,6 +2953,7 @@ log "baking: mode=$BAKING_MODE catalog=$CATALOG_DIR${BAKED_MODS_REL:+ assembly=$
 log "bootstrap: entry=${BOOTSTRAP_ENTRY_TYPE:-BakedModBootstrap}::${BOOTSTRAP_ENTRY_POINT:-Main} default_assembly=$BOOTSTRAP_DEFAULT_ASSEMBLY"
 log "smapi-internal: $OUTPUT_DIR/smapi-internal (status=$SMAPI_INTERNAL_STATUS) -> copy to sdmc:/stardew/smapi-internal"
 log "newtonsoft patch: mode=$NEWTONSOFT_PATCH_MODE status=${NEWTONSOFT_PATCH_STATUS:-none} verified=${NEWTONSOFT_PATCH_VERIFIED:-none}${NEWTONSOFT_PATCH_OUTPUT_SHA:+ sha256=${NEWTONSOFT_PATCH_OUTPUT_SHA}}"
+log "mod content patch: mode=$MODCONTENT_PATCH_MODE status=${MODCONTENT_PATCH_STATUS:-none} verified=${MODCONTENT_PATCH_VERIFIED:-none}${MODCONTENT_PATCH_OUTPUT_SHA:+ sha256=${MODCONTENT_PATCH_OUTPUT_SHA}}"
 log "aot inputs: ${#AOT_TSV_LINES[@]} file(s) in $AOT_INPUTS_DIR (mode=${BAKE_AOT_MODE}, $(dir_byte_count "$AOT_INPUTS_DIR") B)"
 if (( PATCHED_GAME_DIFFERS )); then
     log "  next stage_aot: --extra-assemblies-dir $AOT_INPUTS_DIR --game-dir $AOT_GAME_DIR"

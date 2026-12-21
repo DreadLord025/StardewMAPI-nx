@@ -1,0 +1,37 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Runtime helper that decodes SMAPI mod content images (.png) without native SkiaSharp.
+       GamePatcher's use-managed-mod-content-images pass rewrites
+       ModContentManager.LoadRawImageData to call ModContentImages.LoadRawImageData, so the
+       no-JIT SMAPI no longer needs libSkiaSharp on the Switch AOT build. The assembly is
+       staged next to StardewModdingAPI.dll (aot-inputs) and AOT-compiled; it references only
+       the BCL and the Switch MonoGame compat assembly (Microsoft.Xna.Framework.Color). -->
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <RootNamespace>StardewMAPI.Nx.ModContent</RootNamespace>
+    <AssemblyName>StardewMAPI.Nx.ModContent</AssemblyName>
+    <IsPackable>false</IsPackable>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <Deterministic>true</Deterministic>
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
+    <MonoGameDll Condition="'$(MonoGameDll)' == ''">$(MSBuildThisFileDirectory)..\..\native\monogame-compat\out\MonoGame.Framework.dll</MonoGameDll>
+  </PropertyGroup>
+
+  <Target Name="ValidateMonoGameReference" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="!Exists('$(MonoGameDll)')"
+           Text="MonoGame.Framework.dll was not found at '$(MonoGameDll)'. Build the compat assembly (bash native/monogame-compat/build.sh) or pass -p:MonoGameDll=&lt;path&gt;." />
+  </Target>
+
+  <ItemGroup>
+    <Reference Include="MonoGame.Framework">
+      <HintPath>$(MonoGameDll)</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
+</Project>

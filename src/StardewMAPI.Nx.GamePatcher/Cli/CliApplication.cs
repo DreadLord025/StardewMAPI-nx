@@ -8,7 +8,7 @@ namespace StardewMAPI.Nx.GamePatcher.Cli;
 /// <code>
 /// list
 /// scan &lt;gameDir|assembly.dll&gt; [--json &lt;out.json&gt;]
-/// apply --game-dir &lt;dir|dll&gt; --output-dir &lt;dir&gt; [--pass &lt;id&gt;...] [--content-readers &lt;ContentReaders.dll&gt;] [--content-root [&lt;root&gt;]] [--json &lt;report.json&gt;]
+/// apply --game-dir &lt;dir|dll&gt; --output-dir &lt;dir&gt; [--pass &lt;id&gt;...] [--content-readers &lt;ContentReaders.dll&gt;] [--content-root [&lt;root&gt;]] [--mod-content-images &lt;StardewMAPI.Nx.ModContent.dll&gt;] [--reference-dir &lt;dir&gt;...] [--json &lt;report.json&gt;]
 /// </code>
 /// </summary>
 public static class CliApplication
@@ -169,6 +169,8 @@ public static class CliApplication
         string? reportPath = null;
         string? contentReadersPath = null;
         string? contentRoot = null;
+        string? modContentImagesPath = null;
+        var referenceDirectories = new List<string>();
         var passIds = new List<string>();
 
         for (int i = 0; i < args.Length; i++)
@@ -237,6 +239,42 @@ public static class CliApplication
                 {
                     return UsageError(stderr, "--content-root requires a non-empty root (for example romfs:/Content).");
                 }
+            }
+            else if (arg == "--mod-content-images")
+            {
+                if (!TryReadOptionValue(args, ref i, arg, stderr, out string value))
+                {
+                    return ExitUsage;
+                }
+
+                modContentImagesPath = value;
+            }
+            else if (arg.StartsWith("--mod-content-images=", StringComparison.Ordinal))
+            {
+                modContentImagesPath = arg["--mod-content-images=".Length..];
+                if (string.IsNullOrWhiteSpace(modContentImagesPath))
+                {
+                    return UsageError(stderr, "--mod-content-images requires a non-empty path.");
+                }
+            }
+            else if (arg == "--reference-dir")
+            {
+                if (!TryReadOptionValue(args, ref i, arg, stderr, out string value))
+                {
+                    return ExitUsage;
+                }
+
+                referenceDirectories.Add(value);
+            }
+            else if (arg.StartsWith("--reference-dir=", StringComparison.Ordinal))
+            {
+                string value = arg["--reference-dir=".Length..];
+                if (string.IsNullOrWhiteSpace(value))
+                {
+                    return UsageError(stderr, "--reference-dir requires a non-empty path.");
+                }
+
+                referenceDirectories.Add(value);
             }
             else if (arg == "--pass")
             {
@@ -312,6 +350,8 @@ public static class CliApplication
             PassIds = passIds.Count == 0 ? null : passIds,
             ContentReadersPath = contentReadersPath,
             ContentRoot = contentRoot,
+            ModContentImagesPath = modContentImagesPath,
+            ReferenceDirectories = referenceDirectories.Count == 0 ? null : referenceDirectories,
         };
         if (Directory.Exists(gameDir))
         {
@@ -645,7 +685,7 @@ public static class CliApplication
         writer.WriteLine("Usage:");
         writer.WriteLine("  StardewMAPI.Nx.GamePatcher.Cli list");
         writer.WriteLine("  StardewMAPI.Nx.GamePatcher.Cli scan <gameDir|assembly.dll> [--json <out.json>]");
-        writer.WriteLine("  StardewMAPI.Nx.GamePatcher.Cli apply --game-dir <dir|dll> --output-dir <dir> [--pass <id>...] [--content-readers <ContentReaders.dll>] [--content-root [<root>]] [--json <report.json>]");
+        writer.WriteLine("  StardewMAPI.Nx.GamePatcher.Cli apply --game-dir <dir|dll> --output-dir <dir> [--pass <id>...] [--content-readers <ContentReaders.dll>] [--content-root [<root>]] [--mod-content-images <StardewMAPI.Nx.ModContent.dll>] [--reference-dir <dir>...] [--json <report.json>]");
         writer.WriteLine("  StardewMAPI.Nx.GamePatcher.Cli patch-bcl --input <System.Private.Xml.dll> --output <System.Private.Xml.dll>");
         writer.WriteLine();
         writer.WriteLine("Commands:");
@@ -662,6 +702,12 @@ public static class CliApplication
         writer.WriteLine("          --content-root [<root>] enables the nsp-content-root pass (selected by default when supplied; root");
         writer.WriteLine("          defaults to romfs:/Content): GameRunner..ctor uses the root when STARDEWMAPI_NX_CONTENT_ROOT is set");
         writer.WriteLine("          and keeps Content on SD otherwise; LocalizedContentManager.GetContentRoot() returns /stardew/Content.");
+        writer.WriteLine("          --mod-content-images <StardewMAPI.Nx.ModContent.dll> enables the use-managed-mod-content-images pass");
+        writer.WriteLine("          (target StardewModdingAPI; selected by default when this option is supplied) and rewrites");
+        writer.WriteLine("          ModContentManager.LoadRawImageData to decode PNG mod content with the managed helper instead of SkiaSharp.");
+        writer.WriteLine("          --reference-dir <dir> adds a Cecil assembly-resolver search directory (repeatable) for metadata");
+        writer.WriteLine("          constants whose types live in assemblies not next to the input (e.g. MonoGame.Framework.dll when");
+        writer.WriteLine("          patching StardewModdingAPI.dll outside the game directory).");
         writer.WriteLine("  patch-bcl");
         writer.WriteLine("          Patches an IL-only System.Private.Xml.dll (mono-nx SDK net9.0-libnx copy) so the .NET 9 reflection XML");
         writer.WriteLine("          serializer resolves inherited ShouldSerialize methods and collection Add methods unambiguously (Stardew");

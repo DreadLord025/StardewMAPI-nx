@@ -30,6 +30,10 @@
     <ProjectReference Include="Fixtures\FixtureNewtonsoft\FixtureNewtonsoft.csproj" />
     <ProjectReference Include="Fixtures\FixtureContentReaders\FixtureContentReaders.csproj" />
     <ProjectReference Include="Fixtures\FixtureSystemPrivateXml\FixtureSystemPrivateXml.csproj" />
+    <ProjectReference Include="Fixtures\FixtureMonoGameStub\FixtureMonoGameStub.csproj" />
+    <ProjectReference Include="Fixtures\FixtureSkiaStub\FixtureSkiaStub.csproj" />
+    <ProjectReference Include="Fixtures\FixtureModContentImages\FixtureModContentImages.csproj" />
+    <ProjectReference Include="Fixtures\FixtureStardewModdingApi\FixtureStardewModdingApi.csproj" />
   </ItemGroup>
 
   <!-- Fixture projects live under Fixtures\; they are built through the ProjectReferences
