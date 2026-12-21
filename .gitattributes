@@ -1,0 +1,4 @@
+# Shell scripts and patches are mounted into the Linux toolchain container and
+# executed by bash/GNU patch; keep them LF even on Windows checkouts (autocrlf).
+*.sh text eol=lf
+*.patch text eol=lf
