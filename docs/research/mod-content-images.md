@@ -128,12 +128,46 @@ ret
 
 Writing the real `StardewModdingAPI.dll` with Cecil triggers `MetadataBuilder.GetConstantType` → `TypeReference.Resolve` for a parameter default constant typed by a game assembly (`Microsoft.Xna.Framework.Color` in the real SMAPI; `Color` in the fixtures): without a resolver search path Cecil fails with `Apply failed: Failed to resolve assembly: 'MonoGame.Framework, Version=3.8.0.1641…'` / `'Stardew Valley, Version=1.6.15.24356…'`. `GamePatcherApplyOptions.ReferenceDirectories` / CLI `--reference-dir` adds search directories to the Cecil resolver; `stage_bake.sh` passes the AOT game managed directory and the MonoGame directory. Cecil resolves by simple name (the compat `MonoGame.Framework` 3.8.3.1 satisfies the 3.8.0.1641 reference). This is why `aot-inputs/StardewModdingAPI.dll` cannot be patched with a bare input directory alone.
 
-### 3.5 NativeStubs / SkiaSharp P/Invoke pruning (recommended follow-up)
+### 3.5 SkiaSharp pruning (implemented 2026-12-21 as the mod-build default in `stage_aot.sh`)
 
-The pass only removes reachable SkiaSharp calls; `SkiaSharp.dll` stays in the patched game managed set and is still selected as an AOT root (`-a`, all members kept), so `NativeStubs` still emits the 901 `libSkiaSharp` stubs. They are harmless (never called once `noop-screenshot` + this pass are applied), but can be pruned after a full-AOT check:
+The pass only removes reachable SkiaSharp calls; `SkiaSharp.dll` stays in the patched game managed set and was
+still selected as an AOT root (`-a`, all members kept; 2.44 MB `.text`, 9.87 MB object), so `NativeStubs` still
+emits the 901 `libSkiaSharp` stubs. They are harmless (never called once `noop-screenshot` + this pass are
+applied) and are dropped by the link once no object references them.
 
-1. Try `scripts/stage_aot.sh … --exclude SkiaSharp.dll` (or `AOT_EXCLUDE=SkiaSharp.dll`). With both passes applied, no patched game/SMAPI body references SkiaSharp; verify ILLink accepts the remaining `SkiaSharp` assembly reference in `Stardew Valley.dll`/`StardewModdingAPI.dll` (it should drop/ignore it) and that `stardewmapi-nx-native-stubs` then reports **0** `libSkiaSharp` symbols/stubs. If ILLink reports an unresolved reference, keep `SkiaSharp.dll` (status quo) or add a substitution/descriptor — not validated in this task.
-2. Do **not** simply add `libSkiaSharp` to the stubs policy `excludeSymbols`/`excludeLibraries` while `SkiaSharp.dll` is still AOT-compiled: its P/Invokes would become undefined link symbols. Prune the assembly first (or replace it with a managed shim later).
+**Default in mod builds since 2026-12-21** (`scripts/stage_aot.sh`; evidence in
+[docs/research/mods-link-budget.md](mods-link-budget.md) §8): when the `--extra-assemblies-dir`/`AOT_EXTRA_DIRS`
+extras contain `StardewMAPI.Nx.ModContent.dll` (staged by `stage_bake.sh` exactly when SMAPI
+`LoadRawImageData` was patched), the auto filter excludes `SkiaSharp.dll` from the game roots
+(`inputFilter.skipped.defaultExcluded` + warning; no `--exclude` flag needed):
+
+- ILLink succeeds with the remaining unused `SkiaSharp` assembly reference in `Stardew Valley.dll` /
+  `StardewModdingAPI.dll` (81 trimmed DLLs, 209 warnings, 0 errors; trimmed SMAPI keeps the
+  `StardewMAPI.Nx.ModContent` reference + `LoadRawImageData`, no SkiaSharp reference);
+- NPCMapLocations 3.5.2 mods e2e: 83 modules with SkiaSharp → `.text` 123,922,192 B, NRO 270,306,876 B
+  (1,871,420 B **over** NeXium's 256 MiB loader cap, CALL26 headroom 234,848 B); 81 modules without it →
+  `.text` 121,500,256 B, NRO 266,351,552 B `86b942dc…` (2,083,904 B under the cap, CALL26 headroom
+  2,657,448 B). The NRO boots in NeXium at 60 Hz with SMAPI 4.5.2 + `NPC Map Locations 3.5.2 by Bouhm` loaded;
+- vanilla builds (no extras) and bakes without the helper (SMAPI left unpatched, still calling SkiaSharp) keep
+  `SkiaSharp.dll`; an explicit `--assemblies`/`AOT_ASSEMBLIES` list includes it again; `--exclude SkiaSharp.dll`
+  still works (`userExcluded`);
+- the generated `pinvoke_stubs.c` is unchanged (the 901 `libSkiaSharp` zero-returning stubs are still emitted by
+  `stage_patch.sh` from the managed set; unreferenced and garbage-collected at link);
+- mods that call SkiaSharp directly (`SKIASHARP_REFERENCE` analyzer warning) remain unsupported: they would need
+  `SkiaSharp.dll` in the AOT set (explicit `--assemblies`).
+
+### 3.6 Trimmed metadata: `--keep-metadata parametername` (required for the patched SMAPI)
+
+`stage_aot.sh` now passes `--keep-metadata parametername` to ILLink on every run. The mono-nx SDK's ILLink
+removes parameter names from trimmed metadata by default, which turned `SConfig`'s constructor parameters into
+`P_0…P_22` in the trimmed `StardewModdingAPI.dll`. Newtonsoft.Json's
+`DefaultContractResolver.CreateConstructorParameters` matches JSON members to constructor parameters by name, so
+SMAPI failed at startup (`JsonSerializationException: A member with the name '' already exists on
+'StardewModdingAPI.Framework.Models.SConfig'`). With the option the config loads.
+`scripts/aot-trim/mod-extras-roots.xml` additionally keeps the `SMAPI.Toolkit` mod-metadata model types
+(`MetadataModel`, `ModDataModel`, `ModWarning`, `ModDataField`, `preserve="all"`), so `ModDataModel..ctor` is not
+trimmed and `smapi-internal/metadata.json` loads without the "Couldn't load SMAPI's internal metadata file"
+warning. Metadata only, no IL change (trimmed SMAPI 647,680 → 660,480 B, `SMAPI.Toolkit.dll` 38,400 → 43,520 B).
 
 ---
 
@@ -262,12 +296,12 @@ AOT stage complete; helper log: "Compiled: 2479/2479", symbol mono_aot_module_St
 ## 6. Limitations and remaining risks
 
 * **PNG only.** Non-PNG raster formats that desktop `SKBitmap.Decode` also accepts (JPEG/WebP/BMP/GIF) are rejected with SMAPI's invalid-PNG error; only reachable for a mislabeled `.png` extension. Mods using SkiaSharp directly (`SKIASHARP_REFERENCE` warning in the analyzer) remain unsupported.
-* **Not verified on Switch/NeXium.** A full NRO rebuild/boot was out of scope. The helper AOT-compiles cleanly with mono-nx; the real-SMAPI patch and desktop execution are verified on .NET 11. To confirm on device next: full `stage_bake` → `stage_aot` → `stage_link` build, check `aot-manifest.json` includes `StardewMAPI.Nx.ModContent.dll`, trimmed `StardewModdingAPI.dll` still contains the `ModContentImages::LoadRawImageData` call, and NPCMapLocations' `buildings.png` loads without SkiaSharp/null-bitmap errors in the SMAPI log.
+* **NeXium-verified (2026-12-21; hardware pending).** Full `stage_bake` (helper + patched SMAPI 931,328 B `44d9695e…`) → `stage_aot` (81 modules incl. `StardewMAPI.Nx.ModContent.dll`, trimmed SMAPI 660,480 B `7cc9abbf…` keeping the `StardewMAPI.Nx.ModContent` reference + `LoadRawImageData`) → `stage_link` (`DEFAULT_ASSEMBLY=/BakedMods.dll`, NRO 266,351,552 B `86b942dc…`) boots in NeXium: SMAPI 4.5.2 no-JIT, `Using baked mod catalog (1 entry)`, `NPC Map Locations 3.5.2 by Bouhm` loaded, title loop 60 Hz, 0 errors, no `ErrorLogs/` (see `mods-link-budget.md` §8). `assets/buildings.png` is decoded lazily when the map menu opens (which NeXium cannot drive) — the on-device PNG decode / map overlay is still a hardware-test item (`SMAPI-latest.txt`).
 * **ILLink reachability:** the patched `LoadRawImageData` is private; `mod-extras-roots.xml` now roots it explicitly under `--extra-library-trim`, so the method and helper survive even if interface-based reachability fails. Without `--extra-library-trim` `StardewModdingAPI.dll` stays a full root.
 * **Memory / speed on Switch:** full-buffer decode; peak ≈ inflated scanlines + `Color[]` (~8 bytes/pixel plus compressed input). `ModContentManager` ignores the asset cache (desktop behaviour), so every `Load` re-decodes. Desktop 512×512 RGBA decode is ~25–45 ms; Switch ARM64 speed is unmeasured (expected slower, one-time per load). No streaming; images > 64 M pixels or > 65,535 px per side are rejected.
 * **Stricter validation than Skia:** CRC-32 is checked on every chunk and the zlib Adler-32 is verified; a PNG with a corrupt checksum that Skia might accept is rejected. `tRNS` on RGBA/gray+alpha is ignored.
 * **Pass shape validation:** only the SMAPI 4.5.2 `LoadRawImageData` shape (SkiaSharp `SKBitmap.Decode` + `SKPMColor.PreMultiply`, `RawTextureData(int,int,Color[])`) is patched; a changed SMAPI build yields `Unsupported` in the bake report (bake fails) instead of a silent no-op. `Scan`/`Apply` of `StardewModdingAPI.dll` with default options selects 0 passes (bit-identical copy).
-* **SkiaSharp pruning not done:** 901 `libSkiaSharp` stubs remain unless `SkiaSharp.dll` is excluded from the AOT root set (§3.5, untested in a full AOT/link run).
+* **SkiaSharp pruning:** default-excluded from the AOT roots in mod builds since 2026-12-21 (§3.5, validated end-to-end); the 901 `libSkiaSharp` stubs in `pinvoke_stubs.c` remain generated but are unreferenced/GC'd at link.
 * **`bake.json` manifest values** could not be validated for env fields in the local Git Bash sandbox (§5.5); re-check on CI.
 * **Cecil resolver:** manual GamePatcher CLI use on `StardewModdingAPI.dll` requires `--reference-dir` for the game managed dir / MonoGame; `stage_bake.sh` passes them.
 
@@ -304,9 +338,9 @@ foreach (var path in _modContentPngLoads.OrderBy(value => value, StringComparer.
    ```
 2. **`stage_bake.sh`**: no new required flag. It auto-detects the helper (or pass `--mod-content-images PATH` / `STARDEWMAPI_NX_MOD_CONTENT_IMAGES`), copies it to `aot-inputs/`, patches `aot-inputs/StardewModdingAPI.dll` (`use-managed-mod-content-images`) using `--reference-dir <aotGameDir>` (+ MonoGame dir), records `modContentImagesPatch` in `bake.json` and reports `mod content patch: mode=applied …`. If the helper is not built it warns and records `mode=skipped` (SMAPI left unpatched).
 3. **`stage_patch.sh`**: unchanged (SMAPI is not in the game managed directory and is not patched by `stage_patch.sh`); keep using it for `Stardew Valley.dll`, `ContentReaders.dll`, compat MonoGame etc.
-4. **`stage_aot.sh`**: unchanged. The helper arrives via `--extra-assemblies-dir <bake>/aot-inputs` (role `modcontent-images`); it is a managed PE, so it is selected, trimmed (reference library under `--extra-library-trim`, listed in `scripts/aot-trim/mod-extras-library.txt`; root descriptor `scripts/aot-trim/mod-extras-roots.xml` roots `ModContentManager.LoadRawImageData`), AOT-compiled and staged to RomFS. After AOT, check `aot-manifest.json` has `StardewMAPI.Nx.ModContent.dll` in `trimmed`/`romfs`, and `logs/StardewMAPI.Nx.ModContent.log` has no `Could not load signature` / `Failed to load`.
+4. **`stage_aot.sh`**: no flag changes required. The helper arrives via `--extra-assemblies-dir <bake>/aot-inputs` (role `modcontent-images`); it is a managed PE, so it is selected, trimmed (reference library under `--extra-library-trim`, listed in `scripts/aot-trim/mod-extras-library.txt`; root descriptor `scripts/aot-trim/mod-extras-roots.xml` roots `ModContentManager.LoadRawImageData`), AOT-compiled and staged to RomFS. The stage always passes ILLink `--keep-metadata parametername` (§3.6) and, because the extras contain `StardewMAPI.Nx.ModContent.dll`, default-excludes `SkiaSharp.dll` from the game roots (§3.5). After AOT, check `aot-manifest.json` has `StardewMAPI.Nx.ModContent.dll` in `trimmed`/`romfs`, `illink.extraArgs` includes `--keep-metadata parametername`, `SkiaSharp.dll` is in `inputFilter.skipped.defaultExcluded`, and `logs/StardewMAPI.Nx.ModContent.log` has no `Could not load signature` / `Failed to load`.
 5. **`stage_link.sh` / `stage_package.sh`**: unchanged (all AOT RomFS DLLs are linked/packaged automatically). No overlay or `stage_aot` edits were necessary.
-6. **NativeStubs pruning (optional follow-up, §3.5):** after applying both `noop-screenshot` and `use-managed-mod-content-images`, try `stage_aot.sh --exclude SkiaSharp.dll`; confirm ILLink succeeds and `stardewmapi-nx-native-stubs` reports 0 `libSkiaSharp` stubs. Until verified, leave `SkiaSharp.dll` in the managed set (901 stubs remain link-only and unreachable).
+6. **SkiaSharp exclusion (default since 2026-12-21, §3.5):** `stage_aot.sh` default-excludes `SkiaSharp.dll` from the game roots when the extras include `StardewMAPI.Nx.ModContent.dll` (no `--exclude` flag needed); ILLink succeeds and the 901 `libSkiaSharp` stubs in `pinvoke_stubs.c` remain link-only and unreachable. Pruning them out of NativeStubs output is optional cleanup.
 7. **Analyzer:** apply the §7 change in the Analyzer workstream and refresh `analyzer-gates.md`; do not gate on `MOD_CONTENT_PNG_UNSUPPORTED`.
 8. **Hardware/emulator spot-check:** deploy NPCMapLocations 3.5.2 with its `assets/buildings.png`; look for `ModContentManager`/PNG errors in `sdmc:/stardew/logs/SMAPI-latest.txt` and for the mod's map overlay buildings rendering.
 

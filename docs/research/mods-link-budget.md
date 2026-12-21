@@ -461,3 +461,94 @@ Caveats:
   `--extra-library-trim`, so its path stages the full extras closure; the 82-module budget result
   applies to the `--minimal-aot-inputs` + `--extra-library-trim` script flow. Its AOT command does
   pass `--game-dir <patch>/game/managed`, so ContentReaders is included there too.
+
+---
+
+## 8. Mods e2e (2026-12-21): ILLink parameter names, SMAPI.Toolkit metadata keep, default SkiaSharp exclusion
+
+Status: **landed in the shared tree and validated end-to-end** with NPCMapLocations 3.5.2 on the current
+pipeline (bake with the managed PNG decoder helper + patched SMAPI → AOT with extras → link with
+`DEFAULT_ASSEMBLY=/BakedMods.dll` → NeXium boot → NSP with embedded Content + mod data). Scratch:
+`C:\Users\DreadLord\AppData\Local\Temp\opencode\mods-e2e\` (`EVIDENCE.md`, `logs\`, `out\`).
+
+### 8.1 What changed (repo files)
+
+| File | Change |
+|---|---|
+| `scripts/stage_aot.sh` | ILLink always runs with `--keep-metadata parametername` (`ILLINK_EXTRA_ARGS=(--keep-metadata parametername)`, plus `--disable-opt ipconstprop` when extras are present); logs `ILLink extra args: …`, manifest `illink.extraArgs` + note updated. Default-excludes `SkiaSharp.dll` from the game roots in **mod builds** whose `--extra-assemblies-dir`/`AOT_EXTRA_DIRS` extras contain `StardewMAPI.Nx.ModContent.dll` (helper staged by `stage_bake.sh` when `use-managed-mod-content-images` patched SMAPI): recorded in `inputFilter.skipped.defaultExcluded` with a warning, skipped only by the auto filter (explicit `--assemblies`/`AOT_ASSEMBLIES` still includes it; vanilla builds and bakes without the helper keep it; `--exclude SkiaSharp.dll` still works and lands in `userExcluded`). Header/usage/notes text updated (incl. SMAPI.Toolkit metadata keep in the root-descriptor description). |
+| `scripts/aot-trim/mod-extras-roots.xml` | New `<assembly fullname="SMAPI.Toolkit">` block keeping `MetadataModel`, `ModDataModel`, `ModWarning`, `ModDataField` with `preserve="all"` (same style as the Harmony keep) + comment. |
+| `scripts/stage_bake.sh` | UTF-8 BOM removed from line 1 (the shebang now works when the script is executed directly; `bash -n` clean). |
+| `scripts/README.md` | Filtering bullet for the default `SkiaSharp.dll` exclusion, `--extra-library-trim` descriptor description, ILLink `--keep-metadata parametername` note, and a "Mods e2e (2026-12-21)" result sentence. |
+
+No CLI/`src/` changes were needed: `BuildOrchestrator` already passes `--minimal-aot-inputs` to
+`stage_bake.sh` and `--extra-assemblies-dir <bake>/aot-inputs --extra-library-trim` to `stage_aot.sh` for mod
+builds, so the SkiaSharp default applies to the orchestrator path automatically (vanilla builds pass neither
+extras nor the helper and keep SkiaSharp).
+
+### 8.2 Why (root causes found on the real boot)
+
+1. **ILLink parameter-name removal.** The mono-nx SDK's ILLink removes parameter names from trimmed metadata
+   unless `--keep-metadata parametername` is passed, so trimmed `SConfig`'s constructor parameters became
+   `P_0…P_22`. Newtonsoft.Json's `DefaultContractResolver.CreateConstructorParameters` matches JSON members to
+   constructor parameters by name, so SMAPI failed at startup in `SCore.ReloadSettings()`:
+   `JsonSerializationException: A member with the name '' already exists on 'StardewModdingAPI.Framework.Models.SConfig'`.
+   With the option, trimmed `SConfig(bool developerMode, bool? checkForUpdates, …)` keeps its names and the config
+   loads. (Metadata only, no IL change; trimmed DLLs grow slightly: SMAPI 647,680 → 659,968 B in run 3.)
+2. **`ModDataModel..ctor` trimmed.** After (1), SMAPI logged one non-fatal warning
+   (`Couldn't load SMAPI's internal metadata file; continuing without compatibility records … Unable to find a
+   constructor to use for type StardewModdingAPI.Toolkit.Framework.ModData.ModDataModel`): `SMAPI.Toolkit.dll`
+   is a reference library, `ModDataModel..ctor(string id, string? formerIds, ModWarning suppressWarnings, bool
+   ignoreDependencies)` is not statically called and was trimmed. Keeping the four `ModData.*` types with
+   `preserve="all"` (and keeping parameter names for the ctor match) makes `smapi-internal/metadata.json` load:
+   trimmed `SMAPI.Toolkit.dll` 38,400 → 43,520 B, +58 AOT methods, +18,872 B `.text`; zero SMAPI warnings in the
+   boot log beyond the three config/terminal notices.
+3. **SkiaSharp `.text` / loader-cap cost.** `SkiaSharp.dll` (game root, 2.44 MB `.text`, 9.87 MB object) is
+   dead code once `noop-screenshot` (game `takeMapScreenshot`) and `use-managed-mod-content-images` (SMAPI
+   `LoadRawImageData`) are applied, but it was still AOT-compiled. Its default exclusion in mod builds is what
+   brings the NRO under NeXium's 256 MiB loader region and restores CALL26 headroom.
+
+### 8.3 Results (NPCMapLocations 3.5.2, `modContentImagesPatch` Applied SMAPI 931,328 B `44d9695e…`)
+
+| Run | SkiaSharp | Param names | Metadata keep | Modules | Methods | `.text` | Max CALL26 disp / headroom | NRO bytes | Note |
+|---|---|---|---|---|---:|---|---|---|---:|---|
+| 1 (old default) | in | no | no | 83 | 288,503/289,301 | 123,922,192 B | 133,982,880 B (127.776 MiB) / 234,848 B | 270,306,876 `be9b9ff4…` | **1,871,420 B over the 268,435,456 B NeXium cap** |
+| 2 | `--exclude SkiaSharp.dll` | no | no | 81 | 280,215/281,012 | 121,481,384 B | 131,539,800 B (125.446 MiB) / 2,677,928 B | 265,948,096 `dc7f446d…` | boot fails: `SConfig` `''` member collision |
+| 3 | `--exclude SkiaSharp.dll` | yes | no | 81 | 280,215/281,012 | 121,481,384 B | 131,539,800 B / 2,677,928 B | 266,312,640 `6a2a6c81…` | boots 60 Hz, mod loaded; `ModDataModel` metadata warning |
+| **4 (new default)** | **default-excluded** | **yes** | **yes** | **81** | **280,273/281,070** | **121,500,256 B** | **131,560,280 B (125.466 MiB) / 2,657,448 B** | **266,351,552 `86b942dc…`** | **boots 60 Hz, 0 errors, 0 metadata warning** |
+
+Final link: ELF 422,858,976 B `b17f8fae…`, `.text` 132,227,472 B, `.mono_aot_method_tables` 1,202,780 B,
+`nm -u` 0, 81 module symbols, RomFS 83 files / 49,421,487 B, generated `aot_config.ini` `default_assembly =
+/BakedMods.dll`; NRO **266,351,552 B** `86b942dc94226aedecd6facd4f070cf3e085b566ff9dc9db8903b32afa5632a5`
+is 2,083,904 B under the NeXium 256 MiB cap and CALL26 headroom is 2,657,448 B (2.53 MiB).
+Final module `.text`: CoreLib 20,447,056; Stardew Valley 25,037,384; StardewModdingAPI 4,778,768;
+Newtonsoft 2,512,120; NPCMapLocations 2,147,376; ContentReaders 1,478,448; StardewMAPI.Nx.ModContent 1,139,264;
+BakedMods 1,138,088; SMAPI.Toolkit 1,574,656; TMXTile 205,504; `0Harmony.dll` dropped (not referenced).
+NeXium boot (isolated data root, 100 s): `presented=300 → 3900` at 60 Hz, 0 error lines, no `ErrorLogs/`,
+80 Content opens, 36 `Mods/` opens, 36 `smapi-internal/` opens; `SMAPI 4.5.2 … on Nintendo Switch (AOT, no-JIT)`,
+`Using baked mod catalog (1 entry).`, `Loaded 1 mods: NPC Map Locations 3.5.2 by Bouhm`, `Mods loaded and ready!`.
+`assets/buildings.png` is decoded lazily when the map menu opens (not exercised in NeXium; hardware test).
+NSP with embedded Content + `smapi-internal/` + `Mods/NPCMapLocations` data: `StardewMAPI-nx-0.1.0-mods-e2e.nsp`
+690,424,024 B `109105a9…2ef94` (RomFS 3,682 files / 611,280,977 B; hactool GOOD; file-list parity 3,682/3,682).
+
+### 8.4 Dry-run evidence (no AOT run)
+
+- Vanilla (`--game-dir <244-DLL managed dir> --dry-run`): 15 roots selected **incl. `SkiaSharp.dll`**,
+  `default-excluded=1` (`CPExtBmFont.dll` only), ILLink extra args `--keep-metadata parametername`.
+- Mod build (`--extra-assemblies-dir <bake>/aot-inputs --extra-library-trim --dry-run`): 23 roots selected
+  **without `SkiaSharp.dll`**, `default-excluded=2`, warning `excluding SkiaSharp.dll by default …`, ILLink
+  extra args `--keep-metadata parametername --disable-opt ipconstprop`, `-x mod-extras-roots.xml` present.
+- Mod build with the helper removed from the extras: `SkiaSharp.dll` stays selected (`default-excluded=1`).
+- Explicit `--assemblies "Stardew Valley.dll,SkiaSharp.dll,…"` with extras: `SkiaSharp.dll` is a root again.
+- `bash -n scripts/stage_aot.sh`, `bash -n scripts/stage_bake.sh`, `scripts/stage_aot.sh --help` (exit 0),
+  `./scripts/stage_bake.sh --help` (exit 0, no shebang error), `scripts/aot-trim/mod-extras-roots.xml` parses.
+
+### 8.5 Notes / limits
+
+- Mods that call SkiaSharp directly (`SKIASHARP_REFERENCE` analyzer warning) are still unsupported: with the
+  default exclusion their code is missing from the AOT image; include it explicitly in an
+  `--assemblies`/`AOT_ASSEMBLIES` list to restore `SkiaSharp.dll`. The default only triggers when the bake
+  staged `StardewMAPI.Nx.ModContent.dll` (SMAPI patched).
+- The 901 zero-returning `libSkiaSharp` P/Invoke stubs in `pinvoke_stubs.c` (generated by `stage_patch.sh`
+  from the managed set) are unchanged; they are unreferenced once `SkiaSharp.dll` is not AOT-compiled and are
+  dropped by the link.
+- `stage_bake.sh` had a UTF-8 BOM (bash printed a line-1 `#!/usr/bin/env` error when run directly); removed.

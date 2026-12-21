@@ -38,7 +38,18 @@
      StardewMAPI.Nx.ModContent.ModContentImages.LoadRawImageData. Rooting the
      private method keeps the patched body (and, through its call, the trimmed
      StardewMAPI.Nx.ModContent.dll helper) when StardewModdingAPI.dll is trimmed
-     by reachability from EmbeddedEntry.Run and the mod DLLs. -->
+     by reachability from EmbeddedEntry.Run and the mod DLLs.
+
+     SMAPI.Toolkit metadata model keep: SCore.LoadModDatabaseForNoJit reads
+     smapi-internal/metadata.json with Newtonsoft.Json, which constructs
+     MetadataModel.ModData values (ModDataModel) through ModDataModel's single
+     4-parameter constructor (id, formerIds, suppressWarnings, ignoreDependencies)
+     matched by parameter name. Without these roots ILLink trims
+     ModDataModel..ctor and SMAPI logs "Couldn't load SMAPI's internal metadata
+     file; continuing without compatibility records" (non-fatal). preserve="all"
+     keeps the types, their constructors/properties and the ModWarning enum so
+     the metadata loads (requires stage_aot.sh to pass ILLink's keep-metadata
+     parametername option for the constructor parameter names). -->
 <linker>
   <assembly fullname="StardewModdingAPI">
     <type fullname="StardewModdingAPI.Hosting.EmbeddedEntry">
@@ -52,5 +63,11 @@
     <type fullname="StardewModdingAPI.Hosting.HarmonyPatchKind" preserve="all" />
     <type fullname="StardewModdingAPI.Hosting.HarmonyPatchStatus" preserve="all" />
     <type fullname="StardewModdingAPI.Hosting.HarmonyRuntimePatchResult" preserve="all" />
+  </assembly>
+  <assembly fullname="SMAPI.Toolkit">
+    <type fullname="StardewModdingAPI.Toolkit.Framework.ModData.MetadataModel" preserve="all" />
+    <type fullname="StardewModdingAPI.Toolkit.Framework.ModData.ModDataModel" preserve="all" />
+    <type fullname="StardewModdingAPI.Toolkit.Framework.ModData.ModWarning" preserve="all" />
+    <type fullname="StardewModdingAPI.Toolkit.Framework.ModData.ModDataField" preserve="all" />
   </assembly>
 </linker>

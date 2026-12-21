@@ -969,3 +969,25 @@ and the CLI orchestrator's `stage_aot.sh --game-dir <patch>/game/managed` includ
 6. **The Harmony keep is descriptor-only and reflection-visible:** if SMAPI renames/removes any of
    the five types or their members, `mod-extras-roots.xml` must be updated; ILLink may then warn
    IL2008/IL2075 (this run: 206 warnings, the same set as the 81-module run, 0 errors).
+7. **Update 2026-12-21 (mods e2e, `mods-link-budget.md` §8):** three trimmed-SMAPI issues were found
+   and fixed in `scripts/stage_aot.sh` / `scripts/aot-trim/mod-extras-roots.xml` when the
+   BakedMods bootstrap (`DEFAULT_ASSEMBLY=/BakedMods.dll`) was booted for the first time:
+   (a) the mono-nx SDK ILLink strips parameter names from trimmed metadata unless
+   `--keep-metadata parametername` is passed, which renamed `SConfig`'s constructor parameters to
+   `P_0…` and broke Newtonsoft.Json constructor deserialization at SMAPI startup (`A member with the
+   name '' already exists on 'StardewModdingAPI.Framework.Models.SConfig'`); `stage_aot.sh` now always
+   passes the option; (b) `ModDataModel..ctor` was trimmed from `SMAPI.Toolkit.dll` (non-fatal
+   "Couldn't load SMAPI's internal metadata file" warning) — the four `SMAPI.Toolkit` `ModData.*`
+   model types are now kept in `mod-extras-roots.xml`; (c) `SkiaSharp.dll` (dead once
+   `noop-screenshot` + `use-managed-mod-content-images` are applied) is now default-excluded from
+   the AOT roots in mod builds whose extras include `StardewMAPI.Nx.ModContent.dll`. The current
+   mods set (NPCMapLocations 3.5.2 + ContentReaders + ModContent helper + patched SMAPI/Newtonsoft)
+   is **81 modules, 280,273/281,070 methods, `.text` 121,500,256 B**, and links to a
+   **266,351,552 B** NRO (`86b942dc…`) — **2,083,904 B under** NeXium's 256 MiB loader cap with
+   **2,657,448 B (2.53 MiB)** CALL26 headroom — which boots at 60 Hz with SMAPI 4.5.2 (no-JIT),
+   `Using baked mod catalog (1 entry)`, `NPC Map Locations 3.5.2 by Bouhm` loaded and 0 SMAPI
+   warnings/errors. The CLI orchestrator
+   (`src/StardewMAPI.Nx.Cli/BuildOrchestrator.cs`) now passes `stage_bake.sh
+   --minimal-aot-inputs` and `stage_aot.sh --extra-assemblies-dir <bake>/aot-inputs
+   --extra-library-trim` for mod builds, so the trimmed flow and the SkiaSharp default apply to the
+   orchestrator path too (vanilla builds keep `SkiaSharp.dll`).

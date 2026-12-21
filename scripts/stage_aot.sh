@@ -5,9 +5,11 @@
 # assemblies inside stardewmapi-nx-toolchain:20260219-rel3 (see
 # docs/research/aot-stage-hardening.md and docs/research/stardew-aot-spike.md).
 # Managed game inputs are discovered/filtered (PE CLI metadata check, .NET
-# runtime/BCL exclusion, CPExtBmFont default exclusion), trimmed with ILLink,
-# AOT-compiled with the mono-nx SDK net9.0 BCL search path, MVID/SHA-256 bound
-# to the RomFS DLLs, and summarized in aot-manifest.json. Stardew/MonoGame
+# runtime/BCL exclusion, CPExtBmFont default exclusion; mod builds with the
+# managed PNG decoder helper also default-exclude SkiaSharp.dll), trimmed with
+# ILLink (--keep-metadata parametername is always passed), AOT-compiled with the
+# mono-nx SDK net9.0 BCL search path, MVID/SHA-256 bound to the RomFS DLLs, and
+# summarized in aot-manifest.json. Stardew/MonoGame
 # trimming descriptors, LLVM objects and the final launcher module policy remain
 # TODO. If the mono-nx SDK, dotnet, python3 or devkitA64 is missing it fails
 # early with instructions and exit status 3.
@@ -48,6 +50,20 @@
 #                    after the non-extra modules (CoreLib first, both sorted
 #                    C-locale). Note: extras grow .text, and the src/native
 #                    aot-method-tables.ld CALL26 window is +/-128 MiB.
+#                    ILLink always runs with --keep-metadata parametername: the
+#                    mono-nx SDK's ILLink drops parameter names by default,
+#                    which renames trimmed constructor parameters to P_0.. and
+#                    breaks Newtonsoft.Json constructor deserialization at SMAPI
+#                    startup (SConfig "A member with the name '' already
+#                    exists"; docs/research/mods-link-budget.md §8). Metadata
+#                    only, no IL change. Mod builds (extras present) whose
+#                    extras include StardewMAPI.Nx.ModContent.dll (staged by
+#                    stage_bake.sh when SMAPI LoadRawImageData is patched to the
+#                    managed PNG decoder) also exclude SkiaSharp.dll from the
+#                    game roots by default: with noop-screenshot + the managed
+#                    PNG pass no reachable code uses SkiaSharp and dropping it
+#                    saves ~2.4 MB .text (CALL26 headroom / 256 MiB NRO loader
+#                    cap). Vanilla builds keep SkiaSharp.dll.
 #                    --extra-library-trim (AOT_EXTRA_LIBRARY_TRIM=1) trims the
 #                    SMAPI core/dependency extras by reachability instead of
 #                    rooting every extra: the DLLs listed in
@@ -57,7 +73,10 @@
 #                    EmbeddedEntry.Run and keeps the reflection-only Harmony
 #                    plan bridge types: HarmonyPlanRegistry,
 #                    HarmonyPatchPlanEntry, HarmonyPatchKind,
-#                    HarmonyPatchStatus, HarmonyRuntimePatchResult) and
+#                    HarmonyPatchStatus, HarmonyRuntimePatchResult) plus the
+#                    SMAPI.Toolkit metadata model types constructed by
+#                    Newtonsoft.Json via constructor parameters (MetadataModel,
+#                    ModDataModel, ModWarning, ModDataField) and
 #                    --substitutions
 #                    scripts/aot-trim/mod-extras-substitutions.xml, and only
 #                    BakedMods.dll + mod DLLs stay -a roots. This drops
@@ -128,7 +147,16 @@ Options:
                           <workdir>/toolchain/mono-nx-sdk, then /opt/mono-nx-sdk)
   --assemblies LIST       Comma-separated root DLL names to pass to ILLink
                           (explicit selection bypasses automatic filtering)
-  --exclude LIST          Comma-separated DLL names to exclude
+  --exclude LIST          Comma-separated DLL names to exclude (env AOT_EXCLUDE).
+                          Mod builds (extras present) whose extras include
+                          StardewMAPI.Nx.ModContent.dll also exclude
+                          SkiaSharp.dll from the game roots by default: the
+                          noop-screenshot + use-managed-mod-content-images
+                          passes leave no reachable SkiaSharp code, and dropping
+                          it saves ~2.4 MB .text (CALL26 headroom / NeXium
+                          256 MiB NRO loader cap). Vanilla builds keep it; pass
+                          it explicitly via --assemblies/AOT_ASSEMBLIES to keep
+                          it in a mod build.
   --extra-assemblies-dir PATH
                           Additional directory of managed DLLs to AOT as extra
                           roots (repeatable; e.g. <workdir>/build/bake/aot-inputs
@@ -151,7 +179,11 @@ Options:
                           (HarmonyPlanRegistry, HarmonyPatchPlanEntry,
                           HarmonyPatchKind, HarmonyPatchStatus,
                           HarmonyRuntimePatchResult) used via reflection by the
-                          0Harmony facade and Newtonsoft.
+                          0Harmony facade and Newtonsoft, and the SMAPI.Toolkit
+                          mod-metadata model types (MetadataModel,
+                          ModDataModel, ModWarning, ModDataField) that
+                          Newtonsoft.Json constructs via constructor parameters
+                          while loading smapi-internal/metadata.json.
                           ILLink also applies the body substitutions in
                           scripts/aot-trim/mod-extras-substitutions.xml
                           (stubs Newtonsoft.Json DataSet/DataTable, Xml.Linq
@@ -196,8 +228,11 @@ Environment:
 
 Module registration/AOT order: System.Private.CoreLib.dll first, then all
 non-extra (game/framework) trimmed modules sorted C-locale, then extra trimmed
-modules sorted C-locale. Without --extra-assemblies-dir/AOT_EXTRA_DIRS the
-selection, trimming and AOT flow are unchanged.
+modules sorted C-locale. ILLink always keeps parameter names in the trimmed
+metadata (--keep-metadata parametername; no IL change). Without
+--extra-assemblies-dir/AOT_EXTRA_DIRS the selection, trimming and AOT flow are
+unchanged (SkiaSharp.dll is only default-excluded for mod builds whose extras
+carry StardewMAPI.Nx.ModContent.dll).
 
 Trampoline options may also be written directly in AOT_FLAGS (ntrampolines=...);
 they are validated here (positive integer 1..1048576, known pool name) because
@@ -1072,6 +1107,27 @@ if [[ -n "$_exclude_list" ]]; then
     done
 fi
 
+# Mod builds: when the bake extras include the managed PNG decoder helper
+# (StardewMAPI.Nx.ModContent.dll, staged by stage_bake.sh together with the
+# patched SMAPI LoadRawImageData body), no reachable code uses SkiaSharp
+# anymore: the game's takeMapScreenshot is noop'ed by the default
+# noop-screenshot pass and SMAPI's ModContentManager.LoadRawImageData calls
+# StardewMAPI.Nx.ModContent (use-managed-mod-content-images). SkiaSharp.dll is
+# then default-excluded from the game roots (saves ~2.4 MB .text; CALL26
+# headroom / NeXium 256 MiB NRO loader cap; docs/research/mods-link-budget.md
+# §8). Vanilla builds (no extras) and bakes without the helper (SMAPI left
+# unpatched, still calling SkiaSharp) keep SkiaSharp.dll; an explicit
+# --assemblies/AOT_ASSEMBLIES list bypasses the auto filter and keeps it too.
+MOD_SKIA_DEFAULT_EXCLUDE=0
+if (( ${#EXTRA_DIRS_RESOLVED[@]} > 0 )); then
+    for _extra_dir in "${EXTRA_DIRS_RESOLVED[@]}"; do
+        if [[ -f "$_extra_dir/StardewMAPI.Nx.ModContent.dll" ]]; then
+            MOD_SKIA_DEFAULT_EXCLUDE=1
+            break
+        fi
+    done
+fi
+
 declare -a SELECTED=()
 declare -a SKIP_NONMANAGED=() SKIP_RUNTIME=() SKIP_DEFAULT=() SKIP_USER=()
 FILTER_EXPLICIT=0
@@ -1111,6 +1167,10 @@ else
         fi
         if [[ -n "${EXCLUDE_SET[$_name]:-}" ]]; then
             SKIP_USER+=("$_name")
+            continue
+        fi
+        if [[ "$_name" == "SkiaSharp.dll" && "$MOD_SKIA_DEFAULT_EXCLUDE" == "1" ]]; then
+            SKIP_DEFAULT+=("$_name")
             continue
         fi
         if [[ "$_name" == "CPExtBmFont.dll" ]]; then
@@ -1214,7 +1274,12 @@ if (( EXTRA_LIBRARY_TRIM == 0 )); then
 fi
 
 for _name in "${SKIP_DEFAULT[@]}"; do
-    warn "excluding $_name by default: it references MonoGame.Framework.Content.Pipeline (Content Pipeline build-time assembly, not shipped with the game); pass it explicitly via --assemblies/AOT_ASSEMBLIES to override"
+    case "$_name" in
+        SkiaSharp.dll)
+            warn "excluding SkiaSharp.dll by default: this mod build stages the managed PNG decoder helper (StardewMAPI.Nx.ModContent.dll), so SMAPI's LoadRawImageData is patched and the game's takeMapScreenshot is a no-op; no reachable code uses SkiaSharp and dropping it saves ~2.4 MB .text (CALL26 headroom / 256 MiB NRO loader cap). Pass it explicitly via --assemblies/AOT_ASSEMBLIES to include it" ;;
+        *)
+            warn "excluding $_name by default: it references MonoGame.Framework.Content.Pipeline (Content Pipeline build-time assembly, not shipped with the game); pass it explicitly via --assemblies/AOT_ASSEMBLIES to override" ;;
+    esac
 done
 if (( ${#SELECTED[@]} == 0 )); then
     die "no assemblies selected for AOT from $SOURCE_DIR (scanned=${#ALL_DLLS[@]}, non-managed=${#SKIP_NONMANAGED[@]}, runtime=${#SKIP_RUNTIME[@]}, default-excluded=${#SKIP_DEFAULT[@]}, user-excluded=${#SKIP_USER[@]}); pass --assemblies/AOT_ASSEMBLIES to override the automatic filter"
@@ -1244,19 +1309,29 @@ log "AOT trampoline pools (--aot): $TRAMP_SUMMARY"
 log "AOT flags effective: $AOT_EFFECTIVE_FLAGS"
 log "BCL search paths: CoreLib=$MONO_DLL_DIR framework=$RUNTIME_DLL_DIR"
 
-# Extra roots bring real-world assemblies (no-JIT SMAPI, SMAPI.Toolkit,
-# System.Net.Http.Formatting, Mono.Cecil, ...) whose valid IL makes the mono-nx
-# SDK's Debug ILLink (9.0.0) hit Debug.Fail("Invalid IL or a bug in the
-# scanner") in MethodBodyScanner.Scan's ret stack check after ipconstprop
-# rewrites constant-return call sites. Disabling the ipconstprop optimization
-# for extra runs avoids the Debug-only assert without changing link semantics
-# (trimming keeps a little more code). Runs without extras keep the default
-# ILLink options unchanged.
-declare -a ILLINK_EXTRA_ARGS=()
+# ILLink options:
+#   --keep-metadata parametername (always): the mono-nx SDK's ILLink removes
+#     parameter names from trimmed metadata by default, which renames
+#     constructor parameters to P_0.. in the trimmed DLLs. Newtonsoft.Json's
+#     DefaultContractResolver.CreateConstructorParameters matches JSON members
+#     to constructor parameters by name, so trimmed SMAPI otherwise fails at
+#     startup (SConfig "A member with the name '' already exists", ModDataModel
+#     "Unable to find a constructor to use"). Metadata-only, no IL change
+#     (trimmed DLLs grow a few KB); docs/research/mods-link-budget.md §8.
+#   --disable-opt ipconstprop (extras only): extra roots bring real-world
+#     assemblies (no-JIT SMAPI, SMAPI.Toolkit, System.Net.Http.Formatting, ...)
+#     whose valid IL makes the mono-nx SDK's Debug ILLink (9.0.0) hit
+#     Debug.Fail("Invalid IL or a bug in the scanner") in
+#     MethodBodyScanner.Scan's ret stack check after ipconstprop rewrites
+#     constant-return call sites. Disabling the ipconstprop optimization for
+#     extra runs avoids the Debug-only assert without changing link semantics
+#     (trimming keeps a little more code). Runs without extras keep the default
+#     ipconstprop behaviour.
+declare -a ILLINK_EXTRA_ARGS=(--keep-metadata parametername)
 if (( ${#EXTRA_DIRS_RESOLVED[@]} > 0 )); then
     ILLINK_EXTRA_ARGS+=(--disable-opt ipconstprop)
-    log "ILLink extra args (extras present): ${ILLINK_EXTRA_ARGS[*]}"
 fi
+log "ILLink extra args: ${ILLINK_EXTRA_ARGS[*]}"
 declare -a ILLINK_TRIM_ARGS=()
 if (( EXTRA_LIBRARY_TRIM )); then
     ILLINK_TRIM_ARGS+=(-x "$EXTRA_LIBRARY_ROOT_DESCRIPTOR" --substitutions "$EXTRA_LIBRARY_SUBSTITUTIONS")
@@ -2304,9 +2379,9 @@ if extra_dirs:
         ", ".join(extra_dirs)))
     notes.append("CALL26 budget: the linked ELF .text plus .mono_aot_method_tables must stay within the +/-128 MiB AArch64 CALL26 reach of early AOT methods (src/native/aot-method-tables.ld only moves the AOT method tables before .rodata). Extra roots grow .text; check link stage headroom (baseline 71-module AOT .text is ~98.3 MB, ELF .text ~109 MB).")
 if env("M_ILLINK_EXTRA_ARGS"):
-    notes.append("ILLink ran with extra args '%s': --disable-opt ipconstprop works around the mono-nx SDK Debug ILLink 9.0.0 Debug.Fail(\"Invalid IL or a bug in the scanner\") in MethodBodyScanner.Scan's ret stack check on valid IL (SMAPI / SMAPI.Toolkit / System.Net.Http.Formatting) after ipconstprop rewrites; link semantics are unchanged (less constant propagation)." % env("M_ILLINK_EXTRA_ARGS"))
+    notes.append("ILLink ran with extra args '%s': --keep-metadata parametername preserves constructor parameter names in the trimmed metadata (Newtonsoft.Json matches constructor parameters to JSON members by name; without it trimmed SMAPI SConfig/ModDataModel deserialization fails at startup; metadata-only, no IL change); --disable-opt ipconstprop (extras runs) works around the mono-nx SDK Debug ILLink 9.0.0 Debug.Fail(\"Invalid IL or a bug in the scanner\") in MethodBodyScanner.Scan's ret stack check on valid IL (SMAPI / SMAPI.Toolkit / System.Net.Http.Formatting) after ipconstprop rewrites; link semantics are unchanged (less constant propagation)." % env("M_ILLINK_EXTRA_ARGS"))
 if env("M_EXTRA_LIBRARY_TRIM") == "1":
-    notes.append("Extra library trim (--extra-library-trim): extra root assemblies (-a): %s; reference libraries (staged in inputs/, resolved via -d inputs, not -a roots): %s. ILLink root descriptor mod-extras-roots.xml roots StardewModdingAPI.Hosting.EmbeddedEntry.Run and keeps (preserve=all) the reflection-only Harmony plan bridge types StardewModdingAPI.Hosting.HarmonyPlanRegistry, HarmonyPatchPlanEntry, HarmonyPatchKind, HarmonyPatchStatus and HarmonyRuntimePatchResult that 0Harmony/Newtonsoft reach via reflection; body substitutions mod-extras-substitutions.xml stub Newtonsoft.Json's DataSet/DataTable, Xml.Linq and dynamic (Microsoft.CSharp) converters so System.Data.Common, System.Private.Xml.Linq, Microsoft.CSharp, System.Net.Quic and most of System.ComponentModel.TypeConverter/System.Net.Http are not reachable and are dropped from the trimmed/AOT output. Surviving library assemblies are still trimmed by reachability, AOT-compiled and staged to RomFS; optional deps that nothing references (e.g. 0Harmony when no mod uses Harmony, Mono.Cecil, Markdig, Pathoschild.Http.Client, System.Net.Http.Formatting, Newtonsoft.Json.Bson) are omitted." % (
+    notes.append("Extra library trim (--extra-library-trim): extra root assemblies (-a): %s; reference libraries (staged in inputs/, resolved via -d inputs, not -a roots): %s. ILLink root descriptor mod-extras-roots.xml roots StardewModdingAPI.Hosting.EmbeddedEntry.Run, roots ModContentManager.LoadRawImageData, keeps (preserve=all) the reflection-only Harmony plan bridge types StardewModdingAPI.Hosting.HarmonyPlanRegistry, HarmonyPatchPlanEntry, HarmonyPatchKind, HarmonyPatchStatus and HarmonyRuntimePatchResult that 0Harmony/Newtonsoft reach via reflection, and keeps (preserve=all) the SMAPI.Toolkit mod-metadata model types StardewModdingAPI.Toolkit.Framework.ModData.MetadataModel, ModDataModel, ModWarning and ModDataField that Newtonsoft.Json constructs by constructor parameter while loading smapi-internal/metadata.json; body substitutions mod-extras-substitutions.xml stub Newtonsoft.Json's DataSet/DataTable, Xml.Linq and dynamic (Microsoft.CSharp) converters so System.Data.Common, System.Private.Xml.Linq, Microsoft.CSharp, System.Net.Quic and most of System.ComponentModel.TypeConverter/System.Net.Http are not reachable and are dropped from the trimmed/AOT output. Surviving library assemblies are still trimmed by reachability, AOT-compiled and staged to RomFS; optional deps that nothing references (e.g. 0Harmony when no mod uses Harmony, Mono.Cecil, Markdig, Pathoschild.Http.Client, System.Net.Http.Formatting, Newtonsoft.Json.Bson) are omitted." % (
         ", ".join(extra_roots_list) if extra_roots_list else "(none)",
         ", ".join(extra_library_list) if extra_library_list else "(none)"))
 

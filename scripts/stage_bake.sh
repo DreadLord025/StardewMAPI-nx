@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env bash
+#!/usr/bin/env bash
 # stage_bake.sh - bake mods into a managed catalog and collect AOT extra inputs.
 #
 # STATUS: implemented (host-side stage; also runs in the toolchain container).
