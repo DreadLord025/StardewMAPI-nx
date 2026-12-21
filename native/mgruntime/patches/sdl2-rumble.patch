@@ -1,0 +1,316 @@
+diff --git a/src/joystick/switch/SDL_sysjoystick.c b/src/joystick/switch/SDL_sysjoystick.c
+index 043363b..57a19aa 100644
+--- a/src/joystick/switch/SDL_sysjoystick.c
++++ b/src/joystick/switch/SDL_sysjoystick.c
+@@ -35,13 +35,21 @@
+ typedef struct SWITCHJoystickState {
+     PadState pad;
+     HidAnalogStickState sticks_old[2];
+-    HidVibrationDeviceHandle vibrationDeviceHandles;
+-    HidVibrationValue vibrationValues;
++    /* Up to two vibration devices (left + right actuator): Pro Controller,
++     * Handheld, Joy-Dual and System pads expose two; single Joy-Cons one. */
++    HidVibrationDeviceHandle vibrationDeviceHandles[2];
++    HidVibrationValue vibrationValues[2];
+     HidNpadButton *pad_mapping;
+     u32 pad_type;
+     u32 pad_type_prev;
+     HidNpadStyleTag pad_style;
+     HidNpadStyleTag pad_style_prev;
++    int vibrationCount;          /* active handles: 0 = none, 1 or 2 */
++    u32 vibrationStyleSet;       /* HID style-set snapshot the handles belong to */
++    SDL_bool vibrationChecked;   /* vibrationStyleSet was evaluated at least once */
++    SDL_bool rumbleLogged;       /* first successful send logged */
++    Uint16 rumbleLow;            /* last SDL request, re-applied on (re)init */
++    Uint16 rumbleHigh;
+ } SWITCHJoystickState;
+ 
+ static SWITCHJoystickState state[JOYSTICK_COUNT];
+@@ -84,6 +92,138 @@ static const HidNpadButton pad_mapping_right_joy[] = {
+         BIT(31), BIT(31), BIT(31), BIT(31)
+ };
+ 
++/* Single-style Npad tags in priority order. hidGetNpadStyleSet() returns a
++ * bitfield; hidInitializeVibrationDevices() must be given one Npad style tag.
++ * NpadGc is omitted: its ERM motors need hidSendVibrationGcErmCommand()
++ * instead of hidSendVibrationValues(). */
++static const HidNpadStyleTag SWITCH_StyleCandidates[] = {
++    HidNpadStyleTag_NpadFullKey,
++    HidNpadStyleTag_NpadHandheld,
++    HidNpadStyleTag_NpadJoyDual,
++    HidNpadStyleTag_NpadJoyLeft,
++    HidNpadStyleTag_NpadJoyRight,
++    HidNpadStyleTag_NpadSystemExt,
++    HidNpadStyleTag_NpadSystem
++};
++
++/* Styles that expose two vibration devices (left + right actuator). */
++static int SWITCH_StyleHandleCount(HidNpadStyleTag style) {
++    if (style & (HidNpadStyleTag_NpadFullKey | HidNpadStyleTag_NpadHandheld |
++                 HidNpadStyleTag_NpadJoyDual | HidNpadStyleTag_NpadSystemExt |
++                 HidNpadStyleTag_NpadSystem)) {
++        return 2;
++    }
++    return 1;
++}
++
++/* SDL's low/high motor amplitudes are 0..65535; HidVibrationValue wants
++ * amp_low/amp_high in 0.0f..1.0f (upstream wrote 320.0f, which the HID
++ * service rejects or clamps). 160 Hz / 320 Hz are the top of the low/high
++ * bands and the muted frequencies used by libnx's vibration example. */
++static void SWITCH_FillVibrationValue(HidVibrationValue *value, Uint16 lowFrequencyRumble, Uint16 highFrequencyRumble) {
++    value->amp_low = (float) lowFrequencyRumble / 65535.0f;
++    value->freq_low = 160.0f;
++    value->amp_high = (float) highFrequencyRumble / 65535.0f;
++    value->freq_high = 320.0f;
++}
++
++static int SWITCH_SendRumble(int idx) {
++    SWITCHJoystickState *s = &state[idx];
++    int i;
++
++    if (s->vibrationCount <= 0) {
++        return -1;
++    }
++    for (i = 0; i < s->vibrationCount; i++) {
++        SWITCH_FillVibrationValue(&s->vibrationValues[i], s->rumbleLow, s->rumbleHigh);
++    }
++    return R_SUCCEEDED(hidSendVibrationValues(s->vibrationDeviceHandles, s->vibrationValues, s->vibrationCount)) ? 0 : -1;
++}
++
++/* Style-set snapshot that decides which vibration devices pad idx owns.
++ * Pad 0 is the SDL "default" pad: padInitializeDefault() reads
++ * HidNpadIdType_No1 and HidNpadIdType_Handheld. In handheld mode the Joy-Cons
++ * live on HidNpadIdType_Handheld (hidGetNpadStyleSet(No1) is 0 there), so the
++ * default pad must consider both ids; pads 1..7 are HidNpadIdType_No1 + idx. */
++static u32 SWITCH_GetVibrationStyleSet(int idx) {
++    if (idx == 0) {
++        return hidGetNpadStyleSet(HidNpadIdType_No1) |
++               ((u32) hidGetNpadStyleSet(HidNpadIdType_Handheld) << 8);
++    }
++    return hidGetNpadStyleSet((HidNpadIdType) (HidNpadIdType_No1 + idx));
++}
++
++/* (Re)build the vibration handles for pad idx when its controller style set
++ * changed (or force is set). Returns the active handle count (0 = no
++ * rumble-capable controller right now). */
++static int SWITCH_UpdateVibration(int idx, SDL_bool force) {
++    SWITCHJoystickState *s = &state[idx];
++    u32 styleSet = SWITCH_GetVibrationStyleSet(idx);
++    SDL_bool announce = (!s->vibrationChecked || styleSet != s->vibrationStyleSet);
++    HidNpadIdType ids[2];
++    int idCount = 0;
++    int i, c;
++
++    if (!force && s->vibrationChecked && styleSet == s->vibrationStyleSet) {
++        return s->vibrationCount;
++    }
++
++    s->vibrationChecked = SDL_TRUE;
++    s->vibrationStyleSet = styleSet;
++    s->vibrationCount = 0;
++
++    if (idx == 0) {
++        /* Prefer the attached handheld Joy-Cons when they are active. */
++        if ((styleSet >> 8) != 0) {
++            ids[idCount++] = HidNpadIdType_Handheld;
++        }
++        if ((styleSet & 0xFF) != 0) {
++            ids[idCount++] = HidNpadIdType_No1;
++        }
++    } else if (styleSet != 0) {
++        ids[idCount++] = (HidNpadIdType) (HidNpadIdType_No1 + idx);
++    }
++
++    for (i = 0; i < idCount && s->vibrationCount == 0; i++) {
++        u32 idStyles = hidGetNpadStyleSet(ids[i]);
++        for (c = 0; c < (int) (sizeof(SWITCH_StyleCandidates) / sizeof(SWITCH_StyleCandidates[0])); c++) {
++            HidNpadStyleTag style = SWITCH_StyleCandidates[c];
++            int handles;
++
++            if ((idStyles & style) == 0) {
++                continue;
++            }
++            /* Ask for left + right when the style supports it; fall back to
++             * one handle if the second device cannot be activated. */
++            for (handles = SWITCH_StyleHandleCount(style); handles >= 1; handles--) {
++                if (R_SUCCEEDED(hidInitializeVibrationDevices(s->vibrationDeviceHandles, handles, ids[i], style))) {
++                    s->vibrationCount = handles;
++                    if (announce) {
++                        printf("mg-rumble: init pad=%d id=0x%x style=0x%x handles=%d h0=0x%08x h1=0x%08x\n",
++                               idx, (unsigned) ids[i], (unsigned) style, handles,
++                               (unsigned) s->vibrationDeviceHandles[0].type_value,
++                               (unsigned) s->vibrationDeviceHandles[handles > 1 ? 1 : 0].type_value);
++                        fflush(stdout);
++                    }
++                    break;
++                }
++            }
++            if (s->vibrationCount > 0) {
++                break;
++            }
++        }
++    }
++
++    if (s->vibrationCount == 0 && styleSet != 0 && announce) {
++        printf("mg-rumble: init pad=%d failed (styleSet=0x%x)\n", idx, (unsigned) styleSet);
++        fflush(stdout);
++    }
++    if (s->vibrationCount > 0 && (s->rumbleLow || s->rumbleHigh)) {
++        SWITCH_SendRumble(idx);
++    }
++    return s->vibrationCount;
++}
++
+ static void SWITCH_UpdateControllerSupport(bool handheld) {
+     if (!handheld) {
+         HidLaControllerSupportResultInfo info;
+@@ -110,9 +250,8 @@ static void SWITCH_UpdateControllerSupport(bool handheld) {
+             } else {
+                 state[i].pad_mapping = (HidNpadButton *) &pad_mapping_default;
+             }
+-            // update vibration stuff ?
+-            hidInitializeVibrationDevices(&state[i].vibrationDeviceHandles, 1,
+-                                          HidNpadIdType_No1 + i, state[i].pad_style);
++            // (re)initialize the vibration handles for the pad's current id/style
++            SWITCH_UpdateVibration(i, SDL_TRUE);
+             // reset sdl joysticks states
+             SDL_PrivateJoystickAxis(joy, 0, 0);
+             SDL_PrivateJoystickAxis(joy, 1, 0);
+@@ -152,7 +291,8 @@ static int SWITCH_JoystickInit(void) {
+         state[0].pad_mapping = (HidNpadButton*)&pad_mapping_default;
+     }
+ 
+-    // initialize pad and vibrations for pad 1 to 7
++    // initialize pad and vibrations for pad 1 to 7 (vibration handles are
++    // created lazily by SWITCH_UpdateVibration once a pad is connected)
+     for (int i = 1; i < JOYSTICK_COUNT; i++) {
+         padInitialize(&state[i].pad, HidNpadIdType_No1 + i);
+         padUpdate(&state[i].pad);
+@@ -169,10 +309,11 @@ static int SWITCH_JoystickInit(void) {
+         else {
+             state[i].pad_mapping = (HidNpadButton*)&pad_mapping_default;
+         }
+-        hidInitializeVibrationDevices(&state[i].vibrationDeviceHandles, 1,
+-                                      HidNpadIdType_No1 + i, state[i].pad_style);
+     }
+ 
++    // vibration handles for the default pad (No1 + Handheld)
++    SWITCH_UpdateVibration(0, SDL_FALSE);
++
+     return JOYSTICK_COUNT;
+ }
+ 
+@@ -226,17 +367,48 @@ static int SWITCH_JoystickOpen(SDL_Joystick *joystick, int device_index) {
+ }
+ 
+ static int SWITCH_JoystickRumble(SDL_Joystick *joystick, Uint16 low_frequency_rumble, Uint16 high_frequency_rumble) {
+-    int id = joystick->instance_id;
+-
+-    state[id].vibrationValues.amp_low =
+-    state[id].vibrationValues.amp_high = low_frequency_rumble == 0 ? 0.0f : 320.0f;
+-    state[id].vibrationValues.freq_low =
+-            low_frequency_rumble == 0 ? 160.0f : (float) low_frequency_rumble / 204;
+-    state[id].vibrationValues.freq_high =
+-            high_frequency_rumble == 0 ? 320.0f : (float) high_frequency_rumble / 204;
+-
+-    hidSendVibrationValues(&state[id].vibrationDeviceHandles, &state[id].vibrationValues, 1);
++    int idx = (int) joystick->instance_id;
++    SWITCHJoystickState *s;
++    SDL_bool wasReady;
+ 
++    if (idx < 0 || idx >= JOYSTICK_COUNT) {
++        SDL_SetError("Invalid joystick instance id");
++        return -1;
++    }
++    s = &state[idx];
++    s->rumbleLow = low_frequency_rumble;
++    s->rumbleHigh = high_frequency_rumble;
++
++    wasReady = (s->vibrationCount > 0) ? SDL_TRUE : SDL_FALSE;
++    if (SWITCH_UpdateVibration(idx, SDL_FALSE) <= 0) {
++        /* no controller (or no vibration-capable style) on this pad */
++        if (low_frequency_rumble || high_frequency_rumble) {
++            SDL_SetError("No vibration-capable Switch controller on pad %d", idx);
++            return -1;
++        }
++        return 0;
++    }
++    if (SWITCH_SendRumble(idx) != 0) {
++        int ret = -1;
++        if (wasReady) {
++            /* a handle can go stale when the pad reconnects or changes style:
++             * rebuild it once and retry */
++            SWITCH_UpdateVibration(idx, SDL_TRUE);
++            ret = SWITCH_SendRumble(idx);
++        }
++        if (ret != 0) {
++            SDL_SetError("hidSendVibrationValues failed");
++            return -1;
++        }
++    }
++    if (!s->rumbleLogged && (low_frequency_rumble || high_frequency_rumble)) {
++        s->rumbleLogged = SDL_TRUE;
++        printf("mg-rumble: send pad=%d handles=%d low=%u high=%u amp=(%.3f, %.3f)\n",
++               idx, s->vibrationCount,
++               (unsigned) low_frequency_rumble, (unsigned) high_frequency_rumble,
++               s->vibrationValues[0].amp_low, s->vibrationValues[0].amp_high);
++        fflush(stdout);
++    }
+     return 0;
+ }
+ 
+@@ -245,7 +417,10 @@ static int SWITCH_JoystickRumbleTriggers(SDL_Joystick *joystick, Uint16 left, Ui
+ }
+ 
+ static Uint32 SWITCH_JoystickGetCapabilities(SDL_Joystick *joystick) {
+-    return 0;
++    /* Upstream returned 0, which made SDL_JoystickHasRumble() /
++     * SDL_GameControllerHasRumble() false and MonoGame's
++     * GamePadCapabilities.HasLeft/RightVibrationMotor false. */
++    return SDL_JOYCAP_RUMBLE;
+ }
+ 
+ static int SWITCH_JoystickSetLED(SDL_Joystick *joystick, Uint8 red, Uint8 green, Uint8 blue) {
+@@ -285,6 +460,11 @@ static void SWITCH_JoystickUpdate(SDL_Joystick *joystick) {
+         return;
+     }
+ 
++    // re-evaluate the vibration devices: handheld <-> console transitions and
++    // pad swaps do not always show up in the No1 style read above (pad 0 also
++    // reads the Handheld id)
++    SWITCH_UpdateVibration(index, SDL_FALSE);
++
+     // only handle axes in non-single joycon mode
+     if (state[index].pad_style & HidNpadStyleTag_NpadJoyDual
+         || (state[index].pad_type != HidDeviceTypeBits_JoyLeft
+@@ -327,10 +507,29 @@ static void SWITCH_JoystickUpdate(SDL_Joystick *joystick) {
+ 
+ /* Function to close a joystick after use */
+ static void SWITCH_JoystickClose(SDL_Joystick *joystick) {
++    int idx = (int) joystick->instance_id;
++
++    if (idx >= 0 && idx < JOYSTICK_COUNT && state[idx].vibrationCount > 0
++        && (state[idx].rumbleLow || state[idx].rumbleHigh)) {
++        // stop the motors when the pad is closed while rumbling
++        state[idx].rumbleLow = 0;
++        state[idx].rumbleHigh = 0;
++        SWITCH_SendRumble(idx);
++    }
+ }
+ 
+ /* Function to perform any system-specific joystick related cleanup */
+ static void SWITCH_JoystickQuit(void) {
++    int i;
++
++    // send a zero-amplitude value so no controller keeps buzzing
++    for (i = 0; i < JOYSTICK_COUNT; i++) {
++        if (state[i].vibrationCount > 0 && (state[i].rumbleLow || state[i].rumbleHigh)) {
++            state[i].rumbleLow = 0;
++            state[i].rumbleHigh = 0;
++            SWITCH_SendRumble(i);
++        }
++    }
+ }
+ 
+ static SDL_bool SWITCH_JoystickGetGamepadMapping(int device_index, SDL_GamepadMapping *out) {

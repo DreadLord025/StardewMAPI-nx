@@ -1,0 +1,55 @@
+diff --git a/native/monogame/sdl/MGP_sdl.cpp b/native/monogame/sdl/MGP_sdl.cpp
+index ee265a8..3798cbf 100644
+--- a/native/monogame/sdl/MGP_sdl.cpp
++++ b/native/monogame/sdl/MGP_sdl.cpp
+@@ -1363,6 +1363,20 @@ void MGP_GamePad_GetCaps(MGP_Platform* platform, mgint identifer, MGP_Controller
+     caps->DisplayName = (void*)SDL_GameControllerName(controller);
+     caps->GamePadType = MGGamePadType::GamePad;
+     caps->HasRightVibrationMotor = caps->HasLeftVibrationMotor = SDL_GameControllerHasRumble(controller);
++#if defined(__SWITCH__)
++    {
++        // one-shot diagnostic: whether SDL reports the pad as rumble-capable
++        // (SDL_GameControllerHasRumble -> driver GetCapabilities, which the
++        // patched SWITCH_JoystickGetCapabilities reports as SDL_JOYCAP_RUMBLE)
++        static bool rumbleCapsLogged = false;
++        if (!rumbleCapsLogged)
++        {
++            rumbleCapsLogged = true;
++            printf("mg-rumble: GetCaps id=%d hasRumble=%d\n", (int)identifer, (int)caps->HasLeftVibrationMotor);
++            fflush(stdout);
++        }
++    }
++#endif
+     caps->HasVoiceSupport = false;
+ 
+     caps->InputFlags = 0;
+@@ -1398,6 +1412,29 @@ mgbyte MGP_GamePad_SetVibration(MGP_Platform* platform, mgint identifer, mgfloat
+         return false;
+ 
+     auto supported = SDL_GameControllerRumble(pair->second, (mgushort)(leftMotor * 0xFFFF), (mgushort)(rightMotor * 0xFFFF), INT_MAX);
++#if defined(__SWITCH__)
++    {
++        // flush-once diagnostics for rumble bring-up: first call, first
++        // non-zero (actual vibration) call and first failure. Stardew calls
++        // SetVibration(0, 0) every frame while idle, so logging only the
++        // first call would never show a real rumble request.
++        static bool rumbleCallLogged = false;
++        static bool rumbleActiveLogged = false;
++        static bool rumbleFailLogged = false;
++        const bool active = (leftMotor > 0.0f || rightMotor > 0.0f);
++        const bool failed = (supported != 0);
++        if (!rumbleCallLogged || (active && !rumbleActiveLogged) || (failed && !rumbleFailLogged))
++        {
++            rumbleCallLogged = true;
++            if (active) rumbleActiveLogged = true;
++            if (failed) rumbleFailLogged = true;
++            printf("mg-rumble: SetVibration id=%d left=%.3f right=%.3f -> %d%s%s\n",
++                   (int)identifer, (double)leftMotor, (double)rightMotor, (int)supported,
++                   failed ? " err=" : " ok", failed ? SDL_GetError() : "");
++            fflush(stdout);
++        }
++    }
++#endif
+     return supported == 0;
+ }
+ 
