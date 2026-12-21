@@ -4,6 +4,7 @@
     <OutputType>WinExe</OutputType>
     <TargetFramework>net11.0-windows</TargetFramework>
     <UseWPF>true</UseWPF>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <AssemblyName>StardewMAPI.nx.Builder</AssemblyName>
     <RootNamespace>StardewMAPI.Nx.Gui</RootNamespace>
     <LangVersion>latest</LangVersion>
