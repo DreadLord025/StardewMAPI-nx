@@ -54,6 +54,73 @@ public sealed record CliCapabilities(
     private static readonly Regex AnsiEscapeRegex = new(@"\x1B\[[0-9;?]*[A-Za-z]", RegexOptions.Compiled | RegexOptions.CultureInvariant);
 }
 
+/// <summary>
+/// Cross-platform path helpers. Relative paths may be written with either '/' or '\' (user input
+/// / config files) and are always combined with the current platform's separator; Windows-style
+/// absolute paths (drive letter or UNC) are recognized as rooted even when running on Linux/macOS.
+/// </summary>
+public static class PathUtil
+{
+    public static bool IsWindowsStyleRooted(string? path)
+    {
+        if (string.IsNullOrEmpty(path))
+        {
+            return false;
+        }
+
+        if (path.Length >= 3 && char.IsAsciiLetter(path[0]) && path[1] == ':' && (path[2] == '\\' || path[2] == '/'))
+        {
+            return true;
+        }
+
+        return path.Length >= 2 && path[0] == '\\' && path[1] == '\\';
+    }
+
+    /// <summary>True when the path is rooted on this platform or is a Windows-style absolute/UNC path.</summary>
+    public static bool IsAbsolute(string? path) => !string.IsNullOrEmpty(path) && (Path.IsPathRooted(path) || IsWindowsStyleRooted(path));
+
+    /// <summary>
+    /// <see cref="CliLocator.TryGetFullPath"/> without mangling Windows-style paths on non-Windows
+    /// hosts (where <c>Path.GetFullPath("C:\...")</c> would treat the drive letter as a relative segment).
+    /// </summary>
+    public static string? TryGetFullPath(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return null;
+        }
+
+        var trimmed = path.Trim().Trim('"');
+        if (!OperatingSystem.IsWindows() && IsWindowsStyleRooted(trimmed))
+        {
+            return null;
+        }
+
+        return CliLocator.TryGetFullPath(trimmed);
+    }
+
+    /// <summary>Normalizes an absolute path on the current platform; a Windows-style absolute path on a non-Windows host is returned verbatim.</summary>
+    public static string ResolveAbsolute(string path)
+    {
+        if (OperatingSystem.IsWindows() || Path.IsPathRooted(path))
+        {
+            return CliLocator.TryGetFullPath(path) ?? path;
+        }
+
+        return path;
+    }
+
+    /// <summary>Splits <paramref name="relativePath"/> on both '/' and '\' and combines it under <paramref name="root"/> with the platform separator.</summary>
+    public static string CombineRelative(string root, string relativePath)
+    {
+        var parts = relativePath.Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries);
+        return Path.Combine([root, .. parts]);
+    }
+
+    /// <summary>Combines path segments with the platform separator.</summary>
+    public static string Combine(string root, params string[] segments) => Path.Combine([root, .. segments]);
+}
+
 /// <summary>Result of locating the CLI DLL: <see cref="Path"/> is null when not found.</summary>
 public sealed record CliDllLocation(string? Path, string? Source, bool ConfiguredMissing = false);
 
@@ -88,18 +155,18 @@ public static class CliLocator
         var configured = (configuredDll ?? string.Empty).Trim().Trim('"');
         if (configured.Length > 0)
         {
-            string? candidate = null;
-            if (Path.IsPathRooted(configured))
+            string? candidate;
+            if (PathUtil.IsAbsolute(configured))
             {
-                candidate = TryGetFullPath(configured);
+                candidate = PathUtil.ResolveAbsolute(configured);
             }
             else if (!string.IsNullOrWhiteSpace(repoRoot))
             {
-                candidate = TryGetFullPath(Path.Combine(repoRoot, configured));
+                candidate = CliLocator.TryGetFullPath(PathUtil.CombineRelative(repoRoot.Trim(), configured));
             }
             else
             {
-                candidate = TryGetFullPath(configured);
+                candidate = CliLocator.TryGetFullPath(configured);
             }
 
             if (candidate is not null && probe.FileExists(candidate))
@@ -181,7 +248,7 @@ public static class RepoLocator
         ArgumentNullException.ThrowIfNull(probe);
         foreach (var candidate in new[] { configuredRoot, environmentRoot })
         {
-            var full = CliLocator.TryGetFullPath(candidate);
+            var full = PathUtil.TryGetFullPath(candidate);
             if (full is not null && IsRepoRoot(probe, full))
             {
                 return full;
@@ -190,7 +257,7 @@ public static class RepoLocator
 
         foreach (var start in startDirectories ?? [AppContext.BaseDirectory, Environment.CurrentDirectory])
         {
-            var full = CliLocator.TryGetFullPath(start);
+            var full = PathUtil.TryGetFullPath(start);
             if (full is null || !probe.DirectoryExists(full))
             {
                 continue;

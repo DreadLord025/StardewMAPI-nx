@@ -115,7 +115,11 @@ public static class BuildArguments
 
     public static bool IsValidTitleId(string? value) => TitleIdRegex.IsMatch(NormalizeTitleId(value));
 
-    /// <summary>Empty icon path means the repo default <c>scripts/nsp/icon-256.jpg</c>; relative paths are resolved against the repo root.</summary>
+    /// <summary>
+    /// Empty icon path means the repo default <c>scripts/nsp/icon-256.jpg</c>; relative paths
+    /// (with '/' or '\') are resolved against the repo root with platform separators, and
+    /// absolute paths (including Windows drive/UNC paths on any host) are kept as-is.
+    /// </summary>
     public static string ResolveIconPath(string? iconPath, string? repoRoot)
     {
         var icon = (iconPath ?? string.Empty).Trim().Trim('"');
@@ -124,9 +128,9 @@ public static class BuildArguments
             icon = GuiSettings.DefaultIconRelativePath;
         }
 
-        if (Path.IsPathRooted(icon))
+        if (PathUtil.IsAbsolute(icon))
         {
-            return CliLocator.TryGetFullPath(icon) ?? icon;
+            return PathUtil.ResolveAbsolute(icon);
         }
 
         var parts = icon.Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries);

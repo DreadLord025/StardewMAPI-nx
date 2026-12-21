@@ -206,6 +206,7 @@ internal sealed class FakeRepo
     {
         var probe = new FakeProbe();
         var root = temp.Combine("repo");
+        probe.AddDirectory(root);
         probe.AddFile(Path.Combine(root, "StardewMAPI-nx.sln"));
         probe.AddDirectory(Path.Combine(root, "scripts"));
         probe.AddDirectory(Path.Combine(root, "scripts", "nsp"));

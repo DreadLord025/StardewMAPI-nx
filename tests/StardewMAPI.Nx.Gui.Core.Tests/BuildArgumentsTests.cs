@@ -418,4 +418,49 @@ public sealed class BuildArgumentsTests
 
         Assert.Equal("build --game-dir \"C:\\My Games\\Stardew Valley\" --title \"My \\\"Build\\\"\"", text);
     }
+
+    [Fact]
+    public void ResolveIconPath_KeepsWindowsAbsolutePaths_OnEveryPlatform()
+    {
+        Assert.Equal(@"C:\art\custom.jpg", BuildArguments.ResolveIconPath(@"C:\art\custom.jpg", @"C:\repo"));
+        Assert.Equal(@"C:\art\custom.jpg", BuildArguments.ResolveIconPath(@"  C:\art\custom.jpg  ", null));
+        Assert.Equal(@"\\server\share\icon.jpg", BuildArguments.ResolveIconPath(@"\\server\share\icon.jpg", @"C:\repo"));
+        Assert.Equal("C:/art/custom.jpg", BuildArguments.ResolveIconPath("C:/art/custom.jpg", null).Replace('\\', '/'));
+    }
+
+    [Fact]
+    public void ResolveIconPath_ResolvesRelativePathsWithPlatformSeparators()
+    {
+        var repo = Path.Combine(Path.GetTempPath(), "StardewMAPI-nx-repo-test");
+        var expected = Path.Combine(repo, "scripts", "nsp", "icon-256.jpg");
+
+        Assert.Equal(expected, BuildArguments.ResolveIconPath("scripts/nsp/icon-256.jpg", repo));
+        Assert.Equal(expected, BuildArguments.ResolveIconPath(@"scripts\nsp\icon-256.jpg", repo));
+        Assert.Equal(expected, BuildArguments.ResolveIconPath("", repo));
+        Assert.Equal(Path.Combine("scripts", "nsp", "icon-256.jpg"), BuildArguments.ResolveIconPath("scripts/nsp/icon-256.jpg", null));
+    }
+
+    [Fact]
+    public void ResolveIconPath_KeepsUnixAbsolutePaths_OnNonWindows()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        Assert.Equal("/opt/icons/icon.jpg", BuildArguments.ResolveIconPath("/opt/icons/icon.jpg", "/repo"));
+    }
+
+    [Fact]
+    public void PathUtil_RecognizesAbsolutePathsFromBothPlatforms()
+    {
+        Assert.True(PathUtil.IsAbsolute(@"C:\art\custom.jpg"));
+        Assert.True(PathUtil.IsAbsolute("C:/art/custom.jpg"));
+        Assert.True(PathUtil.IsAbsolute(@"\\server\share\icon.jpg"));
+        Assert.True(PathUtil.IsAbsolute("/opt/icons/icon.jpg"));
+        Assert.False(PathUtil.IsAbsolute(@"scripts\nsp\icon-256.jpg"));
+        Assert.False(PathUtil.IsAbsolute("scripts/nsp/icon-256.jpg"));
+        Assert.Equal(Path.Combine("root", "a", "b", "c.dll"), PathUtil.CombineRelative("root", @"a\b/c.dll"));
+        Assert.Equal(Path.Combine(@"C:\repo", "scripts", "nsp", "icon-256.jpg"), PathUtil.CombineRelative(@"C:\repo", "scripts/nsp/icon-256.jpg"));
+    }
 }

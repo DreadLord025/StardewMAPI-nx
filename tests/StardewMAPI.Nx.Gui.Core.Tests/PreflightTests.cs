@@ -168,7 +168,7 @@ public sealed class PreflightTests
     {
         using var temp = new TemporaryDirectory();
         var repo = FakeRepo.Create(temp, FakeRepo.NspHelp);
-        repo.Probe.RemoveFile(Path.Combine(repo.Root, PreflightChecker.SmapiRelativePath));
+        repo.Probe.RemoveFile(PreflightChecker.SmapiPath(repo.Root));
 
         var withMods = PreflightChecker.Check(repo.Request(), repo.Probe);
         var smapi = Find(withMods, "smapi");
@@ -438,5 +438,23 @@ public sealed class PreflightTests
         Assert.True(request.Zip);
         Assert.Equal(GuiSettings.DefaultDockerImage, request.DockerImage);
         Assert.Equal(GuiSettings.DefaultWorkDir(), request.WorkDir);
+    }
+
+    [Fact]
+    public void RepoRelativePaths_UseCurrentPlatformSeparators()
+    {
+        var repo = Path.Combine(Path.GetTempPath(), "StardewMAPI-nx-repo-test");
+
+        Assert.Equal(
+            Path.Combine(repo, "external", "Switch-Smapi", "upstream", "SMAPI", "src", "SMAPI", "bin", "Release", "StardewModdingAPI.dll"),
+            PreflightChecker.SmapiPath(repo));
+        Assert.Equal(
+            Path.Combine(repo, "native", "monogame-compat", "out", "MonoGame.Framework.dll"),
+            PreflightChecker.CompatMonogamePath(repo));
+        Assert.Equal(
+            Path.Combine(repo, "scripts", "nsp", "npdm.json"),
+            PreflightChecker.NpdmPath(repo));
+        Assert.Equal(Path.Combine("scripts", "nsp", "icon-256.jpg"), PreflightChecker.DefaultIconRelativePath.Replace('/', Path.DirectorySeparatorChar));
+        Assert.Equal("scripts/nsp/icon-256.jpg", PreflightChecker.DefaultIconRelativePath);
     }
 }

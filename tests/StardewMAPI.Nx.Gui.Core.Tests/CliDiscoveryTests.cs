@@ -139,6 +139,20 @@ public sealed class CliDiscoveryTests
     }
 
     [Fact]
+    public void CliLocator_ConfiguredRelativePathWithBackslashes_ResolvesUnderRepoOnEveryPlatform()
+    {
+        using var temp = new TemporaryDirectory();
+        var repo = FakeRepo.Create(temp);
+        var customDll = Path.Combine(repo.Root, "tools", "cli", "stardewmapi-nx.dll");
+        repo.Probe.AddFile(customDll);
+
+        var location = CliLocator.FindCliDll(repo.Probe, repo.Root, @"tools\cli\stardewmapi-nx.dll");
+
+        Assert.Equal(Path.GetFullPath(customDll), location.Path);
+        Assert.Equal("configured", location.Source);
+    }
+
+    [Fact]
     public void ProbeCapabilities_RunsCliBuildHelp_AndReportsFailures()
     {
         using var temp = new TemporaryDirectory();

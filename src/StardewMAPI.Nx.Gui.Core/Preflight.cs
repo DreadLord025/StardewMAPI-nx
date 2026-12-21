@@ -85,13 +85,29 @@ public static class PreflightChecker
 
     public static readonly IReadOnlyList<string> OptionalStageScripts = ["stage_bake.sh", "stage_nsp.sh"];
 
-    public const string SmapiRelativePath = @"external\Switch-Smapi\upstream\SMAPI\src\SMAPI\bin\Release\StardewModdingAPI.dll";
+    /// <summary>Repo-relative path segments (display form uses '/').</summary>
+    public static readonly IReadOnlyList<string> SmapiRelativeSegments = ["external", "Switch-Smapi", "upstream", "SMAPI", "src", "SMAPI", "bin", "Release", "StardewModdingAPI.dll"];
 
-    public const string CompatMonogameRelativePath = @"native\monogame-compat\out\MonoGame.Framework.dll";
+    public static readonly IReadOnlyList<string> CompatMonogameRelativeSegments = ["native", "monogame-compat", "out", "MonoGame.Framework.dll"];
 
-    public const string NpdmRelativePath = @"scripts\nsp\npdm.json";
+    public static readonly IReadOnlyList<string> NpdmRelativeSegments = ["scripts", "nsp", "npdm.json"];
+
+    public const string SmapiRelativePath = "external/Switch-Smapi/upstream/SMAPI/src/SMAPI/bin/Release/StardewModdingAPI.dll";
+
+    public const string CompatMonogameRelativePath = "native/monogame-compat/out/MonoGame.Framework.dll";
+
+    public const string NpdmRelativePath = "scripts/nsp/npdm.json";
 
     public const string DefaultIconRelativePath = "scripts/nsp/icon-256.jpg";
+
+    /// <summary>Resolves a repo-relative path using platform separators (works on Windows and Linux/macOS fake or real trees).</summary>
+    public static string ResolveRepoPath(string repoRoot, IReadOnlyList<string> relativeSegments) => Path.Combine([repoRoot, .. relativeSegments]);
+
+    public static string CompatMonogamePath(string repoRoot) => ResolveRepoPath(repoRoot, CompatMonogameRelativeSegments);
+
+    public static string SmapiPath(string repoRoot) => ResolveRepoPath(repoRoot, SmapiRelativeSegments);
+
+    public static string NpdmPath(string repoRoot) => ResolveRepoPath(repoRoot, NpdmRelativeSegments);
 
     private static readonly (string Name, string ProjectDir, string DllName)[] BuildTools =
     [
@@ -373,12 +389,12 @@ public static class PreflightChecker
             return new PreflightCheck("monogame-compat", title, CheckStatus.Skipped, "Repository root not found; not checked.");
         }
 
-        var path = Path.Combine(repoRoot, "native", "monogame-compat", "out", "MonoGame.Framework.dll");
+        var path = CompatMonogamePath(repoRoot);
         return probe.FileExists(path)
             ? new PreflightCheck("monogame-compat", title, CheckStatus.Ok, $"Found {path}.")
             : new PreflightCheck("monogame-compat", title, CheckStatus.Warn,
                 $"Not found at {CompatMonogameRelativePath}; stage_patch.sh keeps the desktop MonoGame.Framework.dll without it.",
-                "Build/copy native\\monogame-compat\\out\\MonoGame.Framework.dll (see native/monogame-compat).");
+                $"Build/copy {CompatMonogameRelativePath} (see native/monogame-compat).");
     }
 
     private static PreflightCheck CheckSmapi(string? repoRoot, bool modsRequested, bool earlyStagesRun, string fromStage, ISystemProbe probe)
@@ -389,7 +405,7 @@ public static class PreflightChecker
             return new PreflightCheck("smapi", title, CheckStatus.Skipped, "Repository root not found; SMAPI was not checked.");
         }
 
-        var path = Path.Combine(repoRoot, SmapiRelativePath);
+        var path = SmapiPath(repoRoot);
         var exists = probe.FileExists(path);
         if (modsRequested && earlyStagesRun)
         {
@@ -540,9 +556,9 @@ public static class PreflightChecker
         var problems = new List<string>();
         if (repoRoot is null)
         {
-            problems.Add("repository root not found (scripts/nsp/npdm.json)");
+            problems.Add($"repository root not found ({NpdmRelativePath})");
         }
-        else if (!probe.FileExists(Path.Combine(repoRoot, "scripts", "nsp", "npdm.json")))
+        else if (!probe.FileExists(NpdmPath(repoRoot)))
         {
             problems.Add($"{NpdmRelativePath} is missing");
         }
@@ -569,7 +585,7 @@ public static class PreflightChecker
         if (problems.Count > 0)
         {
             return new PreflightCheck("icon", title, CheckStatus.Fail, string.Join("; ", problems) + ".",
-                $"Use the default {DefaultIconRelativePath} (256x256 JPEG) or supply your own 256x256 JPEG; keep scripts\\nsp\\npdm.json in the repo.");
+                $"Use the default {DefaultIconRelativePath} (256x256 JPEG) or supply your own 256x256 JPEG; keep {NpdmRelativePath} in the repo.");
         }
 
         return new PreflightCheck("icon", title, CheckStatus.Ok, $"Icon {resolvedIcon} is a 256x256 JPEG; NPDM template present.");
@@ -586,8 +602,8 @@ public static class PreflightChecker
         }
 
         var workDir = string.IsNullOrWhiteSpace(request.WorkDir) ? GuiSettings.DefaultWorkDir() : request.WorkDir.Trim();
-        var outputFull = CliLocator.TryGetFullPath(outputDir) ?? outputDir;
-        var workFull = CliLocator.TryGetFullPath(workDir) ?? workDir;
+        var outputFull = PathUtil.TryGetFullPath(outputDir) ?? outputDir;
+        var workFull = PathUtil.TryGetFullPath(workDir) ?? workDir;
         var outputOk = probe.IsWritableDirectory(outputFull);
         var workOk = probe.IsWritableDirectory(workFull);
         if (!outputOk || !workOk)
