@@ -1,0 +1,307 @@
+﻿--- a/native/monogame/vulkan/MGG_Vulkan.cpp
++++ b/native/monogame/vulkan/MGG_Vulkan.cpp
+@@ -28,6 +28,7 @@
+  * collide with libvulkan.a's vulkan-dispatch.o at static link time and volk's
+  * loader path needs dlopen(), which Horizon does not have. */
+ #include <vulkan/vulkan.h>
++extern "C" void MGG_SwitchFps_OnPresent(void);
+ #else
+ #define VK_NO_PROTOTYPES
+ #include <vulkan/vulkan.h>
+@@ -2878,6 +2879,13 @@
+ 		presentInfo.pSwapchains = &device->swapchain;
+ 		presentInfo.pImageIndices = &frame.image_index;
+ 		res = vkQueuePresentKHR(device->queue, &presentInfo);
++#if defined(__SWITCH__)
++		// StardewMAPI-nx: publish this frame to the SaltyNX NX-FPS shared block so
++		// Status Monitor / HorizonOC status monitor can show the game FPS (our static
++		// NVK link has no dynamic imports for the injected NX-FPS hooks to bind).
++		if (res == VK_SUCCESS || res == VK_SUBOPTIMAL_KHR)
++			MGG_SwitchFps_OnPresent();
++#endif
+ 	}
+ 
+ 	// Cleanup any finished transfers as they may be
+--- /dev/null
++++ b/native/monogame/vulkan/MGG_SwitchFps.cpp
+@@ -0,0 +1,280 @@
++// StardewMAPI-nx: SaltyNX NX-FPS publisher for the Vulkan (MonoGame DesktopVK) runtime.
++//
++// Status Monitor Overlay / Status Monitor Deux / the HorizonOC status monitor read the
++// running game and its FPS from the NX-FPS NxFpsSharedBlock inside the SaltyNX
++// sysmodule's shared memory. SaltyNX's injected Core normally fills that block by
++// patching the game's imported NVN/EGL/Vulkan entry points (vkQueuePresentKHR, ...).
++// This runtime links NVK's libvulkan.a statically, so those calls are direct local
++// symbols with no dynamic imports or relocations: NX-FPS's import hooks never bind and
++// pluginActive stays false, which leaves the overlay without FPS for this title.
++//
++// This file publishes the same shared block itself, exactly like the NX-FPS plugin:
++// connect to SaltyNX's "SaltySD" named port, map its shared memory, find (or allocate
++// through the service) the block carrying the 0x465053 magic, and update FPS, FPSavg,
++// FPSticks, frameNumber and pluginActive from the Vulkan present cadence. When SaltyNX
++// is not running the publisher is inert (one failed named-port lookup per second).
++
++#include <switch.h>
++#include <switch/sf/cmif.h>
++#include <stddef.h>
++#include <stdint.h>
++#include <string.h>
++
++namespace {
++
++constexpr uint32_t kNxFpsMagic = 0x465053;            // "\0FPS" (NX-FPS / Status Monitor)
++constexpr uint64_t kSystemTickFrequency = 19200000;   // armGetSystemTickFreq() on Switch
++constexpr size_t   kSharedMemSize = 0x1000;           // SaltyNX shared memory page
++constexpr size_t   kNxFpsBlockSize = 310;             // sizeof(NxFpsSharedBlock), SaltyNX 1.9.0+
++constexpr size_t   kNxFpsLegacySize = 174;            // fields Status Monitor actually reads
++constexpr size_t   kNxFpsTicks = 10;                  // size of NxFpsSharedBlock::FPSticks
++constexpr uint64_t kMaxFrameDelta = kSystemTickFrequency * 2; // clamp a long load hitch
++
++// SaltyNX "SaltySD" service command ids (saltysd_proc/source/service.c handleService).
++constexpr uint32_t kCmdEndSession = 0;
++constexpr uint32_t kCmdCheckIfSharedMemoryAvailable = 6;
++constexpr uint32_t kCmdGetSharedMemoryHandle = 7;
++
++struct ResolutionCalls
++{
++	uint16_t width;
++	uint16_t height;
++	uint16_t calls;
++};
++
++// Layout of SaltyNX's NxFpsSharedBlock (saltysd_core/source/NX-FPS-Common.hpp, packed).
++struct __attribute__((packed)) NxFpsSharedBlock
++{
++	uint32_t magic;                  // 0   kNxFpsMagic
++	uint8_t  fps;                    // 4   pushed frames per second (PFPS)
++	float    fpsAvg;                 // 5   averaged frametime FPS
++	uint8_t  pluginActive;           // 9   set every frame while frames are presented
++	uint8_t  fpsLocked;              // 10
++	uint8_t  fpsMode;                // 11
++	uint8_t  zeroSync;               // 12
++	uint8_t  patchApplied;           // 13
++	uint8_t  api;                    // 14  1 = NVN, 2 = EGL, 3 = Vulkan
++	uint32_t fpsTicks[kNxFpsTicks];  // 15  last frame deltas in system ticks
++	uint8_t  buffers;                // 55
++	uint8_t  setBuffers;             // 56
++	uint8_t  activeBuffers;          // 57
++	uint8_t  setActiveBuffers;       // 58
++	uint8_t  displaySync;            // 59
++	ResolutionCalls renderCalls[8];  // 60
++	ResolutionCalls viewportCalls[8];// 108
++	uint8_t  forceOriginalRefreshRate; // 156
++	uint8_t  dontForce60InDocked;    // 157
++	uint8_t  forceSuspend;           // 158
++	uint8_t  currentRefreshRate;     // 159
++	float    readSpeedPerSecond;     // 160
++	uint8_t  fpsLockedDocked;        // 164
++	uint64_t frameNumber;            // 165 incremented for every presented frame
++	int8_t   expectedSetBuffers;     // 173
++	uint8_t  perfCounters[136];      // 174 NVN performance counters (unused here)
++};
++
++static_assert(sizeof(NxFpsSharedBlock) == kNxFpsBlockSize, "NX-FPS shared block ABI");
++static_assert(offsetof(NxFpsSharedBlock, magic) == 0, "NX-FPS magic offset");
++static_assert(offsetof(NxFpsSharedBlock, fps) == 4, "NX-FPS FPS offset");
++static_assert(offsetof(NxFpsSharedBlock, fpsAvg) == 5, "NX-FPS FPSavg offset");
++static_assert(offsetof(NxFpsSharedBlock, pluginActive) == 9, "NX-FPS pluginActive offset");
++static_assert(offsetof(NxFpsSharedBlock, api) == 14, "NX-FPS API offset");
++static_assert(offsetof(NxFpsSharedBlock, fpsTicks) == 15, "NX-FPS FPSticks offset");
++static_assert(offsetof(NxFpsSharedBlock, frameNumber) == 165, "NX-FPS frameNumber offset");
++static_assert(offsetof(NxFpsSharedBlock, expectedSetBuffers) == 173, "NX-FPS expectedSetBuffers offset");
++
++// Publisher state. Only touched from the render thread (MGG_GraphicsDevice_Present).
++NxFpsSharedBlock* g_block = nullptr;        // mapped NX-FPS block, null until attached
++uint64_t g_lastAttachTick = 0;              // rate limit for attach retries
++uint64_t g_frameEndTick = 0;                // end tick of the previous frame (0 = none yet)
++uint64_t g_windowStartTick = 0;             // start of the current 1 s PFPS window
++uint32_t g_framesInWindow = 0;              // frames counted in the PFPS window
++uint64_t g_frameAvgTicks = 0;               // EMA of the frame delta (same as NX-FPS frameavg)
++uint32_t g_tickItr = 0;                     // next FPSticks slot
++bool g_ticksPrimed = false;                 // all FPSticks slots filled at least once
++
++Result saltyDispatch(Service* srv, uint32_t cmd, const void* in, uint32_t inSize, void* out, uint32_t outSize, Handle* outHandle)
++{
++	SfDispatchParams disp = {};
++	if (outHandle != nullptr)
++	{
++		disp.out_handle_attrs.attr0 = SfOutHandleAttr_HipcCopy;
++		disp.out_handles = outHandle;
++	}
++	return serviceDispatchImpl(srv, cmd, in, inSize, out, outSize, disp);
++}
++
++void saltyEndSession(Service* srv)
++{
++	(void)saltyDispatch(srv, kCmdEndSession, nullptr, 0, nullptr, 0, nullptr);
++	svcCloseHandle(srv->session);
++}
++
++// Returns the last NX-FPS block in shared memory. SaltyNX never clears the magic
++// when a game exits, so an older stale block can sit at a lower offset; the live
++// block is always at the highest offset (Core reserves its SMO byte first).
++NxFpsSharedBlock* findBlock(uint8_t* base, size_t minSize)
++{
++	NxFpsSharedBlock* found = nullptr;
++	for (size_t offset = 0; offset + minSize <= kSharedMemSize; offset += 4)
++	{
++		uint32_t magic = 0;
++		memcpy(&magic, base + offset, sizeof(magic));
++		if (magic == kNxFpsMagic)
++			found = reinterpret_cast<NxFpsSharedBlock*>(base + offset);
++	}
++	return found;
++}
++
++// Connects to the SaltyNX sysmodule, maps its shared memory and locates (or allocates
++// through the service) the NX-FPS block. Returns nullptr when SaltyNX is not running.
++NxFpsSharedBlock* attach()
++{
++	Handle port = INVALID_HANDLE;
++	if (R_FAILED(svcConnectToNamedPort(&port, "SaltySD")))
++		return nullptr;
++
++	Service srv = {};
++	srv.session = port;
++
++	Handle remote = INVALID_HANDLE;
++	Result rc = saltyDispatch(&srv, kCmdGetSharedMemoryHandle, nullptr, 0, nullptr, 0, &remote);
++	if (R_FAILED(rc) || remote == INVALID_HANDLE)
++	{
++		saltyEndSession(&srv);
++		return nullptr;
++	}
++
++	SharedMemory sm = {};
++	shmemLoadRemote(&sm, remote, kSharedMemSize, Perm_Rw);
++	rc = shmemMap(&sm);
++	if (R_FAILED(rc))
++	{
++		svcCloseHandle(remote);
++		saltyEndSession(&srv);
++		return nullptr;
++	}
++
++	uint8_t* base = reinterpret_cast<uint8_t*>(shmemGetAddr(&sm));
++	NxFpsSharedBlock* block = findBlock(base, kNxFpsLegacySize);
++
++	if (block == nullptr)
++	{
++		// SaltyNX is running but the injected Core did not create the NX-FPS block
++		// (e.g. the process was not hijacked): reserve one through the service.
++		struct
++		{
++			uint64_t size;
++		} req = { kNxFpsBlockSize };
++		uint64_t offset = 0;
++		rc = saltyDispatch(&srv, kCmdCheckIfSharedMemoryAvailable, &req, sizeof(req), &offset, sizeof(offset), nullptr);
++		if (R_SUCCEEDED(rc) && (offset & 3) == 0 && offset + kNxFpsBlockSize <= kSharedMemSize)
++		{
++			block = reinterpret_cast<NxFpsSharedBlock*>(base + offset);
++			memset(block, 0, kNxFpsBlockSize);
++			block->magic = kNxFpsMagic;
++			block->expectedSetBuffers = -1;
++		}
++	}
++
++	saltyEndSession(&srv);
++	if (block == nullptr)
++	{
++		shmemUnmap(&sm);
++		svcCloseHandle(remote);
++		return nullptr;
++	}
++
++	block->api = 3; // Vulkan
++	return block;
++}
++
++} // namespace
++
++extern "C" void MGG_SwitchFps_OnPresent(void)
++{
++	const uint64_t now = armGetSystemTick();
++
++	if (g_block == nullptr)
++	{
++		if (g_lastAttachTick != 0 && now - g_lastAttachTick < kSystemTickFrequency)
++			return;
++		g_lastAttachTick = now;
++		g_block = attach();
++		if (g_block == nullptr)
++			return;
++		g_frameEndTick = 0;
++		g_windowStartTick = now;
++		g_framesInWindow = 0;
++		g_frameAvgTicks = 0;
++		g_tickItr = 0;
++		g_ticksPrimed = false;
++	}
++
++	NxFpsSharedBlock* block = g_block;
++
++	if (g_frameEndTick == 0)
++	{
++		// First presented frame: start the measurement window (NX-FPS also counts
++		// the first present as frame 1 of the window).
++		g_frameEndTick = now;
++		g_windowStartTick = now;
++		g_framesInWindow = 1;
++		block->api = 3;
++		block->frameNumber = block->frameNumber + 1;
++		block->pluginActive = 1;
++		return;
++	}
++
++	uint64_t delta = now - g_frameEndTick;
++	g_frameEndTick = now;
++	if (delta == 0)
++		delta = 1;
++	if (delta > kMaxFrameDelta)
++		delta = kMaxFrameDelta;
++	const uint32_t deltaTicks = static_cast<uint32_t>(delta);
++
++	if (!g_ticksPrimed)
++	{
++		// Fill all slots with the first measured frame time so Status Monitor's
++		// FPSticks average is meaningful from the first frame on.
++		for (uint32_t i = 0; i < kNxFpsTicks; i++)
++			block->fpsTicks[i] = deltaTicks;
++		g_tickItr = 1;
++		g_ticksPrimed = true;
++		g_frameAvgTicks = delta;
++	}
++	else
++	{
++		block->fpsTicks[g_tickItr] = deltaTicks;
++		g_tickItr = (g_tickItr + 1) % kNxFpsTicks;
++		g_frameAvgTicks = (g_frameAvgTicks * 9 + delta) / 10;
++	}
++
++	block->fpsAvg = static_cast<float>(static_cast<double>(kSystemTickFrequency) / static_cast<double>(g_frameAvgTicks));
++
++	// Pushed frames per second over the last second, with NX-FPS's off-by-one
++	// convention so PFPS matches the FPS shown by Status Monitor.
++	g_framesInWindow++;
++	const uint64_t windowDelta = now - g_windowStartTick;
++	if (windowDelta > kSystemTickFrequency)
++	{
++		uint32_t fps = g_framesInWindow > 0 ? g_framesInWindow - 1 : 0;
++		if (fps > 255)
++			fps = 255;
++		block->fps = static_cast<uint8_t>(fps);
++		if (windowDelta > 2 * kSystemTickFrequency)
++		{
++			g_windowStartTick = now;
++			g_framesInWindow = 0;
++		}
++		else
++		{
++			g_windowStartTick += kSystemTickFrequency;
++			g_framesInWindow = 1;
++		}
++	}
++
++	block->frameNumber = block->frameNumber + 1;
++	block->pluginActive = 1;
++}
