@@ -273,6 +273,15 @@ if [[ ! -f "$AOT_DIR/mono_aot_modules.h" ]]; then
     log "Re-run scripts/stage_aot.sh to regenerate it."
     exit 3
 fi
+AOT_DEDUP_MODULE=0
+if grep -q 'mono_aot_module_aot_instances_info' "$AOT_DIR/mono_aot_modules.h" 2>/dev/null; then
+    AOT_DEDUP_MODULE=1
+    if [[ ! -f "$AOT_DIR/obj/aot-instances.dll.o" ]]; then
+        error "AOT registration header references the dedup container (mono_aot_module_aot_instances_info) but $AOT_DIR/obj/aot-instances.dll.o is missing"
+        log "Re-run scripts/stage_aot.sh --aot-dedup so obj/ and mono_aot_modules.h are generated together."
+        exit 1
+    fi
+fi
 if [[ ! -d "$AOT_DIR/romfs" ]]; then
     error "AOT RomFS staging directory missing: $AOT_DIR/romfs"
     log "Run scripts/stage_aot.sh first (it stages the trimmed DLLs and ICU data there)."
@@ -388,6 +397,9 @@ log "Work directory: $WORKDIR"
 log "devkitPro: $DEVKITPRO"
 log "mono-nx SDK: $SDK_DIR"
 log "AOT objects: ${#aot_objects[@]}"
+if (( AOT_DEDUP_MODULE )); then
+    log "AOT dedup container: aot-instances (obj/aot-instances.dll.o, registered as mono_aot_module_aot_instances_info)"
+fi
 log "RomFS stage: $ROMS_STAGE ($(dir_file_count "$ROMS_STAGE") files, $(dir_byte_count "$ROMS_STAGE") bytes)"
 log "Native launcher: $NATIVE_DIR"
 if [[ -d "$NATIVE_OVERLAY_STAGE" ]]; then
@@ -449,6 +461,11 @@ log "Writing $OUT_DIR/link-manifest.json"
     printf '  "version": "%s",\n' "$(json_escape "$VERSION")"
     printf '  "aotManifestSha256": "%s",\n' "$(sha256 "$AOT_DIR/aot-manifest.json")"
     printf '  "aotObjects": %s,\n' "${#aot_objects[@]}"
+    if (( AOT_DEDUP_MODULE )); then
+        printf '  "aotDedup": true,\n'
+    else
+        printf '  "aotDedup": false,\n'
+    fi
     printf '  "romfs": "romfs",\n'
     printf '  "romfsFiles": %s,\n' "$(dir_file_count "$ROMS_STAGE")"
     printf '  "romfsBytes": %s,\n' "$(dir_byte_count "$ROMS_STAGE")"
@@ -467,7 +484,12 @@ log "Writing $OUT_DIR/link-manifest.json"
     printf '  "buildLog": "build.log",\n'
     printf '  "notes": [\n'
     printf '    "Native launcher src/native links the AOT objects, mono-nx static runtime libraries and libnx with aarch64-none-elf-gcc, then packages the staged RomFS with nacptool and elf2nro.",\n'
-    printf '    "End-to-end validated with hello.dll (stage_aot -> stage_link -> NRO boot in NeXium 0.1.0) and with the full vanilla Stardew Valley AOT set (patch-stage P/Invoke stubs picked up from <patch>/native-stubs, MonoGame/SDL2/FAudio/Vulkan hooks via the environment; see docs/research/vanilla-nro-bringup-v2.md)."\n'
+    if (( AOT_DEDUP_MODULE )); then
+        printf '    "End-to-end validated with hello.dll (stage_aot -> stage_link -> NRO boot in NeXium 0.1.0) and with the full vanilla Stardew Valley AOT set (patch-stage P/Invoke stubs picked up from <patch>/native-stubs, MonoGame/SDL2/FAudio/Vulkan hooks via the environment; see docs/research/vanilla-nro-bringup-v2.md).",\n'
+        printf '    "AOT dedup is enabled (stage_aot.sh --aot-dedup): obj/aot-instances.dll.o is linked with the other AOT objects and registered through mono_aot_modules.h as mono_aot_module_aot_instances_info (EAGER_LOAD container module, resolved lazily by the runtime; aot-instances.dll is not staged to RomFS)."\n'
+    else
+        printf '    "End-to-end validated with hello.dll (stage_aot -> stage_link -> NRO boot in NeXium 0.1.0) and with the full vanilla Stardew Valley AOT set (patch-stage P/Invoke stubs picked up from <patch>/native-stubs, MonoGame/SDL2/FAudio/Vulkan hooks via the environment; see docs/research/vanilla-nro-bringup-v2.md)."\n'
+    fi
     printf '  ]\n'
     printf '}\n'
 } > "$OUT_DIR/link-manifest.json"

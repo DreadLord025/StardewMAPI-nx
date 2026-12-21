@@ -209,6 +209,13 @@ ALL_EXTRA_SOURCES := $(EXTRA_SOURCES) $(BCL_NATIVE_STUBS_SOURCES)
 EXTRA_OBJS := $(addprefix $(BUILD_DIR)/obj/extra/,$(notdir $(patsubst %.c,%.o,$(ALL_EXTRA_SOURCES))))
 
 AOT_OBJ_FILES := $(wildcard $(AOT_OBJECTS)/*.o)
+# AOT_OBJ_FILES can include obj/aot-instances.dll.o when stage_aot.sh
+# --aot-dedup is enabled: the Mono AOT dedup container module
+# (mono_aot_module_aot_instances_info, EAGER_LOAD), emitted by the combined
+# mono-aot-cross dedup pass. It is linked and its .data.rel.ro method tables are
+# placed in .mono_aot_method_tables by aot-method-tables.ld like every other
+# obj/*.o, and registered from mono_aot_modules.h; aot-instances.dll itself is
+# not needed in RomFS.
 
 NATIVE_LIBS := \
 	$(NATIVE_LIB_DIR)/libSystem.IO.Compression.Native.a \
@@ -270,6 +277,9 @@ check-inputs:
 	fi
 	@if ! ls "$(AOT_OBJECTS)"/*.o >/dev/null 2>&1; then \
 		echo "ERROR: no AOT objects (*.o) in $(AOT_OBJECTS) (run scripts/stage_aot.sh first)" >&2; exit 1; \
+	fi
+	@if grep -q 'mono_aot_module_aot_instances_info' "$(AOT_HEADER)" 2>/dev/null && [ ! -f "$(AOT_OBJECTS)/aot-instances.dll.o" ]; then \
+		echo "ERROR: $(AOT_HEADER) registers the Mono AOT dedup container (mono_aot_module_aot_instances_info) but $(AOT_OBJECTS)/aot-instances.dll.o is missing (re-run scripts/stage_aot.sh --aot-dedup)" >&2; exit 1; \
 	fi
 
 check-romfs:

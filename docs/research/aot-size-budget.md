@@ -611,3 +611,121 @@ Not applied here (research scope: only this document was created). Exact patch s
   `%TEMP%\opencode\aot-size-research\` (`dedup_sub\`, `dedup_big\`, `dedup29\`, `dedup_batch\`,
   `exp\keep\`, `exp\dedup\`, `*.log`, `*.py`, `*.sh`). No repository tracked files changed except
   adding this document.
+
+---
+
+## 9. Implementation addendum (branch `work/aot-dedup`, 2026-12-21)
+
+Implemented the two measured wins (`nodebug` default, opt-in Mono AOT dedup) on an isolated
+branch from `main` @ `29f4c53`; scratch: `%TEMP%\opencode\aot-dedup\`.
+
+### 9.1 What changed
+
+| File | Change |
+|---|---|
+| `scripts/stage_aot.sh` | Default `AOT_FLAGS` is now `full,static,direct-icalls,direct-pinvoke,nodebug` (user `AOT_FLAGS` override unchanged; `AOT_FLAGS=full,static,direct-icalls,direct-pinvoke` keeps debug line info). New `--aot-dedup` / `--no-aot-dedup` and `AOT_DEDUP=1/0` (default off): pass 1 adds `dedup-skip` to every per-module `--aot=`; pass 2 generates an empty `aot-instances.dll` with the SDK Roslyn csc (`<dotnet>/sdk/*/Roslyn/bincore/csc.dll -nologo -nostdlib+ -noconfig -target:library`, 2,560 B, 0 methods, 0 refs, validated through the embedded PE scanner), copies `trimmed/*.dll` + `aot-instances.dll` into `<aot-dir>/dedup-inputs/`, runs one `mono-aot-cross` over all trimmed DLLs + `aot-instances.dll` with `dedup-include=aot-instances.dll` and no `outfile=`, moves the emitted `<dedup-inputs>/aot-instances.dll.o` to `obj/aot-instances.dll.o`, appends `mono_aot_module_aot_instances_info` last to `aot-modules.txt`/`mono_aot_modules.h` (CoreLib stays first), removes `dedup-inputs/`. `dedup-skip`/`dedup-include` tokens in `AOT_FLAGS` are rejected. Manifest: `flags.nodebug`, `dedup` object (`enabled`, `status`, `containerAssembly`, `pass1Flags`, `pass2Flags`, `generatedContainer`, `module`), and new totals (`aotObjectCount`, `module*`/`dedup*` method/byte fields; `objectBytes`/`textBytes`/`compiledMethods`/`totalMethods` include the dedup module when enabled). `--dry-run` prints the dedup plan; logs: `AOT dedup: enabled ...`, `AOT dedup: generating empty container ...`, `AOT dedup: pooled pass ...`, `AOT dedup pool: ...`, final `dedup:` line. |
+| `scripts/stage_link.sh` | If `mono_aot_modules.h` contains `mono_aot_module_aot_instances_info`, requires `obj/aot-instances.dll.o`, logs the dedup container, writes `"aotDedup": true/false` to `link-manifest.json` and adds a dedup note (aot-instances not in RomFS). |
+| `src/native/Makefile`, `src/native/main.c` | Documented/linked `obj/aot-instances.dll.o` like any AOT object (wildcard + `aot-method-tables.ld`); `check-inputs` fails if the header registers the dedup symbol but the object is missing. `main.c` comment documents that `mono_aot_register_module()` reads the EAGER_LOAD container info from the header entry. No behaviour change for non-dedup builds. |
+| `src/StardewMAPI.Nx.Cli/BuildOrchestrator.cs` | `AOT_DEDUP` added to `DockerForwardedVariables` so `AOT_DEDUP=1` reaches `stage_aot.sh` in the container. |
+| `scripts/README.md` | `stage_aot.sh` usage/environment/flags/dedup/outputs/manifest/result notes. |
+
+### 9.2 End-to-end verification (NeXium + small fixture)
+
+Fixture in `%TEMP%\opencode\aot-dedup\e2e\src`: `hello.dll` (console exe, `DllImport("__Internal")`
+console helpers as in `native/hello`) + `DedupLib.dll` (classlib). Both call value-type generic
+code (`DedupLib.Gen.MaxOf<int>/<short>`, `FindIndex<int>`, `Pair<int>/<long>.Max`,
+`List<int>`/`Dictionary<int,string>`/LINQ/`Span<int>.IndexOf`/`Array.Sort`), DedupLib also calls
+its own instantiations, and `Gen.ThrowDepth` throws/catches `InvalidOperationException` to test
+exception stack traces. Built with `.NET SDK 9.0.102` (`hello.dll` 9,216 B, `DedupLib.dll`
+6,656 B); trimmed to 11 DLLs by stage_aot's ILLink on both roots.
+
+Commands (inside `stardewmapi-nx-toolchain:20260219-rel3`, repo worktree mounted read-only):
+
+```sh
+# a) debug flags (no nodebug, no dedup)
+AOT_FLAGS=full,static,direct-icalls,direct-pinvoke \
+  /repo/scripts/stage_aot.sh --workdir /work/work-debug --assemblies-dir /work/e2e/out --no-bcl-patch
+# b) default (nodebug, no dedup)
+/repo/scripts/stage_aot.sh --workdir /work/work-base --assemblies-dir /work/e2e/out --no-bcl-patch
+# c) dedup + nodebug
+/repo/scripts/stage_aot.sh --workdir /work/work-dedup --assemblies-dir /work/e2e/out --no-bcl-patch --aot-dedup
+
+# link each workdir with the native launcher (prepare overlay aot_config.ini: default_assembly=/hello.dll)
+/repo/scripts/stage_link.sh --workdir /work/work-<x> --version 0.1.0-aot-<x> --clean
+# boot: NeXium 0.1.0 (nexium-patched-dynarmic.exe), fresh NEXIUM_DATA_ROOT, 40 s wait
+```
+
+| Variant | modules | compiled/total | objects (B) | AOT `.text` (B) | AOT `.rodata` (B) | ELF `.text` (B) | method tables (B) | ELF (B) | NRO (B) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| a) debug (`AOT_FLAGS` without nodebug) | 11 | 38,869 / 39,318 | 75,937,568 | 21,273,072 | 10,919,679 | 25,423,296 | 165,496 | 83,901,528 | 72,633,260 |
+| b) default `nodebug` | 11 | 38,869 / 39,318 | 55,524,360 | **21,273,072** (identical) | **6,689,567 (-38.7%)** | 25,423,296 | 165,496 | 83,901,528 | **68,402,076 (-4,231,184)** |
+| c) `--aot-dedup` + `nodebug` | 11 + 1 dedup | 14,941 (+8,863 pool) / 15,320 (+8,876) | 41,219,944 | **15,556,560 (-26.9%)** | **3,719,274 (-44.4% vs b; -65.9% vs a)** | **19,706,752** | **104,360** | 74,491,832 | **59,657,116 (-8,744,960)** |
+
+Dedup pass detail (c): `aot-instances.dll.o` added 9,846 methods, compiled 8,863/8,876 (skipped
+13), object 8,867,856 B, `.text` 3,707,312 B, symbol `mono_aot_module_aot_instances_info`;
+per-module pass 1 shrank `hello.dll` 1,053,944 -> 9,544 B `.text` (22 compiled vs 2,755),
+`DedupLib.dll` 967,208 -> 15,632 B (26 vs 2,520), `CoreLib` 14,867,856 -> 11,311,408 B
+(13,502 vs 22,039 compiled), `System.Console` 951,416 -> 19,808 B,
+`System.Collections.Concurrent` 990,728 -> 59,368 B, `System.Linq` 1,099,232 -> 149,440 B.
+Symbol check on the objects: matched generic-instance symbols (`Gen.MaxOf/FindIndex`, `SpanHelpers`,
+`Scalar<T>`, `List<T>`): debug/default `hello.o` 1,300 syms / 559,156 B, `DedupLib.o` 1,267 /
+546,056 B; dedup `hello.o` 0, `DedupLib.o` 5 / 1,864 B, `aot-instances.dll.o` 3,820 syms /
+1,762,152 B. Note the `-26.9%` here is lower than the `-44.6%` on the 29-module Stardew subset
+because `CoreLib` is ~70% of this tiny fixture and keeps its own unique generic instances.
+
+Link/ELF: both variants `nm -u` 0 strong undefined symbols, dedup ELF has 12
+`mono_aot_module_*_info` symbols including `mono_aot_module_aot_instances_info`; `link-manifest`
+`aotObjects` 11/12, `aotDedup` false/true; RomFS 13 files / 34,383,424 B identical except no
+`aot-instances.dll` is staged.
+
+NeXium 0.1.0 boot (fresh isolated data roots, 40 s wait; both exit via `svcExitProcess` right after
+`managed Main returned` / `Terminating application`): all three NROs print identical managed output,
+including `sumInts=35 sumLongs=100 maxInt=11 maxShort=5 pairInt=8 pairLong=100 idx=3 linqSum=32
+direct=5159 spanSearch=2 joined=1=one|2=two|3=three described=[3] 4,5,6 sortedFirst=0
+sortedLast=63`, `DEDUP_HELLO_OK checksum=5518`, and the caught exception stack trace with method
+names `at DedupLib.Gen.ThrowDepth(Int32 depth)` (x5) and `at Hello.Program.Main()`; 0 error lines
+in the NeXium log. **The dedup NRO exercised the runtime container path** (`hello.o`/`DedupLib.o`
+have no code for these generic instances; they ran from `aot-instances.dll.o` resolved via the
+registered EAGER_LOAD module). Stack traces: no `file:line` in any variant (PDBs are not staged to
+RomFS), so `nodebug` did not change trace content beyond removing the unused debug blob; exception
+handling/messages/traces with method names are intact.
+
+### 9.3 Other checks
+
+- `bash -n scripts/stage_aot.sh scripts/stage_link.sh` exit 0; `stage_aot.sh --help` exit 0 and
+  lists `--aot-dedup`/`--no-aot-dedup`/`AOT_DEDUP`/`nodebug` default.
+- `AOT_DEDUP=bad` -> exit 1 `AOT_DEDUP must be 1 or 0`; `AOT_FLAGS=...,dedup-skip` -> exit 1
+  `must not contain 'dedup-skip'`; `AOT_DEDUP=1 ... --dry-run` exit 0, prints the dedup plan
+  without creating the workdir.
+- Non-dedup path backward compatible: `dedup: {enabled: false}`, `flags.nodebug: true`,
+  `aotObjectCount == modulesOk`, objects/header/manifest otherwise as before; 11/11 MVID+SHA
+  matched.
+- Dedup manifest: `dedup.enabled: true`, `status: ok`, generated container sha256/mvid/0
+  methodDefs/`romfsRequired: false`, module `primarySymbol: mono_aot_module_aot_instances_info`,
+  `eagerLoad: true`; totals `aotObjectCount: 12`, `moduleTextBytes: 11,849,248`,
+  `dedupTextBytes: 3,707,312`, `textBytes: 15,556,560`, `dedupAddedMethods: 9,846`.
+
+### 9.4 Recommendation and remaining work
+
+- **Recommendation**: after the full Stardew mods build + real Switch hardware validation pass, make
+  `--aot-dedup` the default for mod builds (projected full-build effect in section 3.4: AOT `.text`
+  121.5 MB -> ~56-60 MB, NRO 266 MB -> ~150 MB; with `nodebug` already default the NRO estimate is
+  ~146-155 MB). It is currently **opt-in** (`--aot-dedup` / `AOT_DEDUP=1`); flipping the default is
+  a one-line change in `stage_aot.sh` (`AOT_DEDUP_ENABLED` default value).
+- **Still to verify**: (1) real Switch hardware boot with dedup enabled (NeXium confirms the
+  runtime path; hardware is the target); (2) a full 81-module mods build (not run here - the
+  projection is from the 29-module subset) including SMAPI/Newtonsoft/mod code and save load;
+  (3) a value-type-generic-heavy mod (e.g. Harmony-using or data-structure-heavy) on hardware;
+  (4) LLVM integration interaction: pass 2 assumes one mono-aot-cross process over all trimmed
+  DLLs and default `<input>.o` naming; if LLVM AOT changes object/sidecar naming, emit the dedup
+  container as `obj/aot-instances.dll.o` (plus sidecars) like the other modules;
+  (5) `nimt-trampolines` stays at 65,536 (3.67 MB CoreLib `.text`): lowering it to 4096/8192
+  would save ~3.5 MB `.text` but needs real-hardware validation through New Game/world creation
+  (the 512 default was exhausted on hardware before).
+- **Risks**: dedup relies on the runtime resolving skipped methods from the EAGER_LOAD container
+  module; upstream .NET 8+ uses this on iOS/MAUI and the mono-nx `libmonosgen` contains the code,
+  but a failure would show as an AOT/TypeLoad/MissingMethod error at first use of a value-type
+  generic instance (NeXium test exercised many, including exceptions; hardware still pending).
+  `nodebug` only removes per-method debug/sequence-point data; stack traces retain method names
+  (file/line were already absent from RomFS-only runs). AOT PLT (2.70 MB across the full build)
+  and the fixed native costs (Vulkan 13.2 MB, ICU data 31.9 MB RomFS) are unchanged.

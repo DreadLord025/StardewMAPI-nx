@@ -21,12 +21,24 @@
 #   2. ILLink trims the root assemblies using the SDK's framework DLLs and
 #      ILLink.Descriptors.xml / ILLink.LinkAttributes.xml.
 #   3. mono-aot-cross compiles every trimmed DLL to an AArch64 object with
-#      --aot=full,static,...,tool-prefix=aarch64-none-elf- and
+#      --aot=full,static,...,nodebug,tool-prefix=aarch64-none-elf- and
 #      --path=<trimmed> --path=<SDK CoreLib> --path=<SDK net9.0 framework>.
+#      --aot-dedup (AOT_DEDUP=1) additionally passes dedup-skip to every
+#      per-module compile and runs one combined pass over all trimmed DLLs plus
+#      an empty aot-instances.dll with dedup-include=aot-instances.dll; that
+#      pass emits one obj/aot-instances.dll.o (mono_aot_module_aot_instances_info,
+#      EAGER_LOAD) containing the deduplicated value-type generic instances that
+#      each module would otherwise duplicate (Mono .NET 8 AOT dedup).
 #   4. Trimmed DLLs stay in RomFS because Mono still needs their metadata;
-#      trimmed MVID/SHA-256 are validated against the RomFS copies.
+#      trimmed MVID/SHA-256 are validated against the RomFS copies. The
+#      aot-instances dedup container is not a trimmed DLL and is not staged to
+#      RomFS (the runtime creates a fake assembly/image from the registered
+#      EAGER_LOAD AOT module).
 #   5. Each object exports a mono_aot_module_*_info symbol that the native
-#      launcher registers with mono_aot_register_module(), CoreLib first.
+#      launcher registers with mono_aot_register_module(), CoreLib first; with
+#      dedup, mono_aot_module_aot_instances_info is registered after the
+#      modules (container_assm_name is set by mono_aot_register_module from the
+#      module info's EAGER_LOAD flag and loaded lazily by find_aot_method).
 #
 # Inputs (overridable):
 #   GAME_DIR         raw Stardew Valley game folder (--game-dir); only managed
@@ -84,7 +96,20 @@
 #                    keeps the extras AOT inside the CALL26 budget
 #                    (docs/research/mods-link-budget.md).
 #   AOT_FLAGS        --aot= flags without outfile/tool-prefix/trampoline pools
-#                    (default: full,static,direct-icalls,direct-pinvoke)
+#                    (default: full,static,direct-icalls,direct-pinvoke,nodebug;
+#                    nodebug omits the per-method debug/sequence-point blob from
+#                    .rodata and the assembler DWARF sections; .text is
+#                    unchanged, exception/unwind info and method names stay,
+#                    stack traces lose source file/line). dedup-skip and
+#                    dedup-include are rejected here (managed by --aot-dedup).
+#   AOT_DEDUP        1 (--aot-dedup) enables Mono AOT generic-instance dedup:
+#                    pass 1 compiles every module with dedup-skip (duplicated
+#                    value-type generic instances are omitted) and pass 2 runs
+#                    one combined mono-aot-cross over all trimmed DLLs plus an
+#                    empty generated aot-instances.dll with
+#                    dedup-include=aot-instances.dll, producing
+#                    obj/aot-instances.dll.o (registered as an AOT module).
+#                    Default 0 (disabled; the non-dedup flow is unchanged).
 #   AOT_TRAMPOLINES  specific-trampoline pool size (ntrampolines=<N>), emitted
 #                    into System.Private.CoreLib; default 65536 (mono default
 #                    4096 is exhausted by the Stardew reflection XNB content
@@ -114,7 +139,8 @@
 # Outputs:
 #   <workdir>/build/aot/inputs/*.dll
 #   <workdir>/build/aot/trimmed/*.dll
-#   <workdir>/build/aot/obj/*.o
+#   <workdir>/build/aot/obj/*.o (+ obj/aot-instances.dll.o with --aot-dedup)
+#   <workdir>/build/aot/aot-instances/aot-instances.dll (generated empty container, --aot-dedup)
 #   <workdir>/build/aot/romfs/*.dll + icudt77l.dat (if present in SDK)
 #   <workdir>/build/aot/bcl/ (patched System.Private.Xml.dll + SDK backup when applied)
 #   <workdir>/build/aot/mono_aot_modules.h
@@ -208,6 +234,18 @@ Options:
                           AOT_BCL_PATCH=1.
   --no-bcl-patch          Skip the BCL patch and record bclPatch.status=skipped
                           in aot-manifest.json. Env: AOT_BCL_PATCH=0.
+  --aot-dedup             Enable Mono AOT generic-instance dedup: pass 1
+                          compiles every trimmed DLL with dedup-skip and one
+                          combined pass over all trimmed DLLs plus a generated
+                          empty aot-instances.dll (dedup-include=) emits the
+                          shared value-type generic instances once into
+                          obj/aot-instances.dll.o, registered as
+                          mono_aot_module_aot_instances_info after CoreLib.
+                          Reduces AOT .text substantially for mod builds with
+                          many modules (docs/research/aot-size-budget.md).
+                          Env: AOT_DEDUP=1. Default: off.
+  --no-aot-dedup          Disable AOT dedup (overrides AOT_DEDUP=1). Env:
+                          AOT_DEDUP=0.
   --dotnet PATH           dotnet executable (default: $DOTNET or "dotnet")
   --dry-run               Validate prerequisites, print selection and commands
   --clean                 Accepted for symmetry (the AOT stage is always rebuilt)
@@ -219,8 +257,10 @@ Environment:
                   --extra-assemblies-dir),
   AOT_EXTRA_LIBRARY_TRIM=1 (same as --extra-library-trim),
   AOT_BCL_PATCH (1 = --bcl-patch, 0 = --no-bcl-patch, unset = auto),
+  AOT_DEDUP (1 = --aot-dedup, 0/unset = off),
   STARDEWMAPI_NX_GAMEPATCHER_DLL (same as --gamepatcher-dll),
-  AOT_FLAGS, AOT_TOOL_PREFIX (default: aarch64-none-elf-), MONO_AOT_CROSS, DOTNET,
+  AOT_FLAGS (base flags; default full,static,direct-icalls,direct-pinvoke,nodebug),
+  AOT_TOOL_PREFIX (default: aarch64-none-elf-), MONO_AOT_CROSS, DOTNET,
   AOT_TRAMPOLINES (type 0 / MONO_AOT_TRAMP_SPECIFIC pool size -> ntrampolines=<N>;
                   default 65536; set empty to omit it and use mono's default 4096),
   AOT_TRAMPOLINE_OPTIONS (extra comma-separated pool sizes, e.g.
@@ -228,11 +268,19 @@ Environment:
 
 Module registration/AOT order: System.Private.CoreLib.dll first, then all
 non-extra (game/framework) trimmed modules sorted C-locale, then extra trimmed
-modules sorted C-locale. ILLink always keeps parameter names in the trimmed
-metadata (--keep-metadata parametername; no IL change). Without
---extra-assemblies-dir/AOT_EXTRA_DIRS the selection, trimming and AOT flow are
-unchanged (SkiaSharp.dll is only default-excluded for mod builds whose extras
-carry StardewMAPI.Nx.ModContent.dll).
+modules sorted C-locale; with --aot-dedup the dedup container module
+mono_aot_module_aot_instances_info is appended last and its object
+obj/aot-instances.dll.o is linked like any other AOT object. ILLink always
+keeps parameter names in the trimmed metadata (--keep-metadata parametername;
+no IL change). Without --extra-assemblies-dir/AOT_EXTRA_DIRS the selection,
+trimming and AOT flow are unchanged (SkiaSharp.dll is only default-excluded for
+mod builds whose extras carry StardewMAPI.Nx.ModContent.dll).
+
+nodebug (default) omits the per-method debug/sequence-point blob from .rodata
+and the assembler DWARF sections: .text is byte-identical, .rodata drops
+~40-50%, stack traces show method names without source file/line numbers,
+exception clauses/unwind/method names are unchanged. Pass AOT_FLAGS without
+nodebug to keep debug line info.
 
 Trampoline options may also be written directly in AOT_FLAGS (ntrampolines=...);
 they are validated here (positive integer 1..1048576, known pool name) because
@@ -269,6 +317,13 @@ case "${AOT_BCL_PATCH:-}" in
     0) BCL_PATCH_MODE="disabled" ;;
     *) die "AOT_BCL_PATCH must be 1 or 0 (got '$AOT_BCL_PATCH')" ;;
 esac
+AOT_DEDUP_ENABLED=0
+case "${AOT_DEDUP:-0}" in
+    0|"") ;;
+    1) AOT_DEDUP_ENABLED=1 ;;
+    *) die "AOT_DEDUP must be 1 or 0 (got '$AOT_DEDUP')" ;;
+esac
+DEDUP_CONTAINER_NAME="aot-instances.dll"
 declare -a EXTRA_DIRS_ARGS=()
 
 while [[ $# -gt 0 ]]; do
@@ -329,6 +384,10 @@ while [[ $# -gt 0 ]]; do
             BCL_PATCH_MODE="required"; shift ;;
         --no-bcl-patch)
             BCL_PATCH_MODE="disabled"; shift ;;
+        --aot-dedup)
+            AOT_DEDUP_ENABLED=1; shift ;;
+        --no-aot-dedup)
+            AOT_DEDUP_ENABLED=0; shift ;;
         --dotnet)
             [[ $# -ge 2 ]] || die "--dotnet requires a path"
             DOTNET_BIN="$2"; shift 2 ;;
@@ -515,7 +574,7 @@ record_trampoline_option() {
     fi
 }
 
-AOT_FLAGS="${AOT_FLAGS:-full,static,direct-icalls,direct-pinvoke}"
+AOT_FLAGS="${AOT_FLAGS:-full,static,direct-icalls,direct-pinvoke,nodebug}"
 declare -a AOT_FLAG_TOKENS=()
 declare -a AOT_BASE_FLAG_TOKENS=()
 FLAG_FULL=0
@@ -523,6 +582,7 @@ FLAG_STATIC=0
 FLAG_INTERP=0
 FLAG_DIRECT_ICALLS=0
 FLAG_DIRECT_PINVOKE=0
+FLAG_NODEBUG=0
 IFS=',' read -r -a _raw_flag_tokens <<< "$AOT_FLAGS"
 for _token in "${_raw_flag_tokens[@]}"; do
     _token="$(trim "$_token")"
@@ -543,13 +603,17 @@ for _token in "${_raw_flag_tokens[@]}"; do
         full) FLAG_FULL=1 ;;
         static) FLAG_STATIC=1 ;;
         interp) FLAG_INTERP=1 ;;
+        nodebug) FLAG_NODEBUG=1 ;;
         direct-icalls) FLAG_DIRECT_ICALLS=1 ;;
         direct-pinvoke|direct-pinvokes) FLAG_DIRECT_PINVOKE=1 ;;
+        dedup-skip|dedup-include|dedup-include=*)
+            die "AOT_FLAGS='${AOT_FLAGS}' must not contain '$_token': Mono AOT dedup is managed by --aot-dedup/AOT_DEDUP=1 (dedup-skip in pass 1, dedup-include=${DEDUP_CONTAINER_NAME} in the pooled pass)"
+            ;;
     esac
     AOT_BASE_FLAG_TOKENS+=("$_token")
 done
 if (( FLAG_INTERP == 1 && FLAG_FULL == 0 )); then
-    die "AOT_FLAGS='${AOT_FLAGS}' contains 'interp' without 'full': mono-aot-cross silently compiles 0/0 methods and emits an empty stub object. Add 'full' or remove 'interp' (default: full,static,direct-icalls,direct-pinvoke)."
+    die "AOT_FLAGS='${AOT_FLAGS}' contains 'interp' without 'full': mono-aot-cross silently compiles 0/0 methods and emits an empty stub object. Add 'full' or remove 'interp' (default: full,static,direct-icalls,direct-pinvoke,nodebug)."
 fi
 if (( FLAG_STATIC == 0 )) && (( FLAG_DIRECT_ICALLS == 1 || FLAG_DIRECT_PINVOKE == 1 )); then
     die "AOT_FLAGS='${AOT_FLAGS}' uses direct-icalls/direct-pinvoke without 'static', which mono-aot-cross rejects. Add 'static'."
@@ -635,6 +699,15 @@ fi
 AOT_EFFECTIVE_FLAGS="${AOT_BASE_FLAGS_NORMALIZED}"
 if [[ -n "$AOT_TRAMPOLINE_EFFECTIVE" ]]; then
     AOT_EFFECTIVE_FLAGS="${AOT_EFFECTIVE_FLAGS:+$AOT_EFFECTIVE_FLAGS,}$AOT_TRAMPOLINE_EFFECTIVE"
+fi
+# Mono AOT dedup (--aot-dedup): pass 1 compiles every trimmed module with
+# dedup-skip (dedupable value-type generic instances are omitted); pass 2 runs
+# one mono-aot-cross over all trimmed DLLs plus the empty container assembly
+# with dedup-include=aot-instances.dll and emits them once.
+AOT_PASS1_FLAGS="$AOT_EFFECTIVE_FLAGS"
+DEDUP_PASS2_FLAGS="${AOT_EFFECTIVE_FLAGS:+$AOT_EFFECTIVE_FLAGS,}dedup-include=${DEDUP_CONTAINER_NAME}"
+if (( AOT_DEDUP_ENABLED )); then
+    AOT_PASS1_FLAGS="${AOT_PASS1_FLAGS:+$AOT_PASS1_FLAGS,}dedup-skip"
 fi
 
 SDK_DIR="$(mono_nx_sdk_for "$WORKDIR" "$SDK_ARG")"
@@ -722,6 +795,40 @@ if [[ "$DOTNET_BIN" == */* || "$DOTNET_BIN" == *\\* ]]; then
 else
     if ! command -v "$DOTNET_BIN" >/dev/null 2>&1; then
         missing_toolchain "required command '$DOTNET_BIN' was not found in PATH; install the .NET 9 SDK (required by ILLink)"
+    fi
+fi
+
+# Locate the Roslyn C# compiler shipped with the .NET SDK that provides
+# dotnet/ILLink. --aot-dedup uses it to build the empty aot-instances.dll
+# container assembly (2.5 KB, 0 methods, no references).
+find_csc_dll() {
+    local _dotnet_path="" _root="" _cand="" _best="" _dir
+    if [[ "$DOTNET_BIN" == */* || "$DOTNET_BIN" == *\\* ]]; then
+        _dotnet_path="$DOTNET_BIN"
+    else
+        _dotnet_path="$(command -v "$DOTNET_BIN" 2>/dev/null || true)"
+    fi
+    [[ -n "$_dotnet_path" ]] || return 1
+    if command -v readlink >/dev/null 2>&1; then
+        _root="$(readlink -f "$_dotnet_path" 2>/dev/null || true)"
+    fi
+    [[ -n "$_root" ]] || _root="$_dotnet_path"
+    _root="$(dirname "$_root")"
+    for _dir in "$_root" "$(dirname "$_dotnet_path")" /usr/local/dotnet /usr/share/dotnet; do
+        for _cand in "$_dir"/sdk/*/Roslyn/bincore/csc.dll; do
+            [[ -f "$_cand" ]] || continue
+            _best="$_cand"
+        done
+        [[ -n "$_best" ]] && break
+    done
+    [[ -n "$_best" ]] && printf '%s\n' "$_best"
+}
+
+CSC_DLL=""
+if (( AOT_DEDUP_ENABLED )); then
+    CSC_DLL="$(find_csc_dll || true)"
+    if [[ -z "$CSC_DLL" || ! -f "$CSC_DLL" ]]; then
+        missing_toolchain "--aot-dedup needs the Roslyn C# compiler (sdk/*/Roslyn/bincore/csc.dll) next to '$DOTNET_BIN' to generate the empty ${DEDUP_CONTAINER_NAME} container assembly; install the .NET SDK or pass --dotnet PATH"
     fi
 fi
 
@@ -1307,6 +1414,11 @@ log "AOT stage: $AOT_DIR"
 log "AOT flags: $AOT_FLAGS"
 log "AOT trampoline pools (--aot): $TRAMP_SUMMARY"
 log "AOT flags effective: $AOT_EFFECTIVE_FLAGS"
+if (( AOT_DEDUP_ENABLED )); then
+    log "AOT dedup: enabled (pass 1 flags: $AOT_PASS1_FLAGS; pooled pass flags: $DEDUP_PASS2_FLAGS; container: $DEDUP_CONTAINER_NAME; csc: $CSC_DLL)"
+else
+    log "AOT dedup: disabled"
+fi
 log "BCL search paths: CoreLib=$MONO_DLL_DIR framework=$RUNTIME_DLL_DIR"
 
 # ILLink options:
@@ -1359,7 +1471,10 @@ if (( DRY_RUN )); then
     printf '  '
     printf '%q ' "${illink_cmd[@]}"
     printf '\n'
-    log "dry-run: then mono-aot-cross --path=${TRIMMED_DIR} --path=${MONO_DLL_DIR} --path=${RUNTIME_DLL_DIR} --aot=${AOT_EFFECTIVE_FLAGS},outfile=<obj>.pending,tool-prefix=${AOT_TOOL_PREFIX} <trimmed-dll> for every trimmed DLL ($CORELIB_NAME first)"
+    log "dry-run: then mono-aot-cross --path=${TRIMMED_DIR} --path=${MONO_DLL_DIR} --path=${RUNTIME_DLL_DIR} --aot=${AOT_PASS1_FLAGS},outfile=<obj>.pending,tool-prefix=${AOT_TOOL_PREFIX} <trimmed-dll> for every trimmed DLL ($CORELIB_NAME first)"
+    if (( AOT_DEDUP_ENABLED )); then
+        log "dry-run: --aot-dedup: then generate the empty container ${DEDUP_CONTAINER_NAME} with $DOTNET_BIN $CSC_DLL -nologo -nostdlib+ -noconfig -target:library, copy trimmed DLLs + ${DEDUP_CONTAINER_NAME} to $AOT_DIR/dedup-inputs and run one mono-aot-cross --path=$AOT_DIR/dedup-inputs --path=$MONO_DLL_DIR --path=$RUNTIME_DLL_DIR --aot=${DEDUP_PASS2_FLAGS},tool-prefix=${AOT_TOOL_PREFIX} <every trimmed dll> ${DEDUP_CONTAINER_NAME} (no outfile=), emitting obj/aot-instances.dll.o registered as mono_aot_module_aot_instances_info"
+    fi
     if [[ "$BCL_PATCH_STATUS" == "skipped" ]]; then
         log "dry-run: BCL patch skipped: $BCL_PATCH_REASON"
     elif [[ -z "$BCL_PATCH_STATUS" ]]; then
@@ -1681,7 +1796,7 @@ for _base in "${ORDERED_MODULES[@]}"; do
     aot_cmd=(
         "$MONO_AOT_CROSS"
         "${PATH_FLAGS[@]}"
-        "--aot=${AOT_EFFECTIVE_FLAGS},outfile=${_pending},tool-prefix=${AOT_TOOL_PREFIX}"
+        "--aot=${AOT_PASS1_FLAGS},outfile=${_pending},tool-prefix=${AOT_TOOL_PREFIX}"
         "$_dll"
     )
     _ta0="$(_now_ms)"
@@ -1725,7 +1840,7 @@ for _base in "${ORDERED_MODULES[@]}"; do
         _total=0
     fi
     if (( _compiled == 0 && _trim_body > 0 )); then
-        error "mono-aot-cross compiled ${_compiled}/${_total} methods for $_base although the trimmed DLL has ${_trim_body} method bodies (0/0 empty-object trap; check AOT flags '${AOT_EFFECTIVE_FLAGS}': 'full' is required and 'interp' without 'full' compiles 0/0) (log: $_log)"
+        error "mono-aot-cross compiled ${_compiled}/${_total} methods for $_base although the trimmed DLL has ${_trim_body} method bodies (0/0 empty-object trap; check AOT flags '${AOT_PASS1_FLAGS}': 'full' is required and 'interp' without 'full' compiles 0/0) (log: $_log)"
         tail -n 20 "$_log" >&2 || true
         exit 1
     fi
@@ -1813,6 +1928,159 @@ for _base in "${ORDERED_MODULES[@]}"; do
     log "  $_base: compiled ${_compiled}/${_total} (skipped ${_skipped}), object ${_obj_bytes} B, .text ${_text_bytes:-?} B, ${_aot_ms} ms"
 done
 
+# --- Optional Mono AOT dedup pool pass (--aot-dedup) -------------------------
+# Pass 1 above compiled every trimmed DLL with dedup-skip: deduplicable value-
+# type generic instances were omitted from the per-module objects (callers go
+# through GOT/PLT slots resolved by the runtime from the container module).
+# Pass 2 scans all trimmed DLLs in DEDUP_COLLECT phase and emits every
+# deduplicated method once into an empty generated aot-instances.dll
+# (DEDUP_EMIT phase, MONO_AOT_FILE_FLAG_EAGER_LOAD). mono-aot-cross with
+# multiple assemblies and no outfile= writes <input>.o next to the dedup
+# assembly input; that object is obj/aot-instances.dll.o
+# (mono_aot_module_aot_instances_info), linked with the other AOT objects and
+# registered by the launcher through mono_aot_modules.h. aot-instances.dll is
+# not staged to RomFS: the runtime creates a fake assembly/image from the
+# registered EAGER_LOAD module info (aot-runtime.c load_container_amodule).
+DEDUP_STATUS="disabled"
+DEDUP_DIR=""
+DEDUP_GENERATED_DLL=""
+DEDUP_GENERATED_BYTES=0
+DEDUP_GENERATED_SHA=""
+DEDUP_GENERATED_MVID=""
+DEDUP_OBJ_REL=""
+DEDUP_OBJ_BYTES=0
+DEDUP_OBJ_SHA=""
+DEDUP_TEXT_BYTES=0
+DEDUP_AOT_MS=0
+DEDUP_ADDED_METHODS=0
+DEDUP_COMPILED=0
+DEDUP_TOTAL=0
+DEDUP_SKIPPED=0
+DEDUP_LOG_REL=""
+DEDUP_SYMBOLS_REL=""
+DEDUP_PRIMARY_SYMBOL=""
+DEDUP_SYMBOLS_FILE=""
+DEDUP_GEN_DIR="$AOT_DIR/aot-instances"
+if (( AOT_DEDUP_ENABLED )); then
+    DEDUP_STATUS="pending"
+    DEDUP_DIR="$AOT_DIR/dedup-inputs"
+    mkdir -p "$DEDUP_GEN_DIR" "$DEDUP_DIR"
+    printf '%s\n' "// empty container assembly for Mono AOT dedup (generated by scripts/stage_aot.sh --aot-dedup)" > "$DEDUP_GEN_DIR/empty.cs"
+    _dedup_dll_abs="$DEDUP_GEN_DIR/$DEDUP_CONTAINER_NAME"
+    _dedup_csc_log="$AOT_LOG_DIR/aot-instances-csc.log"
+    log "AOT dedup: generating empty container $DEDUP_GEN_DIR/$DEDUP_CONTAINER_NAME (csc: $CSC_DLL)"
+    rm -f "$_dedup_dll_abs"
+    if ! DOTNET_NOLOGO=1 DOTNET_CLI_TELEMETRY_OPTOUT=1 "$DOTNET_BIN" "$CSC_DLL" \
+            -nologo -nostdlib+ -noconfig -target:library \
+            -out:"$_dedup_dll_abs" "$DEDUP_GEN_DIR/empty.cs" > "$_dedup_csc_log" 2>&1; then
+        error "failed to generate the empty dedup container assembly with csc (log: $_dedup_csc_log)"
+        tail -n 20 "$_dedup_csc_log" >&2 || true
+        exit 1
+    fi
+    if [[ ! -s "$_dedup_dll_abs" ]]; then
+        error "csc reported success but produced no dedup container assembly: $_dedup_dll_abs"
+        exit 1
+    fi
+    DEDUP_GENERATED_DLL="aot-instances/$DEDUP_CONTAINER_NAME"
+    DEDUP_GENERATED_BYTES="$(file_size "$_dedup_dll_abs")"
+    DEDUP_GENERATED_SHA="$(sha256 "$_dedup_dll_abs")"
+    _scan_out="$(python_pe_scan "$DEDUP_GEN_DIR")"
+    IFS=$'\x1f' read -r _c_name _c_managed _c_mvid _c_mdefs _c_mbody _c_perr <<< "$_scan_out"
+    if [[ "$_c_name" != "$DEDUP_CONTAINER_NAME" || "$_c_managed" != "1" || -n "$_c_perr" || "${_c_mbody:-1}" != "0" ]]; then
+        error "generated dedup container is not an empty managed assembly: $_dedup_dll_abs (name='${_c_name:-}', managed='${_c_managed:-}', methodsWithBody='${_c_mbody:-}', error='${_c_perr:-}')"
+        exit 1
+    fi
+    DEDUP_GENERATED_MVID="${_c_mvid:-}"
+    cp -p "$TRIMMED_DIR"/*.dll "$DEDUP_DIR/"
+    cp -p "$_dedup_dll_abs" "$DEDUP_DIR/$DEDUP_CONTAINER_NAME"
+
+    _dedup_log="$AOT_LOG_DIR/aot-instances.log"
+    _dedup_symbols="$AOT_LOG_DIR/aot-instances.symbols"
+    _dedup_obj_pending="$DEDUP_DIR/${DEDUP_CONTAINER_NAME}.o"
+    rm -f "$_dedup_obj_pending" "$_dedup_log" "$_dedup_symbols"
+    _dedup_cmd=("$MONO_AOT_CROSS" --path="$DEDUP_DIR" --path="$MONO_DLL_DIR" --path="$RUNTIME_DLL_DIR"
+        "--aot=${DEDUP_PASS2_FLAGS},tool-prefix=${AOT_TOOL_PREFIX}")
+    for _dedup_input in "${ORDERED_MODULES[@]}"; do
+        _dedup_cmd+=("$DEDUP_DIR/$_dedup_input")
+    done
+    _dedup_cmd+=("$DEDUP_DIR/$DEDUP_CONTAINER_NAME")
+    log "AOT dedup: pooled pass over ${#ORDERED_MODULES[@]} trimmed DLL(s) + $DEDUP_CONTAINER_NAME (flags: $DEDUP_PASS2_FLAGS)"
+    _td0="$(_now_ms)"
+    set +e
+    ( cd "$DEDUP_DIR" && "${_dedup_cmd[@]}" ) > "$_dedup_log" 2>&1
+    _dedup_rc=$?
+    set -e
+    _td1="$(_now_ms)"
+    DEDUP_AOT_MS=$(( _td1 - _td0 ))
+    TOTAL_AOT_MS=$(( TOTAL_AOT_MS + DEDUP_AOT_MS ))
+    if (( _dedup_rc != 0 )); then
+        error "mono-aot-cross dedup pass failed (exit $_dedup_rc, log: $_dedup_log)"
+        tail -n 40 "$_dedup_log" >&2 || true
+        exit "$_dedup_rc"
+    fi
+    if [[ ! -s "$_dedup_obj_pending" ]]; then
+        error "mono-aot-cross dedup pass produced no ${DEDUP_CONTAINER_NAME}.o (log: $_dedup_log)"
+        tail -n 20 "$_dedup_log" >&2 || true
+        exit 1
+    fi
+    _dedup_obj="$AOT_OBJ_DIR/${DEDUP_CONTAINER_NAME}.o"
+    mv "$_dedup_obj_pending" "$_dedup_obj"
+    DEDUP_OBJ_REL="obj/${DEDUP_CONTAINER_NAME}.o"
+    DEDUP_OBJ_BYTES="$(file_size "$_dedup_obj")"
+    DEDUP_OBJ_SHA="$(sha256 "$_dedup_obj")"
+    DEDUP_ADDED_METHODS="$( (grep -oE 'Adding[[:space:]]+[0-9]+[[:space:]]+dedup-ed methods' "$_dedup_log" || true) | tail -n 1 | grep -oE '[0-9]+' | head -n 1 || true )"
+    [[ -n "$DEDUP_ADDED_METHODS" ]] || DEDUP_ADDED_METHODS=0
+    _dedup_counts="$( (grep -oE 'Compiled:[[:space:]]*[0-9]+/[[:space:]]*[0-9]+' "$_dedup_log" || true) | tail -n 1 )"
+    if [[ -n "$_dedup_counts" ]]; then
+        _dedup_nums="${_dedup_counts#*:}"
+        _dedup_nums="${_dedup_nums//[[:space:]]/}"
+        DEDUP_COMPILED="${_dedup_nums%%/*}"
+        DEDUP_TOTAL="${_dedup_nums##*/}"
+    else
+        DEDUP_COMPILED=0
+        DEDUP_TOTAL=0
+    fi
+    if ! [[ "$DEDUP_COMPILED" =~ ^[0-9]+$ && "$DEDUP_TOTAL" =~ ^[0-9]+$ ]]; then
+        error "cannot parse the Compiled: X/Y line of the dedup pass log: $_dedup_log"
+        exit 1
+    fi
+    if (( DEDUP_ADDED_METHODS > 0 && DEDUP_COMPILED == 0 )); then
+        error "dedup pass reported ${DEDUP_ADDED_METHODS} dedup-ed methods but compiled 0 (log: $_dedup_log)"
+        tail -n 20 "$_dedup_log" >&2 || true
+        exit 1
+    fi
+    DEDUP_SKIPPED=0
+    if (( DEDUP_TOTAL > DEDUP_COMPILED )); then
+        DEDUP_SKIPPED=$(( DEDUP_TOTAL - DEDUP_COMPILED ))
+    fi
+    if (( have_size )); then
+        _dedup_text_size="$("$SIZE_BIN" -A "$_dedup_obj" 2>/dev/null | awk '$1 == ".text" { print $2; exit }' || true)"
+        if [[ "$_dedup_text_size" =~ ^[0-9]+$ ]]; then
+            DEDUP_TEXT_BYTES="$_dedup_text_size"
+        fi
+    fi
+    sed -n "s/.*Linking symbol: '\([^']*\)'.*/\1/p" "$_dedup_log" | LC_ALL=C sort -u > "$_dedup_symbols"
+    DEDUP_PRIMARY_SYMBOL="$(head -n 1 "$_dedup_symbols" || true)"
+    if [[ -z "$DEDUP_PRIMARY_SYMBOL" ]]; then
+        error "dedup pass log has no 'Linking symbol:' entry: $_dedup_log"
+        exit 1
+    fi
+    if [[ "$DEDUP_PRIMARY_SYMBOL" != "mono_aot_module_aot_instances_info" ]]; then
+        warn "unexpected dedup container module symbol '$DEDUP_PRIMARY_SYMBOL' (expected mono_aot_module_aot_instances_info)"
+    fi
+    DEDUP_LOG_REL="logs/aot-instances.log"
+    DEDUP_SYMBOLS_REL="logs/aot-instances.symbols"
+    DEDUP_SYMBOLS_FILE="$_dedup_symbols"
+    TOTAL_OBJ_BYTES=$(( TOTAL_OBJ_BYTES + DEDUP_OBJ_BYTES ))
+    TOTAL_TEXT_BYTES=$(( TOTAL_TEXT_BYTES + DEDUP_TEXT_BYTES ))
+    TOTAL_COMPILED=$(( TOTAL_COMPILED + DEDUP_COMPILED ))
+    TOTAL_METHODS=$(( TOTAL_METHODS + DEDUP_TOTAL ))
+    TOTAL_SKIPPED=$(( TOTAL_SKIPPED + DEDUP_SKIPPED ))
+    DEDUP_STATUS="ok"
+    rm -rf "$DEDUP_DIR"
+    log "AOT dedup pool: $DEDUP_CONTAINER_NAME -> $DEDUP_OBJ_REL; added ${DEDUP_ADDED_METHODS} methods, compiled ${DEDUP_COMPILED}/${DEDUP_TOTAL} (skipped ${DEDUP_SKIPPED}), object ${DEDUP_OBJ_BYTES} B, .text ${DEDUP_TEXT_BYTES} B, ${DEDUP_AOT_MS} ms; symbol $DEDUP_PRIMARY_SYMBOL"
+fi
+
 # --- Symbols and registration header (CoreLib first) ------------------------
 SYMBOLS_TXT="$AOT_DIR/aot-modules.txt"
 declare -A SEEN_SYMBOLS=()
@@ -1829,6 +2097,22 @@ while IFS="${SEP}" read -r _base _rel_trimmed _rel_obj _trimmed_sha _primary_sym
         fi
     done < "$_symbols_file"
 done < "$INDEX_TSV"
+
+# The dedup container module (--aot-dedup) is registered after the trimmed
+# modules; CoreLib stays first. Its EAGER_LOAD module info makes
+# mono_aot_register_module() record the container assembly name; the runtime
+# loads it lazily when a deduplicated method is first resolved.
+if (( AOT_DEDUP_ENABLED )); then
+    if [[ -n "$DEDUP_SYMBOLS_FILE" && -f "$DEDUP_SYMBOLS_FILE" ]]; then
+        while IFS= read -r _sym; do
+            [[ -n "$_sym" ]] || continue
+            if [[ -z "${SEEN_SYMBOLS[$_sym]:-}" ]]; then
+                SEEN_SYMBOLS["$_sym"]=1
+                printf '%s\n' "$_sym" >> "$SYMBOLS_TXT"
+            fi
+        done < "$DEDUP_SYMBOLS_FILE"
+    fi
+fi
 
 CORELIB_FIRST=0
 if [[ -f "$AOT_LOG_DIR/System.Private.CoreLib.symbols" ]]; then
@@ -1968,6 +2252,28 @@ export M_FLAG_STATIC="$FLAG_STATIC"
 export M_FLAG_DIRECT_ICALLS="$FLAG_DIRECT_ICALLS"
 export M_FLAG_DIRECT_PINVOKE="$FLAG_DIRECT_PINVOKE"
 export M_FLAG_INTERP="$FLAG_INTERP"
+export M_FLAG_NODEBUG="$FLAG_NODEBUG"
+export M_AOT_PASS1_FLAGS="$AOT_PASS1_FLAGS"
+export M_DEDUP_ENABLED="$AOT_DEDUP_ENABLED"
+export M_DEDUP_STATUS="$DEDUP_STATUS"
+export M_DEDUP_CONTAINER="$DEDUP_CONTAINER_NAME"
+export M_DEDUP_PASS2_FLAGS="$DEDUP_PASS2_FLAGS"
+export M_DEDUP_GENERATED_DLL="$DEDUP_GENERATED_DLL"
+export M_DEDUP_GENERATED_BYTES="$DEDUP_GENERATED_BYTES"
+export M_DEDUP_GENERATED_SHA="$DEDUP_GENERATED_SHA"
+export M_DEDUP_GENERATED_MVID="$DEDUP_GENERATED_MVID"
+export M_DEDUP_OBJ_REL="$DEDUP_OBJ_REL"
+export M_DEDUP_OBJ_BYTES="$DEDUP_OBJ_BYTES"
+export M_DEDUP_OBJ_SHA="$DEDUP_OBJ_SHA"
+export M_DEDUP_TEXT_BYTES="$DEDUP_TEXT_BYTES"
+export M_DEDUP_AOT_MS="$DEDUP_AOT_MS"
+export M_DEDUP_ADDED_METHODS="$DEDUP_ADDED_METHODS"
+export M_DEDUP_COMPILED="$DEDUP_COMPILED"
+export M_DEDUP_TOTAL="$DEDUP_TOTAL"
+export M_DEDUP_SKIPPED="$DEDUP_SKIPPED"
+export M_DEDUP_LOG_REL="$DEDUP_LOG_REL"
+export M_DEDUP_SYMBOLS_REL="$DEDUP_SYMBOLS_REL"
+export M_DEDUP_PRIMARY_SYMBOL="$DEDUP_PRIMARY_SYMBOL"
 export M_TOOL_PREFIX="$AOT_TOOL_PREFIX"
 export M_TOOL_MONO_AOT="$AOT_TOOL_VERSION"
 export M_TOOL_MONO_AOT_PATH="$MONO_AOT_CROSS"
@@ -2280,7 +2586,47 @@ flags = {
     "directIcalls": env("M_FLAG_DIRECT_ICALLS") == "1",
     "directPinvoke": env("M_FLAG_DIRECT_PINVOKE") == "1",
     "interp": env("M_FLAG_INTERP") == "1",
+    "nodebug": env("M_FLAG_NODEBUG") == "1",
 }
+
+dedup_enabled = env("M_DEDUP_ENABLED") == "1"
+if dedup_enabled:
+    dedup = {
+        "enabled": True,
+        "status": env("M_DEDUP_STATUS"),
+        "containerAssembly": env("M_DEDUP_CONTAINER"),
+        "pass1Flags": env("M_AOT_PASS1_FLAGS"),
+        "pass2Flags": env("M_DEDUP_PASS2_FLAGS"),
+        "generatedContainer": {
+            "path": env("M_DEDUP_GENERATED_DLL"),
+            "bytes": as_int(env("M_DEDUP_GENERATED_BYTES")),
+            "sha256": opt(env("M_DEDUP_GENERATED_SHA")),
+            "mvid": opt(env("M_DEDUP_GENERATED_MVID")),
+            "methodDefs": 0,
+            "romfsRequired": False,
+        },
+        "module": {
+            "fileName": env("M_DEDUP_CONTAINER"),
+            "source": "dedup-pool",
+            "object": env("M_DEDUP_OBJ_REL"),
+            "objectSha256": opt(env("M_DEDUP_OBJ_SHA")),
+            "objectBytes": as_int(env("M_DEDUP_OBJ_BYTES")),
+            "textBytes": as_int(env("M_DEDUP_TEXT_BYTES")),
+            "compiled": as_int(env("M_DEDUP_COMPILED")),
+            "total": as_int(env("M_DEDUP_TOTAL")),
+            "skipped": as_int(env("M_DEDUP_SKIPPED")),
+            "addedMethods": as_int(env("M_DEDUP_ADDED_METHODS")),
+            "primarySymbol": opt(env("M_DEDUP_PRIMARY_SYMBOL")),
+            "symbolsFile": env("M_DEDUP_SYMBOLS_REL"),
+            "log": env("M_DEDUP_LOG_REL"),
+            "aotMillis": as_int(env("M_DEDUP_AOT_MS")),
+            "status": env("M_DEDUP_STATUS"),
+            "romfsRequired": False,
+            "eagerLoad": True,
+        },
+    }
+else:
+    dedup = {"enabled": False, "status": "disabled"}
 
 mono_trampoline_defaults = {
     "ntrampolines": 4096,
@@ -2321,6 +2667,17 @@ trampolines = {
 aot_ok = sum(1 for item in inputs if item["status"] == "ok")
 extra_inputs = [item for item in inputs if item["rawSource"] == "extra"]
 game_inputs = [item for item in inputs if item["rawSource"] == "game-input"]
+dedup_obj_bytes = as_int(env("M_DEDUP_OBJ_BYTES")) if dedup_enabled else 0
+dedup_text_bytes = as_int(env("M_DEDUP_TEXT_BYTES")) if dedup_enabled else 0
+dedup_compiled = as_int(env("M_DEDUP_COMPILED")) if dedup_enabled else 0
+dedup_total = as_int(env("M_DEDUP_TOTAL")) if dedup_enabled else 0
+dedup_skipped = as_int(env("M_DEDUP_SKIPPED")) if dedup_enabled else 0
+module_compiled = sum(item["compiled"] for item in inputs)
+module_total = sum(item["total"] for item in inputs)
+module_skipped = sum(item["skipped"] for item in inputs)
+module_object_bytes = sum(item["objectBytes"] for item in inputs)
+module_text_bytes = sum(item["textBytes"] or 0 for item in inputs)
+dedup_module_ok = 1 if (dedup_enabled and env("M_DEDUP_STATUS") == "ok") else 0
 totals = {
     "inputRoots": len(trim_roots),
     "gameInputRoots": len(game_inputs),
@@ -2328,17 +2685,29 @@ totals = {
     "trimmedDlls": len(inputs),
     "modulesOk": aot_ok,
     "modulesFailed": len(inputs) - aot_ok,
-    "compiledMethods": sum(item["compiled"] for item in inputs),
-    "totalMethods": sum(item["total"] for item in inputs),
-    "skippedMethods": sum(item["skipped"] for item in inputs),
+    "aotObjectCount": aot_ok + dedup_module_ok,
+    "compiledMethods": module_compiled + dedup_compiled,
+    "totalMethods": module_total + dedup_total,
+    "skippedMethods": module_skipped + dedup_skipped,
+    "moduleCompiledMethods": module_compiled,
+    "moduleTotalMethods": module_total,
+    "moduleSkippedMethods": module_skipped,
+    "dedupCompiledMethods": dedup_compiled,
+    "dedupTotalMethods": dedup_total,
+    "dedupSkippedMethods": dedup_skipped,
+    "dedupAddedMethods": as_int(env("M_DEDUP_ADDED_METHODS")) if dedup_enabled else 0,
     "gameInputBytes": sum(item["rawBytes"] or 0 for item in inputs
                           if item["rawSource"] == "game-input"),
     "extraInputBytes": sum(item["rawBytes"] or 0 for item in extra_inputs),
     "rawBytesAllInputs": sum(item["rawBytes"] or 0 for item in inputs),
     "trimmedBytes": sum(item["trimmedBytes"] for item in inputs),
     "romfsDllBytes": sum(item["trimmedBytes"] for item in inputs),
-    "objectBytes": sum(item["objectBytes"] for item in inputs),
-    "textBytes": sum(item["textBytes"] or 0 for item in inputs),
+    "objectBytes": module_object_bytes + dedup_obj_bytes,
+    "moduleObjectBytes": module_object_bytes,
+    "dedupObjectBytes": dedup_obj_bytes,
+    "textBytes": module_text_bytes + dedup_text_bytes,
+    "moduleTextBytes": module_text_bytes,
+    "dedupTextBytes": dedup_text_bytes,
     "extraCompiledMethods": sum(item["compiled"] for item in extra_inputs),
     "extraTotalMethods": sum(item["total"] for item in extra_inputs),
     "extraSkippedMethods": sum(item["skipped"] for item in extra_inputs),
@@ -2346,6 +2715,7 @@ totals = {
     "extraTextBytes": sum(item["textBytes"] or 0 for item in extra_inputs),
     "illinkMillis": as_int(env("M_ILLINK_MS")),
     "aotMillis": as_int(env("M_AOT_MS")),
+    "dedupAotMillis": as_int(env("M_DEDUP_AOT_MS")) if dedup_enabled else 0,
     "stageMillis": as_int(env("M_STAGE_MS")),
 }
 
@@ -2380,6 +2750,12 @@ if extra_dirs:
     notes.append("CALL26 budget: the linked ELF .text plus .mono_aot_method_tables must stay within the +/-128 MiB AArch64 CALL26 reach of early AOT methods (src/native/aot-method-tables.ld only moves the AOT method tables before .rodata). Extra roots grow .text; check link stage headroom (baseline 71-module AOT .text is ~98.3 MB, ELF .text ~109 MB).")
 if env("M_ILLINK_EXTRA_ARGS"):
     notes.append("ILLink ran with extra args '%s': --keep-metadata parametername preserves constructor parameter names in the trimmed metadata (Newtonsoft.Json matches constructor parameters to JSON members by name; without it trimmed SMAPI SConfig/ModDataModel deserialization fails at startup; metadata-only, no IL change); --disable-opt ipconstprop (extras runs) works around the mono-nx SDK Debug ILLink 9.0.0 Debug.Fail(\"Invalid IL or a bug in the scanner\") in MethodBodyScanner.Scan's ret stack check on valid IL (SMAPI / SMAPI.Toolkit / System.Net.Http.Formatting) after ipconstprop rewrites; link semantics are unchanged (less constant propagation)." % env("M_ILLINK_EXTRA_ARGS"))
+if env("M_FLAG_NODEBUG") == "1":
+    notes.append("AOT nodebug is enabled (default AOT_FLAGS): mono-aot-cross omits the per-method debug/sequence-point blob from .rodata and the assembler .debug_* sections from objects; .text is unchanged, exception clauses/unwind info/method names stay, stack traces show method names without source file/line numbers. Measured -40..-52% AOT .rodata; see docs/research/aot-size-budget.md.")
+if dedup_enabled:
+    notes.append("Mono AOT dedup (--aot-dedup) is enabled: pass 1 compiles every trimmed DLL with dedup-skip; pass 2 runs one mono-aot-cross over all trimmed DLLs plus the generated empty %s (dedup-include=%s) and emits the shared value-type generic instances once into %s (%s, MONO_AOT_FILE_FLAG_EAGER_LOAD). %s is not staged to RomFS: the runtime creates a fake assembly/image for the registered EAGER_LOAD container module and resolves deduplicated methods from it. Per-module compiled counts are pass-1 (dedup-skip) counts; totals include the dedup module (see 'dedup' and dedup* totals)." % (
+        dedup["containerAssembly"], dedup["containerAssembly"], dedup["module"]["object"],
+        dedup["module"]["primarySymbol"] or "mono_aot_module_aot_instances_info", dedup["containerAssembly"]))
 if env("M_EXTRA_LIBRARY_TRIM") == "1":
     notes.append("Extra library trim (--extra-library-trim): extra root assemblies (-a): %s; reference libraries (staged in inputs/, resolved via -d inputs, not -a roots): %s. ILLink root descriptor mod-extras-roots.xml roots StardewModdingAPI.Hosting.EmbeddedEntry.Run, roots ModContentManager.LoadRawImageData, keeps (preserve=all) the reflection-only Harmony plan bridge types StardewModdingAPI.Hosting.HarmonyPlanRegistry, HarmonyPatchPlanEntry, HarmonyPatchKind, HarmonyPatchStatus and HarmonyRuntimePatchResult that 0Harmony/Newtonsoft reach via reflection, and keeps (preserve=all) the SMAPI.Toolkit mod-metadata model types StardewModdingAPI.Toolkit.Framework.ModData.MetadataModel, ModDataModel, ModWarning and ModDataField that Newtonsoft.Json constructs by constructor parameter while loading smapi-internal/metadata.json; body substitutions mod-extras-substitutions.xml stub Newtonsoft.Json's DataSet/DataTable, Xml.Linq and dynamic (Microsoft.CSharp) converters so System.Data.Common, System.Private.Xml.Linq, Microsoft.CSharp, System.Net.Quic and most of System.ComponentModel.TypeConverter/System.Net.Http are not reachable and are dropped from the trimmed/AOT output. Surviving library assemblies are still trimmed by reachability, AOT-compiled and staged to RomFS; optional deps that nothing references (e.g. 0Harmony when no mod uses Harmony, Mono.Cecil, Markdig, Pathoschild.Http.Client, System.Net.Http.Formatting, Newtonsoft.Json.Bson) are omitted." % (
         ", ".join(extra_roots_list) if extra_roots_list else "(none)",
@@ -2410,6 +2786,7 @@ manifest = {
     "aotFlags": env("M_AOT_FLAGS"),
     "aotFlagsRaw": env("M_AOT_FLAGS_RAW"),
     "flags": flags,
+    "dedup": dedup,
     "trampolines": trampolines,
     "toolPrefix": env("M_TOOL_PREFIX"),
     "tools": tools,
@@ -2438,5 +2815,8 @@ mv "$AOT_DIR/aot-manifest.json.tmp" "$AOT_DIR/aot-manifest.json"
 
 log "AOT stage complete: $AOT_DIR"
 log "objects: $(find "$AOT_OBJ_DIR" -maxdepth 1 -type f -name '*.o' | wc -l | tr -d ' '), header: $AOT_DIR/mono_aot_modules.h"
-log "compiled: ${TOTAL_COMPILED}/${TOTAL_METHODS} methods (skipped ${TOTAL_SKIPPED}), objects: ${TOTAL_OBJ_BYTES} B, .text: ${TOTAL_TEXT_BYTES} B, AOT time: ${TOTAL_AOT_MS} ms, ILLink: ${ILLINK_MS} ms"
+if (( AOT_DEDUP_ENABLED )); then
+    log "dedup: $DEDUP_CONTAINER_NAME -> $DEDUP_OBJ_REL (added $DEDUP_ADDED_METHODS methods, compiled $DEDUP_COMPILED/$DEDUP_TOTAL, skipped $DEDUP_SKIPPED, object $DEDUP_OBJ_BYTES B, .text $DEDUP_TEXT_BYTES B, symbol $DEDUP_PRIMARY_SYMBOL)"
+fi
+log "compiled: ${TOTAL_COMPILED}/${TOTAL_METHODS} methods (skipped ${TOTAL_SKIPPED}$( (( AOT_DEDUP_ENABLED )) && printf ', incl. dedup pool' || true )), objects: ${TOTAL_OBJ_BYTES} B, .text: ${TOTAL_TEXT_BYTES} B, AOT time: ${TOTAL_AOT_MS} ms, ILLink: ${ILLINK_MS} ms"
 log "manifest: $AOT_DIR/aot-manifest.json"
