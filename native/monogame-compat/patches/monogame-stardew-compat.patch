@@ -1366,6 +1366,46 @@ diff --strip-trailing-cr -ruN a/MonoGame.Framework/Platform/Native/SwitchDisplay
 +    }
 +}
 +#endif
+diff --strip-trailing-cr -ruN a/MonoGame.Framework/Platform/Native/TitleContainer.Native.cs b/MonoGame.Framework/Platform/Native/TitleContainer.Native.cs
+--- a/MonoGame.Framework/Platform/Native/TitleContainer.Native.cs
++++ b/MonoGame.Framework/Platform/Native/TitleContainer.Native.cs
+@@ -41,6 +41,35 @@ partial class TitleContainer
+         }
+     }
+ 
++#if STARDEWMAPI_NX
++    // StardewMAPI-nx: true for Switch devoptab roots ("romfs:/...", "sdmc:/...",
++    // "nand:/...", "X:\...") and platform-absolute paths ("/...").
++    private static bool IsDirectPath(string name)
++    {
++        if (string.IsNullOrEmpty(name))
++            return false;
++        if (Path.IsPathRooted(name))
++            return true;
++        return name.Length >= 3 && name[1] == ':' && (name[2] == '/' || name[2] == '\\');
++    }
++
++    // StardewMAPI-nx: open a devoptab/absolute path directly through MG.OpenRead
++    // (MG_Asset_Open -> fopen, which resolves libnx devoptab devices once
++    // romfsInit()/fsdevMountSdmc() are active). Unlike PlatformOpenStream this
++    // does not prefix TitleContainer.Location via MGP.Platform_MakePath.
++    private static Stream PlatformOpenStreamDirect(string normalizedName)
++    {
++        try
++        {
++            return MG.OpenRead(normalizedName);
++        }
++        catch
++        {
++            return null;
++        }
++    }
++#endif
++
+     private static Stream PlatformOpenWriteStream(string safeName)
+     {
+         throw new NotImplementedException();
+
 diff --strip-trailing-cr -ruN a/MonoGame.Framework/Platform/Native/Texture2D.Native.cs b/MonoGame.Framework/Platform/Native/Texture2D.Native.cs
 --- a/MonoGame.Framework/Platform/Native/Texture2D.Native.cs
 +++ b/MonoGame.Framework/Platform/Native/Texture2D.Native.cs
@@ -1380,3 +1420,87 @@ diff --strip-trailing-cr -ruN a/MonoGame.Framework/Platform/Native/Texture2D.Nat
          this.TexelWidth = 1f / (float)width;
          this.TexelHeight = 1f / (float)height;
          this._format = format;
+diff --strip-trailing-cr -ruN a/MonoGame.Framework/TitleContainer.cs b/MonoGame.Framework/TitleContainer.cs
+--- a/MonoGame.Framework/TitleContainer.cs
++++ b/MonoGame.Framework/TitleContainer.cs
+@@ -43,9 +43,20 @@ namespace Microsoft.Xna.Framework
+             if (string.IsNullOrEmpty(name))
+                 throw new ArgumentNullException(nameof(name));
+ 
++#if STARDEWMAPI_NX
++            // StardewMAPI-nx: accept Switch devoptab roots ("romfs:/...", "sdmc:/...",
++            // "nand:/...", "X:\...") and absolute paths. ContentManager.RootDirectory
++            // is "romfs:/Content" when the NSP carries its Content in RomFS; those
++            // paths are opened directly instead of being rejected as rooted and
++            // mangled by NormalizeRelativePath (which treats "romfs:" as a scheme).
++            var directPath = IsDirectPath(name);
++            if (!directPath && Path.IsPathRooted(name))
++                throw new ArgumentException("Invalid filename. TitleContainer.OpenStream requires a relative path.", name);
++#else
+             // We do not accept absolute paths here.
+             if (Path.IsPathRooted(name))
+                 throw new ArgumentException("Invalid filename. TitleContainer.OpenStream requires a relative path.", name);
++#endif
+ 
+             if (ContentProvider != null)
+             {
+@@ -59,7 +70,11 @@ namespace Microsoft.Xna.Framework
+             }
+ 
+             // Normalize the file path.
++#if STARDEWMAPI_NX
++            var safeName = directPath ? name.Replace('\\', '/') : NormalizeRelativePath(name);
++#else
+             var safeName = NormalizeRelativePath(name);
++#endif
+ 
+             // Call the platform code to open the stream. Any errors at this point should result in a file not found.
+             Stream stream = null;
+@@ -70,7 +85,11 @@ namespace Microsoft.Xna.Framework
+                     stream = ContentProvider.OpenReadStream(safeName);
+                 }
+ 
++#if STARDEWMAPI_NX
++                stream ??= directPath ? PlatformOpenStreamDirect(safeName) : PlatformOpenStream(safeName);
++#else
+                 stream ??= PlatformOpenStream(safeName);
++#endif
+ 
+                 if (stream == null)
+                 {
+@@ -94,6 +113,27 @@ namespace Microsoft.Xna.Framework
+         /// </summary>
+         internal static Stream OpenStreamNoException(string name)
+         {
++#if STARDEWMAPI_NX
++            if (string.IsNullOrEmpty(name))
++            {
++                return null;
++            }
++
++            var directPath = IsDirectPath(name);
++            if (!directPath && Path.IsPathRooted(name))
++            {
++                return null;
++            }
++
++            var safeName = directPath ? name.Replace('\\', '/') : NormalizeRelativePath(name);
++            try
++            {
++                return directPath ? PlatformOpenStreamDirect(safeName) : PlatformOpenStream(safeName);
++            }
++            catch { }
++
++            return null;
++#else
+             if (string.IsNullOrEmpty(name) || Path.IsPathRooted(name))
+             {
+                 return null;
+@@ -107,6 +147,7 @@ namespace Microsoft.Xna.Framework
+             catch { }
+ 
+             return null;
++#endif
+         }
+ 
+         private static Exception FileNotFoundException(string name, Exception inner)
