@@ -42,9 +42,9 @@ internal sealed class FakeStageScripts
         return this;
     }
 
-    public FakeStageScripts WriteAllStages(string? linkBody = null, string? packageBody = null, params string[] skip)
+    public FakeStageScripts WriteAllStages(string? linkBody = null, string? packageBody = null, string? nspBody = null, params string[] skip)
     {
-        foreach (var name in new[] { "prepare", "patch", "bake", "aot", "link", "package" })
+        foreach (var name in new[] { "prepare", "patch", "bake", "aot", "link", "package", "nsp" })
         {
             if (skip.Contains(name, StringComparer.Ordinal))
             {
@@ -55,6 +55,7 @@ internal sealed class FakeStageScripts
             {
                 "link" => linkBody,
                 "package" => packageBody,
+                "nsp" => nspBody,
                 _ => null,
             };
             WriteStage(name, body: body);
@@ -62,6 +63,23 @@ internal sealed class FakeStageScripts
 
         return this;
     }
+
+    /// <summary>Bash body for a fake nsp stage that publishes a small NSP and nsp-manifest.json into <c>--out-dir</c>.</summary>
+    public static string NspBody(string extra = "") =>
+        $$"""
+        nsp_args=("$@")
+        out=""; ver="0.1.0"
+        for ((i=0; i<${#nsp_args[@]}; i++)); do
+          case "${nsp_args[$i]}" in
+            --out-dir) out="${nsp_args[$((i+1))]}" ;;
+            --version) ver="${nsp_args[$((i+1))]}" ;;
+          esac
+        done
+        mkdir -p "$out"
+        printf '0123456789abcdefNSP0fake' > "$out/StardewMAPI-nx-${ver}.nsp"
+        printf '{"schema":"stardewmapi-nx.nsp/1","nsp":{"fileName":"StardewMAPI-nx-%s.nsp"} }\n' "$ver" > "$out/nsp-manifest.json"
+        {{extra}}
+        """;
 
     public IReadOnlyList<StageInvocation> Invocations
     {

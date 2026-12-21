@@ -1,5 +1,6 @@
 using StardewMAPI.Nx.Analyzer.Models;
 using StardewMAPI.Nx.Core;
+using CoreModSetReport = StardewMAPI.Nx.Core.ModSetReport;
 
 namespace StardewMAPI.Nx.Cli;
 
@@ -7,7 +8,7 @@ internal sealed record ModsResolution(
     ModDiscoveryResult Discovery,
     ModsScanResult Scan,
     DependencyResolutionResult Resolution,
-    ModSetReport Report);
+    CoreModSetReport Report);
 
 internal static class ModsValidator
 {
@@ -18,7 +19,7 @@ internal static class ModsValidator
         ct.ThrowIfCancellationRequested();
         var scan = ModsScanner.FromDiscovery(roots, discovery);
         var resolution = DependencyResolver.Resolve(discovery.Candidates);
-        var report = ModSetReport.Create(resolution, scan.Warnings, discovery.Errors);
+        var report = CoreModSetReport.Create(resolution, scan.Warnings, discovery.Errors);
         return new ModsResolution(discovery, scan, resolution, report);
     }
 }

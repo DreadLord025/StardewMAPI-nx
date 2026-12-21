@@ -33,7 +33,10 @@ internal sealed record OrchestratedStage(
     IReadOnlyList<string> Arguments,
     IReadOnlyDictionary<string, string> Environment,
     bool UseDocker,
-    string? SkipReason);
+    string? SkipReason)
+{
+    public IReadOnlyList<DockerMount> DockerMounts { get; init; } = [];
+}
 
 /// <summary>Resolved work-directory layout shared with the stage scripts.</summary>
 internal sealed record BuildLayout(
@@ -99,6 +102,16 @@ internal sealed class BuildExecutionPlan
     public string BashPath { get; init; } = "bash";
 
     public ContentReadersPlan ContentReaders { get; init; } = new("skipped", null, null, [], null);
+
+    public bool NspRequested { get; init; }
+
+    public string? NspKeysPath { get; init; }
+
+    public string? NspContentDir { get; init; }
+
+    public string NspTitleId { get; init; } = NspSupport.DefaultTitleId;
+
+    public bool NspNoContent { get; init; }
 
     public List<BuildError> Errors { get; } = [];
 
@@ -178,24 +191,27 @@ internal static class BuildOrchestrator
         var monogameDll = ResolveMonogameDll(options, repoRoot);
         var contentReaders = new ContentReadersPlan("skipped", null, null, [], null);
 
-        var fromIndex = options.FromStage is null ? -1 : Array.IndexOf(StageNames, options.FromStage);
+        var nspRequested = options.Nsp || string.Equals(options.FromStage, "nsp", StringComparison.OrdinalIgnoreCase);
+        string[] stageNames = nspRequested ? [.. StageNames, "nsp"] : StageNames;
+        var fromIndex = options.FromStage is null ? -1 : Array.IndexOf(stageNames, options.FromStage);
         var skipSet = new HashSet<string>(options.SkipStages, StringComparer.OrdinalIgnoreCase);
 
         var tools = ResolveTools(options, repoRoot);
         var smapi = ResolveSmapi(options, repoRoot);
 
-        var stages = new List<OrchestratedStage>(StageNames.Length);
+        var stages = new List<OrchestratedStage>(stageNames.Length);
         string? prepareSkip = null;
         string? patchSkip = null;
         string? bakeSkip = null;
         string? aotSkip = null;
         string? linkSkip = null;
         string? packageSkip = null;
+        string? nspSkip = null;
 
         var preparePresent = File.Exists(Path.Combine(layout.PrepareDir, "prepare.json"));
-        for (var index = 0; index < StageNames.Length; index++)
+        for (var index = 0; index < stageNames.Length; index++)
         {
-            var name = StageNames[index];
+            var name = stageNames[index];
             string? skip = null;
             if (fromIndex >= 0 && index < fromIndex)
             {
@@ -235,6 +251,9 @@ internal static class BuildOrchestrator
                     break;
                 case "package":
                     packageSkip = skip;
+                    break;
+                case "nsp":
+                    nspSkip = skip;
                     break;
             }
         }
@@ -484,9 +503,26 @@ internal static class BuildOrchestrator
             AddError("INPUTS_DIR_NOT_FOUND", $"Link inputs directory not found: {inputsDir}", 1);
         }
 
-        foreach (var name in StageNames)
+        NspStageBuild? nspBuild = null;
+        if (nspRequested)
         {
-            var order = Array.IndexOf(StageNames, name) + 1;
+            nspBuild = NspSupport.BuildStage(
+                options,
+                layout.Workdir,
+                Path.GetFullPath(plan.OutputDir),
+                version,
+                repoRoot,
+                Path.Combine(layout.PrepareDir, "game", "Content"),
+                ShouldUseDocker(options, "nsp", repoRoot, scriptsDir),
+                validate && nspSkip is null,
+                AddError,
+                nspSkip is null ? warnings.Add : null,
+                contentWillBePrepared: prepareSkip is null);
+        }
+
+        foreach (var name in stageNames)
+        {
+            var order = Array.IndexOf(stageNames, name) + 1;
             var canonical = $"scripts/stage_{name}.sh";
             var scriptPath = scriptsDir is null ? canonical : Path.Combine(scriptsDir, $"stage_{name}.sh");
             var skip = name switch
@@ -497,11 +533,12 @@ internal static class BuildOrchestrator
                 "aot" => aotSkip,
                 "link" => linkSkip,
                 "package" => packageSkip,
+                "nsp" => nspSkip,
                 _ => null,
             };
 
             var useDocker = ShouldUseDocker(options, name, repoRoot, scriptsDir);
-            var arguments = name switch
+            IReadOnlyList<string> arguments = name switch
             {
                 "prepare" => prepareArgs,
                 "patch" => patchArgs,
@@ -509,6 +546,7 @@ internal static class BuildOrchestrator
                 "aot" => aotArgs,
                 "link" => linkArgs,
                 "package" => packageArgs,
+                "nsp" => nspBuild?.Arguments ?? [],
                 _ => [],
             };
 
@@ -516,6 +554,10 @@ internal static class BuildOrchestrator
             if (name == "link")
             {
                 PopulateLinkEnvironment(environment, bakeUsed, inputsDir, useDocker);
+            }
+            else if (name == "nsp")
+            {
+                // NSP paths are passed as arguments; only the workdir env is set below for Docker.
             }
             else if (useDocker)
             {
@@ -534,7 +576,13 @@ internal static class BuildOrchestrator
                 environment["STARDEWMAPI_NX_WORKDIR"] = "/workdir";
             }
 
-            stages.Add(new OrchestratedStage(name, order, canonical, scriptPath, arguments, environment, useDocker, skip));
+            var stage = new OrchestratedStage(name, order, canonical, scriptPath, arguments, environment, useDocker, skip);
+            if (name == "nsp" && nspBuild is not null)
+            {
+                stage = stage with { DockerMounts = nspBuild.Mounts };
+            }
+
+            stages.Add(stage);
         }
 
         if (validate)
@@ -546,14 +594,14 @@ internal static class BuildOrchestrator
                 {
                     AddError(
                         "DOCKER_REPO_REQUIRED",
-                        "Docker-wrapped stages (aot/link) need the repository root to mount /repo; set STARDEWMAPI_NX_ROOT or run from inside the checkout.",
+                        "Docker-wrapped stages (aot/link/nsp) need the repository root to mount /repo; set STARDEWMAPI_NX_ROOT or run from inside the checkout.",
                         3);
                 }
                 else if (scriptsDir is not null && !PathsEqual(scriptsDir, Path.Combine(repoRoot, "scripts")))
                 {
                     AddError(
                         "DOCKER_SCRIPTS_UNSUPPORTED",
-                        "Docker-wrapped stages always run /repo/scripts/stage_*.sh; --scripts-dir is only supported with --no-docker.",
+                        "Docker-wrapped stages (aot/link/nsp) always run /repo/scripts/stage_*.sh; --scripts-dir is only supported with --no-docker.",
                         3);
                 }
             }
@@ -586,6 +634,11 @@ internal static class BuildOrchestrator
             InputsDir = inputsDir,
             BashPath = bashPath,
             ContentReaders = contentReaders,
+            NspRequested = nspRequested,
+            NspKeysPath = nspBuild?.KeysPath,
+            NspContentDir = nspBuild is { NoContent: false } ? nspBuild.ContentDir : null,
+            NspTitleId = nspBuild?.TitleId ?? NspSupport.DefaultTitleId,
+            NspNoContent = nspBuild?.NoContent ?? false,
         };
         result.Stages.AddRange(stages);
         result.Errors.AddRange(planErrors);
@@ -788,10 +841,38 @@ internal static class BuildOrchestrator
         }
 
         // Any stage after the loop that never got a record (cancellation-free normal path) is already handled.
+        var extraErrors = new List<string>();
+        var nspStageCompleted = stageDtos.Any(static stage => stage.Name == "nsp" && stage.Status == "completed");
+        if (exitCodeResult == 0 && state.NspRequested && nspStageCompleted)
+        {
+            var safeVersion = NspSupport.SafeVersion(state.Version);
+            var nspPath = Path.Combine(outputDir, $"StardewMAPI-nx-{safeVersion}.nsp");
+            if (!File.Exists(nspPath))
+            {
+                var message = $"NSP stage completed but '{nspPath}' was not produced.";
+                extraErrors.Add($"[NSP_NOT_PRODUCED] {message}");
+                ui.Error(message);
+                exitCodeResult = 1;
+            }
+            else if (options.Zip)
+            {
+                var manifestPath = Path.Combine(outputDir, "nsp-manifest.json");
+                var zip = NspSupport.CreateNspZip(nspPath, manifestPath, state.Version, outputDir);
+                if (zip.Error is not null)
+                {
+                    var message = $"NSP zip creation failed: {zip.Error}";
+                    extraErrors.Add($"[NSP_ZIP_FAILED] {message}");
+                    ui.Error(message);
+                    exitCodeResult = 1;
+                }
+            }
+        }
+
         var success = exitCodeResult == 0;
         var artifacts = CollectArtifacts(state, plan, outputDir);
         var manifest = ToManifest(state, plan, success, dryRun: false, stages: [.. stageDtos], contentReaders: contentReadersDto, artifacts: artifacts) with
         {
+            Errors = extraErrors.ToArray(),
             StartedAt = overallStart.ToString("O"),
             FinishedAt = DateTimeOffset.UtcNow.ToString("O"),
             DurationMs = overallStopwatch.ElapsedMilliseconds,
@@ -1049,9 +1130,9 @@ internal static class BuildOrchestrator
         }
     }
 
-    private static bool ShouldUseDocker(CommandOptions options, string stageName, string? repoRoot, string? scriptsDir)
+    internal static bool ShouldUseDocker(CommandOptions options, string stageName, string? repoRoot, string? scriptsDir)
     {
-        if (stageName is not ("aot" or "link"))
+        if (stageName is not ("aot" or "link" or "nsp"))
         {
             return false;
         }
@@ -1109,7 +1190,7 @@ internal static class BuildOrchestrator
         return "/repo/" + Path.GetRelativePath(fullRoot, fullPath).Replace('\\', '/');
     }
 
-    private static string[] BuildCommandLine(BuildExecutionPlan state, OrchestratedStage stage)
+    internal static string[] BuildCommandLine(BuildExecutionPlan state, OrchestratedStage stage)
     {
         if (!stage.UseDocker)
         {
@@ -1133,6 +1214,11 @@ internal static class BuildOrchestrator
             argv.AddRange(["-v", $"{state.InputsDir}:/inputs:ro"]);
         }
 
+        foreach (var mount in stage.DockerMounts)
+        {
+            argv.AddRange(["-v", $"{mount.HostPath}:{mount.ContainerPath}{(mount.ReadOnly ? ":ro" : string.Empty)}"]);
+        }
+
         foreach (var pair in stage.Environment)
         {
             argv.AddRange(["-e", $"{pair.Key}={pair.Value}"]);
@@ -1143,15 +1229,15 @@ internal static class BuildOrchestrator
         argv.Add($"/repo/{stage.CanonicalScript}");
         foreach (var argument in stage.Arguments)
         {
-            argv.Add(TranslatePathForContainer(argument, state));
+            argv.Add(TranslatePathForContainer(argument, state, stage.DockerMounts));
         }
 
         return [.. argv];
     }
 
-    private static string TranslatePathForContainer(string argument, BuildExecutionPlan state)
+    private static string TranslatePathForContainer(string argument, BuildExecutionPlan state, IReadOnlyList<DockerMount> mounts)
     {
-        if (state.Layout.Workdir is null)
+        if (state.Layout.Workdir is null || !Path.IsPathRooted(argument))
         {
             return argument;
         }
@@ -1179,6 +1265,34 @@ internal static class BuildOrchestrator
             {
                 var relative = Path.GetRelativePath(state.InputsDir, argument).Replace('\\', '/');
                 return "/inputs/" + relative;
+            }
+        }
+
+        foreach (var mount in mounts)
+        {
+            if (IsUnder(argument, mount.HostPath))
+            {
+                var relative = Path.GetRelativePath(mount.HostPath, argument).Replace('\\', '/');
+                return mount.ContainerPath.TrimEnd('/') + "/" + relative;
+            }
+
+            if (PathsEqual(argument, mount.HostPath))
+            {
+                return mount.ContainerPath;
+            }
+        }
+
+        if (state.RepoRoot is not null)
+        {
+            if (PathsEqual(argument, state.RepoRoot))
+            {
+                return "/repo";
+            }
+
+            if (IsUnder(argument, state.RepoRoot))
+            {
+                var relative = Path.GetRelativePath(state.RepoRoot, argument).Replace('\\', '/');
+                return "/repo/" + relative;
             }
         }
 
@@ -1260,6 +1374,29 @@ internal static class BuildOrchestrator
 
         warnings.AddRange(state.Warnings);
 
+        BuildNspDto? nsp = null;
+        if (state.NspRequested)
+        {
+            var nspStage = filledStages.FirstOrDefault(static stage => stage.Name == "nsp");
+            var nspArtifact = artifacts.FirstOrDefault(static artifact => artifact.Name == "nsp");
+            var nspManifestArtifact = artifacts.FirstOrDefault(static artifact => artifact.Name == "nsp-manifest");
+            var nspZipArtifact = artifacts.FirstOrDefault(static artifact => artifact.Name == "nsp-zip");
+            nsp = new BuildNspDto
+            {
+                Requested = true,
+                Status = nspStage?.Status,
+                TitleId = state.NspTitleId,
+                NoContent = state.NspNoContent,
+                NspPath = nspArtifact?.Path,
+                Bytes = nspArtifact?.Bytes,
+                Sha256 = nspArtifact?.Sha256,
+                ManifestPath = nspManifestArtifact?.Path,
+                ZipPath = nspZipArtifact?.Path,
+                ZipBytes = nspZipArtifact?.Bytes,
+                ZipSha256 = nspZipArtifact?.Sha256,
+            };
+        }
+
         return new BuildManifestDto
         {
             Schema = "stardewmapi-nx.build/1",
@@ -1282,6 +1419,7 @@ internal static class BuildOrchestrator
             Warnings = [.. warnings],
             Errors = [],
             ContentReaders = contentReaders,
+            Nsp = nsp,
             Stages = filledStages,
             Artifacts = [.. artifacts],
         };
@@ -1304,7 +1442,10 @@ internal static class BuildOrchestrator
             ("sdcard-nro", Path.Combine(outputDir, "sdcard", "switch", "StardewMAPI-nx.nro")),
             ("sdcard-version", Path.Combine(outputDir, "sdcard", "stardew", "version.json")),
         };
-        var safeVersion = string.Concat(state.Version.Select(static character => char.IsAsciiLetterOrDigit(character) || character is '.' or '_' or '-' ? character : '_'));
+        var safeVersion = NspSupport.SafeVersion(state.Version);
+        candidates.Add(("nsp", Path.Combine(outputDir, $"StardewMAPI-nx-{safeVersion}.nsp")));
+        candidates.Add(("nsp-manifest", Path.Combine(outputDir, "nsp-manifest.json")));
+        candidates.Add(("nsp-zip", Path.Combine(outputDir, $"StardewMAPI-nx-{safeVersion}-nsp.zip")));
         candidates.Add(("zip", Path.Combine(outputDir, $"StardewMAPI-nx-{safeVersion}.zip")));
 
         var artifacts = new List<BuildArtifactDto>();
@@ -1366,7 +1507,7 @@ internal static class BuildOrchestrator
         }
     }
 
-    private static string ComputeSha256(string path)
+    internal static string ComputeSha256(string path)
     {
         using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1024 * 1024, FileOptions.SequentialScan);
         var hash = SHA256.HashData(stream);
@@ -1568,13 +1709,13 @@ internal static class BuildOrchestrator
     private static string? RepoRootOrNull(string? path) =>
         string.IsNullOrWhiteSpace(path) ? null : RepoLocator.TryGetFullPath(path) ?? path.Trim();
 
-    private static bool PathsEqual(string left, string right)
+    internal static bool PathsEqual(string left, string right)
     {
         var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         return string.Equals(Path.GetFullPath(left).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar), Path.GetFullPath(right).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar), comparison);
     }
 
-    private static bool IsUnder(string path, string root)
+    internal static bool IsUnder(string path, string root)
     {
         var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         var fullPath = Path.GetFullPath(path);
@@ -1601,7 +1742,7 @@ internal static class BuildOrchestrator
         return builder.ToString();
     }
 
-    private static void PrintTail(ConsoleUi ui, IReadOnlyList<string> tail)
+    internal static void PrintTail(ConsoleUi ui, IReadOnlyList<string> tail)
     {
         if (tail.Count == 0)
         {
@@ -1615,7 +1756,7 @@ internal static class BuildOrchestrator
         }
     }
 
-    private static async Task<StageRun> RunLoggedAsync(
+    internal static async Task<StageRun> RunLoggedAsync(
         IReadOnlyList<string> argv,
         IReadOnlyDictionary<string, string> environment,
         string workingDirectory,
@@ -1758,7 +1899,7 @@ internal static class BuildOrchestrator
         return new StageRun(true, process.ExitCode, false, null, tailLines, stopwatch.ElapsedMilliseconds, startedAt.ToString("O"), DateTimeOffset.UtcNow.ToString("O"));
     }
 
-    private sealed record StageRun(
+    internal sealed record StageRun(
         bool Started,
         int ExitCode,
         bool TimedOut,

@@ -21,7 +21,8 @@ internal static class HelpText
           plugin list                List built-in build plugins (alias: plugins list)
           plugin probe [id]          Probe plugin readiness, versions and required artifacts (alias: plugins probe)
           plan                       Build a read-only build plan from plugin contributions, mods and analysis
-          build                      Run the offline pipeline (prepare -> patch -> bake -> aot -> link -> package) via scripts/stage_*.sh
+          build                      Run the offline pipeline (prepare -> patch -> bake -> aot -> link -> package [-> nsp]) via scripts/stage_*.sh
+          nsp                        Build an installable NSP from link outputs + Content via scripts/stage_nsp.sh
           version                    Show CLI, runtime, Core/Analyzer and plugin versions
           help [command]             Show general or command help
 
@@ -39,13 +40,27 @@ internal static class HelpText
           --smapi-dll <path>           No-JIT StardewModdingAPI.dll for stage_bake.sh (or --smapi-dir <dir>)
           --no-bake                    Skip stage_bake.sh even when mods are present
           --fresh                      Re-run stage_prepare.sh with --clean
-          --from-stage <stage>         Start at prepare|patch|bake|aot|link|package (skips earlier stages)
+          --from-stage <stage>         Start at prepare|patch|bake|aot|link|package|nsp (skips earlier stages)
           --skip <stage[,stage...]>    Skip named stages (repeatable)
-          --zip                        Also build the SD-card zip in scripts/stage_package.sh
-          --version <value>            Version string recorded in stage manifests/package (build/plan)
+          --zip                        Package zip: forwarded to stage_package.sh; for nsp/build --nsp also creates StardewMAPI-nx-<version>-nsp.zip (built-in zip, no external zip tool)
+          --version <value>            Version string recorded in stage manifests/package (build/plan/nsp)
           --inputs-dir <dir>           Link inputs (mgruntime, turbo, vulkan-headers) for stage_link.sh hooks
-          --docker / --no-docker       Force or disable Docker wrapping of aot/link (default: auto on non-Linux hosts)
-          --docker-image <image>       Toolchain image for Docker-wrapped aot/link (default: stardewmapi-nx-toolchain:20260219-rel3)
+          --nsp                        build: run scripts/stage_nsp.sh after package (NSP stage)
+          --keys <path>                prod.keys for NSP packaging (default: $STARDEWMAPI_NX_PROD_KEYS / $STARDEWMAPI_NX_KEYS / ~/.switch/prod.keys; read-only, never copied or printed)
+          --content-dir <dir>          Content/ directory embedded in the NSP (default: <workdir>/build/prepare/game/Content)
+          --no-content                 Build a structure-only NSP without embedded Content (smoke/debug)
+          --user-content <dir>         Extra Content overlay merged into the NSP RomFS (repeatable)
+          --link-dir <dir>             NSP link stage directory (default: <workdir>/build/link)
+          --title-id <hex>             NSP title id (default: 0100535444570000)
+          --title <name>               NACP title name override for the NSP
+          --author <name>              NACP author override for the NSP
+          --icon <path>                256x256 JPEG icon for the NSP (default: <repo>/scripts/nsp/icon-256.jpg)
+          --key-generation <n>         NSP key_area_key_application generation 1..32 (default: 1)
+          --hacbrewpack <path>         Explicit hacbrewpack binary for stage_nsp.sh
+          --hactool <path>             Explicit hactool binary for stage_nsp.sh NCA verification
+          --no-mod-data                Do not embed smapi-internal/ and mod data in the NSP RomFS
+          --docker / --no-docker       Force or disable Docker wrapping of aot/link/nsp (default: auto on non-Linux hosts)
+          --docker-image <image>       Toolchain image for Docker-wrapped aot/link/nsp (default: stardewmapi-nx-toolchain:20260219-rel3)
           --scripts-dir <dir>          Override the canonical scripts directory (default: <repo>/scripts)
           --emulator <path>            NeXium emulator executable checked by 'doctor'
           --renderer <vulkan|gl>       Renderer backend (default: vulkan)
@@ -64,6 +79,10 @@ internal static class HelpText
           STARDEWMAPI_NX_WORKDIR         Default build work directory (default: ~/.cache/stardewmapi-nx)
           STARDEWMAPI_NX_REPO_ROOT       Repository root used by stage scripts and wrappers
           STARDEWMAPI_NX_BASH            bash executable used for host stages (default: resolved from PATH / Git for Windows)
+          STARDEWMAPI_NX_PROD_KEYS       prod.keys path for NSP packaging (fallback: STARDEWMAPI_NX_KEYS, ~/.switch/prod.keys)
+          STARDEWMAPI_NX_OUT_DIR         Default NSP output directory (fallback: <workdir>/dist)
+          STARDEWMAPI_NX_HACBREWPACK     hacbrewpack binary for stage_nsp.sh
+          STARDEWMAPI_NX_HACTOOL         hactool binary for stage_nsp.sh NCA verification
           STARDEWMAPI_SWITCH_SMAPI_ROOT  Override Switch-Smapi root discovery
           NEXIUM_PATH                    NeXium emulator executable checked by 'doctor'
           NO_COLOR                       Disable ANSI colors
@@ -76,6 +95,8 @@ internal static class HelpText
           {CliInfo.Name} plugin probe switch-smapi --switch-smapi-bin ./sdk
           {CliInfo.Name} plan --game ./StardewValley --mods ./Mods --renderer vulkan --json
           {CliInfo.Name} build --game-dir ./StardewValley --mods ./Mods --workdir ./work --output ./dist --dry-run
+          {CliInfo.Name} build --game-dir ./StardewValley --workdir ./work --output ./dist --nsp --keys ./prod.keys --zip
+          {CliInfo.Name} nsp --workdir ./work --output ./dist --keys ./prod.keys --no-content --dry-run
         """;
 
     public static string ForTopic(string? topic)
@@ -93,6 +114,7 @@ internal static class HelpText
             "plugin-probe" => PluginProbe,
             "plan" => Plan,
             "build" => Build,
+            "nsp" => Nsp,
             "version" => Version,
             "help" => General,
             _ => General,
@@ -128,6 +150,11 @@ internal static class HelpText
         entries are optional tooling, FAIL entries require attention (exit code 1).
         Read-only informational checks (ok/warn/skipped, never fatal): NeXium emulator
         (--emulator, NEXIUM_PATH or default path), repo scripts/stage_*.sh present,
+        NSP packaging files (scripts/stage_nsp.sh, scripts/nsp/npdm.json,
+        scripts/nsp/icon-256.jpg, scripts/build_hacbrewpack.sh), NSP toolchain tools (elf2nso/npdmtool on PATH or in
+        the Docker toolchain image), hacbrewpack, prod.keys (exists, outside repo, required
+        key NAMES only; values are never logged), NSP Content dir (ContentHashes.json and
+        file count, 3,561 expected) and NSP output dir writability,
         native/hello/out/hello.nro and native/vk-smoke/out/vk-smoke.nro, tools/mtp-tool,
         and Docker image presence for stardewmapi-nx-toolchain:20260219-rel3 and
         devkitpro/devkita64:latest (only when docker is on PATH, 5 s timeout each).
@@ -138,6 +165,10 @@ internal static class HelpText
           --switch-smapi-root <dir>     Override external/Switch-Smapi location
           --switch-smapi-bin <dir>      Also check prebuilt assemblies in this directory
           --emulator <path>             NeXium emulator executable (default: NEXIUM_PATH or built-in path)
+          --workdir <dir>               Work directory for NSP checks (default: ~/.cache/stardewmapi-nx)
+          --keys <path>                 prod.keys path to check (default: STARDEWMAPI_NX_PROD_KEYS / STARDEWMAPI_NX_KEYS / ~/.switch/prod.keys)
+          --content-dir <dir>           Content directory to check (default: <workdir>/build/prepare/game/Content)
+          --output <dir>                Output directory checked for writability (default: STARDEWMAPI_NX_OUT_DIR or <workdir>/dist)
           --json                        Emit JSON instead of the table
           --no-color                    Disable ANSI colors
           --verbose                     Show plugin logs
@@ -309,6 +340,7 @@ internal static class HelpText
           stage_aot.sh      (--game-dir <workdir>/build/patch/game/managed [--extra-assemblies-dir <bake>/aot-inputs])
           stage_link.sh     (--version; DEFAULT_ASSEMBLY=/BakedMods.dll when baked; --inputs-dir hook env)
           stage_package.sh  (--nro <link>/StardewMAPI-nx.nro --out-dir <output> [--zip] [--bake-dir ...] [--mods-dir ...])
+          stage_nsp.sh      (only with --nsp: --workdir/--out-dir/--version, keys, Content, title/icon options)
 
         ContentReaders.dll is generated into <workdir>/build/content-readers with
         `stardewmapi-nx-content-readers generate --game-dir <game> --monogame-dll <compat> --output ... --compile`
@@ -319,8 +351,11 @@ internal static class HelpText
         durations, logs and key artifact SHA-256 hashes is written to <output>/build-manifest.json
         (build-plan.json is kept next to it). With --dry-run nothing is written or executed;
         the planned stage commands are printed and included in the JSON result.
-        On Windows/macOS the aot and link stages run in Docker by default (use --no-docker to
+        On Windows/macOS the aot, link and nsp stages run in Docker by default (use --no-docker to
         run them on the host; --docker-image overrides stardewmapi-nx-toolchain:20260219-rel3).
+        With --nsp the NSP stage runs after package and build-manifest.json records the NSP
+        stage, artifact paths and SHA-256 hashes; --nsp --zip also creates
+        StardewMAPI-nx-<version>-nsp.zip with the built-in zip writer.
 
         Options:
           --game-dir <dir>, --game <dir>, --path <dir>
@@ -340,12 +375,26 @@ internal static class HelpText
           --build-harmony               Forward --build-harmony to stage_bake.sh
           --no-bake                     Skip stage_bake.sh and the AOT extra assemblies even when mods are present
           --fresh                       Re-run stage_prepare.sh with --clean
-          --from-stage <stage>          Start at prepare|patch|bake|aot|link|package (earlier stages are skipped)
+          --from-stage <stage>          Start at prepare|patch|bake|aot|link|package|nsp (earlier stages are skipped)
           --skip <stage[,stage...]>     Skip named stages (repeatable)
           --version <value>             Version string recorded in stage manifests and the package (default: CLI version)
-          --zip                         Forward --zip to scripts/stage_package.sh
+          --zip                         Forward --zip to scripts/stage_package.sh; with --nsp also create StardewMAPI-nx-<version>-nsp.zip (built-in zip)
+          --nsp                         Run scripts/stage_nsp.sh after package (NSP stage; Docker-wrapped on non-Linux hosts)
+          --keys <path>                 prod.keys for the NSP stage (default: STARDEWMAPI_NX_PROD_KEYS / STARDEWMAPI_NX_KEYS / ~/.switch/prod.keys; never copied or printed)
+          --content-dir <dir>           Content/ directory embedded in the NSP (default: <workdir>/build/prepare/game/Content)
+          --no-content                  Build a structure-only NSP without embedded Content (smoke/debug)
+          --user-content <dir>          Extra Content overlay merged into the NSP RomFS (repeatable)
+          --link-dir <dir>              NSP link stage directory (default: <workdir>/build/link)
+          --title-id <hex>              NSP title id (default: 0100535444570000)
+          --title <name>                NACP title name override for the NSP
+          --author <name>               NACP author override for the NSP
+          --icon <path>                 256x256 JPEG icon for the NSP (default: <repo>/scripts/nsp/icon-256.jpg)
+          --key-generation <n>          NSP key_area_key_application generation 1..32 (default: 1)
+          --hacbrewpack <path>          Explicit hacbrewpack binary for stage_nsp.sh
+          --hactool <path>              Explicit hactool binary for stage_nsp.sh NCA verification
+          --no-mod-data                 Do not embed smapi-internal/ and mod data in the NSP RomFS
           --inputs-dir <dir>            Link inputs directory mounted as /inputs (mgruntime, turbo, vulkan-headers, stubs)
-          --docker / --no-docker        Force or disable Docker wrapping of the aot/link stages (default: auto on non-Linux hosts)
+          --docker / --no-docker        Force or disable Docker wrapping of the aot/link/nsp stages (default: auto on non-Linux hosts)
           --docker-image <image>        Toolchain image for Docker-wrapped stages
           --scripts-dir <dir>           Override the scripts directory (host mode only; default: <repo>/scripts)
           --patcher-dll, --gamepatcher-dll, --nativestubs-dll, --baking-dll <dll>
@@ -362,8 +411,60 @@ internal static class HelpText
           STARDEWMAPI_NX_BASH           bash executable for host stages (default: resolved from PATH; avoids the WSL System32 stub on Windows)
           STARDEWMAPI_NX_MONOGAME_DLL, STARDEWMAPI_NX_CONTENT_READERS, STARDEWMAPI_NX_SMAPI_DLL/SMAPI_DIR
           STARDEWMAPI_NX_PATCHER_DLL, STARDEWMAPI_NX_GAMEPATCHER_DLL, STARDEWMAPI_NX_NATIVESTUBS_DLL, STARDEWMAPI_NX_BAKING_DLL
+          STARDEWMAPI_NX_PROD_KEYS, STARDEWMAPI_NX_KEYS, STARDEWMAPI_NX_OUT_DIR, STARDEWMAPI_NX_HACBREWPACK, STARDEWMAPI_NX_HACTOOL
           Link hooks (forwarded to stage_link.sh, and into Docker): DEFAULT_ASSEMBLY, LAUNCHER_LOG, EXTRA_SOURCES,
           EXTRA_CFLAGS, EXTRA_LDFLAGS, EXTRA_LIBS, MGRUNTIME_LIB_DIR, MGRUNTIME_INCLUDE_DIR, VULKAN_LIB_DIR, VULKAN_HEADERS_DIR
+        """;
+
+    private const string Nsp =
+        $"""
+        {CliInfo.Name} nsp [options]
+
+        Runs scripts/stage_nsp.sh to package the linked ELF/RomFS/NACP
+        (<workdir>/build/link by default) and the game Content tree into an unsigned
+        homebrew NSP (<output>/StardewMAPI-nx-<version>.nsp) plus nsp-manifest.json.
+        On Windows/macOS the stage runs inside the toolchain Docker image by default
+        (the repo is mounted /repo:ro, the workdir /workdir, the output directory
+        /nsp-out, prod.keys /keys/prod.keys:ro, extra inputs under /nsp-input/*).
+
+        Inputs:
+          --workdir <dir>               Work/cache directory (default: STARDEWMAPI_NX_WORKDIR or ~/.cache/stardewmapi-nx)
+          --output <dir>, --out-dir <dir>, -o <dir>
+                                        NSP output directory (default: STARDEWMAPI_NX_OUT_DIR or <workdir>/dist; must be outside the repo)
+          --link-dir <dir>              Link stage directory with StardewMAPI-nx.elf, romfs/, build/StardewMAPI-nx.nacp
+                                        (default: <workdir>/build/link)
+          --content-dir <dir>           Content/ directory to embed (default: <workdir>/build/prepare/game/Content;
+                                        requires ContentHashes.json unless --no-content)
+          --no-content                  Structure/debug NSP without embedded Content
+          --user-content <dir>          Extra Content overlay merged last (repeatable)
+          --keys <path>                 prod.keys (default: STARDEWMAPI_NX_PROD_KEYS, STARDEWMAPI_NX_KEYS, ~/.switch/prod.keys).
+                                        Read-only; never copied into the repo/workdir; values are never printed; must be outside the repo
+          --title-id <hex>              16 hex digit title id (default: 0100535444570000)
+          --title <name>, --author <name>  NACP title/author overrides
+          --version <value>             Package version in the NSP file name (default: CLI version)
+          --icon <path>                 256x256 JPEG icon (default: <repo>/scripts/nsp/icon-256.jpg)
+          --key-generation <n>          key_area_key_application generation 1..32 (default: 1)
+          --hacbrewpack <path>          hacbrewpack binary (default: STARDEWMAPI_NX_HACBREWPACK, PATH, <workdir>/toolchain/hacbrewpack, /opt/devkitpro/tools/bin/hacbrewpack)
+          --hactool <path>              hactool binary for NCA verification (default: STARDEWMAPI_NX_HACTOOL, PATH, /opt/devkitpro/tools/bin/hactool)
+          --no-mod-data                 Do not embed <bake>/smapi-internal and <prepare>/mods data in the RomFS
+          --zip                         Also create <output>/StardewMAPI-nx-<version>-nsp.zip (NSP + nsp-manifest.json) with the built-in zip writer
+          --scripts-dir <dir>           Override the scripts directory (host mode only; default: <repo>/scripts)
+          --docker / --no-docker        Force or disable Docker wrapping (default: auto on non-Linux hosts with repo scripts)
+          --docker-image <image>        Toolchain image (default: stardewmapi-nx-toolchain:20260219-rel3)
+          --dry-run                     Print the planned command and inputs without writing or executing anything
+          --json [<file>]               Emit a JSON result to stdout ('-' or no value) or write it to <file>
+          --no-color                    Disable ANSI colors
+          --verbose                     Verbose output
+
+        Logs and exit codes:
+          The combined stage output is written to <workdir>/logs/nsp.log; failures show the
+          log tail and propagate the stage exit code (0 success, 1 invalid input/keys/Content/
+          validation failure, 3 missing toolchain tool or script). Preflight errors use the
+          same codes (missing prod.keys/Content/icon: 1, missing script/Docker repo: 3).
+
+        Environment:
+          STARDEWMAPI_NX_PROD_KEYS, STARDEWMAPI_NX_KEYS, STARDEWMAPI_NX_OUT_DIR,
+          STARDEWMAPI_NX_HACBREWPACK, STARDEWMAPI_NX_HACTOOL, STARDEWMAPI_NX_WORKDIR, STARDEWMAPI_NX_BASH
         """;
 
     private const string Version =

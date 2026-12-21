@@ -1,10 +1,12 @@
 # CLI build pipeline (`stardewmapi-nx build`) and SD mod/SMAPI staging
 
-**Status (2026-12-20).** `stardewmapi-nx build` is now a real orchestrator for the canonical
-`scripts/stage_*.sh` pipeline (`prepare → patch → [bake] → aot → link → package`) instead of a
-scaffold writer; `plan` and `build --dry-run` stay read-only. `scripts/stage_package.sh` stages
+**Status (2026-12-21).** `stardewmapi-nx build` is now a real orchestrator for the canonical
+`scripts/stage_*.sh` pipeline (`prepare → patch → [bake] → aot → link → package`, plus an optional
+`nsp` stage with `--nsp`); `plan` and `build --dry-run` stay read-only. `scripts/stage_package.sh` stages
 the baked-mod SD payload (`stardew/smapi-internal/`, data-only `stardew/Mods/<folder>/`,
 `mods-builtin.json` derived from `bake.json`, updated `version.json`/`package-manifest.json`).
+The standalone `stardewmapi-nx nsp` command, `build --nsp`, `doctor` NSP checks and the built-in
+NSP zip are described in §6 (2026-12-21).
 Scope: `src/StardewMAPI.Nx.Cli/`, `tests/StardewMAPI.Nx.Cli.Tests/`, `scripts/stage_package.sh`,
 `scripts/README.md` (package + CLI sections), this document. No other scripts, projects, `.sln`
 or root READMEs were modified; no game or mod files were added to the repository.
@@ -30,6 +32,9 @@ stardewmapi-nx build --game-dir <game> [--mods-dir <mods>] --workdir <work> --ou
   ├─ 5 link      scripts/stage_link.sh      --version <v> [+ DEFAULT_ASSEMBLY=/BakedMods.dll when baked, hook env]
   └─ 6 package   scripts/stage_package.sh   --nro <work>/build/link/StardewMAPI-nx.nro --out-dir <out> [--zip]
                                               [--bake-dir <work>/build/bake --mods-dir <work>/build/prepare/mods]
+     └─ 7 nsp    scripts/stage_nsp.sh       [only with --nsp] --workdir <work> --out-dir <out> --version <v> --keys <path>
+                                              [--content-dir <dir> | --no-content] [--title-id <id> --title <t> --author <a>
+                                              --icon <jpg> --key-generation <n> --link-dir <dir> --user-content <dir> ...]
 ```
 
 Host stages run through `bash` (resolved from `PATH` on Windows — skipping the `System32` WSL
@@ -54,12 +59,14 @@ failure), the ContentReaders step and key artifacts with byte counts and SHA-256
 | `--build-harmony` | Forwarded to `stage_bake.sh`. |
 | `--no-bake` | Skip bake/extras even with mods present. |
 | `--fresh` | Run prepare with `--clean` even when `prepare.json` exists. |
-| `--from-stage <prepare\|patch\|bake\|aot\|link\|package>` | Skip all earlier stages. |
+| `--from-stage <prepare\|patch\|bake\|aot\|link\|package\|nsp>` | Skip all earlier stages. |
 | `--skip <stage[,stage...]>` | Skip named stages (repeatable). |
 | `--version <value>` | Version string for stage manifests/package (default CLI version `0.1.0`). |
-| `--zip` | Forward `--zip` to `stage_package.sh`. |
+| `--zip` | Forward `--zip` to `stage_package.sh`; with `--nsp` (or the `nsp` command) also create `StardewMAPI-nx-<version>-nsp.zip` with the built-in zip writer (§6). |
+| `--nsp` | build: append the `nsp` stage after `package`. |
+| `--keys <path>`, `--content-dir <dir>`, `--no-content`, `--user-content <dir>`, `--link-dir <dir>`, `--title-id <hex>`, `--title <name>`, `--author <name>`, `--icon <path>`, `--key-generation <n>`, `--hacbrewpack <path>`, `--hactool <path>`, `--no-mod-data` | NSP stage inputs forwarded to `stage_nsp.sh` (§6). |
 | `--inputs-dir <dir>` | Link inputs directory (layout: `mgruntime/{lib*.a,include}`, `turbo/{lib,stubs/switch_elf_stubs.c}`, `vulkan-headers`). Mounted at `/inputs:ro` in Docker; sets `MGRUNTIME_LIB_DIR`, `MGRUNTIME_INCLUDE_DIR`, `VULKAN_LIB_DIR`, `VULKAN_HEADERS_DIR`, `EXTRA_SOURCES`, `LAUNCHER_LOG`, `DEFAULT_ASSEMBLY`. |
-| `--docker` / `--no-docker` | Force/disable Docker wrapping of `aot`/`link`. Default (`auto`): Docker on non-Linux hosts when using the repo `scripts/` directory, host bash otherwise. |
+| `--docker` / `--no-docker` | Force/disable Docker wrapping of `aot`/`link`/`nsp`. Default (`auto`): Docker on non-Linux hosts when using the repo `scripts/` directory, host bash otherwise. |
 | `--docker-image <image>` | Toolchain image (default `stardewmapi-nx-toolchain:20260219-rel3`). |
 | `--scripts-dir <dir>` | Override `scripts/` (host mode / tests). |
 | `--patcher-dll`, `--gamepatcher-dll`, `--nativestubs-dll`, `--baking-dll` | Explicit built CLI DLLs (default: newest under `src/*/Cli/bin/{Release,Debug}/*/`, env `STARDEWMAPI_NX_*_DLL`). |
@@ -190,7 +197,7 @@ Stage statuses: `planned` (dry-run), `skipped` (with `SkipReason`), `completed`,
 (with `ExitCode`, `Error`, `Tail` and `Log`; remaining stages become `skipped` with
 `"not run: stage '<name>' failed"`). Artifact names: `content-readers`, `prepare-manifest`,
 `patch-manifest`, `game-patch-report`, `bake-manifest`, `aot-manifest`, `link-manifest`, `nro`,
-`package-manifest`, `sdcard-nro`, `sdcard-version`, `zip` (only when the file exists).
+`package-manifest`, `sdcard-nro`, `sdcard-version`, `nsp`, `nsp-manifest`, `nsp-zip`, `zip` (only when the file exists).
 
 ---
 
@@ -253,19 +260,23 @@ Not run on hardware/SD; no MTP access.
 
 ## 5. Limitations / next steps
 
-- **NSP distribution stage not wired here.** `build` ends at `stage_package.sh` (SD layout +
-  optional zip). The separate NSP work (`scripts/stage_nsp.sh`, `scripts/nsp/`) is not invoked
-  by the CLI yet; add a stage after `package` when its contract is settled.
+- **NSP distribution stage:** wired in §6 (2026-12-21) — `stardewmapi-nx nsp`, `build --nsp`,
+  `doctor` NSP checks and the built-in NSP zip. The GamePatcher `nsp-content-root` pass /
+  `stage_patch.sh --content-root` is still a separate follow-up (another agent); the CLI does not add
+  flags for it (the path is generic).
 - **Hardware copy is outside the CLI.** Deploy `sdcard/` with `tools/mtp-tool` (or copy to the
   SD root); the CLI performs no MTP/SD operations.
 - **Full real pipeline not executed end-to-end from the CLI in this change.** The real runs
   covered the orchestrator with `--from-stage package` + real `stage_package.sh` and real
   `stage_package.sh` with real bake/NRO artifacts; prepare/patch/bake/aot/link arguments match
   the documented bring-up-v5 commands and are covered by the fake-script orchestration tests.
-- **`--zip` needs `zip` on the host PATH** (absent in the current check environment, so the
-  zip branch was not exercised by a real run; existing script behaviour unchanged).
+- **`stage_package.sh --zip` needs `zip` on the host PATH** (absent in the current check environment,
+  so the SD-package zip branch is not exercised by a real run; existing script behaviour unchanged).
+  The NSP zip (`nsp --zip`, `build --nsp --zip`) uses `System.IO.Compression.ZipFile` and has no
+  external `zip` dependency.
 - **Docker wrapping** requires Docker and the `stardewmapi-nx-toolchain:20260219-rel3` image;
-  only `<workdir>` and `--inputs-dir` are mounted/translated. Link still requires the launcher
+  `<workdir>`, `--inputs-dir` and the NSP stage's extra mounts (output dir, `prod.keys`, explicit
+  content/icon/link/tool paths; §6) are mounted/translated. Link still requires the launcher
   hooks (`MGRUNTIME_*`, `VULKAN_*`, `EXTRA_SOURCES`) — supply `--inputs-dir` with the
   `mgruntime/`, `turbo/`, `vulkan-headers/` layout (e.g. `bringup-v5/inputs`) or container-visible
   hook env variables.
@@ -275,3 +286,141 @@ Not run on hardware/SD; no MTP access.
   `Manifest`; non-dry-run `build` no longer writes `stages/*.sh` wrappers or `switch-smapi/`
   contribution copies (it executes the canonical scripts instead). `plan` is unchanged except
   `--version <value>` now overrides the planned version.
+
+---
+
+## 6. Addendum (2026-12-21): NSP stage, `build --nsp`, `doctor` NSP checks and `--zip`
+
+**Scope:** `src/StardewMAPI.Nx.Cli/`, `tests/StardewMAPI.Nx.Cli.Tests/`, this document. No
+`scripts/*`, `stage_nsp.sh`, GamePatcher/Baking/Host or other docs were modified. No keys or game
+files were added to the repo; no SD/MTP access.
+
+### 6.1 `stardewmapi-nx nsp`
+
+Runs `scripts/stage_nsp.sh` (directly, or wrapped in the toolchain Docker image on non-Linux hosts
+by default) and publishes `<output>/StardewMAPI-nx-<version>.nsp` + `nsp-manifest.json` (written by
+the stage script). Log: `<workdir>/logs/nsp.log`.
+
+```text
+stardewmapi-nx nsp --workdir <work> --output <out> --keys <prod.keys> [options]
+  [--content-dir <dir> | --no-content] [--user-content <dir> ...] [--link-dir <dir>]
+  [--title-id <hex>] [--title <name>] [--author <name>] [--icon <jpg>] [--key-generation <n>]
+  [--hacbrewpack <path>] [--hactool <path>] [--no-mod-data] [--version <v>]
+  [--zip] [--dry-run] [--json [<file>]] [--docker|--no-docker] [--docker-image <img>]
+  [--scripts-dir <dir>]
+```
+
+- **Output default:** `--output` → `$STARDEWMAPI_NX_OUT_DIR` → `<workdir>/dist` (the stage script's
+  own default), always passed as `--out-dir`. Output inside the repo is refused by preflight
+  (`NSP_OUTPUT_IN_REPO`, exit 1) unless `STARDEWMAPI_NX_ALLOW_OUT_IN_REPO=1`.
+- **Keys:** `--keys` → `$STARDEWMAPI_NX_PROD_KEYS` → `$STARDEWMAPI_NX_KEYS` → `~/.switch/prod.keys`.
+  Only the resolved path is passed to the stage (or `/keys/prod.keys` in Docker); the CLI never
+  reads key contents and stores no key path in manifests. Missing/unreadable keys →
+  `NSP_KEYS_NOT_FOUND` (exit 1); a key path inside the repo → `NSP_KEYS_IN_REPO` (exit 1).
+- **Content:** default `<workdir>/build/prepare/game/Content`; `--content-dir` overrides;
+  `--no-content` passes `--no-content` (structure-only smoke NSP). Existing directory without
+  `ContentHashes.json` → `NSP_CONTENT_INVALID` (exit 1); missing dir → `NSP_CONTENT_NOT_FOUND`
+  (exit 1). **In `build --nsp`, the default Content dir is not validated when the `prepare` stage
+  will run in the same invocation** (it is about to create it); explicit `--content-dir` and
+  `--from-stage`/`--skip prepare` runs are validated immediately.
+- **Icon:** default `<repo>/scripts/nsp/icon-256.jpg` (not passed, stage resolves); explicit
+  `--icon` missing → `NSP_ICON_NOT_FOUND` (exit 1). Other preflight codes: `NSP_TITLE_ID_INVALID`,
+  `NSP_KEY_GENERATION_INVALID`, `NSP_LINK_DIR_NOT_FOUND`, `NSP_USER_CONTENT_NOT_FOUND`,
+  `NSP_HACBREWPACK_NOT_FOUND`, `NSP_HACTOOL_NOT_FOUND` (exit 1); missing stage script /
+  Docker repo / `--scripts-dir` with Docker → exit 3 (`STAGE_SCRIPT_NOT_FOUND`,
+  `DOCKER_REPO_REQUIRED`, `DOCKER_SCRIPTS_UNSUPPORTED`, `SCRIPTS_DIR_NOT_FOUND`).
+- **Arguments:** `--workdir`, `--out-dir`, `--version` (default CLI version), `--keys`, `--no-content`
+  or `--content-dir`, `--user-content` (repeatable), `--link-dir`, `--icon` (only when explicit),
+  `--title`, `--author`, `--title-id` (normalized lower-case, default `0100535444570000`),
+  `--key-generation` (default 1), `--hacbrewpack`/`--hactool` (explicit option or env),
+  `--no-mod-data` (only when requested). Stage defaults handle link/prepare/patch/bake dirs and the
+  default icon.
+- **Docker wrapping:** `nsp` is handled like `aot`/`link` (`ShouldUseDocker`: auto on non-Linux
+  hosts when using the repo `scripts/`, `--docker` forces, `--no-docker` disables). Container argv:
+  `-v <repo>:/repo:ro -v <workdir>:/workdir` plus extra read-only/read-write mounts for paths
+  outside repo/workdir:
+  - output dir → `/nsp-out` (rw) when outside `<workdir>`; `--out-dir` translated;
+  - `prod.keys` file → `/keys/prod.keys:ro`, passed as `--keys /keys/prod.keys`;
+  - explicit `--content-dir` → `/nsp-input/content:ro`;
+  - explicit `--icon` → `/nsp-input/icon<ext>:ro`, `--link-dir` → `/nsp-input/link:ro`,
+    `--user-content` dirs → `/nsp-input/user-content-<n>:ro`, `--hacbrewpack`/`--hactool` →
+    `/nsp-input/hacbrewpack|hactool:ro`;
+  - `-e STARDEWMAPI_NX_WORKDIR=/workdir`, image, `/bin/bash /repo/scripts/stage_nsp.sh`.
+  Paths under repo/workdir are translated to `/repo/...` and `/workdir/...` (only absolute
+  arguments are translated; flags/values are untouched).
+- **Exit codes / output:** stage exit code is propagated (0/1/3, other failures as returned);
+  process start failure = 3; preflight failure = highest error code; `--dry-run` prints the planned
+  command and writes nothing (exit 0); `--json [<file>]` emits `NspResultDocument`
+  (`Success`, `DryRun`, `Workdir`, `OutputDir`, `PackageVersion`, `TitleId`, `NoContent`, `Command`,
+  `Docker`, `Log`, `ExitCode`, `Error`, `Tail`, `Artifacts[]`, `Warnings[]`, `Errors[]`).
+  If the stage exits 0 but no NSP exists, the CLI reports an error (exit 1). Artifacts: `nsp`,
+  `nsp-manifest`, and `nsp-zip` when `--zip` was used.
+- **`--zip`:** creates `<output>/StardewMAPI-nx-<version>-nsp.zip` containing the NSP and
+  `nsp-manifest.json`, using `System.IO.Compression.ZipFile` (stdlib; no external `zip` needed).
+  The archive path, byte size and SHA-256 are reported in the JSON result/artifacts.
+
+### 6.2 `build --nsp`
+
+- `--nsp` (or `--from-stage nsp`) appends an `nsp` stage at order 7, after `package`; without it the
+  plan/manifest keep the existing 6 stages. `--skip nsp` skips it; `--from-stage nsp` runs only the
+  NSP stage (link inputs must already exist); everything before `nsp` (including `bake`/`package`
+  when mods are present) runs first otherwise.
+- The NSP stage receives the same arguments as §6.1 (plus `--workdir`, `--out-dir <output>`,
+  `--version`), uses the same preflight and key hygiene, and is Docker-wrapped on non-Linux hosts
+  (output dir mounted at `/nsp-out` when outside the workdir).
+- Failures stop the pipeline and propagate the stage exit code (log tail printed/recorded as for
+  other stages); preflight failures abort before any stage.
+- `build-manifest.json` additions: `Nsp` object (`Requested`, `Status`, `TitleId`, `NoContent`,
+  `NspPath`, `Bytes`, `Sha256`, `ManifestPath`, `ZipPath`, `ZipBytes`, `ZipSha256`) plus the `nsp`
+  stage record and `nsp` / `nsp-manifest` / `nsp-zip` artifacts (path, bytes, SHA-256). If the
+  stage exits 0 without producing the NSP: `[NSP_NOT_PRODUCED]` error, exit 1. With `--zip`:
+  `StardewMAPI-nx-<version>-nsp.zip` is created via stdlib (zip error: `[NSP_ZIP_FAILED]`, exit 1);
+  the SD-package zip is still requested from `stage_package.sh` via the forwarded `--zip`.
+- `--dry-run` lists the planned `nsp` stage/command (including Docker mounts) in the manifest,
+  writes nothing and tolerates missing preflight inputs as warnings.
+
+### 6.3 `doctor` NSP checks
+
+New read-only checks (ok/warn/skipped, never fatal; existing checks unchanged):
+
+| Id | Title | Checks |
+| --- | --- | --- |
+| `nsp-files` | NSP packaging files | `scripts/stage_nsp.sh`, `scripts/nsp/npdm.json`, `scripts/nsp/icon-256.jpg`, `scripts/build_hacbrewpack.sh` present. |
+| `nsp-toolchain` | NSP toolchain tools | `elf2nso`/`npdmtool` on host PATH (or DEVKITPRO/devkitPro dirs); when absent, probes the `stardewmapi-nx-toolchain:20260219-rel3` Docker image. Optional `nacptool`/`hactool` reported. |
+| `nsp-hacbrewpack` | hacbrewpack (NSP) | explicit `--hacbrewpack`/`STARDEWMAPI_NX_HACBREWPACK` → PATH → `<workdir>/toolchain/hacbrewpack` → `/opt/devkitpro/tools/bin/hacbrewpack` (Windows `C:\devkitPro\tools\bin`). Hint: `scripts/build_hacbrewpack.sh` or rebuild the toolchain image. |
+| `nsp-keys` | NSP prod.keys | resolves path; checks exists/readable, outside repo, and required key **names** only (`header_key` or `header_kek_source`+`header_key_source`; `key_area_key_application_00` or the three derivation sources). Values are never read into output/logs. |
+| `nsp-content` | NSP Content dir | `--content-dir` or `<workdir>/build/prepare/game/Content`: `ContentHashes.json` present and recursive file count vs 3,561 expected (1.6.15). `skipped` before prepare ran; `warn` when prepare exists but Content is missing/incomplete. |
+| `nsp-output` | NSP output dir | `--output`/`$STARDEWMAPI_NX_OUT_DIR`/`<workdir>/dist`: outside repo (warn inside unless `STARDEWMAPI_NX_ALLOW_OUT_IN_REPO=1`) and writability probe (temp file created/deleted in the nearest existing dir). |
+
+New doctor options: `--workdir`, `--keys`, `--content-dir`, `--output` (plus `STARDEWMAPI_NX_PROD_KEYS`
+etc. env fallbacks). `--help` (general, `build`, `doctor`, new `nsp` topic) documents all NSP options.
+
+### 6.4 Verification (2026-12-21, Windows host)
+
+| Check | Result |
+| --- | --- |
+| `dotnet build StardewMAPI-nx.sln -c Release --nologo -v q` | **0 warnings, 0 errors** (44.5 s; whole solution built clean) |
+| `dotnet test tests\StardewMAPI.Nx.Cli.Tests\StardewMAPI.Nx.Cli.Tests.csproj -c Release --nologo` | **101 passed / 0 failed** (70 existing + 31 new: `nsp` args/exit codes/dry-run/Docker mounts/zip/preflight, `build --nsp` ordering/manifest/failure/preflight/zip/Docker dry-run, `NspSupport.BuildStage` validation, doctor NSP checks with temp paths, parser/help) |
+| Real `nsp --no-content --keys <temp> --dry-run --json -` | exit 0; Docker-wrapped command with `/workdir`, `/nsp-out`, `/keys/prod.keys:ro` mounts and translated args; no dirs created |
+| Real `build --nsp --no-content --keys <temp> --dry-run --json -` | exit 0; 7 stages (`nsp` planned, Docker true); same container argv/mounts; `Nsp.Requested=true`, `Status=planned` |
+| Real `doctor --workdir <temp> --keys <temp> --output <temp>` | new rows render: `nsp-files OK 4/4`, `nsp-toolchain OK (Docker image provides elf2nso/npdmtool)`, `nsp-hacbrewpack WARN`, `nsp-keys OK`, `nsp-content SKIPPED`, `nsp-output OK`; exit 0 (no FAIL) |
+| `nsp <invalid>` / preflight error paths | covered by tests: missing keys/content/icon → exit 1; missing `stage_nsp.sh` → exit 3; keys/output inside repo → preflight error |
+
+Not executed here: a real in-container `stage_nsp.sh` run from the CLI (NSP build is handled
+serially by the coordinator; the CLI side is verified by dry-run Docker argv and fake-script
+execution), hardware install test, or `stage_patch.sh --content-root` integration.
+
+### 6.5 Remaining gaps
+
+- **`stage_patch.sh --content-root` / GamePatcher `nsp-content-root`** (separate agent): not wired
+  in the CLI; `stage_nsp.sh` and the CLI path already work generically once the linked ELF carries
+  the pass. No CLI flag was added.
+- **SD-package zip** remains `stage_package.sh --zip` (requires `zip` on the host PATH); only the
+  NSP zip uses the built-in zip writer.
+- **NSP Content default during `build --nsp`** is validated by the stage script itself at run time
+  when `prepare` runs in the same invocation; if `prepare` succeeds but produces no Content, the
+  `nsp` stage fails with its own exit 1 and log tail.
+- **`STARDEWMAPI_NX_BUILD_DIR` + Docker:** NSP default stage dirs inside the container derive from
+  `/workdir/build` (same existing limitation as `aot`/`link`); pass explicit
+  `--content-dir`/`--link-dir` or mount paths outside the workdir to override.
+- **No hardware/SD/MTP** work and no real NSP build were performed in this CLI change.

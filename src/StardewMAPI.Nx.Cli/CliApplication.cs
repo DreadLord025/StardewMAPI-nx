@@ -89,6 +89,8 @@ internal static class CliApplication
                 return await PlanCommands.ExecutePlanAsync(options, ui, ct).ConfigureAwait(false);
             case "build":
                 return await PlanCommands.ExecuteBuildAsync(options, ui, ct).ConfigureAwait(false);
+            case "nsp":
+                return await NspCommand.ExecuteAsync(options, ui, ct).ConfigureAwait(false);
             default:
                 ui.Error($"Unknown command '{options.Command}'.");
                 ui.Line(HelpText.General);

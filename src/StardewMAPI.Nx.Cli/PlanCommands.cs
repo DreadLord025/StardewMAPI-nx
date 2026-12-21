@@ -416,8 +416,8 @@ internal static class PlanCommands
         ui.Section("Output");
         var manifestPath = Path.Combine(manifest.OutputDir, "build-manifest.json");
         var planPath = Path.Combine(manifest.OutputDir, "build-plan.json");
-        ui.KeyValues(
-        [
+        var outputRows = new List<(string Key, string? Value)>
+        {
             ("Output directory", manifest.OutputDir),
             ("Build manifest", File.Exists(manifestPath) ? manifestPath : null),
             ("Build plan", File.Exists(planPath) ? planPath : null),
@@ -428,7 +428,15 @@ internal static class PlanCommands
             ("ContentReaders", manifest.ContentReaders.Mode == "skipped"
                 ? "skipped"
                 : $"{manifest.ContentReaders.Mode}: {manifest.ContentReaders.Path}"),
-        ]);
+        };
+        if (manifest.Nsp is { Requested: true } nspInfo)
+        {
+            outputRows.Add(("NSP", nspInfo.Status is null
+                ? nspInfo.TitleId
+                : $"{nspInfo.Status}: {(nspInfo.NoContent == true ? "without Content; " : string.Empty)}{nspInfo.NspPath ?? "<not produced>"}"));
+        }
+
+        ui.KeyValues(outputRows);
 
         if (manifest.Artifacts.Length > 0)
         {

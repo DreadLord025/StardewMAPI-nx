@@ -995,6 +995,82 @@ internal sealed record BuildArtifactDto
     public string Sha256 { get; init; } = string.Empty;
 }
 
+/// <summary>NSP stage summary recorded in <c>build-manifest.json</c> when <c>build --nsp</c> is used.</summary>
+internal sealed record BuildNspDto
+{
+    public bool Requested { get; init; }
+
+    public string? Status { get; init; }
+
+    public string? TitleId { get; init; }
+
+    public bool? NoContent { get; init; }
+
+    public string? NspPath { get; init; }
+
+    public long? Bytes { get; init; }
+
+    public string? Sha256 { get; init; }
+
+    public string? ManifestPath { get; init; }
+
+    public string? ZipPath { get; init; }
+
+    public long? ZipBytes { get; init; }
+
+    public string? ZipSha256 { get; init; }
+}
+
+/// <summary>JSON result of the standalone <c>nsp</c> command.</summary>
+internal sealed record NspResultDocument
+{
+    public string Name { get; init; } = CliInfo.Name;
+
+    public string Version { get; init; } = CliInfo.Version;
+
+    public bool Success { get; init; }
+
+    public bool DryRun { get; init; }
+
+    public string? Workdir { get; init; }
+
+    public string? OutputDir { get; init; }
+
+    public string? PackageVersion { get; init; }
+
+    public string? TitleId { get; init; }
+
+    public string? Title { get; init; }
+
+    public string? Author { get; init; }
+
+    public bool? NoContent { get; init; }
+
+    public string[] Command { get; init; } = [];
+
+    public bool Docker { get; init; }
+
+    public string? Log { get; init; }
+
+    public int? ExitCode { get; init; }
+
+    public string? Error { get; init; }
+
+    public string[] Tail { get; init; } = [];
+
+    public BuildArtifactDto[] Artifacts { get; init; } = [];
+
+    public string[] Warnings { get; init; } = [];
+
+    public string[] Errors { get; init; } = [];
+
+    public string? StartedAt { get; init; }
+
+    public string? FinishedAt { get; init; }
+
+    public long DurationMs { get; init; }
+}
+
 /// <summary>Summary written to <c>&lt;output&gt;/build-manifest.json</c> after a <c>build</c> run.</summary>
 internal sealed record BuildManifestDto
 {
@@ -1038,6 +1114,8 @@ internal sealed record BuildManifestDto
 
     public BuildContentReadersDto ContentReaders { get; init; } = new();
 
+    public BuildNspDto? Nsp { get; init; }
+
     public BuildStageResultDto[] Stages { get; init; } = [];
 
     public BuildArtifactDto[] Artifacts { get; init; } = [];
@@ -1072,6 +1150,7 @@ internal sealed record ErrorDocument
 [JsonSerializable(typeof(BuildPlanDto))]
 [JsonSerializable(typeof(BuildResultDocument))]
 [JsonSerializable(typeof(BuildManifestDto))]
+[JsonSerializable(typeof(NspResultDocument))]
 [JsonSerializable(typeof(ErrorDocument))]
 internal sealed partial class CliJsonContext : JsonSerializerContext;
 
@@ -1105,6 +1184,8 @@ internal static class CliJson
     public static string Serialize(BuildResultDocument value) => SerializeCore(value);
 
     public static string Serialize(BuildManifestDto value) => SerializeCore(value);
+
+    public static string Serialize(NspResultDocument value) => SerializeCore(value);
 
     public static string Serialize(ErrorDocument value) => SerializeCore(value);
 

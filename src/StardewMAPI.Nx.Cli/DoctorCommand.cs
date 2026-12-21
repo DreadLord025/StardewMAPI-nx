@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
 using StardewMAPI.Nx.Plugins.Abstractions;
@@ -39,6 +40,14 @@ internal static class DoctorCommand
         ("native/vk-smoke/out/vk-smoke.nro", "vk-smoke.nro"),
     ];
 
+    private static readonly string[] NspFiles =
+    [
+        "scripts/stage_nsp.sh",
+        "scripts/nsp/npdm.json",
+        "scripts/nsp/icon-256.jpg",
+        "scripts/build_hacbrewpack.sh",
+    ];
+
     private static readonly string[] ToolchainImages =
     [
         "stardewmapi-nx-toolchain:20260219-rel3",
@@ -76,8 +85,9 @@ internal static class DoctorCommand
         var submoduleTask = CheckSubmoduleAsync(repositoryRoot, switchRoot, ct);
         var sourceFilesTask = Task.FromResult(CheckSourceFiles(switchRoot));
         var probeTask = manager.ProbeAllAsync(probeContext, ct);
+        var nspToolchainTask = CheckNspToolchainAsync(paths.Workdir, dockerVersionTask, ct);
 
-        await Task.WhenAll(dotnetTask, dockerTask, dockerImagesTask, wslTask, submoduleTask, sourceFilesTask, probeTask).ConfigureAwait(false);
+        await Task.WhenAll(dotnetTask, dockerTask, dockerImagesTask, wslTask, submoduleTask, sourceFilesTask, probeTask, nspToolchainTask).ConfigureAwait(false);
 
         var checks = new List<DoctorCheck>
         {
@@ -91,6 +101,12 @@ internal static class DoctorCommand
             await sourceFilesTask.ConfigureAwait(false),
             CheckNexiumEmulator(options),
             CheckStageScripts(repositoryRoot),
+            CheckNspFiles(repositoryRoot),
+            await nspToolchainTask.ConfigureAwait(false),
+            CheckNspHacbrewpack(options, paths.Workdir),
+            CheckNspKeys(options, repositoryRoot),
+            CheckNspContent(options, paths.Workdir, repositoryRoot),
+            CheckNspOutput(options, paths.Workdir, repositoryRoot),
             CheckNativeTestNros(repositoryRoot),
             CheckMtpTool(repositoryRoot),
         };
@@ -401,6 +417,515 @@ internal static class DoctorCommand
             "warn",
             $"{CanonicalStageScripts.Length - missing.Length}/{CanonicalStageScripts.Length} present in {scriptsDir}; missing: {string.Join(", ", missing)}",
             "Generated stage wrappers invoke scripts/stage_*.sh; restore the canonical scripts before running the build stages.");
+    }
+
+    /// <summary>Reports whether the NSP packaging scripts and templates exist in the repository.</summary>
+    internal static DoctorCheck CheckNspFiles(string? repositoryRoot)
+    {
+        const string Title = "NSP packaging files";
+        if (repositoryRoot is null)
+        {
+            return Make(
+                "nsp-files",
+                Title,
+                "warn",
+                "Repository root not found; cannot locate scripts/stage_nsp.sh and scripts/nsp/*.",
+                $"Set {RepoLocator.RepoRootEnvironmentVariable} or run from inside the StardewMAPI-nx checkout.");
+        }
+
+        var missing = NspFiles
+            .Where(relative => !File.Exists(Path.Combine(repositoryRoot, relative.Replace('/', Path.DirectorySeparatorChar))))
+            .ToArray();
+        if (missing.Length == 0)
+        {
+            return Make("nsp-files", Title, "ok", $"{NspFiles.Length}/{NspFiles.Length} present in {Path.Combine(repositoryRoot, "scripts")}");
+        }
+
+        return Make(
+            "nsp-files",
+            Title,
+            "warn",
+            $"{NspFiles.Length - missing.Length}/{NspFiles.Length} present in {Path.Combine(repositoryRoot, "scripts")}; missing: {string.Join(", ", missing)}",
+            "Restore scripts/stage_nsp.sh, scripts/nsp/npdm.json, scripts/nsp/icon-256.jpg and scripts/build_hacbrewpack.sh from the repository.");
+    }
+
+    /// <summary>Host-side devkitPro NSP tools found on PATH or in the usual DEVKITPRO locations.</summary>
+    internal sealed record HostNspTools(string? Elf2Nso, string? Npdmtool, string? Nacptool, string? Hactool);
+
+    internal static string? FindToolOnPath(string name, string? pathVariable = null, IEnumerable<string>? extraDirectories = null)
+    {
+        var path = pathVariable ?? Environment.GetEnvironmentVariable("PATH") ?? string.Empty;
+        var directories = new List<string>();
+        directories.AddRange(path.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+        if (extraDirectories is not null)
+        {
+            directories.AddRange(extraDirectories);
+        }
+
+        var candidateNames = new List<string> { name };
+        if (OperatingSystem.IsWindows())
+        {
+            candidateNames.Add(name + ".exe");
+            candidateNames.Add(name + ".cmd");
+            candidateNames.Add(name + ".bat");
+        }
+
+        foreach (var rawDirectory in directories)
+        {
+            var directory = rawDirectory.Trim('"');
+            if (directory.Length == 0)
+            {
+                continue;
+            }
+
+            foreach (var candidateName in candidateNames)
+            {
+                try
+                {
+                    var candidate = Path.Combine(directory, candidateName);
+                    if (File.Exists(candidate))
+                    {
+                        return candidate;
+                    }
+                }
+                catch (Exception ex) when (ex is ArgumentException or IOException or NotSupportedException)
+                {
+                    continue;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    internal static HostNspTools FindHostNspTools(string? pathVariable = null, string? devkitPro = null)
+    {
+        var extra = new List<string>();
+        var devkit = devkitPro ?? Environment.GetEnvironmentVariable("DEVKITPRO");
+        if (!string.IsNullOrWhiteSpace(devkit))
+        {
+            extra.Add(Path.Combine(devkit, "tools", "bin"));
+            extra.Add(Path.Combine(devkit, "devkitA64", "bin"));
+        }
+
+        extra.Add("/opt/devkitpro/tools/bin");
+        if (OperatingSystem.IsWindows())
+        {
+            extra.Add(@"C:\devkitPro\tools\bin");
+        }
+
+        return new HostNspTools(
+            FindToolOnPath("elf2nso", pathVariable, extra),
+            FindToolOnPath("npdmtool", pathVariable, extra),
+            FindToolOnPath("nacptool", pathVariable, extra),
+            FindToolOnPath("hactool", pathVariable, extra));
+    }
+
+    internal static DoctorCheck BuildNspToolchainCheck(HostNspTools tools, bool? dockerImagePresent, bool? dockerAvailable)
+    {
+        const string Title = "NSP toolchain tools";
+        if (tools.Elf2Nso is not null && tools.Npdmtool is not null)
+        {
+            var optional = new List<string>();
+            if (tools.Nacptool is not null)
+            {
+                optional.Add("nacptool");
+            }
+
+            if (tools.Hactool is not null)
+            {
+                optional.Add("hactool");
+            }
+
+            var optionalText = optional.Count > 0 ? string.Join(", ", optional) : "none (NACP copy fallback, validation skipped)";
+            return Make("nsp-toolchain", Title, "ok", $"host PATH: {tools.Elf2Nso}; {tools.Npdmtool}; optional: {optionalText}");
+        }
+
+        var missing = new List<string>();
+        if (tools.Elf2Nso is null)
+        {
+            missing.Add("elf2nso");
+        }
+
+        if (tools.Npdmtool is null)
+        {
+            missing.Add("npdmtool");
+        }
+
+        var hint = $"Rebuild the toolchain image (docker build --platform linux/amd64 -f scripts/docker/Containerfile.toolchain -t {BuildOrchestrator.DefaultDockerImage} scripts/docker) or install devkitPro (elf2nso/npdmtool) on PATH.";
+        if (dockerImagePresent == true)
+        {
+            return Make(
+                "nsp-toolchain",
+                Title,
+                "ok",
+                $"not on host PATH ({string.Join(", ", missing)}); Docker image {BuildOrchestrator.DefaultDockerImage} provides them (stage_nsp.sh is wrapped in Docker on non-Linux hosts)");
+        }
+
+        if (dockerAvailable == false)
+        {
+            return Make("nsp-toolchain", Title, "warn", $"not found on host PATH ({string.Join(", ", missing)}); Docker CLI unavailable so the toolchain image could not be checked.", hint);
+        }
+
+        return Make(
+            "nsp-toolchain",
+            Title,
+            "warn",
+            $"not found on host PATH ({string.Join(", ", missing)}) and Docker image {BuildOrchestrator.DefaultDockerImage} was not found.",
+            hint);
+    }
+
+    internal static async Task<DoctorCheck> CheckNspToolchainAsync(string? workdir, Task<ProcessResult> dockerVersionTask, CancellationToken ct)
+    {
+        _ = workdir;
+        var tools = FindHostNspTools();
+        if (tools.Elf2Nso is not null && tools.Npdmtool is not null)
+        {
+            return BuildNspToolchainCheck(tools, dockerImagePresent: null, dockerAvailable: null);
+        }
+
+        var docker = await dockerVersionTask.ConfigureAwait(false);
+        var dockerAvailable = docker.Started && !docker.TimedOut && docker.ExitCode == 0;
+        var imagePresent = false;
+        if (dockerAvailable)
+        {
+            var inspect = await ProcessRunner.RunAsync(
+                "docker",
+                ["image", "inspect", "--format", "{{.Id}}", BuildOrchestrator.DefaultDockerImage],
+                TimeSpan.FromSeconds(5),
+                ct).ConfigureAwait(false);
+            imagePresent = inspect.Success;
+        }
+
+        return BuildNspToolchainCheck(tools, imagePresent, dockerAvailable);
+    }
+
+    /// <summary>Checks for a usable hacbrewpack (explicit option/env, PATH, cached workdir binary, devkitPro image path).</summary>
+    internal static DoctorCheck CheckNspHacbrewpack(CommandOptions options, string? workdir)
+    {
+        string? explicitPath = null;
+        string? explicitSource = null;
+        if (!string.IsNullOrWhiteSpace(options.HacbrewpackPath))
+        {
+            explicitPath = RepoLocator.TryGetFullPath(options.HacbrewpackPath) ?? options.HacbrewpackPath.Trim();
+            explicitSource = "--hacbrewpack";
+        }
+        else
+        {
+            var env = Environment.GetEnvironmentVariable(NspSupport.HacbrewpackEnvironmentVariable);
+            if (!string.IsNullOrWhiteSpace(env))
+            {
+                explicitPath = RepoLocator.TryGetFullPath(env) ?? env.Trim();
+                explicitSource = $"env {NspSupport.HacbrewpackEnvironmentVariable}";
+            }
+        }
+
+        var toolchainDir = Environment.GetEnvironmentVariable("STARDEWMAPI_NX_TOOLCHAIN_DIR");
+        if (string.IsNullOrWhiteSpace(toolchainDir) && !string.IsNullOrWhiteSpace(workdir))
+        {
+            toolchainDir = Path.Combine(workdir, "toolchain");
+        }
+
+        return CheckNspHacbrewpackCore(explicitPath, explicitSource, toolchainDir, FindToolOnPath("hacbrewpack"));
+    }
+
+    internal static DoctorCheck CheckNspHacbrewpackCore(string? explicitPath, string? explicitSource, string? toolchainDir, string? pathCandidate)
+    {
+        const string Title = "hacbrewpack (NSP)";
+        const string Hint = "Build it into the workdir: scripts/build_hacbrewpack.sh --workdir <workdir> (re-executes in the toolchain image on Docker hosts), or rebuild the toolchain image from scripts/docker/Containerfile.toolchain (installs /opt/devkitpro/tools/bin/hacbrewpack).";
+        if (!string.IsNullOrWhiteSpace(explicitPath))
+        {
+            if (File.Exists(explicitPath))
+            {
+                return Make("nsp-hacbrewpack", Title, "ok", $"{explicitPath} ({ConsoleUi.FormatBytes(new FileInfo(explicitPath).Length)}) [{(explicitSource ?? "explicit")}]");
+            }
+
+            return Make("nsp-hacbrewpack", Title, "warn", $"hacbrewpack not found at {explicitPath} (from {explicitSource ?? "explicit"}).", Hint);
+        }
+
+        var candidates = new List<string>();
+        if (!string.IsNullOrWhiteSpace(pathCandidate))
+        {
+            candidates.Add(pathCandidate);
+        }
+
+        if (!string.IsNullOrWhiteSpace(toolchainDir))
+        {
+            candidates.Add(Path.Combine(toolchainDir, "hacbrewpack"));
+            candidates.Add(Path.Combine(toolchainDir, "hacbrewpack.exe"));
+        }
+
+        candidates.Add("/opt/devkitpro/tools/bin/hacbrewpack");
+        if (OperatingSystem.IsWindows())
+        {
+            candidates.Add(@"C:\devkitPro\tools\bin\hacbrewpack.exe");
+        }
+
+        foreach (var candidate in candidates)
+        {
+            if (!File.Exists(candidate))
+            {
+                continue;
+            }
+
+            try
+            {
+                return Make("nsp-hacbrewpack", Title, "ok", $"{candidate} ({ConsoleUi.FormatBytes(new FileInfo(candidate).Length)})");
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return Make("nsp-hacbrewpack", Title, "ok", candidate);
+            }
+        }
+
+        var checkedText = string.IsNullOrWhiteSpace(toolchainDir) ? "PATH, /opt/devkitpro/tools/bin" : $"PATH, {Path.Combine(toolchainDir, "hacbrewpack")}, /opt/devkitpro/tools/bin";
+        return Make("nsp-hacbrewpack", Title, "warn", $"hacbrewpack not found (checked {checkedText}).", Hint);
+    }
+
+    /// <summary>Checks prod.keys existence and required key NAMES only (values are never logged).</summary>
+    internal static DoctorCheck CheckNspKeys(CommandOptions options, string? repositoryRoot)
+    {
+        var keysPath = NspSupport.ResolveKeysPath(options.KeysPath, out var source);
+        return CheckNspKeysCore(keysPath, source, repositoryRoot);
+    }
+
+    internal static DoctorCheck CheckNspKeysCore(string? keysPath, string? source, string? repositoryRoot)
+    {
+        const string Title = "NSP prod.keys";
+        const string Hint = $"Use a read-only copy of your console prod.keys outside the repository: pass --keys <path> or set {NspSupport.ProdKeysEnvironmentVariable} (fallback {NspSupport.KeysEnvironmentVariable}, ~/.switch/prod.keys). Values are never logged or copied.";
+        if (string.IsNullOrWhiteSpace(keysPath))
+        {
+            return Make(
+                "nsp-keys",
+                Title,
+                "warn",
+                $"prod.keys not found (checked --keys, {NspSupport.ProdKeysEnvironmentVariable}, {NspSupport.KeysEnvironmentVariable}, ~/.switch/prod.keys).",
+                Hint);
+        }
+
+        if (NspSupport.TryIsInsideRepo(keysPath, repositoryRoot))
+        {
+            return Make(
+                "nsp-keys",
+                Title,
+                "warn",
+                $"prod.keys is inside the repository ({keysPath}); stage_nsp.sh refuses a repo key path.",
+                "Move prod.keys outside the repository and pass --keys <path> read-only; it is never copied into the repo or workdir.");
+        }
+
+        if (!File.Exists(keysPath))
+        {
+            return Make("nsp-keys", Title, "warn", $"prod.keys not found or not readable: {keysPath} (from {source ?? "discovery"}).", Hint);
+        }
+
+        HashSet<string> names;
+        try
+        {
+            names = ReadKeyNames(keysPath);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
+        {
+            return Make("nsp-keys", Title, "warn", $"Could not read prod.keys at {keysPath}: {ex.Message}.");
+        }
+
+        var hasHeader = names.Contains("header_key") || (names.Contains("header_kek_source") && names.Contains("header_key_source"));
+        var hasKeyArea = names.Contains("key_area_key_application_00") ||
+                         (names.Contains("key_area_key_application_source") && names.Contains("aes_kek_generation_source") && names.Contains("aes_key_generation_source"));
+        if (!hasHeader || !hasKeyArea)
+        {
+            var missing = new List<string>();
+            if (!hasHeader)
+            {
+                missing.Add("header_key (or header_kek_source + header_key_source)");
+            }
+
+            if (!hasKeyArea)
+            {
+                missing.Add("key_area_key_application_00 (or key_area_key_application_source + aes_kek_generation_source + aes_key_generation_source)");
+            }
+
+            return Make("nsp-keys", Title, "warn", $"prod.keys at {keysPath} is missing required key entries: {string.Join("; ", missing)}.", Hint);
+        }
+
+        var used = new List<string>();
+        if (names.Contains("header_key"))
+        {
+            used.Add("header_key");
+        }
+        else
+        {
+            used.Add("header_kek_source");
+            used.Add("header_key_source");
+        }
+
+        if (names.Contains("key_area_key_application_00"))
+        {
+            used.Add("key_area_key_application_00");
+        }
+        else
+        {
+            used.Add("key_area_key_application_source");
+            used.Add("aes_kek_generation_source");
+            used.Add("aes_key_generation_source");
+        }
+
+        return Make(
+            "nsp-keys",
+            Title,
+            "ok",
+            $"prod.keys at {keysPath} ({names.Count} key name(s); required entries present: {string.Join(", ", used)}) [{(source ?? "discovery")}]");
+    }
+
+    internal static HashSet<string> ReadKeyNames(string path)
+    {
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var rawLine in File.ReadLines(path))
+        {
+            var line = rawLine.Trim();
+            if (line.Length == 0 || line.StartsWith('#') || line.StartsWith('['))
+            {
+                continue;
+            }
+
+            var equals = line.IndexOf('=');
+            if (equals <= 0)
+            {
+                continue;
+            }
+
+            var name = line[..equals].Trim().ToLowerInvariant();
+            if (name.Length > 0 && name.All(static character => char.IsAsciiLetterOrDigit(character) || character == '_'))
+            {
+                names.Add(name);
+            }
+        }
+
+        return names;
+    }
+
+    internal static DoctorCheck CheckNspContent(CommandOptions options, string? workdir, string? repositoryRoot)
+    {
+        var resolvedWorkdir = workdir ?? CommandSupport.ResolveWorkdir(null);
+        var explicitPath = !string.IsNullOrWhiteSpace(options.ContentDir);
+        var contentDir = explicitPath
+            ? (RepoLocator.TryGetFullPath(options.ContentDir) ?? options.ContentDir!.Trim())
+            : Path.Combine(BuildLayout.Resolve(resolvedWorkdir).PrepareDir, "game", "Content");
+        return CheckNspContentCore(contentDir, explicitPath, resolvedWorkdir, repositoryRoot);
+    }
+
+    internal static DoctorCheck CheckNspContentCore(string contentDir, bool explicitPath, string workdir, string? repositoryRoot)
+    {
+        const string Title = "NSP Content dir";
+        _ = repositoryRoot;
+        if (!Directory.Exists(contentDir))
+        {
+            var prepareManifest = Path.Combine(BuildLayout.Resolve(workdir).PrepareDir, "prepare.json");
+            if (!explicitPath && !File.Exists(prepareManifest))
+            {
+                return Make(
+                    "nsp-content",
+                    Title,
+                    "skipped",
+                    $"prepare stage has not run ({prepareManifest} missing); default Content dir {contentDir} not present.",
+                    "Run 'stardewmapi-nx build' (stage_prepare.sh) first, pass --content-dir <dir>, or use --no-content for a structure-only NSP.");
+            }
+
+            return Make(
+                "nsp-content",
+                Title,
+                "warn",
+                $"Content directory not found: {contentDir}.",
+                "Run stage_prepare.sh first, pass --content-dir <dir>, or use --no-content for a structure-only NSP.");
+        }
+
+        if (!File.Exists(Path.Combine(contentDir, "ContentHashes.json")))
+        {
+            return Make(
+                "nsp-content",
+                Title,
+                "warn",
+                $"ContentHashes.json missing in {contentDir}.",
+                "A complete Content directory (with ContentHashes.json) is required to embed Content in the NSP; pass --no-content for a structure-only NSP.");
+        }
+
+        int fileCount;
+        try
+        {
+            fileCount = Directory.EnumerateFiles(contentDir, "*", SearchOption.AllDirectories).Count();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return Make("nsp-content", Title, "warn", $"Content directory not readable: {contentDir}: {ex.Message}");
+        }
+
+        var expected = NspSupport.ExpectedContentFiles.ToString("N0", CultureInfo.InvariantCulture);
+        var countText = fileCount == NspSupport.ExpectedContentFiles
+            ? $"{fileCount.ToString("N0", CultureInfo.InvariantCulture)}/{expected} files"
+            : $"{fileCount.ToString("N0", CultureInfo.InvariantCulture)} files ({expected} expected for Stardew Valley 1.6.15)";
+        return Make("nsp-content", Title, "ok", $"{contentDir}: {countText}, ContentHashes.json present");
+    }
+
+    internal static DoctorCheck CheckNspOutput(CommandOptions options, string? workdir, string? repositoryRoot)
+    {
+        var resolvedWorkdir = workdir ?? CommandSupport.ResolveWorkdir(null);
+        var outputDir = NspSupport.ResolveOutputDir(options.OutputDir, resolvedWorkdir);
+        return CheckNspOutputCore(outputDir, repositoryRoot);
+    }
+
+    internal static DoctorCheck CheckNspOutputCore(string outputDir, string? repositoryRoot)
+    {
+        const string Title = "NSP output dir";
+        if (NspSupport.TryIsInsideRepo(outputDir, repositoryRoot) && !NspSupport.AllowOutInRepo)
+        {
+            return Make(
+                "nsp-output",
+                Title,
+                "warn",
+                $"{outputDir} is inside the repository; stage_nsp.sh/stage_package.sh refuse to write game-derived output there.",
+                $"Pass --output <dir> outside the repository (for example <workdir>/dist) or set {NspSupport.AllowOutInRepoEnvironmentVariable}=1 intentionally.");
+        }
+
+        var probeDirectory = outputDir;
+        while (!Directory.Exists(probeDirectory))
+        {
+            var parent = Path.GetDirectoryName(probeDirectory);
+            if (string.IsNullOrEmpty(parent) || string.Equals(parent, probeDirectory, StringComparison.Ordinal))
+            {
+                break;
+            }
+
+            probeDirectory = parent;
+        }
+
+        if (!Directory.Exists(probeDirectory))
+        {
+            return Make("nsp-output", Title, "warn", $"No existing parent directory for {outputDir}.", "Choose a writable --output directory outside the repository.");
+        }
+
+        var probePath = Path.Combine(probeDirectory, $".stardewmapi-nx-doctor-{Guid.NewGuid():N}.tmp");
+        try
+        {
+            File.WriteAllText(probePath, string.Empty);
+            File.Delete(probePath);
+            var location = Directory.Exists(outputDir) ? outputDir : $"{outputDir} (creatable)";
+            return Make("nsp-output", Title, "ok", $"{location} writable");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
+        {
+            try
+            {
+                if (File.Exists(probePath))
+                {
+                    File.Delete(probePath);
+                }
+            }
+            catch (Exception cleanup) when (cleanup is IOException or UnauthorizedAccessException)
+            {
+                // Best-effort probe cleanup.
+            }
+
+            return Make("nsp-output", Title, "warn", $"{outputDir} is not writable: {ex.Message}", "Choose a writable --output directory outside the repository.");
+        }
     }
 
     /// <summary>Informational check for the native test NROs; skipped when absent.</summary>

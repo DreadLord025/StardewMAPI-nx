@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Xunit;
@@ -63,7 +64,7 @@ public sealed class BuildOrchestrationTests
         var linkBody = $"mkdir -p '{linkDir}'\nprintf '0123456789abcdefNRO0fake' > '{linkDir}/StardewMAPI-nx.nro'";
         var sdcardDir = FakeStageScripts.ToBashPath(Path.Combine(outputDir, "sdcard", "switch"));
         var packageBody = $"mkdir -p '{sdcardDir}'\nprintf '0123456789abcdefNRO0fake' > '{sdcardDir}/StardewMAPI-nx.nro'\nprintf '{{\"schema\":\"stardewmapi-nx.package/1\"}}\\n' > '{FakeStageScripts.ToBashPath(outputDir)}/package-manifest.json'";
-        scripts.WriteAllStages(linkBody, packageBody);
+        scripts.WriteAllStages(linkBody, packageBody, FakeStageScripts.NspBody());
 
         return new Harness
         {
@@ -640,6 +641,397 @@ public sealed class BuildOrchestrationTests
         {
             Assert.True(File.Exists(bash), $"Resolved bash does not exist: {bash}");
         }
+    }
+
+    [Fact]
+    public async Task Build_WithNspAndMods_RunsNspAfterPackageAndRecordsManifest()
+    {
+        using var h = CreateHarness(withMods: true);
+        var nsp = CreateNspInputs(h);
+        h.Scripts.WriteStage("nsp", body: FakeStageScripts.NspBody());
+
+        var result = await CliRunner.RunAsync(BuildArgs(
+            h,
+            "--nsp",
+            "--keys",
+            nsp.Keys,
+            "--icon",
+            nsp.Icon,
+            "--content-dir",
+            nsp.ContentDir,
+            "--title-id",
+            "010012341234ABCD",
+            "--title",
+            "My NSP",
+            "--author",
+            "Test Author",
+            "--key-generation",
+            "2",
+            "--version",
+            "1.2.3-test"));
+
+        Assert.True(result.ExitCode == 0, result.Output);
+        Assert.Equal(["prepare", "patch", "bake", "aot", "link", "package", "nsp"], h.Scripts.RunOrder.ToArray());
+
+        var nspInvocation = h.Scripts.Find("nsp")!;
+        Assert.Equal(h.Workdir, ArgAfter(nspInvocation.Arguments, "--workdir"));
+        Assert.Equal(h.OutputDir, ArgAfter(nspInvocation.Arguments, "--out-dir"));
+        Assert.Equal("1.2.3-test", ArgAfter(nspInvocation.Arguments, "--version"));
+        Assert.Equal(nsp.Keys, ArgAfter(nspInvocation.Arguments, "--keys"));
+        Assert.Equal(nsp.Icon, ArgAfter(nspInvocation.Arguments, "--icon"));
+        Assert.Equal(nsp.ContentDir, ArgAfter(nspInvocation.Arguments, "--content-dir"));
+        Assert.Equal("010012341234abcd", ArgAfter(nspInvocation.Arguments, "--title-id"));
+        Assert.Equal("My NSP", ArgAfter(nspInvocation.Arguments, "--title"));
+        Assert.Equal("Test Author", ArgAfter(nspInvocation.Arguments, "--author"));
+        Assert.Equal("2", ArgAfter(nspInvocation.Arguments, "--key-generation"));
+        Assert.DoesNotContain("--no-content", nspInvocation.Arguments);
+
+        Assert.True(File.Exists(Path.Combine(h.Workdir, "logs", "nsp.log")));
+        using var document = ReadManifest(h);
+        var manifest = document.RootElement;
+        Assert.True(manifest.GetProperty("Success").GetBoolean());
+        var stages = manifest.GetProperty("Stages").EnumerateArray().ToArray();
+        Assert.Equal(["prepare", "patch", "bake", "aot", "link", "package", "nsp"], stages.Select(static stage => stage.GetProperty("Name").GetString()!).ToArray());
+        var nspStage = stages.Single(static stage => stage.GetProperty("Name").GetString() == "nsp");
+        Assert.Equal("completed", nspStage.GetProperty("Status").GetString());
+        Assert.Equal(0, nspStage.GetProperty("ExitCode").GetInt32());
+
+        var nspPath = Path.Combine(h.OutputDir, "StardewMAPI-nx-1.2.3-test.nsp");
+        var nspBytes = File.ReadAllBytes(nspPath);
+        var nspInfo = manifest.GetProperty("Nsp");
+        Assert.True(nspInfo.GetProperty("Requested").GetBoolean());
+        Assert.Equal("completed", nspInfo.GetProperty("Status").GetString());
+        Assert.Equal("010012341234abcd", nspInfo.GetProperty("TitleId").GetString());
+        Assert.False(nspInfo.GetProperty("NoContent").GetBoolean());
+        Assert.Equal(Path.GetFullPath(nspPath), nspInfo.GetProperty("NspPath").GetString());
+        Assert.Equal(nspBytes.Length, nspInfo.GetProperty("Bytes").GetInt64());
+        Assert.Equal(Sha256Hex(nspBytes), nspInfo.GetProperty("Sha256").GetString());
+        Assert.Equal(Path.GetFullPath(Path.Combine(h.OutputDir, "nsp-manifest.json")), nspInfo.GetProperty("ManifestPath").GetString());
+        Assert.Equal(JsonValueKind.Null, nspInfo.GetProperty("ZipPath").ValueKind);
+
+        var artifacts = manifest.GetProperty("Artifacts").EnumerateArray().ToArray();
+        Assert.Contains(artifacts, static artifact => artifact.GetProperty("Name").GetString() == "nsp");
+        Assert.Contains(artifacts, static artifact => artifact.GetProperty("Name").GetString() == "nsp-manifest");
+    }
+
+    [Fact]
+    public async Task Build_DryRun_WithNsp_PlansNspStageAndWritesNothing()
+    {
+        using var h = CreateHarness(withMods: false);
+        var nsp = CreateNspInputs(h);
+
+        var human = await CliRunner.RunAsync(BuildArgs(
+            h,
+            "--nsp",
+            "--keys",
+            nsp.Keys,
+            "--icon",
+            nsp.Icon,
+            "--content-dir",
+            nsp.ContentDir,
+            "--dry-run"));
+        Assert.Equal(0, human.ExitCode);
+        Assert.False(Directory.Exists(h.OutputDir));
+        Assert.False(Directory.Exists(h.Workdir));
+        Assert.Empty(h.Scripts.ReadLog());
+        Assert.Contains("Dry run", human.StdOut);
+        Assert.Contains("planned", human.StdOut);
+
+        var json = await CliRunner.RunAsync(BuildArgs(
+            h,
+            "--nsp",
+            "--keys",
+            nsp.Keys,
+            "--icon",
+            nsp.Icon,
+            "--content-dir",
+            nsp.ContentDir,
+            "--version",
+            "9.9.9-dry",
+            "--dry-run",
+            "--json",
+            "-"));
+        Assert.Equal(0, json.ExitCode);
+        Assert.False(Directory.Exists(h.OutputDir));
+        Assert.False(Directory.Exists(h.Workdir));
+        Assert.Empty(h.Scripts.ReadLog());
+        using var document = json.ParseJson();
+        var manifest = document.RootElement.GetProperty("Manifest");
+        var stages = manifest.GetProperty("Stages").EnumerateArray().ToArray();
+        Assert.Equal(7, stages.Length);
+        var nspStage = stages.Single(static stage => stage.GetProperty("Name").GetString() == "nsp");
+        Assert.Equal("planned", nspStage.GetProperty("Status").GetString());
+        var command = nspStage.GetProperty("Command").EnumerateArray().Select(static argument => argument.GetString()!).ToArray();
+        Assert.EndsWith("stage_nsp.sh", command[1]);
+        Assert.Contains("--keys", nspStage.GetProperty("Arguments").EnumerateArray().Select(static argument => argument.GetString()));
+        Assert.Contains("--content-dir", nspStage.GetProperty("Arguments").EnumerateArray().Select(static argument => argument.GetString()));
+        var nspInfo = manifest.GetProperty("Nsp");
+        Assert.True(nspInfo.GetProperty("Requested").GetBoolean());
+        Assert.Equal("planned", nspInfo.GetProperty("Status").GetString());
+        Assert.Equal("9.9.9-dry", manifest.GetProperty("Version").GetString());
+    }
+
+    [Fact]
+    public async Task Build_Nsp_NoContentSmoke_SkipsContentArgument()
+    {
+        using var h = CreateHarness(withMods: false);
+        var nsp = CreateNspInputs(h, withContent: false);
+
+        var result = await CliRunner.RunAsync(BuildArgs(
+            h,
+            "--nsp",
+            "--no-content",
+            "--keys",
+            nsp.Keys,
+            "--icon",
+            nsp.Icon));
+
+        Assert.True(result.ExitCode == 0, result.Output);
+        var nspInvocation = h.Scripts.Find("nsp")!;
+        Assert.Contains("--no-content", nspInvocation.Arguments);
+        Assert.DoesNotContain("--content-dir", nspInvocation.Arguments);
+        using var document = ReadManifest(h);
+        var nspInfo = document.RootElement.GetProperty("Nsp");
+        Assert.True(nspInfo.GetProperty("NoContent").GetBoolean());
+        Assert.Equal("completed", nspInfo.GetProperty("Status").GetString());
+        Assert.True(File.Exists(Path.Combine(h.OutputDir, "StardewMAPI-nx-0.1.0.nsp")));
+    }
+
+    [Fact]
+    public async Task Build_Nsp_FromStageNsp_UsesDefaultPreparedContent()
+    {
+        using var h = CreateHarness(withMods: false);
+        var nsp = CreateNspInputs(h, withContent: false);
+        var contentDir = h.Temp.CreateDirectory("work/build/prepare/game/Content");
+        h.Temp.CreateFile("work/build/prepare/game/Content/ContentHashes.json", "{}");
+        h.Scripts.WriteStage("nsp", body: FakeStageScripts.NspBody());
+
+        var result = await CliRunner.RunAsync(BuildArgs(h, "--nsp", "--from-stage", "nsp", "--keys", nsp.Keys, "--icon", nsp.Icon));
+
+        Assert.True(result.ExitCode == 0, result.Output);
+        Assert.Equal(["nsp"], h.Scripts.RunOrder.ToArray());
+        var nspInvocation = h.Scripts.Find("nsp")!;
+        Assert.DoesNotContain("--content-dir", nspInvocation.Arguments);
+        Assert.DoesNotContain("--no-content", nspInvocation.Arguments);
+        Assert.True(Directory.Exists(contentDir));
+    }
+
+    [Fact]
+    public async Task Build_NspStageFailure_PropagatesExitAndManifest()
+    {
+        using var h = CreateHarness(withMods: false);
+        var nsp = CreateNspInputs(h, withContent: false);
+        h.Scripts.WriteStage("nsp", exitCode: 9, body: "printf 'nsp failure line\\n' >&2");
+
+        var result = await CliRunner.RunAsync(BuildArgs(h, "--nsp", "--no-content", "--keys", nsp.Keys, "--icon", nsp.Icon));
+
+        Assert.Equal(9, result.ExitCode);
+        Assert.Equal("nsp", h.Scripts.RunOrder[^1]);
+        var logPath = Path.Combine(h.Workdir, "logs", "nsp.log");
+        Assert.True(File.Exists(logPath));
+        Assert.Contains("nsp failure line", File.ReadAllText(logPath));
+        Assert.Contains("nsp failure line", result.Output);
+
+        using var document = ReadManifest(h);
+        var manifest = document.RootElement;
+        Assert.False(manifest.GetProperty("Success").GetBoolean());
+        var nspStage = manifest.GetProperty("Stages").EnumerateArray().Single(static stage => stage.GetProperty("Name").GetString() == "nsp");
+        Assert.Equal("failed", nspStage.GetProperty("Status").GetString());
+        Assert.Equal(9, nspStage.GetProperty("ExitCode").GetInt32());
+        Assert.Contains("nsp failure line", nspStage.GetProperty("Tail").EnumerateArray().Select(static line => line.GetString()));
+        var nspInfo = manifest.GetProperty("Nsp");
+        Assert.Equal("failed", nspInfo.GetProperty("Status").GetString());
+        Assert.Equal(JsonValueKind.Null, nspInfo.GetProperty("NspPath").ValueKind);
+    }
+
+    [Fact]
+    public async Task Build_Nsp_PreflightMissingKeys_Exits1WithoutRunningStages()
+    {
+        using var h = CreateHarness(withMods: false);
+        var nsp = CreateNspInputs(h, withContent: false);
+        var missingKeys = h.Temp.PathOf("nsp/missing-prod.keys");
+
+        var result = await CliRunner.RunAsync(BuildArgs(h, "--nsp", "--no-content", "--keys", missingKeys, "--icon", nsp.Icon));
+
+        Assert.Equal(1, result.ExitCode);
+        Assert.Empty(h.Scripts.ReadLog());
+        Assert.Contains("prod.keys not found", result.StdErr);
+        using var document = ReadManifest(h);
+        var errors = document.RootElement.GetProperty("Errors").EnumerateArray().Select(static error => error.GetString()!).ToArray();
+        Assert.Contains(errors, static error => error.Contains("NSP_KEYS_NOT_FOUND", StringComparison.Ordinal));
+        Assert.Equal("skipped", document.RootElement.GetProperty("Nsp").GetProperty("Status").GetString());
+    }
+
+    [Fact]
+    public async Task Build_Nsp_PreflightMissingContentOrHashes_Exits1()
+    {
+        using var h = CreateHarness(withMods: false);
+        var nsp = CreateNspInputs(h, withContent: false);
+
+        var missing = await CliRunner.RunAsync(BuildArgs(h, "--nsp", "--from-stage", "nsp", "--keys", nsp.Keys, "--icon", nsp.Icon));
+        Assert.Equal(1, missing.ExitCode);
+        Assert.Empty(h.Scripts.ReadLog());
+        using (var document = ReadManifest(h))
+        {
+            var errors = document.RootElement.GetProperty("Errors").EnumerateArray().Select(static error => error.GetString()!).ToArray();
+            Assert.Contains(errors, static error => error.Contains("NSP_CONTENT_NOT_FOUND", StringComparison.Ordinal));
+        }
+
+        h.Temp.CreateFile("work/build/prepare/game/Content/data.bin", "x");
+        var noHashes = await CliRunner.RunAsync(BuildArgs(h, "--nsp", "--from-stage", "nsp", "--keys", nsp.Keys, "--icon", nsp.Icon));
+        Assert.Equal(1, noHashes.ExitCode);
+        Assert.Empty(h.Scripts.ReadLog());
+        using (var document = ReadManifest(h))
+        {
+            var errors = document.RootElement.GetProperty("Errors").EnumerateArray().Select(static error => error.GetString()!).ToArray();
+            Assert.Contains(errors, static error => error.Contains("NSP_CONTENT_INVALID", StringComparison.Ordinal));
+        }
+    }
+
+    [Fact]
+    public async Task Build_Nsp_PreflightMissingIcon_Exits1()
+    {
+        using var h = CreateHarness(withMods: false);
+        var nsp = CreateNspInputs(h, withContent: false);
+
+        var result = await CliRunner.RunAsync(BuildArgs(h, "--nsp", "--no-content", "--keys", nsp.Keys, "--icon", h.Temp.PathOf("nsp/missing-icon.jpg")));
+
+        Assert.Equal(1, result.ExitCode);
+        Assert.Empty(h.Scripts.ReadLog());
+        using var document = ReadManifest(h);
+        var errors = document.RootElement.GetProperty("Errors").EnumerateArray().Select(static error => error.GetString()!).ToArray();
+        Assert.Contains(errors, static error => error.Contains("NSP_ICON_NOT_FOUND", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Build_Nsp_PreflightMissingScript_Exits3()
+    {
+        using var h = CreateHarness(withMods: false);
+        var nsp = CreateNspInputs(h, withContent: false);
+        File.Delete(Path.Combine(h.Scripts.Directory, "stage_nsp.sh"));
+
+        var result = await CliRunner.RunAsync(BuildArgs(h, "--nsp", "--no-content", "--keys", nsp.Keys, "--icon", nsp.Icon));
+
+        Assert.Equal(3, result.ExitCode);
+        Assert.Empty(h.Scripts.ReadLog());
+        using var document = ReadManifest(h);
+        var errors = document.RootElement.GetProperty("Errors").EnumerateArray().Select(static error => error.GetString()!).ToArray();
+        Assert.Contains(errors, static error => error.Contains("STAGE_SCRIPT_NOT_FOUND", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Build_WithNspAndZip_CreatesNspZipAndManifestArtifacts()
+    {
+        using var h = CreateHarness(withMods: false);
+        var nsp = CreateNspInputs(h, withContent: false);
+        h.Scripts.WriteStage("nsp", body: FakeStageScripts.NspBody());
+
+        var result = await CliRunner.RunAsync(BuildArgs(
+            h,
+            "--nsp",
+            "--no-content",
+            "--zip",
+            "--version",
+            "2.0.0-test",
+            "--keys",
+            nsp.Keys,
+            "--icon",
+            nsp.Icon));
+
+        Assert.True(result.ExitCode == 0, result.Output);
+        var nspPath = Path.Combine(h.OutputDir, "StardewMAPI-nx-2.0.0-test.nsp");
+        var zipPath = Path.Combine(h.OutputDir, "StardewMAPI-nx-2.0.0-test-nsp.zip");
+        Assert.True(File.Exists(nspPath));
+        Assert.True(File.Exists(zipPath));
+
+        using (var archive = ZipFile.OpenRead(zipPath))
+        {
+            var names = archive.Entries.Select(static entry => entry.FullName).OrderBy(static name => name, StringComparer.Ordinal).ToArray();
+            Assert.Equal(["StardewMAPI-nx-2.0.0-test.nsp", "nsp-manifest.json"], names);
+            using var entryStream = archive.GetEntry("StardewMAPI-nx-2.0.0-test.nsp")!.Open();
+            using var copy = new MemoryStream();
+            entryStream.CopyTo(copy);
+            Assert.Equal(File.ReadAllBytes(nspPath), copy.ToArray());
+        }
+
+        Assert.Contains("--zip", h.Scripts.Find("package")!.Arguments);
+        var zipBytes = File.ReadAllBytes(zipPath);
+        using var document = ReadManifest(h);
+        var artifacts = document.RootElement.GetProperty("Artifacts").EnumerateArray().ToArray();
+        var zipArtifact = artifacts.Single(static artifact => artifact.GetProperty("Name").GetString() == "nsp-zip");
+        Assert.Equal(Path.GetFullPath(zipPath), zipArtifact.GetProperty("Path").GetString());
+        Assert.Equal(zipBytes.Length, zipArtifact.GetProperty("Bytes").GetInt64());
+        Assert.Equal(Sha256Hex(zipBytes), zipArtifact.GetProperty("Sha256").GetString());
+
+        var nspInfo = document.RootElement.GetProperty("Nsp");
+        Assert.Equal(Path.GetFullPath(zipPath), nspInfo.GetProperty("ZipPath").GetString());
+        Assert.Equal(zipBytes.Length, nspInfo.GetProperty("ZipBytes").GetInt64());
+        Assert.Equal(Sha256Hex(zipBytes), nspInfo.GetProperty("ZipSha256").GetString());
+    }
+
+    [Fact]
+    public async Task Build_DryRun_WithNspDocker_PlansContainerMountsAndTranslatedArgs()
+    {
+        using var h = CreateHarness(withMods: false);
+        var nsp = CreateNspInputs(h);
+
+        var args = new List<string>(BuildArgsCore(h, noContentReaders: true).Where(static argument => argument != "--no-docker"))
+        {
+            "--dry-run",
+            "--docker",
+            "--nsp",
+            "--keys",
+            nsp.Keys,
+            "--icon",
+            nsp.Icon,
+            "--content-dir",
+            nsp.ContentDir,
+            "--version",
+            "1.2.3-test",
+            "--json",
+            "-",
+        };
+        var result = await CliRunner.RunAsync([.. args]);
+
+        Assert.True(result.ExitCode == 0, result.Output);
+        using var document = result.ParseJson();
+        var stages = document.RootElement.GetProperty("Manifest").GetProperty("Stages").EnumerateArray().ToArray();
+        var nspStage = stages.Single(static stage => stage.GetProperty("Name").GetString() == "nsp");
+        Assert.True(nspStage.GetProperty("Docker").GetBoolean());
+        var command = nspStage.GetProperty("Command").EnumerateArray().Select(static argument => argument.GetString()!).ToArray();
+        Assert.Equal("docker", command[0]);
+        Assert.Contains("/bin/bash", command);
+        Assert.Contains("/repo/scripts/stage_nsp.sh", command);
+        Assert.Contains("-e", command);
+        Assert.Contains("STARDEWMAPI_NX_WORKDIR=/workdir", command);
+        Assert.Contains($"{nsp.Keys}:/keys/prod.keys:ro", command);
+        Assert.Contains($"{nsp.Icon}:/nsp-input/icon.jpg:ro", command);
+        Assert.Contains($"{nsp.ContentDir}:/nsp-input/content:ro", command);
+        Assert.Contains($"{h.OutputDir}:/nsp-out", command);
+        Assert.Contains("/workdir", command);
+        Assert.Contains("/keys/prod.keys", command);
+        Assert.Contains("/nsp-input/icon.jpg", command);
+        Assert.Contains("/nsp-input/content", command);
+        Assert.Contains("/nsp-out", command);
+        Assert.Contains("1.2.3-test", command);
+        Assert.DoesNotContain(nsp.Keys, command);
+        Assert.DoesNotContain(nsp.Icon, command);
+        Assert.DoesNotContain(nsp.ContentDir, command);
+        Assert.DoesNotContain(h.OutputDir, command);
+    }
+
+    private static (string Keys, string Icon, string ContentDir) CreateNspInputs(Harness h, bool withContent = true)
+    {
+        var keys = h.Temp.CreateFile("nsp/keys/prod.keys", "header_key = 00\nkey_area_key_application_00 = 00\n");
+        var icon = h.Temp.CreateFile("nsp/icon/icon-256.jpg", "fake-icon");
+        var contentDir = h.Temp.CreateDirectory("nsp/content");
+        if (withContent)
+        {
+            h.Temp.CreateFile("nsp/content/ContentHashes.json", "{}");
+            h.Temp.CreateFile("nsp/content/data.bin", "x");
+        }
+
+        return (keys, icon, contentDir);
     }
 
     private static string[] BuildArgs(Harness h, params string[] extra) => BuildArgsCore(h, noContentReaders: true, extra);

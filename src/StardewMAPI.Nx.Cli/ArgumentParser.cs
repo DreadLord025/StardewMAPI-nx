@@ -64,6 +64,34 @@ internal sealed record CommandOptions
 
     public string? InputsDir { get; init; }
 
+    public bool Nsp { get; init; }
+
+    public string? KeysPath { get; init; }
+
+    public string? ContentDir { get; init; }
+
+    public bool NoContent { get; init; }
+
+    public IReadOnlyList<string> UserContentDirs { get; init; } = [];
+
+    public string? LinkDir { get; init; }
+
+    public string? TitleId { get; init; }
+
+    public string? Title { get; init; }
+
+    public string? Author { get; init; }
+
+    public string? IconPath { get; init; }
+
+    public string? KeyGeneration { get; init; }
+
+    public string? HacbrewpackPath { get; init; }
+
+    public string? HactoolPath { get; init; }
+
+    public bool NoModData { get; init; }
+
     public string? PatcherDll { get; init; }
 
     public string? GamePatcherDll { get; init; }
@@ -118,6 +146,12 @@ internal static class ArgumentParser
             ["switch-smapi-root"] = "switch-smapi-root",
             ["switch-smapi-bin"] = "switch-smapi-bin",
             ["emulator"] = "emulator",
+            ["workdir"] = "workdir",
+            ["keys"] = "keys",
+            ["content-dir"] = "content-dir",
+            ["output"] = "output",
+            ["out-dir"] = "output",
+            ["o"] = "output",
         },
         OutputFlags);
 
@@ -223,6 +257,17 @@ internal static class ArgumentParser
             ["scripts-dir"] = "scripts-dir",
             ["docker-image"] = "docker-image",
             ["inputs-dir"] = "inputs-dir",
+            ["keys"] = "keys",
+            ["content-dir"] = "content-dir",
+            ["user-content"] = "user-content",
+            ["link-dir"] = "link-dir",
+            ["title-id"] = "title-id",
+            ["title"] = "title",
+            ["author"] = "author",
+            ["icon"] = "icon",
+            ["key-generation"] = "key-generation",
+            ["hacbrewpack"] = "hacbrewpack",
+            ["hactool"] = "hactool",
             ["patcher-dll"] = "patcher-dll",
             ["gamepatcher-dll"] = "gamepatcher-dll",
             ["nativestubs-dll"] = "nativestubs-dll",
@@ -236,9 +281,12 @@ internal static class ArgumentParser
             ["zip"] = "zip",
             ["allow-missing-overlay"] = "allow-missing-overlay",
             ["no-content-readers"] = "no-content-readers",
+            ["no-content"] = "no-content",
+            ["no-mod-data"] = "no-mod-data",
             ["no-bake"] = "no-bake",
             ["build-harmony"] = "build-harmony",
             ["fresh"] = "fresh",
+            ["nsp"] = "nsp",
             ["docker"] = "docker",
             ["no-docker"] = "no-docker",
         },
@@ -247,7 +295,45 @@ internal static class ArgumentParser
             ["json"] = "json",
         });
 
-    private static readonly string[] BuildStageNames = ["prepare", "patch", "bake", "aot", "link", "package"];
+    private static readonly OptionSet NspOptions = new(
+        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["output"] = "output",
+            ["out-dir"] = "output",
+            ["o"] = "output",
+            ["workdir"] = "workdir",
+            ["version"] = "version",
+            ["scripts-dir"] = "scripts-dir",
+            ["docker-image"] = "docker-image",
+            ["keys"] = "keys",
+            ["content-dir"] = "content-dir",
+            ["user-content"] = "user-content",
+            ["link-dir"] = "link-dir",
+            ["title-id"] = "title-id",
+            ["title"] = "title",
+            ["author"] = "author",
+            ["icon"] = "icon",
+            ["key-generation"] = "key-generation",
+            ["hacbrewpack"] = "hacbrewpack",
+            ["hactool"] = "hactool",
+        },
+        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["no-color"] = "no-color",
+            ["verbose"] = "verbose",
+            ["dry-run"] = "dry-run",
+            ["zip"] = "zip",
+            ["no-content"] = "no-content",
+            ["no-mod-data"] = "no-mod-data",
+            ["docker"] = "docker",
+            ["no-docker"] = "no-docker",
+        },
+        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["json"] = "json",
+        });
+
+    private static readonly string[] BuildStageNames = ["prepare", "patch", "bake", "aot", "link", "package", "nsp"];
 
     public static Result<CommandOptions> Parse(string[] args)
     {
@@ -288,6 +374,7 @@ internal static class ArgumentParser
             "plugin" or "plugins" => ParsePlugin(rest),
             "plan" => ParsePlanOrBuild(rest, "plan"),
             "build" => ParsePlanOrBuild(rest, "build"),
+            "nsp" => ParseNsp(rest),
             _ => Result<CommandOptions>.Fail($"Unknown command '{args[0]}'. Run 'stardewmapi-nx --help' for usage."),
         };
     }
@@ -660,6 +747,17 @@ internal static class ArgumentParser
         return BuildContextOptions(parsed.GetValueOrThrow(), command);
     }
 
+    private static Result<CommandOptions> ParseNsp(IReadOnlyList<string> tokens)
+    {
+        var parsed = ParseTokens(tokens, NspOptions, allowPositionals: false);
+        if (!parsed.IsSuccess)
+        {
+            return Result<CommandOptions>.Fail(parsed.Error!);
+        }
+
+        return BuildContextOptions(parsed.GetValueOrThrow(), "nsp");
+    }
+
     private static CommandOptions BuildFlagsOnlyOptions(ParsedTokens raw, string command) =>
         new()
         {
@@ -692,6 +790,16 @@ internal static class ArgumentParser
             !TryGetSingle(raw, "scripts-dir", out var scriptsDir, out error) ||
             !TryGetSingle(raw, "docker-image", out var dockerImage, out error) ||
             !TryGetSingle(raw, "inputs-dir", out var inputsDir, out error) ||
+            !TryGetSingle(raw, "keys", out var keys, out error) ||
+            !TryGetSingle(raw, "content-dir", out var contentDir, out error) ||
+            !TryGetSingle(raw, "link-dir", out var linkDir, out error) ||
+            !TryGetSingle(raw, "title-id", out var titleId, out error) ||
+            !TryGetSingle(raw, "title", out var title, out error) ||
+            !TryGetSingle(raw, "author", out var author, out error) ||
+            !TryGetSingle(raw, "icon", out var icon, out error) ||
+            !TryGetSingle(raw, "key-generation", out var keyGeneration, out error) ||
+            !TryGetSingle(raw, "hacbrewpack", out var hacbrewpack, out error) ||
+            !TryGetSingle(raw, "hactool", out var hactool, out error) ||
             !TryGetSingle(raw, "patcher-dll", out var patcherDll, out error) ||
             !TryGetSingle(raw, "gamepatcher-dll", out var gamePatcherDll, out error) ||
             !TryGetSingle(raw, "nativestubs-dll", out var nativeStubsDll, out error) ||
@@ -725,6 +833,16 @@ internal static class ArgumentParser
             ("--scripts-dir", scriptsDir),
             ("--docker-image", dockerImage),
             ("--inputs-dir", inputsDir),
+            ("--keys", keys),
+            ("--content-dir", contentDir),
+            ("--link-dir", linkDir),
+            ("--title-id", titleId),
+            ("--title", title),
+            ("--author", author),
+            ("--icon", icon),
+            ("--key-generation", keyGeneration),
+            ("--hacbrewpack", hacbrewpack),
+            ("--hactool", hactool),
             ("--patcher-dll", patcherDll),
             ("--gamepatcher-dll", gamePatcherDll),
             ("--nativestubs-dll", nativeStubsDll),
@@ -795,6 +913,12 @@ internal static class ArgumentParser
             return Result<CommandOptions>.Fail(modsResult.Error!);
         }
 
+        var userContentResult = GetRepeatedValues(raw, "user-content");
+        if (!userContentResult.IsSuccess)
+        {
+            return Result<CommandOptions>.Fail(userContentResult.Error!);
+        }
+
         return Result<CommandOptions>.Ok(new CommandOptions
         {
             Command = command,
@@ -826,6 +950,20 @@ internal static class ArgumentParser
             DockerMode = useDocker ? "always" : noDocker ? "never" : null,
             DockerImage = dockerImage,
             InputsDir = inputsDir,
+            Nsp = raw.Flags.Contains("nsp"),
+            KeysPath = keys,
+            ContentDir = contentDir,
+            NoContent = raw.Flags.Contains("no-content"),
+            UserContentDirs = userContentResult.GetValueOrThrow(),
+            LinkDir = linkDir,
+            TitleId = titleId,
+            Title = title,
+            Author = author,
+            IconPath = icon,
+            KeyGeneration = keyGeneration,
+            HacbrewpackPath = hacbrewpack,
+            HactoolPath = hactool,
+            NoModData = raw.Flags.Contains("no-mod-data"),
             PatcherDll = patcherDll,
             GamePatcherDll = gamePatcherDll,
             NativeStubsDll = nativeStubsDll,
@@ -861,6 +999,27 @@ internal static class ArgumentParser
         }
 
         return Result<IReadOnlyList<string>>.Ok(mods);
+    }
+
+    private static Result<IReadOnlyList<string>> GetRepeatedValues(ParsedTokens raw, string key)
+    {
+        var values = new List<string>();
+        if (!raw.Values.TryGetValue(key, out var rawValues))
+        {
+            return Result<IReadOnlyList<string>>.Ok(values);
+        }
+
+        foreach (var value in rawValues)
+        {
+            if (string.IsNullOrWhiteSpace(value))
+            {
+                return Result<IReadOnlyList<string>>.Fail($"Option '--{key}' requires a non-empty value.");
+            }
+
+            values.Add(value);
+        }
+
+        return Result<IReadOnlyList<string>>.Ok(values);
     }
 
     private static Result<ParsedTokens> ParseTokens(IReadOnlyList<string> tokens, OptionSet set, bool allowPositionals)
