@@ -184,6 +184,7 @@ internal sealed class FakeRepo
         ("StardewMAPI.Nx.NativeStubs", "stardewmapi-nx-native-stubs.dll"),
         ("StardewMAPI.Nx.Baking", "stardewmapi-nx-baking.dll"),
         ("StardewMAPI.Nx.ContentReaders", "stardewmapi-nx-content-readers.dll"),
+        ("StardewMAPI.Nx.SaveSerialization", "stardewmapi-nx-save-json.dll"),
     ];
 
     public required string Root { get; init; }

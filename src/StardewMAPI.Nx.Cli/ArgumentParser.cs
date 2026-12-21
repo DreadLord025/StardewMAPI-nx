@@ -40,6 +40,12 @@ internal sealed record CommandOptions
 
     public string? ContentReadersCli { get; init; }
 
+    public string? SaveSerializationDll { get; init; }
+
+    public bool JsonSaves { get; init; }
+
+    public string? SaveJsonCli { get; init; }
+
     public string? SmapiDll { get; init; }
 
     public string? SmapiDir { get; init; }
@@ -253,6 +259,8 @@ internal static class ArgumentParser
             ["monogame-dll"] = "monogame-dll",
             ["content-readers"] = "content-readers",
             ["content-readers-cli"] = "content-readers-cli",
+            ["save-serialization"] = "save-serialization",
+            ["save-json-cli"] = "save-json-cli",
             ["smapi-dll"] = "smapi-dll",
             ["smapi-dir"] = "smapi-dir",
             ["version"] = "version",
@@ -285,6 +293,7 @@ internal static class ArgumentParser
             ["zip"] = "zip",
             ["allow-missing-overlay"] = "allow-missing-overlay",
             ["no-content-readers"] = "no-content-readers",
+            ["json-saves"] = "json-saves",
             ["no-content"] = "no-content",
             ["no-mod-data"] = "no-mod-data",
             ["no-bake"] = "no-bake",
@@ -789,6 +798,8 @@ internal static class ArgumentParser
             !TryGetSingle(raw, "monogame-dll", out var monogameDll, out error) ||
             !TryGetSingle(raw, "content-readers", out var contentReaders, out error) ||
             !TryGetSingle(raw, "content-readers-cli", out var contentReadersCli, out error) ||
+            !TryGetSingle(raw, "save-serialization", out var saveSerialization, out error) ||
+            !TryGetSingle(raw, "save-json-cli", out var saveJsonCli, out error) ||
             !TryGetSingle(raw, "smapi-dll", out var smapiDll, out error) ||
             !TryGetSingle(raw, "smapi-dir", out var smapiDir, out error) ||
             !TryGetSingle(raw, "version", out var version, out error) ||
@@ -833,6 +844,8 @@ internal static class ArgumentParser
             ("--monogame-dll", monogameDll),
             ("--content-readers", contentReaders),
             ("--content-readers-cli", contentReadersCli),
+            ("--save-serialization", saveSerialization),
+            ("--save-json-cli", saveJsonCli),
             ("--smapi-dll", smapiDll),
             ("--smapi-dir", smapiDir),
             ("--version", version),
@@ -958,6 +971,9 @@ internal static class ArgumentParser
             ContentReadersDll = contentReaders,
             NoContentReaders = raw.Flags.Contains("no-content-readers"),
             ContentReadersCli = contentReadersCli,
+            SaveSerializationDll = saveSerialization,
+            JsonSaves = raw.Flags.Contains("json-saves"),
+            SaveJsonCli = saveJsonCli,
             SmapiDll = smapiDll,
             SmapiDir = smapiDir,
             NoBake = raw.Flags.Contains("no-bake"),

@@ -66,6 +66,8 @@ public sealed class GuiSettings
 
     public bool GenerateContentReaders { get; set; } = true;
 
+    public bool JsonSaves { get; set; }
+
     public bool Zip { get; set; }
 
     public bool Fresh { get; set; }

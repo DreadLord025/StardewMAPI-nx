@@ -1,4 +1,4 @@
-using System.IO.Compression;
+﻿using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Xunit;
@@ -270,6 +270,170 @@ public sealed class BuildOrchestrationTests
         var contentReaders = document.RootElement.GetProperty("ContentReaders");
         Assert.Equal("skipped", contentReaders.GetProperty("Mode").GetString());
         Assert.Equal("disabled by --no-content-readers", contentReaders.GetProperty("SkipReason").GetString());
+    }
+
+    [Fact]
+    public async Task Build_JsonSaves_AutoGeneratesSaveSerialization_AndForwardsToPatch()
+    {
+        using var h = CreateHarness(withMods: false);
+        var genLog = Path.Combine(h.Temp.Path, "save-json.log");
+        var stub = WriteSaveJsonStub(h, genLog);
+
+        var result = await CliRunner.RunAsync(BuildArgs(h, "--json-saves", "--save-json-cli", stub));
+
+        Assert.Equal(0, result.ExitCode);
+        var genArgs = ParseAngleArguments(File.ReadAllLines(genLog).Single());
+        var saveDir = Path.Combine(h.Workdir, "build", "save-serialization");
+        Assert.Equal(
+            [
+                "generate",
+                "--game",
+                Path.Combine(h.Game, "Stardew Valley.dll"),
+                "--ref-dir",
+                h.Game,
+                "--out",
+                saveDir,
+                "--tfm",
+                "net9.0",
+            ],
+            genArgs.ToArray());
+
+        var generatedDll = Path.Combine(saveDir, "SaveSerialization.dll");
+        Assert.True(File.Exists(generatedDll));
+        var patch = h.Scripts.Find("patch")!;
+        Assert.Contains("--json-saves", patch.Arguments);
+        Assert.Equal(generatedDll, ArgAfter(patch.Arguments, "--save-serialization"));
+
+        using var document = ReadManifest(h);
+        var saveSerialization = document.RootElement.GetProperty("SaveSerialization");
+        Assert.Equal("generated", saveSerialization.GetProperty("Mode").GetString());
+        Assert.Equal(generatedDll, saveSerialization.GetProperty("Path").GetString());
+        Assert.Equal(Path.Combine(h.Game, "Stardew Valley.dll"), saveSerialization.GetProperty("GameAssembly").GetString());
+        Assert.Equal(Sha256Hex(File.ReadAllBytes(generatedDll)), saveSerialization.GetProperty("Sha256").GetString());
+        Assert.Equal(new FileInfo(generatedDll).Length, saveSerialization.GetProperty("Bytes").GetInt64());
+        Assert.True(File.Exists(Path.Combine(h.Workdir, "logs", "save-serialization.log")));
+    }
+
+    [Fact]
+    public async Task Build_JsonSaves_WithMods_PassesModsDirToGenerator()
+    {
+        using var h = CreateHarness(withMods: true);
+        var genLog = Path.Combine(h.Temp.Path, "save-json-mod.log");
+        var stub = WriteSaveJsonStub(h, genLog);
+
+        var result = await CliRunner.RunAsync(BuildArgs(h, "--json-saves", "--save-json-cli", stub));
+
+        Assert.Equal(0, result.ExitCode);
+        var genArgs = ParseAngleArguments(File.ReadAllLines(genLog).Single());
+        var modsIndex = genArgs.ToList().IndexOf("--mods-dir");
+        Assert.True(modsIndex >= 0);
+        Assert.Equal(h.ModsRoot, genArgs[modsIndex + 1]);
+        using var document = ReadManifest(h);
+        var saveSerialization = document.RootElement.GetProperty("SaveSerialization");
+        Assert.Equal("generated", saveSerialization.GetProperty("Mode").GetString());
+        Assert.Equal([h.ModsRoot], saveSerialization.GetProperty("ModsDirs").EnumerateArray().Select(static e => e.GetString()!).ToArray());
+    }
+
+    [Fact]
+    public async Task Build_ExplicitSaveSerialization_IsForwardedWithoutGeneration()
+    {
+        using var h = CreateHarness(withMods: false);
+        var dll = h.Temp.CreateFile("tools/SaveSerialization.dll", "explicit-save-serialization");
+
+        var result = await CliRunner.RunAsync(BuildArgs(h, "--save-serialization", dll));
+
+        Assert.Equal(0, result.ExitCode);
+        var patch = h.Scripts.Find("patch")!;
+        Assert.Contains("--json-saves", patch.Arguments);
+        Assert.Equal(dll, ArgAfter(patch.Arguments, "--save-serialization"));
+        Assert.False(File.Exists(Path.Combine(h.Workdir, "logs", "save-serialization.log")));
+        using var document = ReadManifest(h);
+        var saveSerialization = document.RootElement.GetProperty("SaveSerialization");
+        Assert.Equal("explicit", saveSerialization.GetProperty("Mode").GetString());
+        Assert.Equal(dll, saveSerialization.GetProperty("Path").GetString());
+        Assert.Equal(Sha256Hex(File.ReadAllBytes(dll)), saveSerialization.GetProperty("Sha256").GetString());
+    }
+
+    [Fact]
+    public async Task Build_JsonSaves_GenerationFailure_StopsBeforeStages()
+    {
+        using var h = CreateHarness(withMods: false);
+        var stub = h.Temp.CreateFile(
+            "tools/save-json-fail.sh",
+            "#!/usr/bin/env bash\necho 'generator boom' >&2\nexit 4\n");
+
+        var result = await CliRunner.RunAsync(BuildArgs(h, "--json-saves", "--save-json-cli", stub));
+
+        Assert.Equal(4, result.ExitCode);
+        Assert.Empty(h.Scripts.RunOrder);
+        using var document = ReadManifest(h);
+        Assert.False(document.RootElement.GetProperty("Success").GetBoolean());
+        var saveSerialization = document.RootElement.GetProperty("SaveSerialization");
+        Assert.Equal("generated", saveSerialization.GetProperty("Mode").GetString());
+        Assert.Contains("failed with exit code 4", saveSerialization.GetProperty("Error").GetString(), StringComparison.Ordinal);
+        Assert.All(document.RootElement.GetProperty("Stages").EnumerateArray(), static stage => Assert.Equal("skipped", stage.GetProperty("Status").GetString()));
+    }
+
+    [Fact]
+    public async Task Build_DryRun_WithJsonSaves_PlansGenerationAndPatchArguments()
+    {
+        using var h = CreateHarness(withMods: false);
+        var stub = WriteSaveJsonStub(h, Path.Combine(h.Temp.Path, "dry.log"));
+
+        var human = await CliRunner.RunAsync(BuildArgs(h, "--dry-run", "--json-saves", "--save-json-cli", stub));
+        Assert.Equal(0, human.ExitCode);
+        Assert.False(Directory.Exists(h.Workdir));
+        Assert.Contains("save-serialization", human.StdOut);
+        Assert.Contains("(generated)", human.StdOut);
+        Assert.Contains("--json-saves", human.StdOut);
+
+        var json = await CliRunner.RunAsync(BuildArgs(h, "--dry-run", "--json-saves", "--save-json-cli", stub, "--json", "-"));
+        Assert.Equal(0, json.ExitCode);
+        using var document = json.ParseJson();
+        var manifest = document.RootElement.GetProperty("Manifest");
+        var saveSerialization = manifest.GetProperty("SaveSerialization");
+        Assert.Equal("generated", saveSerialization.GetProperty("Mode").GetString());
+        var command = saveSerialization.GetProperty("Command").EnumerateArray().Select(static e => e.GetString()).ToArray();
+        Assert.Contains("generate", command);
+        Assert.Contains("--out", command);
+        Assert.Contains("--game", command);
+        var patch = manifest.GetProperty("Stages").EnumerateArray().Single(static stage => stage.GetProperty("Name").GetString() == "patch");
+        var patchCommand = patch.GetProperty("Command").EnumerateArray().Select(static e => e.GetString()).ToArray();
+        Assert.Contains("--json-saves", patchCommand);
+        Assert.Contains("--save-serialization", patchCommand);
+    }
+
+    [Fact]
+    public async Task Build_WithoutJsonSaves_SkipsSaveSerializationAndPassesNoFlag()
+    {
+        using var h = CreateHarness(withMods: false);
+
+        var result = await CliRunner.RunAsync(BuildArgs(h));
+
+        Assert.Equal(0, result.ExitCode);
+        var patch = h.Scripts.Find("patch")!;
+        Assert.DoesNotContain("--json-saves", patch.Arguments);
+        Assert.DoesNotContain("--save-serialization", patch.Arguments);
+        using var document = ReadManifest(h);
+        var saveSerialization = document.RootElement.GetProperty("SaveSerialization");
+        Assert.Equal("skipped", saveSerialization.GetProperty("Mode").GetString());
+    }
+
+    private static string WriteSaveJsonStub(Harness h, string logPath)
+    {
+        var script = h.Temp.CreateFile(
+            "tools/save-json-stub.sh",
+            ("#!/usr/bin/env bash\n"
+             + "set -euo pipefail\n"
+             + "{ printf 'sj.args='; for arg in \"$@\"; do printf '<%s>' \"$arg\"; done; printf '\\n'; } >> '" + FakeStageScripts.ToBashPath(logPath) + "'\n"
+             + "args=(\"$@\")\n"
+             + "out=\"\"\n"
+             + "for ((i=0; i<${#args[@]}; i++)); do\n"
+             + "  if [[ \"${args[$i]}\" == \"--out\" ]]; then out=\"${args[$((i+1))]}\"; fi\n"
+             + "done\n"
+             + "mkdir -p \"$out\"\n"
+             + "printf 'fake-save-serialization' > \"$out/SaveSerialization.dll\"\n"));
+        return script;
     }
 
     [Fact]

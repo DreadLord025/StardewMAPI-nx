@@ -38,6 +38,8 @@ public sealed record PreflightRequest
 
     public bool GenerateContentReaders { get; init; } = true;
 
+    public bool JsonSaves { get; init; }
+
     public string FromStage { get; init; } = string.Empty;
 
     public string ContentRoot { get; init; } = string.Empty;
@@ -60,6 +62,7 @@ public sealed record PreflightRequest
             Docker = settings.Docker,
             Zip = settings.Zip,
             GenerateContentReaders = settings.GenerateContentReaders,
+            JsonSaves = settings.JsonSaves,
             FromStage = settings.FromStage.Trim(),
             ContentRoot = settings.ContentRoot.Trim(),
         };
@@ -116,6 +119,7 @@ public static class PreflightChecker
         ("NativeStubs", "StardewMAPI.Nx.NativeStubs", "stardewmapi-nx-native-stubs.dll"),
         ("Baking", "StardewMAPI.Nx.Baking", "stardewmapi-nx-baking.dll"),
         ("ContentReaders", "StardewMAPI.Nx.ContentReaders", "stardewmapi-nx-content-readers.dll"),
+        ("SaveJson", "StardewMAPI.Nx.SaveSerialization", "stardewmapi-nx-save-json.dll"),
     ];
 
     public static PreflightReport Check(PreflightRequest request, ISystemProbe probe, string? environmentRepoRoot = null)
@@ -141,7 +145,7 @@ public static class PreflightChecker
         checks.Add(CheckContentRoot(cliAvailable, capabilities, request.ContentRoot));
 
         checks.Add(CheckDocker(request, probe));
-        checks.Add(CheckBuildTools(repoRoot, request.GenerateContentReaders, earlyStagesRun, fromStage, probe));
+        checks.Add(CheckBuildTools(repoRoot, request.GenerateContentReaders, request.JsonSaves, earlyStagesRun, fromStage, probe));
         checks.Add(CheckCompatMonogame(repoRoot, probe));
         checks.Add(CheckSmapi(repoRoot, modsRequested, earlyStagesRun, fromStage, probe));
         checks.Add(CheckGame(request, prepareRuns, fromStage, probe));
@@ -338,9 +342,9 @@ public static class PreflightChecker
         return new PreflightCheck("docker", title, CheckStatus.Ok, $"{dockerVersion}; image '{image}' present ({shortId}).");
     }
 
-    private static PreflightCheck CheckBuildTools(string? repoRoot, bool contentReadersEnabled, bool earlyStagesRun, string fromStage, ISystemProbe probe)
+    private static PreflightCheck CheckBuildTools(string? repoRoot, bool contentReadersEnabled, bool jsonSavesEnabled, bool earlyStagesRun, string fromStage, ISystemProbe probe)
     {
-        const string title = "Build tool CLIs (gamepatcher / patcher / nativestubs / baking / content-readers)";
+        const string title = "Build tool CLIs (gamepatcher / patcher / nativestubs / baking / content-readers / save-json)";
         if (repoRoot is null)
         {
             return new PreflightCheck("tools", title, CheckStatus.Skipped, "Repository root not found; build tools were not checked.");
@@ -356,6 +360,11 @@ public static class PreflightChecker
         foreach (var (name, projectDir, dllName) in BuildTools)
         {
             if (name == "ContentReaders" && !contentReadersEnabled)
+            {
+                continue;
+            }
+
+            if (name == "SaveJson" && !jsonSavesEnabled)
             {
                 continue;
             }

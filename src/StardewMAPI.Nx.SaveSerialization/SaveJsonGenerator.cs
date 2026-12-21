@@ -182,6 +182,15 @@ internal sealed class Scanner
         AssemblyDefinition asm;
         try { asm = AssemblyDefinition.ReadAssembly(path, new ReaderParameters { AssemblyResolver = resolver, ReadingMode = ReadingMode.Deferred, InMemory = true }); }
         catch (Exception ex) when (ex is BadImageFormatException or IOException) { return; }
+
+        // First loaded wins: the game assembly is loaded before mods / reference-dir copies, so a mod-bundled copy
+        // of a game or framework assembly cannot shadow the real one (or inject duplicate types).
+        if (_assemblies.ContainsKey(asm.Name.Name))
+        {
+            asm.Dispose();
+            return;
+        }
+
         _assemblies[asm.Name.Name] = asm;
         foreach (TypeDefinition type in asm.MainModule.GetTypes())
         {
@@ -1972,8 +1981,14 @@ internal static class ProjectBuilder
         candidates.AddRange(options.ModAssemblyPaths);
         foreach (string rdir in options.ReferenceDirectories)
         {
-            if (!string.IsNullOrWhiteSpace(rdir) && Directory.Exists(rdir)) candidates.AddRange(Directory.GetFiles(rdir, "*.dll"));
+            if (!string.IsNullOrWhiteSpace(rdir) && Directory.Exists(rdir))
+            {
+                // Game installs contain native DLLs (api-ms-win-*, vcruntime*, ...) that are not managed
+                // references; skip anything Cecil cannot read as an assembly (also avoids MSB3246 warnings).
+                candidates.AddRange(Directory.GetFiles(rdir, "*.dll").Where(IsManagedAssembly));
+            }
         }
+
         foreach (string path in candidates)
         {
             if (string.IsNullOrWhiteSpace(path)) continue;
@@ -1989,5 +2004,18 @@ internal static class ProjectBuilder
 
         sb.Append("  </ItemGroup>\n</Project>\n");
         return sb.ToString();
+    }
+
+    private static bool IsManagedAssembly(string path)
+    {
+        try
+        {
+            using AssemblyDefinition? assembly = AssemblyDefinition.ReadAssembly(path, new ReaderParameters { ReadingMode = ReadingMode.Deferred, InMemory = true, ReadSymbols = false });
+            return assembly is not null;
+        }
+        catch (Exception ex) when (ex is BadImageFormatException or IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException)
+        {
+            return false;
+        }
     }
 }

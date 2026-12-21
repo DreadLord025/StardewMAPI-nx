@@ -37,6 +37,8 @@ internal static class HelpText
           --monogame-dll <path>        MonoGame.Framework.dll compatibility build (default: native/monogame-compat/out/MonoGame.Framework.dll)
           --content-readers <path>     Explicit ContentReaders.dll (default: generated via the ContentReaders CLI)
           --no-content-readers         Do not generate or pass ContentReaders.dll to stage_patch.sh
+          --json-saves                 Generate SaveSerialization.dll and pass --json-saves to stage_patch.sh (fast typed-JSON main save)
+          --save-serialization <dll>   Explicit SaveSerialization.dll for --json-saves (disables generation)
           --smapi-dll <path>           No-JIT StardewModdingAPI.dll for stage_bake.sh (or --smapi-dir <dir>)
           --no-bake                    Skip stage_bake.sh even when mods are present
           --fresh                      Re-run stage_prepare.sh with --clean
@@ -352,6 +354,12 @@ internal static class HelpText
         `stardewmapi-nx-content-readers generate --game-dir <game> --monogame-dll <compat> --output ... --compile`
         unless --content-readers <dll> is given or --no-content-readers is passed.
 
+        With --json-saves, SaveSerialization.dll is generated before the patch stage with
+        `stardewmapi-nx-save-json generate --game <prepare>/game/managed/Stardew Valley.dll
+        --ref-dir <same> --mods-dir <prepare>/mods --out <workdir>/build/save-serialization --tfm net9.0`
+        (or taken from --save-serialization <dll>) and stage_patch.sh receives --json-saves
+        --save-serialization <dll>; the DLL is copied into patch/game/managed for AOT.
+
         Each stage logs to <workdir>/logs/<stage>.log; execution stops at the first failure
         (showing the log tail) and the stage exit code is propagated. A summary with stage
         durations, logs and key artifact SHA-256 hashes is written to <output>/build-manifest.json
@@ -381,6 +389,11 @@ internal static class HelpText
           --content-readers <path>      Explicit ContentReaders.dll (disables auto generation)
           --no-content-readers          Skip ContentReaders generation and the stage_patch --content-readers argument
           --content-readers-cli <path>  Override stardewmapi-nx-content-readers.dll (or .sh/executable stub)
+          --json-saves                  Generate SaveSerialization.dll and enable the GamePatcher json-saves pass: the main
+                                        save file is written/read as SJ01 + zlib typed JSON (SaveGameInfo stays XML; legacy
+                                        plain-XML and zlib-XML saves still load). Mutually exclusive with compress-saves-zlib.
+          --save-serialization <dll>    Explicit prebuilt SaveSerialization.dll for --json-saves (disables generation)
+          --save-json-cli <path>        Override stardewmapi-nx-save-json.dll (or .sh/executable stub)
           --smapi-dll <path>            No-JIT StardewModdingAPI.dll for stage_bake.sh
           --smapi-dir <dir>             Directory with the no-JIT StardewModdingAPI.dll (default: repo external/Switch-Smapi build)
           --build-harmony               Forward --build-harmony to stage_bake.sh

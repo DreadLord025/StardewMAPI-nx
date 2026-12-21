@@ -50,11 +50,15 @@
 #      with SaveJsonCodec.Write (SJ01 magic + zlib-compressed typed JSON) and
 #      SaveGame.TryReadSaveFile reads it with SaveJsonCodec.Deserialize (which
 #      still falls back to the vanilla XML reader for plain-XML and zlib-XML
-#      saves); SaveGameInfo stays plain XML. Needs SaveSerialization.dll
-#      (--save-serialization PATH, built by stardewmapi-nx-save-json from the
-#      patched game assembly plus baked mod assemblies) which is copied into
-#      <patch>/game/managed/SaveSerialization.dll so the AOT stage compiles
-#      it. Off by default until a hardware save+reload round-trip passes;
+#      saves); SaveGameInfo stays plain XML. Needs SaveSerialization.dll,
+#      which is copied into <patch>/game/managed/SaveSerialization.dll so the
+#      AOT stage compiles it. Pass --save-serialization PATH (or set
+#      STARDEWMAPI_NX_SAVE_SERIALIZATION) to use a prebuilt DLL, or omit it to
+#      auto-generate one with the host-built stardewmapi-nx-save-json CLI
+#      (found via STARDEWMAPI_NX_SAVE_JSON_CLI or src/StardewMAPI.Nx.SaveSerialization/Cli/bin)
+#      from <prepare>/game/managed/Stardew Valley.dll + every mod DLL under
+#      <prepare>/mods into <build>/save-serialization/SaveSerialization.dll.
+#      Off by default until a hardware save+reload round-trip passes;
 #      recorded as jsonSaves in patch.json.
 #
 #   2e. Optional diagnostic save/load phase timing (--save-timing): enables the
@@ -166,14 +170,20 @@ Options:
                         SaveJsonCodec.Write/Deserialize in SaveSerialization.dll,
                         legacy plain-XML and zlib-XML saves still load;
                         SaveGameInfo stays plain XML). Mutually exclusive with
-                        --zlib-saves; requires --save-serialization PATH.
-                        Off by default until a hardware save+reload round-trip
-                        passes; recorded as jsonSaves in patch.json.
+                        --zlib-saves. When --save-serialization is omitted the
+                        generator CLI stardewmapi-nx-save-json is run on
+                        <prepare>/game/managed/Stardew Valley.dll + the mods
+                        under <prepare>/mods into <build>/save-serialization/
+                        SaveSerialization.dll. Off by default until a hardware
+                        save+reload round-trip passes; recorded as jsonSaves
+                        in patch.json.
   --save-serialization PATH
-                        SaveSerialization.dll built by stardewmapi-nx-save-json
-                        (generated typed-JSON save serializer); copied into
-                        <patch>/game/managed/SaveSerialization.dll for the AOT
-                        stage (default: $STARDEWMAPI_NX_SAVE_SERIALIZATION)
+                        Use this prebuilt SaveSerialization.dll (generated typed
+                        -JSON save serializer from stardewmapi-nx-save-json);
+                        copied into <patch>/game/managed/SaveSerialization.dll
+                        for the AOT stage (default:
+                        $STARDEWMAPI_NX_SAVE_SERIALIZATION; when unset with
+                        --json-saves the DLL is generated automatically)
   --save-timing         Enable the diagnostic GamePatcher save-timing pass:
                         adds StardewMAPI.Nx.Diagnostics.SaveTiming.Mark(string)
                         calls that print 'save-timing: <label> t=<ms>ms' to
@@ -199,8 +209,11 @@ Environment:
   STARDEWMAPI_NX_MONOGAME_DLL     Optional MonoGame.Framework.dll to swap in
   STARDEWMAPI_NX_CONTENT_READERS  Optional ContentReaders.dll to wire in
   STARDEWMAPI_NX_SAVE_SERIALIZATION
-                                  Optional SaveSerialization.dll to wire in
-                                  (with --json-saves)
+                                  Optional prebuilt SaveSerialization.dll to
+                                  wire in (with --json-saves)
+  STARDEWMAPI_NX_SAVE_JSON_CLI    Optional path to stardewmapi-nx-save-json
+                                  (dll/exe/sh) used to auto-generate
+                                  SaveSerialization.dll
   STARDEWMAPI_NX_NATIVESTUBS_POLICY
                                   Optional native-stubs policy JSON file
   DOTNET                          dotnet executable to use (.NET 11 runtime for
@@ -231,6 +244,8 @@ CONTENT_ROOT_SET=0
 ZLIB_SAVES=0
 JSON_SAVES=0
 SAVE_SERIALIZATION=""
+SAVE_JSON_GENERATE=0
+SAVE_SERIALIZATION_OUT_DIR=""
 SAVE_TIMING=0
 NATIVESTUBS_POLICY=""
 DOTNET_BIN="${DOTNET:-dotnet}"
@@ -354,9 +369,13 @@ if [[ -n "$SAVE_SERIALIZATION" ]]; then
     require_file "$SAVE_SERIALIZATION" "SaveSerialization.dll requested but file not found"
 fi
 if (( JSON_SAVES )); then
-    [[ -n "$SAVE_SERIALIZATION" ]] || die "--json-saves requires --save-serialization PATH (SaveSerialization.dll built by stardewmapi-nx-save-json)"
     if (( ZLIB_SAVES )); then
         die "--json-saves and --zlib-saves are mutually exclusive (the SJ01 JSON container is already zlib-compressed)"
+    fi
+    if [[ -z "$SAVE_SERIALIZATION" ]]; then
+        SAVE_JSON_GENERATE=1
+        SAVE_SERIALIZATION_OUT_DIR="$(stage_dir_for "$WORKDIR" save-serialization)"
+        SAVE_SERIALIZATION="$SAVE_SERIALIZATION_OUT_DIR/SaveSerialization.dll"
     fi
 fi
 
@@ -516,6 +535,47 @@ find_nativestubs_dll() {
     return 1
 }
 
+find_save_json_cli() {
+    if [[ -n "${STARDEWMAPI_NX_SAVE_JSON_CLI:-}" ]]; then
+        abspath "$STARDEWMAPI_NX_SAVE_JSON_CLI"
+        return 0
+    fi
+
+    local cli_dir="$STARDEWMAPI_NX_REPO_ROOT/src/StardewMAPI.Nx.SaveSerialization/Cli"
+    local candidates=(
+        "$cli_dir/bin/Release/net11.0/stardewmapi-nx-save-json.dll"
+        "$cli_dir/bin/Release/net11.0/publish/stardewmapi-nx-save-json.dll"
+        "$(toolchain_dir_for "$WORKDIR")/save-json/stardewmapi-nx-save-json.dll"
+    )
+    local candidate
+    for candidate in "${candidates[@]}"; do
+        if [[ -f "$candidate" ]]; then
+            abspath "$candidate"
+            return 0
+        fi
+    done
+
+    shopt -s nullglob
+    local globbed=(
+        "$cli_dir"/bin/Release/*/stardewmapi-nx-save-json.dll
+        "$cli_dir"/bin/Release/*/publish/stardewmapi-nx-save-json.dll
+        "$cli_dir"/bin/Debug/*/stardewmapi-nx-save-json.dll
+        "$cli_dir"/bin/Debug/*/publish/stardewmapi-nx-save-json.dll
+    )
+    shopt -u nullglob
+    if (( ${#globbed[@]} > 0 )); then
+        # Oldest path first; Release globs precede Debug globs.
+        abspath "${globbed[0]}"
+        return 0
+    fi
+
+    if command -v stardewmapi-nx-save-json >/dev/null 2>&1; then
+        command -v stardewmapi-nx-save-json
+        return 0
+    fi
+    return 1
+}
+
 log "Work directory: $WORKDIR"
 log "Prepare stage: $PREPARE_DIR"
 log "Patch stage: $OUTPUT_DIR"
@@ -659,6 +719,35 @@ elif [[ -n "$MONOGAME_DLL" ]]; then
     native_stubs_policy_source="generated-mgruntime"
 fi
 
+save_json_cli=""
+save_json_generate_cmd=()
+save_json_generate_error=""
+if (( SAVE_JSON_GENERATE )); then
+    if save_json_cli="$(find_save_json_cli)"; then
+        case "$save_json_cli" in
+            *.dll) save_json_cli_cmd=("$DOTNET_BIN" "$save_json_cli") ;;
+            *.sh) save_json_cli_cmd=(bash "$save_json_cli") ;;
+            *) save_json_cli_cmd=("$save_json_cli") ;;
+        esac
+        save_json_generate_cmd=("${save_json_cli_cmd[@]}" generate
+            --game "$PREPARE_DIR/game/managed/Stardew Valley.dll"
+            --ref-dir "$PREPARE_DIR/game/managed"
+            --out "$SAVE_SERIALIZATION_OUT_DIR"
+            --tfm net9.0)
+        if [[ -d "$PREPARE_DIR/mods" ]]; then
+            save_json_generate_cmd+=(--mods-dir "$PREPARE_DIR/mods")
+        fi
+        if [[ ! -f "$PREPARE_DIR/game/managed/Stardew Valley.dll" ]]; then
+            save_json_generate_error="prepared game assembly not found: $PREPARE_DIR/game/managed/Stardew Valley.dll"
+        fi
+    else
+        save_json_generate_error="stardewmapi-nx-save-json CLI not found (build it with: dotnet build src/StardewMAPI.Nx.SaveSerialization/Cli -c Release, or pass --save-serialization PATH / STARDEWMAPI_NX_SAVE_JSON_CLI)"
+    fi
+    if [[ -n "$save_json_generate_error" ]] && (( ! DRY_RUN )); then
+        die "--json-saves cannot generate SaveSerialization.dll: $save_json_generate_error"
+    fi
+fi
+
 if (( DRY_RUN )); then
     log "dry-run: would execute game patcher:"
     printf '  %q' "${gamepatcher_cmd[@]}"; printf '\n'
@@ -678,6 +767,14 @@ if (( DRY_RUN )); then
     fi
     if (( JSON_SAVES )); then
         log "dry-run: would enable GamePatcher json-saves pass (--json-saves)"
+        if (( SAVE_JSON_GENERATE )); then
+            if [[ -n "$save_json_generate_error" ]]; then
+                warn "dry-run: --json-saves would fail: $save_json_generate_error"
+            else
+                log "dry-run: would generate SaveSerialization.dll:"
+                printf '  %q' "${save_json_generate_cmd[@]}"; printf '\n'
+            fi
+        fi
         log "dry-run: would copy SaveSerialization.dll <- $SAVE_SERIALIZATION into game/managed"
     fi
     if (( SAVE_TIMING )); then
@@ -704,6 +801,28 @@ rm -rf "$PATCHED_MANAGED" "$GAMEPATCHER_RAW" "$GAMEPATCHER_REPORT" "$GAMEPATCHER
     "$GENERATED_NATIVE_STUBS_POLICY" \
     "$OUTPUT_DIR/patch.log" "$SUMMARY_PATH"
 mkdir -p "$OUTPUT_DIR"
+
+# --- 0. Optional SaveSerialization.dll generation (--json-saves) ------------
+save_serialization_generated=0
+if (( SAVE_JSON_GENERATE )); then
+    [[ -z "$save_json_generate_error" ]] || die "--json-saves cannot generate SaveSerialization.dll: $save_json_generate_error"
+    mkdir -p "$SAVE_SERIALIZATION_OUT_DIR"
+    SAVE_JSON_GEN_LOG="$SAVE_SERIALIZATION_OUT_DIR/generate.log"
+    log "Generating SaveSerialization.dll with $save_json_cli (log: $SAVE_JSON_GEN_LOG)..."
+    set +e
+    DOTNET_NOLOGO=1 DOTNET_CLI_TELEMETRY_OPTOUT=1 "${save_json_generate_cmd[@]}" 2>&1 | tee "$SAVE_JSON_GEN_LOG"
+    save_json_status="${PIPESTATUS[0]}"
+    set -e
+    if (( save_json_status != 0 )); then
+        error "SaveSerialization generation failed with exit code $save_json_status (log: $SAVE_JSON_GEN_LOG)"
+        exit "$save_json_status"
+    fi
+    if [[ ! -f "$SAVE_SERIALIZATION" ]]; then
+        error "SaveSerialization generator succeeded but did not produce $SAVE_SERIALIZATION (log: $SAVE_JSON_GEN_LOG)"
+        exit 1
+    fi
+    save_serialization_generated=1
+fi
 
 # --- 1. Offline game IL patching -------------------------------------------
 log "Running offline game patcher CLI..."
@@ -831,8 +950,12 @@ if [[ -n "$SAVE_SERIALIZATION" ]]; then
     save_serialization_sha="$(sha256 "$PATCHED_MANAGED/SaveSerialization.dll")"
     save_serialization_bytes="$(file_size "$PATCHED_MANAGED/SaveSerialization.dll")"
     save_serialization_source="$SAVE_SERIALIZATION"
-    save_serialization_mode="installed"
-    log "Installed SaveSerialization.dll <- $SAVE_SERIALIZATION ($save_serialization_bytes bytes, sha256 $save_serialization_sha)"
+    if (( save_serialization_generated )); then
+        save_serialization_mode="generated"
+    else
+        save_serialization_mode="installed"
+    fi
+    log "Installed SaveSerialization.dll <- $SAVE_SERIALIZATION ($save_serialization_bytes bytes, sha256 $save_serialization_sha, mode: $save_serialization_mode)"
 fi
 
 managed_dll_count="$(find "$PATCHED_MANAGED" -maxdepth 1 -type f -name '*.dll' | wc -l | tr -d ' ')"
@@ -1080,7 +1203,7 @@ log "Writing $SUMMARY_PATH"
     printf '    "When --content-root is set, GamePatcher runs the nsp-content-root pass: GameRunner..ctor uses the chosen root when STARDEWMAPI_NX_CONTENT_ROOT is set (NSP RomFS Content) and keeps \\"Content\\" otherwise (NRO/SD layout); LocalizedContentManager.GetContentRoot() returns /switch/StardewMAPI-nx/Content (SD mirror of ContentHashes.json).",\n'
     printf '    "When --zlib-saves is set, GamePatcher runs the compress-saves-zlib pass: StardewValley.SaveGame.getSaveEnumerator() writes the main save file as a zlib stream (Ionic.Zlib.ZlibStream.CompressBuffer, first byte 0x78, ~30x smaller) like the official Switch save; SaveGameInfo stays plain XML and SaveGame.TryReadSaveFile auto-detects zlib on load. Off by default until a hardware save+reload round-trip passes.",\n'
     printf '    "The compress-saves-zlib pass (zlibSaves.mode) is opt-in until hardware-verified; enable it with --zlib-saves once a save+reload round-trip on device has passed.",\n'
-    printf '    "When --json-saves is set with --save-serialization, GamePatcher runs the json-saves pass (mutually exclusive with --zlib-saves): SaveGame.getSaveEnumerator() writes the main save as SJ01+zlib typed JSON via SaveJsonCodec.Write, SaveGame.TryReadSaveFile reads it via SaveJsonCodec.Deserialize (plain-XML and zlib-XML saves still load through the XML fallback), SaveGameInfo stays plain XML, and SaveSerialization.dll is copied into the patched managed set for the AOT stage. Off by default until a hardware save+reload round-trip passes.",\n'
+    printf '    "When --json-saves is set, GamePatcher runs the json-saves pass (mutually exclusive with --zlib-saves): SaveGame.getSaveEnumerator() writes the main save as SJ01+zlib typed JSON via SaveJsonCodec.Write, SaveGame.TryReadSaveFile reads it via SaveJsonCodec.Deserialize (plain-XML and zlib-XML saves still load through the XML fallback), SaveGameInfo stays plain XML, and SaveSerialization.dll is copied into the patched managed set for the AOT stage (jsonSaves.saveSerialization.mode generated when stage_patch ran stardewmapi-nx-save-json on the prepared game + mod DLLs, installed when --save-serialization supplied it). Off by default until a hardware save+reload round-trip passes.",\n'
     printf '    "When --save-timing is set, GamePatcher runs the diagnostic save-timing pass: StardewMAPI.Nx.Diagnostics.SaveTiming.Mark(string) calls print save-timing: <label> t=<ms>ms to stdout (launcher.log) at the save/load phase boundaries (save.main.xml.*, save.main.write.*, save.info.xml.*, save.rename.end, load.task.*, load.file.read.*, load.xml.deserialize.*, load.newgame.*, load.farmer.*, load.locations.*, load.done, load.menu.info.*). Diagnostic builds only; off by default.",\n'
     printf '    "The save-timing pass (saveTiming.mode) is a diagnostic aid; enable it with --save-timing for timing builds and leave it off for release builds."\n'
     printf '  ]\n'

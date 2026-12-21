@@ -1,10 +1,21 @@
 ﻿using System.Diagnostics;
 using StardewMAPI.Nx.SaveSerialization;
 
-// stardewmapi-nx-save-json generate --game <Stardew Valley.dll> --out <dir> [--mod <dll> ...] [--no-compile] [--tfm net9.0]
+// stardewmapi-nx-save-json generate --game <Stardew Valley.dll> --out <dir> [--mod <dll> ...] [--mods-dir <dir> ...] [--ref-dir <dir> ...] [--no-compile] [--tfm net9.0]
 if (args.Length == 0 || args[0] is "-h" or "--help")
 {
-    Console.WriteLine("usage: stardewmapi-nx-save-json generate --game <Stardew Valley.dll> --out <dir> [--mod <dll>...] [--tfm <tfm>] [--assembly-name <name>] [--no-compile]");
+    Console.WriteLine("usage: stardewmapi-nx-save-json generate --game <Stardew Valley.dll> --out <dir> [--mods-dir <dir>...] [--mod <dll>...] [--ref-dir <dir>...] [--tfm <tfm>] [--assembly-name <name>] [--no-compile]");
+    Console.WriteLine();
+    Console.WriteLine("  --game <dll>         Stardew Valley.dll to scan (required).");
+    Console.WriteLine("  --out <dir>          Output directory for the generated project and SaveSerialization.dll (required).");
+    Console.WriteLine("  --mods-dir <dir>     SMAPI mods root (repeatable): every *.dll under a folder containing manifest.json is scanned");
+    Console.WriteLine("                       and emitted as a possible save-graph subclass (framework/game copies are skipped).");
+    Console.WriteLine("  --mod <dll>          Explicit mod assembly to scan (repeatable).");
+    Console.WriteLine("  --ref-dir <dir>      Managed reference directory (repeatable; defaults to the --game directory).");
+    Console.WriteLine("  --tfm <tfm>          Target framework of the generated assembly (default net9.0).");
+    Console.WriteLine("  --assembly-name <n>  Generated assembly name (default SaveSerialization).");
+    Console.WriteLine("  --no-compile         Only write the generated sources/csproj; do not run dotnet build.");
+    Console.WriteLine("Output: <out>/SaveSerialization.dll (copied from bin/Release/<tfm>) after a successful build.");
     return args.Length == 0 ? 2 : 0;
 }
 
@@ -16,6 +27,7 @@ if (args[0] != "generate")
 
 string? game = null, output = null, tfm = "net9.0", assemblyName = "SaveSerialization";
 var mods = new List<string>();
+var modsDirs = new List<string>();
 var refDirs = new List<string>();
 bool compile = true;
 for (int i = 1; i < args.Length; i++)
@@ -27,6 +39,7 @@ for (int i = 1; i < args.Length; i++)
         case "--game": game = Next(); break;
         case "--out": output = Next(); break;
         case "--mod": { string? m = Next(); if (m is not null) mods.Add(m); break; }
+        case "--mods-dir": { string? d = Next(); if (d is not null) modsDirs.Add(d); break; }
         case "--tfm": tfm = Next() ?? tfm; break;
         case "--assembly-name": assemblyName = Next() ?? assemblyName; break;
         case "--no-compile": compile = false; break;
@@ -43,6 +56,91 @@ if (string.IsNullOrWhiteSpace(game) || string.IsNullOrWhiteSpace(output))
     return 2;
 }
 
+game = Path.GetFullPath(game);
+output = Path.GetFullPath(output);
+if (refDirs.Count == 0)
+{
+    refDirs.Add(Path.GetDirectoryName(game)!);
+}
+refDirs = refDirs.Where(static d => !string.IsNullOrWhiteSpace(d)).Select(Path.GetFullPath).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+
+// Framework/library file names that mods often bundle but that must never be scanned as mod assemblies (the
+// versions from --ref-dir / the game directory win).
+var skipNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+{
+    "0Harmony.dll", "StardewModdingAPI.dll", "SMAPI.Toolkit.dll", "SMAPI.Toolkit.CoreInterfaces.dll",
+    "Newtonsoft.Json.dll", "Newtonsoft.Json.Bson.dll", "Mono.Cecil.dll", "Mono.Cecil.Pdb.dll", "Mono.Cecil.Mdb.dll",
+    "Mono.Cecil.Rocks.dll", "MonoMod.RuntimeDetour.dll", "MonoMod.Utils.dll", "MonoMod.ILHelpers.dll", "MonoMod.Backports.dll",
+    "SkiaSharp.dll", "BakedMods.dll", "netstandard.dll", "mscorlib.dll", "TMXTile.dll", "Pathoschild.Http.Client.dll",
+    "Markdig.dll", "System.Net.Http.Formatting.dll",
+};
+foreach (string dir in refDirs)
+{
+    if (Directory.Exists(dir))
+    {
+        foreach (string dll in Directory.GetFiles(dir, "*.dll"))
+        {
+            skipNames.Add(Path.GetFileName(dll));
+        }
+    }
+}
+
+var warnings = new List<string>();
+var seenModNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+void AddMod(string path, string source)
+{
+    if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+    {
+        warnings.Add($"Mod assembly not found ({source}): {path}");
+        return;
+    }
+
+    string full = Path.GetFullPath(path);
+    string name = Path.GetFileName(full);
+    if (skipNames.Contains(name) || string.Equals(name, Path.GetFileName(game), StringComparison.OrdinalIgnoreCase))
+    {
+        return;
+    }
+
+    if (!seenModNames.Add(name))
+    {
+        return;
+    }
+
+    mods.Add(full);
+}
+
+foreach (string m in mods.ToArray())
+{
+    AddMod(m, "--mod");
+}
+
+foreach (string modsDir in modsDirs)
+{
+    if (string.IsNullOrWhiteSpace(modsDir))
+    {
+        continue;
+    }
+
+    string root = Path.GetFullPath(modsDir);
+    if (!Directory.Exists(root))
+    {
+        warnings.Add($"Mods directory not found: {root}");
+        continue;
+    }
+
+    // SMAPI mod folders are the directories that contain manifest.json directly; everything under such a folder
+    // (the entry DLL, subfolder libraries, etc.) is a candidate mod assembly.
+    foreach (string manifest in Directory.EnumerateFiles(root, "manifest.json", SearchOption.AllDirectories))
+    {
+        string modDir = Path.GetDirectoryName(manifest)!;
+        foreach (string dll in Directory.EnumerateFiles(modDir, "*.dll", SearchOption.AllDirectories))
+        {
+            AddMod(dll, modsDir);
+        }
+    }
+}
+
 SaveSerializationGenerationResult result = SaveJsonGenerator.Generate(new SaveSerializationGenerationOptions
 {
     GameAssemblyPath = game,
@@ -53,6 +151,7 @@ SaveSerializationGenerationResult result = SaveJsonGenerator.Generate(new SaveSe
     AssemblyName = assemblyName,
 });
 
+foreach (string warning in warnings) Console.WriteLine($"warning: {warning}");
 foreach (string warning in result.Warnings) Console.WriteLine($"warning: {warning}");
 foreach (string error in result.Errors) Console.Error.WriteLine($"error: {error}");
 if (!result.Success)
@@ -60,6 +159,7 @@ if (!result.Success)
     return 1;
 }
 
+Console.WriteLine($"Scanned {mods.Count} mod assembly(ies)");
 Console.WriteLine($"Generated {result.SourcePath} ({result.TypeCount} types, {result.MemberCount} members), {result.ProjectPath}");
 
 if (!compile)
@@ -69,7 +169,7 @@ if (!compile)
 
 var startInfo = new ProcessStartInfo
 {
-    FileName = "dotnet",
+    FileName = Environment.GetEnvironmentVariable("DOTNET") is { Length: > 0 } dotnetEnv ? dotnetEnv : "dotnet",
     RedirectStandardOutput = true,
     RedirectStandardError = true,
     UseShellExecute = false,
@@ -98,6 +198,15 @@ if (process.ExitCode != 0)
     return process.ExitCode;
 }
 
-string dll = Path.Combine(Path.GetDirectoryName(result.ProjectPath)!, "bin", "Release", tfm, assemblyName + ".dll");
-Console.WriteLine($"Built {dll} ({new FileInfo(dll).Length} bytes)");
+string built = Path.Combine(Path.GetDirectoryName(result.ProjectPath)!, "bin", "Release", tfm, assemblyName + ".dll");
+if (!File.Exists(built))
+{
+    Console.Error.WriteLine($"error: dotnet build succeeded but '{built}' was not produced.");
+    return 1;
+}
+
+string finalDll = Path.Combine(output, assemblyName + ".dll");
+File.Copy(built, finalDll, overwrite: true);
+Console.WriteLine($"Output {finalDll}");
+Console.WriteLine($"Built {finalDll} ({new FileInfo(finalDll).Length} bytes)");
 return 0;

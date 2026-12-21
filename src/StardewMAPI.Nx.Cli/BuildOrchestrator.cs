@@ -25,6 +25,22 @@ internal sealed record ContentReadersPlan(
     string[] Command,
     string? Error);
 
+internal sealed record SaveSerializationPlan(
+    string Mode,
+    string? Path,
+    string? SkipReason,
+    string[] Command,
+    string? Error,
+    string? GameAssembly = null,
+    string[]? ModsDirs = null)
+{
+    public string? Log { get; init; }
+
+    public long? Bytes { get; init; }
+
+    public string? Sha256 { get; init; }
+}
+
 internal sealed record OrchestratedStage(
     string Name,
     int Order,
@@ -48,7 +64,8 @@ internal sealed record BuildLayout(
     string AotDir,
     string LinkDir,
     string LogsDir,
-    string ContentReadersDir)
+    string ContentReadersDir,
+    string SaveSerializationDir)
 {
     public static BuildLayout Resolve(string workdir)
     {
@@ -66,7 +83,8 @@ internal sealed record BuildLayout(
             Path.Combine(buildDir, "aot"),
             Path.Combine(buildDir, "link"),
             Path.Combine(root, "logs"),
-            Path.Combine(buildDir, "content-readers"));
+            Path.Combine(buildDir, "content-readers"),
+            Path.Combine(buildDir, "save-serialization"));
     }
 }
 
@@ -102,6 +120,8 @@ internal sealed class BuildExecutionPlan
     public string BashPath { get; init; } = "bash";
 
     public ContentReadersPlan ContentReaders { get; init; } = new("skipped", null, null, [], null);
+
+    public SaveSerializationPlan SaveSerialization { get; set; } = new("skipped", null, null, [], null);
 
     public bool NspRequested { get; init; }
 
@@ -141,6 +161,8 @@ internal static class BuildOrchestrator
     public const string LauncherLogPath = "sdmc:/switch/StardewMAPI-nx/logs/launcher/launcher-%Y%m%d-%H%M%S.log";
 
     private const string GeneratedContentReadersFileName = "ContentReaders.dll";
+
+    private const string GeneratedSaveSerializationFileName = "SaveSerialization.dll";
 
     private const int TailLineCount = 40;
 
@@ -329,6 +351,67 @@ internal static class BuildOrchestrator
 
         var contentReadersPath = contentReaders.Mode == "skipped" ? null : contentReaders.Path;
 
+        // SaveSerialization.dll (--json-saves): explicit DLL, generated via the SaveSerialization CLI, or disabled.
+        var saveSerialization = new SaveSerializationPlan("skipped", null, null, [], null);
+        var explicitSaveSerialization = ResolveOptionalFile(options.SaveSerializationDll, "STARDEWMAPI_NX_SAVE_SERIALIZATION");
+        var jsonSavesRequested = options.JsonSaves || explicitSaveSerialization is not null;
+        if (!jsonSavesRequested)
+        {
+            saveSerialization = new SaveSerializationPlan("skipped", null, "not requested (pass --json-saves)", [], null);
+        }
+        else if (patchSkip is not null)
+        {
+            saveSerialization = new SaveSerializationPlan("skipped", null, "patch stage skipped", [], null);
+        }
+        else if (explicitSaveSerialization is not null)
+        {
+            if (validate && !File.Exists(explicitSaveSerialization))
+            {
+                AddError(
+                    "SAVE_SERIALIZATION_NOT_FOUND",
+                    $"SaveSerialization.dll not found at '{explicitSaveSerialization}' (from --save-serialization/STARDEWMAPI_NX_SAVE_SERIALIZATION).",
+                    3);
+            }
+
+            saveSerialization = new SaveSerializationPlan("explicit", explicitSaveSerialization, null, [], null);
+        }
+        else
+        {
+            var saveJsonCli = tools.SaveJsonCli;
+            var (saveGameAssembly, saveModsDir) = ResolveSaveSerializationInputs(layout, gameDir, modsRoots);
+            if (saveGameAssembly is null)
+            {
+                if (validate)
+                {
+                    AddError(
+                        "GAME_DIR_REQUIRED",
+                        "JSON save serializer generation (--json-saves) requires --game-dir <dir> or an existing prepare stage (prepare/game/managed/Stardew Valley.dll); pass --game-dir, --save-serialization <dll>, or drop --json-saves.",
+                        1);
+                }
+            }
+            else if (validate && !saveJsonCli.IsAvailable)
+            {
+                AddError("SAVE_JSON_CLI_NOT_FOUND", saveJsonCli.MissingMessage(), 3);
+            }
+            else
+            {
+                var outputDll = Path.Combine(layout.SaveSerializationDir, GeneratedSaveSerializationFileName);
+                var command = saveJsonCli.Path is null
+                    ? []
+                    : BuildSaveSerializationCommand(bashPath, saveJsonCli.Path, saveGameAssembly, saveModsDir, layout.SaveSerializationDir);
+                saveSerialization = new SaveSerializationPlan(
+                    "generated",
+                    outputDll,
+                    null,
+                    command,
+                    null,
+                    saveGameAssembly,
+                    saveModsDir is null ? [] : [saveModsDir]);
+            }
+        }
+
+        var saveSerializationPath = saveSerialization.Mode == "skipped" ? null : saveSerialization.Path;
+
         // Stage arguments, environment and per-stage tool preflight.
         var prepareArgs = new List<string>();
         if (gameDir is not null)
@@ -417,6 +500,11 @@ internal static class BuildOrchestrator
         if (contentReadersPath is not null)
         {
             patchArgs.AddRange(["--content-readers", contentReadersPath]);
+        }
+
+        if (saveSerializationPath is not null)
+        {
+            patchArgs.AddRange(["--json-saves", "--save-serialization", saveSerializationPath]);
         }
 
         if (monogameDll is null)
@@ -685,6 +773,7 @@ internal static class BuildOrchestrator
             InputsDir = inputsDir,
             BashPath = bashPath,
             ContentReaders = contentReaders,
+            SaveSerialization = saveSerialization,
             NspRequested = nspRequested,
             NspKeysPath = nspBuild?.KeysPath,
             NspContentDir = nspBuild is { NoContent: false } ? nspBuild.ContentDir : null,
@@ -831,6 +920,71 @@ internal static class BuildOrchestrator
             };
         }
 
+        // Optional preparatory step: generate SaveSerialization.dll before the patch stage (--json-saves).
+        if (state.SaveSerialization.Mode == "generated" && state.SaveSerialization.Command.Length > 0)
+        {
+            var saveSerializationLog = Path.Combine(state.Layout.LogsDir, "save-serialization.log");
+            if (!quiet)
+            {
+                ui.Info($"SaveSerialization: generating {state.SaveSerialization.Path} (log: {saveSerializationLog})");
+            }
+
+            var run = await RunLoggedAsync(
+                state.SaveSerialization.Command,
+                new Dictionary<string, string>(StringComparer.Ordinal),
+                state.RepoRoot ?? state.Layout.Workdir,
+                saveSerializationLog,
+                ct).ConfigureAwait(false);
+            if (!run.Started || run.ExitCode != 0)
+            {
+                var message = run.Started
+                    ? $"SaveSerialization generation failed with exit code {run.ExitCode} (log: {saveSerializationLog})."
+                    : $"Failed to start SaveSerialization generation: {run.Error}";
+                state.SaveSerialization = state.SaveSerialization with { Error = message, Log = saveSerializationLog };
+                ui.Error(message);
+                if (!quiet)
+                {
+                    PrintTail(ui, run.Tail);
+                }
+
+                exitCodeResult = run.Started ? run.ExitCode : 3;
+                stageDtos.AddRange(state.Stages.Select(static stage => ToStageDto(stage, status: "skipped", skipReason: stage.SkipReason ?? "not run: save-serialization generation failed")));
+                var failedManifest = ToManifest(state, plan, success: false, dryRun: false, stages: [.. stageDtos], contentReaders: contentReadersDto, artifacts: CollectArtifacts(state, plan, outputDir)) with
+                {
+                    Errors = [message],
+                    StartedAt = overallStart.ToString("O"),
+                    FinishedAt = DateTimeOffset.UtcNow.ToString("O"),
+                    DurationMs = overallStopwatch.ElapsedMilliseconds,
+                };
+                await TryWriteManifestAsync(outputDir, failedManifest, ct).ConfigureAwait(false);
+                return (failedManifest, exitCodeResult);
+            }
+
+            var generatedSaveDll = state.SaveSerialization.Path;
+            if (generatedSaveDll is null || !File.Exists(generatedSaveDll))
+            {
+                var message = $"SaveSerialization generation exited 0 but '{generatedSaveDll}' was not produced (log: {saveSerializationLog}).";
+                state.SaveSerialization = state.SaveSerialization with { Error = message, Log = saveSerializationLog };
+                ui.Error(message);
+                var failedManifest = ToManifest(state, plan, success: false, dryRun: false, stages: state.Stages.Select(static stage => ToStageDto(stage, status: "skipped", skipReason: stage.SkipReason ?? "not run: save-serialization assembly missing")).ToArray(), contentReaders: contentReadersDto, artifacts: CollectArtifacts(state, plan, outputDir)) with
+                {
+                    Errors = [message],
+                    StartedAt = overallStart.ToString("O"),
+                    FinishedAt = DateTimeOffset.UtcNow.ToString("O"),
+                    DurationMs = overallStopwatch.ElapsedMilliseconds,
+                };
+                await TryWriteManifestAsync(outputDir, failedManifest, ct).ConfigureAwait(false);
+                return (failedManifest, 1);
+            }
+
+            state.SaveSerialization = state.SaveSerialization with
+            {
+                Log = saveSerializationLog,
+                Bytes = new FileInfo(generatedSaveDll).Length,
+                Sha256 = ComputeSha256(generatedSaveDll),
+            };
+        }
+
         var workingDirectory = state.RepoRoot is not null && Directory.Exists(state.RepoRoot)
             ? state.RepoRoot
             : Environment.CurrentDirectory;
@@ -951,7 +1105,7 @@ internal static class BuildOrchestrator
         return (manifest, exitCodeResult);
     }
 
-    private static void RequirePatchTools((ToolRef GamePatcherDll, ToolRef PatcherDll, ToolRef NativeStubsDll, ToolRef BakingDll, ToolRef ContentReadersCli) tools, Action<string, string, int> addError)
+    private static void RequirePatchTools((ToolRef GamePatcherDll, ToolRef PatcherDll, ToolRef NativeStubsDll, ToolRef BakingDll, ToolRef ContentReadersCli, ToolRef SaveJsonCli) tools, Action<string, string, int> addError)
     {
         if (!tools.GamePatcherDll.IsAvailable)
         {
@@ -997,13 +1151,14 @@ internal static class BuildOrchestrator
         }
     }
 
-    private static (ToolRef GamePatcherDll, ToolRef PatcherDll, ToolRef NativeStubsDll, ToolRef BakingDll, ToolRef ContentReadersCli) ResolveTools(CommandOptions options, string? repoRoot)
+    private static (ToolRef GamePatcherDll, ToolRef PatcherDll, ToolRef NativeStubsDll, ToolRef BakingDll, ToolRef ContentReadersCli, ToolRef SaveJsonCli) ResolveTools(CommandOptions options, string? repoRoot)
     {
         const string gamePatcherHint = "Build it with: dotnet build src/StardewMAPI.Nx.GamePatcher/Cli/StardewMAPI.Nx.GamePatcher.Cli.csproj -c Release (or dotnet build StardewMAPI-nx.sln -c Release).";
         const string patcherHint = "Build it with: dotnet build src/StardewMAPI.Nx.Patcher/Cli/StardewMAPI.Nx.Patcher.Cli.csproj -c Release (or dotnet build StardewMAPI-nx.sln -c Release).";
         const string nativeStubsHint = "Build it with: dotnet build src/StardewMAPI.Nx.NativeStubs/Cli/StardewMAPI.Nx.NativeStubs.Cli.csproj -c Release (or dotnet build StardewMAPI-nx.sln -c Release).";
         const string bakingHint = "Build it with: dotnet build src/StardewMAPI.Nx.Baking/Cli/StardewMAPI.Nx.Baking.Cli.csproj -c Release (or dotnet build StardewMAPI-nx.sln -c Release).";
         const string contentReadersHint = "Build it with: dotnet build src/StardewMAPI.Nx.ContentReaders/Cli/StardewMAPI.Nx.ContentReaders.Cli.csproj -c Release (or dotnet build StardewMAPI-nx.sln -c Release).";
+        const string saveJsonHint = "Build it with: dotnet build src/StardewMAPI.Nx.SaveSerialization/Cli/stardewmapi-nx-save-json.csproj -c Release (or dotnet build StardewMAPI-nx.sln -c Release).";
 
         var gamePatcher = ResolveTool(
             options.GamePatcherDll,
@@ -1040,7 +1195,14 @@ internal static class BuildOrchestrator
             FindBuiltCli(repoRoot, "src/StardewMAPI.Nx.ContentReaders/Cli/bin", "stardewmapi-nx-content-readers.dll"),
             "stardewmapi-nx-content-readers CLI",
             contentReadersHint);
-        return (gamePatcher, patcher, nativeStubs, baking, contentReadersCli);
+        var saveJsonCli = ResolveTool(
+            options.SaveJsonCli,
+            "--save-json-cli",
+            "STARDEWMAPI_NX_SAVE_JSON_CLI",
+            FindBuiltCli(repoRoot, "src/StardewMAPI.Nx.SaveSerialization/Cli/bin", "stardewmapi-nx-save-json.dll"),
+            "stardewmapi-nx-save-json CLI",
+            saveJsonHint);
+        return (gamePatcher, patcher, nativeStubs, baking, contentReadersCli, saveJsonCli);
     }
 
     private static ToolRef ResolveTool(string? optionValue, string optionName, string envName, string? discovered, string displayName, string hint)
@@ -1369,6 +1531,38 @@ internal static class BuildOrchestrator
         return argument;
     }
 
+    private static BuildSaveSerializationDto ToSaveSerializationDto(SaveSerializationPlan plan, string? error)
+    {
+        string? sha256 = plan.Sha256;
+        long? bytes = plan.Bytes;
+        if (sha256 is null && plan.Mode != "skipped" && !string.IsNullOrWhiteSpace(plan.Path) && File.Exists(plan.Path))
+        {
+            try
+            {
+                bytes = new FileInfo(plan.Path).Length;
+                sha256 = ComputeSha256(plan.Path);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
+            {
+                // Hashing is best effort; the manifest still records the path.
+            }
+        }
+
+        return new BuildSaveSerializationDto
+        {
+            Mode = plan.Mode,
+            Path = plan.Mode == "skipped" ? null : plan.Path,
+            SkipReason = plan.SkipReason,
+            Sha256 = sha256,
+            Bytes = bytes,
+            Command = plan.Command,
+            Log = plan.Log,
+            Error = error ?? plan.Error,
+            GameAssembly = plan.GameAssembly,
+            ModsDirs = plan.ModsDirs ?? [],
+        };
+    }
+
     private static BuildContentReadersDto ToContentReadersDto(ContentReadersPlan plan, string? error)
     {
         string? sha256 = null;
@@ -1423,7 +1617,8 @@ internal static class BuildOrchestrator
         bool dryRun,
         BuildStageResultDto[] stages,
         BuildContentReadersDto contentReaders,
-        IReadOnlyList<BuildArtifactDto> artifacts)
+        IReadOnlyList<BuildArtifactDto> artifacts,
+        BuildSaveSerializationDto? saveSerialization = null)
     {
         // Fill command lines now that the plan state is complete.
         var filledStages = new BuildStageResultDto[stages.Length];
@@ -1492,6 +1687,7 @@ internal static class BuildOrchestrator
             Warnings = [.. warnings],
             Errors = [],
             ContentReaders = contentReaders,
+            SaveSerialization = saveSerialization ?? ToSaveSerializationDto(state.SaveSerialization, null),
             Nsp = nsp,
             Stages = filledStages,
             Artifacts = [.. artifacts],
@@ -1607,6 +1803,82 @@ internal static class BuildOrchestrator
         }
 
         return [cli, .. generate];
+    }
+
+    private static string[] BuildSaveSerializationCommand(string bashPath, string cli, string gameAssembly, string? modsDir, string outputDir)
+    {
+        var generate = new List<string>
+        {
+            "generate",
+            "--game",
+            gameAssembly,
+            "--ref-dir",
+            Path.GetDirectoryName(gameAssembly) ?? ".",
+            "--out",
+            outputDir,
+            "--tfm",
+            "net9.0",
+        };
+        if (!string.IsNullOrWhiteSpace(modsDir))
+        {
+            generate.AddRange(["--mods-dir", modsDir]);
+        }
+
+        if (cli.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
+        {
+            var dotnet = Environment.GetEnvironmentVariable("DOTNET");
+            if (string.IsNullOrWhiteSpace(dotnet))
+            {
+                dotnet = "dotnet";
+            }
+
+            return [dotnet, cli, .. generate];
+        }
+
+        if (cli.EndsWith(".sh", StringComparison.OrdinalIgnoreCase))
+        {
+            return [bashPath, cli, .. generate];
+        }
+
+        return [cli, .. generate];
+    }
+
+    private static (string? GameAssembly, string? ModsDir) ResolveSaveSerializationInputs(BuildLayout layout, string? gameDir, string[] modsRoots)
+    {
+        string? gameAssembly = null;
+        string preparedGame = Path.Combine(layout.PrepareDir, "game", "managed", "Stardew Valley.dll");
+        if (File.Exists(preparedGame))
+        {
+            gameAssembly = preparedGame;
+        }
+        else if (!string.IsNullOrWhiteSpace(gameDir))
+        {
+            string candidate = Path.Combine(gameDir, "Stardew Valley.dll");
+            if (File.Exists(candidate))
+            {
+                gameAssembly = candidate;
+            }
+        }
+
+        string? modsDir = null;
+        string preparedMods = Path.Combine(layout.PrepareDir, "mods");
+        if (Directory.Exists(preparedMods) && Directory.EnumerateFiles(preparedMods, "manifest.json", SearchOption.AllDirectories).Any())
+        {
+            modsDir = preparedMods;
+        }
+        else
+        {
+            foreach (string root in modsRoots)
+            {
+                if (!string.IsNullOrWhiteSpace(root) && Directory.Exists(root))
+                {
+                    modsDir = root;
+                    break;
+                }
+            }
+        }
+
+        return (gameAssembly, modsDir);
     }
 
     /// <summary>

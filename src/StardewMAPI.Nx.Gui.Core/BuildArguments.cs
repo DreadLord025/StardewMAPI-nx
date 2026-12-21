@@ -35,6 +35,8 @@ public sealed record BuildRequest
 
     public bool GenerateContentReaders { get; init; } = true;
 
+    public bool JsonSaves { get; init; }
+
     public bool Zip { get; init; }
 
     public bool Fresh { get; init; }
@@ -69,6 +71,7 @@ public sealed record BuildRequest
             ModAot = settings.ModAot,
             BakeMods = settings.BakeMods,
             GenerateContentReaders = settings.GenerateContentReaders,
+            JsonSaves = settings.JsonSaves,
             Zip = settings.Zip,
             Fresh = settings.Fresh,
             FromStage = settings.FromStage.Trim(),
@@ -226,6 +229,18 @@ public static class BuildArguments
         if (!request.GenerateContentReaders)
         {
             args.Add("--no-content-readers");
+        }
+
+        if (request.JsonSaves)
+        {
+            if (capabilities.SupportsJsonSaves)
+            {
+                args.Add("--json-saves");
+            }
+            else
+            {
+                errors.Add("Fast JSON saves (--json-saves) are not supported by the current CLI. Update/rebuild the CLI or uncheck 'Fast JSON saves'.");
+            }
         }
 
         if (hasMods)
