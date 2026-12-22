@@ -114,9 +114,9 @@ dotnet run --project src/StardewMAPI.Nx.Cli -- build \
 Наши улучшения фундамента среды выполнения Mono опубликованы в виде форков, сохраняющих историю upstream и атрибуцию:
 
 - [`DreadLord025/mono-nx`](https://github.com/DreadLord025/mono-nx) — форк [exelix11/mono-nx](https://github.com/exelix11/mono-nx), единственная ветка `master` @ `31c37ea`; релизы `sdk-release-v9023` (.NET 9.0.23 Release + LLVM) и `sdk-release-net10` (.NET 10 LTS, проверен на hello).
-- [`DreadLord025/dotnet_runtime`](https://github.com/DreadLord025/dotnet_runtime) — форк [exelix11/dotnet_runtime](https://github.com/exelix11/dotnet_runtime), ветка по умолчанию `libnx` @ `a6657d4639` (upstream + `FORK_NOTES.md`), `libnx-v9.0.23` @ `4ccf7cb0d`, `libnx-net10` @ `3d5179750`.
+- [`DreadLord025/dotnet_runtime`](https://github.com/DreadLord025/dotnet_runtime) — форк [exelix11/dotnet_runtime](https://github.com/exelix11/dotnet_runtime), ветка по умолчанию `libnx` @ `4c1e33df9f` (upstream + `FORK_NOTES.md`), `libnx-v9.0.23` @ `4ccf7cb0d`, `libnx-net10` @ `3d5179750`.
 
-Форк `mono-nx` содержит constrained-heap split, небуферизованные файловые логи с датами, шаблоны `file_io_redirect`, исправления INI, сборку `Debug|Release` и `patches/runtime/`; `dotnet_runtime` документирует исправления рантайма и содержит проверенную ветку .NET 9.0.23 и порт .NET 10 LTS.
+Форк `mono-nx` содержит constrained-heap split, небуферизованные файловые логи с датами, шаблоны `file_io_redirect`, исправления INI, сборку `Debug|Release` и `patches/runtime/`; `dotnet_runtime` имеет README форка + `FORK_NOTES.md` и содержит проверенную ветку .NET 9.0.23 и порт .NET 10 LTS.
 
 Спасибо **exelix11** (mono-nx, порт libnx для dotnet_runtime), **JohnUzoka** (terrabuilder-nx), **pixelomer**, **zxkzxx**, **dotnet/Mono**, **MonoGame**, **devkitPro/libnx**, **SDL2/FAudio**, **Mesa/NVK**, **hacBrewPack** и всем контрибьюторам Stardew Valley, SMAPI, Harmony и homebrew. Полные благодарности и ссылки на upstream: [`docs/FORKS.md`](docs/FORKS.md); лицензии сторонних компонентов: [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 

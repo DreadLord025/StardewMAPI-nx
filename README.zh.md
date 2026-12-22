@@ -114,9 +114,9 @@ dotnet run --project src/StardewMAPI.Nx.Cli -- build \
 我们对 Mono 运行时基础的改进以保留上游历史与署名的分支形式发布：
 
 - [`DreadLord025/mono-nx`](https://github.com/DreadLord025/mono-nx) —— [exelix11/mono-nx](https://github.com/exelix11/mono-nx) 的分支，唯一分支 `master` @ `31c37ea`；发布 `sdk-release-v9023`（.NET 9.0.23 Release + LLVM）与 `sdk-release-net10`（.NET 10 LTS，仅 hello 验证）。
-- [`DreadLord025/dotnet_runtime`](https://github.com/DreadLord025/dotnet_runtime) —— [exelix11/dotnet_runtime](https://github.com/exelix11/dotnet_runtime) 的分支，默认分支 `libnx` @ `a6657d4639`（上游 + `FORK_NOTES.md`）、`libnx-v9.0.23` @ `4ccf7cb0d`、`libnx-net10` @ `3d5179750`。
+- [`DreadLord025/dotnet_runtime`](https://github.com/DreadLord025/dotnet_runtime) —— [exelix11/dotnet_runtime](https://github.com/exelix11/dotnet_runtime) 的分支，默认分支 `libnx` @ `4c1e33df9f`（上游 + `FORK_NOTES.md`）、`libnx-v9.0.23` @ `4ccf7cb0d`、`libnx-net10` @ `3d5179750`。
 
-`mono-nx` 分支包含受限堆拆分、无缓冲/带日期的文件日志、`file_io_redirect` 模板、INI 修复、`Debug|Release` 构建以及 `patches/runtime/`；`dotnet_runtime` 记录了运行时修复，并提供经过验证的 .NET 9.0.23 分支与 .NET 10 LTS 移植。
+`mono-nx` 分支包含受限堆拆分、无缓冲/带日期的文件日志、`file_io_redirect` 模板、INI 修复、`Debug|Release` 构建以及 `patches/runtime/`；`dotnet_runtime` 提供 fork README + `FORK_NOTES.md`，并包含经过验证的 .NET 9.0.23 分支与 .NET 10 LTS 移植。
 
 感谢 **exelix11**（mono-nx、dotnet_runtime 的 libnx 移植）、**JohnUzoka**（terrabuilder-nx）、**pixelomer**、**zxkzxx**、**dotnet/Mono**、**MonoGame**、**devkitPro/libnx**、**SDL2/FAudio**、**Mesa/NVK**、**hacBrewPack**，以及所有 Stardew Valley、SMAPI、Harmony 与自制程序贡献者。完整致谢与上游链接：[`docs/FORKS.md`](docs/FORKS.md)；第三方许可证：[`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。
 

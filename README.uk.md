@@ -114,9 +114,9 @@ dotnet run --project src/StardewMAPI.Nx.Cli -- build \
 Наші покращення фундаменту середовища виконання Mono опубліковано як форки, що зберігають історію upstream і авторство:
 
 - [`DreadLord025/mono-nx`](https://github.com/DreadLord025/mono-nx) — форк [exelix11/mono-nx](https://github.com/exelix11/mono-nx), єдина гілка `master` @ `31c37ea`; релізи `sdk-release-v9023` (.NET 9.0.23 Release + LLVM) і `sdk-release-net10` (.NET 10 LTS, перевірено на hello).
-- [`DreadLord025/dotnet_runtime`](https://github.com/DreadLord025/dotnet_runtime) — форк [exelix11/dotnet_runtime](https://github.com/exelix11/dotnet_runtime), типова гілка `libnx` @ `a6657d4639` (upstream + `FORK_NOTES.md`), `libnx-v9.0.23` @ `4ccf7cb0d`, `libnx-net10` @ `3d5179750`.
+- [`DreadLord025/dotnet_runtime`](https://github.com/DreadLord025/dotnet_runtime) — форк [exelix11/dotnet_runtime](https://github.com/exelix11/dotnet_runtime), типова гілка `libnx` @ `4c1e33df9f` (upstream + `FORK_NOTES.md`), `libnx-v9.0.23` @ `4ccf7cb0d`, `libnx-net10` @ `3d5179750`.
 
-Форк `mono-nx` містить розщеплення обмеженої купи, небуферизовані/датовані файлові логи, шаблони `file_io_redirect`, виправлення INI, збирання `Debug|Release` і `patches/runtime/`; `dotnet_runtime` документує виправлення середовища виконання й містить перевірену гілку .NET 9.0.23 та порт .NET 10 LTS.
+Форк `mono-nx` містить розщеплення обмеженої купи, небуферизовані/датовані файлові логи, шаблони `file_io_redirect`, виправлення INI, збирання `Debug|Release` і `patches/runtime/`; `dotnet_runtime` має README форку + `FORK_NOTES.md` і містить перевірену гілку .NET 9.0.23 та порт .NET 10 LTS.
 
 Дякуємо **exelix11** (mono-nx, порт dotnet_runtime libnx), **JohnUzoka** (terrabuilder-nx), **pixelomer**, **zxkzxx**, **dotnet/Mono**, **MonoGame**, **devkitPro/libnx**, **SDL2/FAudio**, **Mesa/NVK**, **hacBrewPack** та всім контриб'юторам Stardew Valley, SMAPI, Harmony і homebrew. Повні подяки й посилання на upstream: [`docs/FORKS.md`](docs/FORKS.md); ліцензії сторонніх компонентів: [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 

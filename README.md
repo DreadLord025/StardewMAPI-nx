@@ -114,9 +114,9 @@ dotnet run --project src/StardewMAPI.Nx.Cli -- build \
 Our improvements to the Mono runtime foundation are published as forks that keep upstream history and credit:
 
 - [`DreadLord025/mono-nx`](https://github.com/DreadLord025/mono-nx) — fork of [exelix11/mono-nx](https://github.com/exelix11/mono-nx), single branch `master` @ `31c37ea`; releases `sdk-release-v9023` (.NET 9.0.23 Release + LLVM) and `sdk-release-net10` (.NET 10 LTS, hello-validated).
-- [`DreadLord025/dotnet_runtime`](https://github.com/DreadLord025/dotnet_runtime) — fork of [exelix11/dotnet_runtime](https://github.com/exelix11/dotnet_runtime), default `libnx` @ `a6657d4639` (upstream + `FORK_NOTES.md`), `libnx-v9.0.23` @ `4ccf7cb0d`, `libnx-net10` @ `3d5179750`.
+- [`DreadLord025/dotnet_runtime`](https://github.com/DreadLord025/dotnet_runtime) — fork of [exelix11/dotnet_runtime](https://github.com/exelix11/dotnet_runtime), default `libnx` @ `4c1e33df9f` (upstream + `FORK_NOTES.md`), `libnx-v9.0.23` @ `4ccf7cb0d`, `libnx-net10` @ `3d5179750`.
 
-The `mono-nx` fork carries the constrained-heap split, unbuffered/dated file logs, `file_io_redirect` templates, INI fixes, the `Debug|Release` build and `patches/runtime/`; `dotnet_runtime` documents the runtime fixes and ships the validated .NET 9.0.23 branch plus the .NET 10 LTS port.
+The `mono-nx` fork carries the constrained-heap split, unbuffered/dated file logs, `file_io_redirect` templates, INI fixes, the `Debug|Release` build and `patches/runtime/`; `dotnet_runtime` has a fork README + `FORK_NOTES.md` and ships the validated .NET 9.0.23 branch plus the .NET 10 LTS port.
 
 Thanks to **exelix11** (mono-nx, dotnet_runtime libnx port), **JohnUzoka** (terrabuilder-nx), **pixelomer**, **zxkzxx**, **dotnet/Mono**, **MonoGame**, **devkitPro/libnx**, **SDL2/FAudio**, **Mesa/NVK**, **hacBrewPack**, and all Stardew Valley, SMAPI, Harmony and homebrew contributors. Full credits and upstream links: [`docs/FORKS.md`](docs/FORKS.md); third-party licenses: [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 
