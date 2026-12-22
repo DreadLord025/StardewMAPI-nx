@@ -1,5 +1,11 @@
 # mono-nx Release SDK (v9.0.23 + runtime fixes + LLVM AOT) — build, artifacts and validation
 
+> **Update 2026-12-23:** this `.NET 9` v9.0.23 Release SDK is now the **legacy opt-in** release
+> (`build_release_sdk_image.sh --release v9023`; image `stardewmapi-nx-toolchain:20260219-rel3-sdk-v9023`).
+> The repository default is the **.NET 10 LTS** `sdk-release-net10` SDK (image
+> `stardewmapi-nx-toolchain:20260219-rel3-sdk-net10`, see `docs/research/dotnet10-status.md`).
+> Everything below documents the v9.0.23 build/validation as performed in December 2026.
+
 **Date:** 2026-12-21
 **Scope:** deliver the Release mono-nx SDK foundation upgrade requested after `mono-nx-deep-dive.md`: rebase the
 `libnx` dotnet_runtime port onto upstream **v9.0.23** servicing (0 conflicts predicted), absorb the terrabuilder-nx

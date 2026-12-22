@@ -63,7 +63,7 @@ extracted from the PC game (`Assets/chicken.ico`, also the window/exe icon via
     Mono generic-instance dedup). `Optimized` passes `--aot-mode optimized` to the CLI, which
     runs `stage_aot.sh --llvm --aot-dedup`: the AOT stage takes much longer and produces
     smaller, faster code. Needs a CLI that advertises `--aot-mode` and an LLVM-enabled AOT
-    toolchain; the default Release SDK toolchain image (`…-sdk-v9023`) bundles LLVM 19.
+    toolchain; the default .NET 10 LTS Release SDK toolchain image (`…-sdk-net10`) bundles LLVM 19.
   - **Fast JSON saves** (`--json-saves`): **on by default** (persisted afterwards). Generates
     `SaveSerialization.dll` before patch and switches the main save to the typed `SJ01` + zlib
     JSON format (legacy XML/zlib saves still load, `SaveGameInfo` stays XML).
@@ -95,7 +95,7 @@ extracted from the PC game (`Assets/chicken.ico`, also the window/exe icon via
   gone), and no "Bake mods" checkbox (`--no-bake` is gone; mods are baked whenever a Mods
   folder is set). Disabled fields are skipped for SD-package builds.
 - **Advanced**: `--inputs-dir`, `--docker-image` (default hint
-  `stardewmapi-nx-toolchain:20260219-rel3-sdk-v9023`), CLI DLL override, repo root override.
+  `stardewmapi-nx-toolchain:20260219-rel3-sdk-net10`), CLI DLL override, repo root override.
 - **Preflight (Doctor)** — read-only, no heavy operations: repo root + stage scripts (a bad
   repo override warns and names the auto-detected repo), .NET 11 runtime, CLI DLL + capability
   detection via `build --help` (NSP, keys, title/icon, content-root, json-saves, aot-mode,
@@ -139,8 +139,9 @@ extracted from the PC game (`Assets/chicken.ico`, also the window/exe icon via
   (`<work folder>\logs`), **Copy output path**.
 - **Settings**: saved automatically on close (and after preflight/theme edits) to
   `%APPDATA%\StardewMAPI-nx\gui-settings.json` (form values only, never key contents). Older
-  saved defaults are migrated on load: the old base image tag becomes the current Release SDK
-  default, the old default version `0.1.0` becomes `1.00`, and removed fields (`author`,
+  saved defaults are migrated on load: the old base image tag and the old `.NET 9`
+  `…-sdk-v9023` default become the current `.NET 10 LTS` Release SDK default, the old default
+  version `0.1.0` becomes `1.00`, and removed fields (`author`,
   `bakeMods`, `zip`, `fromStage`) are ignored and dropped on the next save; missing or null
   fields fall back to defaults (JSON saves on, Theme System, Mod AOT Full). The window clamps
   itself to the desktop work area so it fits 1080p at 125–150 % scaling; all controls have

@@ -50,7 +50,7 @@ internal static class DoctorCommand
 
     private static readonly string[] ToolchainImages =
     [
-        "stardewmapi-nx-toolchain:20260219-rel3-sdk-v9023",
+        BuildOrchestrator.DefaultDockerImage,
         "devkitpro/devkita64:latest",
     ];
 
@@ -338,7 +338,7 @@ internal static class DoctorCommand
             Title,
             "warn",
             summary,
-            "bash scripts/docker/build_release_sdk_image.sh (base: docker build --platform linux/amd64 -f scripts/docker/Containerfile.toolchain -t stardewmapi-nx-toolchain:20260219-rel3 scripts/docker; then Containerfile.release-sdk overlays the Release mono-nx SDK v9.0.23)");
+            "bash scripts/docker/build_release_sdk_image.sh (base: docker build --platform linux/amd64 -f scripts/docker/Containerfile.toolchain -t stardewmapi-nx-toolchain:20260219-rel3 scripts/docker; then Containerfile.release-sdk-net10 overlays the .NET 10 LTS Release mono-nx SDK; legacy .NET 9: --release v9023)");
     }
 
     private static bool IsImageMissing(ProcessResult result)
@@ -553,7 +553,7 @@ internal static class DoctorCommand
             missing.Add("npdmtool");
         }
 
-        var hint = $"Rebuild the toolchain image (docker build --platform linux/amd64 -f scripts/docker/Containerfile.toolchain -t {BuildOrchestrator.DefaultDockerImage} scripts/docker) or install devkitPro (elf2nso/npdmtool) on PATH.";
+        var hint = $"Build the toolchain image (bash scripts/docker/build_release_sdk_image.sh; target {BuildOrchestrator.DefaultDockerImage}) or install devkitPro (elf2nso/npdmtool) on PATH.";
         if (dockerImagePresent == true)
         {
             return Make(

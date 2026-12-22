@@ -1,37 +1,42 @@
 #!/usr/bin/env bash
 # build_release_sdk_image.sh - build the default StardewMAPI-nx toolchain image
-# with the Release mono-nx SDK (v9.0.23 + runtime fixes + LLVM 19 AOT).
+# with the .NET 10 LTS Release mono-nx SDK (v10.0.16 + runtime fixes + LLVM 19 AOT).
 #
-# The image is built by scripts/docker/Containerfile.release-sdk: it derives from
-# the base image stardewmapi-nx-toolchain:20260219-rel3 (devkitA64 20260219 +
-# .NET SDK 11.0.101/9.0.102 + hacbrewpack, scripts/docker/Containerfile.toolchain)
-# and replaces /opt/mono-nx-sdk with the Release SDK zip, verified by SHA-256.
+# The default image is built by scripts/docker/Containerfile.release-sdk-net10:
+# it derives from the base image stardewmapi-nx-toolchain:20260219-rel3
+# (devkitA64 20260219 + .NET SDK 11.0.101/9.0.102 + hacbrewpack,
+# scripts/docker/Containerfile.toolchain) and replaces /opt/mono-nx-sdk with the
+# Release SDK tarball, verified by SHA-256.
 #
-# SDK zip resolution order:
+# SDK archive resolution order:
 #   1. --sdk-zip PATH
 #   2. $MONO_NX_SDK_RELEASE_ZIP
-#   3. <repo>/../mono-nx-sdk-release/mono-nx-sdk-linux-x64-release.zip (default local copy)
+#   3. <repo>/../mono-nx-sdk-release/<archive> (default local copy)
 #   4. download from --sdk-url / $STARDEWMAPI_NX_MONO_NX_SDK_URL / the pinned URL
-#      (DreadLord025/mono-nx release "sdk-release-v9023") into --download-dir
+#      (DreadLord025/mono-nx release "sdk-release-net10" by default, or
+#      "sdk-release-v9023" with --release v9023) into --download-dir
 # The SHA-256 is always verified against --sha256 / $STARDEWMAPI_NX_MONO_NX_SDK_SHA256
 # (default: STARDEWMAPI_NX_MONO_NX_SDK_SHA256_DEFAULT from scripts/common.sh).
 #
 # Usage:
 #   scripts/docker/build_release_sdk_image.sh [options]
 # Options:
-#   --release NAME        SDK release to install: v9023 (default, .NET 9.0.23 Release SDK)
-#                         or net10 (.NET 10 LTS v10.0.16 Release SDK, tar.gz;
-#                         builds stardewmapi-nx-toolchain:20260219-rel3-sdk-net10)
-#   --sdk-zip PATH        Local mono-nx SDK archive (v9023 zip or net10 tar.gz;
+#   --release NAME        SDK release to install: net10 (default, .NET 10 LTS
+#                         v10.0.16 Release SDK, tar.gz; builds
+#                         stardewmapi-nx-toolchain:20260219-rel3-sdk-net10)
+#                         or v9023 (legacy .NET 9.0.23 Release SDK zip;
+#                         builds stardewmapi-nx-toolchain:20260219-rel3-sdk-v9023)
+#   --sdk-zip PATH        Local mono-nx SDK archive (net10 tar.gz or v9023 zip;
 #                         for --release net10 the file name may be anything)
-#   --sdk-url URL         Download URL when no local zip is found
-#   --sha256 HEX          Expected zip SHA-256 (default: pinned Release SDK hash)
+#   --sdk-url URL         Download URL when no local archive is found
+#   --sha256 HEX          Expected archive SHA-256 (default: pinned Release SDK hash)
 #   --image TAG           Target image tag (default: $STARDEWMAPI_NX_TOOLCHAIN_IMAGE
-#                         or, for --release v9023, ST.*_TOOLCHAIN_IMAGE_DEFAULT =
-#                         :20260219-rel3-sdk-v9023; for --release net10
-#                         ST.*_TOOLCHAIN_NET10_IMAGE_DEFAULT = :20260219-rel3-sdk-net10)
+#                         or ST.*_TOOLCHAIN_IMAGE_DEFAULT =
+#                         :20260219-rel3-sdk-net10; for --release v9023
+#                         ST.*_TOOLCHAIN_V9023_IMAGE_DEFAULT =
+#                         :20260219-rel3-sdk-v9023)
 #   --base-image TAG      Base image tag (default: ST.*_TOOLCHAIN_BASE_IMAGE_DEFAULT)
-#   --download-dir DIR    Where a downloaded / staged zip is kept
+#   --download-dir DIR    Where a downloaded / staged archive is kept
 #                         (default: $XDG_CACHE_HOME/stardewmapi-nx/downloads)
 #   --no-build-base       Do not build the base image when it is missing
 #   --force               Rebuild even when the target image already exists
@@ -50,7 +55,7 @@ STARDEWMAPI_NX_LOG_TAG="build_release_sdk_image"
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/common.sh"
 
 usage() {
-    sed -n '2,44p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,46p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 SDK_ZIP_ARG=""
@@ -59,7 +64,7 @@ SDK_SHA256=""
 IMAGE=""
 BASE_IMAGE=""
 DOWNLOAD_DIR=""
-SDK_RELEASE="v9023"
+SDK_RELEASE="net10"
 FORCE=0
 DRY_RUN=0
 BUILD_BASE=1
@@ -98,14 +103,15 @@ BASE_IMAGE="${BASE_IMAGE:-${STARDEWMAPI_NX_TOOLCHAIN_BASE_IMAGE:-$STARDEWMAPI_NX
 case "$SDK_RELEASE" in
     v9023|net9)
         SDK_RELEASE="v9023"
-        SDK_URL="${SDK_URL:-${STARDEWMAPI_NX_MONO_NX_SDK_URL:-$STARDEWMAPI_NX_MONO_NX_SDK_URL_DEFAULT}}"
-        SDK_SHA256="${SDK_SHA256:-${STARDEWMAPI_NX_MONO_NX_SDK_SHA256:-$STARDEWMAPI_NX_MONO_NX_SDK_SHA256_DEFAULT}}"
-        SDK_ZIP_NAME="$STARDEWMAPI_NX_MONO_NX_SDK_ZIP_DEFAULT"
-        IMAGE="${IMAGE:-$STARDEWMAPI_NX_TOOLCHAIN_IMAGE_DEFAULT}"
+        SDK_URL="${SDK_URL:-${STARDEWMAPI_NX_MONO_NX_SDK_URL:-$STARDEWMAPI_NX_MONO_NX_SDK_V9023_URL_DEFAULT}}"
+        SDK_SHA256="${SDK_SHA256:-${STARDEWMAPI_NX_MONO_NX_SDK_SHA256:-$STARDEWMAPI_NX_MONO_NX_SDK_V9023_SHA256_DEFAULT}}"
+        SDK_ZIP_NAME="$STARDEWMAPI_NX_MONO_NX_SDK_V9023_ARCHIVE_DEFAULT"
+        IMAGE="${IMAGE:-$STARDEWMAPI_NX_TOOLCHAIN_V9023_IMAGE_DEFAULT}"
         DOCKERFILE="$STARDEWMAPI_NX_REPO_ROOT/scripts/docker/Containerfile.release-sdk"
         VERIFY_ILLINK_TFM="net9.0"
         ;;
-    net10)
+    net10|"")
+        SDK_RELEASE="net10"
         SDK_URL="${SDK_URL:-${STARDEWMAPI_NX_MONO_NX_SDK_URL:-$STARDEWMAPI_NX_MONO_NX_SDK_NET10_URL_DEFAULT}}"
         SDK_SHA256="${SDK_SHA256:-${STARDEWMAPI_NX_MONO_NX_SDK_SHA256:-$STARDEWMAPI_NX_MONO_NX_SDK_NET10_SHA256_DEFAULT}}"
         SDK_ZIP_NAME="$STARDEWMAPI_NX_MONO_NX_SDK_NET10_ARCHIVE_DEFAULT"
@@ -114,7 +120,7 @@ case "$SDK_RELEASE" in
         VERIFY_ILLINK_TFM="net10.0"
         ;;
     *)
-        die "unknown --release '$SDK_RELEASE' (expected v9023 or net10)"
+        die "unknown --release '$SDK_RELEASE' (expected net10 or v9023)"
         ;;
 esac
 DOWNLOAD_DIR="${DOWNLOAD_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/stardewmapi-nx/downloads}"

@@ -1,9 +1,22 @@
-# .NET 10 LTS port — status and first full-game build (2026-12-22)
+# .NET 10 LTS port — status and first full-game build (2026-12-22; default flipped 2026-12-23)
 
 **Scope:** wire the .NET 10 LTS mono-nx SDK (`sdk-release-net10` / `libnx-net10`) into the
 StardewMAPI-nx toolchain as an **opt-in** release, run the full game + SMAPI + NPC Map Locations
 managed pipeline (ILLink → AOT → link → NRO) in Docker on it, fix what broke, and keep the default
 v9.0.23 flow unchanged. No hardware access; no change to the default toolchain image.
+
+> **Update 2026-12-23 — .NET 10 LTS is now the default.** The repository defaults were flipped to
+> `.NET 10 LTS`: default toolchain image `stardewmapi-nx-toolchain:20260219-rel3-sdk-net10`,
+> default SDK archive `mono-nx-sdk-net10-linux-x64-release.tar.gz` (`sdk-release-net10`,
+> SHA-256 `b38c0abf…f24830`), default TFM `net10.0` for SDK path detection (`stage_aot.sh`,
+> `stage_link.sh`, `src/native/Makefile`, CLI/GUI Docker image defaults, `doctor` image check,
+> `scripts/README.md` and docs). `scripts/docker/build_release_sdk_image.sh` defaults to
+> `--release net10`. The legacy v9.0.23 (.NET 9) flow stays opt-in:
+> `build_release_sdk_image.sh --release v9023` (image `stardewmapi-nx-toolchain:20260219-rel3-sdk-v9023`,
+> `STARDEWMAPI_NX_MONO_NX_SDK_V9023_*` constants in `scripts/common.sh`, `MONO_NX_TFM=net9.0` /
+> `MONO_NX_CONFIG=Release` to force detection on a mixed tree). The statements below about the
+> "default v9.0.23 flow" describe the state when this port was developed (§3–§4) and are kept as
+> the validation record.
 
 Companion doc: `docs/research/mono-dotnet10-port.md` (the runtime rebase, SDK build and hello
 validation that precede this work).
@@ -30,12 +43,13 @@ validation that precede this work).
   stays unnecessary (SDK brotli + devkitPro zlib link fine).
 - **No TFM/reference breakage** in the game/SMAPI/mod assemblies: net9-targeted game DLLs trim
   against net10 BCL with 0 ILLink errors (207 warnings vs 216 on net9, same IL2xxx families).
-- **Default v9.0.23 flow is untouched:** `--release v9023` and the existing image/scripts resolve
+- **Default v9.0.23 flow was untouched at the time of the port:** `--release v9023` and the existing image/scripts resolve
   identical paths; a v9.0.23 hello build (ILLink + dedup AOT + link) and a v9.0.23 full `stage_aot`
-  still run unchanged.
+  still run unchanged. Since 2026-12-23 the default is .NET 10 (§ top update) and v9.0.23 is the
+  opt-in legacy release.
 - **Not yet validated on .NET 10:** NeXium boot of the full game NRO (only the net10 hello NRO was
   booted), real Switch hardware, save/load + SMAPI startup + mods + sockets on net10, interpreter
-  mode. The default toolchain is still v9.0.23.
+  mode. Hardware validation is in progress on the flipped default.
 
 ---
 
@@ -46,8 +60,8 @@ validation that precede this work).
 | `DreadLord025/dotnet_runtime` branch `libnx-net10` @ `3d5179750` (annotated tag `sdk-release-net10`) | dotnet/runtime **v10.0.16** (`e90aefe1c`) + libnx merge + 7 terrabuilder fixes + coop allocator/LLVM barrier/strftime + sockets/minipal/mono.proj/offsets/`assembly.c` preload fixes + `libnx-net10/` recipe. Local clone: `C:\Users\DreadLord\Downloads\Nintendo\dotnet_runtime-net10` |
 | `DreadLord025/mono-nx` release `sdk-release-net10` | asset `mono-nx-sdk-net10-linux-x64-release.tar.gz`, **127,659,627 B**, SHA-256 `b38c0abfaf1c79211c74188ccee32bc3ba4596a8c949c25c44c10c1257f24830`; local copy `%TEMP%\opencode\net10-status\mono-nx-sdk-net10-linux-x64-release.tar.gz`. Tarball has a `sdk/` top-level prefix (551 entries); **does not ship** `src/libraries/System.Private.CoreLib/src/ILLink/ILLink.{Descriptors,LinkAttributes}.Shared.xml` (only the mono `ILLink.Descriptors*.xml`) — see §3 |
 | `DreadLord025/dotnet_runtime` / `mono-nx` default | `libnx-v9.0.23` @ `4ccf7cb0d` / release `sdk-release-v9023` (unchanged default). Local clone: `...\Nintendo\dotnet_runtime-v9023` |
-| Toolchain image v9.0.23 | `stardewmapi-nx-toolchain:20260219-rel3-sdk-v9023` (a43069148cb9, 5.56 GB) — **default, unchanged** |
-| Toolchain image .NET 10 (new) | `stardewmapi-nx-toolchain:20260219-rel3-sdk-net10` (1cd15ef8a37f, 5.42 GB) — built by `scripts/docker/build_release_sdk_image.sh --release net10` from base `stardewmapi-nx-toolchain:20260219-rel3` + net10 tarball + vendored ILLink XMLs |
+| Toolchain image v9.0.23 | `stardewmapi-nx-toolchain:20260219-rel3-sdk-v9023` (a43069148cb9, 5.56 GB) — **legacy opt-in** (`--release v9023`) since 2026-12-23 |
+| Toolchain image .NET 10 (new) | `stardewmapi-nx-toolchain:20260219-rel3-sdk-net10` (1cd15ef8a37f, 5.42 GB) — **default** since 2026-12-23; built by `scripts/docker/build_release_sdk_image.sh --release net10` from base `stardewmapi-nx-toolchain:20260219-rel3` + net10 tarball + vendored ILLink XMLs |
 | SDK build image (for rebuilding the SDK itself) | `net10-mono-build:local` + container `mono-net10` (prior work; not needed for the port) |
 
 **What powers .NET 10:** Mono **10.0.16.0** compiled from dotnet/runtime **v10.0.16** Release
@@ -262,13 +276,7 @@ Nothing blocks the build; remaining work is validation and flipping the default.
    SMAPI startup, save load/save (BCL-patched net10 `System.Private.Xml.dll`), mods (NPC Map
    Locations + 81-module set), `System.Net.Sockets` net10 changes (NetworkTransport), GC stability,
    FPS. The net10 NRO is in scratch `net10-final\build\link\StardewMAPI-nx.nro`.
-2. **Flip the default** (separate change, after hardware validation): switch
-   `STARDEWMAPI_NX_TOOLCHAIN_IMAGE_DEFAULT` (and the SDK URL/SHA defaults) in `scripts/common.sh`,
-   then update the copies of the v9023 pin in `src/StardewMAPI.Nx.Cli/{BuildOrchestrator,DoctorCommand,HelpText}.cs`,
-   `src/StardewMAPI.Nx.Gui.Core/GuiSettings.cs`, `src/StardewMAPI.Nx.Gui/README.md`,
-   `scripts/README.md`, `scripts/stage_aot.sh`/`stage_link.sh`/`stage_nsp.sh` help texts and the
-   README lines listed below. Optionally make the CLI/GUI read the image from `common.sh` instead
-   of duplicating the tag.
+2. **Flip the default — DONE 2026-12-23:** `STARDEWMAPI_NX_TOOLCHAIN_IMAGE_DEFAULT` (and the SDK URL/SHA/archive defaults + legacy `*_V9023_*` constants) in `scripts/common.sh`, the copies of the pin in `src/StardewMAPI.Nx.Cli/{BuildOrchestrator,DoctorCommand,HelpText}.cs`, `src/StardewMAPI.Nx.Gui.Core/GuiSettings.cs` (+ `MainWindow.xaml`, `Preflight.cs`), `src/StardewMAPI.Nx.Gui/README.md`, `scripts/README.md`, `scripts/docker/build_release_sdk_image.sh` (default `--release net10`), `scripts/stage_aot.sh`/`stage_link.sh`/`stage_nsp.sh`/`build_hacbrewpack.sh`/`fetch_llvm_aot.sh` help texts and the docs were updated; v9.0.23 remains selectable via `--release v9023` / `MONO_NX_TFM=net9.0`.
 3. **Publish-side fix (mono-nx):** `gather_sdk.sh` should pack
    `src/libraries/System.Private.CoreLib/src/ILLink/ILLink.{Descriptors,LinkAttributes}.Shared.xml`
    into the net10 SDK archive (currently missing from the published tarball; worked around by the
@@ -283,9 +291,9 @@ Nothing blocks the build; remaining work is validation and flipping the default.
 6. **`native/hello`** (`global.json` 9.0.102, `App.csproj` net9.0, `build.sh` SDK paths) not
    updated here; only needed if hello is moved to the net10 SDK by default (`mono-dotnet10-port.md`
    §6.4 still applies).
-7. **Tests/CI:** add a net10 smoke job (`build_release_sdk_image.sh --release net10 --dry-run` /
-   hello) and generalise hardcoded `net9.0-libnx-Release` probes in `tests/native/*.sh`
-   (`aot_dedup_check.sh:256`, `harmony_llvm_fallback_check.sh`) when net10 becomes default.
+7. **Tests/CI:** net10 smoke job (`build_release_sdk_image.sh --release net10 --dry-run` / hello) not
+   added yet; the hardcoded `net9.0-libnx-Release` probes and default image in `tests/native/*.sh`
+   (`aot_dedup_check.sh`, `harmony_llvm_fallback_check.sh`) now accept net10 when net10 is default.
 8. **Runtime deltas to watch on hardware:** 3 new OpenSSL-shim stubs return 0/NULL as the existing
    86 do (single-player does not use TLS at start-up); `System.IO.Compression.Brotli.dll` is now
    trimmed/AOT'd and linked against the SDK brotli archives; net10 `System.Net.Sockets` engine

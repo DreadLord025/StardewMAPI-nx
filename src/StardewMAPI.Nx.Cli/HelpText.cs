@@ -63,7 +63,7 @@ internal static class HelpText
           --hactool <path>             Explicit hactool binary for stage_nsp.sh NCA verification
           --no-mod-data                Do not embed smapi-internal/ and mod data in the NSP RomFS
           --docker / --no-docker       Force or disable Docker wrapping of aot/link/nsp (default: auto on non-Linux hosts)
-          --docker-image <image>       Toolchain image for Docker-wrapped aot/link/nsp (default: stardewmapi-nx-toolchain:20260219-rel3-sdk-v9023)
+          --docker-image <image>       Toolchain image for Docker-wrapped aot/link/nsp (default: stardewmapi-nx-toolchain:20260219-rel3-sdk-net10)
           --scripts-dir <dir>          Override the canonical scripts directory (default: <repo>/scripts)
           --emulator <path>            NeXium emulator executable checked by 'doctor'
           --renderer <vulkan|gl>       Renderer backend (default: vulkan)
@@ -162,7 +162,7 @@ internal static class HelpText
         file count, 3,561 expected), NSP content-root (patch.json contentRoot.mode == romfs)
         and NSP output dir writability,
         native/hello/out/hello.nro and native/vk-smoke/out/vk-smoke.nro, tools/mtp-tool,
-        and Docker image presence for stardewmapi-nx-toolchain:20260219-rel3-sdk-v9023 and
+        and Docker image presence for stardewmapi-nx-toolchain:20260219-rel3-sdk-net10 and
         devkitpro/devkita64:latest (only when docker is on PATH, 5 s timeout each).
 
         Options:
@@ -366,7 +366,7 @@ internal static class HelpText
         (build-plan.json is kept next to it). With --dry-run nothing is written or executed;
         the planned stage commands are printed and included in the JSON result.
         On Windows/macOS the aot, link and nsp stages run in Docker by default (use --no-docker to
-        run them on the host; --docker-image overrides stardewmapi-nx-toolchain:20260219-rel3-sdk-v9023).
+        run them on the host; --docker-image overrides stardewmapi-nx-toolchain:20260219-rel3-sdk-net10).
         --aot-mode selects the AOT profile: fast (default) = standard Mono AOT; optimized = LLVM
         AOT + Mono generic-instance dedup (stage_aot.sh --llvm --aot-dedup): much slower to
         compile, smaller and faster code. The default Release toolchain image bundles LLVM 19;
@@ -480,7 +480,7 @@ internal static class HelpText
           --no-mod-data                 Do not embed <bake>/smapi-internal and <prepare>/mods data in the RomFS
           --scripts-dir <dir>           Override the scripts directory (host mode only; default: <repo>/scripts)
           --docker / --no-docker        Force or disable Docker wrapping (default: auto on non-Linux hosts with repo scripts)
-          --docker-image <image>        Toolchain image (default: stardewmapi-nx-toolchain:20260219-rel3-sdk-v9023)
+          --docker-image <image>        Toolchain image (default: stardewmapi-nx-toolchain:20260219-rel3-sdk-net10)
           --dry-run                     Print the planned command and inputs without writing or executing anything
           --json [<file>]               Emit a JSON result to stdout ('-' or no value) or write it to <file>
           --no-color                    Disable ANSI colors

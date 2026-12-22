@@ -3,14 +3,17 @@
 #
 # STATUS: hardened flow validated end-to-end on the desktop Stardew Valley 1.6.15
 # assemblies inside the pinned toolchain image
-# (stardewmapi-nx-toolchain:20260219-rel3-sdk-v9023, Release mono-nx SDK v9.0.23 +
-# LLVM 19 AOT; legacy rel-3 Debug SDK also supported, auto-detected; see
-# docs/research/aot-stage-hardening.md, stardew-aot-spike.md and mono-sdk-release.md).
+# (stardewmapi-nx-toolchain:20260219-rel3-sdk-net10, .NET 10 LTS Release mono-nx SDK
+# v10.0.16 + LLVM 19 AOT; legacy v9.0.23 image :20260219-rel3-sdk-v9023 and rel-3
+# Debug SDK also supported, auto-detected; see
+# docs/research/aot-stage-hardening.md, stardew-aot-spike.md, mono-sdk-release.md and
+# dotnet10-status.md).
 # Managed game inputs are discovered/filtered (PE CLI metadata check, .NET
 # runtime/BCL exclusion, CPExtBmFont default exclusion; mod builds with the
 # managed PNG decoder helper also default-exclude SkiaSharp.dll), trimmed with
 # ILLink (--keep-metadata parametername is always passed), AOT-compiled with the
-# mono-nx SDK net9.0 BCL search path, MVID/SHA-256 bound to the RomFS DLLs, and
+# mono-nx SDK BCL search path (net10.0 default, net9.0 for v9.0.23/rel-3),
+# MVID/SHA-256 bound to the RomFS DLLs, and
 # summarized in aot-manifest.json. Opt-in LLVM AOT (--llvm / AOT_LLVM=1) uses an
 # LLVM-enabled mono-aot-cross + opt/llc + libc++ component: the Release mono-nx
 # SDK bundles it next to its mono-aot-cross (no setup needed); for the legacy
@@ -33,7 +36,7 @@
 #      ILLink.Descriptors.xml / ILLink.LinkAttributes.xml.
 #   3. mono-aot-cross compiles every trimmed DLL to an AArch64 object with
 #      --aot=full,static,...,nodebug,tool-prefix=aarch64-none-elf- and
-#      --path=<trimmed> --path=<SDK CoreLib> --path=<SDK net9.0 framework>.
+#      --path=<trimmed> --path=<SDK CoreLib> --path=<SDK net10.0/net9.0 framework>.
 #      --aot-dedup (AOT_DEDUP=1) additionally passes dedup-skip to every
 #      per-module compile and runs one combined pass over all trimmed DLLs plus
 #      an empty aot-instances.dll with dedup-include=aot-instances.dll; that
@@ -145,7 +148,8 @@
 #                    (default: patch when the GamePatcher CLI is found, warn and
 #                    skip when it is absent). The patch is applied with
 #                    `StardewMAPI.Nx.GamePatcher.Cli patch-bcl` to the SDK
-#                    net9.0-libnx System.Private.Xml.dll before ILLink (writer
+#                    <tfm>-libnx System.Private.Xml.dll (net10.0 in the default
+#                    image, net9.0 in v9.0.23/rel-3) before ILLink (writer
 #                    ShouldSerialize BindingFlags.DeclaredOnly + reader
 #                    ResolveAddMethod fixes; see docs/research/xml-save-crash.md)
 #                    and restored on exit; the outcome is recorded in
@@ -190,9 +194,10 @@ Options:
   --aot-dir PATH          AOT output stage (default: <workdir>/build/aot)
   --sdk PATH              Extracted mono-nx SDK (default: $MONO_NX_SDK, then
                           <workdir>/toolchain/mono-nx-sdk, then /opt/mono-nx-sdk).
-                          Release (v9.0.23 Release+LLVM SDK, default image) and
-                          Debug (legacy rel-3 SDK) layouts are auto-detected;
-                          MONO_NX_CONFIG=Release|Debug overrides the detection.
+                          Release (.NET 10 LTS default image, legacy v9.0.23
+                          Release+LLVM image, or legacy rel-3 Debug) layouts are
+                          auto-detected; MONO_NX_CONFIG=Release|Debug overrides
+                          the detection; MONO_NX_TFM=net10.0|net9.0 forces the TFM.
   --assemblies LIST       Comma-separated root DLL names to pass to ILLink
                           (explicit selection bypasses automatic filtering)
   --exclude LIST          Comma-separated DLL names to exclude (env AOT_EXCLUDE).
@@ -790,12 +795,15 @@ SDK_DIR="$(abspath "$SDK_DIR")"
 missing_toolchain() {
     error "$*"
     log "Toolchain prerequisites for stage_aot are not available (exit 3)."
-    log "Set MONO_NX_SDK or --sdk to an extracted mono-nx SDK (Release v9.0.23+LLVM or legacy rel-3 Debug), or use the pinned toolchain image:"
-    log "  bash \"$STARDEWMAPI_NX_REPO_ROOT/scripts/docker/build_release_sdk_image.sh\" [--sdk-zip PATH]   # builds ${STARDEWMAPI_NX_TOOLCHAIN_IMAGE_DEFAULT} from ${STARDEWMAPI_NX_TOOLCHAIN_BASE_IMAGE_DEFAULT} + the Release SDK zip"
-    log "  (legacy rel-3 base only: docker build --platform linux/amd64 -f \"$STARDEWMAPI_NX_REPO_ROOT/scripts/docker/Containerfile.toolchain\" -t ${STARDEWMAPI_NX_TOOLCHAIN_BASE_IMAGE_DEFAULT} \"$STARDEWMAPI_NX_REPO_ROOT/scripts/docker\")"
+    log "Set MONO_NX_SDK or --sdk to an extracted mono-nx SDK (.NET 10 LTS / v9.0.23 Release+LLVM or legacy rel-3 Debug), or use the pinned toolchain image:"
+    log "  bash \"$STARDEWMAPI_NX_REPO_ROOT/scripts/docker/build_release_sdk_image.sh\" [--sdk-zip PATH]   # builds ${STARDEWMAPI_NX_TOOLCHAIN_IMAGE_DEFAULT} from ${STARDEWMAPI_NX_TOOLCHAIN_BASE_IMAGE_DEFAULT} + the .NET 10 Release SDK tarball"
+    log "  (legacy v9.0.23: build_release_sdk_image.sh --release v9023; legacy rel-3 base only: docker build --platform linux/amd64 -f \"$STARDEWMAPI_NX_REPO_ROOT/scripts/docker/Containerfile.toolchain\" -t ${STARDEWMAPI_NX_TOOLCHAIN_BASE_IMAGE_DEFAULT} \"$STARDEWMAPI_NX_REPO_ROOT/scripts/docker\")"
     log "  docker run --rm --platform linux/amd64 -v \"$STARDEWMAPI_NX_REPO_ROOT:/repo:ro\" -v \"$WORKDIR:/workdir\" -e STARDEWMAPI_NX_WORKDIR=/workdir ${STARDEWMAPI_NX_TOOLCHAIN_IMAGE_DEFAULT} /bin/bash /repo/scripts/stage_aot.sh --workdir /workdir"
-    log "SDK zip (Release, SHA-256 ${STARDEWMAPI_NX_MONO_NX_SDK_SHA256_DEFAULT}): ${STARDEWMAPI_NX_MONO_NX_SDK_URL_DEFAULT} (${STARDEWMAPI_NX_MONO_NX_SDK_ZIP_DEFAULT})"
-    log "or extract it and pass --sdk <dir>: unzip ${STARDEWMAPI_NX_MONO_NX_SDK_ZIP_DEFAULT} -d <dir>"
+    log "SDK archive (Release, SHA-256 ${STARDEWMAPI_NX_MONO_NX_SDK_SHA256_DEFAULT}): ${STARDEWMAPI_NX_MONO_NX_SDK_URL_DEFAULT} (${STARDEWMAPI_NX_MONO_NX_SDK_ZIP_DEFAULT})"
+    case "$STARDEWMAPI_NX_MONO_NX_SDK_ZIP_DEFAULT" in
+        *.zip) log "or extract it and pass --sdk <dir>: unzip ${STARDEWMAPI_NX_MONO_NX_SDK_ZIP_DEFAULT} -d <dir>" ;;
+        *)     log "or extract it and pass --sdk <dir>: mkdir -p <dir> && tar -xzf ${STARDEWMAPI_NX_MONO_NX_SDK_ZIP_DEFAULT} --strip-components=1 -C <dir>" ;;
+    esac
     exit 3
 }
 
@@ -803,10 +811,11 @@ if [[ ! -d "$SDK_DIR" ]]; then
     missing_toolchain "mono-nx SDK directory not found: $SDK_DIR"
 fi
 
-# Locate the SDK components. Configuration folder: Release (v9.0.23 / .NET 10
-# Release+LLVM SDKs, default when present) or Debug (legacy rel-3 SDK);
-# MONO_NX_CONFIG=Release|Debug overrides. Managed TFM folder: net10.0 when the
-# SDK has the .NET 10 runtime framework directory, else net9.0. The find
+# Locate the SDK components. Configuration folder: Release (.NET 10 LTS default /
+# v9.0.23 Release+LLVM SDKs, default when present) or Debug (legacy rel-3 SDK);
+# MONO_NX_CONFIG=Release|Debug overrides. Managed TFM folder: net10.0 (default)
+# when the SDK has the .NET 10 runtime framework directory, else net9.0
+# (v9.0.23/rel-3); MONO_NX_TFM overrides. The find
 # fallbacks keep the script working if a SDK rebuild moves the output folders.
 if ! SDK_CONFIG="$(mono_nx_sdk_config_for "$SDK_DIR")"; then
     missing_toolchain "invalid MONO_NX_CONFIG='${MONO_NX_CONFIG:-}' for mono-nx SDK at $SDK_DIR (expected Release or Debug)"
@@ -991,7 +1000,7 @@ if [[ "$DOTNET_BIN" == */* || "$DOTNET_BIN" == *\\* ]]; then
     [[ -x "$DOTNET_BIN" ]] || missing_toolchain "dotnet executable not found/executable: $DOTNET_BIN"
 else
     if ! command -v "$DOTNET_BIN" >/dev/null 2>&1; then
-        missing_toolchain "required command '$DOTNET_BIN' was not found in PATH; install the .NET 9 SDK (required by ILLink)"
+        missing_toolchain "required command '$DOTNET_BIN' was not found in PATH; install the .NET SDK (the toolchain image ships .NET 11.0.101 + 9.0.102; required by ILLink)"
     fi
 fi
 
@@ -1034,7 +1043,7 @@ if ! command -v python3 >/dev/null 2>&1; then
 fi
 
 # --- BCL patch prerequisites (SDK System.Private.Xml.dll reflection fixes) ---
-# The .NET 9 reflection XML serializer in the mono-nx SDK BCL has a writer NRE
+# The .NET 9/10 reflection XML serializer in the mono-nx SDK BCL has a writer NRE
 # (ShouldSerialize{Name} looked up with BindingFlags.DeclaredOnly) and a reader
 # AmbiguousMatchException (collection Type.GetMethod("Add") on Stardew's
 # NetDictionary-derived members). `GamePatcher.Cli patch-bcl` patches the SDK
@@ -1348,8 +1357,8 @@ if (( ${#ALL_DLLS[@]} == 0 )); then
     exit 3
 fi
 
-# File names present in the mono-nx SDK CoreLib directory or net9.0-libnx
-# framework directory are .NET BCL/runtime assemblies and are never staged from
+# File names present in the mono-nx SDK CoreLib directory or the SDK framework
+# directory (net10.0-libnx for the default .NET 10 SDK, net9.0-libnx for v9.0.23/rel-3) are .NET BCL/runtime assemblies and are never staged from
 # the game folder (the desktop game ships .NET 6 copies of the same names).
 declare -A SDK_BCL_NAMES=()
 _add_sdk_bcl_names() {
@@ -1764,7 +1773,7 @@ FILTER_LOG="$AOT_LOG_DIR/input-filter.log"
 } > "$FILTER_LOG"
 
 # --- BCL patch: SDK System.Private.Xml.dll -----------------------------------
-# Applies the .NET 9 reflection XmlSerializer fixes (writer ShouldSerialize
+# Applies the .NET 9/10 reflection XmlSerializer fixes (writer ShouldSerialize
 # BindingFlags.DeclaredOnly, reader collection Add resolution) to the SDK DLL
 # ILLink resolves System.Private.Xml from, then restores the original SDK file
 # on exit. `patch-bcl` is idempotent: an already patched SDK reports
@@ -2743,6 +2752,7 @@ export M_SCHEMA="stardewmapi-nx.aot/1"
 export M_STATUS="complete"
 export M_GENERATED_AT="$(utc_now)"
 export M_SDK="$SDK_DIR"
+export M_SDK_TFM="$SDK_TFM"
 export M_SOURCE_DIR="$SOURCE_DIR"
 export M_INPUT_MODE="$INPUT_MODE"
 export M_AOT_FLAGS="$AOT_EFFECTIVE_FLAGS"
@@ -3144,6 +3154,7 @@ tools = {
 }
 
 paths = {
+    "tfm": env("M_SDK_TFM"),
     "illinkDll": env("M_PATH_ILLINK_DLL"),
     "illinkDescriptors": env("M_PATH_ILLINK_DESCRIPTORS"),
     "illinkLinkAttributes": env("M_PATH_ILLINK_LINK_ATTRIBUTES"),
@@ -3508,6 +3519,7 @@ manifest = {
     "status": env("M_STATUS"),
     "generatedAt": env("M_GENERATED_AT"),
     "sdk": env("M_SDK"),
+    "tfm": env("M_SDK_TFM"),
     "gameAssemblies": env("M_SOURCE_DIR"),
     "inputMode": env("M_INPUT_MODE"),
     "inputsDir": "inputs",

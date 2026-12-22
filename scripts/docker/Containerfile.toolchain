@@ -4,9 +4,10 @@
 #
 # NOTE: this file builds the BASE image with the legacy rel-3 Debug mono-nx SDK
 # (kept for reproducibility and as the layer the Release SDK image derives from).
-# The default image is stardewmapi-nx-toolchain:20260219-rel3-sdk-v9023, built by
-# scripts/docker/build_release_sdk_image.sh from scripts/docker/Containerfile.release-sdk
-# (adds the Release v9.0.23 + LLVM 19 SDK, docs/research/mono-sdk-release.md).
+# The default image is stardewmapi-nx-toolchain:20260219-rel3-sdk-net10, built by
+# scripts/docker/build_release_sdk_image.sh from scripts/docker/Containerfile.release-sdk-net10
+# (adds the .NET 10 LTS Release SDK, docs/research/dotnet10-status.md; legacy v9.0.23
+# overlay Containerfile.release-sdk + build_release_sdk_image.sh --release v9023).
 #
 # Base image is pinned by tag AND multi-arch index digest (verified 2026-12-19).
 # We force linux/amd64 because mono-nx-sdk-linux-x64.zip contains a Linux x86-64

@@ -240,7 +240,7 @@
 
                                 <TextBlock Style="{StaticResource FieldLabel}" Text="Docker image (--docker-image)"/>
                                 <TextBox x:Name="DockerImageBox" TextChanged="Options_TextChanged" AutomationProperties.AutomationId="DockerImageBox" AutomationProperties.Name="Docker image" ToolTip="Toolchain image for Docker-wrapped aot/link/nsp stages. Empty field keeps the CLI default (Release SDK image with LLVM 19)."/>
-                                <TextBlock Style="{StaticResource Hint}" Text="Default: stardewmapi-nx-toolchain:20260219-rel3-sdk-v9023 (Release mono-nx SDK + LLVM 19; required for Optimized AOT unless LLVM is installed elsewhere). Leave empty to use the CLI default."/>
+                                <TextBlock Style="{StaticResource Hint}" Text="Default: stardewmapi-nx-toolchain:20260219-rel3-sdk-net10 (.NET 10 LTS Release mono-nx SDK + LLVM 19; required for Optimized AOT unless LLVM is installed elsewhere). Leave empty to use the CLI default."/>
 
                                 <TextBlock Style="{StaticResource FieldLabel}" Text="CLI DLL override (optional)"/>
                                 <Grid>

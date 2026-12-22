@@ -30,10 +30,10 @@
 # Or use the combined .NET + mono-nx SDK image (recommended; same base pin):
 #   docker build --platform linux/amd64 -f scripts/docker/Containerfile.toolchain \
 #     -t stardewmapi-nx-toolchain:20260219-rel3 scripts/docker
-#   scripts/docker/build_release_sdk_image.sh [--sdk-zip PATH]   # Release mono-nx SDK overlay (default image)
+#   scripts/docker/build_release_sdk_image.sh [--sdk-zip PATH]   # .NET 10 LTS Release SDK overlay (default image)
 #   docker run --rm --platform linux/amd64 \
 #     -v "$REPO_ROOT:/repo:ro" -v "$WORKDIR:/workdir" \
-#     stardewmapi-nx-toolchain:20260219-rel3-sdk-v9023 \
+#     stardewmapi-nx-toolchain:20260219-rel3-sdk-net10 \
 #     /bin/bash /repo/scripts/stage_link.sh --workdir /workdir
 #
 # Launcher Makefile contract (src/native/Makefile):
@@ -85,8 +85,9 @@ Options:
   --out-dir PATH        Link stage output (default: <workdir>/build/link)
   --sdk PATH            Extracted mono-nx SDK (default: $MONO_NX_SDK, then
                         <workdir>/toolchain/mono-nx-sdk, then /opt/mono-nx-sdk).
-                        Release (v9.0.23 Release+LLVM SDK, default) and Debug
-                        (legacy rel-3 SDK) layouts are auto-detected.
+                        Release (.NET 10 LTS default image, legacy v9.0.23
+                        Release+LLVM image, or legacy rel-3 Debug) layouts are
+                        auto-detected.
   --title TITLE         NRO title (default: StardewMAPI-nx)
   --author AUTHOR       NRO author (default: DreadLord025)
   --version VERSION     NRO version (default: prepare manifest version / 1.00)
@@ -236,7 +237,7 @@ missing_toolchain() {
     log "Pinned devkitPro image (multi-arch index pinned by digest): ${STARDEWMAPI_NX_DEVKITPRO_IMAGE_DEFAULT}"
     log "Run inside Docker:"
     log "  docker run --rm --platform linux/amd64 -v \"$STARDEWMAPI_NX_REPO_ROOT:/repo:ro\" -v \"$WORKDIR:/workdir\" -e STARDEWMAPI_NX_WORKDIR=/workdir ${STARDEWMAPI_NX_DEVKITPRO_IMAGE_DEFAULT} /bin/bash /repo/scripts/stage_link.sh --workdir /workdir"
-    log "Or build/use the combined toolchain image (Release mono-nx SDK v9.0.23 + LLVM AOT):"
+    log "Or build/use the combined toolchain image (.NET 10 LTS Release mono-nx SDK + LLVM AOT):"
     log "  (once) docker build --platform linux/amd64 -f \"$STARDEWMAPI_NX_REPO_ROOT/scripts/docker/Containerfile.toolchain\" -t ${STARDEWMAPI_NX_TOOLCHAIN_BASE_IMAGE_DEFAULT} \"$STARDEWMAPI_NX_REPO_ROOT/scripts/docker\""
     log "  bash \"$STARDEWMAPI_NX_REPO_ROOT/scripts/docker/build_release_sdk_image.sh\" [--sdk-zip PATH]   # builds ${STARDEWMAPI_NX_TOOLCHAIN_IMAGE_DEFAULT}"
     log "  docker run --rm --platform linux/amd64 -v \"$STARDEWMAPI_NX_REPO_ROOT:/repo:ro\" -v \"$WORKDIR:/workdir\" ${STARDEWMAPI_NX_TOOLCHAIN_IMAGE_DEFAULT} /bin/bash /repo/scripts/stage_link.sh --workdir /workdir"
@@ -259,8 +260,8 @@ fi
 if [[ ! -d "$SDK_DIR/dotnet_runtime" ]]; then
     missing_toolchain "mono-nx SDK not found or incomplete at $SDK_DIR (set MONO_NX_SDK or --sdk)"
 fi
-# SDK configuration folder: Release (v9.0.23 Release+LLVM SDK, default when
-# present) or Debug (legacy rel-3 SDK); passed to the launcher Makefile.
+# SDK configuration folder: Release (.NET 10 LTS default / v9.0.23 Release+LLVM
+# SDKs, default when present) or Debug (legacy rel-3 SDK); passed to the launcher Makefile.
 if ! SDK_CONFIG="$(mono_nx_sdk_config_for "$SDK_DIR")"; then
     missing_toolchain "invalid MONO_NX_CONFIG='${MONO_NX_CONFIG:-}' for mono-nx SDK at $SDK_DIR (expected Release or Debug)"
 fi
@@ -435,7 +436,7 @@ BUILD_INFO_MONO_NX_SDK_RELEASE="${STARDEWMAPI_NX_MONO_NX_SDK_RELEASE:-}"
 if [[ -z "$BUILD_INFO_MONO_NX_SDK_RELEASE" ]]; then
     if [[ "$SDK_CONFIG" == "Release" ]]; then
         BUILD_INFO_MONO_NX_SDK_RELEASE="$(printf '%s\n' "$STARDEWMAPI_NX_MONO_NX_SDK_URL_DEFAULT" | sed -n 's|.*/releases/download/\([^/]*\)/.*|\1|p')"
-        BUILD_INFO_MONO_NX_SDK_RELEASE="${BUILD_INFO_MONO_NX_SDK_RELEASE:-sdk-release-v9023}"
+        BUILD_INFO_MONO_NX_SDK_RELEASE="${BUILD_INFO_MONO_NX_SDK_RELEASE:-sdk-release-net10}"
     else
         BUILD_INFO_MONO_NX_SDK_RELEASE="rel-3"
     fi
@@ -445,18 +446,28 @@ if [[ -z "$BUILD_INFO_MONO_NX_SDK_COMMIT" && "$BUILD_INFO_MONO_NX_SDK_RELEASE" =
     # mono-nx foundation-proto @ 1592bdd (docs/research/mono-sdk-release.md)
     BUILD_INFO_MONO_NX_SDK_COMMIT="1592bdd334b7baf283d5e46831345018a516605b"
 fi
+if [[ -z "$BUILD_INFO_MONO_NX_SDK_COMMIT" && "$BUILD_INFO_MONO_NX_SDK_RELEASE" == "sdk-release-net10" ]]; then
+    # mono-nx tag sdk-release-net10 @ 675bcfb (docs/research/mono-dotnet10-port.md)
+    BUILD_INFO_MONO_NX_SDK_COMMIT="675bcfb6bc62d63283e5f3e8db0e21371b683973"
+fi
 BUILD_INFO_DOTNET_COMMIT="${STARDEWMAPI_NX_DOTNET_COMMIT:-}"
 if [[ -z "$BUILD_INFO_DOTNET_COMMIT" && "$BUILD_INFO_MONO_NX_SDK_RELEASE" == "sdk-release-v9023" ]]; then
     # dotnet_runtime libnx-v9.0.23 @ 4ccf7cb0d, tag sdk-release-v9023 (docs/research/mono-sdk-release.md)
     BUILD_INFO_DOTNET_COMMIT="4ccf7cb0dec725094c2b55ea9300c075a4ec1867"
 fi
+if [[ -z "$BUILD_INFO_DOTNET_COMMIT" && "$BUILD_INFO_MONO_NX_SDK_RELEASE" == "sdk-release-net10" ]]; then
+    # dotnet_runtime libnx-net10 @ 3d5179750, tag sdk-release-net10 (docs/research/mono-dotnet10-port.md)
+    BUILD_INFO_DOTNET_COMMIT="3d517975063c2f0ef9ba5beb3a73a25500339fd5"
+fi
 
 # .NET runtime (BCL) version: the CoreLib staged into RomFS, else the SDK's.
 # mono stamps VERSION right after the fixed FULL_VERSION placeholder 42.42.42.42424.
+BUILD_INFO_SDK_TFM="$(mono_nx_sdk_tfm_for "$SDK_DIR" "$SDK_CONFIG" 2>/dev/null || printf 'net9.0')"
 BUILD_INFO_DOTNET_VERSION=""
 _build_info_corelib=""
 for _f in "$AOT_DIR/romfs/System.Private.CoreLib.dll" \
           "$SDK_DIR/dotnet_runtime/artifacts/bin/mono/libnx.arm64.$SDK_CONFIG/System.Private.CoreLib.dll" \
+          "$SDK_DIR/dotnet_runtime/artifacts/bin/runtime/$BUILD_INFO_SDK_TFM-libnx-$SDK_CONFIG-arm64/System.Private.CoreLib.dll" \
           "$SDK_DIR/dotnet_runtime/artifacts/bin/runtime/net9.0-libnx-$SDK_CONFIG-arm64/System.Private.CoreLib.dll"; do
     if [[ -f "$_f" ]]; then
         _build_info_corelib="$_f"

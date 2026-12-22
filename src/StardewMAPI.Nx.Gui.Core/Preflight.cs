@@ -476,7 +476,7 @@ public static class PreflightChecker
         if (!inspect.Started || inspect.ExitCode != 0 || imageId.Length == 0)
         {
             var buildHint = string.Equals(image, GuiSettings.DefaultDockerImage, StringComparison.Ordinal)
-                ? "Build the default toolchain image once from the repo root: bash scripts/docker/build_release_sdk_image.sh (Containerfile.release-sdk / Containerfile.toolchain), or run with Docker disabled."
+                ? "Build the default toolchain image once from the repo root: bash scripts/docker/build_release_sdk_image.sh (Containerfile.release-sdk-net10 / Containerfile.toolchain), or run with Docker disabled."
                 : $"Build or pull the toolchain image '{image}' (the default Release SDK image is built with: bash scripts/docker/build_release_sdk_image.sh), or clear the Docker image override under Advanced.";
             return new PreflightCheck("docker", title, CheckStatus.Fail,
                 $"Docker found ({dockerVersion}), but the toolchain image '{image}' is not present locally.",
