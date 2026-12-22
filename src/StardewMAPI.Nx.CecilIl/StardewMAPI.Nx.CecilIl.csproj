@@ -1,0 +1,26 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <AssemblyName>StardewMAPI.Nx.CecilIl</AssemblyName>
+    <RootNamespace>StardewMAPI.Nx.CecilIl</RootNamespace>
+    <IsPackable>false</IsPackable>
+    <Description>Shared Mono.Cecil IL verifier and formatting helpers used by GamePatcher and the offline Harmony Patcher.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Mono.Cecil" Version="0.11.6" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="StardewMAPI.Nx.GamePatcher" />
+    <InternalsVisibleTo Include="StardewMAPI.Nx.Patcher" />
+    <InternalsVisibleTo Include="StardewMAPI.Nx.GamePatcher.Tests" />
+    <InternalsVisibleTo Include="StardewMAPI.Nx.Patcher.Tests" />
+  </ItemGroup>
+
+</Project>

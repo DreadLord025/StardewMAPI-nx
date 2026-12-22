@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Reflection;
 using Mono.Cecil;
 using Mono.Cecil.Cil;
@@ -57,12 +58,16 @@ public sealed class PatchApplier
         private readonly List<string> _allTargetPaths = [];
         private readonly Dictionary<string, string> _writtenOutputs = new(StringComparer.OrdinalIgnoreCase);
         private readonly HarmonyScanner _scanner = new();
+        private readonly TranspilerHostClient? _transpilerHost;
 
         public ApplyRun(PatchApplyOptions options, string outputDirectory, PatchApplicationReport report)
         {
             _options = options;
             _outputDirectory = outputDirectory;
             _report = report;
+            _transpilerHost = options.EnableTranspilers
+                ? new TranspilerHostClient(options.TranspilerHostPath, options.TranspilerTimeoutSeconds)
+                : null;
         }
 
         public PatchApplicationReport Execute()
@@ -308,7 +313,7 @@ public sealed class PatchApplier
             }
         }
 
-        private static bool ValidatePatchMethodBasic(ScannedPatch patch, out string reason, out bool unsupported)
+        private bool ValidatePatchMethodBasic(ScannedPatch patch, out string reason, out bool unsupported)
         {
             reason = "";
             unsupported = true;
@@ -318,13 +323,12 @@ public sealed class PatchApplier
             switch (info.PatchKind)
             {
                 case PatchKind.Transpiler:
-                    reason = "transpiler patches are not supported by the offline patcher prototype (transpiler IL execution is unavailable)";
-                    return false;
+                    return ValidateTranspilerPatchMethod(patch, out reason, out unsupported);
             }
 
             if (!method.IsStatic)
             {
-                reason = "instance patch methods are not supported (the offline patcher only supports static patch methods; Harmony instantiates non-static patch classes at runtime)";
+                reason = "instance patch methods are not supported (Harmony requires static patch methods: real Harmony throws ArgumentException 'Patch method … must be static'; use __instance/__state/static fields)";
                 return false;
             }
 
@@ -364,6 +368,96 @@ public sealed class PatchApplier
 
             unsupported = false;
             return true;
+        }
+
+        private bool ValidateTranspilerPatchMethod(ScannedPatch patch, out string reason, out bool unsupported)
+        {
+            reason = "";
+            unsupported = true;
+            var info = patch.Info;
+            var method = patch.Method;
+
+            if (_transpilerHost is null)
+            {
+                // Default behavior stays unchanged: transpilers are reported unsupported unless --transpilers is passed.
+                reason = "transpiler patches are not supported by the offline patcher prototype (transpiler IL execution is unavailable); pass --transpilers to execute transpilers at build time in the offline host";
+                return false;
+            }
+
+            if (!method.IsStatic)
+            {
+                reason = "Harmony requires static patch methods (transpiler '" + info.SourceType + "::" + info.SourceMethod + "' is not static; real Harmony throws ArgumentException 'Patch method … must be static')";
+                return false;
+            }
+
+            if (method.HasGenericParameters || IsInGenericType(method.DeclaringType))
+            {
+                reason = "generic transpiler methods/types are not supported by the offline patcher prototype";
+                return false;
+            }
+
+            if (!method.HasBody)
+            {
+                reason = "transpiler method has no IL body";
+                return false;
+            }
+
+            if (!IsCodeInstructionEnumerableType(method.ReturnType, allowObjectOrNonGeneric: true))
+            {
+                reason = $"transpiler return type '{method.ReturnType.FullName}' is not supported (expected IEnumerable<CodeInstruction>)";
+                return false;
+            }
+
+            foreach (var parameter in method.Parameters)
+            {
+                TypeReference parameterType = parameter.ParameterType;
+                if (parameterType.FullName == "System.Reflection.Emit.ILGenerator" ||
+                    parameterType.FullName is "System.Reflection.MethodBase" or "System.Reflection.MethodInfo" ||
+                    IsCodeInstructionEnumerableType(parameterType, allowObjectOrNonGeneric: false))
+                {
+                    continue;
+                }
+
+                reason = $"transpiler parameter '{parameter.Name}' of type '{parameterType.FullName}' is not supported (expected IEnumerable<CodeInstruction>, ILGenerator or MethodBase)";
+                return false;
+            }
+
+            if (string.IsNullOrWhiteSpace(info.SourceAssemblyPath) || !File.Exists(info.SourceAssemblyPath))
+            {
+                reason = $"transpiler assembly '{info.SourceAssembly}' is not available on disk for the offline host";
+                return false;
+            }
+
+            unsupported = false;
+            return true;
+        }
+
+        private static bool IsCodeInstructionEnumerableType(TypeReference type, bool allowObjectOrNonGeneric)
+        {
+            if (allowObjectOrNonGeneric && type.FullName is "System.Object" or "System.Collections.IEnumerable")
+            {
+                return true;
+            }
+
+            if (type is not GenericInstanceType generic)
+            {
+                return false;
+            }
+
+            string elementType = generic.ElementType.FullName;
+            if (elementType is not (
+                "System.Collections.Generic.IEnumerable`1" or
+                "System.Collections.Generic.List`1" or
+                "System.Collections.Generic.IList`1" or
+                "System.Collections.Generic.ICollection`1" or
+                "System.Collections.Generic.IReadOnlyList`1" or
+                "System.Collections.Generic.IReadOnlyCollection`1"))
+            {
+                return false;
+            }
+
+            return generic.GenericArguments.Count == 1 &&
+                   generic.GenericArguments[0].FullName == "HarmonyLib.CodeInstruction";
         }
 
         private bool TryResolvePatch(
@@ -617,13 +711,11 @@ public sealed class PatchApplier
                 return false;
             }
 
-            if (candidate.Body.HasExceptionHandlers)
-            {
-                unsupported = true;
-                reason = $"target method '{MethodInjector.FormatMethod(candidate)}' has exception handlers, which the offline patcher prototype does not support";
-                return false;
-            }
-
+            // Targets with existing exception handlers are supported by the EH-aware injector
+            // (MethodInjector.EmitForExceptionHandlers); a ret inside a finally/fault/filter handler is
+            // rejected per group by MethodInjector.ValidateTargetForInjection only when postfix/finalizer
+            // injection has to rewrite returns, so transpiler-only and prefix-only patches on EH methods
+            // still apply.
             method = candidate;
             declaringType = candidate.DeclaringType;
             return true;
@@ -749,7 +841,61 @@ public sealed class PatchApplier
             }
 
             plans.Sort(ComparePlans);
-            var sortedPlans = plans.Select(p => p.Plan).ToList();
+
+            // Transpilers run first: the offline host executes the chain on the on-disk target method and the
+            // resulting IL replaces the in-memory body; prefix/postfix/finalizer injection then runs on the
+            // rewritten body (and on the EH-aware path when the body has exception handlers after import).
+            var transpilerPlans = plans.Where(p => p.Resolved.Info.PatchKind == PatchKind.Transpiler).ToList();
+            var injectionPlans = plans.Where(p => p.Resolved.Info.PatchKind != PatchKind.Transpiler).ToList();
+            var appliedTranspilers = new List<(ResolvedPatch Resolved, TranspilerRunInfo Run)>();
+
+            if (transpilerPlans.Count > 0)
+            {
+                if (ApplyTranspilerChain(method, context, transpilerPlans, out TranspilerRunInfo? runInfo, out string failureReason))
+                {
+                    foreach (var item in transpilerPlans)
+                    {
+                        appliedTranspilers.Add((item.Resolved, runInfo!));
+                    }
+                }
+                else
+                {
+                    // Degraded mode: a failing transpiler chain leaves the original body untouched and is
+                    // reported unsupported; other kinds on the same target still apply.
+                    foreach (var item in transpilerPlans)
+                    {
+                        var entry = item.Resolved.Entry;
+                        entry.Reason = failureReason;
+                        entry.OutputAssemblyPath = null;
+                        _report.Unsupported.Add(entry);
+                    }
+                }
+            }
+
+            if (injectionPlans.Count > 0)
+            {
+                ApplyInjectionPlans(method, context, injectionPlans, appliedTranspilers);
+            }
+
+            foreach (var (resolved, run) in appliedTranspilers)
+            {
+                var entry = resolved.Entry;
+                entry.OutputAssemblyPath = context.OutputPath;
+                entry.Reason = DescribeTranspilerRun(run);
+                entry.TranspilerRun = run;
+                context.AppliedEntries.Add(entry);
+                context.Dirty = true;
+                _report.Applied.Add(entry);
+            }
+        }
+
+        private void ApplyInjectionPlans(
+            MethodDefinition method,
+            TargetContext context,
+            List<(ResolvedPatch Resolved, PatchInjectionPlan Plan)> injectionPlans,
+            List<(ResolvedPatch Resolved, TranspilerRunInfo Run)> appliedTranspilers)
+        {
+            var sortedPlans = injectionPlans.Select(p => p.Plan).ToList();
             var stateResolution = MethodInjector.ResolveState(sortedPlans);
             var rejected = stateResolution.Rejections
                 .Select(r => r.Plan)
@@ -764,6 +910,19 @@ public sealed class PatchApplier
             }
 
             var activePlans = sortedPlans.Where(p => !rejected.Contains(p)).ToList();
+            if (activePlans.Count > 0 && !MethodInjector.ValidateTargetForInjection(method, activePlans, out string validationReason))
+            {
+                foreach (var plan in activePlans)
+                {
+                    var entry = plan.Resolved.Entry;
+                    entry.Reason = validationReason;
+                    entry.OutputAssemblyPath = null;
+                    _report.Unsupported.Add(entry);
+                }
+
+                activePlans = [];
+            }
+
             if (activePlans.Count == 0)
             {
                 return;
@@ -795,7 +954,8 @@ public sealed class PatchApplier
                 context.Failed = true;
                 context.FailureReason = ex.Message;
                 _report.Errors.Add($"Failed to inject patches into '{MethodInjector.FormatMethod(method)}' in '{context.SourcePath}': {ex.Message}");
-                foreach (var item in plans)
+                appliedTranspilers.Clear();
+                foreach (var item in injectionPlans)
                 {
                     var entry = item.Resolved.Entry;
                     if (rejected.Contains(item.Plan))
@@ -830,6 +990,145 @@ public sealed class PatchApplier
                 context.Dirty = true;
                 _report.Applied.Add(entry);
             }
+        }
+
+        private bool ApplyTranspilerChain(
+            MethodDefinition method,
+            TargetContext context,
+            List<(ResolvedPatch Resolved, PatchInjectionPlan Plan)> transpilerPlans,
+            out TranspilerRunInfo? runInfo,
+            out string failureReason)
+        {
+            runInfo = null;
+            failureReason = "";
+            if (_transpilerHost is null)
+            {
+                failureReason = "transpiler execution is disabled (enable PatchApplyOptions.EnableTranspilers / --transpilers)";
+                return false;
+            }
+
+            if (context.Module is null)
+            {
+                failureReason = "target module is not loaded";
+                return false;
+            }
+
+            var probeDirectories = new List<string>();
+            void AddDirectory(string? directory)
+            {
+                if (!string.IsNullOrWhiteSpace(directory) && Directory.Exists(directory))
+                {
+                    probeDirectories.Add(Path.GetFullPath(directory!));
+                }
+            }
+
+            AddDirectory(Path.GetDirectoryName(context.SourcePath));
+            foreach (string directory in _options.TargetDirectories)
+            {
+                AddDirectory(directory);
+            }
+
+            foreach (string modPath in _options.ModAssemblyPaths)
+            {
+                AddDirectory(Path.GetDirectoryName(Path.GetFullPath(modPath)));
+            }
+
+            var job = new TranspilerJob
+            {
+                TargetAssembly = Path.GetFullPath(context.SourcePath),
+                TargetType = HarmonyTypeNames.NormalizeTypeName(method.DeclaringType.FullName),
+                TargetMethod = method.Name,
+                TargetParameters = method.Parameters.Select(p => HarmonyTypeNames.NormalizeTypeName(p.ParameterType.FullName)).ToList(),
+                TargetMetadataToken = method.MetadataToken.ToInt32(),
+                ProbeDirectories = probeDirectories.Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
+            };
+
+            for (int i = 0; i < transpilerPlans.Count; i++)
+            {
+                ResolvedPatch resolved = transpilerPlans[i].Resolved;
+                MethodDefinition patchMethod = resolved.ScannedPatch.Method;
+                string? assemblyPath = resolved.Info.SourceAssemblyPath;
+                if (string.IsNullOrWhiteSpace(assemblyPath) || !File.Exists(assemblyPath))
+                {
+                    failureReason = $"transpiler assembly '{resolved.Info.SourceAssembly}' could not be located on disk for the offline host";
+                    return false;
+                }
+
+                job.Transpilers.Add(new TranspilerJobItem
+                {
+                    Id = i.ToString(CultureInfo.InvariantCulture),
+                    Assembly = Path.GetFullPath(assemblyPath!),
+                    Type = HarmonyTypeNames.NormalizeTypeName(patchMethod.DeclaringType.FullName),
+                    Method = patchMethod.Name,
+                    ParameterTypes = patchMethod.Parameters.Select(p => HarmonyTypeNames.NormalizeTypeName(p.ParameterType.FullName)).ToList(),
+                });
+            }
+
+            TranspilerHostResult hostResult = _transpilerHost.Run(job);
+            if (!hostResult.Success || hostResult.Result is null)
+            {
+                failureReason = $"transpiler chain failed: {hostResult.Error}";
+                return false;
+            }
+
+            TranspilerResult result = hostResult.Result;
+            if (!string.Equals(result.Schema, TranspilerProtocol.ResultSchema, StringComparison.Ordinal))
+            {
+                failureReason = $"transpiler host returned unexpected schema '{result.Schema}'";
+                return false;
+            }
+
+            var resolver = new CecilTypeResolver(context.Module, _resolver, KnownModules);
+            TranspilerImportResult import = TranspilerIlImporter.Import(method, context.Module, result, resolver);
+            if (!import.Success)
+            {
+                failureReason = $"transpiler output could not be applied: {import.Error}";
+                return false;
+            }
+
+            runInfo = new TranspilerRunInfo
+            {
+                Host = "harmony-" + (result.HarmonyVersion ?? "unknown"),
+                HostPath = hostResult.HostPath ?? "",
+                HarmonyVersion = result.HarmonyVersion,
+                Runtime = result.Runtime,
+                InstructionsBefore = result.Steps.Count > 0 ? result.Steps[0].Before : import.Instructions,
+                InstructionsAfter = import.Instructions,
+                ExceptionHandlers = import.ExceptionHandlers,
+                NewLocals = import.NewLocals,
+                DurationMs = hostResult.DurationMs,
+                Steps = result.Steps
+                    .Select(step => new TranspilerStepInfo { Transpiler = step.Transpiler, Before = step.Before, After = step.After, ReturnedNull = step.ReturnedNull })
+                    .ToList(),
+            };
+            return true;
+        }
+
+        private IReadOnlyList<ModuleDefinition> KnownModules()
+        {
+            var modules = new List<ModuleDefinition>();
+            foreach (var context in _targetContexts.Values)
+            {
+                if (context.Module is not null)
+                {
+                    modules.Add(context.Module);
+                }
+            }
+
+            foreach (var assembly in _modAssemblies)
+            {
+                modules.Add(assembly.MainModule);
+            }
+
+            return modules;
+        }
+
+        private static string DescribeTranspilerRun(TranspilerRunInfo run)
+        {
+            string steps = string.Join(" -> ", run.Steps.Select(step =>
+                $"{step.Transpiler} ({step.Before}->{step.After}{(step.ReturnedNull ? ", returned null" : "")})"));
+            return $"transpiler chain applied by {run.Host} on .NET {run.Runtime}: {steps}; " +
+                   $"{run.InstructionsAfter} instruction(s), {run.ExceptionHandlers} exception handler(s), {run.NewLocals} new local(s)";
         }
 
         private static int ComparePlans(

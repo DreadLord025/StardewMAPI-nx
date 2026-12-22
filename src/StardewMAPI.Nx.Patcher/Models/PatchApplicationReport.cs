@@ -8,6 +8,56 @@ public sealed class PatchApplyOptions
     public IReadOnlyList<string> TargetDirectories { get; init; } = [];
 
     public string OutputDirectory { get; init; } = "";
+
+    /// <summary>
+    /// Opt-in: execute <c>[HarmonyTranspiler]</c> methods at build time in the out-of-process
+    /// <c>StardewMAPI.Nx.TranspilerHost</c> worker (real Lib.Harmony 2.3.3 on the .NET 8 runtime) and
+    /// import the resulting IL into the target method. When false (the default) transpilers stay
+    /// <c>unsupported</c> and application behavior is unchanged.
+    /// </summary>
+    public bool EnableTranspilers { get; init; }
+
+    /// <summary>Optional explicit path to <c>StardewMAPI.Nx.TranspilerHost.dll</c>.</summary>
+    public string? TranspilerHostPath { get; init; }
+
+    /// <summary>Per-target transpiler worker timeout in seconds (default 30).</summary>
+    public int TranspilerTimeoutSeconds { get; init; } = 30;
+}
+
+/// <summary>One transpiler chain step recorded on an applied transpiler entry.</summary>
+public sealed class TranspilerStepInfo
+{
+    public string Transpiler { get; set; } = "";
+
+    public int Before { get; set; }
+
+    public int After { get; set; }
+
+    public bool ReturnedNull { get; set; }
+}
+
+/// <summary>Diagnostics for one transpiler host run (report-only; not part of the baked plan).</summary>
+public sealed class TranspilerRunInfo
+{
+    public string Host { get; set; } = "";
+
+    public string HostPath { get; set; } = "";
+
+    public string? HarmonyVersion { get; set; }
+
+    public string? Runtime { get; set; }
+
+    public int InstructionsBefore { get; set; }
+
+    public int InstructionsAfter { get; set; }
+
+    public int ExceptionHandlers { get; set; }
+
+    public int NewLocals { get; set; }
+
+    public long DurationMs { get; set; }
+
+    public List<TranspilerStepInfo> Steps { get; set; } = [];
 }
 
 /// <summary>One scanned patch plus the outcome of trying to apply it offline.</summary>
@@ -26,6 +76,9 @@ public sealed class PatchApplicationEntry
     public string Reason { get; set; } = "";
 
     public List<string> Warnings { get; set; } = [];
+
+    /// <summary>Set on applied transpiler entries: worker/host diagnostics for the transpiler chain.</summary>
+    public TranspilerRunInfo? TranspilerRun { get; set; }
 }
 
 /// <summary>JSON-friendly report of one offline patch application run.</summary>

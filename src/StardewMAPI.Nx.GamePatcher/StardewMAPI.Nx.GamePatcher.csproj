@@ -14,6 +14,13 @@
 
   <ItemGroup>
     <PackageReference Include="Mono.Cecil" Version="0.11.6" />
+    <ProjectReference Include="..\StardewMAPI.Nx.CecilIl\StardewMAPI.Nx.CecilIl.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Shared IL verifier/formatter (src/StardewMAPI.Nx.CecilIl); imported as a global using so the
+         existing GamePatcher sources keep resolving IlVerifier/IlFormatting unqualified. -->
+    <Using Include="StardewMAPI.Nx.CecilIl" />
   </ItemGroup>
 
   <!-- The CLI project lives in a nested folder so that every file created for

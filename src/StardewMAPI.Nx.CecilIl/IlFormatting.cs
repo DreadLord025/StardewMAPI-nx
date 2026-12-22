@@ -4,7 +4,7 @@ using System.Text;
 using Mono.Cecil;
 using Mono.Cecil.Cil;
 
-namespace StardewMAPI.Nx.GamePatcher.Patching;
+namespace StardewMAPI.Nx.CecilIl;
 
 /// <summary>Deterministic formatting helpers for Cecil instructions, methods and body hashes.</summary>
 internal static class IlFormatting

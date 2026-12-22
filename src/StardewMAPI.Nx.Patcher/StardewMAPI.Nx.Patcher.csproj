@@ -13,6 +13,11 @@
 
   <ItemGroup>
     <PackageReference Include="Mono.Cecil" Version="0.11.6" />
+    <ProjectReference Include="..\StardewMAPI.Nx.CecilIl\StardewMAPI.Nx.CecilIl.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="StardewMAPI.Nx.Patcher.Tests" />
   </ItemGroup>
 
   <!-- The CLI project lives in a nested folder so that every file created for

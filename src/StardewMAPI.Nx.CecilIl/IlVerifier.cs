@@ -1,7 +1,7 @@
 using Mono.Cecil;
 using Mono.Cecil.Cil;
 
-namespace StardewMAPI.Nx.GamePatcher.Patching;
+namespace StardewMAPI.Nx.CecilIl;
 
 /// <summary>
 /// Lightweight IL verifier run on every edited method: validates branch targets, exception handler boundaries,
