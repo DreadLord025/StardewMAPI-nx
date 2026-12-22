@@ -12,6 +12,10 @@
     <Description>Switch asset diffing, overlay planning, XNB header inspection and PFS0 listing for StardewMAPI-nx.</Description>
   </PropertyGroup>
 
+  <ItemGroup>
+    <ProjectReference Include="..\StardewMAPI.Nx.Xnb\StardewMAPI.Nx.Xnb.csproj" />
+  </ItemGroup>
+
   <!-- The CLI lives in a nested project folder so all SwitchAssets code stays under
        src/StardewMAPI.Nx.SwitchAssets. Keep its sources and build output out of this project. -->
   <ItemGroup>

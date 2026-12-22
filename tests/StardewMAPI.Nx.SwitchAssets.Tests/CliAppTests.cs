@@ -241,6 +241,89 @@ public sealed class CliAppTests
     }
 
     [Test]
+    public void Glyphs_BuildsUserContentOverlayAndHandlesUsageErrors()
+    {
+        using var temp = new TempDirectory();
+        string content = temp.CreateDirectory("content");
+        temp.WriteBytes("content/LooseSprites/ControllerMaps.xnb", CreateControllerMapsFixture());
+        temp.WriteText("content/ContentHashes.json", "{\"LooseSprites/ControllerMaps.xnb\":\"00000000000000000000000000000000\"}");
+        string output = temp.CombinePath("glyph-overlay");
+
+        (int exitCode, string stdout, string stderr) = RunCli("glyphs", "--content", content, "--output", output);
+
+        Assert.That(exitCode, Is.EqualTo(0), stderr);
+        Assert.That(stderr, Is.Empty);
+        Assert.That(stdout, Does.Contain("Layout: switch-band-logical-ab-swap"));
+        Assert.That(stdout, Does.Contain("ControllerMaps sheets: 1"));
+        Assert.That(stdout, Does.Contain("ContentHashes.json: 1 entries"));
+        Assert.That(File.Exists(Path.Combine(output, "LooseSprites", "ControllerMaps.xnb")), Is.True);
+        Assert.That(File.Exists(Path.Combine(output, "ContentHashes.json")), Is.True);
+        Assert.That(File.Exists(output + ".controller-glyphs.json"), Is.True);
+
+        (int conflictExit, _, string conflictErr) = RunCli("glyphs", "--content", content, "--output", output);
+        Assert.That(conflictExit, Is.EqualTo(1));
+        Assert.That(conflictErr, Does.Contain("--force"));
+
+        (int forceExit, _, string forceErr) = RunCli("glyphs", "--content", content, "--output", output, "--force");
+        Assert.That(forceExit, Is.EqualTo(0), forceErr);
+
+        (int missingExit, _, string missingErr) = RunCli("glyphs", "--content", content);
+        Assert.That(missingExit, Is.EqualTo(2));
+        Assert.That(missingErr, Does.Contain("--output"));
+
+        (int helpExit, string helpOut, _) = RunCli("glyphs", "--help");
+        Assert.That(helpExit, Is.EqualTo(0));
+        Assert.That(helpOut, Does.Contain("--switch-content"));
+    }
+
+    private static byte[] CreateControllerMapsFixture()
+    {
+        const int width = 841;
+        const int height = 1152;
+        byte[] pixels = new byte[width * height * 4];
+        for (int i = 0; i < pixels.Length; i += 4)
+        {
+            pixels[i] = (byte)(i / 4 / width / 288);
+            pixels[i + 3] = 255;
+        }
+
+        const string reader = "Microsoft.Xna.Framework.Content.Texture2DReader, MonoGame.Framework, Version=3.8.0.1641, Culture=neutral, PublicKeyToken=null";
+        byte[] readerBytes = System.Text.Encoding.UTF8.GetBytes(reader);
+        using var payload = new MemoryStream();
+        payload.WriteByte(1);
+        payload.WriteByte((byte)readerBytes.Length);
+        payload.Write(readerBytes, 0, readerBytes.Length);
+        WriteInt32(payload, 0);
+        payload.WriteByte(0);
+        payload.WriteByte(1);
+        WriteInt32(payload, 0);
+        WriteInt32(payload, width);
+        WriteInt32(payload, height);
+        WriteInt32(payload, 1);
+        WriteInt32(payload, pixels.Length);
+        payload.Write(pixels, 0, pixels.Length);
+        byte[] payloadBytes = payload.ToArray();
+
+        byte[] xnb = new byte[10 + payloadBytes.Length];
+        xnb[0] = (byte)'X';
+        xnb[1] = (byte)'N';
+        xnb[2] = (byte)'B';
+        xnb[3] = (byte)'w';
+        xnb[4] = 5;
+        xnb[5] = 0x01;
+        BitConverter.TryWriteBytes(xnb.AsSpan(6, 4), (uint)xnb.Length);
+        payloadBytes.CopyTo(xnb, 10);
+        return xnb;
+
+        static void WriteInt32(Stream stream, int value)
+        {
+            Span<byte> buffer = stackalloc byte[4];
+            System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(buffer, value);
+            stream.Write(buffer);
+        }
+    }
+
+    [Test]
     public void HelpAndUnknownCommands_ReturnExpectedExitCodes()
     {
         (int noArgsExit, _, string noArgsErr) = RunCli();
@@ -251,6 +334,7 @@ public sealed class CliAppTests
         Assert.That(helpExit, Is.EqualTo(0));
         Assert.That(helpOut, Does.Contain("diff --pc"));
         Assert.That(helpOut, Does.Contain("nsp extract-help"));
+        Assert.That(helpOut, Does.Contain("glyphs --content"));
 
         (int unknownExit, _, string unknownErr) = RunCli("bogus-command");
         Assert.That(unknownExit, Is.EqualTo(2));

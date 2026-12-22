@@ -33,6 +33,7 @@ public static class CliApp
             "plan" => RunPlan(args, stdout, stderr),
             "xnb" => RunXnb(args, stdout, stderr),
             "nsp" => RunNsp(args, stdout, stderr),
+            "glyphs" => RunGlyphs(args, stdout, stderr),
             "version" or "--version" => RunVersion(stdout),
             _ => FailUsage(stderr, $"Unknown command '{args[0]}'.", PrintUsage),
         };
@@ -280,6 +281,75 @@ public static class CliApp
         }
 
         return anyFailed ? 1 : 0;
+    }
+
+    private static int RunGlyphs(string[] args, TextWriter stdout, TextWriter stderr)
+    {
+        Result<ArgumentBag> parse = ParseArguments(
+            args,
+            startIndex: 1,
+            valueOptions: ["--content", "--switch-content", "--output", "--report"],
+            flagOptions: ["--force"]);
+
+        if (parse.IsFailure)
+        {
+            return FailUsage(stderr, parse.Error!, PrintGlyphsUsage);
+        }
+
+        ArgumentBag bag = parse.Value;
+        if (bag.HasFlag("--help"))
+        {
+            PrintGlyphsUsage(stdout);
+            return 0;
+        }
+
+        if (bag.Positionals.Count > 0)
+        {
+            return FailUsage(stderr, $"Unexpected argument '{bag.Positionals[0]}'.", PrintGlyphsUsage);
+        }
+
+        string? content = bag.GetValue("--content");
+        string? output = bag.GetValue("--output");
+        if (content is null)
+        {
+            return FailUsage(stderr, "Missing required option --content <desktop-content-dir>.", PrintGlyphsUsage);
+        }
+
+        if (output is null)
+        {
+            return FailUsage(stderr, "Missing required option --output <overlay-dir>.", PrintGlyphsUsage);
+        }
+
+        try
+        {
+            string reportPath = Path.GetFullPath(bag.GetValue("--report") ?? ControllerGlyphsOverlay.DefaultReportPath(output));
+            ControllerGlyphsReport report = ControllerGlyphsOverlay.Create(new ControllerGlyphsOptions
+            {
+                ContentDirectory = content,
+                SwitchContentDirectory = bag.GetValue("--switch-content"),
+                OutputDirectory = output,
+                ReportPath = reportPath,
+                Force = bag.HasFlag("--force"),
+            });
+
+            foreach (string warning in report.Warnings)
+            {
+                stderr.WriteLine($"warning: {warning}");
+            }
+
+            stdout.WriteLine($"Overlay: {report.OutputDirectory}");
+            stdout.WriteLine($"Layout: {report.Layout}");
+            stdout.WriteLine($"ControllerMaps sheets: {report.Files.Count} (uncompressed XNB, platform w/v5/0x01)");
+            stdout.WriteLine($"ContentHashes.json: {report.ContentHashesEntryCount} entries");
+            stdout.WriteLine($"Report: {reportPath}");
+            stdout.WriteLine("Use with: --user-content <overlay-dir> (stage_package.sh, stage_nsp.sh, stardewmapi-nx build/nsp)");
+            return 0;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or InvalidOperationException)
+        {
+            stderr.WriteLine($"error: {ex.Message}");
+            return 1;
+        }
     }
 
     private static int RunNsp(string[] args, TextWriter stdout, TextWriter stderr)
@@ -553,6 +623,7 @@ public static class CliApp
         writer.WriteLine("  xnb inspect <file.xnb>...");
         writer.WriteLine("  nsp list <file.nsp>");
         writer.WriteLine("  nsp extract-help");
+        writer.WriteLine("  glyphs --content <desktop-Content> --output <overlay-dir> [--switch-content <dir>] [--report <file>] [--force]");
         writer.WriteLine();
         writer.WriteLine("The tool never embeds keys or game files. Use your own legally dumped Switch RomFS Content.");
     }
@@ -585,6 +656,21 @@ public static class CliApp
         writer.WriteLine("Usage: xnb inspect <file.xnb>...");
         writer.WriteLine();
         writer.WriteLine("Parses XNB headers (magic, platform, target guess, version, flags, compression, sizes) without decompressing.");
+    }
+
+    private static void PrintGlyphsUsage(TextWriter writer)
+    {
+        writer.WriteLine("Usage: glyphs --content <desktop-Content-dir> --output <overlay-dir> [--switch-content <dir>] [--report <file>] [--force]");
+        writer.WriteLine();
+        writer.WriteLine("Builds a local --user-content overlay that makes desktop Stardew show Switch controller glyphs:");
+        writer.WriteLine("  --content <dir>          Desktop Content directory (ContentHashes.json + LooseSprites/ControllerMaps*.xnb)");
+        writer.WriteLine("  --output <dir>           Overlay directory (outside the repo; pass it to --user-content); must be empty unless --force");
+        writer.WriteLine("  --switch-content <dir>   Optional user's own extracted Switch Content; its ControllerMaps*.xnb Switch band becomes both bands");
+        writer.WriteLine("  --report <file>          Report/manifest JSON (default: <output>.controller-glyphs.json, outside the overlay)");
+        writer.WriteLine("  --force                  Replace a non-empty output directory");
+        writer.WriteLine();
+        writer.WriteLine("Output: uncompressed LooseSprites/ControllerMaps*.xnb (band 0 = Switch band with logical A/B swap; band 2 = Switch band)");
+        writer.WriteLine("        plus a merged ContentHashes.json. No game assets are embedded in this tool or repository.");
     }
 
     private static void PrintNspUsage(TextWriter writer)
