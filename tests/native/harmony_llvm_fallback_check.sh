@@ -410,9 +410,14 @@ notes = ' '.join(lm.get('notes', []))
 assert 'LLVM AOT fallback' in notes and '0Harmony.dll' in notes, notes
 c = lm['call26']
 assert c['windowBytes'] == 134217728
-assert c['methodTablesSection'] == '.mono_aot_method_tables', c
-assert c['tablesEnd'] == c['methodTablesAddress'] + c['methodTablesBytes']
-assert c['headroomBytes'] == c['windowBytes'] - c['tablesEnd']
+# Method tables are co-located with each module's code in .text
+# (.text.mono_aot_tables, docs/research/call26-mitigation.md): every entry is
+# a direct branch measured from the ELF method_addresses words, no veneers.
+assert c['layout'] == 'colocated', c
+assert c['methodTablesSection'] == '.text', c
+assert c['tableEntries'] > 0 and c['maxDisplacementBytes'] > 0, c
+assert c['veneerTargets'] == 0, c
+assert c['headroomBytes'] == c['windowBytes'] - c['maxDisplacementBytes'], c
 assert c['headroomBytes'] > 0 and c['textBytes'] > 0
 assert c['status'] == 'ok', c
 print('LINK-LLVM-HARMONY-FALLBACK-CHECK: PASS nro=%d bytes sidecars=%d fallback=%s call26_headroom=%d' % (

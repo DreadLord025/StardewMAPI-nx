@@ -1993,6 +1993,36 @@ TOTAL_LLVM_OBJ_BYTES=0
 TOTAL_MAIN_TEXT_BYTES=0
 TOTAL_LLVM_TEXT_BYTES=0
 NM_BIN="${AOT_TOOL_PREFIX}nm"
+READELF_BIN="${AOT_TOOL_PREFIX}readelf"
+OBJCOPY_BIN="${AOT_TOOL_PREFIX}objcopy"
+# Mono's AOT method table (the method_addresses branch words emitted in
+# .data.rel.ro) must reach each method with a direct R_AARCH64_CALL26: GNU ld
+# emits AArch64 long-branch veneers only for executable input sections, and the
+# Mono runtime decodes each method_addresses word directly to the method code
+# (it follows linker branch islands only on TARGET_APPLE_MOBILE, so a veneer
+# indirection yields a code address outside the module range and crashes PLT
+# resolution/unwind). Keep each module's table next to that module's own code:
+# rename .data.rel.ro to .text.mono_aot_tables (contents and flags unchanged)
+# so libnx switch.ld's .text rule (*(.text .stub .text.* ...)) places it right
+# after the module's code in link order. Every entry then stays within the
+# module's own code span (measured max 11.8 MiB for the 82-module LLVM+dedup
+# set) regardless of total .text size. The old aot-method-tables.ld no longer
+# matches these objects (it remains for older object sets).
+# See docs/research/call26-mitigation.md.
+colocate_aot_method_tables() {
+    local _obj="$1"
+    [[ -f "$_obj" ]] || return 0
+    if ! command -v "$OBJCOPY_BIN" >/dev/null 2>&1 || ! command -v "$READELF_BIN" >/dev/null 2>&1; then
+        warn "$OBJCOPY_BIN/$READELF_BIN not found: AOT method tables stay in .data.rel.ro (old layout; >128 MiB .text will fail to link)"
+        return 0
+    fi
+    if "$READELF_BIN" -W -S "$_obj" 2>/dev/null | awk '{ for (i = 1; i <= NF; i++) if ($i == ".data.rel.ro") found = 1 } END { exit found ? 0 : 1 }'; then
+        "$OBJCOPY_BIN" --rename-section .data.rel.ro=.text.mono_aot_tables "$_obj" || {
+            error "objcopy --rename-section .data.rel.ro=.text.mono_aot_tables failed for $_obj (CALL26 method-table colocation)"
+            exit 1
+        }
+    fi
+}
 # LLVM AOT fallback modules (only populated when --llvm / AOT_LLVM=1):
 # modules compiled with the standard Mono AOT backend (no -llvm.o sidecar)
 # because LLVM static-link method symbols are '<assembly>_<type>_<method>'
@@ -2160,6 +2190,7 @@ for _base in "${ORDERED_MODULES[@]}"; do
         mv "$_llvm_pending" "$_llvm_obj"
     fi
     mv "$_pending" "$_obj"
+    colocate_aot_method_tables "$_obj"
 
     # Parse the mono-aot-cross summary "Compiled: X/Y".
     _compiled=""
@@ -2204,7 +2235,7 @@ for _base in "${ORDERED_MODULES[@]}"; do
             # LLVM mode: the sidecar holds the LLVM-compiled methods in one
             # .text.<method> section each; the main object keeps the Mono-backend
             # fallback code in .text. size -A prints decimal sizes.
-            _text_main="$("$SIZE_BIN" -A "$_obj" 2>/dev/null | awk '$1 == ".text" || $1 ~ /^\.text\./ { s += $2 } END { printf "%d", s + 0 }' || true)"
+            _text_main="$("$SIZE_BIN" -A "$_obj" 2>/dev/null | awk '$1 == ".text" || ($1 ~ /^\.text\./ && $1 != ".text.mono_aot_tables") { s += $2 } END { printf "%d", s + 0 }' || true)"
             _text_llvm="$("$SIZE_BIN" -A "$_llvm_obj" 2>/dev/null | awk '$1 == ".text" || $1 ~ /^\.text\./ { s += $2 } END { printf "%d", s + 0 }' || true)"
             if [[ "$_text_main" =~ ^[0-9]+$ && "$_text_llvm" =~ ^[0-9]+$ ]]; then
                 _text_bytes=$(( _text_main + _text_llvm ))
@@ -2491,6 +2522,7 @@ if (( AOT_DEDUP_ENABLED )); then
     fi
     _dedup_obj="$AOT_OBJ_DIR/${DEDUP_CONTAINER_NAME}.o"
     mv "$_dedup_obj_pending" "$_dedup_obj"
+    colocate_aot_method_tables "$_dedup_obj"
     DEDUP_OBJ_REL="obj/${DEDUP_CONTAINER_NAME}.o"
     DEDUP_OBJ_BYTES="$(file_size "$_dedup_obj")"
     DEDUP_OBJ_SHA="$(sha256 "$_dedup_obj")"
@@ -2521,7 +2553,7 @@ if (( AOT_DEDUP_ENABLED )); then
     fi
     if (( have_size )); then
         if (( LLVM_AOT )); then
-            _dedup_text_main="$("$SIZE_BIN" -A "$_dedup_obj" 2>/dev/null | awk '$1 == ".text" || $1 ~ /^\.text\./ { s += $2 } END { printf "%d", s + 0 }' || true)"
+            _dedup_text_main="$("$SIZE_BIN" -A "$_dedup_obj" 2>/dev/null | awk '$1 == ".text" || ($1 ~ /^\.text\./ && $1 != ".text.mono_aot_tables") { s += $2 } END { printf "%d", s + 0 }' || true)"
             _dedup_text_llvm="$("$SIZE_BIN" -A "$_dedup_llvm_obj" 2>/dev/null | awk '$1 == ".text" || $1 ~ /^\.text\./ { s += $2 } END { printf "%d", s + 0 }' || true)"
             if [[ "$_dedup_text_main" =~ ^[0-9]+$ && "$_dedup_text_llvm" =~ ^[0-9]+$ ]]; then
                 DEDUP_MAIN_TEXT_BYTES="$_dedup_text_main"
@@ -3321,8 +3353,12 @@ NATIVE_ELF_TEXT_BYTES_ASSUMED = 10600000
 _est_elf_text = totals["textBytes"] + NATIVE_ELF_TEXT_BYTES_ASSUMED
 _est_method_tables = (totals["compiledMethods"] * 9) // 2
 _est_headroom = CALL26_WINDOW_BYTES - _est_elf_text - _est_method_tables
-if _est_headroom < 4 * 1024 * 1024:
-    _budget_status = "critical"
+# The AOT method tables are co-located with each module's code in .text
+# (renamed .text.mono_aot_tables), so the global 128 MiB window is no longer a
+# link limit; the estimate stays as an informational size/headroom figure and
+# stage_link.sh reports the measured per-module max displacement in call26.
+if _est_headroom < 0:
+    _budget_status = "colocated"
 elif _est_headroom < 12 * 1024 * 1024:
     _budget_status = "tight"
 else:
@@ -3353,7 +3389,7 @@ budget = {
     "status": _budget_status,
     "extrasTextBytes": totals["extraTextBytes"],
     "largestExtraModules": _largest_extras[:15],
-    "note": "Estimate only: estimatedElfTextBytes = AOT .text + native runtime/launcher .text (~10.6 MB measured on the mod/vanilla builds); estimatedMethodTableBytes = 4.5 B per compiled method (4 B branch word + wrapper/extra entries; measured 4.31-4.43 B). stage_link.sh measures the real ELF .text and .mono_aot_method_tables and reports call26.headroomBytes/status in link-manifest.json. CALL26 condition: .text + gap + method tables <= 128 MiB (docs/research/mods-link-budget.md).",
+    "note": "Estimate only: estimatedElfTextBytes = AOT .text + native runtime/launcher .text (~10.6 MB measured on the mod/vanilla builds); estimatedMethodTableBytes = 4.5 B per compiled method (4 B branch word + wrapper/extra entries; measured 4.31-4.43 B). These values are informational: each module's method table is co-located with its code in .text (.data.rel.ro renamed .text.mono_aot_tables), so the 128 MiB CALL26 window no longer limits total .text; stage_link.sh reports the measured per-module max displacement and veneer count in link-manifest.json call26 (docs/research/call26-mitigation.md).",
 }
 
 mvid_validation = {
@@ -3445,7 +3481,7 @@ if env("M_LLVM_ENABLED") == "1":
 notes = [
     "Stardew/MonoGame/XmlSerializer ILLink descriptors still need to be added before trimming is safe at runtime (ILLink warnings list reflection paths such as NetRefTypes, DeepCloner, XmlSerializer, MonoGame ContentTypeReaderManager, Lidgren NetBuffer and Galaxy SWIG callbacks).",
     "MVID binding is validated between the AOT-compiled trimmed DLLs and the RomFS copies; parsing the object image_table against the DLL MVID is not implemented yet.",
-    "FULL AOT method tables must stay within the +/-128 MiB AArch64 CALL26 reach; totals.textBytes is the AOT .text budget for the trimmed set (the base-game trimmed set is ~92.6 MiB).",
+    "AOT method tables (mono-aot-cross method_addresses branch words) are emitted in .data.rel.ro and renamed .text.mono_aot_tables with objcopy so libnx switch.ld places each module's table right after that module's code in .text; every R_AARCH64_CALL26 entry stays a direct branch to the module's own method code (max displacement ~12 MiB) regardless of total .text size, and the Mono runtime's assumption that method_addresses decodes directly to code holds (docs/research/call26-mitigation.md).",
     "direct-pinvoke turns every referenced P/Invoke into an undefined link-time symbol (2,988 unique symbols for the raw 15-DLL set: GalaxyCSharpGlue 1,117, libSkiaSharp 901, steam_api64 921, Win32/SDL/clipboard, LWJGL LZ4, Misc); stub or patch those libraries (or use the dl-shim) before linking.",
     "23 methods in Stardew Valley.dll (46,281/46,304 trimmed) are left uncompiled by mono-aot-cross without diagnostics; verify or accept them before runtime testing.",
     "Runtime blockers (Reflection.Emit/LocalMultiplayer, MonoGame FuncLoader, XmlSerializer dynamic mode, Newtonsoft Expression.Compile, DeepCloner, ...) are unchanged by this AOT stage.",
@@ -3458,7 +3494,7 @@ if tramp_pools:
     ) + ". Pools are emitted into the corlib AOT image (System.Private.CoreLib) only; ntrampolines costs ~28 B .text and ~124 B object per trampoline (65536 vs mono's 4096: +1.72 MB .text, +7.62 MB objects)."
     notes.insert(0, tramp_note)
 if _budget_status != "ok":
-    notes.insert(0, "CALL26 budget estimate %s: AOT .text %d B + native runtime/launcher .text ~%d B + method tables ~%d B -> estimated headroom %d B (~%.1f MiB) of the 128 MiB window. stage_link.sh reports the measured ELF .text / .mono_aot_method_tables headroom in link-manifest.json; see docs/research/mods-link-budget.md and docs/research/harmony-llvm-modscale.md." % (
+    notes.insert(0, "CALL26 budget estimate %s: AOT .text %d B + native runtime/launcher .text ~%d B + method tables ~%d B -> estimated headroom %d B (~%.1f MiB) of the 128 MiB window. Informational only: method tables are co-located with their modules in .text (.text.mono_aot_tables), so the global 128 MiB window does not limit linking; stage_link.sh reports the measured max displacement/veneer count in link-manifest.json call26. See docs/research/call26-mitigation.md." % (
         _budget_status, totals["textBytes"], NATIVE_ELF_TEXT_BYTES_ASSUMED, _est_method_tables, _est_headroom, _est_headroom / 1048576.0))
 if llvm_meta is not None:
     notes.insert(0, "LLVM AOT enabled (--llvm / AOT_LLVM=1): %d module(s) compiled with %s (%s; %s); each LLVM-compiled module emits the normal object plus a <module>-llvm.o sidecar (%d sidecars, %d B). AOT .text total %d B = main %d B + LLVM %d B. Per-module textBytes is main .text + sidecar .text.* total; objectBytes is the main object only (llvmObjectBytes/llvmTextBytes describe the sidecar). Link with stage_link.sh (links both objects and adds the .mono_llvm_rodata ld-script block for *-llvm.o; no target runtime rebuild needed). The standard non-LLVM path is unchanged when --llvm is not passed." % (
@@ -3471,7 +3507,7 @@ if extra_dirs:
     notes.insert(0, "Extra AOT roots from --extra-assemblies-dir/AOT_EXTRA_DIRS (%d): %s. Staged from %s; recorded with source \"extra\" (game roots win on duplicate file names). Module order: CoreLib first, non-extra modules sorted C-locale, extra modules sorted C-locale." % (
         len(extra_selected), ", ".join(extra_selected) if extra_selected else "(none selected)",
         ", ".join(extra_dirs)))
-    notes.append("CALL26 budget: the linked ELF .text plus .mono_aot_method_tables must stay within the +/-128 MiB AArch64 CALL26 reach of early AOT methods (src/native/aot-method-tables.ld only moves the AOT method tables before .rodata). Extra roots grow .text; check link stage headroom (baseline 71-module AOT .text is ~98.3 MB, ELF .text ~109 MB).")
+    notes.append("CALL26 layout: each module's method table is renamed .text.mono_aot_tables and placed next to that module's code in .text (max entry displacement ~12 MiB), so total .text is no longer limited by the 128 MiB CALL26 window; remaining practical limits are NRO/RAM size and the +/-4 GiB ADRP range. Check link-manifest.json call26 (maxDisplacementBytes, veneerTargets, status) after linking.")
 if env("M_ILLINK_EXTRA_ARGS"):
     notes.append("ILLink ran with extra args '%s': --keep-metadata parametername preserves constructor parameter names in the trimmed metadata (Newtonsoft.Json matches constructor parameters to JSON members by name; without it trimmed SMAPI SConfig/ModDataModel deserialization fails at startup; metadata-only, no IL change); --disable-opt ipconstprop (extras runs) works around the mono-nx SDK Debug ILLink 9.0.0 Debug.Fail(\"Invalid IL or a bug in the scanner\") in MethodBodyScanner.Scan's ret stack check on valid IL (SMAPI / SMAPI.Toolkit / System.Net.Http.Formatting) after ipconstprop rewrites; link semantics are unchanged (less constant propagation)." % env("M_ILLINK_EXTRA_ARGS"))
 if env("M_FLAG_NODEBUG") == "1":
@@ -3558,12 +3594,12 @@ BUDGET_TABLE_DENOMINATOR=2
 _est_elf_text_bytes=$(( TOTAL_TEXT_BYTES + BUDGET_NATIVE_ELF_TEXT_BYTES ))
 _est_method_table_bytes=$(( (TOTAL_COMPILED * BUDGET_TABLE_NUMERATOR) / BUDGET_TABLE_DENOMINATOR ))
 _est_call26_headroom_bytes=$(( CALL26_WINDOW_BYTES - _est_elf_text_bytes - _est_method_table_bytes ))
-if (( _est_call26_headroom_bytes < 4 * 1024 * 1024 )); then
-    _budget_status="critical"
-    warn "CALL26 budget critical: AOT .text ${TOTAL_TEXT_BYTES} B; estimated ELF .text ${_est_elf_text_bytes} B + method tables ~${_est_method_table_bytes} B leaves ~${_est_call26_headroom_bytes} B ($(( _est_call26_headroom_bytes / 1048576 )) MiB) of the 128 MiB CALL26 window. The link may fail with R_AARCH64_CALL26 relocations out of range or truncate calls. Shrink AOT .text (--aot-dedup + --llvm, --extra-library-trim, fewer/lighter code mods) before linking; see docs/research/mods-link-budget.md."
+if (( _est_call26_headroom_bytes < 0 )); then
+    _budget_status="colocated"
+    log "CALL26 budget: AOT .text ${TOTAL_TEXT_BYTES} B; estimated ELF .text ${_est_elf_text_bytes} B + method tables ~${_est_method_table_bytes} B exceeds the old 128 MiB CALL26 window by ~$(( -_est_call26_headroom_bytes )) B. Informational: method tables are co-located with their modules in .text (.text.mono_aot_tables), every entry stays a direct branch within its module's ~12 MiB code span, so the link is not limited by 128 MiB (stage_link.sh reports the measured max displacement in link-manifest.json call26; docs/research/call26-mitigation.md)."
 elif (( _est_call26_headroom_bytes < 12 * 1024 * 1024 )); then
     _budget_status="tight"
-    warn "CALL26 budget tight: AOT .text ${TOTAL_TEXT_BYTES} B; estimated CALL26 headroom ~${_est_call26_headroom_bytes} B (~$(( _est_call26_headroom_bytes / 1048576 )) MiB) of the 128 MiB window (ELF .text ~${_est_elf_text_bytes} B + method tables ~${_est_method_table_bytes} B). Check the measured headroom in link-manifest.json after linking; --aot-dedup + --llvm and --extra-library-trim are the main levers (docs/research/mods-link-budget.md)."
+    log "CALL26 budget tight (informational): AOT .text ${TOTAL_TEXT_BYTES} B; estimated headroom ~${_est_call26_headroom_bytes} B (~$(( _est_call26_headroom_bytes / 1048576 )) MiB) of the old 128 MiB window. Method tables are co-located in .text (max entry displacement ~12 MiB), so linking is unaffected (docs/research/call26-mitigation.md)."
 else
     _budget_status="ok"
 fi
