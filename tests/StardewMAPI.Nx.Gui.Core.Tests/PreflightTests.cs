@@ -30,9 +30,11 @@ public sealed class PreflightTests
         Assert.Equal(CheckStatus.Ok, Find(report, "dotnet").Status);
         Assert.Equal(CheckStatus.Ok, Find(report, "cli").Status);
         Assert.Equal(CheckStatus.Ok, Find(report, "nsp-support").Status);
+        Assert.Equal(CheckStatus.Ok, Find(report, "nsp-title").Status);
         Assert.Equal(CheckStatus.Ok, Find(report, "content-root").Status);
         Assert.Equal(CheckStatus.Skipped, Find(report, "json-saves").Status);
         Assert.Equal(CheckStatus.Ok, Find(report, "aot-mode").Status);
+        Assert.Equal(CheckStatus.Ok, Find(report, "mod-aot").Status);
         Assert.Equal(CheckStatus.Ok, Find(report, "docker").Status);
         Assert.Equal(CheckStatus.Ok, Find(report, "tools").Status);
         Assert.Equal(CheckStatus.Ok, Find(report, "monogame-compat").Status);
@@ -41,6 +43,7 @@ public sealed class PreflightTests
         Assert.Equal(CheckStatus.Ok, Find(report, "mods").Status);
         Assert.Equal(CheckStatus.Ok, Find(report, "keys").Status);
         Assert.Equal(CheckStatus.Ok, Find(report, "icon").Status);
+        Assert.Equal(CheckStatus.Skipped, Find(report, "inputs-dir").Status);
         Assert.Equal(CheckStatus.Ok, Find(report, "output").Status);
         Assert.Equal(CheckStatus.Skipped, Find(report, "zip").Status);
     }
@@ -289,6 +292,145 @@ public sealed class PreflightTests
     }
 
     [Fact]
+    public void NspTitle_InvalidOrEmpty_FailsOnlyForNspOutput()
+    {
+        using var temp = new TemporaryDirectory();
+        var repo = FakeRepo.Create(temp, FakeRepo.NspHelp);
+
+        var invalid = PreflightChecker.Check(repo.Request(OutputKind.Nsp) with { TitleId = "0100XYZ" }, repo.Probe);
+        var check = Find(invalid, "nsp-title");
+        Assert.Equal(CheckStatus.Fail, check.Status);
+        Assert.Contains("0100XYZ", check.Detail);
+        Assert.Contains("0100000000000000-01ffffffffffffff", check.Fix);
+
+        var empty = PreflightChecker.Check(repo.Request(OutputKind.Nsp) with { TitleId = " " }, repo.Probe);
+        Assert.Equal(CheckStatus.Fail, Find(empty, "nsp-title").Status);
+        Assert.Contains("<empty>", Find(empty, "nsp-title").Detail);
+
+        var sd = PreflightChecker.Check(repo.Request(OutputKind.SdPackage) with { TitleId = "0100XYZ" }, repo.Probe);
+        Assert.Equal(CheckStatus.Skipped, Find(sd, "nsp-title").Status);
+        Assert.False(sd.HasFailures);
+
+        var valid = PreflightChecker.Check(repo.Request(OutputKind.Nsp) with { TitleId = "0x0100AABBCCDD0000" }, repo.Probe);
+        Assert.Equal(CheckStatus.Ok, Find(valid, "nsp-title").Status);
+        Assert.Contains("0100aabbccdd0000", Find(valid, "nsp-title").Detail);
+    }
+
+    [Fact]
+    public void ModAot_Full_IsCheckedAgainstModsFolderAndCliCapability()
+    {
+        using var temp = new TemporaryDirectory();
+        var repo = FakeRepo.Create(temp, FakeRepo.NspHelp);
+
+        var minimal = Find(PreflightChecker.Check(repo.Request(OutputKind.SdPackage), repo.Probe), "mod-aot");
+        Assert.Equal(CheckStatus.Ok, minimal.Status);
+        Assert.Contains("Minimal", minimal.Detail);
+
+        var unsupported = PreflightChecker.Check(repo.Request(OutputKind.SdPackage) with { ModAot = ModAotMode.Full }, repo.Probe);
+        var failed = Find(unsupported, "mod-aot");
+        Assert.Equal(CheckStatus.Fail, failed.Status);
+        Assert.Contains("--full-aot-inputs", failed.Detail);
+        Assert.Contains("Minimal", failed.Fix);
+
+        var noMods = PreflightChecker.Check(repo.Request(OutputKind.SdPackage) with { ModAot = ModAotMode.Full, ModsDir = string.Empty }, repo.Probe);
+        var warned = Find(noMods, "mod-aot");
+        Assert.Equal(CheckStatus.Warn, warned.Status);
+        Assert.Contains("no mods folder", warned.Detail);
+
+        var withFullHelp = FakeRepo.Create(temp, FakeRepo.NspHelp + "\n--full-aot-inputs   Use all mod AOT inputs");
+        var supported = PreflightChecker.Check(withFullHelp.Request(OutputKind.SdPackage) with { ModAot = ModAotMode.Full }, withFullHelp.Probe);
+        var ok = Find(supported, "mod-aot");
+        Assert.Equal(CheckStatus.Ok, ok.Status);
+        Assert.Contains("--full-aot-inputs", ok.Detail);
+        Assert.True(supported.Capabilities.SupportsFullModAot);
+
+        repo.Probe.RemoveFile(repo.CliDll);
+        var missingCli = Find(PreflightChecker.Check(repo.Request(OutputKind.SdPackage) with { ModAot = ModAotMode.Full }, repo.Probe), "mod-aot");
+        Assert.Equal(CheckStatus.Skipped, missingCli.Status);
+    }
+
+    [Fact]
+    public void InputsDir_IsCheckedWhenSet()
+    {
+        using var temp = new TemporaryDirectory();
+        var repo = FakeRepo.Create(temp, FakeRepo.NspHelp);
+
+        var request = repo.Request(OutputKind.SdPackage);
+        Assert.Equal(CheckStatus.Skipped, Find(PreflightChecker.Check(request with { InputsDir = "  " }, repo.Probe), "inputs-dir").Status);
+
+        var missing = Find(PreflightChecker.Check(request with { InputsDir = temp.Combine("no-inputs") }, repo.Probe), "inputs-dir");
+        Assert.Equal(CheckStatus.Fail, missing.Status);
+        Assert.Contains("no-inputs", missing.Detail);
+        Assert.Contains("mgruntime", missing.Fix);
+
+        var dir = temp.Combine("link-inputs");
+        repo.Probe.AddDirectory(dir);
+        var found = Find(PreflightChecker.Check(request with { InputsDir = dir }, repo.Probe), "inputs-dir");
+        Assert.Equal(CheckStatus.Ok, found.Status);
+        Assert.Contains(dir, found.Detail);
+    }
+
+    [Fact]
+    public void Smapi_BakeDisabled_IsSkippedEvenWithMods()
+    {
+        using var temp = new TemporaryDirectory();
+        var repo = FakeRepo.Create(temp, FakeRepo.NspHelp);
+        repo.Probe.RemoveFile(PreflightChecker.SmapiPath(repo.Root));
+
+        var failed = Find(PreflightChecker.Check(repo.Request(OutputKind.SdPackage), repo.Probe), "smapi");
+        Assert.Equal(CheckStatus.Fail, failed.Status);
+
+        var noBake = PreflightChecker.Check(repo.Request(OutputKind.SdPackage) with { BakeMods = false }, repo.Probe);
+        var skipped = Find(noBake, "smapi");
+        Assert.Equal(CheckStatus.Skipped, skipped.Status);
+        Assert.Contains("--no-bake", skipped.Detail);
+        Assert.False(noBake.HasFailures);
+    }
+
+    [Fact]
+    public void RequiredFolders_FlipFromFailToOk_WhenSelected_AndBack()
+    {
+        using var temp = new TemporaryDirectory();
+        var repo = FakeRepo.Create(temp, FakeRepo.NspHelp);
+        var settings = new GuiSettings
+        {
+            RepoRoot = repo.Root,
+            GameDir = string.Empty,
+            ModsDir = string.Empty,
+            KeysFile = repo.KeysFile,
+            OutputDir = string.Empty,
+            WorkDir = repo.WorkDir,
+            IconPath = string.Empty,
+            OutputKind = OutputKind.Nsp,
+            Docker = DockerMode.Auto,
+            DockerImage = GuiSettings.DefaultDockerImage,
+            GenerateContentReaders = true,
+            BakeMods = true,
+            ModAot = ModAotMode.Minimal,
+            AotMode = AotMode.Fast,
+            TitleId = GuiSettings.DefaultTitleId,
+        };
+
+        var empty = PreflightChecker.Check(PreflightRequest.FromSettings(settings), repo.Probe);
+        Assert.Equal(CheckStatus.Fail, Find(empty, "game").Status);
+        Assert.Equal(CheckStatus.Fail, Find(empty, "output").Status);
+        Assert.True(empty.HasFailures);
+
+        settings.GameDir = repo.GameDir;
+        settings.OutputDir = repo.OutputDir;
+        var selected = PreflightChecker.Check(PreflightRequest.FromSettings(settings), repo.Probe);
+        Assert.Equal(CheckStatus.Ok, Find(selected, "game").Status);
+        Assert.Equal(CheckStatus.Ok, Find(selected, "output").Status);
+        Assert.False(selected.HasFailures);
+
+        settings.GameDir = string.Empty;
+        settings.OutputDir = string.Empty;
+        var cleared = PreflightChecker.Check(PreflightRequest.FromSettings(settings), repo.Probe);
+        Assert.Equal(CheckStatus.Fail, Find(cleared, "game").Status);
+        Assert.Equal(CheckStatus.Fail, Find(cleared, "output").Status);
+    }
+
+    [Fact]
     public void Zip_RequestedWithoutZipTool_Fails_ForSdAndNsp()
     {
         using var temp = new TemporaryDirectory();
@@ -461,6 +603,27 @@ public sealed class PreflightTests
     }
 
     [Fact]
+    public void Repo_BadOverrideWithAutoDetectedRepo_WarnsAndUsesTheDetectedRepo()
+    {
+        using var temp = new TemporaryDirectory();
+        var repo = FakeRepo.Create(temp, FakeRepo.NspHelp);
+        var badOverride = temp.Combine("not-a-repo");
+
+        var report = PreflightChecker.Check(repo.Request(OutputKind.SdPackage) with { RepoRoot = badOverride }, repo.Probe, environmentRepoRoot: repo.Root);
+
+        var check = Find(report, "repo");
+        Assert.Equal(CheckStatus.Warn, check.Status);
+        Assert.Contains("not a StardewMAPI-nx checkout", check.Detail);
+        Assert.Contains("auto-detected repo", check.Detail);
+        Assert.Equal(Path.GetFullPath(repo.Root), report.RepoRoot);
+        Assert.NotNull(report.CliDll);
+
+        var trailingSeparator = repo.Request(OutputKind.SdPackage) with { RepoRoot = repo.Root + Path.DirectorySeparatorChar };
+        var ok = PreflightChecker.Check(trailingSeparator, repo.Probe, environmentRepoRoot: repo.Root);
+        Assert.Equal(CheckStatus.Ok, Find(ok, "repo").Status);
+    }
+
+    [Fact]
     public void BuildTools_MissingToolFails_AndSkippedForLateFromStage()
     {
         using var temp = new TemporaryDirectory();
@@ -512,6 +675,10 @@ public sealed class PreflightTests
         settings.Zip = true;
         settings.JsonSaves = true;
         settings.AotMode = AotMode.Optimized;
+        settings.ModAot = ModAotMode.Full;
+        settings.BakeMods = false;
+        settings.TitleId = " 0100535444570000 ";
+        settings.InputsDir = " C:\\inputs ";
         settings.DockerImage = " ";
 
         var request = PreflightRequest.FromSettings(settings, "C:\\repo");
@@ -521,6 +688,10 @@ public sealed class PreflightTests
         Assert.True(request.Zip);
         Assert.True(request.JsonSaves);
         Assert.Equal(AotMode.Optimized, request.AotMode);
+        Assert.Equal(ModAotMode.Full, request.ModAot);
+        Assert.False(request.BakeMods);
+        Assert.Equal("0100535444570000", request.TitleId);
+        Assert.Equal("C:\\inputs", request.InputsDir);
         Assert.Equal(GuiSettings.DefaultDockerImage, request.DockerImage);
         Assert.Equal(GuiSettings.DefaultWorkDir(), request.WorkDir);
     }

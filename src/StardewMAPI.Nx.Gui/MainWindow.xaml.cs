@@ -29,9 +29,12 @@ public partial class MainWindow : Window
     private readonly LogClassifier _logClassifier = new();
     private readonly ObservableCollection<PreflightRow> _preflightRows = [];
     private readonly ObservableCollection<StageRow> _stageRows = [];
+    private static readonly TimeSpan PreflightDebounceDelay = TimeSpan.FromMilliseconds(600);
+
     private readonly List<string> _logLines = [];
     private readonly Stopwatch _buildStopwatch = new();
     private readonly DispatcherTimer _statusTimer;
+    private readonly DispatcherTimer _preflightDebounceTimer;
 
     private GuiSettings _settings = GuiSettings.CreateDefault();
     private CliCapabilities _capabilities = CliCapabilities.None;
@@ -39,8 +42,16 @@ public partial class MainWindow : Window
     private CancellationTokenSource? _buildCts;
     private StageProgressParser _stageParser = new();
     private bool _running;
-    private bool _preflighting;
+    private int _buildGeneration;
+    private PreflightRequest? _pendingPreflightRequest;
+    private PreflightRequest? _lastAppliedPreflightRequest;
+    private bool _preflightRunning;
+    private bool _preflightManual;
+    private int _preflightVersion;
+    private string _lastPreflightSummary = string.Empty;
+    private string _lastPreflightStatus = string.Empty;
     private bool _loaded;
+    private bool _loadingControls;
     private string _lastOutputDir = string.Empty;
 
     public MainWindow()
@@ -60,9 +71,15 @@ public partial class MainWindow : Window
         StageList.ItemsSource = _stageRows;
         _statusTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         _statusTimer.Tick += (_, _) => UpdateElapsedStatus();
+        _preflightDebounceTimer = new DispatcherTimer { Interval = PreflightDebounceDelay };
+        _preflightDebounceTimer.Tick += async (_, _) =>
+        {
+            _preflightDebounceTimer.Stop();
+            await RunPreflightLoopAsync();
+        };
     }
 
-    private async void Window_Loaded(object sender, RoutedEventArgs e)
+    private void Window_Loaded(object sender, RoutedEventArgs e)
     {
         try
         {
@@ -79,7 +96,7 @@ public partial class MainWindow : Window
             }
 
             UpdateActionButtons();
-            await RunPreflightAsync(quiet: false);
+            RequestPreflight(immediate: true, logDetails: true);
         }
         catch (Exception ex)
         {
@@ -90,6 +107,10 @@ public partial class MainWindow : Window
 
     private void Window_Closing(object sender, CancelEventArgs e)
     {
+        _preflightDebounceTimer.Stop();
+        _pendingPreflightRequest = null;
+        _preflightVersion++;
+
         if (_loaded)
         {
             CaptureSettings();
@@ -114,33 +135,42 @@ public partial class MainWindow : Window
 
     private void LoadControlsFromSettings(GuiSettings settings)
     {
-        GameDirBox.Text = settings.GameDir;
-        ModsDirBox.Text = settings.ModsDir;
-        KeysFileBox.Text = settings.KeysFile;
-        OutputDirBox.Text = settings.OutputDir;
-        WorkDirBox.Text = string.IsNullOrWhiteSpace(settings.WorkDir) ? GuiSettings.DefaultWorkDir() : settings.WorkDir;
-        TitleIdBox.Text = settings.TitleId;
-        TitleNameBox.Text = settings.TitleName;
-        AuthorBox.Text = settings.Author;
-        VersionBox.Text = settings.Version;
-        IconPathBox.Text = settings.IconPath;
-        ContentRootBox.Text = settings.ContentRoot;
-        InputsDirBox.Text = settings.InputsDir;
-        DockerImageBox.Text = settings.DockerImage;
-        CliDllBox.Text = settings.CliDll;
-        RepoRootBox.Text = settings.RepoRoot;
-        OutputKindBox.SelectedIndex = settings.OutputKind == OutputKind.SdPackage ? 1 : 0;
-        ModAotBox.SelectedIndex = settings.ModAot == ModAotMode.Full ? 1 : 0;
-        AotModeBox.SelectedIndex = settings.AotMode == AotMode.Optimized ? 1 : 0;
-        DockerBox.SelectedIndex = Math.Clamp((int)settings.Docker, 0, 2);
-        var fromStage = settings.FromStage.Trim().ToLowerInvariant();
-        var fromStageIndex = Array.IndexOf(FromStageValues, fromStage);
-        FromStageBox.SelectedIndex = fromStageIndex >= 0 ? fromStageIndex : 0;
-        BakeModsCheck.IsChecked = settings.BakeMods;
-        ContentReadersCheck.IsChecked = settings.GenerateContentReaders;
-        JsonSavesCheck.IsChecked = settings.JsonSaves;
-        ZipCheck.IsChecked = settings.Zip;
-        FreshCheck.IsChecked = settings.Fresh;
+        _loadingControls = true;
+        try
+        {
+            GameDirBox.Text = settings.GameDir;
+            ModsDirBox.Text = settings.ModsDir;
+            KeysFileBox.Text = settings.KeysFile;
+            OutputDirBox.Text = settings.OutputDir;
+            WorkDirBox.Text = string.IsNullOrWhiteSpace(settings.WorkDir) ? GuiSettings.DefaultWorkDir() : settings.WorkDir;
+            TitleIdBox.Text = settings.TitleId;
+            TitleNameBox.Text = settings.TitleName;
+            AuthorBox.Text = settings.Author;
+            VersionBox.Text = settings.Version;
+            IconPathBox.Text = settings.IconPath;
+            ContentRootBox.Text = settings.ContentRoot;
+            InputsDirBox.Text = settings.InputsDir;
+            DockerImageBox.Text = settings.DockerImage;
+            CliDllBox.Text = settings.CliDll;
+            RepoRootBox.Text = settings.RepoRoot;
+            OutputKindBox.SelectedIndex = settings.OutputKind == OutputKind.SdPackage ? 1 : 0;
+            ModAotBox.SelectedIndex = settings.ModAot == ModAotMode.Full ? 1 : 0;
+            AotModeBox.SelectedIndex = settings.AotMode == AotMode.Optimized ? 1 : 0;
+            DockerBox.SelectedIndex = Math.Clamp((int)settings.Docker, 0, 2);
+            var fromStage = settings.FromStage.Trim().ToLowerInvariant();
+            var fromStageIndex = Array.IndexOf(FromStageValues, fromStage);
+            FromStageBox.SelectedIndex = fromStageIndex >= 0 ? fromStageIndex : 0;
+            BakeModsCheck.IsChecked = settings.BakeMods;
+            ContentReadersCheck.IsChecked = settings.GenerateContentReaders;
+            JsonSavesCheck.IsChecked = settings.JsonSaves;
+            ZipCheck.IsChecked = settings.Zip;
+            FreshCheck.IsChecked = settings.Fresh;
+        }
+        finally
+        {
+            _loadingControls = false;
+        }
+
         UpdateOptionStates();
         UpdateActionButtons();
     }
@@ -176,27 +206,241 @@ public partial class MainWindow : Window
         return _settings;
     }
 
-    private void Options_Changed(object sender, SelectionChangedEventArgs e)
+    private void Options_Changed(object sender, SelectionChangedEventArgs e) => OnOptionEdited(immediate: true);
+
+    private void Options_CheckChanged(object sender, RoutedEventArgs e) => OnOptionEdited(immediate: true);
+
+    private void Options_TextChanged(object sender, TextChangedEventArgs e) => OnOptionEdited(immediate: false);
+
+    /// <summary>Called after a folder/file picker wrote a new path into its text box.</summary>
+    private void OnPathPicked() => OnOptionEdited(immediate: true);
+
+    /// <summary>
+    /// Any form control edit: refreshes dependent control state/buttons immediately, then queues a preflight
+    /// refresh when the preflight-relevant inputs differ from the report currently shown (discrete edits run
+    /// at once; typed text is debounced).
+    /// </summary>
+    private void OnOptionEdited(bool immediate)
     {
-        if (_loaded)
+        if (!_loaded || _loadingControls)
         {
-            UpdateOptionStates();
+            return;
+        }
+
+        UpdateOptionStates();
+        UpdateActionButtons();
+        RequestPreflight(immediate, logDetails: false);
+    }
+
+    /// <summary>
+    /// Queues a preflight refresh when the preflight-relevant inputs differ from the report currently shown
+    /// (or when <paramref name="logDetails"/> forces a manual rerun). Stale queued/running snapshots are
+    /// superseded by the latest one.
+    /// </summary>
+    private void RequestPreflight(bool immediate, bool logDetails)
+    {
+        if (!_loaded || _running || _loadingControls)
+        {
+            return;
+        }
+
+        CaptureSettings();
+        var request = PreflightRefresh.Snapshot(_settings);
+        if (!logDetails)
+        {
+            // Nothing preflight-relevant changed since the displayed report and nothing is queued.
+            if (_pendingPreflightRequest is null && !PreflightRefresh.ShouldRefresh(_lastAppliedPreflightRequest, request))
+            {
+                return;
+            }
+
+            if (_pendingPreflightRequest is not null && _pendingPreflightRequest.Equals(request))
+            {
+                if (_preflightRunning)
+                {
+                    return; // the active run already checks this exact snapshot
+                }
+
+                if (_preflightDebounceTimer.IsEnabled)
+                {
+                    _preflightDebounceTimer.Stop();
+                    if (immediate)
+                    {
+                        _ = RunPreflightLoopAsync();
+                    }
+                    else
+                    {
+                        _preflightDebounceTimer.Start();
+                    }
+
+                    return;
+                }
+            }
+        }
+
+        _pendingPreflightRequest = request;
+        _preflightManual |= logDetails;
+        _preflightVersion++;
+        _preflightDebounceTimer.Stop();
+        if (immediate)
+        {
+            _ = RunPreflightLoopAsync();
+        }
+        else
+        {
+            _preflightDebounceTimer.Start();
         }
     }
 
-    private void Options_CheckChanged(object sender, RoutedEventArgs e)
+    /// <summary>
+    /// Single serialized preflight worker: checks the latest requested snapshot, discards results that
+    /// were superseded while the checks were running (latest inputs win) and never runs two checks at once.
+    /// </summary>
+    private async Task RunPreflightLoopAsync()
     {
-        if (_loaded)
+        if (_preflightRunning)
         {
-            UpdateOptionStates();
+            return; // the active loop picks up the newest request/version when its current check returns
+        }
+
+        _preflightRunning = true;
+        var statusOwned = false;
+        try
+        {
+            while (true)
+            {
+                var request = _pendingPreflightRequest;
+                if (request is null)
+                {
+                    break;
+                }
+
+                var version = _preflightVersion;
+                var logDetails = _preflightManual;
+                _preflightManual = false;
+                if (!logDetails && !PreflightRefresh.ShouldRefresh(_lastAppliedPreflightRequest, request))
+                {
+                    // Inputs changed back to what is already displayed (or a run for the same snapshot finished first).
+                    RestorePreflightStatus(restoreStatus: !_running && statusOwned);
+                    break;
+                }
+
+                PreflightSummaryText.Text = "Checking...";
+                var buildGeneration = _buildGeneration;
+                var updateStatus = !_running;
+                if (updateStatus)
+                {
+                    SetStatus("Running preflight checks (read-only)...");
+                    statusOwned = true;
+                }
+
+                var environmentRoot = Environment.GetEnvironmentVariable(RepoLocator.RootEnvironmentVariable);
+                PreflightReport report;
+                try
+                {
+                    report = await Task.Run(() => PreflightChecker.Check(request, new SystemProbe(), environmentRoot));
+                }
+                catch (Exception ex)
+                {
+                    if (version != _preflightVersion)
+                    {
+                        continue; // stale failure: retry with the latest inputs
+                    }
+
+                    _lastPreflightSummary = "Preflight error.";
+                    PreflightSummaryText.Text = _lastPreflightSummary;
+                    AppendLog("error: preflight failed: " + ex.Message);
+                    if (!_running)
+                    {
+                        _lastPreflightStatus = "Preflight failed: " + ex.Message;
+                        SetStatus(_lastPreflightStatus);
+                    }
+
+                    break;
+                }
+
+                if (version != _preflightVersion)
+                {
+                    continue; // inputs changed while checking: discard this report and rerun with the latest snapshot
+                }
+
+                var updateStatusForReport = !_running && buildGeneration == _buildGeneration;
+                ApplyPreflightReport(report, request, logDetails, updateStatusForReport);
+                break;
+            }
+        }
+        finally
+        {
+            _pendingPreflightRequest = null;
+            _preflightRunning = false;
         }
     }
 
-    private void Options_TextChanged(object sender, TextChangedEventArgs e)
+    private void ApplyPreflightReport(PreflightReport report, PreflightRequest request, bool logDetails, bool updateStatus)
     {
-        if (_loaded)
+        _capabilities = report.Capabilities;
+        _capabilitiesKnown = true;
+        _preflightRows.Clear();
+        foreach (var check in report.Checks)
         {
-            UpdateOptionStates();
+            _preflightRows.Add(PreflightRow.FromCheck(check));
+        }
+
+        var okCount = report.Checks.Count(static check => check.Status == CheckStatus.Ok);
+        var skippedCount = report.Checks.Count(static check => check.Status == CheckStatus.Skipped);
+        _lastPreflightSummary = $"{okCount} ok, {report.WarningCount} warning(s), {report.FailureCount} failure(s), {skippedCount} skipped";
+        PreflightSummaryText.Text = _lastPreflightSummary;
+        UpdateOptionStates();
+        SaveSettingsQuietly();
+        _lastAppliedPreflightRequest = request;
+
+        if (logDetails)
+        {
+            AppendLog($"preflight: {report.FailureCount} failure(s), {report.WarningCount} warning(s)" + (report.CliDll is null ? string.Empty : $"; CLI: {report.CliDll}") + (report.RepoRoot is null ? string.Empty : $"; repo: {report.RepoRoot}"));
+            foreach (var check in report.Checks.Where(static check => check.Status is CheckStatus.Fail or CheckStatus.Warn))
+            {
+                var status = check.Status == CheckStatus.Fail ? "FAIL" : "WARN";
+                AppendLog($"  {status}: {check.Title} — {check.Detail}" + (string.IsNullOrWhiteSpace(check.Fix) ? string.Empty : $" | Fix: {check.Fix}"));
+            }
+        }
+
+        _lastPreflightStatus = report.HasFailures
+            ? $"Preflight: {report.FailureCount} blocker(s) found — see the Preflight panel."
+            : $"Preflight OK ({report.WarningCount} warning(s)). Ready to build.";
+        if (updateStatus)
+        {
+            SetStatus(_lastPreflightStatus);
+        }
+    }
+
+    private void RestorePreflightStatus(bool restoreStatus)
+    {
+        if (_lastPreflightSummary.Length > 0)
+        {
+            PreflightSummaryText.Text = _lastPreflightSummary;
+        }
+
+        if (restoreStatus && _lastPreflightStatus.Length > 0)
+        {
+            SetStatus(_lastPreflightStatus);
+        }
+    }
+
+    private void BtnPreflight_Click(object sender, RoutedEventArgs e)
+    {
+        if (_running)
+        {
+            return;
+        }
+
+        try
+        {
+            RequestPreflight(immediate: true, logDetails: true);
+        }
+        catch (Exception ex)
+        {
+            AppendLog("error: preflight failed: " + ex.Message);
+            SetStatus("Preflight failed: " + ex.Message);
         }
     }
 
@@ -265,87 +509,9 @@ public partial class MainWindow : Window
         CapabilityNoticeBorder.Visibility = notices.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
     }
 
-    private async void BtnPreflight_Click(object sender, RoutedEventArgs e)
-    {
-        if (_running || _preflighting)
-        {
-            return;
-        }
-
-        try
-        {
-            await RunPreflightAsync(quiet: false);
-        }
-        catch (Exception ex)
-        {
-            AppendLog("error: preflight failed: " + ex.Message);
-            SetStatus("Preflight failed: " + ex.Message);
-        }
-    }
-
-    private async Task RunPreflightAsync(bool quiet)
-    {
-        CaptureSettings();
-        SaveSettingsQuietly();
-        _preflighting = true;
-        PreflightSummaryText.Text = "Checking...";
-        SetStatus("Running preflight checks (read-only)...");
-        UpdateActionButtons();
-
-        try
-        {
-            var request = PreflightRequest.FromSettings(_settings, string.IsNullOrWhiteSpace(_settings.RepoRoot) ? null : _settings.RepoRoot.Trim());
-            PreflightReport report;
-            try
-            {
-                var environmentRoot = Environment.GetEnvironmentVariable(RepoLocator.RootEnvironmentVariable);
-                report = await Task.Run(() => PreflightChecker.Check(request, new SystemProbe(), environmentRoot));
-            }
-            catch (Exception ex)
-            {
-                PreflightSummaryText.Text = "Preflight error.";
-                AppendLog("error: preflight failed: " + ex.Message);
-                SetStatus("Preflight failed: " + ex.Message);
-                return;
-            }
-
-            _capabilities = report.Capabilities;
-            _capabilitiesKnown = true;
-            _preflightRows.Clear();
-            foreach (var check in report.Checks)
-            {
-                _preflightRows.Add(PreflightRow.FromCheck(check));
-            }
-
-            var okCount = report.Checks.Count(static check => check.Status == CheckStatus.Ok);
-            var skippedCount = report.Checks.Count(static check => check.Status == CheckStatus.Skipped);
-            PreflightSummaryText.Text = $"{okCount} ok, {report.WarningCount} warning(s), {report.FailureCount} failure(s), {skippedCount} skipped";
-            UpdateOptionStates();
-
-            if (!quiet)
-            {
-                AppendLog($"preflight: {report.FailureCount} failure(s), {report.WarningCount} warning(s)" + (report.CliDll is null ? string.Empty : $"; CLI: {report.CliDll}") + (report.RepoRoot is null ? string.Empty : $"; repo: {report.RepoRoot}"));
-                foreach (var check in report.Checks.Where(static check => check.Status is CheckStatus.Fail or CheckStatus.Warn))
-                {
-                    var status = check.Status == CheckStatus.Fail ? "FAIL" : "WARN";
-                    AppendLog($"  {status}: {check.Title} — {check.Detail}" + (string.IsNullOrWhiteSpace(check.Fix) ? string.Empty : $" | Fix: {check.Fix}"));
-                }
-            }
-
-            SetStatus(report.HasFailures
-                ? $"Preflight: {report.FailureCount} blocker(s) found — see the Preflight panel."
-                : $"Preflight OK ({report.WarningCount} warning(s)). Ready to build.");
-        }
-        finally
-        {
-            _preflighting = false;
-            UpdateActionButtons();
-        }
-    }
-
     private async void BtnBuild_Click(object sender, RoutedEventArgs e)
     {
-        if (_running || _preflighting)
+        if (_running)
         {
             return;
         }
@@ -443,6 +609,8 @@ public partial class MainWindow : Window
         _statusTimer.Start();
 
         _running = true;
+        _buildGeneration++;
+        _preflightDebounceTimer.Stop();
         using var cts = new CancellationTokenSource();
         _buildCts = cts;
         SetRunningState(true);
@@ -553,8 +721,8 @@ public partial class MainWindow : Window
 
     private void UpdateActionButtons()
     {
-        BtnBuild.IsEnabled = !_running && !_preflighting;
-        BtnPreflight.IsEnabled = !_running && !_preflighting;
+        BtnBuild.IsEnabled = !_running;
+        BtnPreflight.IsEnabled = !_running;
         BtnCancel.IsEnabled = _running;
         BtnOpenOutput.IsEnabled = !_running && OutputDirectoryExists();
         BtnOpenLogs.IsEnabled = !_running && Directory.Exists(GetLogsDirectory());
@@ -721,6 +889,7 @@ public partial class MainWindow : Window
         if (dialog.ShowDialog(this) == true)
         {
             box.Text = dialog.FolderName;
+            OnPathPicked();
         }
     }
 
@@ -749,6 +918,7 @@ public partial class MainWindow : Window
         if (dialog.ShowDialog(this) == true)
         {
             box.Text = dialog.FileName;
+            OnPathPicked();
         }
     }
 

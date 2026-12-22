@@ -42,9 +42,17 @@ public sealed record PreflightRequest
 
     public bool JsonSaves { get; init; }
 
+    public bool BakeMods { get; init; } = true;
+
+    public ModAotMode ModAot { get; init; } = ModAotMode.Minimal;
+
+    public string TitleId { get; init; } = GuiSettings.DefaultTitleId;
+
     public string FromStage { get; init; } = string.Empty;
 
     public string ContentRoot { get; init; } = string.Empty;
+
+    public string InputsDir { get; init; } = string.Empty;
 
     public static PreflightRequest FromSettings(GuiSettings settings, string? resolvedRepoRoot = null)
     {
@@ -66,8 +74,12 @@ public sealed record PreflightRequest
             Zip = settings.Zip,
             GenerateContentReaders = settings.GenerateContentReaders,
             JsonSaves = settings.JsonSaves,
+            BakeMods = settings.BakeMods,
+            ModAot = settings.ModAot,
+            TitleId = settings.TitleId.Trim(),
             FromStage = settings.FromStage.Trim(),
             ContentRoot = settings.ContentRoot.Trim(),
+            InputsDir = settings.InputsDir.Trim(),
         };
     }
 }
@@ -145,18 +157,21 @@ public static class PreflightChecker
         var (cliCheck, cliPath, capabilities, cliAvailable) = CheckCli(repoRoot, request, probe);
         checks.Add(cliCheck);
         checks.Add(CheckNspSupport(isNsp, cliAvailable, capabilities));
+        checks.Add(CheckNspTitle(isNsp, request.TitleId));
         checks.Add(CheckContentRoot(cliAvailable, capabilities, request.ContentRoot));
         checks.Add(CheckJsonSaves(cliAvailable, capabilities, request.JsonSaves));
         checks.Add(CheckAotMode(cliAvailable, capabilities, request.AotMode, request.Docker, request.DockerImage));
+        checks.Add(CheckModAot(cliAvailable, capabilities, request.ModAot, modsRequested));
 
         checks.Add(CheckDocker(request, probe));
         checks.Add(CheckBuildTools(repoRoot, request.GenerateContentReaders, request.JsonSaves, earlyStagesRun, fromStage, probe));
         checks.Add(CheckCompatMonogame(repoRoot, probe));
-        checks.Add(CheckSmapi(repoRoot, modsRequested, earlyStagesRun, fromStage, probe));
+        checks.Add(CheckSmapi(repoRoot, modsRequested, request.BakeMods, earlyStagesRun, fromStage, probe));
         checks.Add(CheckGame(request, prepareRuns, fromStage, probe));
         checks.Add(CheckMods(request, probe));
         checks.Add(CheckKeys(repoRoot, isNsp, request.KeysFile, probe));
         checks.Add(CheckIconAndNpdm(repoRoot, isNsp, request.IconPath, probe));
+        checks.Add(CheckInputsDir(request.InputsDir, probe));
         checks.Add(CheckOutput(repoRoot, request, probe));
         checks.Add(CheckZip(request.Zip, probe));
 
@@ -192,7 +207,29 @@ public static class PreflightChecker
                 "Update the repository to get stage_bake.sh and stage_nsp.sh.");
         }
 
+        var configuredOverride = request.RepoRoot.Trim();
+        if (configuredOverride.Length > 0 && !SamePath(configuredOverride, repoRoot))
+        {
+            return new PreflightCheck("repo", title, CheckStatus.Warn,
+                $"Configured repo folder '{configuredOverride}' is not a StardewMAPI-nx checkout; using the auto-detected repo '{repoRoot}' instead.",
+                "Clear the repository root override under Advanced or point it at the folder containing StardewMAPI-nx.sln.");
+        }
+
         return new PreflightCheck("repo", title, CheckStatus.Ok, $"Repo: {repoRoot} (stage scripts present).");
+    }
+
+    private static bool SamePath(string left, string right)
+    {
+        try
+        {
+            var normalizedLeft = Path.GetFullPath(left).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            var normalizedRight = Path.GetFullPath(right).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            return string.Equals(normalizedLeft, normalizedRight, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException or IOException)
+        {
+            return false;
+        }
     }
 
     private static PreflightCheck CheckDotNet(ISystemProbe probe)
@@ -286,6 +323,76 @@ public static class PreflightChecker
         }
 
         return new PreflightCheck("nsp-support", title, CheckStatus.Ok, "CLI supports build --nsp with --keys, --title-id, --title, --author and --icon.");
+    }
+
+    private static PreflightCheck CheckNspTitle(bool isNsp, string titleId)
+    {
+        const string title = "NSP title ID";
+        if (!isNsp)
+        {
+            return new PreflightCheck("nsp-title", title, CheckStatus.Skipped, "Not needed for SD package (NRO) output.");
+        }
+
+        var normalized = BuildArguments.NormalizeTitleId(titleId);
+        if (!BuildArguments.IsValidTitleId(normalized))
+        {
+            var shown = string.IsNullOrWhiteSpace(titleId) ? "<empty>" : titleId.Trim();
+            return new PreflightCheck("nsp-title", title, CheckStatus.Fail,
+                $"Title ID '{shown}' is invalid; expected 16 hex digits in the homebrew range 0100000000000000-01ffffffffffffff.",
+                $"Enter 16 hex digits in range 0100000000000000-01ffffffffffffff (default {GuiSettings.DefaultTitleId}).");
+        }
+
+        return new PreflightCheck("nsp-title", title, CheckStatus.Ok, $"Title ID {normalized} is valid (homebrew range).");
+    }
+
+    private static PreflightCheck CheckModAot(bool cliAvailable, CliCapabilities capabilities, ModAotMode modAot, bool modsRequested)
+    {
+        const string title = "Mod AOT inputs (Minimal vs Full)";
+        if (modAot != ModAotMode.Full)
+        {
+            return new PreflightCheck("mod-aot", title, CheckStatus.Ok,
+                "Minimal mod AOT inputs selected (CLI default --minimal-aot-inputs; recommended, fits the link budget).");
+        }
+
+        if (!modsRequested)
+        {
+            return new PreflightCheck("mod-aot", title, CheckStatus.Warn,
+                "Full mod AOT inputs are selected, but no mods folder is set; the option has no effect.",
+                "Select 'Minimal' or choose a mods folder.");
+        }
+
+        if (!cliAvailable)
+        {
+            return new PreflightCheck("mod-aot", title, CheckStatus.Skipped, "CLI not available; full mod AOT support was not checked.");
+        }
+
+        if (!capabilities.SupportsFullModAot)
+        {
+            return new PreflightCheck("mod-aot", title, CheckStatus.Fail,
+                "Full mod AOT inputs are selected, but the installed CLI's 'build --help' does not list --full-aot-inputs (bake always uses minimal AOT inputs).",
+                "Select 'Minimal (CLI default)' or rebuild/update the CLI.");
+        }
+
+        return new PreflightCheck("mod-aot", title, CheckStatus.Ok, "Full mod AOT inputs are enabled (--full-aot-inputs) and supported by the CLI.");
+    }
+
+    private static PreflightCheck CheckInputsDir(string inputsDir, ISystemProbe probe)
+    {
+        const string title = "Link inputs folder (--inputs-dir, optional)";
+        var value = inputsDir.Trim();
+        if (value.Length == 0)
+        {
+            return new PreflightCheck("inputs-dir", title, CheckStatus.Skipped, "No link inputs folder set (optional).");
+        }
+
+        if (!probe.DirectoryExists(value))
+        {
+            return new PreflightCheck("inputs-dir", title, CheckStatus.Fail,
+                $"Link inputs folder not found: {value}",
+                "Browse to the folder holding mgruntime/, turbo/ and vulkan-headers/ (or clear the field).");
+        }
+
+        return new PreflightCheck("inputs-dir", title, CheckStatus.Ok, $"Found {value}.");
     }
 
     private static PreflightCheck CheckContentRoot(bool cliAvailable, CliCapabilities capabilities, string contentRoot)
@@ -468,7 +575,7 @@ public static class PreflightChecker
                 $"Build/copy {CompatMonogameRelativePath} (see native/monogame-compat).");
     }
 
-    private static PreflightCheck CheckSmapi(string? repoRoot, bool modsRequested, bool earlyStagesRun, string fromStage, ISystemProbe probe)
+    private static PreflightCheck CheckSmapi(string? repoRoot, bool modsRequested, bool bakeMods, bool earlyStagesRun, string fromStage, ISystemProbe probe)
     {
         const string title = "SMAPI no-JIT build (Switch-Smapi submodule)";
         if (repoRoot is null)
@@ -478,6 +585,11 @@ public static class PreflightChecker
 
         var path = SmapiPath(repoRoot);
         var exists = probe.FileExists(path);
+        if (modsRequested && earlyStagesRun && !bakeMods)
+        {
+            return new PreflightCheck("smapi", title, CheckStatus.Skipped, "Baking disabled (--no-bake); SMAPI is not needed.");
+        }
+
         if (modsRequested && earlyStagesRun)
         {
             return exists
