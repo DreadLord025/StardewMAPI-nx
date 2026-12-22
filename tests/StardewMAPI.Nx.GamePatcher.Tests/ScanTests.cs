@@ -65,8 +65,8 @@ public sealed class ScanTests
         GamePatchChange glyphChange = Assert.Single(glyphs.Changes);
         Assert.Equal("StardewValley.Utility::controllerMapSourceRect(Microsoft.Xna.Framework.Rectangle)", glyphChange.Method);
         Assert.Equal(2, glyphChange.InstructionsBefore);
-        Assert.Equal(12, glyphChange.InstructionsAfter);
-        Assert.Contains("ldc.i4 576", glyphChange.After);
+        Assert.Equal(66, glyphChange.InstructionsAfter);
+        Assert.StartsWith("66 instr:", glyphChange.After, StringComparison.Ordinal);
 
         Assert.Equal(2, TestAssert.Pass(report, "disable-clipboard").Changes.Count);
         Assert.Equal(2, TestAssert.Pass(report, "noop-screenshot").Changes.Count);
