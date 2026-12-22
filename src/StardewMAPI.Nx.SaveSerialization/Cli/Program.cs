@@ -1,4 +1,5 @@
 ﻿using System.Diagnostics;
+using Mono.Cecil;
 using StardewMAPI.Nx.SaveSerialization;
 
 // stardewmapi-nx-save-json generate --game <Stardew Valley.dll> --out <dir> [--mod <dll> ...] [--mods-dir <dir> ...] [--ref-dir <dir> ...] [--no-compile] [--tfm net9.0]
@@ -86,11 +87,30 @@ foreach (string dir in refDirs)
 }
 
 var warnings = new List<string>();
-var seenModNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+var seenModPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+var skipCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+void Skip(string reason) => skipCounts[reason] = skipCounts.TryGetValue(reason, out int count) ? count + 1 : 1;
+
+// Cheap managed-PE probe so native DLLs bundled in mod folders (libSkiaSharp.dll, SDL2.dll, ...) are
+// reported as skipped instead of being handed to the scanner. Deferred reads headers only.
+bool IsManagedAssemblyFile(string path)
+{
+    try
+    {
+        using AssemblyDefinition? assembly = AssemblyDefinition.ReadAssembly(path, new ReaderParameters { ReadingMode = ReadingMode.Deferred, ReadSymbols = false });
+        return assembly is not null;
+    }
+    catch (Exception ex) when (ex is BadImageFormatException or IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException)
+    {
+        return false;
+    }
+}
+
 void AddMod(string path, string source)
 {
     if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
     {
+        Skip("missing");
         warnings.Add($"Mod assembly not found ({source}): {path}");
         return;
     }
@@ -99,18 +119,31 @@ void AddMod(string path, string source)
     string name = Path.GetFileName(full);
     if (skipNames.Contains(name) || string.Equals(name, Path.GetFileName(game), StringComparison.OrdinalIgnoreCase))
     {
+        Skip("framework/game file name");
         return;
     }
 
-    if (!seenModNames.Add(name))
+    // Deduplicate identical paths only: two different mods can legitimately ship different assemblies with
+    // the same file name. Scanner.Load deduplicates by assembly identity (first loaded wins) and reports
+    // duplicates in the result summary/warning instead of losing the second distinct assembly here.
+    if (!seenModPaths.Add(full))
     {
+        Skip("duplicate path");
+        return;
+    }
+
+    if (!IsManagedAssemblyFile(full))
+    {
+        Skip("not a managed assembly");
         return;
     }
 
     mods.Add(full);
 }
 
-foreach (string m in mods.ToArray())
+var explicitMods = mods.ToArray();
+mods.Clear();
+foreach (string m in explicitMods)
 {
     AddMod(m, "--mod");
 }
@@ -160,6 +193,11 @@ if (!result.Success)
 }
 
 Console.WriteLine($"Scanned {mods.Count} mod assembly(ies)");
+if (skipCounts.Count > 0)
+{
+    Console.WriteLine("Skipped DLL candidates: " + string.Join(", ", skipCounts.OrderByDescending(kv => kv.Value).ThenBy(kv => kv.Key, StringComparer.Ordinal).Select(kv => $"{kv.Key}={kv.Value}")));
+}
+Console.WriteLine($"Assemblies: {result.AssembliesLoaded} loaded, {result.AssembliesSkippedDuplicate} duplicate identity skipped, {result.AssembliesSkippedInvalid} invalid/non-managed skipped; duplicate types skipped: {result.DuplicateTypesSkipped}");
 Console.WriteLine($"Generated {result.SourcePath} ({result.TypeCount} types, {result.MemberCount} members), {result.ProjectPath}");
 
 if (!compile)
