@@ -81,7 +81,7 @@ dotnet run --project src/StardewMAPI.Nx.Cli -- build \
 
 - `stardewmapi-nx doctor` перевіряє хост, образ тулчейну, скрипти, підмодуль і вхідні дані NSP; `build --dry-run` друкує план етапів без збирання.
 - GUI (Windows): `dotnet build src\StardewMAPI.Nx.Gui\StardewMAPI.Nx.Gui.csproj -c Release`, потім запустіть `StardewMAPI.nx.Builder.exe` із `src\StardewMAPI.Nx.Gui\bin\Release\net11.0-windows\`.
-- `--json-saves` генерує `SaveSerialization.dll` з гри + модів перед патчингом (швидкі `SJ01`-збереження; старі збереження й надалі завантажуються). На рівні скриптів додайте `--llvm` та/або `--aot-dedup` до `scripts/stage_aot.sh` для перевіреного LLVM + dedup AOT збирання (LLVM 19.1 вбудовано в Release SDK; `scripts/fetch_llvm_aot.sh` потрібен лише для старого Debug SDK).
+- `--json-saves` генерує `SaveSerialization.dll` з гри + модів перед патчингом (швидкі `SJ01`-збереження; старі збереження й надалі завантажуються). На рівні скриптів додайте `--llvm` та/або `--aot-dedup` до `scripts/stage_aot.sh` для перевіреного LLVM + dedup AOT збирання (LLVM 19.1 вбудовано в Release SDK; `scripts/fetch_llvm_aot.sh` потрібен лише для старого Debug SDK). Через CLI `--aot-mode optimized` передає обидва прапорці до `stage_aot.sh` (`--aot-mode fast` за замовчуванням — стандартний Mono AOT); у GUI це вибір **AOT mode: Fast / Optimized**.
 - Розгортання: встановіть `.nsp` через DBI (MTP) на консолі з CFW або скопіюйте `sdcard/` (`switch/StardewMAPI-nx.nro` + `switch/StardewMAPI-nx/`) на SD-карту й запустіть NRO з hbmenu у режимі повної пам'яті/title-takeover. Runtime-логи пишуться в `/switch/StardewMAPI-nx/logs/launcher/`.
 - Повний довідник опцій: [`docs/research/cli-build-pipeline.md`](docs/research/cli-build-pipeline.md) і [`scripts/README.md`](scripts/README.md).
 
