@@ -272,7 +272,7 @@ public static class BuildArguments
                 }
                 else
                 {
-                    errors.Add("Full mod AOT is not supported by the current CLI (bake always uses minimal AOT inputs). Select 'Minimal (default CLI)' or update the CLI.");
+                    errors.Add("Full mod AOT is not supported by the current CLI (--full-aot-inputs; bake always uses minimal AOT inputs). Select 'Minimal (default CLI)' or update the CLI.");
                 }
             }
         }

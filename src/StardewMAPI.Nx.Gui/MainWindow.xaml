@@ -92,9 +92,9 @@
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBox x:Name="GameDirBox" Grid.Column="0"
+                                <TextBox x:Name="GameDirBox" Grid.Column="0" TextChanged="Options_TextChanged"
                                          ToolTip="PC install folder containing 'Stardew Valley.exe', 'Stardew Valley.dll', 'MonoGame.Framework.dll' and Content/."/>
-                                <Button Grid.Column="1" Style="{StaticResource BrowseButton}" Tag="GameDirBox" Click="BrowseFolder_Click" ToolTip="Browse for the Stardew Valley game folder"/>
+                                <Button Grid.Column="1" Style="{StaticResource BrowseButton}" Tag="GameDirBox" Click="BrowseFolder_Click" ToolTip="Browse for the Stardew Valley game folder" AutomationProperties.AutomationId="BrowseGameDirButton"/>
                             </Grid>
                             <TextBlock Style="{StaticResource Hint}" Text="PC install folder with Stardew Valley.exe, Stardew Valley.dll and Content/."/>
 
@@ -104,9 +104,9 @@
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBox x:Name="ModsDirBox" Grid.Column="0"
+                                <TextBox x:Name="ModsDirBox" Grid.Column="0" TextChanged="Options_TextChanged"
                                          ToolTip="Folder whose direct subfolders are SMAPI mods (each with a manifest.json). Leave empty for no mods."/>
-                                <Button Grid.Column="1" Style="{StaticResource BrowseButton}" Tag="ModsDirBox" Click="BrowseFolder_Click" ToolTip="Browse for the mods folder"/>
+                                <Button Grid.Column="1" Style="{StaticResource BrowseButton}" Tag="ModsDirBox" Click="BrowseFolder_Click" ToolTip="Browse for the mods folder" AutomationProperties.AutomationId="BrowseModsDirButton"/>
                             </Grid>
                             <TextBlock Style="{StaticResource Hint}" Text="Subfolders are SMAPI mods (each with manifest.json), baked into the build. Builds are SMAPI-only; leave empty for no mods."/>
 
@@ -116,9 +116,9 @@
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBox x:Name="OutputDirBox" Grid.Column="0"
+                                <TextBox x:Name="OutputDirBox" Grid.Column="0" TextChanged="Options_TextChanged"
                                          ToolTip="Receives the .nsp (NSP output) or sdcard/ package + zip, plus build-manifest.json / build-plan.json. Prefer a folder outside the repository."/>
-                                <Button Grid.Column="1" Style="{StaticResource BrowseButton}" Tag="OutputDirBox" Click="BrowseFolder_Click" ToolTip="Browse for the output folder"/>
+                                <Button Grid.Column="1" Style="{StaticResource BrowseButton}" Tag="OutputDirBox" Click="BrowseFolder_Click" ToolTip="Browse for the output folder" AutomationProperties.AutomationId="BrowseOutputDirButton"/>
                             </Grid>
                             <TextBlock Style="{StaticResource Hint}" Text="Receives the .nsp or sdcard/ package + zip, manifests and build-manifest.json. Prefer a folder outside the repo."/>
 
@@ -128,9 +128,9 @@
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBox x:Name="WorkDirBox" Grid.Column="0"
+                                <TextBox x:Name="WorkDirBox" Grid.Column="0" TextChanged="Options_TextChanged"
                                          ToolTip="Stage work directory (prepare/patch/bake/aot/link/package/nsp outputs and per-stage logs under logs\). Also caches Docker/toolchain downloads."/>
-                                <Button Grid.Column="1" Style="{StaticResource BrowseButton}" Tag="WorkDirBox" Click="BrowseFolder_Click" ToolTip="Browse for the work/cache folder"/>
+                                <Button Grid.Column="1" Style="{StaticResource BrowseButton}" Tag="WorkDirBox" Click="BrowseFolder_Click" ToolTip="Browse for the work/cache folder" AutomationProperties.AutomationId="BrowseWorkDirButton"/>
                             </Grid>
                             <TextBlock Style="{StaticResource Hint}" Text="Stage outputs and logs (logs\). Reused between builds unless 'Fresh prepare' is checked; keep it outside the repo."/>
                         </StackPanel>
@@ -173,25 +173,29 @@
 
                     <GroupBox Header="Build options" Style="{StaticResource GroupBox}">
                         <StackPanel>
-                            <CheckBox x:Name="BakeModsCheck" Content="Bake mods when a mods folder is present (--no-bake when unchecked)"
+                            <CheckBox x:Name="BakeModsCheck" Checked="Options_CheckChanged" Unchecked="Options_CheckChanged"
+                                      Content="Bake mods when a mods folder is present (--no-bake when unchecked)"
                                       ToolTip="When a mods folder is set, bake the mods and SMAPI bootstrap into the build. Unchecked passes --no-bake (mod DLLs will not run)."/>
-                            <CheckBox x:Name="ContentReadersCheck" Content="Generate ContentReaders.dll automatically (--no-content-readers when unchecked)"
+                            <CheckBox x:Name="ContentReadersCheck" Checked="Options_CheckChanged" Unchecked="Options_CheckChanged"
+                                      Content="Generate ContentReaders.dll automatically (--no-content-readers when unchecked)"
                                       ToolTip="Generate ContentReaders.dll from the game folder before patch (faster content loading). Unchecked passes --no-content-readers."/>
-                            <CheckBox x:Name="ZipCheck" Content="Also create zip (--zip): SD-card zip, or with NSP also StardewMAPI-nx-&lt;version&gt;-nsp.zip"
+                            <CheckBox x:Name="ZipCheck" Checked="Options_CheckChanged" Unchecked="Options_CheckChanged"
+                                      Content="Also create zip (--zip): SD-card zip, or with NSP also StardewMAPI-nx-&lt;version&gt;-nsp.zip"
                                       ToolTip="SD package: also write a zip of the sdcard/ layout. NSP: also package the NSP into StardewMAPI-nx-&lt;version&gt;-nsp.zip."/>
-                            <CheckBox x:Name="FreshCheck" Content="Fresh prepare: re-run stage_prepare.sh with --clean (--fresh)"
+                            <CheckBox x:Name="FreshCheck" Checked="Options_CheckChanged" Unchecked="Options_CheckChanged"
+                                      Content="Fresh prepare: re-run stage_prepare.sh with --clean (--fresh)"
                                       ToolTip="Ignore an existing prepare.json and re-run the prepare stage from scratch."/>
 
                             <TextBlock Style="{StaticResource FieldLabel}" Text="Mod AOT inputs"/>
                             <ComboBox x:Name="ModAotBox" SelectionChanged="Options_Changed"
-                                      ToolTip="Minimal maps to the CLI default (--minimal-aot-inputs), which fits the link budget. Full needs a CLI that advertises full AOT inputs.">
+                                      ToolTip="Minimal maps to the CLI default (--minimal-aot-inputs), which fits the link budget. Full needs a CLI that advertises --full-aot-inputs.">
                                 <ComboBoxItem Content="Minimal (CLI default — recommended, fits the link budget)"/>
-                                <ComboBoxItem Content="Full (all mod AOT inputs — only if the CLI supports it)"/>
+                                <ComboBoxItem Content="Full (all mod AOT inputs — requires a CLI with --full-aot-inputs; blocked otherwise)"/>
                             </ComboBox>
-                            <TextBlock Style="{StaticResource Hint}" Text="Minimal = CLI default --minimal-aot-inputs (recommended). Full needs a CLI that advertises full AOT inputs."/>
+                            <TextBlock Style="{StaticResource Hint}" Text="Minimal = CLI default --minimal-aot-inputs (recommended). Full needs a CLI that advertises --full-aot-inputs; with the current CLI it is blocked in preflight, the banner and Build."/>
 
                             <TextBlock Style="{StaticResource FieldLabel}" Text="Start from stage"/>
-                            <ComboBox x:Name="FromStageBox" ToolTip="Skip earlier stages and reuse an existing work folder (--from-stage).">
+                            <ComboBox x:Name="FromStageBox" SelectionChanged="Options_Changed" ToolTip="Skip earlier stages and reuse an existing work folder (--from-stage).">
                                 <ComboBoxItem Content="Beginning (prepare)"/>
                                 <ComboBoxItem Content="prepare"/>
                                 <ComboBoxItem Content="patch"/>
@@ -204,12 +208,17 @@
                             <TextBlock Style="{StaticResource Hint}" Text="Resume an existing work folder by skipping earlier stages (--from-stage). The AOT mode only affects the aot stage."/>
 
                             <TextBlock Style="{StaticResource FieldLabel}" Text="Docker (aot / link / nsp stages)"/>
-                            <ComboBox x:Name="DockerBox" ToolTip="Auto uses Docker on Windows/macOS; Force adds --docker; Disable adds --no-docker and uses the host bash + devkitPro toolchain.">
+                            <ComboBox x:Name="DockerBox" SelectionChanged="Options_Changed" ToolTip="Auto uses Docker on Windows/macOS; Force adds --docker; Disable adds --no-docker and uses the host bash + devkitPro toolchain.">
                                 <ComboBoxItem Content="Auto (Docker on Windows/macOS)"/>
                                 <ComboBoxItem Content="Force Docker (--docker)"/>
                                 <ComboBoxItem Content="Disable Docker, use host toolchain (--no-docker)"/>
                             </ComboBox>
                             <TextBlock Style="{StaticResource Hint}" Text="Auto = Docker on Windows/macOS. Disable needs host bash + devkitPro (and an LLVM-enabled SDK for Optimized AOT)."/>
+
+                            <TextBlock Style="{StaticResource FieldLabel}" Text="Content root (optional, e.g. romfs:/Content)"/>
+                            <TextBox x:Name="ContentRootBox" TextChanged="Options_TextChanged"
+                                     ToolTip="Passed as --content-root when the CLI advertises it. Empty = CLI default (NSP builds default to romfs:/Content)."/>
+                            <TextBlock Style="{StaticResource Hint}" Text="Enabled only when the installed CLI advertises --content-root. NSP builds already default to romfs:/Content; plain NRO/SD builds omit it unless set."/>
                         </StackPanel>
                     </GroupBox>
 
@@ -221,14 +230,14 @@
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBox x:Name="KeysFileBox" Grid.Column="0"
+                                <TextBox x:Name="KeysFileBox" Grid.Column="0" TextChanged="Options_TextChanged"
                                          ToolTip="Path to your own prod.keys (keep it outside the repository). Only the path is remembered; contents are never shown, logged, copied or stored."/>
                                 <Button x:Name="BrowseKeysButton" Grid.Column="1" Style="{StaticResource BrowseButton}" Click="BrowseKeys_Click" ToolTip="Browse for prod.keys"/>
                             </Grid>
                             <TextBlock Style="{StaticResource Hint}" Text="Your own prod.keys (outside the repo). Only the path is stored; contents are never shown, logged or copied."/>
 
                             <TextBlock Style="{StaticResource FieldLabel}" Text="Title ID (16 hex digits, NSP only)"/>
-                            <TextBox x:Name="TitleIdBox" ToolTip="Homebrew title ID range 0100000000000000-01ffffffffffffff. Default 0100535444570000."/>
+                            <TextBox x:Name="TitleIdBox" TextChanged="Options_TextChanged" ToolTip="Homebrew title ID range 0100000000000000-01ffffffffffffff. Default 0100535444570000."/>
                             <TextBlock Style="{StaticResource Hint}" Text="Homebrew range 0100000000000000-01ffffffffffffff; default 0100535444570000."/>
 
                             <TextBlock Style="{StaticResource FieldLabel}" Text="Title name (NSP only)"/>
@@ -243,15 +252,10 @@
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBox x:Name="IconPathBox" Grid.Column="0" ToolTip="256x256 JPEG icon for the NSP. Empty = repo scripts/nsp/icon-256.jpg."/>
+                                <TextBox x:Name="IconPathBox" Grid.Column="0" TextChanged="Options_TextChanged" ToolTip="256x256 JPEG icon for the NSP. Empty = repo scripts/nsp/icon-256.jpg."/>
                                 <Button x:Name="BrowseIconButton" Grid.Column="1" Style="{StaticResource BrowseButton}" Click="BrowseIcon_Click" ToolTip="Browse for a 256x256 JPEG icon"/>
                             </Grid>
                             <TextBlock Style="{StaticResource Hint}" Text="Default: repo scripts/nsp/icon-256.jpg. NSP only."/>
-
-                            <TextBlock Style="{StaticResource FieldLabel}" Text="Content root (optional, NSP only, e.g. romfs:/Content)"/>
-                            <TextBox x:Name="ContentRootBox" TextChanged="Options_TextChanged"
-                                     ToolTip="Passed as --content-root when the CLI advertises it. Empty = CLI default (NSP builds default to romfs:/Content)."/>
-                            <TextBlock Style="{StaticResource Hint}" Text="Enabled only when the installed CLI advertises --content-root; NSP builds already default to romfs:/Content."/>
                         </StackPanel>
                     </GroupBox>
 
@@ -263,13 +267,13 @@
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBox x:Name="InputsDirBox" Grid.Column="0" ToolTip="Folder with mgruntime/, turbo/ and vulkan-headers/ mounted as /inputs:ro for the link stage."/>
-                                <Button Grid.Column="1" Style="{StaticResource BrowseButton}" Tag="InputsDirBox" Click="BrowseFolder_Click" ToolTip="Browse for the link inputs folder"/>
+                                <TextBox x:Name="InputsDirBox" Grid.Column="0" TextChanged="Options_TextChanged" ToolTip="Folder with mgruntime/, turbo/ and vulkan-headers/ mounted as /inputs:ro for the link stage."/>
+                                <Button Grid.Column="1" Style="{StaticResource BrowseButton}" Tag="InputsDirBox" Click="BrowseFolder_Click" ToolTip="Browse for the link inputs folder" AutomationProperties.AutomationId="BrowseInputsDirButton"/>
                             </Grid>
                             <TextBlock Style="{StaticResource Hint}" Text="Folder with mgruntime/, turbo/ and vulkan-headers/ mounted as /inputs for the link stage."/>
 
                             <TextBlock Style="{StaticResource FieldLabel}" Text="Docker image (--docker-image)"/>
-                            <TextBox x:Name="DockerImageBox" ToolTip="Toolchain image for Docker-wrapped aot/link/nsp stages. Empty field keeps the CLI default (Release SDK image with LLVM 19)."/>
+                            <TextBox x:Name="DockerImageBox" TextChanged="Options_TextChanged" ToolTip="Toolchain image for Docker-wrapped aot/link/nsp stages. Empty field keeps the CLI default (Release SDK image with LLVM 19)."/>
                             <TextBlock Style="{StaticResource Hint}" Text="Default: stardewmapi-nx-toolchain:20260219-rel3-sdk-v9023 (Release mono-nx SDK + LLVM 19; required for Optimized AOT unless LLVM is installed elsewhere). Leave empty to use the CLI default."/>
 
                             <TextBlock Style="{StaticResource FieldLabel}" Text="CLI DLL override (optional)"/>
@@ -278,7 +282,7 @@
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBox x:Name="CliDllBox" Grid.Column="0" ToolTip="Absolute or repo-relative path to stardewmapi-nx.dll. Empty = auto-discover under src\StardewMAPI.Nx.Cli\bin."/>
+                                <TextBox x:Name="CliDllBox" Grid.Column="0" TextChanged="Options_TextChanged" ToolTip="Absolute or repo-relative path to stardewmapi-nx.dll. Empty = auto-discover under src\StardewMAPI.Nx.Cli\bin."/>
                                 <Button x:Name="BrowseCliButton" Grid.Column="1" Style="{StaticResource BrowseButton}" Click="BrowseCli_Click" ToolTip="Browse for stardewmapi-nx.dll"/>
                             </Grid>
                             <TextBlock Style="{StaticResource Hint}" Text="Empty = auto-discover src\StardewMAPI.Nx.Cli\bin\{Release,Debug}\net11.0\stardewmapi-nx.dll. Absolute or repo-relative."/>
@@ -289,8 +293,8 @@
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBox x:Name="RepoRootBox" Grid.Column="0" ToolTip="Folder containing StardewMAPI-nx.sln. Empty = auto-detect from STARDEWMAPI_NX_ROOT, the app folder or the current directory."/>
-                                <Button Grid.Column="1" Style="{StaticResource BrowseButton}" Tag="RepoRootBox" Click="BrowseFolder_Click" ToolTip="Browse for the repository root"/>
+                                <TextBox x:Name="RepoRootBox" Grid.Column="0" TextChanged="Options_TextChanged" ToolTip="Folder containing StardewMAPI-nx.sln. Empty = auto-detect from STARDEWMAPI_NX_ROOT, the app folder or the current directory."/>
+                                <Button Grid.Column="1" Style="{StaticResource BrowseButton}" Tag="RepoRootBox" Click="BrowseFolder_Click" ToolTip="Browse for the repository root" AutomationProperties.AutomationId="BrowseRepoRootButton"/>
                             </Grid>
                             <TextBlock Style="{StaticResource Hint}" Text="Empty = auto-detect (STARDEWMAPI_NX_ROOT, app folder, current directory)."/>
                         </StackPanel>

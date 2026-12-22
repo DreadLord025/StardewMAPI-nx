@@ -403,6 +403,12 @@ public sealed class BuildArgumentsTests
 
         Assert.Equal("C:\\resolved-repo", request.RepoRoot);
         Assert.Equal("C:\\game", request.GameDir);
+        Assert.Equal("C:\\mods", request.ModsDir);
+        Assert.Equal("C:\\keys\\prod.keys", request.KeysFile);
+        Assert.Equal("C:\\out", request.OutputDir);
+        Assert.Equal("0100535444570000", request.TitleId);
+        Assert.Equal("0.9.0", request.Version);
+        Assert.Equal("scripts/nsp/icon-256.jpg", request.IconPath);
         Assert.Equal(GuiSettings.DefaultWorkDir(), request.WorkDir);
         Assert.Equal(OutputKind.SdPackage, request.OutputKind);
         Assert.Equal(ModAotMode.Full, request.ModAot);
@@ -533,6 +539,140 @@ public sealed class BuildArgumentsTests
         var off = BuildArguments.Build(Request(b => b.OutputKind = OutputKind.SdPackage), FullNspCapabilities with { SupportsJsonSaves = true });
         Assert.True(off.IsValid, string.Join("; ", off.Errors));
         Assert.DoesNotContain("--json-saves", off.Arguments);
+    }
+
+    [Fact]
+    public void AllControls_SupportedCli_MapsEveryOptionToCliArguments()
+    {
+        var caps = new CliCapabilities(
+            SupportsNsp: true,
+            SupportsKeys: true,
+            SupportsTitleId: true,
+            SupportsTitle: true,
+            SupportsAuthor: true,
+            SupportsIcon: true,
+            SupportsContentRoot: true,
+            SupportsFullModAot: true,
+            SupportsJsonSaves: true,
+            SupportsAotMode: true);
+        var result = BuildArguments.Build(Request(b =>
+        {
+            b.GameDir = @"C:\game";
+            b.ModsDir = @"C:\mods";
+            b.KeysFile = @"C:\keys\prod.keys";
+            b.OutputDir = @"C:\out";
+            b.WorkDir = @"C:\work";
+            b.TitleId = "0100AABBCCDD0000";
+            b.TitleName = "My Farm";
+            b.Author = "Tester";
+            b.Version = "2.3.4";
+            b.IconPath = @"C:\art\icon.jpg";
+            b.OutputKind = OutputKind.Nsp;
+            b.ModAot = ModAotMode.Full;
+            b.AotMode = AotMode.Optimized;
+            b.BakeMods = false;
+            b.GenerateContentReaders = false;
+            b.JsonSaves = true;
+            b.Zip = true;
+            b.Fresh = true;
+            b.FromStage = "prepare";
+            b.Docker = DockerMode.Force;
+            b.DockerImage = "custom-image:1";
+            b.InputsDir = @"C:\inputs";
+            b.ContentRoot = "romfs:/Content";
+        }), caps);
+
+        Assert.True(result.IsValid, string.Join("; ", result.Errors));
+        Assert.Single(result.Warnings);
+        Assert.Contains("Bake mods", result.Warnings[0], StringComparison.Ordinal);
+        var args = result.Arguments.ToList();
+        Assert.Equal("build", args[0]);
+        Assert.Equal(@"C:\game", ArgAfter(args, "--game-dir"));
+        Assert.Equal(@"C:\mods", ArgAfter(args, "--mods-dir"));
+        Assert.Equal(@"C:\work", ArgAfter(args, "--workdir"));
+        Assert.Equal(@"C:\out", ArgAfter(args, "--out-dir"));
+        Assert.Equal("2.3.4", ArgAfter(args, "--version"));
+        Assert.Contains("--no-bake", args);
+        Assert.Contains("--no-content-readers", args);
+        Assert.Equal("optimized", ArgAfter(args, "--aot-mode"));
+        Assert.Contains("--json-saves", args);
+        Assert.Contains("--full-aot-inputs", args);
+        Assert.Contains("--fresh", args);
+        Assert.Equal("prepare", ArgAfter(args, "--from-stage"));
+        Assert.Contains("--docker", args);
+        Assert.DoesNotContain("--no-docker", args);
+        Assert.Equal(@"C:\inputs", ArgAfter(args, "--inputs-dir"));
+        Assert.Equal("custom-image:1", ArgAfter(args, "--docker-image"));
+        Assert.Equal("romfs:/Content", ArgAfter(args, "--content-root"));
+        Assert.Contains("--zip", args);
+        Assert.Contains("--nsp", args);
+        Assert.Equal("0100aabbccdd0000", ArgAfter(args, "--title-id"));
+        Assert.Equal("My Farm", ArgAfter(args, "--title"));
+        Assert.Equal("Tester", ArgAfter(args, "--author"));
+        Assert.Equal(@"C:\art\icon.jpg", ArgAfter(args, "--icon"));
+        Assert.Equal(@"C:\keys\prod.keys", ArgAfter(args, "--keys"));
+        Assert.Equal("--no-color", args[^1]);
+        Assert.Equal(@"C:\repo", result.Environment[RepoLocator.RootEnvironmentVariable]);
+        Assert.Equal(@"C:\keys\prod.keys", result.Environment[BuildArguments.ProdKeysEnvironmentVariable]);
+    }
+
+    [Fact]
+    public void SdPackage_IgnoresNspOnlyFields_AndStillForwardsSharedOptions()
+    {
+        var caps = new CliCapabilities(
+            SupportsNsp: true,
+            SupportsKeys: true,
+            SupportsTitleId: true,
+            SupportsTitle: true,
+            SupportsAuthor: true,
+            SupportsIcon: true,
+            SupportsContentRoot: true,
+            SupportsJsonSaves: true,
+            SupportsAotMode: true,
+            SupportsFullModAot: true);
+        var result = BuildArguments.Build(Request(b =>
+        {
+            b.OutputKind = OutputKind.SdPackage;
+            b.TitleId = "not-a-valid-title-id";
+            b.TitleName = "Ignored title";
+            b.Author = "Ignored author";
+            b.IconPath = @"C:\missing.jpg";
+            b.KeysFile = string.Empty;
+            b.AotMode = AotMode.Optimized;
+            b.JsonSaves = true;
+            b.Zip = true;
+            b.Docker = DockerMode.Disable;
+            b.DockerImage = string.Empty;
+        }), caps);
+
+        Assert.True(result.IsValid, string.Join("; ", result.Errors));
+        Assert.Empty(result.Warnings);
+        var args = result.Arguments.ToList();
+        Assert.DoesNotContain("--nsp", args);
+        Assert.DoesNotContain("--keys", args);
+        Assert.DoesNotContain("--title-id", args);
+        Assert.DoesNotContain("--title", args);
+        Assert.DoesNotContain("--author", args);
+        Assert.DoesNotContain("--icon", args);
+        Assert.DoesNotContain("--docker-image", args);
+        Assert.DoesNotContain(BuildArguments.ProdKeysEnvironmentVariable, result.Environment.Keys);
+        Assert.Contains("--no-docker", args);
+        Assert.Equal("optimized", ArgAfter(args, "--aot-mode"));
+        Assert.Contains("--json-saves", args);
+        Assert.Contains("--zip", args);
+    }
+
+    private static string? ArgAfter(IReadOnlyList<string> arguments, string name)
+    {
+        for (var i = 0; i < arguments.Count - 1; i++)
+        {
+            if (string.Equals(arguments[i], name, StringComparison.Ordinal))
+            {
+                return arguments[i + 1];
+            }
+        }
+
+        return null;
     }
 
     [Fact]
