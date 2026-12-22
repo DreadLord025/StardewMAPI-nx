@@ -1,19 +1,19 @@
 # StardewMAPI-nx Builder (WPF GUI)
 
 Single-window .NET 11 WPF entry point for end users: pick the game folder, mods folder,
-`prod.keys`, output folder and options, run the preflight ("Doctor") checks, press **Build**,
-and watch the existing CLI (`stardewmapi-nx build ...`) stream its log and stage progress.
-No scripts, Docker commands or shell needed from the user.
+`prod.keys`, output folder and options, run the preflight checks, press **Build**, and watch the
+CLI (`stardewmapi-nx build ...`) stream its log and stage progress. No scripts, Docker commands
+or shell needed from the user.
 
 - `src/StardewMAPI.Nx.Gui/` — WPF app (`StardewMAPI.nx.Builder.exe`, `net11.0-windows`, built-in WPF only, no third-party NuGet packages).
-- `src/StardewMAPI.Nx.Gui.Core/` — headless, testable logic library (`net11.0`, no NuGet packages): settings, CLI discovery/capabilities, argument builder, preflight checks, process runner, stage-progress parser, build-manifest reader.
+- `src/StardewMAPI.Nx.Gui.Core/` — headless, testable logic library (`net11.0`, no NuGet packages): settings, CLI discovery/capabilities, argument builder, preflight checks, mod scanning, theme resolution, process runner, stage-progress parser, build-manifest reader.
 - `tests/StardewMAPI.Nx.Gui.Core.Tests/` — xUnit tests for Core.
 
 ## Build & run
 
 ```powershell
 dotnet build src\StardewMAPI.Nx.Gui\StardewMAPI.Nx.Gui.csproj -c Release --nologo
-dotnet test tests\StardewMAPI.Nx.Gui.Core.Tests -c Release --nologo
+dotnet test tests\StardewMAPI.Nx.Gui.Core.Tests\StardewMAPI.Nx.Gui.Core.Tests.csproj -c Release --nologo
 .\src\StardewMAPI.Nx.Gui\bin\Release\net11.0-windows\StardewMAPI.nx.Builder.exe
 ```
 
@@ -22,100 +22,147 @@ The GUI starts the CLI as `dotnet <stardewmapi-nx.dll> build ...` with
 `src\StardewMAPI.Nx.Cli\bin\{Release,Debug}\net11.0\stardewmapi-nx.dll` (or set an override
 under **Advanced**). Build the repo solution/CLI first so that DLL and the patch/bake tool CLIs exist.
 
+## Design
+
+The UI is a two-pane build workbench under a slim pine header band carrying the pixel chicken
+extracted from the PC game (`Assets/chicken.ico`, also the window/exe icon via
+`ApplicationIcon`):
+
+- **Left**: one scrollable settings sheet with ruled sections — Folders, Output, Build profile,
+  Mods, Build options, NSP metadata — followed by a pinned action dock (`Run preflight`,
+  prominent `Build`, and compact Cancel / Open output / Open stage logs / Copy path buttons).
+  Advanced overrides (link inputs, Docker image, CLI DLL, repo root) are collapsed behind
+  *Show advanced options*.
+- **Right**: capability notice banner, preflight list with status pills and fix hints, stage
+  progress chips (`prepare → patch → bake → aot → link → package → nsp`), and the live build log
+  in a dark terminal panel with an empty-state placeholder and Clear / Copy log / Save log… tools.
+- **Themes**: `System`, `Light` and `Dark` (header selector, persisted). `System` follows
+  `HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize\AppsUseLightTheme` and
+  reacts to Windows theme changes while running; the native title bar is matched to Dark on
+  Windows 10 1809+/Windows 11. Light ("field notes") uses a warm parchment canvas, cream
+  surfaces, pine-green accent and harvest-amber warnings; Dark ("night greenhouse") uses deep
+  pine-charcoal surfaces, pale linen text and a sprout-green accent. Both palettes live in
+  `Themes/Light.xaml` / `Themes/Dark.xaml` and are swapped by `ThemeManager`; shared control
+  styles, fonts and the terminal palette are in `Themes/Styles.xaml`.
+- **Type**: Bahnschrift for headings and the Build action, Segoe UI Variable Text for forms,
+  Cascadia Mono for the build log.
+- **Tokens**: the palettes are the single source of truth for every colour (`WindowBackgroundBrush`,
+  `SurfaceBrush`, `AccentBrush`, `OkBrush`/`WarnBrush`/`FailBrush` + tints, stage chip tokens,
+  scrollbar and header-input tokens, etc.); XAML references them with `DynamicResource` so theme
+  switches repaint the whole window without restarting.
+
 ## What it does
 
 - **Folders**: game folder (validated for `Stardew Valley.exe`, `Stardew Valley.dll`,
-  `MonoGame.Framework.dll`, `Content/`), optional mods folder (SMAPI mods; builds are
-  SMAPI-only — there is no vanilla build path), output folder, work/cache folder.
-- **Output format**: single-file NSP (install from the home menu) or SD package (NRO +
-  `sdcard/` layout, optional zip), and the version string (used by both).
+  `MonoGame.Framework.dll`, `Content/`), optional mods folder (SMAPI mods; leave empty for a
+  build without mods), output folder, work/cache folder.
+- **Output**: single-file NSP (install from the home menu) or SD package (NRO + `sdcard/`
+  layout), and the version string (default **`1.00`**, editable, used by both).
 - **Build profile (AOT & saves)**:
   - **AOT mode** — `Fast` (default, standard Mono AOT) or `Optimized` (LLVM AOT +
     Mono generic-instance dedup). `Optimized` passes `--aot-mode optimized` to the CLI, which
     runs `stage_aot.sh --llvm --aot-dedup`: the AOT stage takes much longer and produces
     smaller, faster code. Needs a CLI that advertises `--aot-mode` and an LLVM-enabled AOT
     toolchain; the default Release SDK toolchain image (`…-sdk-v9023`) bundles LLVM 19.
-  - **Fast JSON saves** (`--json-saves`): generates `SaveSerialization.dll` before patch and
-    switches the main save to the typed `SJ01` + zlib JSON format (legacy XML/zlib saves still
-    load, `SaveGameInfo` stays XML).
-- **Build options**: bake mods when present (`--no-bake` when unchecked), ContentReaders
-  generation (`--no-content-readers` when unchecked), `--zip` (SD-card zip; with NSP also
-  `StardewMAPI-nx-<version>-nsp.zip` on CLIs that support it), `--fresh`, mod AOT inputs
-  (Minimal = CLI default; Full is blocked unless the CLI advertises full AOT inputs), start
-  from stage (`--from-stage prepare|patch|bake|aot|link|package|nsp`), Docker Auto/Force/Disable
-  (`--docker`/`--no-docker`), optional content root (`--content-root`, enabled only when the
-  CLI advertises it; NSP builds already default to `romfs:/Content`).
+  - **Fast JSON saves** (`--json-saves`): **on by default** (persisted afterwards). Generates
+    `SaveSerialization.dll` before patch and switches the main save to the typed `SJ01` + zlib
+    JSON format (legacy XML/zlib saves still load, `SaveGameInfo` stays XML).
+- **Mods** (visible but disabled until a Mods folder is selected):
+  - **Mod AOT inputs** — `Full` (default) passes `--full-aot-inputs`; `Minimal` passes
+    `--minimal-aot-inputs`. Both are first-class CLI options and neither is gated by capability
+    detection or preflight. Without a Mods folder no flag is passed and baking is skipped.
+  - **Mod scan** — choosing or changing the Mods folder debounces ~600 ms, then scans it with
+    the CLI (`dotnet <cli> mods validate --mods <dir> --json -`) so verdicts come from the real
+    manifest/dependency/assembly analysis. The build log receives a concise summary
+    (`mods scan (CLI analysis): found N mod(s) … — X ok, Y warn, Z unsupported`) followed by one
+    line per mod: `Pass|Warn|Fail  Name Version by Author — short reason` (e.g. `compatible
+    (2 Harmony patches)`, `caution: 2 warning(s)`, `will not work: 1 error issue(s), 2
+    unsupported API(s)`, `content pack — needs its framework mod …`, skipped-module reasons
+    from `mods validate`). If the CLI is missing or its JSON is unusable the scan falls back to
+    the built-in manifest check (`mods scan (manifest check): …`). Clearing the Mods folder
+    logs nothing. The scan is **not** run at startup, so the log stays empty.
+- **Build options**: ContentReaders generation (`--no-content-readers` when unchecked),
+  `--fresh`, Docker Auto/Force/Disable (`--docker`/`--no-docker`), optional content root
+  (`--content-root`, enabled only when the CLI advertises it; NSP builds already default to
+  `romfs:/Content`).
 - **NSP metadata (NSP output only)**: `prod.keys` path (contents are checked for the required
   key names `header_key` and `key_area_key_application_00` and never displayed, logged, copied
-  or persisted), title ID (default `0100535444570000`), title name, author, icon (default repo
-  `scripts/nsp/icon-256.jpg`). Disabled fields are skipped for SD-package builds.
-- **Advanced**: `--inputs-dir`, `--docker-image` (hint shows the current default
+  or persisted), title ID (default `0100535444570000`), title name (always editable; used for
+  NSP), icon (default repo `scripts/nsp/icon-256.jpg`). **There is no Author field**: the NACP
+  author is fixed to `DreadLord025` by the CLI and no `--author` flag is sent. There is no
+  "start from stage" control (`--from-stage` is gone; every build runs
+  prepare → patch → [bake] → aot → link → package [→ nsp]), no "Create zip" option (`--zip` is
+  gone), and no "Bake mods" checkbox (`--no-bake` is gone; mods are baked whenever a Mods
+  folder is set). Disabled fields are skipped for SD-package builds.
+- **Advanced**: `--inputs-dir`, `--docker-image` (default hint
   `stardewmapi-nx-toolchain:20260219-rel3-sdk-v9023`), CLI DLL override, repo root override.
 - **Preflight (Doctor)** — read-only, no heavy operations: repo root + stage scripts (a bad
   repo override warns and names the auto-detected repo), .NET 11 runtime, CLI DLL + capability
-  detection via `build --help` (NSP, keys, title/author/icon, content-root, json-saves,
-  aot-mode, full mod AOT), NSP support, NSP title-ID validity (`nsp-title`), content-root
-  support, `--json-saves` support when the option is checked, AOT mode support + LLVM notes
-  when `Optimized` is selected, mod AOT inputs (`mod-aot`: Minimal OK; Full fails when the CLI
-  lacks `--full-aot-inputs`, or warns when no mods folder is set), Docker + toolchain image
-  (`docker image inspect` only; the fix hint points at
-  `scripts/docker/build_release_sdk_image.sh` for the default image), built patch/bake tool
-  CLIs (the SaveSerialization generator is only required when JSON saves are enabled, the
-  ContentReaders tool only when generation is enabled), compat `MonoGame.Framework.dll`,
-  Switch-Smapi no-JIT `StardewModdingAPI.dll` (skipped when `--no-bake` disables baking), game
-  folder, mods folder, `prod.keys` (names only, outside repo), icon (256x256 JPEG) +
-  `scripts/nsp/npdm.json`, link inputs folder when `--inputs-dir` is set, writable
-  output/work folders, `zip` on PATH when `--zip` is requested. Each check shows
-  OK / WARN / FAIL / SKIP with a concrete fix hint; failing rows are tinted.
-- **Automatic preflight refresh** — every preflight-relevant control edit re-runs the checks
-  without pressing **Run Preflight (Doctor)**: folder/file pickers refresh immediately after
-  the dialog closes, checkboxes/dropdowns immediately, typed paths after a 600 ms debounce.
-  One serialized worker checks the latest snapshot and discards reports superseded by newer
-  edits, so rapid typing does not flood or race the checks; rows, summary counts, the
-  capability banner, dependent enable states and action buttons update together. Editing
-  Title name, Author, Version or Fresh prepare does not re-run preflight (no check depends on
-  them; values are still persisted and forwarded to the build). **Run Preflight (Doctor)**
-  forces a detailed rerun logged to the build log.
-- **Capability banner**: when a selected option (NSP, Full mod AOT, Optimized AOT, content
-  root, JSON saves) is not advertised by the installed CLI, an orange notice explains what is
-  unsupported and what to do; the banner updates immediately when the option changes (and
-  whenever preflight re-detects the CLI capabilities).
-- **Build runner**: streams stdout/stderr live into a left-aligned colored log view
+  detection via `build --help` (NSP, keys, title/icon, content-root, json-saves, aot-mode,
+  full/minimal mod AOT), NSP support, NSP title-ID validity (`nsp-title`), content-root
+  support, `--json-saves` support when checked, AOT mode support + LLVM notes when `Optimized`
+  is selected, mod AOT inputs (`mod-aot`: always OK — Full or Minimal; without a Mods folder it
+  notes that no flag is passed), Docker + toolchain image (`docker image inspect` only; the fix
+  hint points at `scripts/docker/build_release_sdk_image.sh` for the default image), built
+  patch/bake tool CLIs (the SaveSerialization generator is only required when JSON saves are
+  enabled, the ContentReaders tool only when generation is enabled), compat
+  `MonoGame.Framework.dll`, Switch-Smapi no-JIT `StardewModdingAPI.dll`, game folder, mods
+  folder, `prod.keys` (names only, outside repo), icon (256x256 JPEG) + `scripts/nsp/npdm.json`,
+  link inputs folder when `--inputs-dir` is set, writable output/work folders. Each check shows
+  OK / WARN / FAIL / SKIP with a concrete fix hint; failing and warning rows are tinted.
+- **Automatic preflight refresh & quiet startup** — the preflight panel is filled by a quiet
+  first run (no log lines, no "Running preflight…" status takeover, no settings write). The log
+  is completely empty at startup: nothing is logged until the user edits a field, picks a Mods
+  folder, runs preflight manually, or presses Build. A failed settings load is reported in the
+  status bar, not the log. After the first edit, preflight-relevant changes re-run the checks
+  without pressing **Run preflight** (pickers immediately, checkboxes/dropdowns immediately,
+  typed paths after a 600 ms debounce); one serialized worker checks the latest snapshot and
+  discards superseded reports. Editing Title name, Version or Fresh prepare does not re-run
+  preflight. **Run preflight** forces a detailed rerun logged to the build log.
+- **Capability banner**: when a selected option (NSP, Optimized AOT, content root, JSON saves)
+  is not advertised by the installed CLI, a notice explains what is unsupported and what to do;
+  the banner updates immediately when the option changes and whenever preflight re-detects the
+  CLI capabilities.
+- **Build runner**: streams stdout/stderr live into the left-aligned colored log view
   (green = success/OK, yellow = warning/skipped/unsupported, red = error/exception/failed/stack
-  frames, white = neutral info; classified by `LogClassifier` in Core; last 5000 lines kept,
-  selectable/copyable, auto-scrolls), parses
-  `info: stage '<name>':` / `error: stage '<name>' failed ...` into stage chips
-  (prepare → patch → bake → aot → link → package → nsp), disables Build/Preflight while running,
-  shows an indeterminate busy bar + elapsed seconds in the status bar, and **Cancel** kills the
-  whole process tree. On success it reads `<output>/build-manifest.json` and lists the
-  output files/artifacts; on failure it shows the exit code and the failed stage/errors.
-  Log toolbar: **Clear**, **Copy log** (clipboard), **Save log…** (.log/.txt file).
+  frames, neutral = info; classified by `LogClassifier` in Core; last 5000 lines kept,
+  selectable/copyable, auto-scrolls), parses `info: stage '<name>':` / `error: stage '<name>'
+  failed ...` into stage chips (prepare → patch → bake → aot → link → package → nsp), disables
+  Build/Preflight while running, shows an indeterminate busy bar + elapsed seconds in the status
+  bar, and **Cancel** kills the whole process tree. Pressing **Build** with missing/invalid
+  inputs logs one `error:` line per problem (e.g. game folder, output folder, `prod.keys`) and
+  shows a warning dialog without starting the CLI. On success it reads
+  `<output>/build-manifest.json` and lists the output files/artifacts; on failure it shows the
+  exit code and the failed stage/errors. Log toolbar: **Clear**, **Copy log** (clipboard),
+  **Save log…** (.log/.txt file).
 - **Output/log shortcuts**: **Open output folder**, **Open stage logs folder**
   (`<work folder>\logs`), **Copy output path**.
-- **Settings**: saved automatically on close (and before preflight/build) to
+- **Settings**: saved automatically on close (and after preflight/theme edits) to
   `%APPDATA%\StardewMAPI-nx\gui-settings.json` (form values only, never key contents). Older
-  saved defaults are migrated on load (previously persisted base image tag
-  `stardewmapi-nx-toolchain:20260219-rel3` becomes the current Release SDK default; missing or
-  null fields fall back to defaults). The window clamps itself to the desktop work area so it
-  fits 1080p at 125–150 % scaling; all controls have tooltips.
+  saved defaults are migrated on load: the old base image tag becomes the current Release SDK
+  default, the old default version `0.1.0` becomes `1.00`, and removed fields (`author`,
+  `bakeMods`, `zip`, `fromStage`) are ignored and dropped on the next save; missing or null
+  fields fall back to defaults (JSON saves on, Theme System, Mod AOT Full). The window clamps
+  itself to the desktop work area so it fits 1080p at 125–150 % scaling; all controls have
+  tooltips.
 
 ## Dependencies on the CLI
 
 - NSP output is wired behind capability detection of `build --help`: the GUI passes `--nsp`,
-  `--keys`, `--title-id`, `--title`, `--author`, `--icon` only when the CLI advertises them. With a
-  CLI without `build --nsp` the preflight reports a FAIL with a fix hint and the app shows a
-  warning banner; SD package (NRO) output keeps working.
+  `--keys`, `--title-id`, `--title`, `--icon` only when the CLI advertises them. With a CLI
+  without `build --nsp` the preflight reports a FAIL with a fix hint and the app shows a notice
+  banner; SD package (NRO) output keeps working. `--author` is never passed (the CLI fixes the
+  author to `DreadLord025`).
 - `--keys` fallback: the selected `prod.keys` path is also exported as `STARDEWMAPI_NX_PROD_KEYS`.
 - `--content-root` stays disabled until the CLI advertises it.
 - `--json-saves` is detected from `build --help`; if requested on a CLI without it, preflight
   fails and the build is blocked with an explanation.
 - `--aot-mode optimized` (Fast vs Optimized selector) is detected from `build --help`
-  (`--aot-mode`). The CLI maps it to `stage_aot.sh --llvm --aot-dedup` and records `AotMode` in
-  `build-plan.json` / `build-manifest.json`. Without that flag Optimized is blocked in the
-  banner, preflight and argument validation.
-- `--full-aot-inputs` (Full mod AOT) is detected (`--full-aot-inputs` / `--full-mod-aot` /
-  `--no-minimal-aot-inputs`); the current CLI always uses minimal AOT inputs, so Full is blocked
-  with an explanation (banner, `mod-aot` preflight FAIL with mods and argument validation).
+  (`--aot-mode`). Without that flag Optimized is blocked in the banner, preflight and argument
+  validation.
+- `--full-aot-inputs` / `--minimal-aot-inputs` are baseline build flags: the GUI always sends
+  the selected one when a Mods folder is set, and `mod-aot` preflight never fails for either.
+- `mods validate --mods <dir> --json -` powers the Mods-folder scan (with manifest fallback).
 - The GUI projects (`StardewMAPI.Nx.Gui`, `StardewMAPI.Nx.Gui.Core`) and tests are part of
   `StardewMAPI-nx.sln`.
 
@@ -128,35 +175,46 @@ change; pickers call the same handler immediately after the dialog closes.
 
 | Control | Setting | Preflight check(s) / effect | CLI argument / env |
 | --- | --- | --- | --- |
-| Game folder text/picker | `GameDir` | `game` (FAIL when empty/missing, OK when valid) | `--game-dir` (omitted when empty and prepare skipped) |
-| Mods folder text/picker | `ModsDir` | `mods`, `smapi`, `mod-aot` (mods present) | `--mods-dir` |
+| Game folder text/picker | `GameDir` | `game` (FAIL when empty/missing, OK when valid) | `--game-dir` |
+| Mods folder text/picker | `ModsDir` | `mods`, `smapi`, `mod-aot`; enables the Mods section; triggers the mod scan log | `--mods-dir` |
 | Output folder text/picker | `OutputDir` | `output` | `--out-dir` |
 | Work / cache folder text/picker | `WorkDir` | `output` (work writable) | `--workdir` |
 | Output type combo | `OutputKind` | NSP checks (`nsp-support`, `nsp-title`, `keys`, `icon`) or skipped for SD; enables/disables NSP fields | `--nsp` for NSP, omitted for SD |
-| Version text | `Version` | none (not preflight-relevant) | `--version` |
+| Version text | `Version` | none (not preflight-relevant) | `--version` (default `1.00`) |
 | AOT mode combo | `AotMode` | `aot-mode` (capability + LLVM notes) | `--aot-mode optimized` for Optimized, omitted for Fast |
-| Fast JSON saves check | `JsonSaves` | `json-saves`, `tools` (SaveSerialization generator) | `--json-saves` |
-| Bake mods check | `BakeMods` | `smapi` (skipped when unchecked with mods) | `--no-bake` when unchecked and mods present |
+| Fast JSON saves check | `JsonSaves` | `json-saves`, `tools` (SaveSerialization generator) | `--json-saves` (on by default) |
 | ContentReaders check | `GenerateContentReaders` | `tools` (ContentReaders tool required only when checked) | `--no-content-readers` when unchecked |
-| Zip check | `Zip` | `zip` (tool on PATH) | `--zip` |
 | Fresh prepare check | `Fresh` | none (not preflight-relevant) | `--fresh` |
-| Mod AOT inputs combo | `ModAot` | `mod-aot` (FAIL when Full is unsupported with mods, WARN without mods) | `--full-aot-inputs` when Full and supported; blocked otherwise |
-| Start from stage combo | `FromStage` | skips `game`/`tools`/`smapi` etc. for later stages | `--from-stage <stage>` |
+| Mod AOT inputs combo | `ModAot` (disabled without a Mods folder) | `mod-aot` (always OK: Full or Minimal) | `--full-aot-inputs` (Full, default) or `--minimal-aot-inputs` (Minimal), only when a Mods folder is set |
 | Docker combo | `Docker` | `docker` (skipped when Disabled), `aot-mode` LLVM notes | `--docker` / `--no-docker` |
 | Content root text | `ContentRoot` | `content-root` (value shown, capability gated) | `--content-root <value>` when the CLI supports it, else warning |
 | prod.keys text/picker | `KeysFile` | `keys` (NSP only; names only, outside repo) | `--keys <path>` (when supported) + env `STARDEWMAPI_NX_PROD_KEYS` |
 | Title ID text | `TitleId` | `nsp-title` (valid 16-hex homebrew range; NSP only) | `--title-id <hex>` (NSP, when supported) |
 | Title name text | `TitleName` | none | `--title <name>` (or `--title-name` on older CLIs), NSP |
-| Author text | `Author` | none | `--author <name>`, NSP |
 | Icon text/picker | `IconPath` | `icon` (256x256 JPEG + `npdm.json`; NSP only) | `--icon <resolved path>`, NSP |
+| Theme combo (header) | `Theme` | none; swaps Light/Dark palette, follows Windows when `System` | not a CLI argument |
 | Link inputs text/picker | `InputsDir` | `inputs-dir` (FAIL when set and missing) | `--inputs-dir <dir>` |
 | Docker image text | `DockerImage` | `docker` (image inspect), `aot-mode` LLVM notes | `--docker-image <image>` (omitted when empty) |
-| CLI DLL override text/picker | `CliDll` | `cli` + all capability-dependent checks | not a CLI argument; selects the DLL run by the GUI |
-| Repo root override text/picker | `RepoRoot` | `repo` (WARN + auto-detected fallback when invalid) + all repo-dependent checks | not an argument; sets env `STARDEWMAPI_NX_ROOT` for the build |
+| CLI DLL override text/picker | `CliDll` | `cli` + all capability-dependent checks; also used for the mod scan | not a CLI argument; selects the DLL run by the GUI |
+| Repo root override text/picker | `RepoRoot` | `repo` (WARN + auto-detected fallback when invalid) + all repo-dependent checks; also used to find the CLI for the mod scan | not an argument; sets env `STARDEWMAPI_NX_ROOT` for the build |
 
-Buttons: **Run Preflight (Doctor)** forces a logged preflight rerun; **Build** validates,
-probes capabilities, streams the CLI and reports the manifest; **Cancel** kills the process
-tree; **Open output folder** / **Open stage logs folder** / **Copy output path** reflect the
-current folders; **Clear / Copy log / Save log...** act on the bounded log buffer. The
-Save/Copy actions for files (`Save log...`, picker dialogs) are OS dialogs and are not
-exercised by the automated UIA smoke script.
+Buttons: **Run preflight** forces a logged preflight rerun; **Build** validates, probes
+capabilities, streams the CLI and reports the manifest; **Cancel** kills the process tree;
+**Open output folder** / **Open stage logs** / **Copy output path** reflect the current folders;
+**Clear / Copy log / Save log…** act on the bounded log buffer. Removed controls (no longer in
+the UI, settings or CLI arguments): Author, Bake mods, Create zip, Start from stage.
+
+## Tests
+
+`tests/StardewMAPI.Nx.Gui.Core.Tests` covers settings defaults/migration/theme persistence,
+theme resolution, CLI discovery and capability parsing, argument building (no `--author`,
+`--zip`, `--from-stage` or `--no-bake`; Full/Minimal mod AOT flags), preflight
+(including `mod-aot` never failing for Full and no `zip` check), log classification, stage
+progress, manifest reading, and mod scanning (manifest checks plus CLI `mods validate --json`
+parsing, enrichment and fallback).
+
+A UI Automation smoke (`UIAutomationClient`) was run against the built exe on Windows: it
+confirms the empty startup log, `1.00`/System/JSON-saves-On/Full-AOT defaults, absence of the
+removed controls, disabled Mods section until a Mods folder is set, the mod-scan log lines
+(Pass/Warn/Fail with name, version, author, reason), Mod AOT switching, Light/Dark/System theme
+persistence, and Build logging input errors before showing the validation dialog.

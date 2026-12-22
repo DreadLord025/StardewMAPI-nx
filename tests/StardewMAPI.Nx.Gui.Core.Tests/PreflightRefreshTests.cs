@@ -38,13 +38,10 @@ public sealed class PreflightRefreshTests
             ("OutputKind", s => s.OutputKind = OutputKind.SdPackage),
             ("AotMode", s => s.AotMode = AotMode.Optimized),
             ("Docker", s => s.Docker = DockerMode.Disable),
-            ("Zip", s => s.Zip = true),
             ("GenerateContentReaders", s => s.GenerateContentReaders = false),
-            ("JsonSaves", s => s.JsonSaves = true),
-            ("BakeMods", s => s.BakeMods = false),
-            ("ModAot", s => s.ModAot = ModAotMode.Full),
+            ("JsonSaves", s => s.JsonSaves = false),
+            ("ModAot", s => s.ModAot = ModAotMode.Minimal),
             ("TitleId", s => s.TitleId = "0100111122223333"),
-            ("FromStage", s => s.FromStage = "link"),
             ("ContentRoot", s => s.ContentRoot = "romfs:/Content"),
             ("InputsDir", s => s.InputsDir = @"D:\inputs"),
         };
@@ -65,9 +62,9 @@ public sealed class PreflightRefreshTests
         var changes = new (string Name, Action<GuiSettings> Apply)[]
         {
             ("TitleName", s => s.TitleName = "Another title"),
-            ("Author", s => s.Author = "Someone else"),
             ("Version", s => s.Version = "9.9.9"),
             ("Fresh", s => s.Fresh = true),
+            ("Theme", s => s.Theme = AppTheme.Dark),
         };
 
         foreach (var (name, apply) in changes)

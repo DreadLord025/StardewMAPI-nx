@@ -15,10 +15,16 @@
     <IsPackable>false</IsPackable>
     <Version>0.1.0</Version>
     <Product>StardewMAPI-nx Builder</Product>
+    <ApplicationIcon>Assets\chicken.ico</ApplicationIcon>
   </PropertyGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\StardewMAPI.Nx.Gui.Core\StardewMAPI.Nx.Gui.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Resource Include="Assets\chicken.ico" />
+    <Resource Include="Assets\chicken.png" />
   </ItemGroup>
 
 </Project>

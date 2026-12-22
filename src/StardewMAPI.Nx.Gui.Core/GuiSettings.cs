@@ -10,11 +10,19 @@ public enum OutputKind
     SdPackage,
 }
 
-/// <summary>How mod DLLs are collected for AOT (minimal is the current CLI default).</summary>
+/// <summary>How mod DLLs are collected for AOT: <c>--full-aot-inputs</c> (default) or <c>--minimal-aot-inputs</c>.</summary>
 public enum ModAotMode
 {
-    Minimal,
     Full,
+    Minimal,
+}
+
+/// <summary>GUI colour theme; <see cref="System"/> follows the Windows app theme (light/dark).</summary>
+public enum AppTheme
+{
+    System,
+    Light,
+    Dark,
 }
 
 /// <summary>
@@ -44,8 +52,18 @@ public sealed class GuiSettings
 {
     public const string DefaultTitleId = "0100535444570000";
     public const string DefaultTitleName = "StardewMAPI-nx";
-    public const string DefaultAuthor = "StardewMAPI-nx contributors";
-    public const string DefaultVersion = "0.1.0";
+
+    /// <summary>
+    /// Fixed NACP author. The CLI no longer accepts <c>--author</c>: it always writes this value
+    /// into the NSP metadata, so the GUI has no author field and never passes the flag.
+    /// </summary>
+    public const string FixedAuthor = "DreadLord025";
+
+    public const string DefaultVersion = "1.00";
+
+    /// <summary>Version default saved by earlier GUI builds; migrated to <see cref="DefaultVersion"/> on load.</summary>
+    public const string LegacyDefaultVersion = "0.1.0";
+
     public const string DefaultDockerImage = "stardewmapi-nx-toolchain:20260219-rel3-sdk-v9023";
 
     /// <summary>Base image tag earlier GUI builds saved as the default; migrated to <see cref="DefaultDockerImage"/> on load.</summary>
@@ -67,29 +85,23 @@ public sealed class GuiSettings
 
     public string TitleName { get; set; } = DefaultTitleName;
 
-    public string Author { get; set; } = DefaultAuthor;
-
     public string Version { get; set; } = DefaultVersion;
 
     public string IconPath { get; set; } = DefaultIconRelativePath;
 
     public OutputKind OutputKind { get; set; } = OutputKind.Nsp;
 
-    public ModAotMode ModAot { get; set; } = ModAotMode.Minimal;
+    public ModAotMode ModAot { get; set; } = ModAotMode.Full;
 
     public AotMode AotMode { get; set; } = AotMode.Fast;
 
-    public bool BakeMods { get; set; } = true;
-
     public bool GenerateContentReaders { get; set; } = true;
 
-    public bool JsonSaves { get; set; }
-
-    public bool Zip { get; set; }
+    public bool JsonSaves { get; set; } = true;
 
     public bool Fresh { get; set; }
 
-    public string FromStage { get; set; } = string.Empty;
+    public AppTheme Theme { get; set; } = AppTheme.System;
 
     public DockerMode Docker { get; set; } = DockerMode.Auto;
 
@@ -169,10 +181,36 @@ public static class SettingsStore
         settings.WorkDir ??= string.Empty;
         settings.TitleId ??= GuiSettings.DefaultTitleId;
         settings.TitleName ??= GuiSettings.DefaultTitleName;
-        settings.Author ??= GuiSettings.DefaultAuthor;
-        settings.Version ??= GuiSettings.DefaultVersion;
+        settings.Version = string.IsNullOrWhiteSpace(settings.Version)
+            || string.Equals(settings.Version.Trim(), GuiSettings.LegacyDefaultVersion, StringComparison.Ordinal)
+            ? GuiSettings.DefaultVersion
+            : settings.Version.Trim();
         settings.IconPath ??= GuiSettings.DefaultIconRelativePath;
-        settings.FromStage ??= string.Empty;
+        if (!Enum.IsDefined(settings.Theme))
+        {
+            settings.Theme = AppTheme.System;
+        }
+
+        if (!Enum.IsDefined(settings.ModAot))
+        {
+            settings.ModAot = ModAotMode.Full;
+        }
+
+        if (!Enum.IsDefined(settings.AotMode))
+        {
+            settings.AotMode = AotMode.Fast;
+        }
+
+        if (!Enum.IsDefined(settings.OutputKind))
+        {
+            settings.OutputKind = OutputKind.Nsp;
+        }
+
+        if (!Enum.IsDefined(settings.Docker))
+        {
+            settings.Docker = DockerMode.Auto;
+        }
+
         settings.DockerImage = string.IsNullOrWhiteSpace(settings.DockerImage)
             || string.Equals(settings.DockerImage.Trim(), GuiSettings.LegacyDefaultDockerImage, StringComparison.Ordinal)
             ? GuiSettings.DefaultDockerImage

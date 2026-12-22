@@ -15,10 +15,10 @@ public sealed class CliDiscoveryTests
         Assert.False(caps.SupportsTitleId);
         Assert.False(caps.SupportsTitle);
         Assert.False(caps.SupportsTitleName);
-        Assert.False(caps.SupportsAuthor);
         Assert.False(caps.SupportsIcon);
         Assert.False(caps.SupportsContentRoot);
-        Assert.False(caps.SupportsFullModAot);
+        Assert.True(caps.SupportsFullModAot);
+        Assert.True(caps.SupportsMinimalModAot);
         Assert.False(caps.SupportsJsonSaves);
         Assert.False(caps.SupportsAotMode);
     }
@@ -32,12 +32,25 @@ public sealed class CliDiscoveryTests
         Assert.True(caps.SupportsKeys);
         Assert.True(caps.SupportsTitleId);
         Assert.True(caps.SupportsTitle);
-        Assert.True(caps.SupportsAuthor);
         Assert.True(caps.SupportsIcon);
         Assert.True(caps.SupportsContentRoot);
+        Assert.True(caps.SupportsFullModAot);
+        Assert.True(caps.SupportsMinimalModAot);
         Assert.True(caps.SupportsJsonSaves);
         Assert.True(caps.SupportsAotMode);
         Assert.False(caps.SupportsTitleName);
+    }
+
+    [Fact]
+    public void ParseBuildHelp_DetectsModAotFlags_AsWholeTokens()
+    {
+        var caps = CliCapabilities.ParseBuildHelp("--full-aot-inputs --minimal-aot-inputs");
+        Assert.True(caps.SupportsFullModAot);
+        Assert.True(caps.SupportsMinimalModAot);
+
+        var lookalike = CliCapabilities.ParseBuildHelp("--full-aot-inputs-extra --minimal-aot-inputs-extra --my-full-aot-inputs");
+        Assert.False(lookalike.SupportsFullModAot);
+        Assert.False(lookalike.SupportsMinimalModAot);
     }
 
     [Fact]
@@ -65,10 +78,11 @@ public sealed class CliDiscoveryTests
     [Fact]
     public void ParseBuildHelp_StripsAnsiAndHandlesNull()
     {
-        var caps = CliCapabilities.ParseBuildHelp("\u001b[36m--nsp\u001b[0m build NSP\n  \u001b[33m--full-aot-inputs\u001b[0m");
+        var caps = CliCapabilities.ParseBuildHelp("\u001b[36m--nsp\u001b[0m build NSP\n  \u001b[33m--full-aot-inputs\u001b[0m\n  \u001b[33m--minimal-aot-inputs\u001b[0m");
 
         Assert.True(caps.SupportsNsp);
         Assert.True(caps.SupportsFullModAot);
+        Assert.True(caps.SupportsMinimalModAot);
         Assert.Equal(CliCapabilities.None, CliCapabilities.ParseBuildHelp(null));
         Assert.Equal(CliCapabilities.None, CliCapabilities.ParseBuildHelp("   "));
     }

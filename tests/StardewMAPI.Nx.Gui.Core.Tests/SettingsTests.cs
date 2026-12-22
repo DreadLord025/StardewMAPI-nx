@@ -12,13 +12,18 @@ public sealed class SettingsTests
 
         Assert.Equal("0100535444570000", settings.TitleId);
         Assert.Equal("StardewMAPI-nx", settings.TitleName);
+        Assert.Equal("DreadLord025", GuiSettings.FixedAuthor);
+        Assert.Equal("1.00", GuiSettings.DefaultVersion);
+        Assert.Equal("1.00", settings.Version);
         Assert.Equal("scripts/nsp/icon-256.jpg", settings.IconPath);
         Assert.Equal(OutputKind.Nsp, settings.OutputKind);
-        Assert.Equal(ModAotMode.Minimal, settings.ModAot);
+        Assert.Equal(ModAotMode.Full, settings.ModAot);
         Assert.Equal(AotMode.Fast, settings.AotMode);
         Assert.Equal(DockerMode.Auto, settings.Docker);
-        Assert.True(settings.BakeMods);
+        Assert.Equal(AppTheme.System, settings.Theme);
         Assert.True(settings.GenerateContentReaders);
+        Assert.True(settings.JsonSaves);
+        Assert.False(settings.Fresh);
         Assert.Equal(GuiSettings.DefaultDockerImage, settings.DockerImage);
         Assert.EndsWith(Path.Combine("StardewMAPI-nx", "work"), settings.WorkDir, StringComparison.OrdinalIgnoreCase);
     }
@@ -43,18 +48,15 @@ public sealed class SettingsTests
             WorkDir = @"D:\work",
             TitleId = "0100aabbccdd0000",
             TitleName = "My Farm",
-            Author = "Me",
             Version = "2.0.0",
             IconPath = @"D:\icon.jpg",
             OutputKind = OutputKind.SdPackage,
-            ModAot = ModAotMode.Full,
+            ModAot = ModAotMode.Minimal,
             AotMode = AotMode.Optimized,
-            BakeMods = false,
             GenerateContentReaders = false,
-            JsonSaves = true,
-            Zip = true,
+            JsonSaves = false,
             Fresh = true,
-            FromStage = "package",
+            Theme = AppTheme.Dark,
             Docker = DockerMode.Disable,
             DockerImage = "img:test",
             InputsDir = @"D:\inputs",
@@ -80,18 +82,15 @@ public sealed class SettingsTests
         Assert.Equal(settings.WorkDir, loaded.WorkDir);
         Assert.Equal(settings.TitleId, loaded.TitleId);
         Assert.Equal(settings.TitleName, loaded.TitleName);
-        Assert.Equal(settings.Author, loaded.Author);
         Assert.Equal(settings.Version, loaded.Version);
         Assert.Equal(settings.IconPath, loaded.IconPath);
         Assert.Equal(OutputKind.SdPackage, loaded.OutputKind);
-        Assert.Equal(ModAotMode.Full, loaded.ModAot);
+        Assert.Equal(ModAotMode.Minimal, loaded.ModAot);
         Assert.Equal(AotMode.Optimized, loaded.AotMode);
-        Assert.False(loaded.BakeMods);
         Assert.False(loaded.GenerateContentReaders);
-        Assert.True(loaded.JsonSaves);
-        Assert.True(loaded.Zip);
+        Assert.False(loaded.JsonSaves);
         Assert.True(loaded.Fresh);
-        Assert.Equal("package", loaded.FromStage);
+        Assert.Equal(AppTheme.Dark, loaded.Theme);
         Assert.Equal(DockerMode.Disable, loaded.Docker);
         Assert.Equal("img:test", loaded.DockerImage);
         Assert.Equal(settings.InputsDir, loaded.InputsDir);
@@ -137,6 +136,7 @@ public sealed class SettingsTests
               "docker": "Force",
               "modAot": "Full",
               "aotMode": "Optimized",
+              "theme": "Dark",
               "titleId": "0100111122223333",
               "unknownFutureSetting": 42
             }
@@ -149,8 +149,67 @@ public sealed class SettingsTests
         Assert.Equal(DockerMode.Force, loaded.Docker);
         Assert.Equal(ModAotMode.Full, loaded.ModAot);
         Assert.Equal(AotMode.Optimized, loaded.AotMode);
+        Assert.Equal(AppTheme.Dark, loaded.Theme);
         Assert.Equal("0100111122223333", loaded.TitleId);
         Assert.Equal(GuiSettings.DefaultDockerImage, loaded.DockerImage);
+    }
+
+    [Fact]
+    public void TryLoad_OldSettingsJson_IgnoresRemovedFields_AndDefaultsNewOnes()
+    {
+        using var temp = new TemporaryDirectory();
+        var path = temp.Combine("gui-settings.json");
+        File.WriteAllText(path, """
+            {
+              "gameDir": "C:\\Game",
+              "author": "Old Author",
+              "bakeMods": false,
+              "zip": true,
+              "fromStage": "package",
+              "version": "0.1.0"
+            }
+            """);
+
+        Assert.True(SettingsStore.TryLoad(path, out var loaded, out var error));
+        Assert.Null(error);
+      Assert.Equal("C:\\Game", loaded.GameDir);
+        Assert.Equal("1.00", loaded.Version);
+        Assert.Equal(AppTheme.System, loaded.Theme);
+        Assert.True(loaded.JsonSaves);
+        Assert.Equal(ModAotMode.Full, loaded.ModAot);
+        var resaved = temp.Combine("resaved.json");
+        SettingsStore.Save(resaved, loaded);
+        var raw = File.ReadAllText(resaved);
+        Assert.DoesNotContain("Old Author", raw, StringComparison.Ordinal);
+        Assert.DoesNotContain("\"author\"", raw, StringComparison.Ordinal);
+        Assert.DoesNotContain("bakeMods", raw, StringComparison.Ordinal);
+        Assert.DoesNotContain("fromStage", raw, StringComparison.Ordinal);
+        Assert.DoesNotContain("zip", raw, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void TryLoad_Theme_RoundTripsAllValues()
+    {
+        using var temp = new TemporaryDirectory();
+        foreach (var theme in new[] { AppTheme.System, AppTheme.Light, AppTheme.Dark })
+        {
+            var path = temp.Combine("theme-" + theme + ".json");
+            var settings = GuiSettings.CreateDefault();
+            settings.Theme = theme;
+            SettingsStore.Save(path, settings);
+            Assert.True(SettingsStore.TryLoad(path, out var loaded, out var error));
+            Assert.Null(error);
+            Assert.Equal(theme, loaded.Theme);
+        }
+    }
+
+    [Fact]
+    public void ThemeSupport_ResolvesSystemTheme_FromWindowsPreference()
+    {
+        Assert.True(ThemeSupport.IsDark(AppTheme.System, systemUsesLightTheme: false));
+        Assert.False(ThemeSupport.IsDark(AppTheme.System, systemUsesLightTheme: true));
+        Assert.True(ThemeSupport.IsDark(AppTheme.Dark, systemUsesLightTheme: true));
+        Assert.False(ThemeSupport.IsDark(AppTheme.Light, systemUsesLightTheme: false));
     }
 
     [Fact]
@@ -200,6 +259,7 @@ public sealed class SettingsTests
         Assert.True(SettingsStore.TryLoad(path, out var loaded, out var error));
         Assert.Null(error);
         Assert.Equal(AotMode.Fast, loaded.AotMode);
-        Assert.False(loaded.JsonSaves);
+        Assert.True(loaded.JsonSaves);
+        Assert.Equal(AppTheme.System, loaded.Theme);
     }
 }

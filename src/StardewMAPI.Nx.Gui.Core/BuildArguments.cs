@@ -21,29 +21,21 @@ public sealed record BuildRequest
 
     public string TitleName { get; init; } = GuiSettings.DefaultTitleName;
 
-    public string Author { get; init; } = GuiSettings.DefaultAuthor;
-
     public string Version { get; init; } = GuiSettings.DefaultVersion;
 
     public string IconPath { get; init; } = GuiSettings.DefaultIconRelativePath;
 
     public OutputKind OutputKind { get; init; } = OutputKind.Nsp;
 
-    public ModAotMode ModAot { get; init; } = ModAotMode.Minimal;
+    public ModAotMode ModAot { get; init; } = ModAotMode.Full;
 
     public AotMode AotMode { get; init; } = AotMode.Fast;
 
-    public bool BakeMods { get; init; } = true;
-
     public bool GenerateContentReaders { get; init; } = true;
 
-    public bool JsonSaves { get; init; }
-
-    public bool Zip { get; init; }
+    public bool JsonSaves { get; init; } = true;
 
     public bool Fresh { get; init; }
-
-    public string FromStage { get; init; } = string.Empty;
 
     public DockerMode Docker { get; init; } = DockerMode.Auto;
 
@@ -66,18 +58,14 @@ public sealed record BuildRequest
             WorkDir = string.IsNullOrWhiteSpace(settings.WorkDir) ? GuiSettings.DefaultWorkDir() : settings.WorkDir.Trim(),
             TitleId = settings.TitleId.Trim(),
             TitleName = settings.TitleName.Trim(),
-            Author = settings.Author.Trim(),
             Version = settings.Version.Trim(),
             IconPath = settings.IconPath.Trim(),
             OutputKind = settings.OutputKind,
             ModAot = settings.ModAot,
             AotMode = settings.AotMode,
-            BakeMods = settings.BakeMods,
             GenerateContentReaders = settings.GenerateContentReaders,
             JsonSaves = settings.JsonSaves,
-            Zip = settings.Zip,
             Fresh = settings.Fresh,
-            FromStage = settings.FromStage.Trim(),
             Docker = settings.Docker,
             DockerImage = settings.DockerImage.Trim(),
             InputsDir = settings.InputsDir.Trim(),
@@ -102,8 +90,6 @@ public sealed record BuildArgumentResult(
 /// <summary>Builds the <c>stardewmapi-nx build ...</c> argument list from a <see cref="BuildRequest"/>.</summary>
 public static class BuildArguments
 {
-    public static readonly IReadOnlyList<string> StageNames = ["prepare", "patch", "bake", "aot", "link", "package", "nsp"];
-
     public const string ProdKeysEnvironmentVariable = "STARDEWMAPI_NX_PROD_KEYS";
 
     private static readonly Regex TitleIdRegex = new("^01[0-9a-f]{14}$", RegexOptions.Compiled | RegexOptions.CultureInvariant);
@@ -164,8 +150,6 @@ public static class BuildArguments
         var version = request.Version.Trim();
         var titleId = NormalizeTitleId(request.TitleId);
         var titleName = request.TitleName.Trim();
-        var author = request.Author.Trim();
-        var fromStage = request.FromStage.Trim().ToLowerInvariant();
         var inputsDir = request.InputsDir.Trim();
         var dockerImage = request.DockerImage.Trim();
         var contentRoot = request.ContentRoot.Trim();
@@ -183,19 +167,9 @@ public static class BuildArguments
             errors.Add("Output folder is required.");
         }
 
-        if (fromStage.Length > 0 && !StageNames.Contains(fromStage, StringComparer.Ordinal))
+        if (gameDir.Length == 0)
         {
-            errors.Add($"Invalid 'from stage' value '{request.FromStage}'. Use one of: {string.Join(", ", StageNames)}.");
-        }
-        else if (fromStage == "nsp" && !capabilities.SupportsNsp)
-        {
-            errors.Add("Starting from stage 'nsp' requires a CLI that supports 'build --nsp'.");
-        }
-
-        var prepareRuns = fromStage.Length == 0 || fromStage == "prepare";
-        if (gameDir.Length == 0 && prepareRuns)
-        {
-            errors.Add("Game folder is required when the prepare stage runs (choose your Stardew Valley install folder, or start from a later stage).");
+            errors.Add("Game folder is required (choose your Stardew Valley install folder).");
         }
 
         if (gameDir.Length > 0)
@@ -223,12 +197,6 @@ public static class BuildArguments
             args.AddRange(["--version", version]);
         }
 
-        if (hasMods && !request.BakeMods)
-        {
-            args.Add("--no-bake");
-            warnings.Add("'Bake mods' is disabled: mods are not baked into the build (SD-package mod data is staged raw; mod DLLs will not run).");
-        }
-
         if (!request.GenerateContentReaders)
         {
             args.Add("--no-content-readers");
@@ -239,10 +207,6 @@ public static class BuildArguments
             if (capabilities.SupportsAotMode)
             {
                 args.AddRange(["--aot-mode", "optimized"]);
-                if (fromStage is "link" or "package" or "nsp")
-                {
-                    warnings.Add($"'Optimized (LLVM AOT + dedup)' only changes the aot stage, which is skipped when starting from stage '{fromStage}'.");
-                }
             }
             else
             {
@@ -264,31 +228,12 @@ public static class BuildArguments
 
         if (hasMods)
         {
-            if (request.ModAot == ModAotMode.Full)
-            {
-                if (capabilities.SupportsFullModAot)
-                {
-                    args.Add("--full-aot-inputs");
-                }
-                else
-                {
-                    errors.Add("Full mod AOT is not supported by the current CLI (--full-aot-inputs; bake always uses minimal AOT inputs). Select 'Minimal (default CLI)' or update the CLI.");
-                }
-            }
-        }
-        else if (request.ModAot == ModAotMode.Full)
-        {
-            warnings.Add("'Full mod AOT' was selected but no mods folder is set; the option has no effect.");
+            args.Add(request.ModAot == ModAotMode.Minimal ? "--minimal-aot-inputs" : "--full-aot-inputs");
         }
 
         if (request.Fresh)
         {
             args.Add("--fresh");
-        }
-
-        if (fromStage.Length > 0 && StageNames.Contains(fromStage, StringComparer.Ordinal))
-        {
-            args.AddRange(["--from-stage", fromStage]);
         }
 
         switch (request.Docker)
@@ -321,11 +266,6 @@ public static class BuildArguments
             {
                 warnings.Add("This CLI does not advertise '--content-root'; the content-root value was ignored.");
             }
-        }
-
-        if (request.Zip)
-        {
-            args.Add("--zip");
         }
 
         if (isNsp && !capabilities.SupportsNsp)
@@ -362,18 +302,6 @@ public static class BuildArguments
                 else
                 {
                     warnings.Add("This CLI's 'build --nsp' does not advertise '--title'; the NACP title name falls back to the CLI/stage default.");
-                }
-            }
-
-            if (author.Length > 0)
-            {
-                if (capabilities.SupportsAuthor)
-                {
-                    args.AddRange(["--author", author]);
-                }
-                else
-                {
-                    warnings.Add("This CLI's 'build --nsp' does not advertise '--author'; the NACP author falls back to the default.");
                 }
             }
 

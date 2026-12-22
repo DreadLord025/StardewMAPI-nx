@@ -16,25 +16,23 @@ namespace StardewMAPI.Nx.Gui;
 
 public partial class MainWindow : Window
 {
-    private static readonly string[] FromStageValues = [string.Empty, "prepare", "patch", "bake", "aot", "link", "package", "nsp"];
-
     private const int MaxLogLines = 5000;
 
-    private static readonly Brush LogNeutralBrush = MakeLogBrush(0xE6, 0xE6, 0xE6);
-    private static readonly Brush LogSuccessBrush = MakeLogBrush(0x89, 0xD1, 0x85);
-    private static readonly Brush LogWarningBrush = MakeLogBrush(0xE5, 0xC0, 0x7B);
-    private static readonly Brush LogErrorBrush = MakeLogBrush(0xF4, 0x87, 0x71);
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
 
     private readonly BuildProcessRunner _runner = new();
     private readonly LogClassifier _logClassifier = new();
     private readonly ObservableCollection<PreflightRow> _preflightRows = [];
     private readonly ObservableCollection<StageRow> _stageRows = [];
     private static readonly TimeSpan PreflightDebounceDelay = TimeSpan.FromMilliseconds(600);
+    private static readonly TimeSpan ModScanDebounceDelay = TimeSpan.FromMilliseconds(600);
 
     private readonly List<string> _logLines = [];
     private readonly Stopwatch _buildStopwatch = new();
     private readonly DispatcherTimer _statusTimer;
     private readonly DispatcherTimer _preflightDebounceTimer;
+    private readonly DispatcherTimer _modScanTimer;
 
     private GuiSettings _settings = GuiSettings.CreateDefault();
     private CliCapabilities _capabilities = CliCapabilities.None;
@@ -47,12 +45,14 @@ public partial class MainWindow : Window
     private PreflightRequest? _lastAppliedPreflightRequest;
     private bool _preflightRunning;
     private bool _preflightManual;
+    private bool _preflightQuiet;
     private int _preflightVersion;
     private string _lastPreflightSummary = string.Empty;
     private string _lastPreflightStatus = string.Empty;
     private bool _loaded;
     private bool _loadingControls;
     private string _lastOutputDir = string.Empty;
+    private int _modScanVersion;
 
     public MainWindow()
     {
@@ -61,12 +61,13 @@ public partial class MainWindow : Window
         var workArea = SystemParameters.WorkArea;
         Width = Math.Min(Width, Math.Max(MinWidth, workArea.Width - 32));
         Height = Math.Min(Height, Math.Max(MinHeight, workArea.Height - 32));
-        LogBox.Document.PagePadding = new Thickness(4);
+        LogBox.Document.PagePadding = new Thickness(12, 10, 12, 10);
         LogBox.Document.TextAlignment = TextAlignment.Left;
-        LogBox.Document.FontFamily = new FontFamily("Consolas");
+        LogBox.Document.FontFamily = (FontFamily)FindResource("MonoFont");
         LogBox.Document.FontSize = 12;
-        LogBox.Document.Foreground = LogNeutralBrush;
+        LogBox.Document.Foreground = ResourceBrush("LogTextBrush");
         LogBox.Document.Blocks.Clear();
+        UpdateLogPlaceholder();
         PreflightList.ItemsSource = _preflightRows;
         StageList.ItemsSource = _stageRows;
         _statusTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
@@ -76,6 +77,12 @@ public partial class MainWindow : Window
         {
             _preflightDebounceTimer.Stop();
             await RunPreflightLoopAsync();
+        };
+        _modScanTimer = new DispatcherTimer { Interval = ModScanDebounceDelay };
+        _modScanTimer.Tick += (_, _) =>
+        {
+            _modScanTimer.Stop();
+            RunModScan();
         };
     }
 
@@ -89,14 +96,17 @@ public partial class MainWindow : Window
             LoadControlsFromSettings(_settings);
             _stageParser = new StageProgressParser(nspMode: OutputKindBox.SelectedIndex == 0);
             RebuildStageRows(_stageParser);
-            AppendLog("StardewMAPI-nx Builder ready. Settings: " + SettingsStore.DefaultPath);
             if (loadError is not null)
             {
-                AppendLog($"warning: could not load settings ({loadError}); using defaults.");
+                // Startup keeps the log empty; report the settings problem in the status bar instead.
+                SetStatus($"Settings could not be loaded ({loadError}); defaults restored.");
             }
 
+            Microsoft.Win32.SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
+            ApplyTitleBarTheme(ThemeSupport.IsDark(_settings.Theme, ThemeSupport.IsSystemLightTheme()));
             UpdateActionButtons();
-            RequestPreflight(immediate: true, logDetails: true);
+            // Quiet initial preflight: fills the panel without logging, saving or changing the status line.
+            RequestPreflight(immediate: true, logDetails: false, quiet: true);
         }
         catch (Exception ex)
         {
@@ -107,9 +117,12 @@ public partial class MainWindow : Window
 
     private void Window_Closing(object sender, CancelEventArgs e)
     {
+        Microsoft.Win32.SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
         _preflightDebounceTimer.Stop();
+        _modScanTimer.Stop();
         _pendingPreflightRequest = null;
         _preflightVersion++;
+        _modScanVersion++;
 
         if (_loaded)
         {
@@ -133,6 +146,44 @@ public partial class MainWindow : Window
         }
     }
 
+    private void OnUserPreferenceChanged(object sender, UserPreferenceChangedEventArgs e)
+    {
+        if (e.Category is not (UserPreferenceCategory.General or UserPreferenceCategory.Color) || _settings.Theme != AppTheme.System)
+        {
+            return;
+        }
+
+        var dark = ThemeSupport.IsDark(AppTheme.System, ThemeSupport.IsSystemLightTheme());
+        Dispatcher.BeginInvoke(new Action(() =>
+        {
+            ThemeManager.Apply(dark);
+            ApplyTitleBarTheme(dark);
+        }));
+    }
+
+    /// <summary>Matches the native title bar to the active theme (Windows 10 1809+ / Windows 11).</summary>
+    private void ApplyTitleBarTheme(bool dark)
+    {
+        var handle = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+        if (handle == IntPtr.Zero)
+        {
+            return;
+        }
+
+        var value = dark ? 1 : 0;
+        try
+        {
+            if (DwmSetWindowAttribute(handle, 20, ref value, sizeof(int)) != 0)
+            {
+                DwmSetWindowAttribute(handle, 19, ref value, sizeof(int));
+            }
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
+        {
+            // Older Windows builds: keep the default title bar.
+        }
+    }
+
     private void LoadControlsFromSettings(GuiSettings settings)
     {
         _loadingControls = true;
@@ -145,7 +196,6 @@ public partial class MainWindow : Window
             WorkDirBox.Text = string.IsNullOrWhiteSpace(settings.WorkDir) ? GuiSettings.DefaultWorkDir() : settings.WorkDir;
             TitleIdBox.Text = settings.TitleId;
             TitleNameBox.Text = settings.TitleName;
-            AuthorBox.Text = settings.Author;
             VersionBox.Text = settings.Version;
             IconPathBox.Text = settings.IconPath;
             ContentRootBox.Text = settings.ContentRoot;
@@ -154,16 +204,12 @@ public partial class MainWindow : Window
             CliDllBox.Text = settings.CliDll;
             RepoRootBox.Text = settings.RepoRoot;
             OutputKindBox.SelectedIndex = settings.OutputKind == OutputKind.SdPackage ? 1 : 0;
-            ModAotBox.SelectedIndex = settings.ModAot == ModAotMode.Full ? 1 : 0;
+            ModAotBox.SelectedIndex = settings.ModAot == ModAotMode.Minimal ? 1 : 0;
             AotModeBox.SelectedIndex = settings.AotMode == AotMode.Optimized ? 1 : 0;
             DockerBox.SelectedIndex = Math.Clamp((int)settings.Docker, 0, 2);
-            var fromStage = settings.FromStage.Trim().ToLowerInvariant();
-            var fromStageIndex = Array.IndexOf(FromStageValues, fromStage);
-            FromStageBox.SelectedIndex = fromStageIndex >= 0 ? fromStageIndex : 0;
-            BakeModsCheck.IsChecked = settings.BakeMods;
+            ThemeBox.SelectedIndex = Math.Clamp((int)settings.Theme, 0, 2);
             ContentReadersCheck.IsChecked = settings.GenerateContentReaders;
             JsonSavesCheck.IsChecked = settings.JsonSaves;
-            ZipCheck.IsChecked = settings.Zip;
             FreshCheck.IsChecked = settings.Fresh;
         }
         finally
@@ -184,7 +230,6 @@ public partial class MainWindow : Window
         _settings.WorkDir = WorkDirBox.Text.Trim();
         _settings.TitleId = TitleIdBox.Text.Trim();
         _settings.TitleName = TitleNameBox.Text.Trim();
-        _settings.Author = AuthorBox.Text.Trim();
         _settings.Version = VersionBox.Text.Trim();
         _settings.IconPath = IconPathBox.Text.Trim();
         _settings.ContentRoot = ContentRootBox.Text.Trim();
@@ -193,15 +238,17 @@ public partial class MainWindow : Window
         _settings.CliDll = CliDllBox.Text.Trim();
         _settings.RepoRoot = RepoRootBox.Text.Trim();
         _settings.OutputKind = OutputKindBox.SelectedIndex == 1 ? OutputKind.SdPackage : OutputKind.Nsp;
-        _settings.ModAot = ModAotBox.SelectedIndex == 1 ? ModAotMode.Full : ModAotMode.Minimal;
+        _settings.ModAot = ModAotBox.SelectedIndex == 1 ? ModAotMode.Minimal : ModAotMode.Full;
         _settings.AotMode = AotModeBox.SelectedIndex == 1 ? AotMode.Optimized : AotMode.Fast;
         _settings.Docker = (DockerMode)Math.Clamp(DockerBox.SelectedIndex, 0, 2);
-        var fromStageIndex = FromStageBox.SelectedIndex;
-        _settings.FromStage = fromStageIndex > 0 && fromStageIndex < FromStageValues.Length ? FromStageValues[fromStageIndex] : string.Empty;
-        _settings.BakeMods = BakeModsCheck.IsChecked == true;
+        _settings.Theme = ThemeBox.SelectedIndex switch
+        {
+            1 => AppTheme.Light,
+            2 => AppTheme.Dark,
+            _ => AppTheme.System,
+        };
         _settings.GenerateContentReaders = ContentReadersCheck.IsChecked == true;
         _settings.JsonSaves = JsonSavesCheck.IsChecked == true;
-        _settings.Zip = ZipCheck.IsChecked == true;
         _settings.Fresh = FreshCheck.IsChecked == true;
         return _settings;
     }
@@ -212,8 +259,96 @@ public partial class MainWindow : Window
 
     private void Options_TextChanged(object sender, TextChangedEventArgs e) => OnOptionEdited(immediate: false);
 
+    private void ModsDir_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        Options_TextChanged(sender, e);
+        if (!_loaded || _loadingControls)
+        {
+            return;
+        }
+
+        _modScanTimer.Stop();
+        _modScanTimer.Start();
+    }
+
+    private void Theme_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!_loaded || _loadingControls)
+        {
+            return;
+        }
+
+        CaptureSettings();
+        var dark = ThemeSupport.IsDark(_settings.Theme, ThemeSupport.IsSystemLightTheme());
+        ThemeManager.Apply(dark);
+        ApplyTitleBarTheme(dark);
+        SaveSettingsQuietly();
+    }
+
+    private void BtnAdvanced_Click(object sender, RoutedEventArgs e)
+    {
+        var show = AdvancedCard.Visibility != Visibility.Visible;
+        AdvancedCard.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        BtnAdvanced.Content = show ? "Hide advanced options ▾" : "Show advanced options ▸";
+    }
+
+    /// <summary>Scans the selected mods folder (debounced) with the CLI when available and logs a concise summary.</summary>
+    private async void RunModScan()
+    {
+        var modsDir = ModsDirBox.Text.Trim();
+        if (modsDir.Length == 0)
+        {
+            return; // cleared by the user: nothing to scan, no log noise
+        }
+
+        var version = ++_modScanVersion;
+        var repoRootOverride = RepoRootBox.Text.Trim();
+        var cliDllOverride = CliDllBox.Text.Trim();
+        ModScanResult result;
+        try
+        {
+            result = await Task.Run(() =>
+            {
+                var probe = new SystemProbe();
+                var repoRoot = RepoLocator.FindRepoRoot(probe, repoRootOverride, Environment.GetEnvironmentVariable(RepoLocator.RootEnvironmentVariable));
+                var location = CliLocator.FindCliDll(probe, repoRoot, cliDllOverride);
+                return location.Path is null
+                    ? ModScanner.Scan(modsDir, probe)
+                    : ModScanner.ScanWithCli(modsDir, location.Path, probe);
+            });
+        }
+        catch (Exception ex)
+        {
+            if (version == _modScanVersion)
+            {
+                AppendLog("mods scan: failed: " + ex.Message);
+            }
+
+            return;
+        }
+
+        if (version != _modScanVersion)
+        {
+            return;
+        }
+
+        foreach (var line in result.FormatLogLines())
+        {
+            AppendLog(line);
+        }
+    }
+
     /// <summary>Called after a folder/file picker wrote a new path into its text box.</summary>
-    private void OnPathPicked() => OnOptionEdited(immediate: true);
+    private void OnPathPicked(TextBox source)
+    {
+        if (ReferenceEquals(source, ModsDirBox))
+        {
+            _modScanTimer.Stop();
+            RunModScan();
+        }
+
+        OnOptionEdited(immediate: true);
+    }
 
     /// <summary>
     /// Any form control edit: refreshes dependent control state/buttons immediately, then queues a preflight
@@ -237,7 +372,7 @@ public partial class MainWindow : Window
     /// (or when <paramref name="logDetails"/> forces a manual rerun). Stale queued/running snapshots are
     /// superseded by the latest one.
     /// </summary>
-    private void RequestPreflight(bool immediate, bool logDetails)
+    private void RequestPreflight(bool immediate, bool logDetails, bool quiet = false)
     {
         if (!_loaded || _running || _loadingControls)
         {
@@ -280,6 +415,7 @@ public partial class MainWindow : Window
 
         _pendingPreflightRequest = request;
         _preflightManual |= logDetails;
+        _preflightQuiet |= quiet;
         _preflightVersion++;
         _preflightDebounceTimer.Stop();
         if (immediate)
@@ -317,7 +453,9 @@ public partial class MainWindow : Window
 
                 var version = _preflightVersion;
                 var logDetails = _preflightManual;
+                var quiet = _preflightQuiet;
                 _preflightManual = false;
+                _preflightQuiet = false;
                 if (!logDetails && !PreflightRefresh.ShouldRefresh(_lastAppliedPreflightRequest, request))
                 {
                     // Inputs changed back to what is already displayed (or a run for the same snapshot finished first).
@@ -327,7 +465,7 @@ public partial class MainWindow : Window
 
                 PreflightSummaryText.Text = "Checking...";
                 var buildGeneration = _buildGeneration;
-                var updateStatus = !_running;
+                var updateStatus = !_running && !quiet;
                 if (updateStatus)
                 {
                     SetStatus("Running preflight checks (read-only)...");
@@ -364,8 +502,8 @@ public partial class MainWindow : Window
                     continue; // inputs changed while checking: discard this report and rerun with the latest snapshot
                 }
 
-                var updateStatusForReport = !_running && buildGeneration == _buildGeneration;
-                ApplyPreflightReport(report, request, logDetails, updateStatusForReport);
+                var updateStatusForReport = !_running && !quiet && buildGeneration == _buildGeneration;
+                ApplyPreflightReport(report, request, logDetails, updateStatusForReport, persist: !quiet);
                 break;
             }
         }
@@ -376,7 +514,7 @@ public partial class MainWindow : Window
         }
     }
 
-    private void ApplyPreflightReport(PreflightReport report, PreflightRequest request, bool logDetails, bool updateStatus)
+    private void ApplyPreflightReport(PreflightReport report, PreflightRequest request, bool logDetails, bool updateStatus, bool persist)
     {
         _capabilities = report.Capabilities;
         _capabilitiesKnown = true;
@@ -391,7 +529,11 @@ public partial class MainWindow : Window
         _lastPreflightSummary = $"{okCount} ok, {report.WarningCount} warning(s), {report.FailureCount} failure(s), {skippedCount} skipped";
         PreflightSummaryText.Text = _lastPreflightSummary;
         UpdateOptionStates();
-        SaveSettingsQuietly();
+        if (persist)
+        {
+            SaveSettingsQuietly();
+        }
+
         _lastAppliedPreflightRequest = request;
 
         if (logDetails)
@@ -455,15 +597,20 @@ public partial class MainWindow : Window
         KeysFileBox.IsEnabled = isNsp;
         BrowseKeysButton.IsEnabled = isNsp;
         TitleIdBox.IsEnabled = isNsp;
-        TitleNameBox.IsEnabled = isNsp;
-        AuthorBox.IsEnabled = isNsp;
         IconPathBox.IsEnabled = isNsp;
         BrowseIconButton.IsEnabled = isNsp;
         ContentRootBox.IsEnabled = _capabilitiesKnown && _capabilities.SupportsContentRoot;
-        ZipCheck.IsEnabled = true;
         NspHintText.Text = isNsp
-            ? "NSP: one installable file (stage_nsp.sh runs after package) built from the link outputs + Content; needs prod.keys, title ID/name and a 256x256 JPEG icon. With zip checked the CLI can also add StardewMAPI-nx-<version>-nsp.zip."
-            : "SD package: NRO + sdcard/ layout + package manifest (stage_package.sh); optionally zipped with --zip.";
+            ? "NSP: one installable file (stage_nsp.sh runs after package) built from the link outputs + Content; needs prod.keys, title ID/name and a 256x256 JPEG icon."
+            : "SD package: NRO + sdcard/ layout + package manifest (stage_package.sh).";
+
+        // Mods options stay visible but non-interactive until a Mods folder is selected.
+        var hasMods = ModsDirBox.Text.Trim().Length > 0;
+        ModsControls.IsEnabled = hasMods;
+        ModsControls.Opacity = hasMods ? 1.0 : 0.55;
+        ModsHintText.Text = hasMods
+            ? "Mods are baked into the build. Mod AOT inputs chooses which mod assemblies reach the AOT stage."
+            : "Select a Mods folder above to enable these options. Without a Mods folder, mod baking is skipped.";
 
         var notices = new List<string>();
         if (isNsp && _capabilitiesKnown && !_capabilities.SupportsNsp)
@@ -477,17 +624,11 @@ public partial class MainWindow : Window
             if (!_capabilities.SupportsKeys) missing.Add("--keys");
             if (!_capabilities.SupportsTitleId) missing.Add("--title-id");
             if (!_capabilities.SupportsTitle && !_capabilities.SupportsTitleName) missing.Add("--title");
-            if (!_capabilities.SupportsAuthor) missing.Add("--author");
             if (!_capabilities.SupportsIcon) missing.Add("--icon");
             if (missing.Count > 0)
             {
                 notices.Add("CLI note: build --nsp does not advertise " + string.Join(", ", missing) + "; those fields are not forwarded (the prod.keys path is exported as " + BuildArguments.ProdKeysEnvironmentVariable + ").");
             }
-        }
-
-        if (ModAotBox.SelectedIndex == 1 && _capabilitiesKnown && !_capabilities.SupportsFullModAot)
-        {
-            notices.Add("'Full' mod AOT inputs are not supported by the current CLI (bake always uses minimal AOT inputs). Select 'Minimal' to build.");
         }
 
         if (AotModeBox.SelectedIndex == 1 && _capabilitiesKnown && !_capabilities.SupportsAotMode)
@@ -889,7 +1030,7 @@ public partial class MainWindow : Window
         if (dialog.ShowDialog(this) == true)
         {
             box.Text = dialog.FolderName;
-            OnPathPicked();
+            OnPathPicked(box);
         }
     }
 
@@ -918,7 +1059,7 @@ public partial class MainWindow : Window
         if (dialog.ShowDialog(this) == true)
         {
             box.Text = dialog.FileName;
-            OnPathPicked();
+            OnPathPicked(box);
         }
     }
 
@@ -990,7 +1131,7 @@ public partial class MainWindow : Window
             }
 
             var outputs = manifest.Artifacts
-                .Where(static artifact => artifact.Path is not null && artifact.Name is "nsp" or "nsp-manifest" or "nsp-zip" or "zip" or "package-manifest" or "sdcard-nro" or "sdcard-version")
+                .Where(static artifact => artifact.Path is not null && artifact.Name is "nsp" or "nsp-manifest" or "package-manifest" or "sdcard-nro" or "sdcard-version")
                 .Select(static artifact => artifact.Path!)
                 .ToArray();
             if (outputs.Length > 0)
@@ -1054,21 +1195,14 @@ public partial class MainWindow : Window
         }
     }
 
-    private static string ShortHash(string hash) => hash.Length <= 16 ? hash : hash[..16] + "...";
+    private Brush ResourceBrush(string key) => TryFindResource(key) as Brush ?? Brushes.Transparent;
 
-    private static Brush MakeLogBrush(byte red, byte green, byte blue)
+    private Brush BrushForLogKind(LogLineKind kind) => kind switch
     {
-        var brush = new SolidColorBrush(Color.FromRgb(red, green, blue));
-        brush.Freeze();
-        return brush;
-    }
-
-    private static Brush BrushForLogKind(LogLineKind kind) => kind switch
-    {
-        LogLineKind.Success => LogSuccessBrush,
-        LogLineKind.Warning => LogWarningBrush,
-        LogLineKind.Error => LogErrorBrush,
-        _ => LogNeutralBrush,
+        LogLineKind.Success => ResourceBrush("LogSuccessBrush"),
+        LogLineKind.Warning => ResourceBrush("LogWarnBrush"),
+        LogLineKind.Error => ResourceBrush("LogErrorBrush"),
+        _ => ResourceBrush("LogTextBrush"),
     };
 
     private void ClearLog()
@@ -1076,6 +1210,17 @@ public partial class MainWindow : Window
         _logClassifier.Reset();
         _logLines.Clear();
         LogBox.Document.Blocks.Clear();
+        UpdateLogPlaceholder();
+    }
+
+    private static string ShortHash(string hash) => hash.Length <= 16 ? hash : hash[..16] + "...";
+
+    private void UpdateLogPlaceholder()
+    {
+        if (LogPlaceholder is not null)
+        {
+            LogPlaceholder.Visibility = _logLines.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        }
     }
 
     private void AppendLog(string text)
@@ -1114,6 +1259,7 @@ public partial class MainWindow : Window
             LogBox.Document.Blocks.Remove(firstBlock);
         }
 
+        UpdateLogPlaceholder();
         LogBox.ScrollToEnd();
     }
 
@@ -1142,14 +1288,9 @@ public partial class MainWindow : Window
 
 internal sealed class PreflightRow
 {
-    private static readonly Brush FailBackground = MakeRowBrush(0xFF, 0xF1, 0xF1);
-    private static readonly Brush WarnBackground = MakeRowBrush(0xFF, 0xFA, 0xEB);
+    public string StatusName { get; init; } = "Skipped";
 
     public string StatusText { get; init; } = string.Empty;
-
-    public Brush StatusBrush { get; init; } = Brushes.Gray;
-
-    public Brush RowBackground { get; init; } = Brushes.Transparent;
 
     public string Title { get; init; } = string.Empty;
 
@@ -1161,6 +1302,13 @@ internal sealed class PreflightRow
 
     public static PreflightRow FromCheck(PreflightCheck check) => new()
     {
+        StatusName = check.Status switch
+        {
+            CheckStatus.Ok => "Ok",
+            CheckStatus.Warn => "Warn",
+            CheckStatus.Fail => "Fail",
+            _ => "Skipped",
+        },
         StatusText = check.Status switch
         {
             CheckStatus.Ok => "OK",
@@ -1168,54 +1316,15 @@ internal sealed class PreflightRow
             CheckStatus.Fail => "FAIL",
             _ => "SKIP",
         },
-        StatusBrush = check.Status switch
-        {
-            CheckStatus.Ok => Brushes.ForestGreen,
-            CheckStatus.Warn => Brushes.DarkGoldenrod,
-            CheckStatus.Fail => Brushes.Firebrick,
-            _ => Brushes.Gray,
-        },
-        RowBackground = check.Status switch
-        {
-            CheckStatus.Fail => FailBackground,
-            CheckStatus.Warn => WarnBackground,
-            _ => Brushes.Transparent,
-        },
         Title = check.Title,
         Detail = check.Detail,
         FixText = string.IsNullOrWhiteSpace(check.Fix) ? string.Empty : "Fix: " + check.Fix,
         FixVisibility = string.IsNullOrWhiteSpace(check.Fix) ? Visibility.Collapsed : Visibility.Visible,
     };
-
-    private static Brush MakeRowBrush(byte red, byte green, byte blue)
-    {
-        var brush = new SolidColorBrush(Color.FromRgb(red, green, blue));
-        brush.Freeze();
-        return brush;
-    }
 }
 
 internal sealed class StageRow : INotifyPropertyChanged
 {
-    private static readonly SolidColorBrush PendingBackground = MakeBrush(0xF2, 0xF2, 0xF2);
-    private static readonly SolidColorBrush PendingBorder = MakeBrush(0xBD, 0xBD, 0xBD);
-    private static readonly SolidColorBrush PendingForeground = MakeBrush(0x61, 0x61, 0x61);
-    private static readonly SolidColorBrush RunningBackground = MakeBrush(0xE3, 0xF2, 0xFD);
-    private static readonly SolidColorBrush RunningBorder = MakeBrush(0x15, 0x65, 0xC0);
-    private static readonly SolidColorBrush RunningForeground = MakeBrush(0x0D, 0x47, 0xA1);
-    private static readonly SolidColorBrush CompletedBackground = MakeBrush(0xE8, 0xF5, 0xE9);
-    private static readonly SolidColorBrush CompletedBorder = MakeBrush(0x2E, 0x7D, 0x32);
-    private static readonly SolidColorBrush CompletedForeground = MakeBrush(0x1B, 0x5E, 0x20);
-    private static readonly SolidColorBrush FailedBackground = MakeBrush(0xFF, 0xEB, 0xEE);
-    private static readonly SolidColorBrush FailedBorder = MakeBrush(0xC6, 0x28, 0x28);
-    private static readonly SolidColorBrush FailedForeground = MakeBrush(0xB7, 0x1C, 0x1C);
-    private static readonly SolidColorBrush SkippedBackground = MakeBrush(0xFA, 0xFA, 0xFA);
-    private static readonly SolidColorBrush SkippedBorder = MakeBrush(0xE0, 0xE0, 0xE0);
-    private static readonly SolidColorBrush SkippedForeground = MakeBrush(0x9E, 0x9E, 0x9E);
-    private static readonly SolidColorBrush CancelledBackground = MakeBrush(0xFF, 0xF3, 0xE0);
-    private static readonly SolidColorBrush CancelledBorder = MakeBrush(0xEF, 0x6C, 0x00);
-    private static readonly SolidColorBrush CancelledForeground = MakeBrush(0xE6, 0x51, 0x00);
-
     private StageStatus _status;
 
     public StageRow(BuildStage stage, StageStatus status)
@@ -1231,11 +1340,7 @@ internal sealed class StageRow : INotifyPropertyChanged
 
     public string Label { get; private set; } = string.Empty;
 
-    public Brush Background { get; private set; } = PendingBackground;
-
-    public Brush BorderBrush { get; private set; } = PendingBorder;
-
-    public Brush Foreground { get; private set; } = PendingForeground;
+    public string StatusName { get; private set; } = "Pending";
 
     public string ToolTip { get; private set; } = string.Empty;
 
@@ -1249,67 +1354,41 @@ internal sealed class StageRow : INotifyPropertyChanged
         _status = status;
         Apply();
         OnPropertyChanged(nameof(Label));
-        OnPropertyChanged(nameof(Background));
-        OnPropertyChanged(nameof(BorderBrush));
-        OnPropertyChanged(nameof(Foreground));
+        OnPropertyChanged(nameof(StatusName));
         OnPropertyChanged(nameof(ToolTip));
     }
 
     private void Apply()
     {
         var name = StageProgressParser.DisplayName(Stage);
+        StatusName = _status.ToString();
         switch (_status)
         {
             case StageStatus.Running:
                 Label = $"{name} · running";
-                Background = RunningBackground;
-                BorderBrush = RunningBorder;
-                Foreground = RunningForeground;
                 ToolTip = $"Stage '{name}' is running.";
                 break;
             case StageStatus.Completed:
                 Label = $"{name} · done";
-                Background = CompletedBackground;
-                BorderBrush = CompletedBorder;
-                Foreground = CompletedForeground;
                 ToolTip = $"Stage '{name}' completed.";
                 break;
             case StageStatus.Failed:
                 Label = $"{name} · failed";
-                Background = FailedBackground;
-                BorderBrush = FailedBorder;
-                Foreground = FailedForeground;
                 ToolTip = $"Stage '{name}' failed; see the log and <workdir>\\logs\\{name}.log.";
                 break;
             case StageStatus.Skipped:
                 Label = $"{name} · skipped";
-                Background = SkippedBackground;
-                BorderBrush = SkippedBorder;
-                Foreground = SkippedForeground;
                 ToolTip = $"Stage '{name}' was not run.";
                 break;
             case StageStatus.Cancelled:
                 Label = $"{name} · cancelled";
-                Background = CancelledBackground;
-                BorderBrush = CancelledBorder;
-                Foreground = CancelledForeground;
                 ToolTip = $"Stage '{name}' was cancelled.";
                 break;
             default:
                 Label = $"{name} · pending";
-                Background = PendingBackground;
-                BorderBrush = PendingBorder;
-                Foreground = PendingForeground;
                 ToolTip = $"Stage '{name}' has not started.";
                 break;
         }
-    }
-
-    private static SolidColorBrush MakeBrush(byte red, byte green, byte blue)
-    {
-        var brush = new SolidColorBrush(Color.FromRgb(red, green, blue));
-        brush.Freeze();
-        return brush;
     }
 
     private void OnPropertyChanged([CallerMemberName] string? propertyName = null) =>

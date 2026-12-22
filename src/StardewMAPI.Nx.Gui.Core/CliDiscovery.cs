@@ -4,11 +4,12 @@ namespace StardewMAPI.Nx.Gui.Core;
 
 /// <summary>
 /// Which optional build flags the installed CLI advertises in <c>stardewmapi-nx build --help</c>.
-/// Baseline flags (--game-dir, --mods-dir, --workdir, --out-dir, --version, --no-bake,
-/// --no-content-readers, --fresh, --from-stage, --zip, --inputs-dir, --docker/--no-docker,
-/// --docker-image, --no-color) exist in the CLI this GUI was written against and are always
-/// emitted; everything else is gated on these capabilities so a newer/older CLI never receives
-/// an unknown flag.
+/// Baseline flags (--game-dir, --mods-dir, --workdir, --out-dir, --version, --fresh,
+/// --no-content-readers, --inputs-dir, --docker/--no-docker, --docker-image, --no-color,
+/// --full-aot-inputs/--minimal-aot-inputs) exist in the CLI this GUI was written against and
+/// are always emitted; everything else is gated on these capabilities so a newer/older CLI
+/// never receives an unknown flag. The NACP author is fixed by the CLI (DreadLord025) and is
+/// never passed on the command line.
 /// </summary>
 public sealed record CliCapabilities(
     bool SupportsNsp = false,
@@ -16,10 +17,10 @@ public sealed record CliCapabilities(
     bool SupportsTitleId = false,
     bool SupportsTitle = false,
     bool SupportsTitleName = false,
-    bool SupportsAuthor = false,
     bool SupportsIcon = false,
     bool SupportsContentRoot = false,
     bool SupportsFullModAot = false,
+    bool SupportsMinimalModAot = false,
     bool SupportsJsonSaves = false,
     bool SupportsAotMode = false)
 {
@@ -39,12 +40,10 @@ public sealed record CliCapabilities(
             SupportsTitleId: HasFlag(text, "--title-id"),
             SupportsTitle: HasFlag(text, "--title"),
             SupportsTitleName: HasFlag(text, "--title-name"),
-            SupportsAuthor: HasFlag(text, "--author"),
             SupportsIcon: HasFlag(text, "--icon"),
             SupportsContentRoot: HasFlag(text, "--content-root"),
-            SupportsFullModAot: HasFlag(text, "--full-aot-inputs")
-                || HasFlag(text, "--full-mod-aot")
-                || HasFlag(text, "--no-minimal-aot-inputs"),
+            SupportsFullModAot: HasFlag(text, "--full-aot-inputs"),
+            SupportsMinimalModAot: HasFlag(text, "--minimal-aot-inputs"),
             SupportsJsonSaves: HasFlag(text, "--json-saves"),
             SupportsAotMode: HasFlag(text, "--aot-mode"));
     }

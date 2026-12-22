@@ -1,0 +1,79 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <!-- Light theme "field notes": warm parchment canvas, cream surfaces, pine-green ink and accent, harvest amber for caution. -->
+    <SolidColorBrush x:Key="WindowBackgroundBrush" Color="#F1EDE1"/>
+    <SolidColorBrush x:Key="HeaderBackgroundBrush" Color="#183528"/>
+    <SolidColorBrush x:Key="HeaderBorderBrush" Color="#10241B"/>
+    <SolidColorBrush x:Key="HeaderTitleBrush" Color="#F8F5E9"/>
+    <SolidColorBrush x:Key="HeaderSubtitleBrush" Color="#B4C7B9"/>
+    <SolidColorBrush x:Key="HeaderLabelBrush" Color="#9DB3A4"/>
+
+    <SolidColorBrush x:Key="SurfaceBrush" Color="#FBF9F2"/>
+    <SolidColorBrush x:Key="SurfaceAltBrush" Color="#F5F1E5"/>
+    <SolidColorBrush x:Key="SurfaceBorderBrush" Color="#D9D1BF"/>
+    <SolidColorBrush x:Key="DividerBrush" Color="#E4DDCC"/>
+    <SolidColorBrush x:Key="InputBackgroundBrush" Color="#FFFFFF"/>
+    <SolidColorBrush x:Key="InputBorderBrush" Color="#BFC7B5"/>
+    <SolidColorBrush x:Key="InputBorderHoverBrush" Color="#93A18F"/>
+    <SolidColorBrush x:Key="BorderStrongBrush" Color="#8A9A8A"/>
+
+    <SolidColorBrush x:Key="TextBrush" Color="#1C2A22"/>
+    <SolidColorBrush x:Key="TextMutedBrush" Color="#4C5C52"/>
+    <SolidColorBrush x:Key="TextSubtleBrush" Color="#5F6E63"/>
+
+    <SolidColorBrush x:Key="AccentBrush" Color="#226147"/>
+    <SolidColorBrush x:Key="AccentHoverBrush" Color="#2B7556"/>
+    <SolidColorBrush x:Key="AccentPressedBrush" Color="#1A4B37"/>
+    <SolidColorBrush x:Key="OnAccentBrush" Color="#F7FAF3"/>
+    <SolidColorBrush x:Key="SecondaryBackgroundBrush" Color="#F1F4EA"/>
+    <SolidColorBrush x:Key="SecondaryHoverBrush" Color="#E4EADD"/>
+    <SolidColorBrush x:Key="SecondaryPressedBrush" Color="#D7DFCF"/>
+    <SolidColorBrush x:Key="SelectionBrush" Color="#CDE1D0"/>
+    <SolidColorBrush x:Key="RowHoverBrush" Color="#E6EFE3"/>
+    <SolidColorBrush x:Key="FocusRingBrush" Color="#226147"/>
+
+    <SolidColorBrush x:Key="BadgeTextBrush" Color="#FFFFFF"/>
+    <SolidColorBrush x:Key="OkBrush" Color="#1E7549"/>
+    <SolidColorBrush x:Key="OkTintBrush" Color="#E0F0E3"/>
+    <SolidColorBrush x:Key="WarnBrush" Color="#96560A"/>
+    <SolidColorBrush x:Key="WarnTintBrush" Color="#F8EDD4"/>
+    <SolidColorBrush x:Key="FailBrush" Color="#A53229"/>
+    <SolidColorBrush x:Key="FailTintBrush" Color="#F9E4E0"/>
+    <SolidColorBrush x:Key="SkipBrush" Color="#6A786E"/>
+    <SolidColorBrush x:Key="FixBrush" Color="#2A5D84"/>
+
+    <SolidColorBrush x:Key="NoticeBackgroundBrush" Color="#FBF0D6"/>
+    <SolidColorBrush x:Key="NoticeBorderBrush" Color="#C9962F"/>
+    <SolidColorBrush x:Key="NoticeTextBrush" Color="#664406"/>
+
+    <SolidColorBrush x:Key="StagePendingBgBrush" Color="#EEF1E6"/>
+    <SolidColorBrush x:Key="StagePendingBorderBrush" Color="#C4CEBF"/>
+    <SolidColorBrush x:Key="StagePendingFgBrush" Color="#5E6E61"/>
+    <SolidColorBrush x:Key="StageRunningBgBrush" Color="#E1EDF4"/>
+    <SolidColorBrush x:Key="StageRunningBorderBrush" Color="#3C7DAE"/>
+    <SolidColorBrush x:Key="StageRunningFgBrush" Color="#1D5884"/>
+    <SolidColorBrush x:Key="StageDoneBgBrush" Color="#E0F0E2"/>
+    <SolidColorBrush x:Key="StageDoneBorderBrush" Color="#3A8A55"/>
+    <SolidColorBrush x:Key="StageDoneFgBrush" Color="#1F5E37"/>
+    <SolidColorBrush x:Key="StageFailedBgBrush" Color="#FAE5E1"/>
+    <SolidColorBrush x:Key="StageFailedBorderBrush" Color="#BC4F43"/>
+    <SolidColorBrush x:Key="StageFailedFgBrush" Color="#8E251B"/>
+    <SolidColorBrush x:Key="StageSkippedBgBrush" Color="#F2F5EC"/>
+    <SolidColorBrush x:Key="StageSkippedBorderBrush" Color="#D5DED0"/>
+    <SolidColorBrush x:Key="StageSkippedFgBrush" Color="#8B988C"/>
+    <SolidColorBrush x:Key="StageCancelledBgBrush" Color="#FBF0D8"/>
+    <SolidColorBrush x:Key="StageCancelledBorderBrush" Color="#CB962C"/>
+    <SolidColorBrush x:Key="StageCancelledFgBrush" Color="#835405"/>
+
+    <SolidColorBrush x:Key="StatusBarBackgroundBrush" Color="#E4DFD1"/>
+    <SolidColorBrush x:Key="StatusBarBorderBrush" Color="#CFC7B4"/>
+    <SolidColorBrush x:Key="ProgressForegroundBrush" Color="#226147"/>
+    <SolidColorBrush x:Key="ProgressTrackBrush" Color="#C9D1C2"/>
+    <SolidColorBrush x:Key="ScrollTrackBrush" Color="#E9E4D6"/>
+    <SolidColorBrush x:Key="ScrollThumbBrush" Color="#B9C2B4"/>
+    <SolidColorBrush x:Key="ScrollThumbHoverBrush" Color="#8FA290"/>
+    <SolidColorBrush x:Key="HeaderInputBackgroundBrush" Color="#244535"/>
+    <SolidColorBrush x:Key="HeaderInputBorderBrush" Color="#3F6450"/>
+    <SolidColorBrush x:Key="HeaderInputForegroundBrush" Color="#F2F6EA"/>
+    <SolidColorBrush x:Key="HeaderInputArrowBrush" Color="#A9C0B0"/>
+</ResourceDictionary>
