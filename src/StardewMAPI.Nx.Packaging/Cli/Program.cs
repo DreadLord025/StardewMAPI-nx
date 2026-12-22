@@ -60,6 +60,7 @@ internal static class Program
         string? nro = null;
         string? overlay = null;
         string? contentSource = null;
+        var userContentDirs = new List<string>();
         string? gameVersion = null;
         string? monoVersion = null;
         string? smapiVersion = null;
@@ -131,6 +132,14 @@ internal static class Program
                     break;
                 case "--content-source":
                     contentSource = NextValue();
+                    break;
+                case "--user-content":
+                    var userContentValue = NextValue();
+                    if (userContentValue is not null)
+                    {
+                        userContentDirs.Add(userContentValue);
+                    }
+
                     break;
                 case "--renderer":
                     rendererText = NextValue() ?? rendererText;
@@ -216,6 +225,7 @@ internal static class Program
             OutputDir = output!,
             GamePath = game!,
             ContentSourceDir = contentSource,
+            UserContentDirs = userContentDirs,
             NativeNroPath = nro,
             SwitchOverlayDir = overlay,
             ModManifest = manifests,
@@ -269,7 +279,7 @@ internal static class Program
         writer.WriteLine("  StardewMAPI.Nx.Packaging.Cli plan-hash <plan.json>");
         writer.WriteLine("  StardewMAPI.Nx.Packaging.Cli package --game <dir> --output <dir> --mods-manifest <json>");
         writer.WriteLine("                                    [--nro <path>] [--overlay <dir>] [--renderer vulkan|opengl]");
-        writer.WriteLine("                                    [--content-source <dir>] [--game-version <ver>]");
+        writer.WriteLine("                                    [--content-source <dir>] [--user-content <dir> ...] [--game-version <ver>]");
         writer.WriteLine("                                    [--mono-version <ver>] [--smapi-version <ver>]");
         writer.WriteLine("                                    [--tool-version <ver>] [--dry-run]");
         writer.WriteLine();

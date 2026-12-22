@@ -168,6 +168,21 @@ public sealed class BuildOrchestrationTests
     }
 
     [Fact]
+    public async Task Build_UserContent_ForwardsOverlayToPackageStage()
+    {
+        using var h = CreateHarness(withMods: false);
+        string userContent = h.Temp.CreateDirectory("glyph-overlay");
+        h.Temp.CreateFile("glyph-overlay/LooseSprites/ControllerMaps.xnb", "generated-overlay");
+
+        var result = await CliRunner.RunAsync(BuildArgs(h, "--user-content", userContent));
+
+        Assert.True(result.ExitCode == 0, result.Output);
+        var package = h.Scripts.Find("package")!;
+        Assert.Equal(Path.GetFullPath(userContent), ArgAfter(package.Arguments, "--user-content"));
+        Assert.Equal(["prepare", "patch", "aot", "link", "package"], h.Scripts.RunOrder.ToArray());
+    }
+
+    [Fact]
     public async Task Build_WithoutMods_SkipsBakeAndExtraAssemblies()
     {
         using var h = CreateHarness(withMods: false);

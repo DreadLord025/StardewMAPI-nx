@@ -53,7 +53,7 @@ internal static class HelpText
           --no-content                 Build a structure-only NSP without embedded Content (smoke/debug)
           --content-root [ROOT]        build/plan: pass --content-root ROOT to stage_patch.sh (default ROOT: romfs:/Content); implied by --nsp/--from-stage nsp
           --no-content-root            build/plan: disable the stage_patch.sh content-root pass even with --nsp (plain NRO/SD builds omit it by default)
-          --user-content <dir>         Extra Content overlay merged into the NSP RomFS (repeatable)
+          --user-content <dir>         Extra Content overlay merged into packaged Content (SD payload and NSP RomFS; repeatable)
           --link-dir <dir>             NSP link stage directory (default: <workdir>/build/link)
           --title-id <hex>             NSP title id (default: 0100535444570000)
           --title <name>               NACP title name override for the NSP
@@ -409,7 +409,7 @@ internal static class HelpText
           --no-content                  Build a structure-only NSP without embedded Content (smoke/debug)
           --content-root [ROOT]         Enable the GamePatcher nsp-content-root pass in stage_patch.sh (default ROOT: romfs:/Content; implied by --nsp/--from-stage nsp)
           --no-content-root             Disable the content-root pass even when --nsp is selected (plain NRO/SD builds omit it by default)
-          --user-content <dir>          Extra Content overlay merged into the NSP RomFS (repeatable)
+          --user-content <dir>          Extra Content overlay merged into packaged Content (SD payload and NSP RomFS; repeatable)
           --link-dir <dir>              NSP link stage directory (default: <workdir>/build/link)
           --title-id <hex>              NSP title id (default: 0100535444570000)
           --title <name>                NACP title name override for the NSP

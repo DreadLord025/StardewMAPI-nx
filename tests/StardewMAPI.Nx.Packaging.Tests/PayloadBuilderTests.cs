@@ -440,6 +440,74 @@ public sealed class PayloadBuilderTests
     }
 
     [Fact]
+    public async Task Build_UserContentOverlays_MergeInOrderAndWinPerRelativePath()
+    {
+        using var temp = new TempDirectory();
+        var game = CreateFakeGame(temp);
+        temp.WriteText("game/Content/LooseSprites/ControllerMaps.xnb", "desktop-sheet");
+        temp.WriteText("game/Content/ContentHashes.json", "desktop-hashes");
+        temp.WriteText("user-content-1/LooseSprites/ControllerMaps.xnb", "overlay-1-sheet");
+        temp.WriteText("user-content-1/ContentHashes.json", "hashes-from-overlay-1");
+        temp.WriteText("user-content-1/Data/New.txt", "new-from-1");
+        temp.WriteText("user-content-2/LooseSprites/ControllerMaps.xnb", "overlay-2-sheet");
+        temp.WriteText("user-content-2/Data/New.txt", "new-from-2");
+        var overlay1 = temp.Combine("user-content-1");
+        var overlay2 = temp.Combine("user-content-2");
+        var output = temp.Combine("out");
+
+        var result = await SdPayloadBuilder.BuildAsync(new PayloadBuildOptions
+        {
+            OutputDir = output,
+            GamePath = game,
+            UserContentDirs = [overlay1, overlay2],
+            DryRun = false,
+        });
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        string contentRoot = Path.Combine(output, "switch", "StardewMAPI-nx", "Content");
+        Assert.Equal("overlay-2-sheet", await File.ReadAllTextAsync(Path.Combine(contentRoot, "LooseSprites", "ControllerMaps.xnb")));
+        Assert.Equal("hashes-from-overlay-1", await File.ReadAllTextAsync(Path.Combine(contentRoot, "ContentHashes.json")));
+        Assert.Equal("new-from-2", await File.ReadAllTextAsync(Path.Combine(contentRoot, "Data", "New.txt")));
+        Assert.True(File.Exists(Path.Combine(contentRoot, "Data", "Objects.json")));
+
+        string[] contentFileEntries = result.Files
+            .Where(file => file.RelativePath.StartsWith(SdPayloadBuilder.ContentRelativeDir + "/", StringComparison.Ordinal))
+            .Select(file => file.RelativePath)
+            .ToArray();
+        Assert.Equal(contentFileEntries.Length, contentFileEntries.Distinct(StringComparer.OrdinalIgnoreCase).Count());
+        Assert.Equal(6, contentFileEntries.Length);
+        Assert.Equal(
+            contentFileEntries.OrderBy(path => path, StringComparer.Ordinal).ToArray(),
+            contentFileEntries);
+
+        var userStage = result.Plan.Stages.Single(stage => stage.Id == "stage-user-content");
+        Assert.Equal(BuildStageStatus.Done, userStage.Status);
+        Assert.Equal([overlay1, overlay2], userStage.Inputs);
+        Assert.Contains(result.Plan.Stages.Single(stage => stage.Id == "stage-content").Inputs, path => path == temp.Combine("game", "Content"));
+        string report = await File.ReadAllTextAsync(Path.Combine(output, "BUILD-REPORT.md"));
+        Assert.Contains("User Content overlays", report, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Build_MissingUserContentDirectory_ReturnsError()
+    {
+        using var temp = new TempDirectory();
+        var game = CreateFakeGame(temp);
+        var output = temp.Combine("out");
+
+        var result = await SdPayloadBuilder.BuildAsync(new PayloadBuildOptions
+        {
+            OutputDir = output,
+            GamePath = game,
+            UserContentDirs = [temp.Combine("does-not-exist")],
+        });
+
+        Assert.False(result.Success);
+        Assert.False(Directory.Exists(output));
+        Assert.Contains(result.Errors, error => error.Contains("User content directory not found", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task Build_DuplicateModIds_ReturnsError()
     {
         using var temp = new TempDirectory();
