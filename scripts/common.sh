@@ -35,6 +35,14 @@ STARDEWMAPI_NX_TOOLCHAIN_BASE_IMAGE_DEFAULT="stardewmapi-nx-toolchain:20260219-r
 STARDEWMAPI_NX_MONO_NX_SDK_URL_DEFAULT="https://github.com/DreadLord025/mono-nx/releases/download/sdk-release-v9023/mono-nx-sdk-linux-x64-release.zip"
 STARDEWMAPI_NX_MONO_NX_SDK_SHA256_DEFAULT="e195962ae57bb8e2f69b272b33805430e3a9b691d1f56948681d1ef60553ca26"
 STARDEWMAPI_NX_MONO_NX_SDK_ZIP_DEFAULT="mono-nx-sdk-linux-x64-release.zip"
+# .NET 10 LTS Release SDK overlay (opt-in; see docs/research/dotnet10-status.md).
+# Same tar.gz layout as the v9023 zip but with net10.0 paths: runtime/net10.0-libnx-Release-arm64,
+# Mono.Linker/Release/net10.0, native/net10.0-libnx-Release-arm64 (separate brotli/zlib archives).
+# Built by scripts/docker/build_release_sdk_image.sh --release net10.
+STARDEWMAPI_NX_TOOLCHAIN_NET10_IMAGE_DEFAULT="stardewmapi-nx-toolchain:20260219-rel3-sdk-net10"
+STARDEWMAPI_NX_MONO_NX_SDK_NET10_URL_DEFAULT="https://github.com/DreadLord025/mono-nx/releases/download/sdk-release-net10/mono-nx-sdk-net10-linux-x64-release.tar.gz"
+STARDEWMAPI_NX_MONO_NX_SDK_NET10_SHA256_DEFAULT="b38c0abfaf1c79211c74188ccee32bc3ba4596a8c949c25c44c10c1257f24830"
+STARDEWMAPI_NX_MONO_NX_SDK_NET10_ARCHIVE_DEFAULT="mono-nx-sdk-net10-linux-x64-release.tar.gz"
 
 # Default cache/work directory on Linux, WSL and Git Bash. The CLI and wrappers
 # may override this with --workdir or STARDEWMAPI_NX_WORKDIR.
@@ -254,9 +262,10 @@ mono_nx_sdk_for() {
     printf '%s\n' "$local_sdk"
 }
 
-# Resolve the mono-nx SDK configuration folder: Release (v9.0.23 Release+LLVM
-# SDK, the default when its artifacts are present) or Debug (legacy rel-3 SDK).
-# MONO_NX_CONFIG=Release|Debug overrides the detection; unset/auto detects.
+# Resolve the mono-nx SDK configuration folder: Release (v9.0.23 / .NET 10
+# Release+LLVM SDKs, the default when their artifacts are present) or Debug
+# (legacy rel-3 SDK). MONO_NX_CONFIG=Release|Debug overrides the detection;
+# unset/auto detects.
 mono_nx_sdk_config_for() {
     local sdk="${1:?mono_nx_sdk_config_for: SDK dir required}"
     local cfg="${MONO_NX_CONFIG:-}"
@@ -271,10 +280,23 @@ mono_nx_sdk_config_for() {
             return 2
             ;;
     esac
-    if [[ -d "$sdk/dotnet_runtime/artifacts/bin/runtime/net9.0-libnx-Release-arm64" && -d "$sdk/dotnet_runtime/artifacts/bin/mono/libnx.arm64.Release" ]]; then
+    if { [[ -d "$sdk/dotnet_runtime/artifacts/bin/runtime/net9.0-libnx-Release-arm64" || -d "$sdk/dotnet_runtime/artifacts/bin/runtime/net10.0-libnx-Release-arm64" ]]; } && [[ -d "$sdk/dotnet_runtime/artifacts/bin/mono/libnx.arm64.Release" ]]; then
         printf 'Release\n'
     else
         printf 'Debug\n'
+    fi
+}
+
+# Resolve the managed framework TFM folder of the mono-nx SDK: net10.0 when the
+# .NET 10 runtime framework directory (runtime/net10.0-libnx-<cfg>-arm64) is
+# present, else net9.0 (v9.0.23 Release and legacy rel-3 SDKs).
+mono_nx_sdk_tfm_for() {
+    local sdk="${1:?mono_nx_sdk_tfm_for: SDK dir required}"
+    local cfg="${2:-Release}"
+    if [[ -d "$sdk/dotnet_runtime/artifacts/bin/runtime/net10.0-libnx-$cfg-arm64" ]]; then
+        printf 'net10.0\n'
+    else
+        printf 'net9.0\n'
     fi
 }
 

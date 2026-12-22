@@ -7,6 +7,27 @@ Docker, boot a hello NRO in NeXium, test the BCL patch and LLVM AOT compiler, an
 StardewMAPI-nx has to change. No game/SMAPI AOT build, no NSP, no real hardware, no push; only this
 doc was added to the repo.
 
+> **Update 2026-12-22 — the port is now implemented behind an opt-in (`work/dotnet10-runtime`).**
+> The full game + SMAPI + NPC Map Locations managed pipeline runs on .NET 10 in Docker:
+> `scripts/docker/build_release_sdk_image.sh --release net10` builds
+> `stardewmapi-nx-toolchain:20260219-rel3-sdk-net10` (base `:20260219-rel3` + `sdk-release-net10`
+> tarball SHA-256 `b38c0abf…f24830` + the two shared CoreLib ILLink XMLs that the published tarball
+> omits, vendored in `scripts/aot-trim/dotnet10-illink/`); `stage_aot.sh` / `src/native/Makefile`
+> auto-detect the net10 layout (TFM `net10.0`, 3 ILLink `-x` XMLs, separate brotli archives);
+> `src/native/stubs/bcl_native_stubs.c` gains 3 weak `CryptoNative_*` stubs
+> (`GetDefaultSignatureAlgorithms`, `SslSetClientSigalgs`, `SslSetSigalgs`) for the net10
+> `System.Net.Security` P/Invokes. Production mod config `stage_aot.sh --extra-library-trim
+> --aot-dedup --llvm` → `stage_link.sh`: **84 trimmed DLLs, 85 modules, 149,252/150,060 methods,
+> NRO 147,102,828 B (net9 145,237,472 B, +1.28 %), CALL26 headroom 61,247,512 B ≈ 58.4 MiB
+> (net9 59.5 MiB), status ok**; `patch-bcl` applied unchanged to the net10 `System.Private.Xml.dll`
+> (`verified=True`). The net10 hello NRO boots in NeXium (`Runtime: 10.0.16` path already proven;
+> rebuilt with the repo scripts, `DEDUP_HELLO_OK checksum=5410`). v9.0.23 remains the default and
+> was re-verified unchanged. Still pending: NeXium/hardware boot of the full net10 NRO and flipping
+> the default. Commands, numbers, files and the remaining checklist are in
+> `docs/research/dotnet10-status.md`; §6 items 1–3 and 5 below are implemented there, item 4
+> (`native/hello`) remains optional and item 6 (launcher preload hook) turned out unnecessary (the
+> `assembly.c` `assemblies_path` fallback is in `libnx-net10`).
+
 ---
 
 ## 0. Verdict

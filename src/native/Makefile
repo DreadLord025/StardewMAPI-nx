@@ -159,7 +159,10 @@ endif
 
 ICU_NX_INSTALL_DIR := $(MONO_NX_SDK)/icu/libnx
 MONO_INC_DIR := $(MONO_NX_ROOT)/artifacts/bin/mono/libnx.arm64.$(MONO_NX_SDK_CONFIG)/include/mono-2.0
-NATIVE_LIB_DIR := $(MONO_NX_ROOT)/artifacts/bin/native/net9.0-libnx-$(MONO_NX_SDK_CONFIG)-arm64
+# Managed framework TFM folder: net10.0 when the SDK ships the .NET 10 runtime
+# framework directory (net10 Release SDK), else net9.0 (v9.0.23 / rel-3 SDK).
+MONO_NX_TFM := $(if $(wildcard $(MONO_NX_ROOT)/artifacts/bin/runtime/net10.0-libnx-$(MONO_NX_SDK_CONFIG)-arm64/System.Collections.dll),net10.0,net9.0)
+NATIVE_LIB_DIR := $(MONO_NX_ROOT)/artifacts/bin/native/$(MONO_NX_TFM)-libnx-$(MONO_NX_SDK_CONFIG)-arm64
 MONO_LIB_DIR := $(MONO_NX_ROOT)/artifacts/obj/mono/libnx.arm64.$(MONO_NX_SDK_CONFIG)/out/lib
 ZLIB_LIB := $(MONO_NX_ROOT)/artifacts/obj/mono/libnx.arm64.$(MONO_NX_SDK_CONFIG)/_deps/fetchzlibng-build/libz.a
 
@@ -303,8 +306,14 @@ AOT_OBJ_FILES := $(wildcard $(AOT_OBJECTS)/*.o)
 # obj/*.o, and registered from mono_aot_modules.h; aot-instances.dll itself is
 # not needed in RomFS.
 
+# .NET 10 splits brotli out of libSystem.IO.Compression.Native.a (44 KB) into
+# separate archives (enc -> dec -> common); v9 SDKs keep it inside the
+# compression archive and ship none of the three, so they are added only when
+# present.
+BROTLI_LIBS := $(if $(wildcard $(NATIVE_LIB_DIR)/libbrotlienc.a),$(NATIVE_LIB_DIR)/libbrotlienc.a $(NATIVE_LIB_DIR)/libbrotlidec.a $(NATIVE_LIB_DIR)/libbrotlicommon.a)
 NATIVE_LIBS := \
 	$(NATIVE_LIB_DIR)/libSystem.IO.Compression.Native.a \
+	$(BROTLI_LIBS) \
 	$(NATIVE_LIB_DIR)/libSystem.Globalization.Native.a \
 	$(NATIVE_LIB_DIR)/libSystem.Native.a
 ICU_LIBS := \

@@ -10,6 +10,8 @@
  *   86 CryptoNative_*       (System.Net.Security AOT object; the
  *                            libSystem.Security.Cryptography.Native.OpenSsl.a
  *                            shim is not shipped by the mono-nx SDK)
+ *    (+3 more CryptoNative_* for the .NET 10 SDK: GetDefaultSignatureAlgorithms,
+ *     SslSetClientSigalgs, SslSetSigalgs; weak, so a v9 link never pulls them)
  *   17 NetSecurityNative_*  (System.Net.Security AOT object; GSS/Kerberos
  *                            shim libSystem.Net.Security.Native.a is not
  *                            shipped by the mono-nx SDK)
@@ -53,6 +55,8 @@ BCL_NATIVE_ZERO_STUB(CryptoNative_CheckX509IpAddress)
 BCL_NATIVE_ZERO_STUB(CryptoNative_CreateMemoryBio)
 BCL_NATIVE_ZERO_STUB(CryptoNative_EncodeOcspRequest)
 BCL_NATIVE_ZERO_STUB(CryptoNative_EnsureOpenSslInitialized)
+/* .NET 10 System.Net.Security additions (libnx-net10, v10.0.16) */
+BCL_NATIVE_ZERO_STUB(CryptoNative_GetDefaultSignatureAlgorithms)
 BCL_NATIVE_ZERO_STUB(CryptoNative_ErrClearError)
 BCL_NATIVE_ZERO_STUB(CryptoNative_ErrErrorStringN)
 BCL_NATIVE_ZERO_STUB(CryptoNative_ErrGetExceptionError)
@@ -113,10 +117,14 @@ BCL_NATIVE_ZERO_STUB(CryptoNative_SslSetAcceptState)
 BCL_NATIVE_ZERO_STUB(CryptoNative_SslSetAlpnProtos)
 BCL_NATIVE_ZERO_STUB(CryptoNative_SslSetBio)
 BCL_NATIVE_ZERO_STUB(CryptoNative_SslSetClientCertCallback)
+/* .NET 10 System.Net.Security additions (libnx-net10, v10.0.16) */
+BCL_NATIVE_ZERO_STUB(CryptoNative_SslSetClientSigalgs)
 BCL_NATIVE_ZERO_STUB(CryptoNative_SslSetConnectState)
 BCL_NATIVE_ZERO_STUB(CryptoNative_SslSetData)
 BCL_NATIVE_ZERO_STUB(CryptoNative_SslSetPostHandshakeAuth)
 BCL_NATIVE_ZERO_STUB(CryptoNative_SslSetSession)
+/* .NET 10 System.Net.Security additions (libnx-net10, v10.0.16) */
+BCL_NATIVE_ZERO_STUB(CryptoNative_SslSetSigalgs)
 BCL_NATIVE_ZERO_STUB(CryptoNative_SslSetTlsExtHostName)
 BCL_NATIVE_ZERO_STUB(CryptoNative_SslSetVerifyPeer)
 BCL_NATIVE_ZERO_STUB(CryptoNative_SslShutdown)

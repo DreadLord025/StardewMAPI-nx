@@ -803,18 +803,43 @@ if [[ ! -d "$SDK_DIR" ]]; then
     missing_toolchain "mono-nx SDK directory not found: $SDK_DIR"
 fi
 
-# Locate the SDK components. Configuration folder: Release (v9.0.23
-# Release+LLVM SDK, default when present) or Debug (legacy rel-3 SDK);
-# MONO_NX_CONFIG=Release|Debug overrides. The find fallbacks keep the script
-# working if a SDK rebuild moves the output folders.
+# Locate the SDK components. Configuration folder: Release (v9.0.23 / .NET 10
+# Release+LLVM SDKs, default when present) or Debug (legacy rel-3 SDK);
+# MONO_NX_CONFIG=Release|Debug overrides. Managed TFM folder: net10.0 when the
+# SDK has the .NET 10 runtime framework directory, else net9.0. The find
+# fallbacks keep the script working if a SDK rebuild moves the output folders.
 if ! SDK_CONFIG="$(mono_nx_sdk_config_for "$SDK_DIR")"; then
     missing_toolchain "invalid MONO_NX_CONFIG='${MONO_NX_CONFIG:-}' for mono-nx SDK at $SDK_DIR (expected Release or Debug)"
 fi
-ILLINK_DLL="$SDK_DIR/dotnet_runtime/artifacts/bin/Mono.Linker/$SDK_CONFIG/net9.0/illink.dll"
+SDK_TFM="$(mono_nx_sdk_tfm_for "$SDK_DIR" "$SDK_CONFIG")"
+ILLINK_DLL="$SDK_DIR/dotnet_runtime/artifacts/bin/Mono.Linker/$SDK_CONFIG/$SDK_TFM/illink.dll"
 ILLINK_DESCRIPTORS="$SDK_DIR/dotnet_runtime/src/mono/System.Private.CoreLib/src/ILLink/ILLink.Descriptors.xml"
 ILLINK_LINK_ATTRIBUTES="$SDK_DIR/dotnet_runtime/src/mono/System.Private.CoreLib/src/ILLink/ILLink.LinkAttributes.xml"
+# .NET 10 SDKs moved the CoreLib linker attributes/descriptors to the shared
+# libraries folder (mono/.../ILLink.LinkAttributes.xml no longer exists); the
+# published net10 SDK tarball only ships the mono descriptor, so fall back to
+# the copies vendored in the repo (scripts/aot-trim/dotnet10-illink/, copied
+# into the net10 image by Containerfile.release-sdk-net10).
+ILLINK_X_ARGS=(-x "$ILLINK_DESCRIPTORS")
+ILLINK_DESCRIPTOR_NAMES=("ILLink.Descriptors.xml")
+if [[ ! -f "$ILLINK_LINK_ATTRIBUTES" ]]; then
+    _illink_shared_dir="$SDK_DIR/dotnet_runtime/src/libraries/System.Private.CoreLib/src/ILLink"
+    _repo_illink_shared_dir="$STARDEWMAPI_NX_REPO_ROOT/scripts/aot-trim/dotnet10-illink"
+    ILLINK_LINK_ATTRIBUTES="$_illink_shared_dir/ILLink.LinkAttributes.Shared.xml"
+    if [[ ! -f "$ILLINK_LINK_ATTRIBUTES" && -f "$_repo_illink_shared_dir/ILLink.LinkAttributes.Shared.xml" ]]; then
+        ILLINK_LINK_ATTRIBUTES="$_repo_illink_shared_dir/ILLink.LinkAttributes.Shared.xml"
+    fi
+    ILLINK_DESCRIPTORS_SHARED="$_illink_shared_dir/ILLink.Descriptors.Shared.xml"
+    if [[ ! -f "$ILLINK_DESCRIPTORS_SHARED" && -f "$_repo_illink_shared_dir/ILLink.Descriptors.Shared.xml" ]]; then
+        ILLINK_DESCRIPTORS_SHARED="$_repo_illink_shared_dir/ILLink.Descriptors.Shared.xml"
+    fi
+    ILLINK_X_ARGS+=(-x "$ILLINK_DESCRIPTORS_SHARED")
+    ILLINK_DESCRIPTOR_NAMES+=("ILLink.Descriptors.Shared.xml")
+fi
+ILLINK_X_ARGS+=(-x "$ILLINK_LINK_ATTRIBUTES")
+ILLINK_DESCRIPTOR_NAMES+=("$(basename "$ILLINK_LINK_ATTRIBUTES")")
 MONO_DLL_DIR="$SDK_DIR/dotnet_runtime/artifacts/bin/mono/libnx.arm64.$SDK_CONFIG"
-RUNTIME_DLL_DIR="$SDK_DIR/dotnet_runtime/artifacts/bin/runtime/net9.0-libnx-$SDK_CONFIG-arm64"
+RUNTIME_DLL_DIR="$SDK_DIR/dotnet_runtime/artifacts/bin/runtime/$SDK_TFM-libnx-$SDK_CONFIG-arm64"
 ICU_DATA="$SDK_DIR/icu/libnx/share/icu/77.1/icudt77l.dat"
 
 if [[ -n "${MONO_AOT_CROSS:-}" ]]; then
@@ -841,7 +866,7 @@ if [[ ! -d "$MONO_DLL_DIR" ]]; then
     fi
 fi
 if [[ ! -d "$RUNTIME_DLL_DIR" ]]; then
-    _found="$(find "$SDK_DIR" -maxdepth 8 -type f -path '*/runtime/net9.0-libnx*/System.Collections.dll' 2>/dev/null | LC_ALL=C sort | head -n 1 || true)"
+    _found="$(find "$SDK_DIR" -maxdepth 8 -type f -path '*/runtime/net*-libnx*/System.Collections.dll' 2>/dev/null | LC_ALL=C sort | head -n 1 || true)"
     if [[ -n "$_found" ]]; then
         RUNTIME_DLL_DIR="$(dirname "$_found")"
     fi
@@ -851,7 +876,7 @@ missing_parts=()
 for spec in \
     "ILLink: $ILLINK_DLL" \
     "ILLink.Descriptors.xml: $ILLINK_DESCRIPTORS" \
-    "ILLink.LinkAttributes.xml: $ILLINK_LINK_ATTRIBUTES" \
+    "ILLink linker XML: $ILLINK_LINK_ATTRIBUTES" \
     "mono-aot-cross: $MONO_AOT_CROSS"; do
     _label="${spec%%:*}"
     _path="${spec#*: }"
@@ -861,6 +886,9 @@ for spec in \
 done
 [[ -d "$MONO_DLL_DIR" ]] || missing_parts+=("mono libnx DLL directory ($MONO_DLL_DIR)")
 [[ -d "$RUNTIME_DLL_DIR" ]] || missing_parts+=("runtime libnx DLL directory ($RUNTIME_DLL_DIR)")
+if [[ -n "${ILLINK_DESCRIPTORS_SHARED:-}" && ! -f "$ILLINK_DESCRIPTORS_SHARED" ]]; then
+    missing_parts+=("ILLink.Descriptors.Shared.xml ($ILLINK_DESCRIPTORS_SHARED)")
+fi
 if (( ${#missing_parts[@]} > 0 )); then
     missing_toolchain "mono-nx SDK at $SDK_DIR is incomplete or has an unexpected layout: ${missing_parts[*]}"
 fi
@@ -1628,7 +1656,7 @@ fi
 if (( DRY_RUN )); then
     illink_cmd=(
         "$DOTNET_BIN" "$ILLINK_DLL"
-        -x "$ILLINK_DESCRIPTORS" -x "$ILLINK_LINK_ATTRIBUTES"
+        "${ILLINK_X_ARGS[@]}"
         --feature System.Resources.UseSystemResourceKeys true
         -d "$INPUT_DIR" -d "$MONO_DLL_DIR" -d "$RUNTIME_DLL_DIR"
         --trim-mode link
@@ -1820,7 +1848,7 @@ fi
 # --- ILLink trim ------------------------------------------------------------
 illink_cmd=(
     "$DOTNET_BIN" "$ILLINK_DLL"
-    -x "$ILLINK_DESCRIPTORS" -x "$ILLINK_LINK_ATTRIBUTES"
+    "${ILLINK_X_ARGS[@]}"
     --feature System.Resources.UseSystemResourceKeys true
     -d "$INPUT_DIR" -d "$MONO_DLL_DIR" -d "$RUNTIME_DLL_DIR"
     --trim-mode link
@@ -2835,6 +2863,7 @@ if (( EXTRA_LIBRARY_TRIM )); then
     M_ILLINK_SUBSTITUTIONS="mod-extras-substitutions.xml"
 fi
 export M_ILLINK_DESCRIPTORS_EXTRA
+export M_ILLINK_DESCRIPTORS_LIST="$(IFS=,; printf '%s' "${ILLINK_DESCRIPTOR_NAMES[*]}")"
 export M_ILLINK_SUBSTITUTIONS
 export M_SYMBOLS_TXT="$SYMBOLS_TXT"
 export M_MVID_CHECKED="$_mvid_checked"
@@ -3091,7 +3120,7 @@ illink = {
     "exitCode": as_int(env("M_ILLINK_EXIT")),
     "log": "logs/illink.log",
     "trimMode": "link",
-    "descriptors": ["ILLink.Descriptors.xml", "ILLink.LinkAttributes.xml"] + ([env("M_ILLINK_DESCRIPTORS_EXTRA")] if env("M_ILLINK_DESCRIPTORS_EXTRA") else []),
+    "descriptors": [n for n in env("M_ILLINK_DESCRIPTORS_LIST").split(",") if n] + ([env("M_ILLINK_DESCRIPTORS_EXTRA")] if env("M_ILLINK_DESCRIPTORS_EXTRA") else []),
     "substitutions": [env("M_ILLINK_SUBSTITUTIONS")] if env("M_ILLINK_SUBSTITUTIONS") else [],
     "extraLibraryTrim": env("M_EXTRA_LIBRARY_TRIM") == "1",
     "feature": "System.Resources.UseSystemResourceKeys=true",
