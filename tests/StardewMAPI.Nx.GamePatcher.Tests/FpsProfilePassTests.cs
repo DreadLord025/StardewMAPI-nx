@@ -186,14 +186,14 @@ public sealed class FpsProfilePassTests
             while (stopwatch.ElapsedMilliseconds < 1300)
             {
                 begin.Invoke(null, [0]);
-                Thread.Sleep(1);
+                Thread.SpinWait(100);
                 end.Invoke(null, [0]);
                 begin.Invoke(null, [1]);
-                Thread.Sleep(1);
+                Thread.SpinWait(100);
                 end.Invoke(null, [1]);
                 frame.Invoke(null, null);
                 iterations++;
-                Thread.Sleep(10);
+                Thread.Sleep(0); // plenty of iterations even on a loaded machine; Frame() prints after 1 s
             }
 
             Assert.True(iterations > 20);
