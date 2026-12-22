@@ -308,6 +308,7 @@ internal static class BuildPlanBuilder
             Zip = options.Zip,
             PatcherDll = patcherDll,
             ContentRoot = contentRoot,
+            AotMode = options.AotMode,
             Renderer = ArgumentParser.ToRendererName(options.Renderer),
             GamePath = paths.Game?.ResolvedPath ?? options.GamePath,
             ModsRoots = [.. paths.ModsRoots],

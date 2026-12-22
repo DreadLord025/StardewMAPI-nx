@@ -31,6 +31,8 @@ public sealed class PreflightTests
         Assert.Equal(CheckStatus.Ok, Find(report, "cli").Status);
         Assert.Equal(CheckStatus.Ok, Find(report, "nsp-support").Status);
         Assert.Equal(CheckStatus.Ok, Find(report, "content-root").Status);
+        Assert.Equal(CheckStatus.Skipped, Find(report, "json-saves").Status);
+        Assert.Equal(CheckStatus.Ok, Find(report, "aot-mode").Status);
         Assert.Equal(CheckStatus.Ok, Find(report, "docker").Status);
         Assert.Equal(CheckStatus.Ok, Find(report, "tools").Status);
         Assert.Equal(CheckStatus.Ok, Find(report, "monogame-compat").Status);
@@ -191,8 +193,17 @@ public sealed class PreflightTests
         var noImage = PreflightChecker.Check(repo.Request(), repo.Probe);
         var docker = Find(noImage, "docker");
         Assert.Equal(CheckStatus.Fail, docker.Status);
+        Assert.Contains("build_release_sdk_image.sh", docker.Fix);
         Assert.Contains("Containerfile.toolchain", docker.Fix);
         Assert.Contains("not present", docker.Detail);
+
+        repo.Probe.SetRun("docker", ["image", "inspect", "custom-image:1", "--format", "{{.Id}}"],
+            new ProcessProbeResult(true, 1, string.Empty, "Error response from daemon: No such image"));
+        var customImage = Find(PreflightChecker.Check(repo.Request() with { DockerImage = "custom-image:1" }, repo.Probe), "docker");
+        Assert.Equal(CheckStatus.Fail, customImage.Status);
+        Assert.Contains("custom-image:1", customImage.Fix);
+        repo.Probe.SetRun("docker", ["image", "inspect", GuiSettings.DefaultDockerImage, "--format", "{{.Id}}"],
+            new ProcessProbeResult(true, 0, "sha256:135d763f3dc01635374bded9c7ab8fb71670b0ae992ba54c48f33053c04ec021\n", ""));
 
         repo.Probe.SetRun("docker", ["--version"], ProcessProbeResult.NotFound);
         var noDocker = PreflightChecker.Check(repo.Request(), repo.Probe);
@@ -214,6 +225,67 @@ public sealed class PreflightTests
 
         repo.Probe.IsWindows = false;
         Assert.Equal(CheckStatus.Warn, Find(PreflightChecker.Check(repo.Request(), repo.Probe), "docker").Status);
+    }
+
+    [Fact]
+    public void JsonSaves_Requested_FailsWithoutCliSupport_AndPassesWithIt()
+    {
+        using var temp = new TemporaryDirectory();
+        var baseline = FakeRepo.Create(temp, FakeRepo.BaselineHelp);
+
+        var unsupported = PreflightChecker.Check(baseline.Request(OutputKind.SdPackage) with { JsonSaves = true }, baseline.Probe);
+        var failed = Find(unsupported, "json-saves");
+        Assert.Equal(CheckStatus.Fail, failed.Status);
+        Assert.Contains("--json-saves", failed.Detail);
+        Assert.Contains("Fast JSON saves", failed.Fix);
+
+        var supported = FakeRepo.Create(temp, FakeRepo.NspHelp);
+        var ok = PreflightChecker.Check(supported.Request(OutputKind.SdPackage) with { JsonSaves = true }, supported.Probe);
+        var jsonSaves = Find(ok, "json-saves");
+        Assert.Equal(CheckStatus.Ok, jsonSaves.Status);
+        Assert.Contains("SaveSerialization.dll", jsonSaves.Detail);
+        Assert.True(ok.Capabilities.SupportsJsonSaves);
+
+        var off = PreflightChecker.Check(supported.Request(OutputKind.SdPackage), supported.Probe);
+        Assert.Equal(CheckStatus.Skipped, Find(off, "json-saves").Status);
+    }
+
+    [Fact]
+    public void AotMode_Optimized_FailsWithoutCliSupport_AndPassesWithIt()
+    {
+        using var temp = new TemporaryDirectory();
+        var baseline = FakeRepo.Create(temp, FakeRepo.BaselineHelp);
+
+        var unsupported = PreflightChecker.Check(baseline.Request(OutputKind.SdPackage) with { AotMode = AotMode.Optimized }, baseline.Probe);
+        var failed = Find(unsupported, "aot-mode");
+        Assert.Equal(CheckStatus.Fail, failed.Status);
+        Assert.Contains("--aot-mode", failed.Detail);
+        Assert.Contains("Fast", failed.Fix);
+
+        var fast = PreflightChecker.Check(baseline.Request(OutputKind.SdPackage), baseline.Probe);
+        Assert.Equal(CheckStatus.Ok, Find(fast, "aot-mode").Status);
+        Assert.Contains("standard Mono AOT", Find(fast, "aot-mode").Detail);
+
+        var supported = FakeRepo.Create(temp, FakeRepo.NspHelp);
+        var optimized = PreflightChecker.Check(supported.Request(OutputKind.SdPackage) with { AotMode = AotMode.Optimized }, supported.Probe);
+        var ok = Find(optimized, "aot-mode");
+        Assert.Equal(CheckStatus.Ok, ok.Status);
+        Assert.Contains("--llvm --aot-dedup", ok.Detail);
+        Assert.Contains("LLVM 19", ok.Detail);
+        Assert.True(optimized.Capabilities.SupportsAotMode);
+
+        var hostToolchain = PreflightChecker.Check(supported.Request(OutputKind.SdPackage) with { AotMode = AotMode.Optimized, Docker = DockerMode.Disable }, supported.Probe);
+        var host = Find(hostToolchain, "aot-mode");
+        Assert.Equal(CheckStatus.Ok, host.Status);
+        Assert.Contains("fetch_llvm_aot.sh", host.Detail);
+
+        var customImage = PreflightChecker.Check(supported.Request(OutputKind.SdPackage) with { AotMode = AotMode.Optimized, DockerImage = "custom-image:1" }, supported.Probe);
+        Assert.Contains("fetch_llvm_aot.sh", Find(customImage, "aot-mode").Detail);
+
+        supported.Probe.RemoveFile(supported.CliDll);
+        var missingCli = PreflightChecker.Check(supported.Request(OutputKind.SdPackage) with { AotMode = AotMode.Optimized }, supported.Probe);
+        Assert.Equal(CheckStatus.Skipped, Find(missingCli, "aot-mode").Status);
+        Assert.Equal(CheckStatus.Skipped, Find(missingCli, "json-saves").Status);
     }
 
     [Fact]
@@ -438,6 +510,8 @@ public sealed class PreflightTests
         settings.GameDir = " C:\\game ";
         settings.OutputKind = OutputKind.SdPackage;
         settings.Zip = true;
+        settings.JsonSaves = true;
+        settings.AotMode = AotMode.Optimized;
         settings.DockerImage = " ";
 
         var request = PreflightRequest.FromSettings(settings, "C:\\repo");
@@ -445,6 +519,8 @@ public sealed class PreflightTests
         Assert.Equal("C:\\game", request.GameDir);
         Assert.Equal(OutputKind.SdPackage, request.OutputKind);
         Assert.True(request.Zip);
+        Assert.True(request.JsonSaves);
+        Assert.Equal(AotMode.Optimized, request.AotMode);
         Assert.Equal(GuiSettings.DefaultDockerImage, request.DockerImage);
         Assert.Equal(GuiSettings.DefaultWorkDir(), request.WorkDir);
     }

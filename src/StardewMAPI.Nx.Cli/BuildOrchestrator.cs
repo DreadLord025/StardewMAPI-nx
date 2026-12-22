@@ -135,6 +135,8 @@ internal sealed class BuildExecutionPlan
 
     public string? ContentRoot { get; init; }
 
+    public string AotMode { get; init; } = "fast";
+
     public string? PatchContentRootMode { get; set; }
 
     public List<BuildError> Errors { get; } = [];
@@ -587,6 +589,19 @@ internal static class BuildOrchestrator
             aotArgs.Add("--extra-library-trim");
         }
 
+        if (string.Equals(options.AotMode, "optimized", StringComparison.Ordinal))
+        {
+            // Optimized profile = LLVM AOT + Mono generic-instance dedup (stage_aot.sh flags; stage_link.sh
+            // detects the LLVM aot-manifest and links the sidecar objects without extra arguments).
+            aotArgs.Add("--llvm");
+            aotArgs.Add("--aot-dedup");
+        }
+
+        if (aotSkip is not null && string.Equals(options.AotMode, "optimized", StringComparison.Ordinal))
+        {
+            warnings.Add($"[AOT_MODE_IGNORED] --aot-mode optimized has no effect because the aot stage is skipped ({aotSkip}).");
+        }
+
         var linkArgs = new List<string> { "--workdir", layout.Workdir, "--version", version };
         var packageArgs = new List<string>
         {
@@ -780,6 +795,7 @@ internal static class BuildOrchestrator
             NspTitleId = nspBuild?.TitleId ?? NspSupport.DefaultTitleId,
             NspNoContent = nspBuild?.NoContent ?? false,
             ContentRoot = contentRoot,
+            AotMode = options.AotMode,
             PatchContentRootMode = plannedPatchContentRootMode,
         };
         result.Stages.AddRange(stages);
@@ -1684,6 +1700,7 @@ internal static class BuildOrchestrator
             Smapi = state.Smapi,
             DockerImage = state.Stages.Any(static stage => stage.UseDocker && stage.SkipReason is null) ? state.DockerImage : null,
             ContentRoot = state.ContentRoot,
+            AotMode = state.AotMode,
             Warnings = [.. warnings],
             Errors = [],
             ContentReaders = contentReaders,

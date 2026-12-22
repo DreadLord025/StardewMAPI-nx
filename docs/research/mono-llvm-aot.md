@@ -632,26 +632,24 @@ in a standard AOT dir exit 1; standard manifest has no `llvm` key and no `aot-ll
 8. **NRO size / performance measurement on the full game** is the actual acceptance test for the "optimized"
    build mode (save/load timing, fps, CALL26 headroom, NeXium 256 MiB cap).
 
-### 10.5 GUI / CLI integration plan (not implemented here; wiring later)
+### 10.5 GUI / CLI integration (implemented on branch `work/gui-polish`, 2026-12-22)
 
-- **CLI (`src/StardewMAPI.Nx.Cli`)**: add a build-optimization option (e.g. `--aot-mode fast|llvm` or
-  `--llvm-aot`) persisted in build settings/plan; in `BuildOrchestrator` (aot stage, ~line 479 `aotArgs`):
-  - when LLVM mode is selected, ensure the component exists first: run
-    `scripts/fetch_llvm_aot.sh --workdir <workdir>` in the toolchain container (idempotent; cached under
-    `<workdir>/.cache/llvm-aot` + `<workdir>/toolchain/llvm-aot-compiler`; `--archive`/mounted cache for offline),
-    then append `--llvm` to `aotArgs` (and optionally `--llvm-aot-dir` if a custom dir is used). The link stage
-    needs no extra flag (manifest detection).
-  - `StageScripts.cs` plan should include the fetch step (or a `llvm-fetch` pseudo-stage) before `aot` and the
-    `--llvm` argument when selected; `DoctorCommand`/`Preflight.cs` should check LLVM prerequisites only when
-    LLVM mode is requested (standard fast mode must not require the 141 MB component).
-- **GUI (`src/StardewMAPI.Nx.Gui.Core`)**: add an `AotMode`/`BuildOptimizationMode { Fast, Llvm }` setting in
-  `GuiSettings.cs`, expose it in `BuildArguments.cs` (maps to the CLI flag, with the same capability gate pattern
-  as `ModAotMode`/`SupportsFullModAot`), and probe CLI support in `CliDiscovery.cs` (e.g.
-  `SupportsLlvmAot = HasFlag(text, "--llvm-aot") || HasFlag(text, "--aot-mode")`). Two visible choices:
-  "Fast — standard AOT (shorter build)" (default) and "Optimized — LLVM AOT (longer build, faster and smaller
-  code)". The batch/PowerShell tool scripts (`tools/stardewmapi-nx.*`) just forward the flag.
-- **Plan/manifest surfacing**: `aot-manifest.json.llvm.enabled` / `compiler.*` can drive the GUI stage summary
-  and `doctor` output; `link-manifest.json.llvm` records linked sidecar counts.
+- **CLI (`src/StardewMAPI.Nx.Cli`)**: `build`/`plan` accept `--aot-mode <fast|optimized>` (default `fast`;
+  invalid values exit 2). In `BuildOrchestrator` the `aot` stage appends `--llvm --aot-dedup` when
+  `optimized` is selected and warns (`AOT_MODE_IGNORED`) when the aot stage is skipped; `AotMode` is
+  recorded in `build-plan.json` and `build-manifest.json` and shown in plan/dry-run/build output. Help text
+  documents the flag. No separate fetch step was added because the default Release SDK image bundles the
+  LLVM compiler (the legacy Debug SDK / host toolchain path still needs `scripts/fetch_llvm_aot.sh`, noted
+  in help/preflight text).
+- **GUI (`src/StardewMAPI.Nx.Gui.Core` / `StardewMAPI.Nx.Gui`)**: `AotMode { Fast, Optimized }` in
+  `GuiSettings.cs` (default `Fast`, persisted as a JSON string enum), mapped to `--aot-mode optimized` in
+  `BuildArguments.cs` behind the `CliCapabilities.SupportsAotMode` gate (`--aot-mode` in `build --help`),
+  with a preflight check (`aot-mode`) and cap banner/preflight failure when the installed CLI lacks the
+  flag. The WPF window offers **AOT mode: Fast — standard Mono AOT** vs **Optimized — LLVM AOT +
+  generic-instance dedup** in the **Build profile (AOT & saves)** group.
+- **Plan/manifest surfacing**: `BuildPlanDto.AotMode` / `BuildManifestDto.AotMode`; the GUI prints
+  manifest stages/artifacts as before. `aot-manifest.json.llvm` / `link-manifest.json.llvm` remain
+  available for deeper inspection under the work folder.
 
 ### 10.6 Suggested next experiment
 

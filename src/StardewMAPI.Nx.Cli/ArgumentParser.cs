@@ -44,6 +44,8 @@ internal sealed record CommandOptions
 
     public bool JsonSaves { get; init; }
 
+    public string AotMode { get; init; } = "fast";
+
     public string? SaveJsonCli { get; init; }
 
     public string? SmapiDll { get; init; }
@@ -265,6 +267,7 @@ internal static class ArgumentParser
             ["smapi-dir"] = "smapi-dir",
             ["version"] = "version",
             ["from-stage"] = "from-stage",
+            ["aot-mode"] = "aot-mode",
             ["skip"] = "skip",
             ["scripts-dir"] = "scripts-dir",
             ["docker-image"] = "docker-image",
@@ -349,6 +352,8 @@ internal static class ArgumentParser
         });
 
     private static readonly string[] BuildStageNames = ["prepare", "patch", "bake", "aot", "link", "package", "nsp"];
+
+    private static readonly string[] BuildAotModes = ["fast", "optimized"];
 
     public static Result<CommandOptions> Parse(string[] args)
     {
@@ -804,6 +809,7 @@ internal static class ArgumentParser
             !TryGetSingle(raw, "smapi-dir", out var smapiDir, out error) ||
             !TryGetSingle(raw, "version", out var version, out error) ||
             !TryGetSingle(raw, "from-stage", out var fromStage, out error) ||
+            !TryGetSingle(raw, "aot-mode", out var aotMode, out error) ||
             !TryGetSingle(raw, "scripts-dir", out var scriptsDir, out error) ||
             !TryGetSingle(raw, "docker-image", out var dockerImage, out error) ||
             !TryGetSingle(raw, "inputs-dir", out var inputsDir, out error) ||
@@ -850,6 +856,7 @@ internal static class ArgumentParser
             ("--smapi-dir", smapiDir),
             ("--version", version),
             ("--from-stage", fromStage),
+            ("--aot-mode", aotMode),
             ("--scripts-dir", scriptsDir),
             ("--docker-image", dockerImage),
             ("--inputs-dir", inputsDir),
@@ -902,6 +909,17 @@ internal static class ArgumentParser
             {
                 return Result<CommandOptions>.Fail(
                     $"Invalid --from-stage '{fromStage}'. Use one of: {string.Join(", ", BuildStageNames)}.");
+            }
+        }
+
+        var normalizedAotMode = "fast";
+        if (aotMode is not null)
+        {
+            normalizedAotMode = aotMode.Trim().ToLowerInvariant();
+            if (!BuildAotModes.Contains(normalizedAotMode, StringComparer.Ordinal))
+            {
+                return Result<CommandOptions>.Fail(
+                    $"Invalid --aot-mode '{aotMode}'. Use one of: {string.Join(", ", BuildAotModes)}.");
             }
         }
 
@@ -981,6 +999,7 @@ internal static class ArgumentParser
             Version = version,
             Fresh = raw.Flags.Contains("fresh"),
             FromStage = normalizedFromStage,
+            AotMode = normalizedAotMode,
             SkipStages = skipStages,
             ScriptsDir = scriptsDir,
             DockerMode = useDocker ? "always" : noDocker ? "never" : null,
