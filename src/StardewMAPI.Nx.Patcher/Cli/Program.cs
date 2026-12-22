@@ -1,3 +1,4 @@
+using System.Globalization;
 using StardewMAPI.Nx.Patcher;
 
 namespace StardewMAPI.Nx.Patcher.Cli;
@@ -220,6 +221,9 @@ public static class Program
         string? modsDir = null;
         string? planOutPath = null;
         string? fullPlanOutPath = null;
+        bool transpilers = false;
+        string? transpilerHostPath = null;
+        int? transpilerTimeoutSeconds = null;
 
         for (int i = 0; i < args.Length; i++)
         {
@@ -325,6 +329,48 @@ public static class Program
             {
                 fullPlanOutPath = arg["--full-plan-out=".Length..];
             }
+            else if (arg == "--transpilers")
+            {
+                transpilers = true;
+            }
+            else if (arg == "--no-transpilers")
+            {
+                transpilers = false;
+            }
+            else if (arg == "--transpiler-host")
+            {
+                if (!TryReadOptionValue(args, ref i, arg, out string? value))
+                {
+                    return ExitUsage;
+                }
+
+                transpilerHostPath = value;
+            }
+            else if (arg.StartsWith("--transpiler-host=", StringComparison.Ordinal))
+            {
+                transpilerHostPath = arg["--transpiler-host=".Length..];
+            }
+            else if (arg == "--transpiler-timeout")
+            {
+                if (!TryReadOptionValue(args, ref i, arg, out string? value) ||
+                    !int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out int parsedTimeout) ||
+                    parsedTimeout <= 0)
+                {
+                    return UsageError("--transpiler-timeout requires a positive number of seconds.");
+                }
+
+                transpilerTimeoutSeconds = parsedTimeout;
+            }
+            else if (arg.StartsWith("--transpiler-timeout=", StringComparison.Ordinal))
+            {
+                if (!int.TryParse(arg["--transpiler-timeout=".Length..], NumberStyles.None, CultureInfo.InvariantCulture, out int parsedTimeout) ||
+                    parsedTimeout <= 0)
+                {
+                    return UsageError("--transpiler-timeout requires a positive number of seconds.");
+                }
+
+                transpilerTimeoutSeconds = parsedTimeout;
+            }
             else
             {
                 return UsageError($"Unknown option or unexpected argument '{arg}' for apply.");
@@ -361,12 +407,20 @@ public static class Program
             return UsageError("--full-plan-out requires a non-empty path.");
         }
 
+        if (transpilerHostPath is not null && string.IsNullOrWhiteSpace(transpilerHostPath))
+        {
+            return UsageError("--transpiler-host requires a non-empty path.");
+        }
+
         var applier = new PatchApplier();
         var report = applier.Apply(new PatchApplyOptions
         {
             ModAssemblyPaths = modPaths,
             TargetDirectories = targetDirectories,
             OutputDirectory = outputDirectory,
+            EnableTranspilers = transpilers,
+            TranspilerHostPath = transpilerHostPath,
+            TranspilerTimeoutSeconds = transpilerTimeoutSeconds ?? 30,
         });
 
         string reportTarget = reportPath ?? Path.Combine(Path.GetFullPath(outputDirectory), "patch-application-report.json");
@@ -469,10 +523,14 @@ public static class Program
         writer.WriteLine();
         writer.WriteLine("  StardewMAPI.Nx.Patcher.Cli apply --mod <dll...> --target-dir <dir> --output-dir <dir> [--report <out.json>]");
         writer.WriteLine("      [--mods-dir <dir>] [--plan-out <out.json>] [--full-plan-out <out.json>]");
+        writer.WriteLine("      [--transpilers] [--transpiler-host <dll>] [--transpiler-timeout <seconds>]");
         writer.WriteLine("      Apply supported static prefix/postfix/finalizer patches to target assemblies and write patched copies");
         writer.WriteLine("      plus a JSON report (defaults to <output-dir>/patch-application-report.json). --plan-out /");
         writer.WriteLine("      --full-plan-out write the apply-derived plan (applied/skipped/unsupported statuses, resolved");
-        writer.WriteLine("      targets, owner IDs from --mods-dir) for baking.");
+        writer.WriteLine("      targets, owner IDs from --mods-dir) for baking. --transpilers opts in to executing");
+        writer.WriteLine("      [HarmonyTranspiler] methods at build time in the out-of-process StardewMAPI.Nx.TranspilerHost");
+        writer.WriteLine("      worker (real Lib.Harmony 2.3.3, requires the .NET 8 runtime; default off). --transpiler-host");
+        writer.WriteLine("      overrides the worker DLL path (default: next to the Patcher or STARDEWMAPI_NX_TRANSPILER_HOST).");
         writer.WriteLine();
         writer.WriteLine("Exit codes: 0 success, 1 errors/IO failure, 2 usage error.");
     }

@@ -88,9 +88,9 @@ public sealed class HarmonyPlanTests
             var plan = HarmonyPlanBuilder.FromReport(report);
 
             Assert.That(plan.Entries, Has.Count.EqualTo(46));
-            Assert.That(plan.Entries.Count(e => e.Status == HarmonyPlanPatchStatus.Applied), Is.EqualTo(36));
+            Assert.That(plan.Entries.Count(e => e.Status == HarmonyPlanPatchStatus.Applied), Is.EqualTo(37));
             Assert.That(plan.Entries.Count(e => e.Status == HarmonyPlanPatchStatus.Skipped), Is.EqualTo(3));
-            Assert.That(plan.Entries.Count(e => e.Status == HarmonyPlanPatchStatus.Unsupported), Is.EqualTo(7));
+            Assert.That(plan.Entries.Count(e => e.Status == HarmonyPlanPatchStatus.Unsupported), Is.EqualTo(6));
             Assert.That(plan.DynamicCalls, Has.Count.EqualTo(3));
 
             var add = plan.Entries.Single(e => e.PatchMethod == "FixtureMod.AddPrefixPatch:Prefix");

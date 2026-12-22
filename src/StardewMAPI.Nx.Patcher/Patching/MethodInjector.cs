@@ -24,6 +24,27 @@ internal static class MethodInjector
         var patchMethod = resolved.ScannedPatch.Method;
         var targetMethod = resolved.TargetMethod;
         var targetType = targetMethod.DeclaringType;
+
+        if (resolved.Info.PatchKind == PatchKind.Transpiler)
+        {
+            // A transpiler's parameters are bound by type in the offline host (IEnumerable<CodeInstruction>,
+            // ILGenerator, MethodBase), never by Harmony argument names; its body rewrites the target IL
+            // before prefix/postfix/finalizer injection. It therefore has no injection bindings.
+            AddAccessibilityWarnings(resolved);
+            plan = new PatchInjectionPlan
+            {
+                Resolved = resolved,
+                PrefixReturnsBool = false,
+                UsesResult = false,
+                UsesState = false,
+                UsesException = false,
+                FinalizerReturnsException = false,
+                FinalizerHasByRefException = false,
+                Bindings = [],
+            };
+            return true;
+        }
+
         var isVoid = IsVoid(targetMethod.ReturnType);
         var bindings = new List<ParameterBinding>();
         bool usesResult = false;
@@ -333,9 +354,414 @@ internal static class MethodInjector
         IReadOnlyList<PatchInjectionPlan> finalizerPlans,
         TypeReference? stateType)
     {
+        if (method.Body.HasExceptionHandlers)
+        {
+            return EmitForExceptionHandlers(method, targetModule, prefixPlans, postfixPlans, finalizerPlans, stateType);
+        }
+
         return finalizerPlans.Count > 0
             ? EmitWithFinalizers(method, targetModule, prefixPlans, postfixPlans, finalizerPlans, stateType)
             : EmitWithoutFinalizers(method, targetModule, prefixPlans, postfixPlans, stateType);
+    }
+
+    /// <summary>
+    /// Rejects targets whose original <c>ret</c> sits inside a finally/fault handler (or a filter region)
+    /// when the injection has to rewrite returns: leaving such a region with <c>leave</c> is invalid IL.
+    /// </summary>
+    public static bool ValidateTargetForInjection(MethodDefinition method, IReadOnlyList<PatchInjectionPlan> plans, out string reason)
+    {
+        reason = "";
+        if (!method.HasBody || !method.Body.HasExceptionHandlers)
+        {
+            return true;
+        }
+
+        bool rewritesReturns = plans.Any(p => p.Resolved.Info.PatchKind is PatchKind.Postfix or PatchKind.Finalizer);
+        if (!rewritesReturns)
+        {
+            return true;
+        }
+
+        MethodBody body = method.Body;
+        var indexOf = new Dictionary<Instruction, int>(body.Instructions.Count);
+        for (int i = 0; i < body.Instructions.Count; i++)
+        {
+            indexOf[body.Instructions[i]] = i;
+        }
+
+        foreach (Instruction ret in body.Instructions)
+        {
+            if (ret.OpCode.Code != Code.Ret || !indexOf.TryGetValue(ret, out int index))
+            {
+                continue;
+            }
+
+            foreach (ExceptionHandler handler in body.ExceptionHandlers)
+            {
+                bool inFinallyOrFault = handler.HandlerType is ExceptionHandlerType.Finally or ExceptionHandlerType.Fault &&
+                    IsInRange(handler.HandlerStart, handler.HandlerEnd, index, indexOf);
+                bool inFilter = handler.HandlerType == ExceptionHandlerType.Filter &&
+                    IsInRange(handler.FilterStart, handler.HandlerStart, index, indexOf);
+                if (inFinallyOrFault || inFilter)
+                {
+                    string kind = handler.HandlerType == ExceptionHandlerType.Filter ? "filter" : "finally/fault";
+                    reason = $"target method '{FormatMethod(method)}' has a ret instruction inside a {kind} handler, which the offline patcher cannot rewrite";
+                    return false;
+                }
+            }
+        }
+
+        return true;
+    }
+
+    private static bool IsInRange(Instruction? start, Instruction? end, int index, Dictionary<Instruction, int> indexOf)
+    {
+        if (start is null || !indexOf.TryGetValue(start, out int startIndex) || index < startIndex)
+        {
+            return false;
+        }
+
+        return end is null || !indexOf.TryGetValue(end, out int endIndex) || index < endIndex;
+    }
+
+    /// <summary>
+    /// EH-aware emission for targets that already have exception handlers (9.9% of game methods, 37.5% of
+    /// large ones): original <c>ret</c> instructions are rewritten in place (<c>stloc result; leave
+    /// epilogue</c> without finalizers, <c>stloc result; postfixes; leave afterTry</c> with finalizers) and
+    /// postfixes move to a single method-end epilogue outside all original regions (without finalizers) or
+    /// stay inside one outer try/catch wrapping the whole body including its original handlers (with
+    /// finalizers). Prefix blocks stay at method entry, which is before every original try start.
+    /// In-place mutation keeps every EH boundary anchor and branch operand that referenced the old
+    /// <c>ret</c> valid.
+    /// </summary>
+    private static int EmitForExceptionHandlers(
+        MethodDefinition method,
+        ModuleDefinition targetModule,
+        IReadOnlyList<PatchInjectionPlan> prefixPlans,
+        IReadOnlyList<PatchInjectionPlan> postfixPlans,
+        IReadOnlyList<PatchInjectionPlan> finalizerPlans,
+        TypeReference? stateType)
+    {
+        MethodBody body = method.Body;
+        body.InitLocals = true;
+
+        bool isVoid = IsVoid(method.ReturnType);
+        bool hasFinalizers = finalizerPlans.Count > 0;
+        bool rewritesReturns = postfixPlans.Count > 0 || hasFinalizers;
+        bool needsResultLocal = !isVoid && (prefixPlans.Any(p => p.PrefixReturnsBool || p.UsesResult) || postfixPlans.Count > 0 || hasFinalizers);
+
+        VariableDefinition? resultLocal = null;
+        if (needsResultLocal)
+        {
+            resultLocal = new VariableDefinition(targetModule.ImportReference(method.ReturnType));
+            body.Variables.Add(resultLocal);
+        }
+
+        VariableDefinition? stateLocal = CreateStateLocal(body, targetModule, prefixPlans.Concat(postfixPlans).Concat(finalizerPlans), stateType);
+
+        var exceptionType = new TypeReference("System", "Exception", targetModule, targetModule.TypeSystem.CoreLibrary);
+        VariableDefinition? exceptionLocal = null;
+        if (hasFinalizers)
+        {
+            exceptionLocal = new VariableDefinition(exceptionType);
+            body.Variables.Add(exceptionLocal);
+        }
+
+        // The single join point after the original body: rets leave here; with finalizers it is the start
+        // of the finalizer code (after the outer catch), otherwise the nop in front of the postfix epilogue.
+        Instruction afterTry = Instruction.Create(OpCodes.Nop);
+
+        // Original handlers that ran to the end of the method (null HandlerEnd) must stop at afterTry so
+        // they do not swallow the epilogue/finalizer code appended later.
+        foreach (ExceptionHandler handler in body.ExceptionHandlers)
+        {
+            handler.HandlerEnd ??= afterTry;
+            handler.TryEnd ??= afterTry;
+        }
+
+        // 1. Rewrite every original ret in place: mutate the ret object into the first instruction of its
+        //    replacement and insert the rest right after it, so EH boundaries and branch operands that
+        //    reference the old ret keep pointing at the same source position.
+        int returnPoints = 0;
+        if (rewritesReturns)
+        {
+            var replacements = new List<(Instruction Ret, List<Instruction> Block)>();
+            foreach (Instruction ret in body.Instructions.Where(i => i.OpCode.Code == Code.Ret).ToList())
+            {
+                var block = new List<Instruction>();
+                if (!isVoid)
+                {
+                    block.Add(Instruction.Create(OpCodes.Stloc, resultLocal!));
+                }
+
+                returnPoints++;
+
+                // With finalizers postfixes run at each ret inside the outer try (before the finalizer
+                // wrapper sees the result); without finalizers they run once in the shared epilogue.
+                if (hasFinalizers && postfixPlans.Count > 0)
+                {
+                    AppendPostfixCalls(block, postfixPlans, method, targetModule, resultLocal, stateLocal, null);
+                }
+
+                block.Add(Instruction.Create(OpCodes.Leave, afterTry));
+                replacements.Add((ret, block));
+            }
+
+            foreach ((Instruction ret, List<Instruction> block) in replacements)
+            {
+                int index = body.Instructions.IndexOf(ret);
+                if (index < 0)
+                {
+                    throw new InvalidOperationException("Return instruction is not part of the method body.");
+                }
+
+                Instruction first = block[0];
+                ret.OpCode = first.OpCode;
+                ret.Operand = first.Operand;
+                for (int k = 1; k < block.Count; k++)
+                {
+                    body.Instructions.Insert(index + k, block[k]);
+                }
+            }
+        }
+
+        // 2. Prefix blocks at method entry (before every original try start), in reverse so execution
+        //    order matches the sorted plan order. When returns are rewritten, the bool-prefix skip path
+        //    runs postfixes and leaves for the shared join point (matching non-EH and Harmony semantics).
+        Instruction originalFirst = body.Instructions[0];
+        for (int i = prefixPlans.Count - 1; i >= 0; i--)
+        {
+            PatchInjectionPlan plan = prefixPlans[i];
+            Instruction next = body.Instructions[0];
+            List<Instruction> block;
+            if (hasFinalizers)
+            {
+                // Skip path runs postfixes and leaves for the finalizer wrapper.
+                block = BuildPrefixBlockForFinalizer(plan, next, postfixPlans, resultLocal, stateLocal, targetModule, method, afterTry);
+                if (plan.PrefixReturnsBool && postfixPlans.Count > 0)
+                {
+                    returnPoints++;
+                }
+            }
+            else if (postfixPlans.Count > 0)
+            {
+                // Skip path leaves for the shared epilogue, which runs postfixes once and returns.
+                block = BuildPrefixBlockForEpilogue(plan, next, resultLocal, stateLocal, targetModule, method, afterTry);
+            }
+            else
+            {
+                block = BuildPrefixBlock(plan, next, resultLocal, stateLocal, null, targetModule, method);
+            }
+
+            InsertBefore(body, next, block);
+        }
+
+        Instruction firstPrefix = body.Instructions[0];
+        if (prefixPlans.Count > 0)
+        {
+            RedirectBranchesToFirstSafely(body, originalFirst, firstPrefix);
+        }
+
+        Instruction outerTryStart = hasFinalizers ? Instruction.Create(OpCodes.Nop) : firstPrefix;
+
+        // 3. Epilogue / finalizer wrapper.
+        bool lastCanFallThrough = body.Instructions.Count > 0 && CanFallThrough(body.Instructions[^1]);
+        if (hasFinalizers)
+        {
+            Instruction handlerStart = Instruction.Create(OpCodes.Stloc, exceptionLocal!);
+            Instruction handlerLeave = Instruction.Create(OpCodes.Leave, afterTry);
+            if (lastCanFallThrough)
+            {
+                body.Instructions.Add(Instruction.Create(OpCodes.Leave, afterTry));
+            }
+
+            body.Instructions.Add(handlerStart);
+            body.Instructions.Add(handlerLeave);
+            body.Instructions.Add(afterTry);
+
+            foreach (PatchInjectionPlan plan in finalizerPlans)
+            {
+                foreach (ParameterBinding binding in plan.Bindings)
+                {
+                    EmitLoad(body.Instructions, binding, method, targetModule, resultLocal, stateLocal, exceptionLocal);
+                }
+
+                MethodReference patchReference = targetModule.ImportReference(plan.Resolved.ScannedPatch.Method);
+                body.Instructions.Add(Instruction.Create(OpCodes.Call, patchReference));
+
+                if (plan.FinalizerReturnsException)
+                {
+                    body.Instructions.Add(Instruction.Create(OpCodes.Stloc, exceptionLocal!));
+                }
+                else if (!plan.FinalizerHasByRefException)
+                {
+                    // void finalizer without ref __exception swallows any exception.
+                    body.Instructions.Add(Instruction.Create(OpCodes.Ldnull));
+                    body.Instructions.Add(Instruction.Create(OpCodes.Stloc, exceptionLocal!));
+                }
+            }
+
+            var returnLabel = isVoid
+                ? Instruction.Create(OpCodes.Ret)
+                : Instruction.Create(OpCodes.Ldloc, resultLocal!);
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, exceptionLocal!));
+            body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, returnLabel));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, exceptionLocal!));
+            body.Instructions.Add(Instruction.Create(OpCodes.Throw));
+            body.Instructions.Add(returnLabel);
+            if (!isVoid)
+            {
+                body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+            }
+
+            // Always start the outer try at a fresh nop: prefixes (when present) sit inside it and original
+            // try anchors keep pointing at their original instructions.
+            body.Instructions.Insert(0, outerTryStart);
+
+            body.ExceptionHandlers.Add(new ExceptionHandler(ExceptionHandlerType.Catch)
+            {
+                TryStart = outerTryStart,
+                TryEnd = handlerStart,
+                HandlerStart = handlerStart,
+                HandlerEnd = afterTry,
+                CatchType = exceptionType,
+            });
+        }
+        else if (postfixPlans.Count > 0)
+        {
+            if (lastCanFallThrough)
+            {
+                body.Instructions.Add(Instruction.Create(OpCodes.Leave, afterTry));
+            }
+
+            body.Instructions.Add(afterTry);
+            AppendPostfixCalls(body.Instructions, postfixPlans, method, targetModule, resultLocal, stateLocal, null);
+            if (!isVoid)
+            {
+                body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, resultLocal!));
+            }
+
+            body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+        }
+
+        return returnPoints;
+    }
+
+    /// <summary>
+    /// Prefix block for the EH-aware epilogue path (no finalizers): a false bool prefix leaves for the
+    /// shared epilogue without running postfixes, because the epilogue runs them exactly once for both
+    /// the normal and the skipped path.
+    /// </summary>
+    private static List<Instruction> BuildPrefixBlockForEpilogue(
+        PatchInjectionPlan plan,
+        Instruction nextInstruction,
+        VariableDefinition? resultLocal,
+        VariableDefinition? stateLocal,
+        ModuleDefinition targetModule,
+        MethodDefinition targetMethod,
+        Instruction afterTry)
+    {
+        var block = new List<Instruction>();
+        foreach (var binding in plan.Bindings)
+        {
+            EmitLoad(block, binding, targetMethod, targetModule, resultLocal, stateLocal, null);
+        }
+
+        var patchReference = targetModule.ImportReference(plan.Resolved.ScannedPatch.Method);
+        block.Add(Instruction.Create(OpCodes.Call, patchReference));
+
+        if (plan.PrefixReturnsBool)
+        {
+            block.Add(Instruction.Create(OpCodes.Brtrue, nextInstruction));
+            block.Add(Instruction.Create(OpCodes.Leave, afterTry));
+        }
+
+        return block;
+    }
+
+    private static void AppendPostfixCalls(
+        ICollection<Instruction> block,
+        IReadOnlyList<PatchInjectionPlan> postfixPlans,
+        MethodDefinition method,
+        ModuleDefinition targetModule,
+        VariableDefinition? resultLocal,
+        VariableDefinition? stateLocal,
+        VariableDefinition? exceptionLocal)
+    {
+        foreach (PatchInjectionPlan plan in postfixPlans)
+        {
+            foreach (ParameterBinding binding in plan.Bindings)
+            {
+                EmitLoad(block, binding, method, targetModule, resultLocal, stateLocal, exceptionLocal);
+            }
+
+            MethodReference patchReference = targetModule.ImportReference(plan.Resolved.ScannedPatch.Method);
+            block.Add(Instruction.Create(OpCodes.Call, patchReference));
+        }
+    }
+
+    private static bool CanFallThrough(Instruction instruction) => instruction.OpCode.Code is not (
+        Code.Ret or Code.Throw or Code.Rethrow or Code.Br or Code.Br_S or Code.Leave or Code.Leave_S or
+        Code.Endfinally or Code.Endfilter or Code.Jmp);
+
+    /// <summary>
+    /// Redirects branch/switch operands that target the old first instruction to the first prefix
+    /// instruction, except branches that stay inside an original protected region (a <c>br</c> from inside
+    /// a try to the try start must keep targeting the try start; only <c>leave</c> may leave a region).
+    /// </summary>
+    private static void RedirectBranchesToFirstSafely(MethodBody body, Instruction oldFirst, Instruction newFirst)
+    {
+        if (ReferenceEquals(oldFirst, newFirst))
+        {
+            return;
+        }
+
+        var indexOf = new Dictionary<Instruction, int>(body.Instructions.Count);
+        for (int i = 0; i < body.Instructions.Count; i++)
+        {
+            indexOf[body.Instructions[i]] = i;
+        }
+
+        if (!indexOf.TryGetValue(oldFirst, out int firstOriginalIndex))
+        {
+            return;
+        }
+
+        bool IsProtected(Instruction instruction) =>
+            indexOf.TryGetValue(instruction, out int index) &&
+            body.ExceptionHandlers.Any(handler =>
+                IsInRange(handler.TryStart, handler.TryEnd, index, indexOf) ||
+                IsInRange(handler.HandlerStart, handler.HandlerEnd, index, indexOf) ||
+                (handler.HandlerType == ExceptionHandlerType.Filter && IsInRange(handler.FilterStart, handler.HandlerStart, index, indexOf)));
+
+        foreach (Instruction instruction in body.Instructions)
+        {
+            // Prefix blocks were inserted before the old first instruction and keep branching to it
+            // (jump to the original body); only branches in the original code are redirected.
+            if (!indexOf.TryGetValue(instruction, out int instructionIndex) || instructionIndex < firstOriginalIndex)
+            {
+                continue;
+            }
+
+            bool isLeave = instruction.OpCode.Code is Code.Leave or Code.Leave_S;
+            if (instruction.Operand is Instruction target && ReferenceEquals(target, oldFirst))
+            {
+                if (isLeave || !IsProtected(instruction))
+                {
+                    instruction.Operand = newFirst;
+                }
+            }
+            else if (instruction.Operand is Instruction[] targets)
+            {
+                for (int i = 0; i < targets.Length; i++)
+                {
+                    if (ReferenceEquals(targets[i], oldFirst) && (isLeave || !IsProtected(instruction)))
+                    {
+                        targets[i] = newFirst;
+                    }
+                }
+            }
+        }
     }
 
     private static int EmitWithoutFinalizers(

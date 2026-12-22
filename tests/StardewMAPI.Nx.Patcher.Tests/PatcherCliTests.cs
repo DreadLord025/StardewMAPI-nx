@@ -39,9 +39,9 @@ public sealed class PatcherCliTests
             Assert.That(File.Exists(reportJson), Is.True);
             var report = PatcherJson.Deserialize<PatchApplicationReport>(File.ReadAllText(reportJson));
             Assert.That(report, Is.Not.Null);
-            Assert.That(report!.AppliedCount, Is.EqualTo(36));
+            Assert.That(report!.AppliedCount, Is.EqualTo(37));
             Assert.That(report.SkippedCount, Is.EqualTo(3));
-            Assert.That(report.UnsupportedCount, Is.EqualTo(7));
+            Assert.That(report.UnsupportedCount, Is.EqualTo(6));
             Assert.That(File.Exists(Path.Combine(outputDirectory, "FixtureTarget.dll")), Is.True);
         }
         finally

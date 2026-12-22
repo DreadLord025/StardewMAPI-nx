@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <!--
+      This worker intentionally targets net8.0: Lib.Harmony 2.3.3 builds its instruction list through
+      MonoMod's CecilILGenerator, which creates System.Reflection.Emit.LocalBuilder instances via
+      ConstructorInfo.Invoke. LocalBuilder is abstract on .NET 9+ (verified on .NET 11: "Cannot create an
+      instance of System.Reflection.Emit.LocalBuilder because it is an abstract class"), so the worker
+      must run on the .NET 8 runtime (RollForward=LatestPatch prevents silently rolling onto 9+).
+    -->
+    <TargetFramework>net8.0</TargetFramework>
+    <RollForward>LatestPatch</RollForward>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <AssemblyName>StardewMAPI.Nx.TranspilerHost</AssemblyName>
+    <RootNamespace>StardewMAPI.Nx.TranspilerHost</RootNamespace>
+    <IsPackable>false</IsPackable>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Real Harmony 2.3.3 (MIT, Copyright (c) 2017 Andreas Pardeike). Runs only on the builder host;
+         no Harmony code is redistributed inside the NRO. -->
+    <PackageReference Include="Lib.Harmony" Version="2.3.3" />
+  </ItemGroup>
+
+</Project>

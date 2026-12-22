@@ -56,9 +56,9 @@ public sealed class PatchApplierTests
         var report = fixture.Report;
 
         Assert.That(report.Errors, Is.Empty);
-        Assert.That(report.AppliedCount, Is.EqualTo(36));
+        Assert.That(report.AppliedCount, Is.EqualTo(37));
         Assert.That(report.SkippedCount, Is.EqualTo(3));
-        Assert.That(report.UnsupportedCount, Is.EqualTo(7));
+        Assert.That(report.UnsupportedCount, Is.EqualTo(6));
         Assert.That(report.DynamicCalls, Has.Count.EqualTo(3));
         Assert.That(report.TargetAssembliesWritten, Is.EqualTo(new[] { Path.GetFullPath(fixture.OutputAssemblyPath) }));
         Assert.That(File.Exists(fixture.OutputAssemblyPath), Is.True);
@@ -102,6 +102,7 @@ public sealed class PatchApplierTests
             "FixtureMod.FinalizerChainHighPriority",
             "FixtureMod.FinalizerChainLowPriority",
             "FixtureMod.FinalizerOnBranchPatch",
+            "FixtureMod.EhTargetFinalizer",
         }));
 
         var addPrefix = report.Applied.Single(e => e.Patch.SourceType == "FixtureMod.AddPrefixPatch");
@@ -132,7 +133,8 @@ public sealed class PatchApplierTests
         Assert.That(unsupported["FixtureMod.ExceptionInPrefix"], Does.Contain("__exception"));
         Assert.That(unsupported["FixtureMod.ExceptionInPrefix"], Does.Contain("finalizer").IgnoreCase);
         Assert.That(unsupported["FixtureMod.InvalidFinalizerReturn"], Does.Contain("finalizer return type"));
-        Assert.That(unsupported["FixtureMod.EhTargetFinalizer"], Does.Contain("exception handlers").IgnoreCase);
+        // EH targets are applied by the EH-aware injector (no longer reported unsupported).
+        Assert.That(report.Applied.Any(e => e.Patch.SourceType == "FixtureMod.EhTargetFinalizer"), Is.True);
 
         // Finalizers and __state patches are now applied; the incompatible postfix does not block its prefix.
         var finalizerEntry = report.Applied.Single(e => e.Patch.SourceType == "FixtureMod.FinalizerReplacePatch");
@@ -291,12 +293,20 @@ public sealed class PatchApplierTests
         Assert.That(finalizerThrow.Body.Instructions.Any(i => i.OpCode.Code == Code.Throw), Is.True);
         Assert.That(finalizerThrow.Body.Instructions.Any(i => i.OpCode.Code is Code.Leave or Code.Leave_S), Is.True);
 
-        // Untouched target and unsupported (existing EH) target keep their original IL.
+        // Untouched target keeps its original IL.
         using var original = AssemblyDefinition.ReadAssembly(TestPaths.FixtureTargetAssembly);
         Assert.That(DescribeInstructions(GetMethod(module, "FixtureTarget.Calculator", "Untouched", 2)),
             Is.EqualTo(DescribeInstructions(GetMethod(original.MainModule, "FixtureTarget.Calculator", "Untouched", 2))));
-        Assert.That(DescribeInstructions(GetMethod(module, "FixtureTarget.Probe", "EhTarget", 1)),
-            Is.EqualTo(DescribeInstructions(GetMethod(original.MainModule, "FixtureTarget.Probe", "EhTarget", 1))));
+
+        // Probe.EhTarget (existing try/catch): applied by the EH-aware injector. The original
+        // InvalidOperationException catch stays, the body is nested in the outer finalizer try/catch, and
+        // the original ret is rewritten in place to capture the result and leave the outer try.
+        var ehTarget = GetMethod(module, "FixtureTarget.Probe", "EhTarget", 1);
+        Assert.That(CallIndices(ehTarget, "FixtureMod.EhTargetFinalizer", "Finalizer"), Has.Count.EqualTo(1));
+        Assert.That(ehTarget.Body.HasExceptionHandlers, Is.True);
+        Assert.That(ehTarget.Body.ExceptionHandlers.Any(h => h.HandlerType == ExceptionHandlerType.Catch && h.CatchType?.FullName == "System.InvalidOperationException"), Is.True);
+        Assert.That(ehTarget.Body.ExceptionHandlers.Any(h => h.HandlerType == ExceptionHandlerType.Catch && h.CatchType?.FullName == "System.Exception"), Is.True);
+        Assert.That(ehTarget.Body.Instructions.Any(i => i.OpCode.Code is Code.Leave or Code.Leave_S), Is.True);
     }
 
     [Test]
@@ -417,9 +427,10 @@ public sealed class PatchApplierTests
             Assert.That(branchFinalized.Invoke(probe, [-5]), Is.EqualTo(99));
             Assert.That(branchFinalized.Invoke(probe, [3]), Is.EqualTo(106));
 
-            // Unsupported target with existing exception handlers stays untouched.
+            // EH target (existing try/catch) patched by the EH-aware finalizer wrapper still runs correctly.
             var ehTarget = probeType.GetMethod("EhTarget", [typeof(int)])!;
             Assert.That(ehTarget.Invoke(probe, [4]), Is.EqualTo(5));
+            Assert.That(ehTarget.Invoke(probe, [-1]), Is.EqualTo(0));
         }
         finally
         {
@@ -465,9 +476,9 @@ public sealed class PatchApplierTests
 
         var roundTripped = PatcherJson.Deserialize<PatchApplicationReport>(json);
         Assert.That(roundTripped, Is.Not.Null);
-        Assert.That(roundTripped!.AppliedCount, Is.EqualTo(36));
+        Assert.That(roundTripped!.AppliedCount, Is.EqualTo(37));
         Assert.That(roundTripped.SkippedCount, Is.EqualTo(3));
-        Assert.That(roundTripped.UnsupportedCount, Is.EqualTo(7));
+        Assert.That(roundTripped.UnsupportedCount, Is.EqualTo(6));
         Assert.That(roundTripped.DynamicCalls, Has.Count.EqualTo(3));
         Assert.That(roundTripped.Applied.Any(e => e.Patch.PatchKind == PatchKind.Prefix), Is.True);
     }
