@@ -91,8 +91,6 @@ public sealed class NspTests
             "0100ABCDEF120000",
             "--title",
             "CLI NSP",
-            "--author",
-            "Test Author",
             "--version",
             "3.4.5-test",
             "--key-generation",
@@ -116,7 +114,7 @@ public sealed class NspTests
         Assert.Equal(linkDir, ArgAfter(invocation.Arguments, "--link-dir"));
         Assert.Equal("0100abcdef120000", ArgAfter(invocation.Arguments, "--title-id"));
         Assert.Equal("CLI NSP", ArgAfter(invocation.Arguments, "--title"));
-        Assert.Equal("Test Author", ArgAfter(invocation.Arguments, "--author"));
+        Assert.Equal("DreadLord025", ArgAfter(invocation.Arguments, "--author"));
         Assert.Equal("3", ArgAfter(invocation.Arguments, "--key-generation"));
         Assert.Equal(hacbrewpack, ArgAfter(invocation.Arguments, "--hacbrewpack"));
         Assert.Equal(hactool, ArgAfter(invocation.Arguments, "--hactool"));
@@ -252,6 +250,32 @@ public sealed class NspTests
     }
 
     [Fact]
+    public async Task Nsp_Command_DefaultsAuthorDreadLord025AndVersion100()
+    {
+        using var h = CreateHarness();
+
+        var result = await CliRunner.RunAsync(BaseArgs(
+            h,
+            "--keys",
+            h.Keys,
+            "--icon",
+            h.Icon,
+            "--no-content",
+            "--dry-run",
+            "--json",
+            "-"));
+
+        Assert.True(result.ExitCode == 0, result.Output);
+        using var document = result.ParseJson();
+        var root = document.RootElement;
+        var command = root.GetProperty("Command").EnumerateArray().Select(static argument => argument.GetString()!).ToArray();
+        Assert.Equal("1.00", ArgAfter(command, "--version"));
+        Assert.Equal("DreadLord025", ArgAfter(command, "--author"));
+        Assert.Equal("1.00", root.GetProperty("PackageVersion").GetString());
+        Assert.Equal("DreadLord025", root.GetProperty("Author").GetString());
+    }
+
+    [Fact]
     public async Task Nsp_Command_DockerDryRun_PlansMountsAndContainerArgs()
     {
         using var h = CreateHarness();
@@ -363,44 +387,17 @@ public sealed class NspTests
     }
 
     [Fact]
-    public async Task Nsp_Command_Zip_CreatesArchiveAndReportsArtifacts()
+    public async Task Nsp_Command_RejectsRemovedZipAndAuthorOptions()
     {
         using var h = CreateHarness();
 
-        var result = await CliRunner.RunAsync(BaseArgs(
-            h,
-            "--keys",
-            h.Keys,
-            "--icon",
-            h.Icon,
-            "--no-content",
-            "--zip",
-            "--version",
-            "3.4.5-test",
-            "--json",
-            "-"));
-
-        Assert.True(result.ExitCode == 0, result.Output);
-        var nspPath = Path.Combine(h.OutputDir, "StardewMAPI-nx-3.4.5-test.nsp");
-        var zipPath = Path.Combine(h.OutputDir, "StardewMAPI-nx-3.4.5-test-nsp.zip");
-        Assert.True(File.Exists(zipPath));
-        using (var archive = ZipFile.OpenRead(zipPath))
+        foreach (var removed in new[] { new[] { "--zip" }, new[] { "--author", "Me" } })
         {
-            var names = archive.Entries.Select(static entry => entry.FullName).OrderBy(static name => name, StringComparer.Ordinal).ToArray();
-            Assert.Equal(["StardewMAPI-nx-3.4.5-test.nsp", "nsp-manifest.json"], names);
-            using var entryStream = archive.GetEntry("StardewMAPI-nx-3.4.5-test.nsp")!.Open();
-            using var copy = new MemoryStream();
-            entryStream.CopyTo(copy);
-            Assert.Equal(File.ReadAllBytes(nspPath), copy.ToArray());
+            var result = await CliRunner.RunAsync(["nsp", .. BaseArgs(h)[1..], "--keys", h.Keys, "--icon", h.Icon, "--no-content", .. removed]);
+            Assert.Equal(2, result.ExitCode);
+            Assert.Contains("Unknown option", result.StdErr);
+            Assert.Empty(h.Scripts.ReadLog());
         }
-
-        var zipBytes = File.ReadAllBytes(zipPath);
-        using var document = result.ParseJson();
-        var artifacts = document.RootElement.GetProperty("Artifacts").EnumerateArray().ToArray();
-        var zipArtifact = artifacts.Single(static artifact => artifact.GetProperty("Name").GetString() == "nsp-zip");
-        Assert.Equal(Path.GetFullPath(zipPath), zipArtifact.GetProperty("Path").GetString());
-        Assert.Equal(zipBytes.Length, zipArtifact.GetProperty("Bytes").GetInt64());
-        Assert.Equal(Sha256Hex(zipBytes), zipArtifact.GetProperty("Sha256").GetString());
     }
 
     [Fact]
@@ -676,14 +673,12 @@ public sealed class NspTests
             "--no-mod-data",
             "--title-id", "0100535444570000",
             "--title", "My Title",
-            "--author", "Me",
             "--icon", "icon.jpg",
             "--key-generation", "2",
             "--link-dir", "link",
             "--user-content", "u1",
             "--user-content", "u2",
             "--version", "1.2.3",
-            "--zip",
             "--dry-run",
             "--json", "-",
         ]);
@@ -699,13 +694,11 @@ public sealed class NspTests
         Assert.True(options.NoModData);
         Assert.Equal("0100535444570000", options.TitleId);
         Assert.Equal("My Title", options.Title);
-        Assert.Equal("Me", options.Author);
         Assert.Equal("icon.jpg", options.IconPath);
         Assert.Equal("2", options.KeyGeneration);
         Assert.Equal("link", options.LinkDir);
         Assert.Equal(["u1", "u2"], options.UserContentDirs.ToArray());
         Assert.Equal("1.2.3", options.Version);
-        Assert.True(options.Zip);
         Assert.True(options.DryRun);
         Assert.True(options.Json);
         Assert.Null(options.JsonOutputPath);
@@ -724,8 +717,7 @@ public sealed class NspTests
             "--nsp",
             "--keys", "prod.keys",
             "--no-content",
-            "--from-stage", "nsp",
-            "--skip", "package,nsp",
+            "--full-aot-inputs",
         ]);
 
         Assert.True(result.IsSuccess, result.Error);
@@ -733,9 +725,7 @@ public sealed class NspTests
         Assert.True(options.Nsp);
         Assert.Equal("prod.keys", options.KeysPath);
         Assert.True(options.NoContent);
-        Assert.Equal("nsp", options.FromStage);
-        Assert.Contains("nsp", options.SkipStages);
-        Assert.Contains("package", options.SkipStages);
+        Assert.True(options.FullAotInputs);
     }
 
     [Fact]
@@ -753,7 +743,9 @@ public sealed class NspTests
         Assert.Contains("--content-dir", nspHelp.StdOut);
         Assert.Contains("--no-content", nspHelp.StdOut);
         Assert.Contains("--title-id", nspHelp.StdOut);
-        Assert.Contains("--zip", nspHelp.StdOut);
+        Assert.Contains("DreadLord025", nspHelp.StdOut);
+        Assert.DoesNotContain("--zip", nspHelp.StdOut);
+        Assert.DoesNotContain("--author", nspHelp.StdOut);
         Assert.Contains("Exit codes", nspHelp.StdOut.Replace("exit codes", "Exit codes", StringComparison.Ordinal));
 
         var buildHelp = await CliRunner.RunAsync("build", "--help");
@@ -996,7 +988,6 @@ public sealed class NspTests
                 Version: "1.2.3",
                 OverlayDir: null,
                 AllowMissingOverlay: false,
-                Zip: false,
                 PatcherDll: null,
                 ContentRoot: "romfs:/Content"),
             [],
@@ -1015,7 +1006,6 @@ public sealed class NspTests
                 Version: "1.2.3",
                 OverlayDir: null,
                 AllowMissingOverlay: false,
-                Zip: false,
                 PatcherDll: null),
             [],
             (_, _, _) => { });

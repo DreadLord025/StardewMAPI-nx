@@ -12,7 +12,6 @@ internal sealed record StageScriptInputs(
     string Version,
     string? OverlayDir,
     bool AllowMissingOverlay,
-    bool Zip,
     string? PatcherDll,
     string? ContentRoot = null);
 
@@ -124,11 +123,6 @@ internal static class StageScripts
             foreach (var contribution in stageContributions)
             {
                 plannedActions.AddRange(SummarizeContribution(contribution));
-            }
-
-            if (definition.Name == "package" && !inputs.Zip)
-            {
-                notes.Add("Pass --zip to 'plan'/'build' to append --zip and create StardewMAPI-nx-<version>.zip.");
             }
 
             stages.Add(new BuildStageDto
@@ -360,11 +354,6 @@ internal static class StageScripts
                 arguments.Add(inputs.Workdir);
                 arguments.Add("--version");
                 arguments.Add(inputs.Version);
-                if (inputs.Zip)
-                {
-                    arguments.Add("--zip");
-                }
-
                 break;
         }
 

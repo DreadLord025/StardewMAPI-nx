@@ -220,72 +220,16 @@ internal static class BuildOrchestrator
         var monogameDll = ResolveMonogameDll(options, repoRoot);
         var contentReaders = new ContentReadersPlan("skipped", null, null, [], null);
 
-        var nspRequested = options.Nsp || string.Equals(options.FromStage, "nsp", StringComparison.OrdinalIgnoreCase);
+        var nspRequested = options.Nsp;
         string[] stageNames = nspRequested ? [.. StageNames, "nsp"] : StageNames;
-        var fromIndex = options.FromStage is null ? -1 : Array.IndexOf(stageNames, options.FromStage);
-        var skipSet = new HashSet<string>(options.SkipStages, StringComparer.OrdinalIgnoreCase);
 
         var tools = ResolveTools(options, repoRoot);
         var smapi = ResolveSmapi(options, repoRoot);
 
         var stages = new List<OrchestratedStage>(stageNames.Length);
-        string? prepareSkip = null;
-        string? patchSkip = null;
-        string? bakeSkip = null;
-        string? aotSkip = null;
-        string? linkSkip = null;
-        string? packageSkip = null;
-        string? nspSkip = null;
-
         var preparePresent = File.Exists(Path.Combine(layout.PrepareDir, "prepare.json"));
-        for (var index = 0; index < stageNames.Length; index++)
-        {
-            var name = stageNames[index];
-            string? skip = null;
-            if (fromIndex >= 0 && index < fromIndex)
-            {
-                skip = $"skipped by --from-stage {options.FromStage}";
-            }
-            else if (skipSet.Contains(name))
-            {
-                skip = "skipped by --skip";
-            }
-            else
-            {
-                skip = name switch
-                {
-                    "prepare" when preparePresent && !options.Fresh => "prepare stage already present (use --fresh to rerun)",
-                    "bake" when !modsPresent => "no mods supplied",
-                    "bake" when options.NoBake => "disabled by --no-bake",
-                    _ => null,
-                };
-            }
-
-            switch (name)
-            {
-                case "prepare":
-                    prepareSkip = skip;
-                    break;
-                case "patch":
-                    patchSkip = skip;
-                    break;
-                case "bake":
-                    bakeSkip = skip;
-                    break;
-                case "aot":
-                    aotSkip = skip;
-                    break;
-                case "link":
-                    linkSkip = skip;
-                    break;
-                case "package":
-                    packageSkip = skip;
-                    break;
-                case "nsp":
-                    nspSkip = skip;
-                    break;
-            }
-        }
+        var prepareSkip = preparePresent && !options.Fresh ? "prepare stage already present (use --fresh to rerun)" : null;
+        var bakeSkip = !modsPresent ? "no mods supplied" : options.NoBake ? "disabled by --no-bake" : null;
 
         var planErrors = new List<BuildError>();
         var warnings = new List<string>();
@@ -294,11 +238,7 @@ internal static class BuildOrchestrator
 
         // ContentReaders: explicit DLL, generated via the ContentReaders CLI, or disabled.
         var explicitContentReaders = ResolveOptionalFile(options.ContentReadersDll, "STARDEWMAPI_NX_CONTENT_READERS");
-        if (patchSkip is not null)
-        {
-            contentReaders = new ContentReadersPlan("skipped", null, "patch stage skipped", [], null);
-        }
-        else if (options.NoContentReaders)
+        if (options.NoContentReaders)
         {
             contentReaders = new ContentReadersPlan("skipped", null, "disabled by --no-content-readers", [], null);
         }
@@ -361,10 +301,6 @@ internal static class BuildOrchestrator
         {
             saveSerialization = new SaveSerializationPlan("skipped", null, "not requested (pass --json-saves)", [], null);
         }
-        else if (patchSkip is not null)
-        {
-            saveSerialization = new SaveSerializationPlan("skipped", null, "patch stage skipped", [], null);
-        }
         else if (explicitSaveSerialization is not null)
         {
             if (validate && !File.Exists(explicitSaveSerialization))
@@ -424,7 +360,7 @@ internal static class BuildOrchestrator
         {
             AddError(
                 "GAME_DIR_REQUIRED",
-                "build requires --game-dir <dir> (or --game/--path) to run scripts/stage_prepare.sh; pass --from-stage <stage> or --skip prepare to resume from an existing workdir.",
+                "build requires --game-dir <dir> (or --game/--path) to run scripts/stage_prepare.sh when the workdir has no prepare.json yet.",
                 1);
         }
 
@@ -474,7 +410,7 @@ internal static class BuildOrchestrator
             patchArgs.AddRange(["--content-root", contentRoot]);
         }
 
-        if (patchSkip is null && validate)
+        if (validate)
         {
             RequirePatchTools(tools, AddError);
         }
@@ -561,7 +497,7 @@ internal static class BuildOrchestrator
             bakeArgs.Add("--build-harmony");
         }
 
-        if (bakeUsed)
+        if (bakeUsed && !options.FullAotInputs)
         {
             bakeArgs.Add("--minimal-aot-inputs");
         }
@@ -597,11 +533,6 @@ internal static class BuildOrchestrator
             aotArgs.Add("--aot-dedup");
         }
 
-        if (aotSkip is not null && string.Equals(options.AotMode, "optimized", StringComparison.Ordinal))
-        {
-            warnings.Add($"[AOT_MODE_IGNORED] --aot-mode optimized has no effect because the aot stage is skipped ({aotSkip}).");
-        }
-
         var linkArgs = new List<string> { "--workdir", layout.Workdir, "--version", version };
         var packageArgs = new List<string>
         {
@@ -614,10 +545,6 @@ internal static class BuildOrchestrator
             "--version",
             version,
         };
-        if (plan.Zip)
-        {
-            packageArgs.Add("--zip");
-        }
 
         if (bakeUsed)
         {
@@ -646,16 +573,15 @@ internal static class BuildOrchestrator
                 repoRoot,
                 Path.Combine(layout.PrepareDir, "game", "Content"),
                 ShouldUseDocker(options, "nsp", repoRoot, scriptsDir),
-                validate && nspSkip is null,
+                validate,
                 AddError,
-                nspSkip is null ? warnings.Add : null,
+                warnings.Add,
                 contentWillBePrepared: prepareSkip is null);
         }
 
         // Content-root verification: NSP builds embed Content at romfs:/Content and need the
         // GamePatcher nsp-content-root pass (patch.json contentRoot.mode == "romfs").
-        string? plannedPatchContentRootMode = null;
-        if (nspRequested && nspSkip is null && nspBuild is { NoContent: false })
+        if (nspRequested && nspBuild is { NoContent: false })
         {
             if (contentRoot is null)
             {
@@ -667,16 +593,6 @@ internal static class BuildOrchestrator
                 warnings.Add(
                     $"[NSP_CONTENT_ROOT_CUSTOM] --content-root '{contentRoot}' is not under romfs:; stage_patch.sh records contentRoot.mode 'custom' and stage_nsp.sh expects 'romfs' when Content is embedded at romfs:/Content.");
             }
-
-            if (patchSkip is not null)
-            {
-                var patchCheck = NspSupport.CheckPatchContentRoot(layout.PatchDir);
-                plannedPatchContentRootMode = patchCheck.Info.Mode;
-                if (patchCheck.Code is not null)
-                {
-                    warnings.Add($"[{patchCheck.Code}] {patchCheck.Message}");
-                }
-            }
         }
 
         foreach (var name in stageNames)
@@ -687,12 +603,7 @@ internal static class BuildOrchestrator
             var skip = name switch
             {
                 "prepare" => prepareSkip,
-                "patch" => patchSkip,
                 "bake" => bakeSkip,
-                "aot" => aotSkip,
-                "link" => linkSkip,
-                "package" => packageSkip,
-                "nsp" => nspSkip,
                 _ => null,
             };
 
@@ -801,7 +712,6 @@ internal static class BuildOrchestrator
             NspNoContent = nspBuild?.NoContent ?? false,
             ContentRoot = contentRoot,
             AotMode = options.AotMode,
-            PatchContentRootMode = plannedPatchContentRootMode,
         };
         result.Stages.AddRange(stages);
         result.Errors.AddRange(planErrors);
@@ -1081,18 +991,6 @@ internal static class BuildOrchestrator
                 extraErrors.Add($"[NSP_NOT_PRODUCED] {message}");
                 ui.Error(message);
                 exitCodeResult = 1;
-            }
-            else if (options.Zip)
-            {
-                var manifestPath = Path.Combine(outputDir, "nsp-manifest.json");
-                var zip = NspSupport.CreateNspZip(nspPath, manifestPath, state.Version, outputDir);
-                if (zip.Error is not null)
-                {
-                    var message = $"NSP zip creation failed: {zip.Error}";
-                    extraErrors.Add($"[NSP_ZIP_FAILED] {message}");
-                    ui.Error(message);
-                    exitCodeResult = 1;
-                }
             }
         }
 
@@ -1666,7 +1564,6 @@ internal static class BuildOrchestrator
             var nspStage = filledStages.FirstOrDefault(static stage => stage.Name == "nsp");
             var nspArtifact = artifacts.FirstOrDefault(static artifact => artifact.Name == "nsp");
             var nspManifestArtifact = artifacts.FirstOrDefault(static artifact => artifact.Name == "nsp-manifest");
-            var nspZipArtifact = artifacts.FirstOrDefault(static artifact => artifact.Name == "nsp-zip");
             nsp = new BuildNspDto
             {
                 Requested = true,
@@ -1679,9 +1576,6 @@ internal static class BuildOrchestrator
                 Bytes = nspArtifact?.Bytes,
                 Sha256 = nspArtifact?.Sha256,
                 ManifestPath = nspManifestArtifact?.Path,
-                ZipPath = nspZipArtifact?.Path,
-                ZipBytes = nspZipArtifact?.Bytes,
-                ZipSha256 = nspZipArtifact?.Sha256,
             };
         }
 
@@ -1736,8 +1630,6 @@ internal static class BuildOrchestrator
         var safeVersion = NspSupport.SafeVersion(state.Version);
         candidates.Add(("nsp", Path.Combine(outputDir, $"StardewMAPI-nx-{safeVersion}.nsp")));
         candidates.Add(("nsp-manifest", Path.Combine(outputDir, "nsp-manifest.json")));
-        candidates.Add(("nsp-zip", Path.Combine(outputDir, $"StardewMAPI-nx-{safeVersion}-nsp.zip")));
-        candidates.Add(("zip", Path.Combine(outputDir, $"StardewMAPI-nx-{safeVersion}.zip")));
 
         var artifacts = new List<BuildArtifactDto>();
         foreach (var (name, path) in candidates)

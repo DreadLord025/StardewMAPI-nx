@@ -1,5 +1,4 @@
-﻿using System.IO.Compression;
-using System.Security.Cryptography;
+﻿using System.Security.Cryptography;
 using System.Text.Json;
 using Xunit;
 
@@ -89,7 +88,7 @@ public sealed class BuildOrchestrationTests
     {
         using var h = CreateHarness(withMods: true);
 
-        var result = await CliRunner.RunAsync(BuildArgs(h, "--version", "1.2.3-test", "--zip"));
+        var result = await CliRunner.RunAsync(BuildArgs(h, "--version", "1.2.3-test"));
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(["prepare", "patch", "bake", "aot", "link", "package"], h.Scripts.RunOrder.ToArray());
@@ -130,7 +129,7 @@ public sealed class BuildOrchestrationTests
         Assert.Equal(h.OutputDir, ArgAfter(package.Arguments, "--out-dir"));
         Assert.Equal(Path.Combine(h.Workdir, "build", "bake"), ArgAfter(package.Arguments, "--bake-dir"));
         Assert.Equal(Path.Combine(h.Workdir, "build", "prepare", "mods"), ArgAfter(package.Arguments, "--mods-dir"));
-        Assert.Contains("--zip", package.Arguments);
+        Assert.DoesNotContain("--zip", package.Arguments);
 
         Assert.True(File.Exists(Path.Combine(h.OutputDir, "build-plan.json")));
         var manifestPath = Path.Combine(h.OutputDir, "build-manifest.json");
@@ -213,7 +212,7 @@ public sealed class BuildOrchestrationTests
     }
 
     [Fact]
-    public async Task Build_DryRun_WithOptimizedAot_PlansLlvmAndDedupInAotCommand_AndWarnsWhenAotSkipped()
+    public async Task Build_DryRun_WithOptimizedAot_PlansLlvmAndDedupInAotCommand()
     {
         using var h = CreateHarness(withMods: false);
 
@@ -229,21 +228,14 @@ public sealed class BuildOrchestrationTests
         Assert.Equal("optimized", root.GetProperty("Manifest").GetProperty("AotMode").GetString());
         Assert.Equal("optimized", root.GetProperty("Plan").GetProperty("AotMode").GetString());
 
-        var skipped = await CliRunner.RunAsync(BuildArgs(h, "--dry-run", "--aot-mode", "optimized", "--from-stage", "link", "--json", "-"));
-        Assert.True(skipped.ExitCode == 0, skipped.Output);
-        using var skippedDocument = skipped.ParseJson();
-        var warnings = skippedDocument.RootElement.GetProperty("Manifest").GetProperty("Warnings").EnumerateArray()
-            .Select(static element => element.GetString()!).ToArray();
-        Assert.Contains(warnings, static warning => warning.Contains("AOT_MODE_IGNORED", StringComparison.Ordinal));
-
         var plan = await CliRunner.RunAsync("plan", "--aot-mode", "optimized", "--json", "-");
         Assert.Equal(0, plan.ExitCode);
         using var planDocument = plan.ParseJson();
         Assert.Equal("optimized", planDocument.RootElement.GetProperty("AotMode").GetString());
 
-        var human = await CliRunner.RunAsync("build", "--aot-mode", "optimized", "--from-stage", "link", "--no-docker", "--dry-run");
+        var human = await CliRunner.RunAsync("build", "--aot-mode", "optimized", "--no-docker", "--dry-run");
         Assert.Contains("optimized (LLVM AOT + generic-instance dedup)", human.StdOut);
-        Assert.Contains("AOT_MODE_IGNORED", human.StdOut);
+        Assert.DoesNotContain("AOT_MODE_IGNORED", human.StdOut);
     }
 
     [Fact]
@@ -281,6 +273,7 @@ public sealed class BuildOrchestrationTests
 
         using var document = ReadManifest(h);
         var manifest = document.RootElement;
+        Assert.Equal("1.00", manifest.GetProperty("Version").GetString());
         Assert.False(manifest.GetProperty("ModsPresent").GetBoolean());
         Assert.False(manifest.GetProperty("Bake").GetBoolean());
         var bakeStage = manifest.GetProperty("Stages").EnumerateArray()
@@ -655,9 +648,7 @@ public sealed class BuildOrchestrationTests
             "--scripts-dir",
             h.Scripts.Directory,
             "--no-docker",
-            "--no-content-readers",
-            "--skip",
-            "patch,aot,link,package");
+            "--no-content-readers");
 
         Assert.Equal(1, result.ExitCode);
         Assert.Empty(h.Scripts.ReadLog());
@@ -700,61 +691,29 @@ public sealed class BuildOrchestrationTests
     }
 
     [Fact]
-    public async Task Build_FromStageAndSkip_RunsOnlySelectedStages()
-    {
-        using var h = CreateHarness(withMods: false);
-
-        var result = await CliRunner.RunAsync(
-            "build",
-            "--workdir",
-            h.Workdir,
-            "--output",
-            h.OutputDir,
-            "--scripts-dir",
-            h.Scripts.Directory,
-            "--no-docker",
-            "--no-content-readers",
-            "--from-stage",
-            "link",
-            "--skip",
-            "package");
-
-        Assert.Equal(0, result.ExitCode);
-        Assert.Equal(["link"], h.Scripts.RunOrder.ToArray());
-        using var document = ReadManifest(h);
-        var stages = document.RootElement.GetProperty("Stages").EnumerateArray().ToArray();
-        foreach (var name in new[] { "prepare", "patch", "bake", "aot" })
-        {
-            var stage = stages.Single(candidate => candidate.GetProperty("Name").GetString() == name);
-            Assert.Equal("skipped", stage.GetProperty("Status").GetString());
-            Assert.Contains("--from-stage link", stage.GetProperty("SkipReason").GetString());
-        }
-
-        var package = stages.Single(static stage => stage.GetProperty("Name").GetString() == "package");
-        Assert.Equal("skipped", package.GetProperty("Status").GetString());
-        Assert.Equal("skipped by --skip", package.GetProperty("SkipReason").GetString());
-        var link = stages.Single(static stage => stage.GetProperty("Name").GetString() == "link");
-        Assert.Equal("completed", link.GetProperty("Status").GetString());
-    }
-
-    [Fact]
-    public async Task Build_FromStageAotWithMods_IncludesExtrasAndBakedDefaultAssembly()
+    public async Task Build_FullAotInputs_OmitsMinimalFlagAndRejectsConflictingAotInputOptions()
     {
         using var h = CreateHarness(withMods: true);
 
-        var result = await CliRunner.RunAsync(BuildArgs(h, "--from-stage", "aot"));
+        var result = await CliRunner.RunAsync(BuildArgs(h, "--full-aot-inputs"));
 
-        Assert.Equal(0, result.ExitCode);
-        Assert.Equal(["aot", "link", "package"], h.Scripts.RunOrder.ToArray());
+        Assert.True(result.ExitCode == 0, result.Output);
+        Assert.Equal(["prepare", "patch", "bake", "aot", "link", "package"], h.Scripts.RunOrder.ToArray());
+        var bake = h.Scripts.Find("bake")!;
+        Assert.DoesNotContain("--minimal-aot-inputs", bake.Arguments);
         var aot = h.Scripts.Find("aot")!;
-        Assert.Equal(Path.Combine(h.Workdir, "build", "patch", "game", "managed"), ArgAfter(aot.Arguments, "--game-dir"));
         Assert.Equal(Path.Combine(h.Workdir, "build", "bake", "aot-inputs"), ArgAfter(aot.Arguments, "--extra-assemblies-dir"));
-        Assert.Equal(h.GamePatcherDll, ArgAfter(aot.Arguments, "--gamepatcher-dll"));
         Assert.Contains("--extra-library-trim", aot.Arguments);
         Assert.Equal("/BakedMods.dll", h.Scripts.Find("link")!.DefaultAssembly);
-        var package = h.Scripts.Find("package")!.Arguments;
-        Assert.Equal(Path.Combine(h.Workdir, "build", "bake"), ArgAfter(package, "--bake-dir"));
-        Assert.Equal(Path.Combine(h.Workdir, "build", "prepare", "mods"), ArgAfter(package, "--mods-dir"));
+
+        var conflict = await CliRunner.RunAsync("build", "--full-aot-inputs", "--minimal-aot-inputs");
+        Assert.Equal(2, conflict.ExitCode);
+        Assert.Contains("mutually exclusive", conflict.StdErr);
+
+        using var minimal = CreateHarness(withMods: true);
+        var minimalResult = await CliRunner.RunAsync(BuildArgs(minimal, "--minimal-aot-inputs"));
+        Assert.True(minimalResult.ExitCode == 0, minimalResult.Output);
+        Assert.Contains("--minimal-aot-inputs", minimal.Scripts.Find("bake")!.Arguments);
     }
 
     [Fact]
@@ -785,19 +744,24 @@ public sealed class BuildOrchestrationTests
     }
 
     [Fact]
-    public async Task Build_InvalidFromStageAndDockerFlags_ReturnExit2()
+    public async Task Build_RemovedOptionsAndConflictingDockerFlags_ReturnExit2()
     {
-        var invalidFromStage = await CliRunner.RunAsync("build", "--from-stage", "bogus");
-        Assert.Equal(2, invalidFromStage.ExitCode);
-        Assert.Contains("Invalid --from-stage", invalidFromStage.StdErr);
+        foreach (var removed in new[]
+        {
+            new[] { "--from-stage", "link" },
+            new[] { "--skip", "package" },
+            new[] { "--zip" },
+            new[] { "--author", "Someone" },
+        })
+        {
+            var result = await CliRunner.RunAsync(["build", .. removed]);
+            Assert.Equal(2, result.ExitCode);
+            Assert.Contains("Unknown option", result.StdErr);
+        }
 
         var conflictingDocker = await CliRunner.RunAsync("build", "--docker", "--no-docker");
         Assert.Equal(2, conflictingDocker.ExitCode);
         Assert.Contains("mutually exclusive", conflictingDocker.StdErr);
-
-        var invalidSkip = await CliRunner.RunAsync("build", "--skip", "prepare,nope");
-        Assert.Equal(2, invalidSkip.ExitCode);
-        Assert.Contains("Invalid --skip", invalidSkip.StdErr);
     }
 
     [Fact]
@@ -921,8 +885,6 @@ public sealed class BuildOrchestrationTests
             "010012341234ABCD",
             "--title",
             "My NSP",
-            "--author",
-            "Test Author",
             "--key-generation",
             "2",
             "--version",
@@ -940,7 +902,7 @@ public sealed class BuildOrchestrationTests
         Assert.Equal(nsp.ContentDir, ArgAfter(nspInvocation.Arguments, "--content-dir"));
         Assert.Equal("010012341234abcd", ArgAfter(nspInvocation.Arguments, "--title-id"));
         Assert.Equal("My NSP", ArgAfter(nspInvocation.Arguments, "--title"));
-        Assert.Equal("Test Author", ArgAfter(nspInvocation.Arguments, "--author"));
+        Assert.Equal("DreadLord025", ArgAfter(nspInvocation.Arguments, "--author"));
         Assert.Equal("2", ArgAfter(nspInvocation.Arguments, "--key-generation"));
         Assert.DoesNotContain("--no-content", nspInvocation.Arguments);
 
@@ -965,11 +927,12 @@ public sealed class BuildOrchestrationTests
         Assert.Equal(nspBytes.Length, nspInfo.GetProperty("Bytes").GetInt64());
         Assert.Equal(Sha256Hex(nspBytes), nspInfo.GetProperty("Sha256").GetString());
         Assert.Equal(Path.GetFullPath(Path.Combine(h.OutputDir, "nsp-manifest.json")), nspInfo.GetProperty("ManifestPath").GetString());
-        Assert.Equal(JsonValueKind.Null, nspInfo.GetProperty("ZipPath").ValueKind);
 
         var artifacts = manifest.GetProperty("Artifacts").EnumerateArray().ToArray();
         Assert.Contains(artifacts, static artifact => artifact.GetProperty("Name").GetString() == "nsp");
         Assert.Contains(artifacts, static artifact => artifact.GetProperty("Name").GetString() == "nsp-manifest");
+        Assert.DoesNotContain(artifacts, static artifact => artifact.GetProperty("Name").GetString() == "nsp-zip");
+        Assert.Empty(Directory.GetFiles(h.OutputDir, "*.zip"));
     }
 
     [Fact]
@@ -1052,22 +1015,23 @@ public sealed class BuildOrchestrationTests
         var nspInfo = document.RootElement.GetProperty("Nsp");
         Assert.True(nspInfo.GetProperty("NoContent").GetBoolean());
         Assert.Equal("completed", nspInfo.GetProperty("Status").GetString());
-        Assert.True(File.Exists(Path.Combine(h.OutputDir, "StardewMAPI-nx-0.1.0.nsp")));
+        Assert.True(File.Exists(Path.Combine(h.OutputDir, "StardewMAPI-nx-1.00.nsp")));
     }
 
     [Fact]
-    public async Task Build_Nsp_FromStageNsp_UsesDefaultPreparedContent()
+    public async Task Build_Nsp_UsesDefaultPreparedContentWhenPrepareSkipped()
     {
         using var h = CreateHarness(withMods: false);
         var nsp = CreateNspInputs(h, withContent: false);
         var contentDir = h.Temp.CreateDirectory("work/build/prepare/game/Content");
         h.Temp.CreateFile("work/build/prepare/game/Content/ContentHashes.json", "{}");
+        h.Temp.CreateFile("work/build/prepare/prepare.json", "{\"version\":\"1.00\"}");
         h.Scripts.WriteStage("nsp", body: FakeStageScripts.NspBody());
 
-        var result = await CliRunner.RunAsync(BuildArgs(h, "--nsp", "--from-stage", "nsp", "--keys", nsp.Keys, "--icon", nsp.Icon));
+        var result = await CliRunner.RunAsync(BuildArgs(h, "--nsp", "--keys", nsp.Keys, "--icon", nsp.Icon));
 
         Assert.True(result.ExitCode == 0, result.Output);
-        Assert.Equal(["nsp"], h.Scripts.RunOrder.ToArray());
+        Assert.Equal(["patch", "aot", "link", "package", "nsp"], h.Scripts.RunOrder.ToArray());
         var nspInvocation = h.Scripts.Find("nsp")!;
         Assert.DoesNotContain("--content-dir", nspInvocation.Arguments);
         Assert.DoesNotContain("--no-content", nspInvocation.Arguments);
@@ -1125,8 +1089,9 @@ public sealed class BuildOrchestrationTests
     {
         using var h = CreateHarness(withMods: false);
         var nsp = CreateNspInputs(h, withContent: false);
+        h.Temp.CreateFile("work/build/prepare/prepare.json", "{\"version\":\"1.00\"}");
 
-        var missing = await CliRunner.RunAsync(BuildArgs(h, "--nsp", "--from-stage", "nsp", "--keys", nsp.Keys, "--icon", nsp.Icon));
+        var missing = await CliRunner.RunAsync(BuildArgs(h, "--nsp", "--keys", nsp.Keys, "--icon", nsp.Icon));
         Assert.Equal(1, missing.ExitCode);
         Assert.Empty(h.Scripts.ReadLog());
         using (var document = ReadManifest(h))
@@ -1136,7 +1101,7 @@ public sealed class BuildOrchestrationTests
         }
 
         h.Temp.CreateFile("work/build/prepare/game/Content/data.bin", "x");
-        var noHashes = await CliRunner.RunAsync(BuildArgs(h, "--nsp", "--from-stage", "nsp", "--keys", nsp.Keys, "--icon", nsp.Icon));
+        var noHashes = await CliRunner.RunAsync(BuildArgs(h, "--nsp", "--keys", nsp.Keys, "--icon", nsp.Icon));
         Assert.Equal(1, noHashes.ExitCode);
         Assert.Empty(h.Scripts.ReadLog());
         using (var document = ReadManifest(h))
@@ -1175,56 +1140,6 @@ public sealed class BuildOrchestrationTests
         using var document = ReadManifest(h);
         var errors = document.RootElement.GetProperty("Errors").EnumerateArray().Select(static error => error.GetString()!).ToArray();
         Assert.Contains(errors, static error => error.Contains("STAGE_SCRIPT_NOT_FOUND", StringComparison.Ordinal));
-    }
-
-    [Fact]
-    public async Task Build_WithNspAndZip_CreatesNspZipAndManifestArtifacts()
-    {
-        using var h = CreateHarness(withMods: false);
-        var nsp = CreateNspInputs(h, withContent: false);
-        h.Scripts.WriteStage("nsp", body: FakeStageScripts.NspBody());
-
-        var result = await CliRunner.RunAsync(BuildArgs(
-            h,
-            "--nsp",
-            "--no-content",
-            "--zip",
-            "--version",
-            "2.0.0-test",
-            "--keys",
-            nsp.Keys,
-            "--icon",
-            nsp.Icon));
-
-        Assert.True(result.ExitCode == 0, result.Output);
-        var nspPath = Path.Combine(h.OutputDir, "StardewMAPI-nx-2.0.0-test.nsp");
-        var zipPath = Path.Combine(h.OutputDir, "StardewMAPI-nx-2.0.0-test-nsp.zip");
-        Assert.True(File.Exists(nspPath));
-        Assert.True(File.Exists(zipPath));
-
-        using (var archive = ZipFile.OpenRead(zipPath))
-        {
-            var names = archive.Entries.Select(static entry => entry.FullName).OrderBy(static name => name, StringComparer.Ordinal).ToArray();
-            Assert.Equal(["StardewMAPI-nx-2.0.0-test.nsp", "nsp-manifest.json"], names);
-            using var entryStream = archive.GetEntry("StardewMAPI-nx-2.0.0-test.nsp")!.Open();
-            using var copy = new MemoryStream();
-            entryStream.CopyTo(copy);
-            Assert.Equal(File.ReadAllBytes(nspPath), copy.ToArray());
-        }
-
-        Assert.Contains("--zip", h.Scripts.Find("package")!.Arguments);
-        var zipBytes = File.ReadAllBytes(zipPath);
-        using var document = ReadManifest(h);
-        var artifacts = document.RootElement.GetProperty("Artifacts").EnumerateArray().ToArray();
-        var zipArtifact = artifacts.Single(static artifact => artifact.GetProperty("Name").GetString() == "nsp-zip");
-        Assert.Equal(Path.GetFullPath(zipPath), zipArtifact.GetProperty("Path").GetString());
-        Assert.Equal(zipBytes.Length, zipArtifact.GetProperty("Bytes").GetInt64());
-        Assert.Equal(Sha256Hex(zipBytes), zipArtifact.GetProperty("Sha256").GetString());
-
-        var nspInfo = document.RootElement.GetProperty("Nsp");
-        Assert.Equal(Path.GetFullPath(zipPath), nspInfo.GetProperty("ZipPath").GetString());
-        Assert.Equal(zipBytes.Length, nspInfo.GetProperty("ZipBytes").GetInt64());
-        Assert.Equal(Sha256Hex(zipBytes), nspInfo.GetProperty("ZipSha256").GetString());
     }
 
     [Fact]
@@ -1403,32 +1318,6 @@ public sealed class BuildOrchestrationTests
     }
 
     [Fact]
-    public async Task Build_FromStagePatchWithNsp_PassesDefaultContentRootAndSkipsPrepare()
-    {
-        using var h = CreateHarness(withMods: false);
-        var nsp = CreateNspInputs(h, withContent: false);
-        h.Scripts.WriteStage("patch", body: FakeStageScripts.PatchBody());
-
-        var result = await CliRunner.RunAsync(BuildArgs(
-            h,
-            "--nsp",
-            "--from-stage",
-            "patch",
-            "--no-content",
-            "--keys",
-            nsp.Keys,
-            "--icon",
-            nsp.Icon));
-
-        Assert.True(result.ExitCode == 0, result.Output);
-        Assert.Equal(["patch", "aot", "link", "package", "nsp"], h.Scripts.RunOrder.ToArray());
-        Assert.Equal("romfs:/Content", ArgAfter(h.Scripts.Find("patch")!.Arguments, "--content-root"));
-        using var document = ReadManifest(h);
-        Assert.Equal("romfs:/Content", document.RootElement.GetProperty("ContentRoot").GetString());
-        Assert.Equal("romfs", document.RootElement.GetProperty("Nsp").GetProperty("PatchContentRootMode").GetString());
-    }
-
-    [Fact]
     public async Task Build_DryRun_WithNsp_PlansContentRootInPatchCommand()
     {
         using var h = CreateHarness(withMods: false);
@@ -1463,16 +1352,16 @@ public sealed class BuildOrchestrationTests
     }
 
     [Fact]
-    public async Task Build_FromStageNsp_ReportsPatchContentRootModeAndWarnsWhenNotRomfs()
+    public async Task Build_WithNsp_ReportsPatchContentRootModeAndWarnsWhenNotRomfs()
     {
         using var h = CreateHarness(withMods: false);
         var nsp = CreateNspInputs(h, withContent: false);
-        h.Temp.CreateFile("work/build/prepare/game/Content/ContentHashes.json", "{}");
-        h.Temp.CreateFile("work/build/patch/patch.json", "{\"contentRoot\":{\"mode\":\"skipped\",\"root\":null}}");
+        var patchDir = FakeStageScripts.ToBashPath(Path.Combine(h.Workdir, "build", "patch"));
+        h.Scripts.WriteStage("patch", body: $"mkdir -p '{patchDir}'\nprintf '{{\"contentRoot\":{{\"mode\":\"skipped\",\"root\":null}}}}' > '{patchDir}/patch.json'");
 
-        var notRomfs = await CliRunner.RunAsync(BuildArgs(h, "--nsp", "--from-stage", "nsp", "--keys", nsp.Keys, "--icon", nsp.Icon));
+        var notRomfs = await CliRunner.RunAsync(BuildArgs(h, "--nsp", "--keys", nsp.Keys, "--icon", nsp.Icon));
         Assert.True(notRomfs.ExitCode == 0, notRomfs.Output);
-        Assert.Equal(["nsp"], h.Scripts.RunOrder.ToArray());
+        Assert.Equal(["prepare", "patch", "aot", "link", "package", "nsp"], h.Scripts.RunOrder.ToArray());
         using (var document = ReadManifest(h))
         {
             var manifest = document.RootElement;
@@ -1482,9 +1371,9 @@ public sealed class BuildOrchestrationTests
             Assert.Contains(warnings, static warning => warning.Contains("NSP_CONTENT_ROOT_NOT_ROMFS", StringComparison.Ordinal));
         }
 
-        h.Temp.CreateFile("work/build/patch/patch.json", "{\"contentRoot\":{\"mode\":\"romfs\",\"root\":\"romfs:/Content\"}}");
         h.Scripts.ResetLog();
-        var romfs = await CliRunner.RunAsync(BuildArgs(h, "--nsp", "--from-stage", "nsp", "--keys", nsp.Keys, "--icon", nsp.Icon));
+        h.Scripts.WriteStage("patch", body: FakeStageScripts.PatchBody());
+        var romfs = await CliRunner.RunAsync(BuildArgs(h, "--nsp", "--keys", nsp.Keys, "--icon", nsp.Icon));
         Assert.True(romfs.ExitCode == 0, romfs.Output);
         using (var document = ReadManifest(h))
         {

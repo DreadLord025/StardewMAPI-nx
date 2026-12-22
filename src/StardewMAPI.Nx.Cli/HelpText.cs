@@ -41,24 +41,22 @@ internal static class HelpText
           --save-serialization <dll>   Explicit SaveSerialization.dll for --json-saves (disables generation)
           --smapi-dll <path>           No-JIT StardewModdingAPI.dll for stage_bake.sh (or --smapi-dir <dir>)
           --no-bake                    Skip stage_bake.sh even when mods are present
+          --full-aot-inputs            Bake: include all optional SMAPI dependencies in aot-inputs (default: minimal)
+          --minimal-aot-inputs         Bake: only the minimal runtime set in aot-inputs (default)
           --fresh                      Re-run stage_prepare.sh with --clean
-          --from-stage <stage>         Start at prepare|patch|bake|aot|link|package|nsp (skips earlier stages)
           --aot-mode <fast|optimized>  AOT profile: fast = standard Mono AOT (default); optimized = LLVM AOT + generic-instance dedup (slower build, smaller/faster code)
-          --skip <stage[,stage...]>    Skip named stages (repeatable)
-          --zip                        Package zip: forwarded to stage_package.sh; for nsp/build --nsp also creates StardewMAPI-nx-<version>-nsp.zip (built-in zip, no external zip tool)
-          --version <value>            Version string recorded in stage manifests/package (build/plan/nsp)
+          --version <value>            Version string recorded in stage manifests/package (default: 1.00)
           --inputs-dir <dir>           Link inputs (mgruntime, turbo, vulkan-headers) for stage_link.sh hooks
           --nsp                        build: run scripts/stage_nsp.sh after package (NSP stage)
           --keys <path>                prod.keys for NSP packaging (default: $STARDEWMAPI_NX_PROD_KEYS / $STARDEWMAPI_NX_KEYS / ~/.switch/prod.keys; read-only, never copied or printed)
           --content-dir <dir>          Content/ directory embedded in the NSP (default: <workdir>/build/prepare/game/Content)
           --no-content                 Build a structure-only NSP without embedded Content (smoke/debug)
-          --content-root [ROOT]        build/plan: pass --content-root ROOT to stage_patch.sh (default ROOT: romfs:/Content); implied by --nsp/--from-stage nsp
+          --content-root [ROOT]        build/plan: pass --content-root ROOT to stage_patch.sh (default ROOT: romfs:/Content); implied by --nsp
           --no-content-root            build/plan: disable the stage_patch.sh content-root pass even with --nsp (plain NRO/SD builds omit it by default)
           --user-content <dir>         Extra Content overlay merged into packaged Content (SD payload and NSP RomFS; repeatable)
           --link-dir <dir>             NSP link stage directory (default: <workdir>/build/link)
           --title-id <hex>             NSP title id (default: 0100535444570000)
-          --title <name>               NACP title name override for the NSP
-          --author <name>              NACP author override for the NSP
+          --title <name>               NACP title name override for the NSP (author is always DreadLord025)
           --icon <path>                256x256 JPEG icon for the NSP (default: <repo>/scripts/nsp/icon-256.jpg)
           --key-generation <n>         NSP key_area_key_application generation 1..32 (default: 1)
           --hacbrewpack <path>         Explicit hacbrewpack binary for stage_nsp.sh
@@ -100,7 +98,7 @@ internal static class HelpText
           {CliInfo.Name} plugin probe switch-smapi --switch-smapi-bin ./sdk
           {CliInfo.Name} plan --game ./StardewValley --mods ./Mods --renderer vulkan --json
           {CliInfo.Name} build --game-dir ./StardewValley --mods ./Mods --workdir ./work --output ./dist --dry-run
-          {CliInfo.Name} build --game-dir ./StardewValley --workdir ./work --output ./dist --nsp --keys ./prod.keys --zip
+          {CliInfo.Name} build --game-dir ./StardewValley --workdir ./work --output ./dist --nsp --keys ./prod.keys
           {CliInfo.Name} build --game-dir ./StardewValley --mods-dir ./Mods --workdir ./work --output ./dist --json-saves --nsp --keys ./prod.keys --aot-mode optimized
           {CliInfo.Name} build --game-dir ./StardewValley --workdir ./work --output ./dist --nsp --keys ./prod.keys --content-root romfs:/Content --dry-run
           {CliInfo.Name} nsp --workdir ./work --output ./dist --keys ./prod.keys --no-content --dry-run
@@ -326,9 +324,8 @@ internal static class HelpText
           --workdir <dir>               Build work/cache directory for stage scripts (default: ~/.cache/stardewmapi-nx)
           --overlay <dir>               Switch assets overlay forwarded to scripts/stage_prepare.sh
           --allow-missing-overlay       Continue prepare without an overlay (forwarded to scripts/stage_prepare.sh)
-          --zip                         Forward --zip to scripts/stage_package.sh in the plan
           --aot-mode <fast|optimized>   AOT profile: fast (default) = standard Mono AOT; optimized = LLVM AOT + dedup (stage_aot.sh --llvm --aot-dedup)
-          --content-root [ROOT]         stage_patch.sh content root (default ROOT: romfs:/Content; implied by --nsp/--from-stage nsp)
+          --content-root [ROOT]         stage_patch.sh content root (default ROOT: romfs:/Content; implied by --nsp)
           --no-content-root             Disable the stage_patch.sh content-root pass even with --nsp
           --renderer <vulkan|gl>        Renderer backend (default: vulkan)
           --switch-smapi-root <dir>     Override external/Switch-Smapi location
@@ -347,10 +344,10 @@ internal static class HelpText
         offline pipeline scripts in order through bash:
           stage_prepare.sh  (skipped when <workdir>/build/prepare/prepare.json exists; --fresh reruns with --clean)
           stage_patch.sh    (--clean, --content-root [ROOT] for NSP builds, --monogame-dll, --content-readers, discovered tool DLLs)
-          stage_bake.sh     (only when mods are present and --no-bake is not set)
+          stage_bake.sh     (only when mods are present and --no-bake is not set; --minimal-aot-inputs unless --full-aot-inputs)
           stage_aot.sh      (--game-dir <workdir>/build/patch/game/managed [--extra-assemblies-dir <bake>/aot-inputs]; --llvm --aot-dedup with --aot-mode optimized)
           stage_link.sh     (--version; DEFAULT_ASSEMBLY=/BakedMods.dll when baked; --inputs-dir hook env)
-          stage_package.sh  (--nro <link>/StardewMAPI-nx.nro --out-dir <output> [--zip] [--bake-dir ...] [--mods-dir ...])
+          stage_package.sh  (--nro <link>/StardewMAPI-nx.nro --out-dir <output> [--bake-dir ...] [--mods-dir ...])
           stage_nsp.sh      (only with --nsp: --workdir/--out-dir/--version, keys, Content, title/icon options)
 
         ContentReaders.dll is generated into <workdir>/build/content-readers with
@@ -376,9 +373,8 @@ internal static class HelpText
         stage_link.sh picks up the LLVM sidecar objects automatically. Recorded as "AotMode" in
         build-plan.json / build-manifest.json.
         With --nsp the NSP stage runs after package and build-manifest.json records the NSP
-        stage, artifact paths and SHA-256 hashes; --nsp --zip also creates
-        StardewMAPI-nx-<version>-nsp.zip with the built-in zip writer.
-        NSP builds embed Content at romfs:/Content, so --nsp / --from-stage nsp pass
+        stage, artifact paths and SHA-256 hashes.
+        NSP builds embed Content at romfs:/Content, so --nsp passes
         --content-root romfs:/Content to stage_patch.sh by default (GamePatcher nsp-content-root
         pass; recorded in patch.json contentRoot). Plain NRO/SD builds omit it; override the root
         with --content-root ROOT or disable it with --no-content-root. When patch.json contentRoot.mode
@@ -406,25 +402,23 @@ internal static class HelpText
           --smapi-dir <dir>             Directory with the no-JIT StardewModdingAPI.dll (default: repo external/Switch-Smapi build)
           --build-harmony               Forward --build-harmony to stage_bake.sh
           --no-bake                     Skip stage_bake.sh and the AOT extra assemblies even when mods are present
+          --full-aot-inputs             Bake: include all optional SMAPI dependencies in aot-inputs
+          --minimal-aot-inputs          Bake: only the minimal runtime set in aot-inputs (default; mutually exclusive with --full-aot-inputs)
           --fresh                       Re-run stage_prepare.sh with --clean
-          --from-stage <stage>          Start at prepare|patch|bake|aot|link|package|nsp (earlier stages are skipped)
           --aot-mode <fast|optimized>   AOT profile: fast (default) = standard Mono AOT; optimized = LLVM AOT +
                                         generic-instance dedup (stage_aot.sh --llvm --aot-dedup; slower AOT compile,
                                         smaller and faster code; the Release SDK toolchain image bundles LLVM 19)
-          --skip <stage[,stage...]>     Skip named stages (repeatable)
-          --version <value>             Version string recorded in stage manifests and the package (default: CLI version)
-          --zip                         Forward --zip to scripts/stage_package.sh; with --nsp also create StardewMAPI-nx-<version>-nsp.zip (built-in zip)
+          --version <value>             Version string recorded in stage manifests and the package (default: 1.00)
           --nsp                         Run scripts/stage_nsp.sh after package (NSP stage; Docker-wrapped on non-Linux hosts)
           --keys <path>                 prod.keys for the NSP stage (default: STARDEWMAPI_NX_PROD_KEYS / STARDEWMAPI_NX_KEYS / ~/.switch/prod.keys; never copied or printed)
           --content-dir <dir>           Content/ directory embedded in the NSP (default: <workdir>/build/prepare/game/Content)
           --no-content                  Build a structure-only NSP without embedded Content (smoke/debug)
-          --content-root [ROOT]         Enable the GamePatcher nsp-content-root pass in stage_patch.sh (default ROOT: romfs:/Content; implied by --nsp/--from-stage nsp)
+          --content-root [ROOT]         Enable the GamePatcher nsp-content-root pass in stage_patch.sh (default ROOT: romfs:/Content; implied by --nsp)
           --no-content-root             Disable the content-root pass even when --nsp is selected (plain NRO/SD builds omit it by default)
           --user-content <dir>          Extra Content overlay merged into packaged Content (SD payload and NSP RomFS; repeatable)
           --link-dir <dir>              NSP link stage directory (default: <workdir>/build/link)
           --title-id <hex>              NSP title id (default: 0100535444570000)
-          --title <name>                NACP title name override for the NSP
-          --author <name>               NACP author override for the NSP
+          --title <name>                NACP title name override for the NSP (author is always DreadLord025)
           --icon <path>                 256x256 JPEG icon for the NSP (default: <repo>/scripts/nsp/icon-256.jpg)
           --key-generation <n>          NSP key_area_key_application generation 1..32 (default: 1)
           --hacbrewpack <path>          Explicit hacbrewpack binary for stage_nsp.sh
@@ -477,14 +471,13 @@ internal static class HelpText
           --keys <path>                 prod.keys (default: STARDEWMAPI_NX_PROD_KEYS, STARDEWMAPI_NX_KEYS, ~/.switch/prod.keys).
                                         Read-only; never copied into the repo/workdir; values are never printed; must be outside the repo
           --title-id <hex>              16 hex digit title id (default: 0100535444570000)
-          --title <name>, --author <name>  NACP title/author overrides
-          --version <value>             Package version in the NSP file name (default: CLI version)
+          --title <name>                NACP title override (author is always DreadLord025)
+          --version <value>             Package version in the NSP file name (default: 1.00)
           --icon <path>                 256x256 JPEG icon (default: <repo>/scripts/nsp/icon-256.jpg)
           --key-generation <n>          key_area_key_application generation 1..32 (default: 1)
           --hacbrewpack <path>          hacbrewpack binary (default: STARDEWMAPI_NX_HACBREWPACK, PATH, <workdir>/toolchain/hacbrewpack, /opt/devkitpro/tools/bin/hacbrewpack)
           --hactool <path>              hactool binary for NCA verification (default: STARDEWMAPI_NX_HACTOOL, PATH, /opt/devkitpro/tools/bin/hactool)
           --no-mod-data                 Do not embed <bake>/smapi-internal and <prepare>/mods data in the RomFS
-          --zip                         Also create <output>/StardewMAPI-nx-<version>-nsp.zip (NSP + nsp-manifest.json) with the built-in zip writer
           --scripts-dir <dir>           Override the scripts directory (host mode only; default: <repo>/scripts)
           --docker / --no-docker        Force or disable Docker wrapping (default: auto on non-Linux hosts with repo scripts)
           --docker-image <image>        Toolchain image (default: stardewmapi-nx-toolchain:20260219-rel3-sdk-v9023)

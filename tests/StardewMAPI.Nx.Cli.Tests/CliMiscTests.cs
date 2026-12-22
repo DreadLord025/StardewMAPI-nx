@@ -46,13 +46,17 @@ public sealed class CliMiscTests
         Assert.Contains("--json [<file>]", result.StdOut);
         Assert.Contains("--workdir", result.StdOut);
         Assert.Contains("--overlay", result.StdOut);
-        Assert.Contains("--zip", result.StdOut);
+        Assert.Contains("--full-aot-inputs", result.StdOut);
+        Assert.Contains("--minimal-aot-inputs", result.StdOut);
+        Assert.DoesNotContain("--zip", result.StdOut);
+        Assert.DoesNotContain("--from-stage", result.StdOut);
+        Assert.DoesNotContain("--author", result.StdOut);
         Assert.Contains("--emulator", result.StdOut);
         Assert.Contains("scripts/stage_*.sh", result.StdOut);
     }
 
     [Fact]
-    public void ArgumentParser_BuildWorkdirOverlayZipFlags_AreParsed()
+    public void ArgumentParser_BuildWorkdirOverlayAndAotInputFlags_AreParsed()
     {
         var result = ArgumentParser.Parse(
         [
@@ -63,7 +67,7 @@ public sealed class CliMiscTests
             "work",
             "--overlay",
             "overlay-dir",
-            "--zip",
+            "--full-aot-inputs",
             "--allow-missing-overlay",
         ]);
 
@@ -73,8 +77,17 @@ public sealed class CliMiscTests
         Assert.Equal("out", options.OutputDir);
         Assert.Equal("work", options.Workdir);
         Assert.Equal("overlay-dir", options.OverlayDir);
-        Assert.True(options.Zip);
+        Assert.True(options.FullAotInputs);
+        Assert.False(options.MinimalAotInputs);
         Assert.True(options.AllowMissingOverlay);
+
+        var minimal = ArgumentParser.Parse(["build", "--minimal-aot-inputs"]);
+        Assert.True(minimal.IsSuccess, minimal.Error);
+        Assert.True(minimal.GetValueOrThrow().MinimalAotInputs);
+
+        var both = ArgumentParser.Parse(["build", "--full-aot-inputs", "--minimal-aot-inputs"]);
+        Assert.False(both.IsSuccess);
+        Assert.Contains("mutually exclusive", both.Error);
     }
 
     [Fact]

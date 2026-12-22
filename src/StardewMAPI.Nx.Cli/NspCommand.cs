@@ -263,43 +263,6 @@ internal static class NspCommand
             return Emit(options, ui, missingDocument, () => { }, 1);
         }
 
-        if (options.Zip)
-        {
-            var manifestPath = Path.Combine(outputDir, "nsp-manifest.json");
-            var zip = NspSupport.CreateNspZip(nspPath, manifestPath, version, outputDir);
-            if (zip.Error is not null)
-            {
-                var message = $"NSP zip creation failed: {zip.Error}";
-                ui.Error(message);
-                var artifacts = NspSupport.CollectNspArtifacts(outputDir, version, nspPath);
-                var zipFailedDocument = new NspResultDocument
-                {
-                    Success = false,
-                    DryRun = false,
-                    Workdir = workdir,
-                    OutputDir = outputDir,
-                    PackageVersion = version,
-                    TitleId = spec.TitleId,
-                    Title = spec.Title,
-                    Author = spec.Author,
-                    NoContent = spec.NoContent,
-                    Command = argv,
-                    Docker = useDocker,
-                    Log = logPath,
-                    ExitCode = 1,
-                    Error = message,
-                    Tail = run.Tail,
-                    Artifacts = artifacts,
-                    Warnings = [.. warnings],
-                    Errors = [message],
-                    StartedAt = startedAt.ToString("O"),
-                    FinishedAt = DateTimeOffset.UtcNow.ToString("O"),
-                    DurationMs = stopwatch.ElapsedMilliseconds,
-                };
-                return Emit(options, ui, zipFailedDocument, () => PrintWarnings(ui, warnings, "NSP warnings"), 1);
-            }
-        }
-
         var finalArtifacts = NspSupport.CollectNspArtifacts(outputDir, version, nspPath);
         var document = new NspResultDocument
         {
@@ -400,12 +363,10 @@ internal static class NspCommand
         ui.Section("Output");
         var nspArtifact = document.Artifacts.FirstOrDefault(static artifact => artifact.Name == "nsp");
         var manifestArtifact = document.Artifacts.FirstOrDefault(static artifact => artifact.Name == "nsp-manifest");
-        var zipArtifact = document.Artifacts.FirstOrDefault(static artifact => artifact.Name == "nsp-zip");
         ui.KeyValues(
         [
             ("NSP", nspArtifact is null ? nspPath : $"{nspArtifact.Path} ({nspArtifact.Bytes} bytes, sha256 {nspArtifact.Sha256})"),
             ("NSP manifest", manifestArtifact?.Path),
-            ("NSP zip", zipArtifact is null ? null : $"{zipArtifact.Path} ({zipArtifact.Bytes} bytes, sha256 {zipArtifact.Sha256})"),
             ("Title id", spec.TitleId),
             ("Content embedded", spec.NoContent ? "no (--no-content)" : "yes"),
             ("Output directory", outputDir),

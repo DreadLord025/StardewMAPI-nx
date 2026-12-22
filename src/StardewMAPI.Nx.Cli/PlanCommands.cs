@@ -215,7 +215,6 @@ internal static class PlanCommands
             ("Switch-Smapi bin", plan.SwitchSmapiBinDir),
             ("Overlay directory", plan.OverlayDir),
             ("Allow missing overlay", plan.AllowMissingOverlay ? "yes" : "no"),
-            ("Zip package", plan.Zip ? "yes" : "no"),
             ("Content root", plan.ContentRoot ?? "disabled"),
             ("AOT mode", FormatAotMode(plan.AotMode)),
             ("Patcher DLL", plan.PatcherDll),

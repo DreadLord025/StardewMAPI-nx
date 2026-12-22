@@ -50,7 +50,7 @@ Options:
   --nro PATH             NRO to package (default: <link-dir>/StardewMAPI-nx.nro)
   --out-dir PATH         Output directory (default: $STARDEWMAPI_NX_OUT_DIR or
                          <workdir>/dist); SD staging is <out-dir>/sdcard
-  --version VERSION      Package version (default: prepare manifest version)
+  --version VERSION      Package version (default: prepare manifest version / 1.00)
   --user-content PATH    Extra Content overlay directory (repeatable)
   --user-mods PATH       Directory of user mod folders copied to switch/StardewMAPI-nx/Mods/
                          as-is, including DLLs (repeatable; vanilla/unbaked mods)
@@ -58,8 +58,6 @@ Options:
                          data only (manifest.json, assets, i18n, ...; compiled
                          *.dll/*.pdb excluded). Repeatable. In baked-mod mode
                          <prepare>/mods is used when no --mods-dir is given
-  --zip                  Also create <out-dir>/StardewMAPI-nx-<version>.zip
-  --no-zip               Do not create an archive (default)
   --lz4-xnb              Opt-in build-time XNB transcode: rewrite LZX/LZ4-compressed XNB files
                          in the staged Content as raw LZ4 streams (MonoGame flag 0x40) so the
                          console decodes them with Lz4DecoderStream (simple 64 KB window) instead
@@ -94,7 +92,6 @@ BAKE_DIR=""
 NRO_SRC=""
 OUT_DIR=""
 VERSION=""
-DO_ZIP=0
 LZ4_XNB=0
 LZ4_XNB_CATEGORIES=""
 XNB_CLI=""
@@ -174,10 +171,6 @@ while [[ $# -gt 0 ]]; do
             USER_MODS_DATA_DIRS+=("$2"); shift 2 ;;
         --mods-dir=*)
             USER_MODS_DATA_DIRS+=("${1#*=}"); shift ;;
-        --zip)
-            DO_ZIP=1; shift ;;
-        --no-zip)
-            DO_ZIP=0; shift ;;
         --lz4-xnb)
             LZ4_XNB=1; shift ;;
         --lz4-xnb-categories)
@@ -273,11 +266,8 @@ fi
 if [[ -z "$VERSION" ]]; then
     VERSION="$(sed -n 's/^  "version": "\(.*\)",$/\1/p' "$PREPARE_DIR/prepare.json" | head -n 1)"
 fi
-if [[ -z "$VERSION" ]] && command -v git >/dev/null 2>&1; then
-    VERSION="$(git -C "$STARDEWMAPI_NX_REPO_ROOT" describe --tags --always --dirty 2>/dev/null || true)"
-fi
 if [[ -z "$VERSION" ]]; then
-    VERSION="0.0.0-dev"
+    VERSION="1.00"
 fi
 SAFE_VERSION="$(printf '%s' "$VERSION" | sed 's/[^A-Za-z0-9._-]/_/g')"
 
@@ -505,24 +495,6 @@ log "Writing $SD_ROOT/switch/StardewMAPI-nx/version.json"
     printf '}\n'
 } > "$SD_ROOT/switch/StardewMAPI-nx/version.json"
 
-ZIP_PATH=""
-if (( DO_ZIP )); then
-    if ! command -v zip >/dev/null 2>&1; then
-        die "--zip was requested but the 'zip' command is not installed; install zip or omit --zip"
-    fi
-    ZIP_PATH="$OUT_DIR/StardewMAPI-nx-${SAFE_VERSION}.zip"
-    log "Creating archive $ZIP_PATH..."
-    rm -f "$ZIP_PATH"
-    set +e
-    ( cd "$SD_ROOT" && zip -q -r -9 "$ZIP_PATH" . )
-    zip_status=$?
-    set -e
-    if (( zip_status != 0 )); then
-        error "zip failed with exit code $zip_status"
-        exit "$zip_status"
-    fi
-fi
-
 log "Writing $OUT_DIR/package-manifest.json"
 {
     printf '{\n'
@@ -548,11 +520,6 @@ log "Writing $OUT_DIR/package-manifest.json"
     else
         printf '  "bakeManifestSha256": null,\n'
     fi
-    if [[ -n "$ZIP_PATH" ]]; then
-        printf '  "zip": {"path": "%s", "bytes": %s, "sha256": "%s"},\n' "$(json_escape "$(basename "$ZIP_PATH")")" "$(file_size "$ZIP_PATH")" "$(sha256 "$ZIP_PATH")"
-    else
-        printf '  "zip": null,\n'
-    fi
     printf '  "notes": [\n'
     printf '    "No game files or user content are copied into the repository by this script; copy sdcard/ contents to the SD card root."'
     if (( BAKED )); then
@@ -573,6 +540,3 @@ else
 fi
 log "  mod folders: $mod_folders (staging: $( (( BAKED )) && printf 'baked data only (no *.dll/*.pdb)' || printf 'vanilla raw copies' ))"
 log "manifest: $OUT_DIR/package-manifest.json"
-if [[ -n "$ZIP_PATH" ]]; then
-    log "zip: $ZIP_PATH ($(file_size "$ZIP_PATH") bytes, sha256 $(sha256 "$ZIP_PATH"))"
-fi

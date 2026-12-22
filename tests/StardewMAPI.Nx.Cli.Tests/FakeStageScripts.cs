@@ -68,7 +68,7 @@ internal sealed class FakeStageScripts
     public static string NspBody(string extra = "") =>
         $$"""
         nsp_args=("$@")
-        out=""; ver="0.1.0"
+        out=""; ver="1.00"
         for ((i=0; i<${#nsp_args[@]}; i++)); do
           case "${nsp_args[$i]}" in
             --out-dir) out="${nsp_args[$((i+1))]}" ;;

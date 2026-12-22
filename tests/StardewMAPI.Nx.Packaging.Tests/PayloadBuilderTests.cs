@@ -101,6 +101,24 @@ public sealed class PayloadBuilderTests
     }
 
     [Fact]
+    public async Task DryRun_DefaultsToolVersionTo100()
+    {
+        using var temp = new TempDirectory();
+        var game = CreateFakeGame(temp);
+
+        var result = await SdPayloadBuilder.BuildAsync(new PayloadBuildOptions
+        {
+            OutputDir = temp.Combine("out", "sd-root"),
+            GamePath = game,
+            DryRun = true,
+        });
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        Assert.Equal("1.00", SdPayloadBuilder.DefaultToolVersion);
+        Assert.Equal("1.00", result.Plan.ToolVersion);
+    }
+
+    [Fact]
     public async Task Build_CopiesContentOverlayAndNro_AndWritesMetadata()
     {
         using var temp = new TempDirectory();
