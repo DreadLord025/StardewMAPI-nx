@@ -17,7 +17,12 @@
 # rel-3 Debug SDK install it with scripts/fetch_llvm_aot.sh (default
 # <workdir>/toolchain/llvm-aot-compiler) or pass --llvm-aot-dir. Every module is
 # compiled with `mono-aot-cross --llvm` into a normal object plus a
-# <module>-llvm.o sidecar (docs/research/mono-llvm-aot.md). If the mono-nx SDK, dotnet, python3 or devkitA64 is missing it fails
+# <module>-llvm.o sidecar (docs/research/mono-llvm-aot.md); modules whose file
+# name starts with a digit (e.g. 0Harmony.dll) are compiled with the standard
+# Mono AOT backend instead (no sidecar) because LLVM static-link method symbols
+# are '<assembly>_<type>_<method>' and GNU as rejects symbols starting with a
+# digit (see "LLVM AOT fallback" below and docs/research/harmony-llvm-modscale.md).
+# If the mono-nx SDK, dotnet, python3 or devkitA64 is missing it fails
 # early with instructions and exit status 3.
 #
 # mono-nx flow (see exelix11/mono-nx native/aot/build_aot.sh):
@@ -158,6 +163,7 @@
 #   <workdir>/build/aot/mono_aot_modules.h
 #   <workdir>/build/aot/aot-modules.txt / aot-modules.tsv / aot-inputs.tsv
 #   <workdir>/build/aot/aot-llvm.tsv (--llvm mode only: sidecar manifest)
+#   <workdir>/build/aot/aot-llvm-fallback.tsv (--llvm mode only: modules compiled with the standard Mono AOT backend instead of LLVM, with reason)
 #   <workdir>/build/aot/input-filter.tsv
 #   <workdir>/build/aot/aot-manifest.json
 #   <workdir>/build/aot/logs/*.log (+ *.symbols, input-filter.log, illink-warnings.tsv)
@@ -276,6 +282,19 @@ Options:
                           bundles the LLVM compiler in its cross-compiler
                           directory (used automatically); the legacy rel-3 SDK
                           needs scripts/fetch_llvm_aot.sh or --llvm-aot-dir.
+                          LLVM AOT fallback: modules whose file name starts with
+                          a digit (e.g. 0Harmony.dll, 1Mod.dll) are compiled
+                          with the standard Mono AOT backend (no -llvm.o
+                          sidecar): LLVM static-link method symbols are
+                          '<assembly>_<type>_<method>' and GNU as rejects
+                          symbols starting with a digit. They still take part
+                          in the LLVM dedup pool (dedup-ed methods are named
+                          aot_instances_*) and aot-manifest.json lists them
+                          under llvm.fallbackModules; stage_link.sh validates
+                          the mixed main-object/sidecar set against that list.
+                          An LLVM compile that fails with the same GNU-as
+                          digit-symbol error (assembly name differs from the
+                          file name) is retried with the standard backend.
                           Env: AOT_LLVM=1. Default off: the standard AOT path
                           is byte-for-byte unchanged. Combines with --aot-dedup.
   --llvm-aot-dir PATH     LLVM AOT compiler directory holding mono-aot-cross,
@@ -1631,6 +1650,7 @@ if (( DRY_RUN )); then
     log "dry-run: then mono-aot-cross --path=${TRIMMED_DIR} --path=${MONO_DLL_DIR} --path=${RUNTIME_DLL_DIR} --aot=${AOT_PASS1_FLAGS},outfile=<obj>.pending,tool-prefix=${AOT_TOOL_PREFIX} <trimmed-dll> for every trimmed DLL ($CORELIB_NAME first)"
     if (( LLVM_AOT )); then
         log "dry-run: LLVM AOT enabled: LD_LIBRARY_PATH=$LLVM_AOT_DIR ${LLVM_AOT_DIR}/mono-aot-cross --llvm --path=${TRIMMED_DIR} --path=${MONO_DLL_DIR} --path=${RUNTIME_DLL_DIR} --aot=${AOT_PASS1_FLAGS},outfile=<obj>.pending,llvm-path=${LLVM_AOT_DIR}/,llvm-outfile=<obj>-llvm.o.pending,temp-path=${AOT_DIR}/tmp/llvm-<module>,tool-prefix=${AOT_TOOL_PREFIX} <trimmed-dll> for every trimmed DLL ($CORELIB_NAME first); sidecars obj/<module>-llvm.o are linked by stage_link.sh"
+        log "dry-run: LLVM AOT fallback: modules whose file name starts with a digit (e.g. 0Harmony.dll) are compiled with the standard Mono AOT backend (no -llvm.o sidecar) and listed under llvm.fallbackModules in aot-manifest.json; all other modules keep LLVM and the dedup pool pass stays LLVM"
     fi
     if (( AOT_DEDUP_ENABLED )); then
         if (( LLVM_AOT )); then
@@ -1945,9 +1965,34 @@ TOTAL_LLVM_OBJ_BYTES=0
 TOTAL_MAIN_TEXT_BYTES=0
 TOTAL_LLVM_TEXT_BYTES=0
 NM_BIN="${AOT_TOOL_PREFIX}nm"
+# LLVM AOT fallback modules (only populated when --llvm / AOT_LLVM=1):
+# modules compiled with the standard Mono AOT backend (no -llvm.o sidecar)
+# because LLVM static-link method symbols are '<assembly>_<type>_<method>'
+# (mono_aot_get_method_name: assembly_name_sym + '_' + debug symbol) and GNU as
+# rejects symbols that start with a digit. Typical case: 0Harmony.dll. The
+# dedup pool pass still runs LLVM over all trimmed DLLs: dedup-ed methods are
+# emitted into the container as aot_instances_<type>_<method> (valid symbols),
+# verified for a digit-named assembly that defines value-type generics.
+LLVM_FALLBACK_TSV=""
+LLVM_FALLBACK_COUNT=0
+declare -A LLVM_FALLBACK_REASON=()
+
+# Print why MODULE should use the standard Mono AOT backend in --llvm mode and
+# return 0; return 1 when it can stay on LLVM.
+llvm_module_fallback_reason() {
+    local _name="$1" _stem="${1%.dll}"
+    case "$_stem" in
+        [0-9]*)
+            printf '%s' "module name '$_stem' starts with a digit: LLVM AOT emits '<assembly>_<type>_<method>' method symbols (e.g. 'bl ${_stem}_Type_Method') which GNU as rejects"
+            return 0 ;;
+    esac
+    return 1
+}
 if (( LLVM_AOT )); then
     LLVM_TSV="$AOT_DIR/aot-llvm.tsv"
     : > "$LLVM_TSV"
+    LLVM_FALLBACK_TSV="$AOT_DIR/aot-llvm-fallback.tsv"
+    : > "$LLVM_FALLBACK_TSV"
     mkdir -p "$LLVM_TMP_ROOT"
     if ! command -v "$NM_BIN" >/dev/null 2>&1; then
         missing_toolchain "'$NM_BIN' not found in PATH (devkitA64; required to verify the LLVM sidecar module symbol and the main object jit_code_start symbol)"
@@ -1975,13 +2020,30 @@ for _base in "${ORDERED_MODULES[@]}"; do
         warn "trimmed DLL is not a managed PE with CLI metadata: $_base (${TRIM_PEERR[$_base]:-})"
     fi
 
+    # LLVM AOT fallback (--llvm only): a module whose file name starts with a
+    # digit (e.g. 0Harmony.dll, 1Mod.dll) is compiled with the standard Mono
+    # AOT backend; see llvm_module_fallback_reason above.
+    _module_llvm=0
+    _fallback_reason=""
     if (( LLVM_AOT )); then
-        log "mono-aot-cross --llvm: $_base -> $_rel_obj + $_rel_llvm_obj"
+        if _fallback_reason="$(llvm_module_fallback_reason "$_base")"; then
+            _module_llvm=0
+        else
+            _fallback_reason=""
+            _module_llvm=1
+        fi
+    fi
+    if (( LLVM_AOT )); then
+        if (( _module_llvm )); then
+            log "mono-aot-cross --llvm: $_base -> $_rel_obj + $_rel_llvm_obj"
+        else
+            log "mono-aot-cross (standard backend, LLVM fallback): $_base -> $_rel_obj [$_fallback_reason]"
+        fi
     else
         log "mono-aot-cross: $_base -> $_rel_obj"
     fi
     rm -f "$_pending" "$_obj" "$_log" "$_symbols"
-    if (( LLVM_AOT )); then
+    if (( LLVM_AOT && _module_llvm )); then
         rm -f "$_llvm_pending" "$_llvm_obj"
         rm -rf "$_llvm_tmp"
         mkdir -p "$_llvm_tmp"
@@ -2007,6 +2069,34 @@ for _base in "${ORDERED_MODULES[@]}"; do
     "${aot_cmd[@]}" >"$_log" 2>&1
     aot_status=$?
     set -e
+    if (( aot_status != 0 && LLVM_AOT && _module_llvm )); then
+        # Safety net for an assembly whose metadata name starts with a digit
+        # although its file name does not (mono names LLVM method symbols
+        # '<assembly>_<method>'): retry this module with the standard backend.
+        # Only the known GNU-as digit-symbol error is retried.
+        if grep -Eq 'Error: unexpected characters following instruction at operand 1 -- `bl [0-9]' "$_log"; then
+            _fallback_reason="LLVM AOT emitted GNU-as-invalid digit-leading method symbols (assembled from '$(basename "$_dll")'; its metadata assembly name starts with a digit although its file name does not)"
+            warn "LLVM AOT failed for $_base with GNU-as digit-leading method symbols; retrying with the standard Mono AOT backend"
+            log "  LLVM fallback: $_fallback_reason"
+            _module_llvm=0
+            {
+                printf '\n--- [stage_aot] LLVM AOT attempt failed (exit %s) with GNU-as digit-leading symbols; retrying with the standard Mono AOT backend ---\n' "$aot_status"
+            } >> "$_log"
+            rm -f "$_pending" "$_llvm_pending" "$_llvm_obj"
+            rm -rf "$_llvm_tmp"
+            aot_cmd=(
+                "$MONO_AOT_CROSS"
+                "${PATH_FLAGS[@]}"
+                "--aot=${AOT_PASS1_FLAGS},outfile=${_pending},tool-prefix=${AOT_TOOL_PREFIX}"
+                "$_dll"
+            )
+            _ta0="$(_now_ms)"
+            set +e
+            "${aot_cmd[@]}" >>"$_log" 2>&1
+            aot_status=$?
+            set -e
+        fi
+    fi
     _ta1="$(_now_ms)"
     _aot_ms=$(( _ta1 - _ta0 ))
     TOTAL_AOT_MS=$(( TOTAL_AOT_MS + _aot_ms ))
@@ -2019,11 +2109,19 @@ for _base in "${ORDERED_MODULES[@]}"; do
         error "mono-aot-cross reported success but emitted no object: $_pending (log: $_log)"
         exit 1
     fi
+    if (( LLVM_AOT && ! _module_llvm )); then
+        # Record the standard-backend fallback for the manifest and stage_link.
+        LLVM_FALLBACK_COUNT=$(( LLVM_FALLBACK_COUNT + 1 ))
+        LLVM_FALLBACK_REASON["$_base"]="$_fallback_reason"
+        printf '%s\x1f%s\n' "$_base" "$_fallback_reason" >> "$LLVM_FALLBACK_TSV"
+        rm -f "$_llvm_obj" "$_llvm_pending"
+        rm -rf "$_llvm_tmp"
+    fi
     _llvm_obj_bytes=""
     _llvm_obj_sha=""
     _text_main=""
     _text_llvm=""
-    if (( LLVM_AOT )); then
+    if (( LLVM_AOT && _module_llvm )); then
         if [[ ! -s "$_llvm_pending" ]]; then
             error "mono-aot-cross --llvm reported success but emitted no LLVM sidecar object: $_llvm_pending (log: $_log)"
             log "Expected llvm-outfile=${_llvm_pending} (llvm-path=${LLVM_AOT_DIR}/, temp-path=${_llvm_tmp}); check the log for 'Executing opt:'/'Executing llc:' and a working opt/llc in $LLVM_AOT_DIR."
@@ -2074,7 +2172,7 @@ for _base in "${ORDERED_MODULES[@]}"; do
     TOTAL_OBJ_BYTES=$(( TOTAL_OBJ_BYTES + _obj_bytes ))
     _text_bytes=""
     if (( have_size )); then
-        if (( LLVM_AOT )); then
+        if (( LLVM_AOT && _module_llvm )); then
             # LLVM mode: the sidecar holds the LLVM-compiled methods in one
             # .text.<method> section each; the main object keeps the Mono-backend
             # fallback code in .text. size -A prints decimal sizes.
@@ -2092,13 +2190,19 @@ for _base in "${ORDERED_MODULES[@]}"; do
             if [[ "$_text_size" =~ ^[0-9]+$ ]]; then
                 _text_bytes="$_text_size"
                 TOTAL_TEXT_BYTES=$(( TOTAL_TEXT_BYTES + _text_bytes ))
+                if (( LLVM_AOT )); then
+                    # Standard-backend fallback module in LLVM mode: its main
+                    # object .text counts toward llvm.mainTextBytes (no sidecar).
+                    _text_main="$_text_size"
+                    TOTAL_MAIN_TEXT_BYTES=$(( TOTAL_MAIN_TEXT_BYTES + _text_main ))
+                fi
             fi
         fi
     fi
 
     sed -n "s/.*Linking symbol: '\([^']*\)'.*/\1/p" "$_log" | LC_ALL=C sort -u > "$_symbols"
     _primary_symbol="$(head -n 1 "$_symbols" || true)"
-    if (( LLVM_AOT )); then
+    if (( LLVM_AOT && _module_llvm )); then
         # In LLVM mode the module info symbol / image_table / aot_file_info live
         # in the -llvm.o sidecar; the main object keeps jit_code_start/end and
         # method_addresses. Verify both before anything links them.
@@ -2134,6 +2238,16 @@ for _base in "${ORDERED_MODULES[@]}"; do
         if [[ -n "$_text_main" && -n "$_text_llvm" ]]; then
             TOTAL_MAIN_TEXT_BYTES=$(( TOTAL_MAIN_TEXT_BYTES + _text_main ))
             TOTAL_LLVM_TEXT_BYTES=$(( TOTAL_LLVM_TEXT_BYTES + _text_llvm ))
+        fi
+    elif (( LLVM_AOT )); then
+        # Standard-backend fallback module in LLVM mode: there is no sidecar,
+        # so the module info symbol lives in the main object like standard AOT.
+        if [[ -z "$_primary_symbol" ]]; then
+            _fallback_defined="$("$NM_BIN" -g --defined-only "$_obj" 2>/dev/null | awk '$2 ~ /^[BDR]$/ && $3 ~ /^mono_aot_module_[A-Za-z0-9_]+_info$/ { print $3 }' | LC_ALL=C sort -u || true)"
+            if [[ -n "$_fallback_defined" ]]; then
+                _primary_symbol="$(head -n 1 <<< "$_fallback_defined")"
+                printf '%s\n' "$_primary_symbol" > "$_symbols"
+            fi
         fi
     fi
     _trimmed_sha="${TRIM_SHA[$_base]:-}"
@@ -2196,10 +2310,14 @@ for _base in "${ORDERED_MODULES[@]}"; do
         "$_rel_symbols" "$_rel_log" "$_aot_ms" "ok" >> "$RICH_TSV"
 
     if (( LLVM_AOT )); then
-        printf '%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\n' \
-            "$_base" "$_rel_llvm_obj" "$_llvm_obj_sha" "$_llvm_obj_bytes" "$_text_main" "$_text_llvm" "$_aot_ms" "$_primary_symbol" "${_compiled}/${_total}" >> "$LLVM_TSV"
-        rm -rf "$_llvm_tmp"
-        log "  $_base: compiled ${_compiled}/${_total} (skipped ${_skipped}), objects main ${_obj_bytes} B + llvm ${_llvm_obj_bytes} B, .text ${_text_bytes:-?} B (main ${_text_main:-?} + llvm ${_text_llvm:-?}), ${_aot_ms} ms"
+        if (( _module_llvm )); then
+            printf '%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\n' \
+                "$_base" "$_rel_llvm_obj" "$_llvm_obj_sha" "$_llvm_obj_bytes" "$_text_main" "$_text_llvm" "$_aot_ms" "$_primary_symbol" "${_compiled}/${_total}" >> "$LLVM_TSV"
+            rm -rf "$_llvm_tmp"
+            log "  $_base: compiled ${_compiled}/${_total} (skipped ${_skipped}), objects main ${_obj_bytes} B + llvm ${_llvm_obj_bytes} B, .text ${_text_bytes:-?} B (main ${_text_main:-?} + llvm ${_text_llvm:-?}), ${_aot_ms} ms"
+        else
+            log "  $_base: compiled ${_compiled}/${_total} (skipped ${_skipped}), object ${_obj_bytes} B, .text ${_text_bytes:-?} B (standard backend, LLVM fallback; no -llvm.o sidecar), ${_aot_ms} ms"
+        fi
     else
         log "  $_base: compiled ${_compiled}/${_total} (skipped ${_skipped}), object ${_obj_bytes} B, .text ${_text_bytes:-?} B, ${_aot_ms} ms"
     fi
@@ -2289,6 +2407,10 @@ if (( AOT_DEDUP_ENABLED )); then
         # reorders the dedup-include assembly last and writes both objects for
         # that assembly to the given paths (aot-instances.dll.o +
         # aot-instances.dll-llvm.o, the EAGER_LOAD container module + sidecar).
+        # The pooled pass still uses LLVM when some modules fell back to the
+        # standard backend (e.g. 0Harmony.dll): dedup-ed methods are emitted
+        # into the container with aot_instances_<type>_<method> symbol names
+        # (never the digit-leading module prefix), so no GNU-as error occurs.
         rm -rf "$_dedup_tmp"
         mkdir -p "$_dedup_tmp"
         _dedup_ld_path="$LLVM_AOT_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
@@ -2742,6 +2864,8 @@ if (( LLVM_AOT )); then
     export M_LLVM_LIBCXXABI_SHA="$LLVM_AOT_LIBCXXABI_SHA"
     export M_LLVM_STAMP="$LLVM_AOT_STAMP"
     export M_TSV_LLVM="$LLVM_TSV"
+    export M_TSV_LLVM_FALLBACK="$LLVM_FALLBACK_TSV"
+    export M_LLVM_FALLBACK_COUNT="$LLVM_FALLBACK_COUNT"
     export M_LLVM_SIDECAR_COUNT="$LLVM_SIDECAR_COUNT"
     export M_LLVM_OBJ_BYTES="$TOTAL_LLVM_OBJ_BYTES"
     export M_LLVM_MAIN_TEXT_BYTES="$TOTAL_MAIN_TEXT_BYTES"
@@ -2791,6 +2915,8 @@ def read_tsv(path, sep):
 
 sep = "\x1f"
 llvm_by_name = {}
+fallback_by_name = {}
+fallback_order = []
 if env("M_LLVM_ENABLED") == "1":
     for parts in read_tsv(env("M_TSV_LLVM"), sep):
         if len(parts) < 9:
@@ -2810,6 +2936,11 @@ if env("M_LLVM_ENABLED") == "1":
             "symbol": opt(llvm_symbol),
             "compiled": llvm_compiled,
         }
+    for parts in read_tsv(env("M_TSV_LLVM_FALLBACK"), sep):
+        if len(parts) < 2:
+            raise SystemExit("aot-llvm-fallback.tsv: expected 2 columns, got %d" % len(parts))
+        fallback_order.append(parts[0])
+        fallback_by_name[parts[0]] = parts[1]
 inputs = []
 modules = []
 for parts in read_tsv(env("M_TSV_INPUTS"), sep):
@@ -2821,6 +2952,13 @@ for parts in read_tsv(env("M_TSV_INPUTS"), sep):
      obj_bytes, text_bytes, primary_symbol, symbols_file, log_path, aot_ms,
      status, romfs_mvid, mvid_match, sha_match) = parts[:29]
     llvm_entry = llvm_by_name.get(name)
+    fallback_reason = fallback_by_name.get(name) if env("M_LLVM_ENABLED") == "1" else None
+    backend_fields = {}
+    if env("M_LLVM_ENABLED") == "1":
+        if llvm_entry:
+            backend_fields = {"aotBackend": "llvm"}
+        elif fallback_reason is not None:
+            backend_fields = {"aotBackend": "mono", "llvmFallbackReason": fallback_reason}
     inputs.append({
         "name": name,
         "source": opt(raw_source),
@@ -2852,6 +2990,7 @@ for parts in read_tsv(env("M_TSV_INPUTS"), sep):
         "romfsMvid": opt(romfs_mvid),
         "mvidMatchesRomfs": None if mvid_match == "" else (mvid_match == "true"),
         "sha256MatchesRomfs": sha_match == "true",
+        **backend_fields,
         **({"llvmObject": llvm_entry["sidecar"], "llvmObjectSha256": llvm_entry["sidecarSha256"],
             "llvmObjectBytes": llvm_entry["sidecarBytes"], "mainTextBytes": llvm_entry["mainTextBytes"],
             "llvmTextBytes": llvm_entry["llvmTextBytes"],
@@ -2873,6 +3012,7 @@ for parts in read_tsv(env("M_TSV_INPUTS"), sep):
         "total": as_int(total),
         "skipped": as_int(skipped),
         "status": status,
+        **backend_fields,
         **({"llvmObject": llvm_entry["sidecar"], "llvmObjectSha256": llvm_entry["sidecarSha256"],
             "llvmObjectBytes": llvm_entry["sidecarBytes"], "mainTextBytes": llvm_entry["mainTextBytes"],
             "llvmTextBytes": llvm_entry["llvmTextBytes"],
@@ -3145,6 +3285,48 @@ totals = {
     "stageMillis": as_int(env("M_STAGE_MS")),
 }
 
+# CALL26 link-budget estimate (same constants as the bash estimate/log above;
+# stage_link.sh reports the measured ELF layout in link-manifest.json call26).
+CALL26_WINDOW_BYTES = 128 * 1024 * 1024
+NATIVE_ELF_TEXT_BYTES_ASSUMED = 10600000
+_est_elf_text = totals["textBytes"] + NATIVE_ELF_TEXT_BYTES_ASSUMED
+_est_method_tables = (totals["compiledMethods"] * 9) // 2
+_est_headroom = CALL26_WINDOW_BYTES - _est_elf_text - _est_method_tables
+if _est_headroom < 4 * 1024 * 1024:
+    _budget_status = "critical"
+elif _est_headroom < 12 * 1024 * 1024:
+    _budget_status = "tight"
+else:
+    _budget_status = "ok"
+_largest_extras = sorted(
+    (
+        {
+            "fileName": item["name"],
+            "textBytes": item["textBytes"] or 0,
+            "compiled": item["compiled"],
+            "aotBackend": item.get("aotBackend") or "mono",
+            **({"mainTextBytes": item["mainTextBytes"], "llvmTextBytes": item["llvmTextBytes"]}
+               if item.get("mainTextBytes") is not None and item.get("llvmTextBytes") is not None else {}),
+        }
+        for item in inputs
+        if item["source"] == "extra"
+    ),
+    key=lambda row: (-row["textBytes"], row["fileName"]),
+)
+budget = {
+    "call26WindowBytes": CALL26_WINDOW_BYTES,
+    "aotTextBytes": totals["textBytes"],
+    "nativeElfTextBytesAssumed": NATIVE_ELF_TEXT_BYTES_ASSUMED,
+    "estimatedElfTextBytes": _est_elf_text,
+    "estimatedMethodTableBytes": _est_method_tables,
+    "estimatedHeadroomBytes": _est_headroom,
+    "estimatedHeadroomMiB": round(_est_headroom / 1048576.0, 2),
+    "status": _budget_status,
+    "extrasTextBytes": totals["extraTextBytes"],
+    "largestExtraModules": _largest_extras[:15],
+    "note": "Estimate only: estimatedElfTextBytes = AOT .text + native runtime/launcher .text (~10.6 MB measured on the mod/vanilla builds); estimatedMethodTableBytes = 4.5 B per compiled method (4 B branch word + wrapper/extra entries; measured 4.31-4.43 B). stage_link.sh measures the real ELF .text and .mono_aot_method_tables and reports call26.headroomBytes/status in link-manifest.json. CALL26 condition: .text + gap + method tables <= 128 MiB (docs/research/mods-link-budget.md).",
+}
+
 mvid_validation = {
     "checked": as_int(env("M_MVID_CHECKED")),
     "matched": as_int(env("M_MVID_MATCHED")),
@@ -3156,8 +3338,16 @@ mvid_validation = {
 
 llvm_meta = None
 if env("M_LLVM_ENABLED") == "1":
-    if len(llvm_by_name) != len(inputs):
-        raise SystemExit("aot-llvm.tsv: sidecar records (%d) do not match module count (%d)" % (len(llvm_by_name), len(inputs)))
+    overlap = sorted(set(llvm_by_name) & set(fallback_by_name))
+    if overlap:
+        raise SystemExit("aot-llvm.tsv and aot-llvm-fallback.tsv both list module(s): %s" % ", ".join(overlap))
+    input_names = [item["name"] for item in inputs]
+    recorded = set(llvm_by_name) | set(fallback_by_name)
+    missing_records = [name for name in input_names if name not in recorded]
+    unknown_records = sorted(recorded - set(input_names))
+    if missing_records or unknown_records:
+        raise SystemExit("aot-llvm.tsv (%d sidecar record(s)) + aot-llvm-fallback.tsv (%d fallback record(s)) do not match the %d module(s): missing=%s unknown=%s" % (
+            len(llvm_by_name), len(fallback_by_name), len(inputs), missing_records or "none", unknown_records or "none"))
     stamp = {}
     stamp_path = env("M_LLVM_STAMP")
     if stamp_path and os.path.isfile(stamp_path):
@@ -3173,6 +3363,7 @@ if env("M_LLVM_ENABLED") == "1":
     totals["llvmObjectBytes"] = as_int(env("M_LLVM_OBJ_BYTES"))
     totals["llvmMainTextBytes"] = llvm_main_text
     totals["llvmTextBytes"] = llvm_text
+    totals["llvmFallbackModules"] = len(fallback_order)
     llvm_meta = {
         "enabled": True,
         "backend": "llvm",
@@ -3204,6 +3395,11 @@ if env("M_LLVM_ENABLED") == "1":
         "mainTextBytes": llvm_main_text,
         "llvmTextBytes": llvm_text,
         "textBytes": llvm_main_text + llvm_text,
+        "fallbackCount": len(fallback_order),
+        "fallbackModules": [
+            {"fileName": fallback_name, "reason": fallback_by_name[fallback_name]}
+            for fallback_name in fallback_order
+        ],
         **({"dedup": {
             "enabled": True,
             "sidecar": dedup["module"].get("llvmObject"),
@@ -3212,7 +3408,7 @@ if env("M_LLVM_ENABLED") == "1":
             "llvmTextBytes": dedup_llvm_text_bytes,
             "textBytes": dedup_text_bytes,
         }} if dedup_enabled else {}),
-        "mainObjectFields": "object/objectSha256/objectBytes are the normal main object (Mono-backend fallback code + tables); llvmObject*/llvmTextBytes describe the -llvm.o sidecar; inputs[].textBytes and totals.textBytes are main .text + sidecar .text.* totals (with --aot-dedup the aot-instances.dll dedup container and its -llvm.o sidecar are included; totals.llvmSidecars counts the extra sidecar and totals.dedup* report the pool)",
+        "mainObjectFields": "object/objectSha256/objectBytes are the normal main object (Mono-backend fallback code + tables); llvmObject*/llvmTextBytes describe the -llvm.o sidecar; inputs[].textBytes and totals.textBytes are main .text + sidecar .text.* totals (with --aot-dedup the aot-instances.dll dedup container and its -llvm.o sidecar are included; totals.llvmSidecars counts the extra sidecar and totals.dedup* report the pool). Modules listed in llvm.fallbackModules (file name starts with a digit, e.g. 0Harmony.dll) were compiled with the standard Mono AOT backend: aotBackend='mono', no llvmObject*/llvmTextBytes fields, llvmFallbackReason set; their main .text is included in llvm.mainTextBytes, no sidecar is emitted, and totals.llvmSidecars is lower than the module count accordingly",
         "runtimeRebuildRequired": False,
         "runtimeNote": "rel-3 libmonosgen-2.0.a already defines the LLVM runtime helpers (mono_aot_init_llvm_method, mono_llvm_*); stage_link.sh links both objects and src/native/Makefile adds the .mono_llvm_rodata ld-script block for *-llvm.o when sidecars are present",
     }
@@ -3232,10 +3428,16 @@ if tramp_pools:
         for key in tramp_pools
     ) + ". Pools are emitted into the corlib AOT image (System.Private.CoreLib) only; ntrampolines costs ~28 B .text and ~124 B object per trampoline (65536 vs mono's 4096: +1.72 MB .text, +7.62 MB objects)."
     notes.insert(0, tramp_note)
+if _budget_status != "ok":
+    notes.insert(0, "CALL26 budget estimate %s: AOT .text %d B + native runtime/launcher .text ~%d B + method tables ~%d B -> estimated headroom %d B (~%.1f MiB) of the 128 MiB window. stage_link.sh reports the measured ELF .text / .mono_aot_method_tables headroom in link-manifest.json; see docs/research/mods-link-budget.md and docs/research/harmony-llvm-modscale.md." % (
+        _budget_status, totals["textBytes"], NATIVE_ELF_TEXT_BYTES_ASSUMED, _est_method_tables, _est_headroom, _est_headroom / 1048576.0))
 if llvm_meta is not None:
-    notes.insert(0, "LLVM AOT enabled (--llvm / AOT_LLVM=1): %d module(s) compiled with %s (%s; %s); each module emits the normal object plus a <module>-llvm.o sidecar (%d sidecars, %d B). AOT .text total %d B = main %d B + LLVM %d B. Per-module textBytes is main .text + sidecar .text.* total; objectBytes is the main object only (llvmObjectBytes/llvmTextBytes describe the sidecar). Link with stage_link.sh (links both objects and adds the .mono_llvm_rodata ld-script block for *-llvm.o; no target runtime rebuild needed). The standard non-LLVM path is unchanged when --llvm is not passed." % (
+    notes.insert(0, "LLVM AOT enabled (--llvm / AOT_LLVM=1): %d module(s) compiled with %s (%s; %s); each LLVM-compiled module emits the normal object plus a <module>-llvm.o sidecar (%d sidecars, %d B). AOT .text total %d B = main %d B + LLVM %d B. Per-module textBytes is main .text + sidecar .text.* total; objectBytes is the main object only (llvmObjectBytes/llvmTextBytes describe the sidecar). Link with stage_link.sh (links both objects and adds the .mono_llvm_rodata ld-script block for *-llvm.o; no target runtime rebuild needed). The standard non-LLVM path is unchanged when --llvm is not passed." % (
         len(inputs), llvm_meta["compiler"]["path"], llvm_meta["compiler"]["version"] or "?", llvm_meta["compiler"]["llvm"] or "LLVM: yes",
         llvm_meta["sidecarCount"], llvm_meta["sidecarBytes"], llvm_meta["textBytes"], llvm_meta["mainTextBytes"], llvm_meta["llvmTextBytes"]))
+    if fallback_order:
+        notes.insert(0, "LLVM AOT fallback: %d module(s) compiled with the standard Mono AOT backend instead of LLVM (no -llvm.o sidecar; aotBackend='mono' in inputs/modules): %s. LLVM static-link method symbols are '<assembly>_<type>_<method>' and GNU as rejects symbols that start with a digit (e.g. 0Harmony.dll -> 'bl 0Harmony_Type_Method'), so modules whose file name starts with a digit fall back automatically; an LLVM compile failing with the same GNU-as digit-symbol error is retried with the standard backend. These modules still take part in the LLVM dedup pool pass (dedup-ed methods are emitted into aot-instances with aot_instances_* symbol names). stage_link.sh validates the mixed main-object/sidecar set against llvm.fallbackModules." % (
+            len(fallback_order), ", ".join("%s (%s)" % (name, fallback_by_name[name]) for name in fallback_order)))
 if extra_dirs:
     notes.insert(0, "Extra AOT roots from --extra-assemblies-dir/AOT_EXTRA_DIRS (%d): %s. Staged from %s; recorded with source \"extra\" (game roots win on duplicate file names). Module order: CoreLib first, non-extra modules sorted C-locale, extra modules sorted C-locale." % (
         len(extra_selected), ", ".join(extra_selected) if extra_selected else "(none selected)",
@@ -3295,6 +3497,7 @@ manifest = {
     "inputs": inputs,
     "modules": modules,
     "totals": totals,
+    "budget": budget,
     "mvidValidation": mvid_validation,
     "symbols": read_lines(env("M_SYMBOLS_TXT")),
     "header": "mono_aot_modules.h",
@@ -3312,14 +3515,49 @@ with open(out_path, "w", encoding="utf-8", newline="\n") as handle:
 PY
 mv "$AOT_DIR/aot-manifest.json.tmp" "$AOT_DIR/aot-manifest.json"
 
+# --- CALL26 budget (estimated from AOT .text; stage_link.sh reports measured) --
+# The AOT method tables hold one R_AARCH64_CALL26 branch word per method and
+# must stay within +/-128 MiB of .text (docs/research/mods-link-budget.md).
+# Estimate the linked ELF .text as AOT .text + the native runtime/launcher
+# .text (~10.6 MB measured) and the method-table bytes as 4.5 B per compiled
+# method (4 B word + wrapper/extra entries). stage_link.sh measures the real
+# ELF .text / .mono_aot_method_tables layout after linking.
+CALL26_WINDOW_BYTES=134217728
+BUDGET_NATIVE_ELF_TEXT_BYTES=10600000
+BUDGET_TABLE_NUMERATOR=9
+BUDGET_TABLE_DENOMINATOR=2
+_est_elf_text_bytes=$(( TOTAL_TEXT_BYTES + BUDGET_NATIVE_ELF_TEXT_BYTES ))
+_est_method_table_bytes=$(( (TOTAL_COMPILED * BUDGET_TABLE_NUMERATOR) / BUDGET_TABLE_DENOMINATOR ))
+_est_call26_headroom_bytes=$(( CALL26_WINDOW_BYTES - _est_elf_text_bytes - _est_method_table_bytes ))
+if (( _est_call26_headroom_bytes < 4 * 1024 * 1024 )); then
+    _budget_status="critical"
+    warn "CALL26 budget critical: AOT .text ${TOTAL_TEXT_BYTES} B; estimated ELF .text ${_est_elf_text_bytes} B + method tables ~${_est_method_table_bytes} B leaves ~${_est_call26_headroom_bytes} B ($(( _est_call26_headroom_bytes / 1048576 )) MiB) of the 128 MiB CALL26 window. The link may fail with R_AARCH64_CALL26 relocations out of range or truncate calls. Shrink AOT .text (--aot-dedup + --llvm, --extra-library-trim, fewer/lighter code mods) before linking; see docs/research/mods-link-budget.md."
+elif (( _est_call26_headroom_bytes < 12 * 1024 * 1024 )); then
+    _budget_status="tight"
+    warn "CALL26 budget tight: AOT .text ${TOTAL_TEXT_BYTES} B; estimated CALL26 headroom ~${_est_call26_headroom_bytes} B (~$(( _est_call26_headroom_bytes / 1048576 )) MiB) of the 128 MiB window (ELF .text ~${_est_elf_text_bytes} B + method tables ~${_est_method_table_bytes} B). Check the measured headroom in link-manifest.json after linking; --aot-dedup + --llvm and --extra-library-trim are the main levers (docs/research/mods-link-budget.md)."
+else
+    _budget_status="ok"
+fi
+log "CALL26 budget (estimated): AOT .text ${TOTAL_TEXT_BYTES} B, estimated ELF .text ${_est_elf_text_bytes} B + method tables ~${_est_method_table_bytes} B, estimated headroom ${_est_call26_headroom_bytes} B (~$(( _est_call26_headroom_bytes / 1048576 )) MiB) of ${CALL26_WINDOW_BYTES} B, status ${_budget_status}"
+
 log "AOT stage complete: $AOT_DIR"
 if (( LLVM_AOT )); then
-    log "objects: $(find "$AOT_OBJ_DIR" -maxdepth 1 -type f -name '*.o' | wc -l | tr -d ' ') (${LLVM_SIDECAR_COUNT} main + ${LLVM_SIDECAR_COUNT} LLVM sidecars), header: $AOT_DIR/mono_aot_modules.h"
+    _llvm_fallback_log=""
+    if (( LLVM_FALLBACK_COUNT > 0 )); then
+        _llvm_fallback_names=""
+        for _fb_name in "${ORDERED_MODULES[@]}"; do
+            if [[ -n "${LLVM_FALLBACK_REASON[$_fb_name]:-}" ]]; then
+                _llvm_fallback_names="${_llvm_fallback_names:+$_llvm_fallback_names, }$_fb_name"
+            fi
+        done
+        _llvm_fallback_log="; LLVM fallback (standard Mono AOT backend, no -llvm.o sidecar): ${LLVM_FALLBACK_COUNT} module(s) [${_llvm_fallback_names}]"
+    fi
+    log "objects: $(find "$AOT_OBJ_DIR" -maxdepth 1 -type f -name '*.o' | wc -l | tr -d ' ') ($(( LLVM_SIDECAR_COUNT + LLVM_FALLBACK_COUNT )) main + ${LLVM_SIDECAR_COUNT} LLVM sidecars; ${LLVM_FALLBACK_COUNT} main object(s) from standard-backend fallback modules have no sidecar), header: $AOT_DIR/mono_aot_modules.h"
     if (( AOT_DEDUP_ENABLED )); then
         log "dedup: $DEDUP_CONTAINER_NAME -> $DEDUP_OBJ_REL + $DEDUP_LLVM_OBJ_REL (added $DEDUP_ADDED_METHODS methods, compiled $DEDUP_COMPILED/$DEDUP_TOTAL, skipped $DEDUP_SKIPPED, objects main $DEDUP_OBJ_BYTES B + llvm $DEDUP_LLVM_OBJ_BYTES B, .text $DEDUP_TEXT_BYTES B, symbol $DEDUP_PRIMARY_SYMBOL)"
     fi
     log "compiled: ${TOTAL_COMPILED}/${TOTAL_METHODS} methods (skipped ${TOTAL_SKIPPED}$( (( AOT_DEDUP_ENABLED )) && printf ', incl. dedup pool' || true )), objects: main ${TOTAL_OBJ_BYTES} B + llvm sidecars ${TOTAL_LLVM_OBJ_BYTES} B, .text: main ${TOTAL_MAIN_TEXT_BYTES} B + llvm ${TOTAL_LLVM_TEXT_BYTES} B = ${TOTAL_TEXT_BYTES} B, AOT time: ${TOTAL_AOT_MS} ms, ILLink: ${ILLINK_MS} ms"
-    log "LLVM AOT: $LLVM_SIDECAR_COUNT module(s) via $LLVM_AOT_DIR/mono-aot-cross (${LLVM_AOT_LLVM_LINE:-LLVM: yes}, ${LLVM_AOT_LLC_VERSION:-?})$( (( AOT_DEDUP_ENABLED )) && printf ' [includes dedup container]' || true )"
+    log "LLVM AOT: $LLVM_SIDECAR_COUNT module(s) via $LLVM_AOT_DIR/mono-aot-cross (${LLVM_AOT_LLVM_LINE:-LLVM: yes}, ${LLVM_AOT_LLC_VERSION:-?})$( (( AOT_DEDUP_ENABLED )) && printf ' [includes dedup container]' || true )${_llvm_fallback_log}"
 else
     log "objects: $(find "$AOT_OBJ_DIR" -maxdepth 1 -type f -name '*.o' | wc -l | tr -d ' '), header: $AOT_DIR/mono_aot_modules.h"
     if (( AOT_DEDUP_ENABLED )); then

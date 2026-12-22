@@ -180,13 +180,20 @@ Pure-reflection `Traverse`: `Create(Type)`, `Create<T>()`, `Create(object)`, `Cr
 | `HarmonyPatch` named properties (`methodType`, `argumentTypes`, `category`, `priority`) | Not present (matches real 2.2.2/2.3.3: only `info` + ctors) | Checked against decompiled real `0Harmony.dll`; mods use ctors/attributes. |
 | Facade-only extras (not in real Harmony 2.2.2/2.3.3) | `Harmony.PatchAll(Type)`, `Harmony.Unpatch(MethodBase, HarmonyMethod?)`, `Harmony.Unpatch(MethodBase, MethodType?)`, `HarmonyMethod(HarmonyMethod)` copy ctor, `AccessTools.MethodNamed`, `Patches()` parameterless ctor | Supersets requested by the brief; harmless for binary compatibility, but `Unpatch(original, null)` becomes ambiguous in source compiled against the facade. |
 
-> **LLVM AOT + assembly name starting with a digit (2026-12-22):** LLVM AOT emits GNU-as symbols such as
-> `bl 0Harmony_<Type>_<Method>` for compiled methods in an assembly whose name starts with a digit, and GNU as rejects
-> them. `stage_bake.sh` first shipped `0Harmony.dll` in `aot-inputs` whenever the facade existed; since v2 it adds the
-> facade **only when a mod DLL references `0Harmony`/`HarmonyLib`** (`bake.json` records `harmony.included`), so
-> mods-without-Harmony builds (e.g. NPCMapLocations) never pull the unused stub into ILLink/AOT. Harmony-using mods
-> under `--llvm` still need the symbol names sanitized/rewritten (or a non-LLVM module fallback) before this path is
-> usable; non-LLVM AOT is unaffected.
+> **LLVM AOT + assembly name starting with a digit (2026-12-22, resolved):** LLVM AOT names static-link
+> method symbols `<assembly>_<type>_<method>` (no `mono_aot_` prefix) and GNU as rejects symbols that start
+> with a digit, so a module named `0Harmony.dll` failed to assemble under `--llvm`. `stage_bake.sh` only
+> ships the facade in `aot-inputs` when a mod DLL references `0Harmony`/`HarmonyLib` (`bake.json`
+> `harmony.included`; commit `e4482cc`), so non-Harmony builds (e.g. NPCMapLocations) never pull it in.
+> For Harmony-using mods, `scripts/stage_aot.sh` now compiles any module whose file name starts with a
+> digit with the **standard Mono AOT backend** (no `-llvm.o` sidecar, `aotBackend=mono` +
+> `llvmFallbackReason` in `aot-manifest.json`, listed in `llvm.fallbackModules` and
+> `aot-llvm-fallback.tsv`; an LLVM compile failing with the same GNU-as error is retried with the
+> standard backend), keeps the LLVM dedup pool over all modules (dedup-ed methods are `aot_instances_*`),
+> and `scripts/stage_link.sh` links and validates the mixed set against `llvm.fallbackModules`. Verified
+> with a 10-module fixture (`stage_aot --llvm --aot-dedup` + `stage_link` + NeXium boot; see
+> `docs/research/harmony-llvm-modscale.md`); a full-game build with a real Harmony-using mod is still
+> pending. Non-LLVM AOT was never affected.
 
 ---
 

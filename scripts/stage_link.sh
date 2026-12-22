@@ -10,6 +10,11 @@
 # validates the resulting NRO (NRO0 at offset 0x10; legacy offset 0 accepted
 # with a warning), then writes link-manifest.json. Validated end-to-end with
 # hello.dll in the pinned toolchain image; see docs/research/native-launcher.md.
+# In LLVM AOT mode (aot-manifest.json "backend": "llvm") every main object has
+# a *-llvm.o sidecar except modules listed in llvm.fallbackModules (compiled
+# with the standard Mono AOT backend because LLVM's '<assembly>_<method>'
+# symbols would start with a digit, e.g. 0Harmony.dll); the mixed set links
+# with the same Makefile because obj/*.o is picked up as a whole.
 # Without a native Makefile (e.g. a custom --native-dir without one) it
 # explains exactly what is missing and exits 3.
 #
@@ -291,20 +296,54 @@ fi
 # Opt-in LLVM AOT: stage_aot.sh --llvm writes obj/<module>.o + obj/<module>-llvm.o
 # sidecars and records "llvm": {"backend": "llvm", ...} in aot-manifest.json.
 # Both objects are linked (the Makefile picks up obj/*.o and adds the
-# .mono_llvm_rodata ld-script block when sidecars exist). Refuse mixed/stale sets.
+# .mono_llvm_rodata ld-script block when sidecars exist). Modules whose file
+# name starts with a digit (e.g. 0Harmony.dll) are compiled by stage_aot.sh
+# with the standard Mono AOT backend instead: LLVM static-link method symbols
+# are '<assembly>_<type>_<method>' and GNU as rejects symbols starting with a
+# digit. Those modules have no *-llvm.o sidecar and are listed under
+# llvm.fallbackModules in aot-manifest.json; every other main object must have
+# its sidecar. Refuse mismatched/stale sets.
 llvm_enabled=0
 if grep -q '"backend": "llvm"' "$AOT_DIR/aot-manifest.json"; then
     llvm_enabled=1
 fi
+LLVM_FALLBACK_OBJS=()
+LLVM_FALLBACK_MODULES=()
 if (( llvm_enabled )); then
+    # Map llvm.fallbackModules (file names) to the main object names stage_aot.sh
+    # produced, using the same stem sanitization (obj/<safe>.o). Prints one
+    # "<module-file><TAB><object-basename>" line per fallback module, sorted.
+    _fallback_lines="$(python3 - "$AOT_DIR/aot-manifest.json" <<'PY'
+import json
+import re
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as handle:
+    manifest = json.load(handle)
+llvm = manifest.get("llvm") or {}
+if llvm.get("enabled") is True:
+    for item in llvm.get("fallbackModules") or []:
+        name = item.get("fileName") if isinstance(item, dict) else item
+        if not isinstance(name, str) or not name:
+            continue
+        stem = name[:-4] if name.lower().endswith(".dll") else name
+        safe = re.sub(r"[^A-Za-z0-9_.-]", "_", stem)
+        print("%s\t%s.o" % (name, safe))
+PY
+)"
+    if [[ -n "$_fallback_lines" ]]; then
+        while IFS=$'\t' read -r _fb_file _fb_obj; do
+            [[ -n "$_fb_file" && -n "$_fb_obj" ]] || continue
+            LLVM_FALLBACK_MODULES+=("$_fb_file")
+            LLVM_FALLBACK_OBJS+=("$_fb_obj")
+        done <<< "$_fallback_lines"
+    fi
+    if (( ${#LLVM_FALLBACK_MODULES[@]} > 0 )); then
+        log "LLVM AOT fallback modules (standard Mono AOT backend, no *-llvm.o sidecar): ${LLVM_FALLBACK_MODULES[*]}"
+    fi
     if (( ${#llvm_sidecars[@]} == 0 )); then
         error "AOT manifest says LLVM AOT is enabled but no *-llvm.o sidecars exist in $AOT_DIR/obj"
         log "Re-run scripts/stage_aot.sh --llvm to regenerate the objects and sidecars."
-        exit 1
-    fi
-    if (( ${#llvm_sidecars[@]} != ${#aot_objects[@]} )); then
-        error "AOT object/sidecar count mismatch: ${#aot_objects[@]} main object(s) vs ${#llvm_sidecars[@]} LLVM sidecar(s) in $AOT_DIR/obj"
-        log "Every module compiled with --llvm emits <module>.o and <module>-llvm.o; re-run scripts/stage_aot.sh --llvm."
         exit 1
     fi
     for _sidecar in "${llvm_sidecars[@]}"; do
@@ -313,10 +352,27 @@ if (( llvm_enabled )); then
             exit 1
         fi
     done
+    declare -A LLVM_FALLBACK_OBJ_SET=()
+    for _fb_obj in "${LLVM_FALLBACK_OBJS[@]}"; do
+        LLVM_FALLBACK_OBJ_SET["$_fb_obj"]=1
+        if [[ ! -f "$AOT_DIR/obj/$_fb_obj" ]]; then
+            error "aot-manifest.json lists LLVM fallback module object obj/$_fb_obj but it does not exist in $AOT_DIR/obj"
+            log "Re-run scripts/stage_aot.sh --llvm so obj/ and aot-manifest.json are generated together."
+            exit 1
+        fi
+        if [[ -f "$AOT_DIR/obj/${_fb_obj%.o}-llvm.o" ]]; then
+            error "module $_fb_obj is listed in llvm.fallbackModules but has an LLVM sidecar obj/${_fb_obj%.o}-llvm.o"
+            log "The AOT directory mixes LLVM and fallback objects for the same module; re-run scripts/stage_aot.sh --llvm."
+            exit 1
+        fi
+    done
     for _main_obj in "${aot_objects[@]}"; do
         if [[ ! -f "${_main_obj%.o}-llvm.o" ]]; then
+            if [[ -n "${LLVM_FALLBACK_OBJ_SET[$(basename "$_main_obj")]:-}" ]]; then
+                continue
+            fi
             error "main AOT object without its LLVM sidecar: $_main_obj"
-            log "Re-run scripts/stage_aot.sh --llvm (all modules must be LLVM-compiled in --llvm mode)."
+            log "Every LLVM-mode module emits <module>.o + <module>-llvm.o, except modules listed in llvm.fallbackModules (standard Mono AOT backend, e.g. 0Harmony.dll, which have no sidecar); re-run scripts/stage_aot.sh --llvm."
             exit 1
         fi
     done
@@ -327,6 +383,7 @@ else
         exit 1
     fi
 fi
+LLVM_FALLBACK_COUNT=${#LLVM_FALLBACK_MODULES[@]}
 if [[ ! -f "$AOT_DIR/mono_aot_modules.h" ]]; then
     error "AOT registration header missing: $AOT_DIR/mono_aot_modules.h"
     log "Re-run scripts/stage_aot.sh to regenerate it."
@@ -457,7 +514,11 @@ log "Work directory: $WORKDIR"
 log "devkitPro: $DEVKITPRO"
 log "mono-nx SDK: $SDK_DIR ($SDK_CONFIG configuration)"
 if (( llvm_enabled )); then
-    log "AOT objects: ${#aot_objects[@]} main + ${#llvm_sidecars[@]} LLVM sidecar(s) (LLVM AOT mode)"
+    if (( LLVM_FALLBACK_COUNT > 0 )); then
+        log "AOT objects: ${#aot_objects[@]} main + ${#llvm_sidecars[@]} LLVM sidecar(s) (LLVM AOT mode; ${LLVM_FALLBACK_COUNT} standard-backend fallback module(s) without sidecar: ${LLVM_FALLBACK_MODULES[*]})"
+    else
+        log "AOT objects: ${#aot_objects[@]} main + ${#llvm_sidecars[@]} LLVM sidecar(s) (LLVM AOT mode)"
+    fi
 else
     log "AOT objects: ${#aot_objects[@]}"
 fi
@@ -510,6 +571,54 @@ if [[ ! -f "$ELF_PATH" && -f "$NATIVE_DIR/StardewMAPI-nx.elf" ]]; then
     cp "$NATIVE_DIR/StardewMAPI-nx.elf" "$ELF_PATH"
 fi
 
+# --- CALL26 budget (measured from the linked ELF) ----------------------------
+# The AOT method tables hold one R_AARCH64_CALL26 branch word per method.
+# src/native/aot-method-tables.ld places them in .mono_aot_method_tables right
+# before .rodata (after .text), so the conservative condition is
+#   .text + gap + method tables <= 128 MiB = 134,217,728 B
+# (docs/research/mods-link-budget.md section 1). Report the measured layout and
+# headroom in link-manifest.json; warn when the margin gets small.
+CALL26_WINDOW_BYTES=134217728
+CALL26_TEXT_BYTES=""
+CALL26_TEXT_ADDR=""
+CALL26_TABLES_SECTION=""
+CALL26_TABLES_ADDR=""
+CALL26_TABLES_BYTES=""
+CALL26_TABLES_END=""
+CALL26_HEADROOM_BYTES=""
+CALL26_STATUS="unknown"
+if [[ -f "$ELF_PATH" ]] && command -v "${CROSS_PREFIX}size" >/dev/null 2>&1; then
+    _size_out="$("${CROSS_PREFIX}size" -A "$ELF_PATH" 2>/dev/null || true)"
+    _layout="$(printf '%s\n' "$_size_out" | awk '
+        $1 == ".text" && text == "" { text = $2; textaddr = $3 }
+        $1 == ".mono_aot_method_tables" && mt == "" { mt = $2; mtaddr = $3; mtsection = ".mono_aot_method_tables" }
+        $1 == ".data.rel.ro" && dr == "" { dr = $2; draddr = $3 }
+        END {
+            if (mtsection == "" && dr != "") { mt = dr; mtaddr = draddr; mtsection = ".data.rel.ro" }
+            if (text != "" && mt != "" && mtaddr != "") printf "%s %s %s %s %s\n", text, textaddr, mt, mtaddr, mtsection
+        }')"
+    if [[ -n "$_layout" ]]; then
+        read -r CALL26_TEXT_BYTES CALL26_TEXT_ADDR CALL26_TABLES_BYTES CALL26_TABLES_ADDR CALL26_TABLES_SECTION <<< "$_layout"
+        CALL26_TABLES_END=$(( CALL26_TABLES_ADDR + CALL26_TABLES_BYTES ))
+        CALL26_HEADROOM_BYTES=$(( CALL26_WINDOW_BYTES - CALL26_TABLES_END ))
+        if (( CALL26_HEADROOM_BYTES < 0 )); then
+            CALL26_STATUS="over"
+        elif (( CALL26_HEADROOM_BYTES < 8 * 1024 * 1024 )); then
+            CALL26_STATUS="tight"
+        else
+            CALL26_STATUS="ok"
+        fi
+    fi
+fi
+if [[ -n "$CALL26_HEADROOM_BYTES" ]]; then
+    log "CALL26 budget: ELF .text ${CALL26_TEXT_BYTES} B, ${CALL26_TABLES_SECTION} ${CALL26_TABLES_BYTES} B @ ${CALL26_TABLES_ADDR} (tables end ${CALL26_TABLES_END} B), headroom ${CALL26_HEADROOM_BYTES} B (~$(( CALL26_HEADROOM_BYTES / 1048576 )) MiB) of ${CALL26_WINDOW_BYTES} B, status ${CALL26_STATUS}"
+    if [[ "$CALL26_STATUS" == "over" ]]; then
+        warn "CALL26 budget exceeded: .text + method tables end at ${CALL26_TABLES_END} B, beyond the 128 MiB AArch64 CALL26 reach; calls may be out of range. Shrink AOT .text (--aot-dedup + --llvm, --extra-library-trim, smaller/lighter mod set) or use an LLD/thunk link (docs/research/mods-link-budget.md)."
+    elif [[ "$CALL26_STATUS" == "tight" ]]; then
+        warn "CALL26 budget tight: only ${CALL26_HEADROOM_BYTES} B (~$(( CALL26_HEADROOM_BYTES / 1048576 )) MiB) of the 128 MiB CALL26 window left (measured from .text + method tables). See docs/research/mods-link-budget.md for the levers."
+    fi
+fi
+
 LLVM_SIDECAR_BYTES=0
 if (( llvm_enabled )); then
     for _sidecar in "${llvm_sidecars[@]}"; do
@@ -539,12 +648,25 @@ log "Writing $OUT_DIR/link-manifest.json"
         printf '  "aotDedup": false,\n'
     fi
     if (( llvm_enabled )); then
-        printf '  "llvm": {"enabled": true, "backend": "llvm", "sidecars": %s, "sidecarBytes": %s},\n' "${#llvm_sidecars[@]}" "$LLVM_SIDECAR_BYTES"
+        _llvm_fallback_json=""
+        if (( LLVM_FALLBACK_COUNT > 0 )); then
+            _llvm_fallback_json=', "fallbackModules": ['
+            _fb_sep=""
+            for _fb_file in "${LLVM_FALLBACK_MODULES[@]}"; do
+                _llvm_fallback_json="${_llvm_fallback_json}${_fb_sep}\"$(json_escape "$_fb_file")\""
+                _fb_sep=", "
+            done
+            _llvm_fallback_json="${_llvm_fallback_json}]"
+        fi
+        printf '  "llvm": {"enabled": true, "backend": "llvm", "sidecars": %s, "sidecarBytes": %s%s},\n' "${#llvm_sidecars[@]}" "$LLVM_SIDECAR_BYTES" "$_llvm_fallback_json"
     fi
     printf '  "romfs": "romfs",\n'
     printf '  "romfsFiles": %s,\n' "$(dir_file_count "$ROMS_STAGE")"
     printf '  "romfsBytes": %s,\n' "$(dir_byte_count "$ROMS_STAGE")"
     printf '  "nroMagicOffset": %s,\n' "$nro_magic_offset"
+    if [[ -n "$CALL26_HEADROOM_BYTES" ]]; then
+        printf '  "call26": {"windowBytes": %s, "textBytes": %s, "textAddress": %s, "methodTablesSection": "%s", "methodTablesAddress": %s, "methodTablesBytes": %s, "tablesEnd": %s, "headroomBytes": %s, "status": "%s"},\n' "$CALL26_WINDOW_BYTES" "$CALL26_TEXT_BYTES" "$CALL26_TEXT_ADDR" "$CALL26_TABLES_SECTION" "$CALL26_TABLES_ADDR" "$CALL26_TABLES_BYTES" "$CALL26_TABLES_END" "$CALL26_HEADROOM_BYTES" "$CALL26_STATUS"
+    fi
     printf '  "nro": {"path": "StardewMAPI-nx.nro", "bytes": %s, "sha256": "%s"},\n' "$(file_size "$NRO_PATH")" "$(sha256 "$NRO_PATH")"
     if [[ -f "$ELF_PATH" ]]; then
         printf '  "elf": {"path": "StardewMAPI-nx.elf", "bytes": %s, "sha256": "%s"},\n' "$(file_size "$ELF_PATH")" "$(sha256 "$ELF_PATH")"
@@ -562,6 +684,9 @@ log "Writing $OUT_DIR/link-manifest.json"
     printf '    "End-to-end validated with hello.dll (stage_aot -> stage_link -> NRO boot in NeXium 0.1.0) and with the full vanilla Stardew Valley AOT set (patch-stage P/Invoke stubs picked up from <patch>/native-stubs, MonoGame/SDL2/FAudio/Vulkan hooks via the environment; see docs/research/vanilla-nro-bringup-v2.md)."'
     if (( llvm_enabled )); then
         printf ',\n    "LLVM AOT: linked %s main objects + %s -llvm.o sidecar objects; src/native/Makefile appended aot-method-tables-llvm.ld (.mono_llvm_rodata writable block for the absolute .rodata pointers in LLVM objects)"\n' "${#aot_objects[@]}" "${#llvm_sidecars[@]}"
+        if (( LLVM_FALLBACK_COUNT > 0 )); then
+            printf ',\n    "LLVM AOT fallback: %s module(s) are linked from their main object only (standard Mono AOT backend, no -llvm.o sidecar): %s. LLVM static-link method symbols are <assembly>_<type>_<method> and GNU as rejects symbols starting with a digit (e.g. 0Harmony.dll); aot-manifest.json lists them under llvm.fallbackModules."\n' "$LLVM_FALLBACK_COUNT" "${LLVM_FALLBACK_MODULES[*]}"
+        fi
     fi
     if (( AOT_DEDUP_MODULE )); then
         printf ',\n    "AOT dedup is enabled (stage_aot.sh --aot-dedup): obj/aot-instances.dll.o%s is linked with the other AOT objects and registered through mono_aot_modules.h as mono_aot_module_aot_instances_info (EAGER_LOAD container module, resolved lazily by the runtime; aot-instances.dll is not staged to RomFS)."\n' "$( (( llvm_enabled )) && printf ' + obj/aot-instances.dll-llvm.o' || true )"

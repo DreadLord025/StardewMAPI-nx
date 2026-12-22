@@ -194,8 +194,12 @@ AOT_METHOD_TABLES_LD := $(AOT_METHOD_TABLES_LD_BASE)
 AOT_METHOD_TABLES_LD_DEPS := $(AOT_METHOD_TABLES_LD_BASE)
 AOT_METHOD_TABLES_LD_TARGET :=
 # Opt-in LLVM AOT (scripts/stage_aot.sh --llvm) emits a *-llvm.o sidecar next
-# to every main object. Sidecars keep absolute pointers in .rodata, so when any
-# sidecar is present the Makefile builds a combined augmenting script
+# to every LLVM-compiled main object. Modules compiled with the standard Mono
+# AOT backend as an LLVM fallback (llvm.fallbackModules in aot-manifest.json,
+# file names starting with a digit such as 0Harmony.dll) have no sidecar and
+# link from their main object only. Sidecars keep absolute pointers in .rodata,
+# so when any sidecar is present the Makefile builds a combined augmenting
+# script
 # (aot-method-tables.ld + aot-method-tables-llvm.ld) that puts the sidecar
 # .data/.rodata into a writable .mono_llvm_rodata section before .data.rel.ro.
 # Non-LLVM links keep using the original script unchanged.

@@ -27,6 +27,14 @@ public sealed record SaveSerializationGenerationResult
     public string? ProjectPath { get; init; }
     public int TypeCount { get; init; }
     public int MemberCount { get; init; }
+    /// <summary>Assemblies loaded into the scanner (game + unique mod identities).</summary>
+    public int AssembliesLoaded { get; init; }
+    /// <summary>Mod DLLs skipped because their assembly identity was already loaded.</summary>
+    public int AssembliesSkippedDuplicate { get; init; }
+    /// <summary>Mod files skipped because they are not readable managed assemblies (native DLLs, corrupt files).</summary>
+    public int AssembliesSkippedInvalid { get; init; }
+    /// <summary>Types skipped because another loaded assembly already defines the same full name.</summary>
+    public int DuplicateTypesSkipped { get; init; }
 }
 
 /// <summary>
@@ -58,8 +66,12 @@ public static class SaveJsonGenerator
                 if (string.IsNullOrWhiteSpace(rdir) || !Directory.Exists(rdir)) continue;
                 foreach (string dll in Directory.GetFiles(rdir, "*.dll"))
                 {
+                    if (string.Equals(Path.GetFullPath(dll), gamePath, StringComparison.OrdinalIgnoreCase)) continue;
                     string stem = Path.GetFileNameWithoutExtension(dll);
                     if (stem.StartsWith("System.", StringComparison.Ordinal) || stem is "Mono.Cecil" or "SkiaSharp" or "netstandard" or "mscorlib") continue;
+                    // The game managed folder holds ~60 native/api-set DLLs; skip them before the scanner so they
+                    // are neither loaded nor counted as skipped mod assemblies.
+                    if (!ProjectBuilder.IsManagedAssembly(dll)) continue;
                     loadPaths.Add(dll);
                 }
             }
@@ -93,6 +105,10 @@ public static class SaveJsonGenerator
                 ProjectPath = projectPath,
                 TypeCount = emitter.StructCount,
                 MemberCount = emitter.MemberCount,
+                AssembliesLoaded = scanner.LoadedAssemblyCount,
+                AssembliesSkippedDuplicate = scanner.SkippedDuplicateAssemblyCount,
+                AssembliesSkippedInvalid = scanner.SkippedInvalidAssemblyCount,
+                DuplicateTypesSkipped = scanner.SkippedDuplicateTypeCount,
             };
         }
         catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException or NotSupportedException or BadImageFormatException)
@@ -158,11 +174,19 @@ internal sealed class Scanner
     private readonly Dictionary<string, AssemblyDefinition> _assemblies = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, TypeDefinition> _typesByFullName = new(StringComparer.Ordinal);
     private readonly List<TypeDefinition> _allTypes = new();
+    private readonly Dictionary<TypeDefinition, int> _typeOrder = new();
     private readonly HashSet<string> _warnings;
+    private readonly Dictionary<string, int> _duplicateAssemblies = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, int> _duplicateTypes = new(StringComparer.Ordinal);
+    private Dictionary<TypeDefinition, List<TypeDefinition>>? _directDerived;
     public readonly Dictionary<string, KindInfo> KindCache = new(StringComparer.Ordinal);
     public readonly Dictionary<string, TypeModel> StructModels = new(StringComparer.Ordinal);
     public readonly Queue<TypeReference> StructQueue = new();
     public string CurrentContext = string.Empty;
+    public int LoadedAssemblyCount { get; private set; }
+    public int SkippedDuplicateAssemblyCount { get; private set; }
+    public int SkippedInvalidAssemblyCount { get; private set; }
+    public int SkippedDuplicateTypeCount { get; private set; }
 
     public Scanner(string gamePath, IReadOnlyList<string> modPaths, HashSet<string> warnings)
     {
@@ -172,6 +196,23 @@ internal sealed class Scanner
         {
             if (!string.IsNullOrWhiteSpace(mod) && File.Exists(mod)) Load(mod);
         }
+        if (SkippedDuplicateAssemblyCount > 0)
+        {
+            // One aggregated warning instead of one per copy: 40-100 mods often bundle the same helper library.
+            _warnings.Add($"Skipped {SkippedDuplicateAssemblyCount} duplicate mod assembly load(s) (assembly identity already loaded; first wins): {Summarize(_duplicateAssemblies)}");
+        }
+        if (SkippedDuplicateTypeCount > 0)
+        {
+            _warnings.Add($"Skipped {SkippedDuplicateTypeCount} duplicate type(s) (full name already defined by the game or an earlier assembly; first wins): {Summarize(_duplicateTypes)}");
+        }
+    }
+
+    private static string Summarize(Dictionary<string, int> counts)
+    {
+        var items = counts.OrderByDescending(kv => kv.Value).ThenBy(kv => kv.Key, StringComparer.Ordinal).Take(8)
+            .Select(kv => kv.Value > 1 ? $"{kv.Key} x{kv.Value}" : kv.Key);
+        string text = string.Join(", ", items);
+        return counts.Count > 8 ? text + $", ... (+{counts.Count - 8} more)" : text;
     }
 
     private void Load(string path)
@@ -181,22 +222,43 @@ internal sealed class Scanner
         foreach (string extra in ExtraDirs) resolver.AddSearchDirectory(extra);
         AssemblyDefinition asm;
         try { asm = AssemblyDefinition.ReadAssembly(path, new ReaderParameters { AssemblyResolver = resolver, ReadingMode = ReadingMode.Deferred, InMemory = true }); }
-        catch (Exception ex) when (ex is BadImageFormatException or IOException) { return; }
+        catch (Exception ex) when (ex is BadImageFormatException or IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException)
+        {
+            // Native DLLs bundled in mod folders (libSkiaSharp.dll, SDL2.dll, ...) and unreadable files are not assemblies.
+            SkippedInvalidAssemblyCount++;
+            return;
+        }
 
         // First loaded wins: the game assembly is loaded before mods / reference-dir copies, so a mod-bundled copy
         // of a game or framework assembly cannot shadow the real one (or inject duplicate types).
         if (_assemblies.ContainsKey(asm.Name.Name))
         {
+            SkippedDuplicateAssemblyCount++;
+            string identity = asm.Name.Name;
+            _duplicateAssemblies[identity] = _duplicateAssemblies.TryGetValue(identity, out int count) ? count + 1 : 1;
             asm.Dispose();
             return;
         }
 
         _assemblies[asm.Name.Name] = asm;
+        LoadedAssemblyCount++;
         foreach (TypeDefinition type in asm.MainModule.GetTypes())
         {
             if (type.FullName.Contains('<')) continue;
-            _typesByFullName.TryAdd(type.FullName, type);
-            _allTypes.Add(type);
+            if (_typesByFullName.TryAdd(type.FullName, type))
+            {
+                _typeOrder[type] = _allTypes.Count;
+                _allTypes.Add(type);
+            }
+            else if (type.IsPublic || type.IsNestedPublic)
+            {
+                // A later mod (or bundled library) redefines an existing public full name: FindType/StructModels
+                // are keyed by full name, so keep the first definition and do not index the duplicate for
+                // derived-type scans. Compiler-generated internal attributes (EmbeddedAttribute, NullableAttribute,
+                // ...) are expected to collide in every assembly and are not reported.
+                SkippedDuplicateTypeCount++;
+                _duplicateTypes[type.FullName] = _duplicateTypes.TryGetValue(type.FullName, out int tcount) ? tcount + 1 : 1;
+            }
         }
     }
 
@@ -732,21 +794,63 @@ internal sealed class Scanner
     {
         var result = new List<TypeDefinition>();
         if (baseDef.HasGenericParameters) return result;
-        foreach (TypeDefinition candidate in _allTypes)
+        if (_directDerived is null) BuildDirectDerivedIndex();
+        if (_directDerived!.Count == 0 || !_directDerived.TryGetValue(baseDef, out List<TypeDefinition>? first)) return result;
+
+        // Walk the direct-derived index instead of rescanning every loaded type per emitted base
+        // (O(allTypes) once + O(descendants) per query instead of O(models x allTypes)).
+        // Abstract intermediates are traversed but only eligible concrete types are returned.
+        var visited = new HashSet<TypeDefinition> { baseDef };
+        var queue = new Queue<TypeDefinition>();
+        foreach (TypeDefinition direct in first)
         {
-            if (candidate == baseDef || candidate.IsAbstract || candidate.IsInterface || candidate.IsEnum) continue;
-            if (candidate.FullName.Contains('<')) continue;
-            TypeReference? cur = candidate.BaseType;
-            for (int guard = 0; guard < 32 && cur is not null; guard++)
+            if (!visited.Add(direct)) continue;
+            queue.Enqueue(direct);
+            if (IsDerivedCandidate(direct, baseDef)) result.Add(direct);
+        }
+
+        while (queue.Count > 0)
+        {
+            TypeDefinition current = queue.Dequeue();
+            if (!_directDerived.TryGetValue(current, out List<TypeDefinition>? next)) continue;
+            foreach (TypeDefinition child in next)
             {
-                TypeDefinition? curDef = ResolveDef(cur);
-                if (curDef is null) break;
-                if (curDef == baseDef) { result.Add(candidate); break; }
-                cur = curDef.BaseType;
+                if (!visited.Add(child)) continue;
+                queue.Enqueue(child);
+                if (IsDerivedCandidate(child, baseDef)) result.Add(child);
             }
         }
 
+        // Keep the historical _allTypes (assembly/type metadata) order so the emitted
+        // source is identical to the previous linear-scan implementation.
+        result.Sort((a, b) => _typeOrder[a].CompareTo(_typeOrder[b]));
         return result;
+    }
+
+    private static bool IsDerivedCandidate(TypeDefinition candidate, TypeDefinition baseDef)
+    {
+        return candidate != baseDef && !candidate.IsAbstract && !candidate.IsInterface && !candidate.IsEnum
+            && !candidate.FullName.Contains('<');
+    }
+
+    private void BuildDirectDerivedIndex()
+    {
+        var direct = new Dictionary<TypeDefinition, List<TypeDefinition>>();
+        foreach (TypeDefinition candidate in _allTypes)
+        {
+            if (candidate.FullName.Contains('<')) continue;
+            TypeDefinition? parent = candidate.BaseType is null ? null : ResolveDef(candidate.BaseType);
+            if (parent is null || parent == candidate) continue;
+            if (!direct.TryGetValue(parent, out List<TypeDefinition>? children))
+            {
+                children = new List<TypeDefinition>();
+                direct[parent] = children;
+            }
+
+            children.Add(candidate);
+        }
+
+        _directDerived = direct;
     }
 }
 
@@ -2192,7 +2296,7 @@ internal static class ProjectBuilder
         return sb.ToString();
     }
 
-    private static bool IsManagedAssembly(string path)
+    internal static bool IsManagedAssembly(string path)
     {
         try
         {

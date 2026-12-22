@@ -233,6 +233,16 @@ Host-side stage (also runs in the toolchain image) that bakes the prepared mods 
 /repo/scripts/stage_aot.sh --workdir /workdir --llvm [--llvm-aot-dir PATH] [--dry-run]
 # --llvm and --aot-dedup combine: the dedup pool pass also emits obj/aot-instances.dll-llvm.o
 # then link as usual (stage_link.sh picks up obj/*-llvm.o sidecars automatically)
+# LLVM fallback: modules whose file name starts with a digit (e.g. 0Harmony.dll) are compiled
+# with the standard Mono AOT backend (no -llvm.o sidecar) because LLVM's '<assembly>_<method>'
+# symbols would start with a digit and GNU as rejects them; they are listed in aot-manifest.json
+# llvm.fallbackModules and aot-llvm-fallback.tsv, stay in the LLVM dedup pool (dedup-ed methods
+# are aot_instances_*), and stage_link.sh validates/links the mixed object set. An LLVM compile
+# failing with the same GNU-as digit-symbol error is retried with the standard backend.
+# CALL26 budget: stage_aot.sh writes aot-manifest.json "budget" (estimated ELF .text / method
+# tables / headroom, status ok|tight|critical, largestExtraModules) and warns when tight;
+# stage_link.sh measures ELF .text + .mono_aot_method_tables and writes link-manifest.json "call26"
+# (headroomBytes/status ok|tight|over). See docs/research/harmony-llvm-modscale.md.
 ```
 
 Environment: `MONO_NX_SDK` (default `<workdir>/toolchain/mono-nx-sdk`, then `/opt/mono-nx-sdk`), `GAME_DIR` (raw game folder source), `GAME_ASSEMBLIES` (default `<patch>/game/managed`), `AOT_ASSEMBLIES`, `AOT_EXCLUDE`, `AOT_EXTRA_DIRS` (comma-separated extra managed DLL directories, same as repeated `--extra-assemblies-dir`), `AOT_EXTRA_LIBRARY_TRIM=1` (same as `--extra-library-trim`), `AOT_DEDUP` (`1` = `--aot-dedup`, `0`/unset = off), `AOT_BCL_PATCH` (`1` = `--bcl-patch`, `0` = `--no-bcl-patch`, unset = auto), `STARDEWMAPI_NX_GAMEPATCHER_DLL` (same as `--gamepatcher-dll`), `AOT_FLAGS` (default `full,static,direct-icalls,direct-pinvoke,nodebug`), `AOT_TRAMPOLINES` (type 0 pool size → `ntrampolines=<N>`; default `65536`; set empty to omit it and use mono's 4096 default), `AOT_TRAMPOLINE_OPTIONS` (extra comma-separated pool sizes, e.g. `nrgctx-trampolines=8192,nimt-trampolines=1024`), `AOT_TOOL_PREFIX` (`aarch64-none-elf-`), `MONO_AOT_CROSS`, `DOTNET`, `AOT_LLVM` (`1` = `--llvm`, default off), `AOT_LLVM_DIR` (LLVM AOT compiler directory).
