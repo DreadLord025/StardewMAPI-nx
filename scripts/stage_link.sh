@@ -571,22 +571,37 @@ if [[ ! -f "$ELF_PATH" && -f "$NATIVE_DIR/StardewMAPI-nx.elf" ]]; then
     cp "$NATIVE_DIR/StardewMAPI-nx.elf" "$ELF_PATH"
 fi
 
-# --- CALL26 budget (measured from the linked ELF) ----------------------------
-# The AOT method tables hold one R_AARCH64_CALL26 branch word per method.
-# src/native/aot-method-tables.ld places them in .mono_aot_method_tables right
-# before .rodata (after .text), so the conservative condition is
-#   .text + gap + method tables <= 128 MiB = 134,217,728 B
-# (docs/research/mods-link-budget.md section 1). Report the measured layout and
-# headroom in link-manifest.json; warn when the margin gets small.
+# --- CALL26 layout (measured from the linked ELF) ----------------------------
+# Mono AOT method tables hold one R_AARCH64_CALL26 branch word per method
+# (method_addresses .. method_addresses_end, one table per module).
+# scripts/stage_aot.sh renames the AOT .data.rel.ro table sections to
+# .text.mono_aot_tables, so libnx switch.ld places each module's table next to
+# its own code in .text: every entry stays a direct branch within the module's
+# code span (measured max ~12 MiB, independent of total .text). Older object
+# sets keep .data.rel.ro, which src/native/aot-method-tables.ld moves to
+# .mono_aot_method_tables before .rodata; that layout is limited to the 128 MiB
+# window. Measure the real method-table words (max displacement, targets that
+# are linker veneer symbols) and report them in link-manifest.json call26.
+# See docs/research/call26-mitigation.md.
 CALL26_WINDOW_BYTES=134217728
 CALL26_TEXT_BYTES=""
 CALL26_TEXT_ADDR=""
 CALL26_TABLES_SECTION=""
 CALL26_TABLES_ADDR=""
 CALL26_TABLES_BYTES=""
+CALL26_TABLES_BYTES_TOTAL=""
 CALL26_TABLES_END=""
 CALL26_HEADROOM_BYTES=""
 CALL26_STATUS="unknown"
+CALL26_LAYOUT="unknown"
+CALL26_TABLE_ENTRIES=""
+CALL26_MAX_DISP=""
+CALL26_VENEER_TARGETS=""
+CALL26_VENEERS=""
+if [[ -f "$ELF_PATH" ]] && command -v "${CROSS_PREFIX}nm" >/dev/null 2>&1; then
+    CALL26_VENEERS="$("${CROSS_PREFIX}nm" "$ELF_PATH" 2>/dev/null | grep -cE ' [tT] __[^ ]*_veneer$' || true)"
+    [[ "$CALL26_VENEERS" =~ ^[0-9]+$ ]] || CALL26_VENEERS=0
+fi
 if [[ -f "$ELF_PATH" ]] && command -v "${CROSS_PREFIX}size" >/dev/null 2>&1; then
     _size_out="$("${CROSS_PREFIX}size" -A "$ELF_PATH" 2>/dev/null || true)"
     _layout="$(printf '%s\n' "$_size_out" | awk '
@@ -599,10 +614,112 @@ if [[ -f "$ELF_PATH" ]] && command -v "${CROSS_PREFIX}size" >/dev/null 2>&1; the
         }')"
     if [[ -n "$_layout" ]]; then
         read -r CALL26_TEXT_BYTES CALL26_TEXT_ADDR CALL26_TABLES_BYTES CALL26_TABLES_ADDR CALL26_TABLES_SECTION <<< "$_layout"
+    fi
+fi
+# Decode every method_addresses table word: BL opcode, |target - entry| and
+# whether the target is a linker veneer symbol (must be 0: the Mono runtime
+# decodes method_addresses entries directly to method code on libnx; only
+# TARGET_APPLE_MOBILE follows linker branch islands in mono_aot_get_plt_entry /
+# method_address_resolve).
+if [[ -f "$ELF_PATH" ]] && command -v python3 >/dev/null 2>&1 && command -v "${CROSS_PREFIX}readelf" >/dev/null 2>&1; then
+    _c26_measure="$(python3 - "$ELF_PATH" "${CROSS_PREFIX}nm" "${CROSS_PREFIX}readelf" <<'PY'
+import re, struct, subprocess, sys
+elf, nm_bin, readelf_bin = sys.argv[1:4]
+nm = subprocess.run([nm_bin, '-n', '--defined-only', elf], capture_output=True, text=True).stdout
+starts = []; ends = []; veneers = set()
+for line in nm.splitlines():
+    parts = line.split()
+    if len(parts) != 3:
+        continue
+    try:
+        addr = int(parts[0], 16)
+    except ValueError:
+        continue
+    if parts[2] == 'method_addresses':
+        starts.append(addr)
+    elif parts[2] == 'method_addresses_end':
+        ends.append(addr)
+    elif parts[2].endswith('_veneer'):
+        veneers.add(addr)
+starts.sort(); ends.sort()
+if not starts or len(starts) != len(ends):
+    print('NA'); raise SystemExit(0)
+secs = []
+rx = re.compile(r'^\s*\[\s*\d+\]\s+(\S+)\s+(\S+)\s+([0-9a-fA-F]+)\s+([0-9a-fA-F]+)\s+([0-9a-fA-F]+)\s+\S+\s+(\S*)')
+for line in subprocess.run([readelf_bin, '-W', '-S', elf], capture_output=True, text=True).stdout.splitlines():
+    m = rx.match(line)
+    if not m:
+        continue
+    typ = m.group(2)
+    addr, off, size = int(m.group(3), 16), int(m.group(4), 16), int(m.group(5), 16)
+    # only allocated sections can hold runtime method-table words (skip .debug_* etc.)
+    if 'A' not in m.group(6) or typ in ('NULL', 'NOBITS') or size == 0:
+        continue
+    secs.append((addr, addr + size, off))
+secs.sort()
+data = open(elf, 'rb').read()
+def read_words(start, end):
+    for a, b, off in secs:
+        if a <= start and end <= b:
+            return struct.unpack_from('<%dI' % ((end - start) // 4), data, off + (start - a))
+    return None
+entries = bad = maxd = vt = tbytes = 0
+ok = True
+for s, e in zip(starts, ends):
+    if e <= s:
+        ok = False; break
+    words = read_words(s, e)
+    if words is None:
+        ok = False; break
+    tbytes += e - s
+    for i, w in enumerate(words):
+        if w == 0:
+            continue
+        if ((w >> 26) & 0x3f) != 0x25:
+            bad += 1; continue
+        addr = s + i * 4
+        imm = w & 0x03ffffff
+        if imm & 0x02000000:
+            imm -= 0x04000000
+        tgt = addr + imm * 4
+        d = abs(tgt - addr)
+        if d > maxd:
+            maxd = d
+        entries += 1
+        if tgt in veneers:
+            vt += 1
+if not ok:
+    print('NA'); raise SystemExit(0)
+print('OK %d %d %d %d %d %d %d %d %d' % (len(starts), entries, bad, maxd, vt, starts[0], max(ends), tbytes, len(veneers)))
+PY
+)"
+    if [[ "$_c26_measure" == OK* ]]; then
+        read -r _c26_tag _c26_modules CALL26_TABLE_ENTRIES _c26_bad CALL26_MAX_DISP CALL26_VENEER_TARGETS _c26_table_start _c26_table_end CALL26_TABLES_BYTES_TOTAL _c26_nveneers <<< "$_c26_measure"
+    fi
+fi
+if [[ -n "$CALL26_TEXT_BYTES" ]]; then
+    if [[ -n "$CALL26_MAX_DISP" && "$CALL26_TABLES_SECTION" != ".mono_aot_method_tables" ]]; then
+        # co-located layout: method tables are embedded in .text (.text.mono_aot_tables)
+        CALL26_LAYOUT="colocated"
+        CALL26_TABLES_SECTION=".text"
+        CALL26_TABLES_ADDR="$_c26_table_start"
+        CALL26_TABLES_BYTES="$CALL26_TABLES_BYTES_TOTAL"
+        CALL26_TABLES_END="$_c26_table_end"
+        CALL26_HEADROOM_BYTES=$(( CALL26_WINDOW_BYTES - CALL26_MAX_DISP ))
+        if (( _c26_bad > 0 || CALL26_VENEER_TARGETS > 0 || CALL26_MAX_DISP > CALL26_WINDOW_BYTES )); then
+            CALL26_STATUS="over"
+        elif (( CALL26_HEADROOM_BYTES < 8 * 1024 * 1024 )); then
+            CALL26_STATUS="tight"
+        else
+            CALL26_STATUS="ok"
+        fi
+    elif [[ -n "$CALL26_TABLES_ADDR" && -n "$CALL26_TABLES_BYTES" ]]; then
+        # legacy layout: tables in .mono_aot_method_tables or .data.rel.ro
+        CALL26_LAYOUT="section"
         CALL26_TABLES_END=$(( CALL26_TABLES_ADDR + CALL26_TABLES_BYTES ))
         CALL26_HEADROOM_BYTES=$(( CALL26_WINDOW_BYTES - CALL26_TABLES_END ))
         if (( CALL26_HEADROOM_BYTES < 0 )); then
-            CALL26_STATUS="over"
+            if (( ${CALL26_VENEER_TARGETS:-0} > 0 )); then CALL26_STATUS="veneered"; else CALL26_STATUS="over"; fi
         elif (( CALL26_HEADROOM_BYTES < 8 * 1024 * 1024 )); then
             CALL26_STATUS="tight"
         else
@@ -611,11 +728,17 @@ if [[ -f "$ELF_PATH" ]] && command -v "${CROSS_PREFIX}size" >/dev/null 2>&1; the
     fi
 fi
 if [[ -n "$CALL26_HEADROOM_BYTES" ]]; then
-    log "CALL26 budget: ELF .text ${CALL26_TEXT_BYTES} B, ${CALL26_TABLES_SECTION} ${CALL26_TABLES_BYTES} B @ ${CALL26_TABLES_ADDR} (tables end ${CALL26_TABLES_END} B), headroom ${CALL26_HEADROOM_BYTES} B (~$(( CALL26_HEADROOM_BYTES / 1048576 )) MiB) of ${CALL26_WINDOW_BYTES} B, status ${CALL26_STATUS}"
+    log "CALL26 layout: ${CALL26_LAYOUT}, ELF .text ${CALL26_TEXT_BYTES} B, method tables ${CALL26_TABLES_BYTES} B @ ${CALL26_TABLES_ADDR} (end ${CALL26_TABLES_END} B), entries ${CALL26_TABLE_ENTRIES:-?}, max displacement ${CALL26_MAX_DISP:-?} B, veneer targets ${CALL26_VENEER_TARGETS:-?}, linker veneers ${CALL26_VENEERS:-?}, headroom ${CALL26_HEADROOM_BYTES} B (~$(( CALL26_HEADROOM_BYTES / 1048576 )) MiB), status ${CALL26_STATUS}"
     if [[ "$CALL26_STATUS" == "over" ]]; then
-        warn "CALL26 budget exceeded: .text + method tables end at ${CALL26_TABLES_END} B, beyond the 128 MiB AArch64 CALL26 reach; calls may be out of range. Shrink AOT .text (--aot-dedup + --llvm, --extra-library-trim, smaller/lighter mod set) or use an LLD/thunk link (docs/research/mods-link-budget.md)."
+        if [[ "${CALL26_VENEER_TARGETS:-0}" != "0" ]]; then
+            warn "CALL26: ${CALL26_VENEER_TARGETS} method-table entries target linker veneers; the Mono runtime decodes method_addresses directly to code and does not follow veneers on libnx (PLT resolution/unwind break). A module's own code span likely exceeds 128 MiB; see docs/research/call26-mitigation.md."
+        else
+            warn "CALL26 layout over the 128 MiB window (max displacement ${CALL26_MAX_DISP:-?} B). Re-run stage_aot.sh so method tables are co-located (.text.mono_aot_tables) with each module's code, or shrink AOT .text (docs/research/call26-mitigation.md)."
+        fi
     elif [[ "$CALL26_STATUS" == "tight" ]]; then
-        warn "CALL26 budget tight: only ${CALL26_HEADROOM_BYTES} B (~$(( CALL26_HEADROOM_BYTES / 1048576 )) MiB) of the 128 MiB CALL26 window left (measured from .text + method tables). See docs/research/mods-link-budget.md for the levers."
+        warn "CALL26 layout tight: max method-table displacement ${CALL26_MAX_DISP:-?} B leaves less than 8 MiB below 128 MiB (a module's code span is approaching the CALL26 reach); headroom ${CALL26_HEADROOM_BYTES} B (~$(( CALL26_HEADROOM_BYTES / 1048576 )) MiB). See docs/research/call26-mitigation.md."
+    elif [[ "$CALL26_STATUS" == "veneered" ]]; then
+        warn "CALL26 legacy layout: method-table entries beyond 128 MiB were resolved by linker veneers (${CALL26_VENEER_TARGETS:-?} targets); the Mono runtime does not expect veneers in method_addresses on libnx (PLT resolution can assert). Re-run stage_aot.sh to co-locate tables in .text (docs/research/call26-mitigation.md)."
     fi
 fi
 
@@ -665,7 +788,7 @@ log "Writing $OUT_DIR/link-manifest.json"
     printf '  "romfsBytes": %s,\n' "$(dir_byte_count "$ROMS_STAGE")"
     printf '  "nroMagicOffset": %s,\n' "$nro_magic_offset"
     if [[ -n "$CALL26_HEADROOM_BYTES" ]]; then
-        printf '  "call26": {"windowBytes": %s, "textBytes": %s, "textAddress": %s, "methodTablesSection": "%s", "methodTablesAddress": %s, "methodTablesBytes": %s, "tablesEnd": %s, "headroomBytes": %s, "status": "%s"},\n' "$CALL26_WINDOW_BYTES" "$CALL26_TEXT_BYTES" "$CALL26_TEXT_ADDR" "$CALL26_TABLES_SECTION" "$CALL26_TABLES_ADDR" "$CALL26_TABLES_BYTES" "$CALL26_TABLES_END" "$CALL26_HEADROOM_BYTES" "$CALL26_STATUS"
+        printf '  "call26": {"windowBytes": %s, "layout": "%s", "textBytes": %s, "textAddress": %s, "methodTablesSection": "%s", "methodTablesAddress": %s, "methodTablesBytes": %s, "tablesEnd": %s, "headroomBytes": %s, "tableEntries": %s, "maxDisplacementBytes": %s, "veneerTargets": %s, "veneers": %s, "status": "%s"},\n' "$CALL26_WINDOW_BYTES" "$CALL26_LAYOUT" "$CALL26_TEXT_BYTES" "$CALL26_TEXT_ADDR" "$CALL26_TABLES_SECTION" "$CALL26_TABLES_ADDR" "$CALL26_TABLES_BYTES" "$CALL26_TABLES_END" "$CALL26_HEADROOM_BYTES" "${CALL26_TABLE_ENTRIES:-0}" "${CALL26_MAX_DISP:-0}" "${CALL26_VENEER_TARGETS:-0}" "${CALL26_VENEERS:-0}" "$CALL26_STATUS"
     fi
     printf '  "nro": {"path": "StardewMAPI-nx.nro", "bytes": %s, "sha256": "%s"},\n' "$(file_size "$NRO_PATH")" "$(sha256 "$NRO_PATH")"
     if [[ -f "$ELF_PATH" ]]; then

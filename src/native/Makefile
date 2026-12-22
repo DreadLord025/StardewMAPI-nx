@@ -179,12 +179,17 @@ endif
 # AOT method tables: mono-aot-cross encodes method addresses as CALL26
 # displacements. libnx switch.ld puts the AOT objects' .data.rel.ro (the
 # method tables) in the RELRO data segment after .text + .rodata, which is
-# beyond +/-128 MiB of .text for the full Stardew Valley AOT set. The
-# augmenting script aot-method-tables.ld moves them into
-# .mono_aot_method_tables before .rodata; a -specs wrapper (generated from
-# aot-method-tables.specs with the absolute .ld path) is required so binutils
-# 2.45 sees the augmenting -T before switch.ld (INSERT BEFORE fails when the
-# augmenting script follows the main linker script).
+# beyond +/-128 MiB of .text for the full Stardew Valley AOT set. Two layers:
+#   - scripts/stage_aot.sh renames each AOT object's .data.rel.ro table to
+#     .text.mono_aot_tables, so switch.ld's .text rule places it right after
+#     the module's own code (direct entries within the module span; no 128 MiB
+#     total-.text limit, no runtime change; docs/research/call26-mitigation.md).
+#   - for older object sets that still carry .data.rel.ro, the augmenting
+#     script aot-method-tables.ld moves the tables into
+#     .mono_aot_method_tables before .rodata; a -specs wrapper (generated from
+#     aot-method-tables.specs with the absolute .ld path) is required so
+#     binutils 2.45 sees the augmenting -T before switch.ld (INSERT BEFORE
+#     fails when the augmenting script follows the main linker script).
 AOT_METHOD_TABLES_LD_BASE := $(NATIVE_DIR)/aot-method-tables.ld
 AOT_METHOD_TABLES_LLVM_LD := $(NATIVE_DIR)/aot-method-tables-llvm.ld
 AOT_METHOD_TABLES_SPECS_TEMPLATE := $(NATIVE_DIR)/aot-method-tables.specs
