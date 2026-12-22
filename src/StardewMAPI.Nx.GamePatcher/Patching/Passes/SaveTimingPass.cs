@@ -281,6 +281,141 @@ internal sealed class SaveTimingPass : IOptInPatchPass
         TryAddCallBoundary(commits, loadDataToLocations, "MigrateLostVillagers", null, "load.locations.migrate.begin", "load.locations.migrate.end", "SaveGame.loadDataToLocations MigrateLostVillagers");
         TryAddCallBoundary(commits, loadDataToLocations, "ForEachLocation", "StardewValley.Utility", "load.locations.characters.begin", "load.locations.characters.end", "SaveGame.loadDataToLocations final character pass");
 
+        // Next-level detail marks (still diagnostic-only): split load.newgame.addlocations into `new Farm` and
+        // per-location construction (Game1.AddLocations -> Game1.CreateGameLocation -> GameLocation ctor ->
+        // reloadMap [loadMap: Map XNB load, seasonal tile sheets, tile sheets, lights] + loadObjects [warps, path
+        // objects, spawnObjects, doors]) and load.locations.characters into per-NPC work (initializeCharacter,
+        // reloadData, reloadSprite -> ChooseAppearance [portraits/sprites], TryLoadSchedule, dialogues, ...).
+        // These labels repeat once per location (84x) / per NPC (~40-60x); pair consecutive begin/end lines by
+        // label to get sums and per-item outliers.
+        TryAddNewObjBoundary(commits, loadForNewGame, "StardewValley.Farm", "load.newgame.farm.begin", "load.newgame.farm.end", "Game1.loadForNewGame new Farm");
+        TypeDefinition? addLocationsMethodOwner = game1;
+        TypeDefinition? gameLocation = module.GetType("StardewValley.GameLocation");
+        TypeDefinition? npc = module.GetType("StardewValley.NPC");
+        if (addLocationsMethodOwner is not null)
+        {
+            MethodDefinition? addLocations = CecilMatch.FindMethod(addLocationsMethodOwner, "AddLocations", static method => method.IsStatic && method.Parameters.Count == 0);
+            if (addLocations is not null)
+            {
+                TryAddAllCallBoundaries(commits, addLocations, "CreateGameLocation", "StardewValley.Game1", "gm.create.begin", "gm.create.end", "Game1.AddLocations CreateGameLocation");
+            }
+
+            MethodDefinition? createGameLocation = CecilMatch.FindMethod(addLocationsMethodOwner, "CreateGameLocation", static method => method.IsStatic && method.Parameters.Count == 2 && method.Parameters[1].ParameterType.FullName == "StardewValley.GameData.Locations.CreateLocationData");
+            if (createGameLocation is not null)
+            {
+                TryAddCallBoundary(commits, createGameLocation, "GetType", "System.Type", "gm.create.type.begin", "gm.create.type.end", "Game1.CreateGameLocation Type.GetType");
+                TryAddCallBoundary(commits, createGameLocation, "CreateInstance", "System.Activator", "gm.create.reflect.begin", "gm.create.reflect.end", "Game1.CreateGameLocation Activator.CreateInstance");
+                TryAddNewObjBoundary(commits, createGameLocation, "StardewValley.GameLocation", "gm.create.new.begin", "gm.create.new.end", "Game1.CreateGameLocation new GameLocation");
+            }
+        }
+
+        if (gameLocation is not null)
+        {
+            MethodDefinition? locationCtor = CecilMatch.FindMethod(gameLocation, ".ctor", static method => !method.IsStatic && method.Parameters.Count == 2 && method.Parameters[0].ParameterType.FullName == "System.String" && method.Parameters[1].ParameterType.FullName == "System.String");
+            if (locationCtor is not null)
+            {
+                AddMethodBoundary(commits, locationCtor, "gm.ctor.begin", "gm.ctor.end", "GameLocation(string, string) ctor");
+                TryAddCallBoundary(commits, locationCtor, "reloadMap", null, "gm.ctor.reloadmap.begin", "gm.ctor.reloadmap.end", "GameLocation ctor reloadMap");
+                TryAddCallBoundary(commits, locationCtor, "loadObjects", null, "gm.ctor.loadobjects.begin", "gm.ctor.loadobjects.end", "GameLocation ctor loadObjects");
+            }
+
+            MethodDefinition? loadMap = CecilMatch.FindMethod(gameLocation, "loadMap", static method => !method.IsStatic && method.Parameters.Count == 2 && method.Parameters[0].ParameterType.FullName == "System.String");
+            if (loadMap is not null)
+            {
+                AddMethodBoundary(commits, loadMap, "gm.loadmap.begin", "gm.loadmap.end", "GameLocation.loadMap");
+                TryAddAllCallBoundaries(commits, loadMap, "Load", "StardewValley.LocalizedContentManager", "gm.loadmap.mapload.begin", "gm.loadmap.mapload.end", "GameLocation.loadMap map Load");
+                TryAddCallBoundary(commits, loadMap, "updateSeasonalTileSheets", null, "gm.loadmap.season.begin", "gm.loadmap.season.end", "GameLocation.loadMap updateSeasonalTileSheets");
+                TryAddCallBoundary(commits, loadMap, "LoadTileSheets", "xTile.Map", "gm.loadmap.tilesheets.begin", "gm.loadmap.tilesheets.end", "GameLocation.loadMap map.LoadTileSheets");
+                TryAddCallBoundary(commits, loadMap, "loadLights", null, "gm.loadmap.lights.begin", "gm.loadmap.lights.end", "GameLocation.loadMap loadLights");
+            }
+
+            MethodDefinition? seasonal = CecilMatch.FindMethod(gameLocation, "updateSeasonalTileSheets", static method => !method.IsStatic && method.Parameters.Count == 1);
+            if (seasonal is not null)
+            {
+                AddMethodBoundary(commits, seasonal, "gm.season.begin", "gm.season.end", "GameLocation.updateSeasonalTileSheets");
+                TryAddCallBoundary(commits, seasonal, "LoadTileSheets", "xTile.Map", "gm.season.tilesheets.begin", "gm.season.tilesheets.end", "GameLocation.updateSeasonalTileSheets map.LoadTileSheets");
+            }
+
+            MethodDefinition? loadObjects = CecilMatch.FindMethod(gameLocation, "loadObjects", static method => !method.IsStatic && method.Parameters.Count == 0);
+            if (loadObjects is not null)
+            {
+                AddMethodBoundary(commits, loadObjects, "gm.loadobjects.begin", "gm.loadobjects.end", "GameLocation.loadObjects");
+                TryAddCallBoundary(commits, loadObjects, "updateWarps", null, "gm.loadobjects.warps.begin", "gm.loadobjects.warps.end", "GameLocation.loadObjects updateWarps");
+                TryAddCallBoundary(commits, loadObjects, "loadPathsLayerObjectsInArea", null, "gm.loadobjects.paths.begin", "gm.loadobjects.paths.end", "GameLocation.loadObjects loadPathsLayerObjectsInArea");
+                TryAddCallBoundary(commits, loadObjects, "spawnObjects", null, "gm.loadobjects.spawn.begin", "gm.loadobjects.spawn.end", "GameLocation.loadObjects spawnObjects");
+                TryAddCallBoundary(commits, loadObjects, "updateDoors", null, "gm.loadobjects.doors.begin", "gm.loadobjects.doors.end", "GameLocation.loadObjects updateDoors");
+            }
+        }
+
+        if (saveGame is not null)
+        {
+            MethodDefinition? initializeCharacter = CecilMatch.FindMethod(saveGame, "initializeCharacter", static method => method.IsStatic && method.Parameters.Count == 2 && method.Parameters[0].ParameterType.FullName == "StardewValley.NPC");
+            if (initializeCharacter is not null)
+            {
+                AddMethodBoundary(commits, initializeCharacter, "char.init.begin", "char.init.end", "SaveGame.initializeCharacter");
+            }
+        }
+
+        if (npc is not null)
+        {
+            MethodDefinition? reloadSprite = CecilMatch.FindMethod(npc, "reloadSprite", static method => !method.IsStatic && method.Parameters.Count == 1 && method.Parameters[0].ParameterType.FullName == "System.Boolean");
+            if (reloadSprite is not null)
+            {
+                AddMethodBoundary(commits, reloadSprite, "npc.reloadsprite.begin", "npc.reloadsprite.end", "NPC.reloadSprite");
+            }
+
+            MethodDefinition? reloadData = CecilMatch.FindMethod(npc, "reloadData", static method => !method.IsStatic && method.Parameters.Count == 0);
+            if (reloadData is not null)
+            {
+                AddMethodBoundary(commits, reloadData, "npc.reloaddata.begin", "npc.reloaddata.end", "NPC.reloadData");
+            }
+
+            MethodDefinition? chooseAppearance = CecilMatch.FindMethod(npc, "ChooseAppearance", static method => !method.IsStatic && method.Parameters.Count == 1);
+            if (chooseAppearance is not null)
+            {
+                AddMethodBoundary(commits, chooseAppearance, "npc.chooseappearance.begin", "npc.chooseappearance.end", "NPC.ChooseAppearance");
+            }
+
+            MethodDefinition? tryLoadPortraits = CecilMatch.FindMethod(npc, "TryLoadPortraits", static method => !method.IsStatic && method.Parameters.Count == 3);
+            if (tryLoadPortraits is not null)
+            {
+                AddMethodBoundary(commits, tryLoadPortraits, "npc.portraits.begin", "npc.portraits.end", "NPC.TryLoadPortraits");
+            }
+
+            MethodDefinition? tryLoadSprites = CecilMatch.FindMethod(npc, "TryLoadSprites", static method => !method.IsStatic && method.Parameters.Count == 3);
+            if (tryLoadSprites is not null)
+            {
+                AddMethodBoundary(commits, tryLoadSprites, "npc.sprites.begin", "npc.sprites.end", "NPC.TryLoadSprites");
+            }
+
+            MethodDefinition? tryLoadSchedule = CecilMatch.FindMethod(npc, "TryLoadSchedule", static method => !method.IsStatic && method.Parameters.Count == 0);
+            if (tryLoadSchedule is not null)
+            {
+                AddMethodBoundary(commits, tryLoadSchedule, "npc.schedule.begin", "npc.schedule.end", "NPC.TryLoadSchedule");
+            }
+
+            MethodDefinition? scheduleRaw = CecilMatch.FindMethod(npc, "getMasterScheduleRawData", static method => !method.IsStatic && method.Parameters.Count == 0);
+            if (scheduleRaw is not null)
+            {
+                AddMethodBoundary(commits, scheduleRaw, "npc.schedraw.begin", "npc.schedraw.end", "NPC.getMasterScheduleRawData");
+            }
+
+            foreach ((string methodName, string label) in new[]
+            {
+                ("resetSeasonalDialogue", "npc.seasondialogue"),
+                ("resetCurrentDialogue", "npc.currentdialogue"),
+                ("performSpecialScheduleChanges", "npc.specialschedule"),
+                ("updateConstructionAnimation", "npc.constructionanim"),
+            })
+            {
+                MethodDefinition? method = CecilMatch.FindMethod(npc, methodName, static m => !m.IsStatic && m.Parameters.Count == 0);
+                if (method is not null)
+                {
+                    AddMethodBoundary(commits, method, label + ".begin", label + ".end", "NPC." + methodName);
+                }
+            }
+        }
+
         // All targets validated: add the helper type and commit the edits.
         var refs = new TimingReferences(module);
         MethodDefinition mark = EnsureMarkHelper(module, refs);
@@ -330,6 +465,32 @@ internal sealed class SaveTimingPass : IOptInPatchPass
                 if (index < 0)
                 {
                     throw new InvalidOperationException($"{IlFormatting.MethodDisplayName(method)} no longer contains the anchor instruction for '{point.Label}'.");
+                }
+
+                // A `ret` that is also an exception-handler boundary (the shared exit after try/catch) cannot have
+                // instructions inserted before it: they would fall inside the handler region. For void methods the
+                // stack is empty there, so turn the boundary ret into `br <appended block>` and append
+                // `ldstr; call Mark; ret` at the end of the method. Every branch/leave that targeted the ret reaches
+                // the appended mark through the br, and the handler boundary references stay valid.
+                if (point.Before
+                    && live[index].OpCode.Code == Code.Ret
+                    && IsExceptionHandlerBoundary(method, live[index]))
+                {
+                    if (method.ReturnType.FullName != "System.Void")
+                    {
+                        throw new InvalidOperationException($"{IlFormatting.MethodDisplayName(method)}: the shared return instruction for '{point.Label}' is an exception handler boundary of a non-void method; refusing to patch.");
+                    }
+
+                    Instruction boundary = live[index];
+                    Instruction appendedLabel = Instruction.Create(OpCodes.Ldstr, point.Label);
+                    Instruction appendedCall = Instruction.Create(OpCodes.Call, mark);
+                    Instruction appendedRet = Instruction.Create(OpCodes.Ret);
+                    boundary.OpCode = OpCodes.Br;
+                    boundary.Operand = appendedLabel;
+                    live.Add(appendedLabel);
+                    live.Add(appendedCall);
+                    live.Add(appendedRet);
+                    continue;
                 }
 
                 int insertIndex = point.Before ? index : index + 1;
@@ -383,6 +544,34 @@ internal sealed class SaveTimingPass : IOptInPatchPass
                 }
             }
 
+            // Inserted marks shift branch distances: widen every short branch to its long form so Cecil never writes
+            // an out-of-range 1-byte branch offset (the verifier caught this on GameLocation.loadObjects).
+            foreach (Instruction instruction in live)
+            {
+                OpCode? wide = instruction.OpCode.Code switch
+                {
+                    Code.Br_S => OpCodes.Br,
+                    Code.Brfalse_S => OpCodes.Brfalse,
+                    Code.Brtrue_S => OpCodes.Brtrue,
+                    Code.Beq_S => OpCodes.Beq,
+                    Code.Bge_S => OpCodes.Bge,
+                    Code.Bgt_S => OpCodes.Bgt,
+                    Code.Ble_S => OpCodes.Ble,
+                    Code.Blt_S => OpCodes.Blt,
+                    Code.Bne_Un_S => OpCodes.Bne_Un,
+                    Code.Bge_Un_S => OpCodes.Bge_Un,
+                    Code.Bgt_Un_S => OpCodes.Bgt_Un,
+                    Code.Ble_Un_S => OpCodes.Ble_Un,
+                    Code.Blt_Un_S => OpCodes.Blt_Un,
+                    Code.Leave_S => OpCodes.Leave,
+                    _ => null,
+                };
+                if (wide is { } opCode)
+                {
+                    instruction.OpCode = opCode;
+                }
+            }
+
             if (editor.Method.Body.MaxStackSize < 4)
             {
                 editor.Method.Body.MaxStackSize = 4;
@@ -410,10 +599,66 @@ internal sealed class SaveTimingPass : IOptInPatchPass
             return false;
         }
 
+        // Retarget the begin mark: the call is often a branch target (e.g. an `if` whose join point is the call),
+        // and a branch landing directly on the call would skip an un-retargeted begin mark (the
+        // load.newgame.pathcache.begin missing-mark bug on loadedGame=true). Branches to the call now land on the
+        // begin mark and fall through into the call.
         commits.Add((method,
             [
-                new MarkPoint(call, Before: true, Retarget: false, beginLabel),
+                new MarkPoint(call, Before: true, Retarget: true, beginLabel),
                 new MarkPoint(call, Before: false, Retarget: false, endLabel),
+            ],
+            $"log {name} start/end timestamps"));
+        return true;
+    }
+
+    private static bool TryAddAllCallBoundaries(List<(MethodDefinition Method, IReadOnlyList<MarkPoint> Points, string Edit)> commits, MethodDefinition method, string calleeName, string? calleeDeclaringType, string beginLabel, string endLabel, string name)
+    {
+        var points = new List<MarkPoint>();
+        foreach (Instruction instruction in method.Body.Instructions)
+        {
+            if (instruction.OpCode.Code is Code.Call or Code.Callvirt
+                && instruction.Operand is MethodReference called
+                && called.Name == calleeName
+                && (calleeDeclaringType is null || called.DeclaringType.FullName == calleeDeclaringType))
+            {
+                points.Add(new MarkPoint(instruction, Before: true, Retarget: true, beginLabel));
+                points.Add(new MarkPoint(instruction, Before: false, Retarget: false, endLabel));
+            }
+        }
+
+        if (points.Count == 0)
+        {
+            return false;
+        }
+
+        commits.Add((method, points, $"log {name} start/end timestamps"));
+        return true;
+    }
+
+    private static bool TryAddNewObjBoundary(List<(MethodDefinition Method, IReadOnlyList<MarkPoint> Points, string Edit)> commits, MethodDefinition method, string typeName, string beginLabel, string endLabel, string name)
+    {
+        Instruction? newobj = null;
+        foreach (Instruction instruction in method.Body.Instructions)
+        {
+            if (instruction.OpCode.Code == Code.Newobj
+                && instruction.Operand is MethodReference ctor
+                && ctor.DeclaringType.FullName == typeName)
+            {
+                newobj = instruction;
+                break;
+            }
+        }
+
+        if (newobj is null)
+        {
+            return false;
+        }
+
+        commits.Add((method,
+            [
+                new MarkPoint(newobj, Before: true, Retarget: true, beginLabel),
+                new MarkPoint(newobj, Before: false, Retarget: false, endLabel),
             ],
             $"log {name} start/end timestamps"));
         return true;
@@ -426,12 +671,19 @@ internal sealed class SaveTimingPass : IOptInPatchPass
             throw new InvalidOperationException($"'{name}' does not return void; cannot place the end mark before its ret.");
         }
 
+        AddMethodBoundary(commits, method, beginLabel, endLabel, name);
+    }
+
+    private static void AddMethodBoundary(List<(MethodDefinition Method, IReadOnlyList<MarkPoint> Points, string Edit)> commits, MethodDefinition method, string beginLabel, string endLabel, string name)
+    {
         Mono.Collections.Generic.Collection<Instruction> instructions = method.Body.Instructions;
-        var points = new List<MarkPoint> { new(instructions[0], Before: true, Retarget: false, beginLabel) };
+        var points = new List<MarkPoint> { new(instructions[0], Before: true, Retarget: true, beginLabel) };
         foreach (Instruction instruction in instructions)
         {
             if (instruction.OpCode.Code == Code.Ret)
             {
+                // Inserting the mark immediately before `ret` leaves a non-void return value under the two
+                // inserted stack items (ldstr; call Mark consumes the string) and ret pops the value as before.
                 points.Add(new MarkPoint(instruction, Before: true, Retarget: true, endLabel));
             }
         }

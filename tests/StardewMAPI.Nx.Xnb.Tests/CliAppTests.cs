@@ -141,4 +141,34 @@ public sealed class CliAppTests
         Assert.Equal(2, exitCode);
         Assert.Contains("Missing required argument", stderr, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void Run_Lz4_DryRunThenApply_TranscodesOnlySelectedCategories()
+    {
+        using var temp = new TempDirectory();
+        byte[] payload = SyntheticXnb.BuildPayload(
+            SyntheticXnb.XnaStringReader,
+            SyntheticXnb.StringData("hello hello hello hello hello hello hello hello"));
+        string mapPath = temp.WriteBytes("Content/Maps/Farm.xnb", SyntheticXnb.BuildLzxXnb(payload));
+        string dataPath = temp.WriteBytes("Content/Data/Objects.xnb", SyntheticXnb.BuildLzxXnb(payload));
+        byte[] dataOriginal = File.ReadAllBytes(dataPath);
+
+        (int dryCode, string dryOut, string dryErr) = Run("lz4", Path.Combine(temp.Root, "Content"), "--categories", "Maps");
+        Assert.Equal(0, dryCode);
+        Assert.Empty(dryErr);
+        Assert.Contains("XNB->LZ4 dry run: 1 of 1 compressed XNB files rewritten", dryOut, StringComparison.Ordinal);
+        Assert.Equal(0x81, File.ReadAllBytes(mapPath)[5]); // dry run leaves the file untouched
+
+        (int applyCode, string applyOut, string applyErr) = Run("lz4", Path.Combine(temp.Root, "Content"), "--apply", "--categories", "Maps");
+        Assert.Equal(0, applyCode);
+        Assert.Empty(applyErr);
+        Assert.Contains("XNB->LZ4 applied: 1 of 1 compressed XNB files rewritten", applyOut, StringComparison.Ordinal);
+
+        byte[] transcoded = File.ReadAllBytes(mapPath);
+        Assert.Equal(0x41, transcoded[5]); // HiDef + LZ4
+        Result<byte[]> decoded = XnbPayloadDecompressor.DecompressLz4(transcoded, 14, transcoded.Length - 14, payload.Length);
+        Assert.True(decoded.IsSuccess, decoded.Error);
+        Assert.Equal(payload, decoded.Value);
+        Assert.Equal(dataOriginal, File.ReadAllBytes(dataPath)); // category not selected -> untouched
+    }
 }
