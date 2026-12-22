@@ -29,17 +29,20 @@ The `final2` run quantifies it:
 | `load.locations.characters` (load 1 / load 2) | **6,755 ms / 7,352 ms** (v2 baseline 3.14 s) |
 | `load.begin` → `load.done` (load 1 / load 2) | **22,655 ms / 22,068 ms** (v2 reload ~10 s) |
 | `fps-profile:` / `fps-profile-max:` lines (2 pairs/s) | 297 + 297 = 594 lines (~297 s) |
-| worst frame per window, in world after load (297 windows) | **median 78 ms**, min 17 ms |
+| worst frame per window, in world after load (237 windows, index ≥ 60) | **median 83 ms** (p10 72 ms, p90 93 ms; 237/237 ≥ 40 ms) |
 | worst frame per window, title screen before any load (no `save-timing`, 2 lines/s) | **~20 ms** (`frame=20119–22071us`) |
 | main thread priority / core mask (logged at startup) | `prio=0x2C`, `core=0`, `mask=0x1` |
 
 Inside `addlocations` and `characters` the dense per-location / per-NPC detail marks (`gm.create.*`,
 `gm.season.*`, `npc.schedraw.*`, …) are far more frequent than 4.4 k lines/load suggests: load windows average
 ~200–400 `save-timing` lines/s, i.e. the game thread spends a large part of those phases blocked in SD write
-syscalls. In world the two `fps-profile` lines/s produce a ~70 ms frame every second whose time is spent *after* the
-profiled slots (inside `Frame()` → `Console.WriteLine` → `write`), which is why the `fps-profile` slots showed no CPU
-for that frame. Title screen logs nothing per frame beyond those 2 lines and has no ~70 ms frames; after returning to
-title the stutter is gone and comes back on reload — consistent with log writes, not game logic.
+syscalls. In world the two `fps-profile` lines/s were accompanied by a ~70–90 ms frame every second whose time was
+spent *after* the profiled slots. The log writer batching removes the two unbuffered `Console.WriteLine` SD
+writes; a follow-up analysis on this branch found the dominant part of that frame was actually
+`FpsProfile.Print`'s `GC.GetTotalMemory(false)` (`heapDelta`): on Mono it walks the whole major heap under
+`LOCK_GC` (60–75 ms in world; see `fps-hotpaths-phase2.md` §2.8). That call was replaced with the O(1)
+`GC.GetTotalAllocatedBytes(false)` (`allocDelta`), so the 1 Hz stall is fixed by the two changes together, not
+by the log writer alone. Title screen before load had no spike.
 
 Note also that the launcher's own `io_debugf`/`printf` and SMAPI/launcher console output go through the same
 unbuffered `write`, so the fix applies to all of them.
@@ -150,10 +153,13 @@ are the only knobs.
   (6.8–7.4 s vs 3.14 s, load 1) carry most of the 13,237 writes; removing them should bring total load from ~22 s
   back toward the ~10 s v2 reload, and possibly below it if the remaining detail marks have any residual cost (they
   are now ~microseconds each). `save-timing` detail marks stay enabled by default.
-- **In world:** the 2 `fps-profile` lines/s no longer block the frame on SD; the ~70–78 ms worst-frame-per-second
-  (median 78 ms in world vs ~20 ms on the title screen) should drop to the title-screen baseline (~20 ms), leaving
-  only the background writer's SD writes on the low-priority thread (and an occasional 1 SD write on the game
-  thread only if the game produces > 32 KiB/100 ms of log, which nothing does in normal play).
+- **In world:** the 2 `fps-profile` lines/s no longer block the frame on SD, and `FpsProfile.Print` no longer
+  calls `GC.GetTotalMemory(false)` (replaced by `allocDelta` from `GC.GetTotalAllocatedBytes(false)` — the
+  follow-up on this branch, `fps-hotpaths-phase2.md` §2.8). The measured in-world median `avg` of 17.53 ms
+  (with the ~70–90 ms stall in every window) should drop to ~16.3–16.4 ms / 60 fps, and the worst frame back to
+  the title-screen/normal range (~17–23 ms) — leaving only the background writer's SD writes on the
+  low-priority thread (and an occasional 1 SD write on the game thread only if the game produces > 32 KiB/100 ms
+  of log, which nothing does in normal play).
 - **All other logging** (SMAPI, launcher, mods) gets the same batching.
 
 ---
@@ -222,8 +228,10 @@ load again, then check the launcher log:
 2. `save-timing: load.newgame.addlocations.begin/end`: duration back to ~2 s or lower (was 8.3–8.7 s).
    `load.locations.characters.begin/end`: back to ~3 s or lower (was 6.8–7.4 s). `load.begin`→`load.done`: ~10 s
    or less (was ~22 s), for both the reload and a fresh boot load.
-3. `fps-profile-max: frame=…us` per second in world: no repeated ~60–80 ms spike; the median worst frame should be
-   near the title-screen value (~20 ms), and the `fps-profile:` average should sit at ~16.7 ms (60 fps) in world.
+3. `fps-profile-max: frame=…us` per second in world: no repeated 40–90 ms spike (was 237/237 in-world windows);
+   the median worst frame should be ~17–23 ms, and the `fps-profile:` average should sit at ~16.3–16.7 ms
+   (60 fps) in world. The `fps-profile:` line ends with `gc=g0/g1/g2 allocDelta=<n>kB` (no `heapDelta`; `allocDelta`
+   updates only in windows with a GC and is 0 otherwise).
 4. Log completeness: the same number of `save-timing` labels is present as before (e.g. `gm.create.*`,
    `npc.schedraw.*` counts unchanged); the tail after `Terminating application` / clean shutdown is present, and
    lines are in order with no lost or split lines.

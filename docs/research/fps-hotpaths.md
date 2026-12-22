@@ -12,7 +12,10 @@ final build); no game files or keys committed.
 
 > **Phase 2 report:** [`fps-hotpaths-phase2.md`](fps-hotpaths-phase2.md) (branch `work/fps-hotpaths-2`):
 > `fps-profile` v2 (20 slots + `fps-profile-max` line), the `xtile-draw-cache` GamePatcher pass for
-> `xTile.dll` and compat patch 2 (`fixed`-pointer buffer uploads). The phase-1 text below is unchanged.
+> `xTile.dll` and compat patch 2 (`fixed`-pointer buffer uploads). Follow-up (branch `work/perf-logging`):
+> `fps-profile` Print no longer calls `GC.GetTotalMemory(false)` (which walked the major heap under the GC
+> lock, 60–75 ms once per second in world); the line now reports `allocDelta=<KiB>kB` from
+> `GC.GetTotalAllocatedBytes(false)`. See `fps-hotpaths-phase2.md` §2.8. The phase-1 text below is otherwise unchanged.
 
 ---
 
@@ -294,8 +297,10 @@ The hot draw loops themselves are allocation-free (`Rectangle`, `Vector2` are st
 is pooled; `_currentLocationFarmersForDisambiguating` reuses a list; `drawLightGlows` caches layers in
 `lightGlowLayerCache`). Per-frame allocations that can exist are in game logic (particles, `TemporarySprites`,
 lambdas/closures in update handlers, `Debris`/`Projectile` `RemoveWhere` predicates, string building for
-HUD text) — the `fps-profile` line reports `gc=<gen0>/<gen1>/<gen2>` and `heapDelta=<KiB>kB` per printed
-window so a GC problem would be visible immediately.
+HUD text). The `fps-profile` line reports `gc=<gen0>/<gen1>/<gen2>` and `allocDelta=<KiB>kB` per printed
+window so a GC/allocation problem would be visible (since the 2026-12-22 follow-up `allocDelta` replaces the
+old `heapDelta`, whose `GC.GetTotalMemory(false)` call itself stalled one frame per second; see
+`fps-hotpaths-phase2.md` §2.8).
 
 ---
 
@@ -433,8 +438,10 @@ Files: `src/StardewMAPI.Nx.GamePatcher/Patching/Passes/FpsProfilePass.cs`,
 
 What it adds to `Stardew Valley.dll`: a new type `StardewMAPI.Nx.Diagnostics.FpsProfile` (same technique
 as the proven `save-timing` helper: no new assembly reference, only members the game already references
-— `System.Diagnostics.Stopwatch.GetTimestamp/Frequency`, `System.GC.CollectionCount/GetTotalMemory`,
-`System.Console.WriteLine`, `System.String.Concat(string,string)`, `System.Int64.ToString()`; it is
+– `System.Diagnostics.Stopwatch.GetTimestamp/Frequency`, `System.GC.CollectionCount` (and, since the
+follow-up, `System.GC.GetTotalAllocatedBytes(bool)` added as a member ref on the existing `System.GC`
+type reference instead of `GC.GetTotalMemory`), `System.Console.WriteLine`,
+`System.String.Concat(string,string)`, `System.Int64.ToString()`; it is
 AOT-compiled with the game assembly):
 
 * `Begin(int slot)` / `End(int slot)` — `beg[slot] = Stopwatch.GetTimestamp()`, `acc[slot] += now - beg[slot]`;
@@ -473,7 +480,7 @@ Slots and methods on Stardew Valley 1.6.15.24356 (all 15 instrumented, verified)
 Log line (one per second, stdout → launcher log):
 
 ```
-fps-profile: frames=60 avg=16800us update=4300us draw=12100us world=11400us lighting=300us lightmap=200us weather=150us hud=250us upd.loc=3500us loc.draw=6200us loc.water=80us loc.floor=200us loc.above=700us loc.front=150us loc.upd=1800us loc.upd2=400us gc=3/0/0 heapDelta=123kB
+fps-profile: frames=60 avg=16800us update=4300us draw=12100us world=11400us lighting=300us lightmap=200us weather=150us hud=250us upd.loc=3500us loc.draw=6200us loc.water=80us loc.floor=200us loc.above=700us loc.front=150us loc.upd=1800us loc.upd2=400us gc=3/0/0 allocDelta=123kB
 ```
 
 * All times are **microseconds per frame** averaged over the printed window; `avg` is the mean interval
@@ -486,9 +493,11 @@ fps-profile: frames=60 avg=16800us update=4300us draw=12100us world=11400us ligh
   building, front and always-front layers, drawn from `Game1.DrawWorld` through xTile `Layer.Draw`),
   menus, SMAPI rendering hook callbacks, `SpriteBatch` work itself. So `world` minus the slots ≈ xTile
   tile layers + batch setup/End; `draw` minus `world` ≈ HUD/menus/dialogue/overlays + SMAPI hooks.
-* `gc` = `GC.CollectionCount(0/1/2)` over the window; `heapDelta` = change of
-  `GC.GetTotalMemory(false)` in KiB (approximate allocation pressure; negative if a collection shrank
-  the heap).
+* `gc` = `GC.CollectionCount(0/1/2)` over the window; `allocDelta` = allocated bytes in KiB from
+  `GC.GetTotalAllocatedBytes(false)` since the previous print (O(1) read of the Mono sgen allocation
+  counter that is refreshed at each collection; 0 in a window without a GC). It replaces the original
+  `heapDelta` (`GC.GetTotalMemory(false)`), which walked the whole major heap under the GC lock and cost
+  60–75 ms once per second in world on hardware (see `fps-hotpaths-phase2.md` §2.8).
 
 ### 5.2 `mg-profile` native profiler (`MGRUNTIME_PROFILE=1`)
 
@@ -676,7 +685,7 @@ tests/StardewMAPI.Nx.GamePatcher.Tests/{CliTests,ZlibSavesPassTests,JsonSavesPas
   a large batch's `SpriteBatchItem.Set` work), independent per-chunk light/particle/weather updates, or
   offloading xTile tile-rect computation — all need the multicore agent's thread map + AOT-thread
   constraints; not attempted here.
-* `MONO_GC_PARAMS` / GC tuning: only if `fps-profile` shows `gc`/`heapDelta` spikes; nothing indicates a
+* `MONO_GC_PARAMS` / GC tuning: only if `fps-profile` shows `gc`/`allocDelta` spikes; nothing indicates a
   GC problem in the static analysis.
 * NVK/Mesa environment tuning: NVK is linked statically (`libvulkan.a` from turbo-switch-vulkan), so
   driver env knobs are not a practical lever here; not changed.
