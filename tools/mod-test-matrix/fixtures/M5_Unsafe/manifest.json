@@ -1,0 +1,10 @@
+{
+  "Name": "Matrix M5 Unsafe APIs",
+  "Author": "StardewMAPI-nx tests",
+  "Version": "1.0.0",
+  "Description": "Mod with P/Invoke and Reflection.Emit usage (analyzer gates must fail/flag it).",
+  "UniqueID": "Matrix.M5.Unsafe",
+  "EntryDll": "MatrixM5Unsafe.dll",
+  "MinimumApiVersion": "4.0.0",
+  "UpdateKeys": []
+}

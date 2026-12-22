@@ -1,0 +1,12 @@
+{
+  "Name": "Matrix M2 Content Pack",
+  "Author": "StardewMAPI-nx tests",
+  "Version": "1.0.0",
+  "Description": "Content-only pack (no EntryDll) targeting a fixture framework mod; edits Data/Objects and loads an image.",
+  "UniqueID": "Matrix.M2.ContentPack",
+  "ContentPackFor": {
+    "UniqueID": "Matrix.M2.Framework",
+    "MinimumVersion": "1.0.0"
+  },
+  "UpdateKeys": []
+}

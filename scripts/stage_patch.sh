@@ -673,11 +673,19 @@ else
     require "$DOTNET_BIN" "Install the .NET 11 SDK or pass --dotnet PATH / set DOTNET."
 fi
 
-# Collect mod entry assemblies. The Patcher prototype scans every DLL under the
-# staged mods tree; non-managed content packs simply contribute none.
+# Collect mod assemblies. The Patcher scans every mod DLL under the staged mods
+# tree; non-managed content packs simply contribute none. Mods sometimes bundle
+# copies of framework DLLs (SMAPI, 0Harmony, Newtonsoft.Json, SkiaSharp, ...)
+# next to their entry DLL: those are supplied by the pipeline and must not be
+# scanned as mod code (the real 0Harmony carries Harmony.Patch/Unpatch calls).
 mod_dlls=()
 if [[ -d "$PREPARE_DIR/mods" ]]; then
     while IFS= read -r -d '' _mod_dll; do
+        _mod_dll_name="$(basename "$_mod_dll" | tr '[:upper:]' '[:lower:]')"
+        if [[ "$_mod_dll_name" =~ ^(0harmony|stardewmoddingapi|smapi\.toolkit|smapi\.toolkit\.coreinterfaces|newtonsoft\.json|newtonsoft\.json\.bson|mono\.cecil|mono\.cecil\.pdb|mono\.cecil\.mdb|mono\.cecil\.rocks|monomod\.(runtimedetour|utils|ilhelpers|backports|common)|skiasharp|bakedmods|netstandard|mscorlib|tmxtile|pathoschild\.http\.client|markdig|system\.net\.http\.formatting|htmlagilitypack|pintail|vdfconverter)\.dll$ ]]; then
+            log "Skipping bundled framework DLL: $_mod_dll"
+            continue
+        fi
         mod_dlls+=("$_mod_dll")
     done < <(find "$PREPARE_DIR/mods" -type f -name '*.dll' -print0 2>/dev/null | sort -z)
 fi

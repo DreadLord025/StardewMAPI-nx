@@ -1,0 +1,10 @@
+{
+  "Name": "Matrix M5 Nested Helper Host",
+  "Author": "StardewMAPI-nx tests",
+  "Version": "1.0.0",
+  "Description": "Mod whose folder contains a nested libs/ helper DLL with a custom GameLocation subclass.",
+  "UniqueID": "Matrix.M5.Nested",
+  "EntryDll": "MatrixNested.dll",
+  "MinimumApiVersion": "4.0.0",
+  "UpdateKeys": []
+}

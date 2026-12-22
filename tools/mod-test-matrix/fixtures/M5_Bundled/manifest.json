@@ -1,0 +1,10 @@
+{
+  "Name": "Matrix M5 Bundled Libs",
+  "Author": "StardewMAPI-nx tests",
+  "Version": "1.0.0",
+  "Description": "Small mod whose folder also bundles framework DLLs (SMAPI, Newtonsoft.Json, 0Harmony, SkiaSharp).",
+  "UniqueID": "Matrix.M5.Bundled",
+  "EntryDll": "MatrixM5Bundled.dll",
+  "MinimumApiVersion": "4.0.0",
+  "UpdateKeys": []
+}

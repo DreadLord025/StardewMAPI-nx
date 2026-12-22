@@ -1,0 +1,10 @@
+{
+  "Name": "Matrix M1 Trivial",
+  "Author": "StardewMAPI-nx tests",
+  "Version": "1.0.0",
+  "Description": "Trivial SMAPI mod: Mod entry, GameLoop events, config class and optional GMCM config menu.",
+  "UniqueID": "Matrix.M1.Trivial",
+  "EntryDll": "MatrixM1Trivial.dll",
+  "MinimumApiVersion": "4.0.0",
+  "UpdateKeys": []
+}

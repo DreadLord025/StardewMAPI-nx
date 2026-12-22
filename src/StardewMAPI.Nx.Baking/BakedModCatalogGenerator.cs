@@ -206,6 +206,7 @@ public static class BakedModCatalogGenerator
     {
         var resolved = new List<BakedResolvedMod>(specs.Count);
         var seenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var assemblyNameOwners = new Dictionary<string, (string UniqueId, string Path)>(StringComparer.OrdinalIgnoreCase);
 
         for (int i = 0; i < specs.Count; i++)
         {
@@ -355,6 +356,22 @@ public static class BakedModCatalogGenerator
                 diagnostics.Add(entryResolution.Error!);
                 continue;
             }
+
+            // The emitted project and catalog reference an entry assembly by its simple name
+            // (typeof(global::Namespace.ModEntry)), so two mods cannot share one assembly name:
+            // both catalog entries would bind to the first DLL's entry type.
+            string assemblyName = entryResolution.AssemblyName ?? string.Empty;
+            if (assemblyName.Length > 0 && assemblyNameOwners.TryGetValue(assemblyName, out var claimed))
+            {
+                diagnostics.Add(Error(
+                    "DUPLICATE_ASSEMBLY_NAME",
+                    $"Mod '{uniqueId}' entry assembly '{assemblyName}' ('{fullEntryDllPath}') has the same assembly name as mod '{claimed.UniqueId}' ('{claimed.Path}'); the baked catalog can reference only one assembly per simple name.",
+                    modId));
+                continue;
+            }
+
+            if (assemblyName.Length > 0)
+                assemblyNameOwners[assemblyName] = (uniqueId, fullEntryDllPath);
 
             normalizedSpec = normalizedSpec with { EntryDllPath = fullEntryDllPath };
             resolved.Add(new BakedResolvedMod

@@ -1,0 +1,10 @@
+{
+  "Name": "Matrix M5 Duplicate A",
+  "Author": "StardewMAPI-nx tests",
+  "Version": "1.0.0",
+  "Description": "First of two mods that both ship an entry assembly named SharedMod.dll (different content).",
+  "UniqueID": "Matrix.M5.DupA",
+  "EntryDll": "SharedMod.dll",
+  "MinimumApiVersion": "4.0.0",
+  "UpdateKeys": []
+}
