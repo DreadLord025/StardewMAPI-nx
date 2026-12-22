@@ -225,7 +225,7 @@ else
 BCL_NATIVE_STUBS_SOURCES := $(BCL_NATIVE_STUBS_SOURCE)
 endif
 
-LAUNCHER_SOURCES := main.c switch_saves.c
+LAUNCHER_SOURCES := main.c switch_saves.c switch_osk.c
 SHARED_SOURCES := \
 	shared/core.c \
 	shared/heap.c \
