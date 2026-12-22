@@ -1,10 +1,13 @@
 # Harmony + LLVM AOT fix and 40-100 mod scaling (CALL26, SaveSerialization, bake)
 
-Status: **implemented and fixture-verified** (branch `work/harmony-llvm`, based on `02af8b6`; no
-full-game AOT/NSP build run). The Harmony fix is verified by a real `stage_aot.sh --llvm --aot-dedup`
-+ `stage_link.sh` fixture run (10 modules) and a NeXium 0.1.0 boot; the scaling safeguards and the
-SaveSerialization/bake changes are verified with host benchmarks and unit tests. A full game build
-with a real Harmony-using mod and hardware are still pending (see section 7).
+Status: **implemented and fixture-verified** (branch `work/harmony-llvm`, commit `c45477e`, merged
+with `main` @ `340e816` in `a22c16a`; no full-game AOT/NSP build run). The Harmony fix is verified
+by a real `stage_aot.sh --llvm --aot-dedup` + `stage_link.sh` fixture run (10 modules) and a
+NeXium 0.1.0 boot; the scaling safeguards and the SaveSerialization/bake changes are verified with
+host benchmarks and unit tests. A full game build with a real Harmony-using mod and hardware are
+still pending (see section 7). The host scratch directory used for the benchmarks/evidence
+(`%TEMP%\opencode\harmony-llvm-research`) was removed by a host temp cleanup after the runs; the
+committed tests reproduce the fixture checks.
 
 Scope: `scripts/stage_aot.sh`, `scripts/stage_link.sh`, `src/native/Makefile` (comment only),
 `src/StardewMAPI.Nx.SaveSerialization/SaveJsonGenerator.cs`, `src/StardewMAPI.Nx.SaveSerialization/Cli/Program.cs`,
@@ -496,9 +499,11 @@ log records `AOT input duplicate skipped (<role>): <name> (<src>; already added)
 
 ## 7. Integration notes for the final build
 
-- Branch `work/harmony-llvm`, based on `02af8b6`; `main` @ `2fb2987` (GUI/CLI AOT-mode selector,
-  docs, SMAPI prebuilt) does not overlap any file touched here — a merge/rebase is clean (no
-  conflicts; `scripts/`, `src/native/Makefile`, `src/StardewMAPI.Nx.SaveSerialization*`, tests, sln).
+- Branch `work/harmony-llvm`: `c45477e` (based on `02af8b6`) + merge `a22c16a` of `main` @ `340e816`
+  (GUI/CLI AOT-mode selector, load-phase2, switch-osk, docs, SMAPI prebuilt). The merge was clean:
+  main's only change in a touched file is `LAUNCHER_SOURCES := main.c switch_saves.c switch_osk.c`
+  in `src/native/Makefile`, far from the LLVM comment update; `scripts/`, `SaveSerialization`
+  sources, tests and the new test project do not overlap main.
 - Recommended final-build flags stay: `stage_aot.sh --llvm --aot-dedup --extra-library-trim` (and
   `--minimal-aot-inputs` in bake, default SkiaSharp exclusion) with default `AOT_FLAGS`
   (`...,nodebug`). Harmony-using mods now work under `--llvm`; non-Harmony builds still skip the
@@ -545,6 +550,10 @@ log records `AOT input duplicate skipped (<role>): <name> (<src>; already added)
 ---
 
 ## 9. Scratch evidence index (host `%TEMP%\opencode\`, not committed)
+
+Note: the scratch tree was removed by a host temp cleanup after verification; paths below are
+historical references from the runs. The committed tests (`tests/native/harmony_llvm_fallback_check.sh`,
+`tests/StardewMAPI.Nx.SaveSerialization.Tests`) reproduce the fixture/unit checks.
 
 - `harmony-llvm-research/exp1.sh`, `exp1.log`, `out/logs/0Harmony/llvm.log`, `out/obj/0Harmony/tmp/temp.s`:
   direct LLVM failure reproduction (`bl 0Harmony_Fixture_F_Add_int_int` vs standard backend success).
