@@ -34,8 +34,8 @@
 +	uint32_t swapchainOutputHeight = 0;
 +	uint32_t swapchainExtentWidth = 0;
 +	uint32_t swapchainExtentHeight = 0;
-+	float loggedViewportScaleX = 0.0f;
-+	float loggedViewportScaleY = 0.0f;
++	float loggedViewportScaleX = 1.0f;
++	float loggedViewportScaleY = 1.0f;
 +	uint32_t loggedViewportWidth = 0;
 +	uint32_t loggedViewportHeight = 0;
  	VkFormat colorFormat = VK_FORMAT_UNDEFINED;
@@ -92,7 +92,25 @@
  	info.DisplayModes = adapter->modes.data();
  }
  
-@@ -1822,14 +1857,27 @@
+@@ -1546,6 +1581,17 @@
+ 	// Destroy all the frame resources.
+ 	device->pipelineState.targets = nullptr;
+ 
++	// StardewMAPI-nx: the swapchain textures are freed below. Drop any active
++	// target pointers that reference them so a SetViewport() between the
++	// cleanup and the next SetRenderTargets() cannot read a freed texture
++	// (MGVK_RecreateSwapChain()'s SetRenderTargets(nullptr) is a no-op while
++	// frame.image_index is -1, which is the case on the OUT_OF_DATE path).
++	for (size_t i = 0; i < MGVK_NUM_TARGETS; i++)
++	{
++		if (device->targets.targets[i] != nullptr && device->targets.targets[i]->isSwapchain)
++			device->targets.targets[i] = nullptr;
++	}
++
+ 	// Destroy framebuffers and render passes that are dependent on the swapchain.
+ 	// We iterate this way because we are removing elements from the map.
+ 	auto& cache = device->targetCache;
+@@ -1822,14 +1868,27 @@
  		multiSampleCount = std::clamp(multiSampleCount, 1, maxMultisampleCount);
  	}
  
@@ -123,7 +141,7 @@
  	device->colorFormat = vkColor;
  	device->depthFormat = vkDepth;
  	device->multiSampleCount = multiSampleCount;
-@@ -2170,14 +2218,24 @@
+@@ -2170,14 +2229,24 @@
  	if (device->swapchain != VK_NULL_HANDLE &&
  		device->swapchainWidth == static_cast<uint32_t>(width) &&
  		device->swapchainHeight == static_cast<uint32_t>(height) &&
@@ -148,7 +166,7 @@
  	bool isSwapchainBound = device->targets.targets[0] != nullptr &&
  		device->targets.targets[0]->isSwapchain;
  
-@@ -2193,6 +2251,28 @@
+@@ -2193,6 +2262,28 @@
  	return 1;
  }
  
@@ -177,7 +195,23 @@
  
  static void MGVK_ProcessDescriptorCaches(MGG_GraphicsDevice* device, FrameCounter currentFrame)
  {
-@@ -2780,6 +2860,61 @@
+@@ -2668,8 +2759,14 @@
+ 
+ 	if (res == VK_ERROR_OUT_OF_DATE_KHR)
+ 	{
+-		// This will happen if the window is minimized too.
++		// This will happen if the window is minimized too, or when the surface
++		// goes out of date across a dock/undock transition.
+ 		printf("Swapchain out of date. Recreating swapchain...\n");
++		printf("mg-display: native swapchain out-of-date logical=%ux%u output_req=%ux%u\n",
++			device->swapchainWidth, device->swapchainHeight,
++			device->outputWidth > 0 ? device->outputWidth : device->swapchainWidth,
++			device->outputHeight > 0 ? device->outputHeight : device->swapchainHeight);
++		fflush(stdout);
+ 
+ 		MGVK_RecreateSwapChain(device);
+ 
+@@ -2780,6 +2877,61 @@
  	// specific calls for that.
  }
  
@@ -239,16 +273,23 @@
  void MGG_GraphicsDevice_SetViewport(MGG_GraphicsDevice* device, mgint x, mgint y, mgint width, mgint height, mgfloat minDepth, mgfloat maxDepth)
  {
  	assert(device != nullptr);
-@@ -2795,7 +2930,26 @@
+@@ -2795,7 +2947,33 @@
  	auto& frame = device->frames[device->frameIndex];
  	assert(frame.is_recording);
  
 -	vkCmdSetViewport(frame.commandBuffer, 0, 1, &viewport);
 +	VkViewport scaledViewport = viewport;
 +	float scaleX = 1.0f, scaleY = 1.0f;
-+	if (MGVK_GetSwapchainOutputScale(device, device->targets.targets[0], scaleX, scaleY))
-+	{
++	const bool scaled = MGVK_GetSwapchainOutputScale(device, device->targets.targets[0], scaleX, scaleY);
++	if (scaled)
 +		scaledViewport = MGVK_ScaleViewport(viewport, scaleX, scaleY);
++
++	// Log the output scaling state when it changes: 0.6667 when the 1920x1080
++	// logical backbuffer is presented through a 1280x720 swapchain (handheld),
++	// 1.0000 when the physical output matches the logical size (docked / Full HD).
++	const bool wasScaled = device->loggedViewportScaleX != 1.0f || device->loggedViewportScaleY != 1.0f;
++	if (scaled || wasScaled)
++	{
 +		if (device->loggedViewportScaleX != scaleX || device->loggedViewportScaleY != scaleY ||
 +			device->loggedViewportWidth != (uint32_t)width || device->loggedViewportHeight != (uint32_t)height)
 +		{
@@ -267,7 +308,7 @@
  }
  
  void MGG_GraphicsDevice_SetScissorRectangle(MGG_GraphicsDevice* device, mgint x, mgint y, mgint width, mgint height)
-@@ -3837,7 +3991,14 @@
+@@ -3837,7 +4015,14 @@
  		device->blendFactorDirty = true;
  
  		// We need to re-apply the viewport too.
@@ -283,7 +324,7 @@
  	}
  
  	if (device->scissorDirty)
-@@ -3847,7 +4008,14 @@
+@@ -3847,7 +4032,14 @@
  		// If the scissor state is enabled then set the scissor rectable.
  		auto rasterizerState = device->pipelineState.rasterizerState;
  		if (rasterizerState->scissorTestEnable)
@@ -342,7 +383,19 @@
      int ok = statvfs(device->root.c_str(), &s);
 --- a/native/monogame/sdl/MGP_sdl.cpp
 +++ b/native/monogame/sdl/MGP_sdl.cpp
-@@ -210,6 +210,47 @@
+@@ -8,6 +8,11 @@
+ 
+ #include <SDL.h>
+ 
++#if defined(__SWITCH__)
++/* appletGetOperationMode() / AppletOperationMode (libnx): handheld vs docked. */
++#include <switch.h>
++#endif
++
+ #if _WIN32
+ #include <combaseapi.h>
+ #endif
+@@ -210,6 +215,47 @@
      //_CrtSetBreakAlloc(327);
  
  	if (SDL_WasInit(0) == 0) {
@@ -390,7 +443,7 @@
  		if (SDL_Init(
  			SDL_INIT_VIDEO |
  			SDL_INIT_JOYSTICK |
-@@ -245,6 +286,17 @@
+@@ -245,6 +291,17 @@
  	delete platform;
  }
  
@@ -408,7 +461,28 @@
  void* MGP_Platform_MakePath(const char* location, const char* path)
  {
      assert(location != nullptr);
-@@ -839,6 +891,14 @@
+@@ -308,6 +365,20 @@
+ 
+ }
+ 
++// StardewMAPI-nx: current console operation mode (0 = handheld, 1 = console /
++// docked; libnx AppletOperationMode values). libnx refreshes its cached mode in
++// appletMainLoop(), which the SDL Switch video driver's PumpEvents calls on
++// every SDL_PollEvent(), so this reflects dock/undock transitions without any
++// SDL window resize event (the Switch SDL driver has none).
++mgint MGP_Platform_GetOperationMode()
++{
++#if defined(__SWITCH__)
++    return (mgint)appletGetOperationMode();
++#else
++    return 1;
++#endif
++}
++
+ static MGP_Window* MGP_WindowFromId(MGP_Platform* platform, Uint32 windowId)
+ {
+     assert(platform != nullptr);
+@@ -839,6 +910,14 @@
          return false;
  	}
  
@@ -423,7 +497,7 @@
      window->windowId = SDL_GetWindowID(window->window);
  
  #if defined(MG_OPENGL)
-@@ -1045,6 +1105,8 @@
+@@ -1045,6 +1124,8 @@
  	assert(window->window != nullptr);
  
  	SDL_SetWindowResizable(window->window, allow ? SDL_TRUE : SDL_FALSE);
@@ -432,7 +506,7 @@
  }
  
  mgbyte MGP_Window_GetIsBorderless(MGP_Window* window)
-@@ -1123,6 +1185,14 @@
+@@ -1123,6 +1204,14 @@
      }
      else
          SDL_SetWindowSize(window->window, width, height);
@@ -447,7 +521,7 @@
  }
  
  void MGP_Window_SetCursor(MGP_Window* window, MGP_Cursor* cursor)
-@@ -1144,12 +1214,27 @@
+@@ -1144,12 +1233,27 @@
          flags = SDL_WINDOW_FULLSCREEN_DESKTOP;
  
      SDL_SetWindowFullscreen(window->window, flags);
@@ -485,3 +559,16 @@
  MG_EXPORT mgint MGG_GraphicsDevice_BeginFrame(MGG_GraphicsDevice* device);
  MG_EXPORT void MGG_GraphicsDevice_Clear(MGG_GraphicsDevice* device, MGClearOptions options, Vector4& color, mgfloat depth, mgint stencil);
  MG_EXPORT void MGG_GraphicsDevice_Present(MGG_GraphicsDevice* device, mgint currentFrame, mgint syncInterval);
+--- a/native/monogame/include/api_MGP.h
++++ b/native/monogame/include/api_MGP.h
+@@ -40,6 +40,10 @@
+ MG_EXPORT void MGP_Platform_Free(void* ptr);
+ MG_EXPORT MGMonoGamePlatform MGP_Platform_GetPlatform();
+ MG_EXPORT MGGraphicsBackend MGP_Platform_GetGraphicsBackend();
++/* StardewMAPI-nx: current console operation mode (libnx AppletOperationMode):
++ * 0 = handheld, 1 = console (docked). Polled by the managed compat layer to
++ * pick the Switch physical output/VI scaling after dock/undock. */
++MG_EXPORT mgint MGP_Platform_GetOperationMode();
+ MG_EXPORT MGP_Window* MGP_Window_Create(MGP_Platform* platform, mgint& width, mgint& height, const char* title, const MGP_WindowCreateInfo* windowCreateInfo);
+ MG_EXPORT mgbyte MGP_Window_CreateNativeWindow(MGP_Window* window, mgint& width, mgint& height, const char* title, const MGP_WindowCreateInfo* windowCreateInfo);
+ MG_EXPORT mgbyte MGP_Window_BeginRecreateNativeWindow(MGP_Window* window, mgint& width, mgint& height, const char* title, const MGP_WindowCreateInfo* windowCreateInfo);

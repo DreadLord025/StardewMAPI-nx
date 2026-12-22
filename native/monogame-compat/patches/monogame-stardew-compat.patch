@@ -1054,15 +1054,140 @@ diff --strip-trailing-cr -ruN a/MonoGame.Framework/GraphicsDeviceManager.cs b/Mo
 diff --strip-trailing-cr -ruN a/MonoGame.Framework/MonoGame.Framework.Native.csproj b/MonoGame.Framework/MonoGame.Framework.Native.csproj
 --- a/MonoGame.Framework/MonoGame.Framework.Native.csproj
 +++ b/MonoGame.Framework/MonoGame.Framework.Native.csproj
-@@ -3,7 +3,7 @@
-   <PropertyGroup>
-     <TargetFramework>netstandard2.1</TargetFramework>
-     <LangVersion>12.0</LangVersion>
+@@ -1,57 +1,57 @@
+-﻿<Project Sdk="Microsoft.NET.Sdk">
+-
+-  <PropertyGroup>
+-    <TargetFramework>netstandard2.1</TargetFramework>
+-    <LangVersion>12.0</LangVersion>
 -    <DefineConstants>XNADESIGNPROVIDED;NATIVE;NETSTANDARD;STBSHARP_INTERNAL</DefineConstants>
+-    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+-    <Description>The MonoGame Native platform.</Description>
+-    <PackageTags>monogame;.net core;core;.net standard;standard;native</PackageTags>
+-    <PackageId>MonoGame.Framework.Native</PackageId>
+-    <AppendTargetFrameworkToOutputPath>False</AppendTargetFrameworkToOutputPath>
+-    <CopyContentFiles>True</CopyContentFiles>
+-    <Configurations>Debug;Release</Configurations>
+-    <Platforms>AnyCPU</Platforms>
+-    <IsAotCompatible>true</IsAotCompatible>
+-  </PropertyGroup>
+-
+-  <ItemGroup>
+-    <Compile Remove="bin\**\*" />
+-    <Compile Remove="obj\**\*" />
+-    <Compile Remove="Platform\**\*" />
+-    <Compile Remove="Properties\**\*" />
+-    <Compile Remove="Utilities\System.Numerics.Vectors\**\*" />
+-    <Compile Remove="MonoGame\**\*" /> 
+-    <Compile Include="Platform\Native\**\*" /> 
+-    <Compile Include="Platform\Utilities\ReflectionHelpers.Default.cs" />
+-    <Compile Remove="Devices\**\*" />
+-  </ItemGroup>
+-
+-  <ItemGroup>
+-    <None Remove="Platform\**\*" />
+-    <None Remove="Utilities\System.Numerics.Vectors\**\*" />
+-  </ItemGroup>
+-	
+-  <!--
+-        We leave this because we made it part of the public API, but the native
+-        backend doesn't use it to load or save textures.
+-  -->
+-  <ItemGroup>
+-    <Compile Include="..\ThirdParty\StbImageSharp\src\**\*.cs" LinkBase="Utilities\StbImageSharp" />
+-	<Compile Include="..\ThirdParty\StbImageWriteSharp\src\**\*.cs" LinkBase="Utilities\StbImageWriteSharp" />
+-  </ItemGroup>
+-
+-  <ItemGroup>
+-    <Compile Include="Platform\Input\InputKeyEventArgs.cs" />
+-    <Compile Include="Platform\Utilities\AssemblyHelper.cs" />
+-    <Compile Include="Platform\Threading.cs" />
+-    <Compile Include="Platform\Desktop\Devices\Sensors\Accelerometer.cs" />
+-    <Compile Include="Platform\Desktop\Devices\Sensors\Compass.cs" />
+-  </ItemGroup>
+-
+-  <ItemGroup>
+-    <Folder Include="Platform\Graphics\Vertices\" />
+-  </ItemGroup>
+-
+-  <Import Project="MonoGame.Framework.Devices.Sensors.targets" />
+-</Project>
++﻿<Project Sdk="Microsoft.NET.Sdk">
++
++  <PropertyGroup>
++    <TargetFramework>netstandard2.1</TargetFramework>
++    <LangVersion>12.0</LangVersion>
 +    <DefineConstants>XNADESIGNPROVIDED;NATIVE;NETSTANDARD;STBSHARP_INTERNAL;STARDEWMAPI_NX</DefineConstants>
-     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-     <Description>The MonoGame Native platform.</Description>
-     <PackageTags>monogame;.net core;core;.net standard;standard;native</PackageTags>
++    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
++    <Description>The MonoGame Native platform.</Description>
++    <PackageTags>monogame;.net core;core;.net standard;standard;native</PackageTags>
++    <PackageId>MonoGame.Framework.Native</PackageId>
++    <AppendTargetFrameworkToOutputPath>False</AppendTargetFrameworkToOutputPath>
++    <CopyContentFiles>True</CopyContentFiles>
++    <Configurations>Debug;Release</Configurations>
++    <Platforms>AnyCPU</Platforms>
++    <IsAotCompatible>true</IsAotCompatible>
++  </PropertyGroup>
++
++  <ItemGroup>
++    <Compile Remove="bin\**\*" />
++    <Compile Remove="obj\**\*" />
++    <Compile Remove="Platform\**\*" />
++    <Compile Remove="Properties\**\*" />
++    <Compile Remove="Utilities\System.Numerics.Vectors\**\*" />
++    <Compile Remove="MonoGame\**\*" /> 
++    <Compile Include="Platform\Native\**\*" /> 
++    <Compile Include="Platform\Utilities\ReflectionHelpers.Default.cs" />
++    <Compile Remove="Devices\**\*" />
++  </ItemGroup>
++
++  <ItemGroup>
++    <None Remove="Platform\**\*" />
++    <None Remove="Utilities\System.Numerics.Vectors\**\*" />
++  </ItemGroup>
++	
++  <!--
++        We leave this because we made it part of the public API, but the native
++        backend doesn't use it to load or save textures.
++  -->
++  <ItemGroup>
++    <Compile Include="..\ThirdParty\StbImageSharp\src\**\*.cs" LinkBase="Utilities\StbImageSharp" />
++	<Compile Include="..\ThirdParty\StbImageWriteSharp\src\**\*.cs" LinkBase="Utilities\StbImageWriteSharp" />
++  </ItemGroup>
++
++  <ItemGroup>
++    <Compile Include="Platform\Input\InputKeyEventArgs.cs" />
++    <Compile Include="Platform\Utilities\AssemblyHelper.cs" />
++    <Compile Include="Platform\Threading.cs" />
++    <Compile Include="Platform\Desktop\Devices\Sensors\Accelerometer.cs" />
++    <Compile Include="Platform\Desktop\Devices\Sensors\Compass.cs" />
++  </ItemGroup>
++
++  <ItemGroup>
++    <Folder Include="Platform\Graphics\Vertices\" />
++  </ItemGroup>
++
++  <Import Project="MonoGame.Framework.Devices.Sensors.targets" />
++</Project>
+diff --strip-trailing-cr -ruN a/MonoGame.Framework/Platform/Native/GamePlatform.Native.cs b/MonoGame.Framework/Platform/Native/GamePlatform.Native.cs
+--- a/MonoGame.Framework/Platform/Native/GamePlatform.Native.cs
++++ b/MonoGame.Framework/Platform/Native/GamePlatform.Native.cs
+@@ -281,6 +281,15 @@
+                 }
+             }
+         }
++
++#if STARDEWMAPI_NX
++        // StardewMAPI-nx: detect dock/undock (libnx AppletOperationMode) after
++        // SDL has pumped its events; a mode change recreates the native swapchain
++        // at the new physical output while the logical layout stays 1920x1080.
++        var switchDevice = Game.GraphicsDevice;
++        if (switchDevice != null)
++            SwitchDisplay.Poll(switchDevice);
++#endif
+     }
+ 
+     private bool ShouldExit()
 diff --strip-trailing-cr -ruN a/MonoGame.Framework/Platform/Native/GameWindow.Native.cs b/MonoGame.Framework/Platform/Native/GameWindow.Native.cs
 --- a/MonoGame.Framework/Platform/Native/GameWindow.Native.cs
 +++ b/MonoGame.Framework/Platform/Native/GameWindow.Native.cs
@@ -1098,18 +1223,21 @@ diff --strip-trailing-cr -ruN a/MonoGame.Framework/Platform/Native/GameWindow.Na
          }
      }
      public override unsafe bool IsBorderless
-@@ -141,7 +154,18 @@
+@@ -141,7 +154,21 @@
          get
          {
              var position = Position;
 +#if STARDEWMAPI_NX
 +            // StardewMAPI-nx: windowed mode reports the logical 1920x1080 client
 +            // size (the layout size Stardew Valley uses for UI/world scale).
-+            // Fullscreen mode reports the physical output size so Stardew's
-+            // toggleFullscreen() copies the selected output back into
-+            // PreferredBackBufferWidth/Height instead of forcing Full HD.
++            // Fullscreen mode reports the game-requested output size (1280x720
++            // by default, 1920x1080 for an explicit Full HD request) so
++            // Stardew's toggleFullscreen() copies that request back into
++            // PreferredBackBufferWidth/Height. Reporting the effective output
++            // here would turn the automatic docked 1080p output into a sticky
++            // Full HD request that survives undocking.
 +            if (IsFullScreen)
-+                return new Rectangle(position.X, position.Y, SwitchDisplay.OutputWidth, SwitchDisplay.OutputHeight);
++                return new Rectangle(position.X, position.Y, SwitchDisplay.RequestedWidth, SwitchDisplay.RequestedHeight);
 +            return new Rectangle(position.X, position.Y, SwitchDisplay.LogicalWidth, SwitchDisplay.LogicalHeight);
 +#else
              return new Rectangle(position.X, position.Y, _width, _height);
@@ -1117,7 +1245,7 @@ diff --strip-trailing-cr -ruN a/MonoGame.Framework/Platform/Native/GameWindow.Na
          }
      }
  
-@@ -395,18 +419,46 @@
+@@ -395,18 +422,48 @@
                  MGP.Window_ExitFullScreen(_handle);
          }
  
@@ -1162,13 +1290,15 @@ diff --strip-trailing-cr -ruN a/MonoGame.Framework/Platform/Native/GameWindow.Na
 +        // StardewMAPI-nx: SDL window resize events (fullscreen transitions, dock
 +        // changes) must not change the logical client size or recreate the
 +        // swapchain at the requested size. The virtual display is fixed at
-+        // 1920x1080 and the physical output is controlled by SwitchDisplay.
++        // 1920x1080 and the physical output is controlled by SwitchDisplay
++        // (dock/undock changes recreate the swapchain from SwitchDisplay.Poll).
++        SwitchDisplay.NoteIgnoredSdlResize(width, height);
 +        return;
 +#else
          if (_width == width && _height == height)
              return;
  
-@@ -439,6 +491,7 @@
+@@ -439,6 +496,7 @@
          graphicsDevice.ScissorRectangle = new Rectangle(0, 0, width, height);
  
          OnClientSizeChanged();
@@ -1176,7 +1306,7 @@ diff --strip-trailing-cr -ruN a/MonoGame.Framework/Platform/Native/GameWindow.Na
      }
  
      protected override unsafe void SetTitle(string title)
-@@ -447,6 +500,33 @@
+@@ -447,6 +505,33 @@
              MGP.Window_SetTitle(_handle, title);
      }
  
@@ -1254,6 +1384,22 @@ diff --strip-trailing-cr -ruN a/MonoGame.Framework/Platform/Native/GraphicsDevic
          // Now resize the back buffer.
          MGG.GraphicsDevice_ResizeSwapchain(
              Handle,
+diff --strip-trailing-cr -ruN a/MonoGame.Framework/Platform/Native/Platform.Interop.cs b/MonoGame.Framework/Platform/Native/Platform.Interop.cs
+--- a/MonoGame.Framework/Platform/Native/Platform.Interop.cs
++++ b/MonoGame.Framework/Platform/Native/Platform.Interop.cs
+@@ -293,6 +293,12 @@
+     [DllImport(MonoGameNativeDLL, EntryPoint = "MGP_Platform_GetGraphicsBackend", ExactSpelling = true)]
+     public static extern GraphicsBackend Platform_GetGraphicsBackend();
+ 
++#if STARDEWMAPI_NX
++    // StardewMAPI-nx: current console operation mode (0 = handheld, 1 = docked).
++    [DllImport(MonoGameNativeDLL, EntryPoint = "MGP_Platform_GetOperationMode", ExactSpelling = true)]
++    public static extern int Platform_GetOperationMode();
++#endif
++
+     #endregion
+ 
+     #region Window
 diff --strip-trailing-cr -ruN a/MonoGame.Framework/Platform/Native/SoundEffect.Native.cs b/MonoGame.Framework/Platform/Native/SoundEffect.Native.cs
 --- a/MonoGame.Framework/Platform/Native/SoundEffect.Native.cs
 +++ b/MonoGame.Framework/Platform/Native/SoundEffect.Native.cs
@@ -1269,19 +1415,42 @@ diff --strip-trailing-cr -ruN a/MonoGame.Framework/Platform/Native/SoundEffect.N
 diff --strip-trailing-cr -ruN a/MonoGame.Framework/Platform/Native/SwitchDisplay.cs b/MonoGame.Framework/Platform/Native/SwitchDisplay.cs
 --- a/MonoGame.Framework/Platform/Native/SwitchDisplay.cs
 +++ b/MonoGame.Framework/Platform/Native/SwitchDisplay.cs
-@@ -0,0 +1,114 @@
+@@ -0,0 +1,323 @@
 +#if STARDEWMAPI_NX
-+// StardewMAPI-nx: output resolution helper for the Switch console build.
++// StardewMAPI-nx: display/output helper for the Switch console build.
 +//
 +// Stardew Valley derives its UI scale, world zoom and render-target sizes from
 +// the MonoGame backbuffer/window size. The console virtual display is 1920x1080
-+// (what the VI layer scales to the handheld 1280x720 panel or to a docked
-+// 1080p output), so the game's logical size stays at 1920x1080 in every window
-+// mode. The native Vulkan runtime can present at a smaller physical swapchain
-+// size (1280x720 by default, 1920x1080 for Full HD) and scales the swapchain
-+// viewport/scissor, so logical drawing coordinates stay unchanged while the
-+// output and scan-out bandwidth follow the selected resolution.
++// (SDL reports it in both handheld and docked mode), so the game's logical size
++// stays at 1920x1080 in every window mode and across dock/undock transitions.
++//
++// The native Vulkan runtime can present through a physical swapchain that is
++// smaller than the logical backbuffer (MGG_GraphicsDevice_SetOutputResolution)
++// and scales the swapchain viewport/scissor, so logical drawing coordinates
++// never change while the physical output follows the console mode:
++//
++//   * handheld: 1280x720 output (1:1 with the 720p panel, no VI scaling);
++//   * docked:   1920x1080 output (1:1 with the 1080p TV output);
++//   * an explicit Full HD request (1920x1080, Stardew's "1920 x 1080"
++//     Fullscreen resolution option) is preserved in handheld too (the VI layer
++//     downscales it to the panel) instead of being forced to 720p.
++//
++// Dock/undock is not delivered as an SDL window resize event by the Switch SDL
++// video driver, so the libnx operation mode is polled from
++// NativeGamePlatform.PollEvents() via MGP.Platform_GetOperationMode(); a change
++// recreates the swapchain at the new physical output while the logical layout
++// (and UI scale) stays untouched.
++//
++// "Requested" is the output size the game asked for (1280x720 by default, or
++// the logical 1920x1080 for Full HD); "output" is the effective physical size
++// applied to the native swapchain. Window.ClientBounds in fullscreen reports
++// the requested size, not the effective output, so Stardew's borderless
++// toggleFullscreen() (which copies ClientBounds into PreferredBackBuffer*) can
++// not turn the automatic docked Full HD output into a sticky Full HD request
++// that would survive undocking.
 +
++using System;
++using System.Globalization;
 +using Microsoft.Xna.Framework.Graphics;
 +using MonoGame.Interop;
 +
@@ -1292,10 +1461,20 @@ diff --strip-trailing-cr -ruN a/MonoGame.Framework/Platform/Native/SwitchDisplay
 +        public const int DefaultOutputWidth = 1280;
 +        public const int DefaultOutputHeight = 720;
 +
++        // libnx AppletOperationMode values returned by MGP_Platform_GetOperationMode().
++        private const int OperationModeHandheld = 0;
++        private const int OperationModeConsole = 1;
++
 +        private static int _logicalWidth;
 +        private static int _logicalHeight;
++        private static int _requestedWidth = DefaultOutputWidth;
++        private static int _requestedHeight = DefaultOutputHeight;
 +        private static int _outputWidth = DefaultOutputWidth;
 +        private static int _outputHeight = DefaultOutputHeight;
++        private static int _operationMode = -1;
++        private static bool _loggedInitialState;
++        private static int _lastSdlResizeWidth = -1;
++        private static int _lastSdlResizeHeight = -1;
 +
 +        internal static int LogicalWidth
 +        {
@@ -1315,6 +1494,18 @@ diff --strip-trailing-cr -ruN a/MonoGame.Framework/Platform/Native/SwitchDisplay
 +            }
 +        }
 +
++        // Output size the game asked for (what ClientBounds reports in fullscreen).
++        internal static int RequestedWidth
++        {
++            get { return _requestedWidth; }
++        }
++
++        internal static int RequestedHeight
++        {
++            get { return _requestedHeight; }
++        }
++
++        // Physical output size currently applied to the native swapchain.
 +        internal static int OutputWidth
 +        {
 +            get { return _outputWidth; }
@@ -1350,9 +1541,58 @@ diff --strip-trailing-cr -ruN a/MonoGame.Framework/Platform/Native/SwitchDisplay
 +            }
 +        }
 +
++        // Pure policy: map the game-requested size and console operation mode to
++        // the physical output size. Only two console output modes exist:
++        // 1280x720 (HD) and the 1920x1080 logical size (Full HD).
++        internal static void ComputeOutputSize(int requestedWidth, int requestedHeight, int logicalWidth, int logicalHeight, int operationMode, out int outputWidth, out int outputHeight)
++        {
++            if (requestedWidth >= logicalWidth || requestedHeight >= logicalHeight || operationMode == OperationModeConsole)
++            {
++                // Explicit Full HD request, or docked auto Full HD (native TV output).
++                outputWidth = logicalWidth;
++                outputHeight = logicalHeight;
++            }
++            else
++            {
++                outputWidth = DefaultOutputWidth;
++                outputHeight = DefaultOutputHeight;
++            }
++        }
++
++        private static int ResolveOperationMode()
++        {
++            if (_operationMode < 0)
++            {
++                int mode = OperationModeConsole;
++                try
++                {
++                    mode = MGP.Platform_GetOperationMode();
++                }
++                catch
++                {
++                    // Missing native export: fall back to the v2 720p output.
++                }
++
++                _operationMode = mode == OperationModeConsole ? OperationModeConsole : OperationModeHandheld;
++            }
++
++            return _operationMode;
++        }
++
++        private static string ModeName(int mode)
++        {
++            return mode == OperationModeConsole ? "docked(1)" : "handheld(0)";
++        }
++
++        private static void ComputeEffectiveOutput()
++        {
++            ResolveLogicalSize();
++            int mode = ResolveOperationMode();
++            ComputeOutputSize(_requestedWidth, _requestedHeight, _logicalWidth, _logicalHeight, mode, out _outputWidth, out _outputHeight);
++        }
++
 +        // Called from GraphicsDeviceManager with the resolution the game asked
-+        // for. Only two console output modes exist: 1280x720 (HD, default) and
-+        // the 1920x1080 logical size (Full HD).
++        // for (Stardew's PreferredBackBufferWidth/Height).
 +        internal static void SetRequestedSize(int width, int height)
 +        {
 +            if (width <= 0 || height <= 0)
@@ -1360,16 +1600,28 @@ diff --strip-trailing-cr -ruN a/MonoGame.Framework/Platform/Native/SwitchDisplay
 +
 +            ResolveLogicalSize();
 +
-+            if (width >= 1920 || height >= 1080)
++            int requestedWidth;
++            int requestedHeight;
++            if (width >= _logicalWidth || height >= _logicalHeight)
 +            {
-+                _outputWidth = _logicalWidth;
-+                _outputHeight = _logicalHeight;
++                requestedWidth = _logicalWidth;
++                requestedHeight = _logicalHeight;
 +            }
 +            else
 +            {
-+                _outputWidth = DefaultOutputWidth;
-+                _outputHeight = DefaultOutputHeight;
++                requestedWidth = DefaultOutputWidth;
++                requestedHeight = DefaultOutputHeight;
 +            }
++
++            if (requestedWidth == _requestedWidth && requestedHeight == _requestedHeight)
++                return;
++
++            _requestedWidth = requestedWidth;
++            _requestedHeight = requestedHeight;
++            ComputeEffectiveOutput();
++            Log(string.Format(CultureInfo.InvariantCulture,
++                "requested={0}x{1} effective={2}x{3} logical={4}x{5} mode={6}",
++                _requestedWidth, _requestedHeight, _outputWidth, _outputHeight, _logicalWidth, _logicalHeight, ModeName(ResolveOperationMode())));
 +        }
 +
 +        // Must be called after the native GraphicsDevice exists and before the
@@ -1379,7 +1631,110 @@ diff --strip-trailing-cr -ruN a/MonoGame.Framework/Platform/Native/SwitchDisplay
 +            if (device == null || device.Handle == null)
 +                return;
 +
++            bool first = !_loggedInitialState;
++            ComputeEffectiveOutput();
++            _loggedInitialState = true;
++
 +            MGG.GraphicsDevice_SetOutputResolution(device.Handle, _outputWidth, _outputHeight);
++
++            if (first)
++                Log(string.Format(CultureInfo.InvariantCulture,
++                    "initial logical={0}x{1} mode={2} requested={3}x{4} output={5}x{6} (handheld=720p, docked=1080p, Full HD request preserved)",
++                    _logicalWidth, _logicalHeight, ModeName(ResolveOperationMode()),
++                    _requestedWidth, _requestedHeight, _outputWidth, _outputHeight));
++        }
++
++        // Polled once per event-loop iteration from NativeGamePlatform.PollEvents().
++        // libnx's cached AppletOperationMode is refreshed by SDL_PumpEvents ->
++        // SWITCH_PumpEvents -> appletMainLoop() inside MGP.Platform_PollEvent,
++        // so a dock/undock is seen here without any SDL window resize event.
++        internal static unsafe void Poll(GraphicsDevice device)
++        {
++            if (device == null || device.Handle == null)
++                return;
++
++            int mode;
++            try
++            {
++                mode = MGP.Platform_GetOperationMode();
++            }
++            catch
++            {
++                return;
++            }
++
++            int newMode = mode == OperationModeConsole ? OperationModeConsole : OperationModeHandheld;
++            if (_operationMode < 0)
++            {
++                _operationMode = newMode;
++                return;
++            }
++
++            if (newMode == _operationMode)
++                return;
++
++            int oldMode = _operationMode;
++            int oldWidth = _outputWidth;
++            int oldHeight = _outputHeight;
++            _operationMode = newMode;
++            ComputeEffectiveOutput();
++
++            if (_outputWidth == oldWidth && _outputHeight == oldHeight)
++            {
++                Log(string.Format(CultureInfo.InvariantCulture,
++                    "mode {0}->{1} output={2}x{3} unchanged (Full HD requested) logical={4}x{5}",
++                    ModeName(oldMode), ModeName(newMode), _outputWidth, _outputHeight, _logicalWidth, _logicalHeight));
++                return;
++            }
++
++            Log(string.Format(CultureInfo.InvariantCulture,
++                "mode {0}->{1} output={2}x{3}->{4}x{5} logical={6}x{7} requested={8}x{9} -> recreate swapchain",
++                ModeName(oldMode), ModeName(newMode), oldWidth, oldHeight, _outputWidth, _outputHeight,
++                _logicalWidth, _logicalHeight, _requestedWidth, _requestedHeight));
++
++            MGG.GraphicsDevice_SetOutputResolution(device.Handle, _outputWidth, _outputHeight);
++
++            PresentationParameters pp = device.PresentationParameters;
++            if (pp == null || pp.DeviceWindowHandle == IntPtr.Zero)
++                return;
++
++            MGG.GraphicsDevice_ResizeSwapchain(
++                device.Handle,
++                pp.DeviceWindowHandle,
++                pp.BackBufferWidth,
++                pp.BackBufferHeight,
++                pp.BackBufferFormat,
++                pp.DepthStencilFormat,
++                pp.MultiSampleCount,
++                pp.PresentationInterval.GetSyncInterval());
++        }
++
++        // SDL resize events (fullscreen transitions, dock changes) are ignored on
++        // Switch; log each distinct size once so hardware logs show what SDL did
++        // during window mode / dock transitions.
++        internal static void NoteIgnoredSdlResize(int width, int height)
++        {
++            if (width == _lastSdlResizeWidth && height == _lastSdlResizeHeight)
++                return;
++
++            _lastSdlResizeWidth = width;
++            _lastSdlResizeHeight = height;
++            Log(string.Format(CultureInfo.InvariantCulture,
++                "sdl resize event {0}x{1} ignored (logical={2}x{3} requested={4}x{5} output={6}x{7})",
++                width, height, LogicalWidth, LogicalHeight, _requestedWidth, _requestedHeight, _outputWidth, _outputHeight));
++        }
++
++        private static void Log(string message)
++        {
++            try
++            {
++                Console.WriteLine("mg-display: compat " + message);
++                Console.Out.Flush();
++            }
++            catch
++            {
++                // Diagnostics must never break rendering.
++            }
 +        }
 +    }
 +}
@@ -1387,7 +1742,7 @@ diff --strip-trailing-cr -ruN a/MonoGame.Framework/Platform/Native/SwitchDisplay
 diff --strip-trailing-cr -ruN a/MonoGame.Framework/Platform/Native/TitleContainer.Native.cs b/MonoGame.Framework/Platform/Native/TitleContainer.Native.cs
 --- a/MonoGame.Framework/Platform/Native/TitleContainer.Native.cs
 +++ b/MonoGame.Framework/Platform/Native/TitleContainer.Native.cs
-@@ -41,6 +41,35 @@ partial class TitleContainer
+@@ -41,6 +41,35 @@
          }
      }
  
@@ -1423,7 +1778,6 @@ diff --strip-trailing-cr -ruN a/MonoGame.Framework/Platform/Native/TitleContaine
      private static Stream PlatformOpenWriteStream(string safeName)
      {
          throw new NotImplementedException();
-
 diff --strip-trailing-cr -ruN a/MonoGame.Framework/Platform/Native/Texture2D.Native.cs b/MonoGame.Framework/Platform/Native/Texture2D.Native.cs
 --- a/MonoGame.Framework/Platform/Native/Texture2D.Native.cs
 +++ b/MonoGame.Framework/Platform/Native/Texture2D.Native.cs
@@ -1441,7 +1795,7 @@ diff --strip-trailing-cr -ruN a/MonoGame.Framework/Platform/Native/Texture2D.Nat
 diff --strip-trailing-cr -ruN a/MonoGame.Framework/TitleContainer.cs b/MonoGame.Framework/TitleContainer.cs
 --- a/MonoGame.Framework/TitleContainer.cs
 +++ b/MonoGame.Framework/TitleContainer.cs
-@@ -43,9 +43,20 @@ namespace Microsoft.Xna.Framework
+@@ -43,9 +43,20 @@
              if (string.IsNullOrEmpty(name))
                  throw new ArgumentNullException(nameof(name));
  
@@ -1462,7 +1816,7 @@ diff --strip-trailing-cr -ruN a/MonoGame.Framework/TitleContainer.cs b/MonoGame.
  
              if (ContentProvider != null)
              {
-@@ -59,7 +70,11 @@ namespace Microsoft.Xna.Framework
+@@ -59,7 +70,11 @@
              }
  
              // Normalize the file path.
@@ -1474,7 +1828,7 @@ diff --strip-trailing-cr -ruN a/MonoGame.Framework/TitleContainer.cs b/MonoGame.
  
              // Call the platform code to open the stream. Any errors at this point should result in a file not found.
              Stream stream = null;
-@@ -70,7 +85,11 @@ namespace Microsoft.Xna.Framework
+@@ -70,7 +85,11 @@
                      stream = ContentProvider.OpenReadStream(safeName);
                  }
  
@@ -1486,7 +1840,7 @@ diff --strip-trailing-cr -ruN a/MonoGame.Framework/TitleContainer.cs b/MonoGame.
  
                  if (stream == null)
                  {
-@@ -94,6 +113,27 @@ namespace Microsoft.Xna.Framework
+@@ -94,6 +113,27 @@
          /// </summary>
          internal static Stream OpenStreamNoException(string name)
          {
@@ -1514,7 +1868,7 @@ diff --strip-trailing-cr -ruN a/MonoGame.Framework/TitleContainer.cs b/MonoGame.
              if (string.IsNullOrEmpty(name) || Path.IsPathRooted(name))
              {
                  return null;
-@@ -107,6 +147,7 @@ namespace Microsoft.Xna.Framework
+@@ -107,6 +147,7 @@
              catch { }
  
              return null;
