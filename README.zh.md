@@ -94,7 +94,7 @@ dotnet run --project src/StardewMAPI.Nx.Cli -- build \
 | 组件 | 版本 |
 | --- | --- |
 | 桌面游戏 / Switch 存档格式 | Stardew Valley `1.6.15.24356`（桌面版）/ `1.6.15.13`（官方 Switch 存档：`0100E65002BB8000`，Japan `01009DF004CBC000`） |
-| SMAPI | `4.5.2`（Switch-Smapi no-JIT 分支，固定 `461070a`） |
+| SMAPI | `4.5.2`（Switch-Smapi no-JIT 分支，固定 `562add0`） |
 | 主机 / 构建 SDK | .NET SDK `11.0.101`（主机 + CLI）、.NET `9.0.102`（工具链镜像内的 ILLink） |
 | 游戏运行时 | .NET 9 BCL、经 mono-nx Release SDK `sdk-release-v9023` 的 Mono `9.0.23.0`（`DreadLord025/mono-nx` @ `31c37ea`，运行时 `DreadLord025/dotnet_runtime` `libnx-v9.0.23` @ `4ccf7cb0d`） |
 | .NET 10 LTS SDK（预览） | `sdk-release-net10`（`mono-nx-sdk-net10-linux-x64-release.tar.gz`），运行时 `libnx-net10` @ `3d5179750` —— 仅通过 hello 验证 |

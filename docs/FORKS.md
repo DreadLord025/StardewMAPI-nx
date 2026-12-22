@@ -229,7 +229,7 @@ credits.
 | Release SDK `sdk-release-net10` on `DreadLord025/mono-nx` (tar.gz + `SHA256SUMS`) | **Done** — release id `491942057`, asset digest verified |
 | dotnet_runtime fork `README.md` (purpose, branches, SDKs, validation, pros/cons, credits) + `FORK_NOTES.md` updates | Done (`24349c06`, `4c1e33df9f` on `libnx`) |
 | mono-nx fork README updates (both SDK releases + full-game hardware validation) | Done (`2a6a804`, `deadfb7`, `31c37ea`) |
-| `DreadLord025/Switch-Smapi` fork: no-JIT host + AOT-safe Harmony facade + asset-propagation gate + clean exit logging | Done - `main` @ `461070a` (single branch; `work/asset-propagation-perf` merged and deleted) |
+| `DreadLord025/Switch-Smapi` fork: no-JIT host + AOT-safe Harmony facade + asset-propagation gate + clean exit logging + title-return cache narrowing | Done - `main` @ `562add0` (single branch; `work/asset-propagation-perf` merged and deleted) |
 | StardewMAPI-nx merged work branches/worktrees cleanup | Done — only `main` plus the two active agent branches remain; old merged `work/*` deleted |
 | Full-game LLVM AOT + dedup SMAPI NSP validated on real Switch V2 | Done — `final-builds` evidence; 60 FPS vegetation, load 15 s/10.5 s, save ~0.7 s |
 
