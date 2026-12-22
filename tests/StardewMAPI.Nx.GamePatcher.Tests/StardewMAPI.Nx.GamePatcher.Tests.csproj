@@ -35,6 +35,7 @@
     <ProjectReference Include="Fixtures\FixtureModContentImages\FixtureModContentImages.csproj" />
     <ProjectReference Include="Fixtures\FixtureStardewModdingApi\FixtureStardewModdingApi.csproj" />
     <ProjectReference Include="Fixtures\FixtureGlyphDirectRead\FixtureGlyphDirectRead.csproj" />
+    <ProjectReference Include="Fixtures\FixtureXtile\FixtureXtile.csproj" />
   </ItemGroup>
 
   <!-- Fixture projects live under Fixtures\; they are built through the ProjectReferences

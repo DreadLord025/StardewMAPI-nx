@@ -1,0 +1,65 @@
+diff --git a/MonoGame.Framework/Platform/Native/VertexBuffer.Native.cs b/MonoGame.Framework/Platform/Native/VertexBuffer.Native.cs
+index 1b780a7..2da4993 100644
+--- a/MonoGame.Framework/Platform/Native/VertexBuffer.Native.cs
++++ b/MonoGame.Framework/Platform/Native/VertexBuffer.Native.cs
+@@ -99,20 +99,22 @@ public partial class VertexBuffer
+     private unsafe void PlatformSetData<T>(int offsetInBytes, T[] data, int startIndex, int elementCount, int vertexStride, SetDataOptions options, int bufferSize, int elementSizeInBytes)
+     {
+         var startBytes = startIndex * elementSizeInBytes;
+-        var dataBytes = elementCount * elementSizeInBytes;
+-        var dataHandle = GCHandle.Alloc(data, GCHandleType.Pinned);
+-        var dataPtr = (nint)(dataHandle.AddrOfPinnedObject().ToInt64() + startBytes);
+ 
+-        // TODO: We need to figure out the correct behavior 
++        // TODO: We need to figure out the correct behavior
+         // for SetDataOptions.None on a dynamic buffer.
+         //
+         // For now we always discard as it is a pretty safe default.
+         //
+         var discard = _isDynamic && options != SetDataOptions.NoOverwrite;
+ 
+-        MGG.Buffer_SetData(GraphicsDevice.Handle, ref Handle, offsetInBytes, (byte*)dataPtr, elementCount, vertexStride, elementSizeInBytes, discard);
+-
+-        dataHandle.Free();
++        // StardewMAPI-nx hot-path perf: pin the caller array with a fixed pointer instead of
++        // GCHandle.Alloc/Free on every SetData call (a dynamic vertex buffer is re-uploaded on
++        // every SpriteBatch flush, so this removes one pin-handle allocation and free per flush
++        // and the same bytes reach MGG.Buffer_SetData). The Span overload below already does this.
++        fixed (void* dataPtr = data)
++        {
++            MGG.Buffer_SetData(GraphicsDevice.Handle, ref Handle, offsetInBytes, (byte*)dataPtr + startBytes, elementCount, vertexStride, elementSizeInBytes, discard);
++        }
+     }
+ 
+     private unsafe void PlatformSetData<T>(int offsetInBytes, Span<T> data, int elementCount, int vertexStride, SetDataOptions options, int bufferSize, int elementSizeInBytes)
+diff --git a/MonoGame.Framework/Platform/Native/IndexBuffer.Native.cs b/MonoGame.Framework/Platform/Native/IndexBuffer.Native.cs
+index 27fcb65..77200a0 100644
+--- a/MonoGame.Framework/Platform/Native/IndexBuffer.Native.cs
++++ b/MonoGame.Framework/Platform/Native/IndexBuffer.Native.cs
+@@ -48,19 +48,20 @@ public partial class IndexBuffer
+         var elementSizeInBytes = ReflectionHelpers.FastSizeOf<T>();
+         var startBytes = startIndex * elementSizeInBytes;
+         var dataBytes = elementCount * elementSizeInBytes;
+-        var dataHandle = GCHandle.Alloc(data, GCHandleType.Pinned);
+-        var dataPtr = (nint)(dataHandle.AddrOfPinnedObject().ToInt64() + startBytes);
+ 
+-        // TODO: We need to figure out the correct behavior 
++        // TODO: We need to figure out the correct behavior
+         // for SetDataOptions.None on a dynamic buffer.
+         //
+         // For now we always discard as it is a pretty safe default.
+         //
+         var discard = _isDynamic && options != SetDataOptions.NoOverwrite;
+ 
+-        MGG.Buffer_SetData(GraphicsDevice.Handle, ref Handle, offsetInBytes, (byte*)dataPtr, 1, dataBytes, dataBytes, discard);
+-
+-        dataHandle.Free();
++        // StardewMAPI-nx hot-path perf: pin the caller array with a fixed pointer instead of
++        // GCHandle.Alloc/Free on every SetData call (see VertexBuffer.PlatformSetData).
++        fixed (void* dataPtr = data)
++        {
++            MGG.Buffer_SetData(GraphicsDevice.Handle, ref Handle, offsetInBytes, (byte*)dataPtr + startBytes, 1, dataBytes, dataBytes, discard);
++        }
+     }
+ 
+     protected override void Dispose(bool disposing)

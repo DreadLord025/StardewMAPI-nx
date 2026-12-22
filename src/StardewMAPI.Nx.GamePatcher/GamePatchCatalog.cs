@@ -101,4 +101,9 @@ public static class GamePatchCatalog
 
     /// <summary>Shows the Nintendo Switch system keyboard (libnx <c>swkbd</c>) for text input fields by hooking <c>Game1.showTextEntry(TextBox)</c> to <c>StardewMAPI.Nx.Diagnostics.OskBridge.Show(TextBox)</c>; falls back to the in-game keyboard when the native call is unavailable; opt-in.</summary>
     public const string SwitchOskId = "switch-osk";
+    /// <summary>Simple name of the xTile map renderer assembly targeted by <see cref="XtileDrawCacheId"/>.</summary>
+    public const string XtileAssemblyName = "xTile";
+
+    /// <summary>Caches the per-tile TileSheet-&gt;Texture2D lookup in <c>xTile.Display.XnaDisplayDevice.DrawTile</c> (reads TileSheet/TileIndex once; cache cleared by LoadTileSheet/DisposeTileSheet).</summary>
+    public const string XtileDrawCacheId = "xtile-draw-cache";
 }

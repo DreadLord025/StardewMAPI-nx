@@ -43,6 +43,7 @@ public static class GamePatcher
         new SaveTimingPass(),
         new FpsProfilePass(),
         new SwitchOskPass(),
+        new XtileDrawCachePass(),
     ];
 
     private static readonly TargetAssemblySlot[] TargetSlots = BuildTargetSlots();

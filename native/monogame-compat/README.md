@@ -27,6 +27,7 @@ No `libmgruntime.a` rebuild is needed: every added API is implemented on top of 
 | `patches/monogame-stardew-compat.patch` | **The compatibility patch** (64,639 B, SHA-256 `90ba8596…fb97` after the `CopyFromTexture` addition; 63,897 B `9b8c679b…7209` before it): 13 modified + 2 new files under `MonoGame.Framework/`. |
 | `patches/monogame-stardew-hotpath.patch` | **CPU hot-path optimizations** (`docs/research/fps-hotpaths.md`; 6,471 B; applied after the compat patch): (1) `Graphics/SpriteBatcher.cs` + `Platform/Native/GraphicsDevice.Native.cs`: SpriteBatch flushes call a new internal `GraphicsDevice.DrawSpriteBatch(VertexPositionColorTexture[], int)` that binds one shared static 16-bit quad index buffer (built + uploaded once per device) instead of re-uploading the identical `SpriteBatcher._index` array through the dynamic index buffer on every texture flush; (2) `Graphics/Effect/SpriteEffect.cs`: `OnApply()` only calls `EffectParameter.SetValue` when the transform matrix actually changed, so unchanged SpriteBatch Begin/End pairs no longer re-mark the constant buffer dirty. No public API change. |
 | `patches/monogame-asset-load.patch` | **Asset-load prefetch & payload cache** (`docs/research/asset-load-perf.md`; 44.8 KB; applied after the hotpath patch): new `Content/XnbPrefetch.cs` (background XNB decompression worker + bounded decompressed-payload cache + read-only Tbin tilesheet header scan, env switches `STARDEWMAPI_XNB_PREFETCH` / `STARDEWMAPI_XNB_CACHE_MB` / `STARDEWMAPI_XNB_PREFETCH_LOG`) and a hook in `Content/ContentManager.cs::GetContentReaderFromXnb` that reuses a ready/cached payload instead of creating an `LzxDecoderStream`/`Lz4DecoderStream`. Driven by `LoadPrefetch.Start()` in the regenerated `ContentReaders.dll`; no GamePatcher pass, no new `[DllImport]`, no public API break. |
+| `patches/monogame-stardew-hotpath2.patch` | **CPU hot-path optimizations, phase 2** (`docs/research/fps-hotpaths-phase2.md`; 3,804 B, SHA-256 `7f24fd5a8d2ff141aefd8b549bcee232d601407d74cdfe56d2cc92e06d67ca86`; applied after `hotpath`): `Platform/Native/VertexBuffer.Native.cs` + `Platform/Native/IndexBuffer.Native.cs`: `PlatformSetData<T>(…, T[] data, …)` pins the caller array with a `fixed` pointer instead of `GCHandle.Alloc`/`AddrOfPinnedObject`/`Free` on every dynamic buffer upload (one pin-handle allocation + free removed per `SpriteBatch` vertex flush; the same bytes/offset/discard flag reach `MGG.Buffer_SetData`). No public API change. |
 | `patches/mgruntime/monogame-switch.patch` | Vendored snapshot (5,007 B, SHA-256 `4a4df192…db862f`, 2026-12-20) of `native/mgruntime/patches/monogame-switch.patch` (MonoGame Ms-PL, native Switch fixes). Applied for parity with the `mgruntime` staged tree; it touches only `native/monogame/**` and does **not** affect the managed DLL. **Sync note:** `build.sh` prints a NOTE on the host when the live `native/mgruntime/patches/monogame-switch.patch` differs from this snapshot. The SDL2 patches (`sdl2-vulkan.patch`, `sdl2-audio.patch`) apply to the SDL2 tree and are not needed by this managed-only build. |
 | `verify-refs.sh` | Host-only verification: builds `tools/RefCheck` and resolves all MonoGame references of `Stardew Valley.dll`, `StardewValley.GameData.dll`, `xTile.dll`, `BmFont.dll` (plus the prebuilt SMAPI DLL when `external/Switch-Smapi` is populated, or `--extra-ref PATH`...) against `out/MonoGame.Framework.dll` (or `--dll PATH`). |
 | `tools/RefCheck/` | Small Mono.Cecil 0.11.6 console tool (net11.0) that performs the reference resolution + class/valuetype kind check. |
@@ -39,11 +40,14 @@ bash native/monogame-compat/build.sh
 ```
 
 * Output: `native/monogame-compat/out/MonoGame.Framework.dll` —
-  **768,512 B**, SHA-256 **`bd2c83f84f6ea2fa6bf6214c97731acf62c9c157949f6350ceb22afe77942bbf`**
-  (before `CopyFromTexture`: 768,512 B `daf83eba53483ac80a55eb9b50bdfaba2ad90e925858f60c32a592d22f6ecb9b`),
+  **769,024 B**, SHA-256 **`f59ff4b6ca6708941bb9d16118b1738db456da72b9f5b1c15a67ca48be65eb74`**
+  (compat + `monogame-stardew-hotpath.patch` + `monogame-stardew-hotpath2.patch`; with `hotpath` only:
+  769,024 B `ce915a768538da61ee300b327ee73a5e0206cb8a438b1a94bd7ea2ba9b70fe2c`; compat + `CopyFromTexture`
+  only: 768,512 B `bd2c83f84f6ea2fa6bf6214c97731acf62c9c157949f6350ceb22afe77942bbf`),
   assembly `MonoGame.Framework, Version=3.8.3.1` (MonoGame tag 3.8.6.1), MVID `b0cc9f39-ee21-4e82-b9f9-ad6e888b9003`.
-* Build result: **0 errors, 29 unique warnings** — identical to the unpatched v3.8.6.1 baseline
-  (documentation-only warnings from upstream; no new warnings from the patch).
+* Build result: **0 errors, 31 unique warnings** — upstream baseline 29 (documentation-only) plus 2 CS8500 on
+  the new `fixed (void* … = data)` lines of `hotpath2` (the same warning the pre-existing `Span<T>` overload in
+  `VertexBuffer.PlatformSetData` already emits); no other new warnings from the patches.
 * Pinned inputs (SHA-256 verified): MonoGame v3.8.6.1 `dac6605f…7c925`, StbImageSharp
   `0ec6394b…` `24cfef12…`, StbImageWriteSharp `c14f96af…` `bbd51c9f…`.
 * Reproducibility: `MONOGAME_COMPAT_CLEAN_SRC=1 bash native/monogame-compat/build.sh` twice in the

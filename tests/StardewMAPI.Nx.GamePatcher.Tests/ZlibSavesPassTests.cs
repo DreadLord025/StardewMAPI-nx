@@ -265,7 +265,7 @@ public sealed class ZlibSavesPassTests
 
         (int listExit, string listOut, _) = RunCli("list");
         Assert.Equal(0, listExit);
-        Assert.Contains("Available game patch passes (19):", listOut, StringComparison.Ordinal);
+        Assert.Contains("Available game patch passes (20):", listOut, StringComparison.Ordinal);
         Assert.Contains(PassId, listOut, StringComparison.Ordinal);
 
         string reportPath = workspace.PathOf("reports/zlib.json");

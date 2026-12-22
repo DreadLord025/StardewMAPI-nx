@@ -77,6 +77,8 @@ public sealed class FpsProfilePassTests
         Assert.Equal(string.Empty, stderr);
         Assert.Contains("--fps-profile", stdout, StringComparison.Ordinal);
         Assert.Contains("fps-profile: frames=", stdout, StringComparison.Ordinal);
+        Assert.Contains("fps-profile-max: frame=", stdout, StringComparison.Ordinal);
+        Assert.Contains("tf.upd=", stdout, StringComparison.Ordinal);
 
         (int listExit, string listOut, _) = Run("list");
         Assert.Equal(0, listExit);
@@ -91,11 +93,12 @@ public sealed class FpsProfilePassTests
         Assert.Equal(GamePatchRisk.Low, definition.Risk);
         Assert.Null(definition.TargetAssembly);
         Assert.Contains("fps-profile: frames=", definition.Description, StringComparison.Ordinal);
+        Assert.Contains("fps-profile-max:", definition.Description, StringComparison.Ordinal);
         Assert.Contains("Opt-in", definition.Notes, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void Apply_OnSyntheticGameLoop_AddsHelperAndBalancedBeginEndCalls()
+    public void Apply_OnSyntheticGameLoop_AddsHelperWrappersAndBalancedBeginEndCalls()
     {
         using var workspace = new TestWorkspace();
         string gameDir = workspace.PathOf("game");
@@ -107,8 +110,10 @@ public sealed class FpsProfilePassTests
         Assert.Empty(report.Errors);
         GamePatchResult pass = TestAssert.Pass(report, PassId);
         Assert.Equal(GamePatchStatus.Applied, pass.Status);
-        Assert.Equal(15, pass.Changes.Count);
+        // 15 method slots + 11 wrapped call sites (4 tile + 2 obj.draw + 1 tf.draw + 2 obj.upd + 2 tf.upd).
+        Assert.Equal(20, pass.Changes.Count);
         Assert.Contains(pass.Details, d => d.Contains("fps-profile: frames=", StringComparison.Ordinal));
+        Assert.Contains(pass.Details, d => d.Contains("fps-profile-max: frame=", StringComparison.Ordinal));
 
         using ModuleDefinition output = ModuleDefinition.ReadModule(report.Output!.AssemblyPath);
         TypeDefinition helper = output.GetType(HelperTypeName) ?? throw new InvalidOperationException("helper type missing");
@@ -118,12 +123,21 @@ public sealed class FpsProfilePassTests
         Assert.NotNull(helper.Methods.SingleOrDefault(m => m.Name == "Print" && m.Parameters.Count == 1));
         Assert.NotNull(helper.Methods.SingleOrDefault(m => m.Name == "Init" && m.Parameters.Count == 0));
         Assert.NotNull(helper.Methods.SingleOrDefault(m => m.Name == "Scale" && m.Parameters.Count == 2));
+        FieldDefinition maxField = helper.Fields.SingleOrDefault(f => f.Name == "max") ?? throw new InvalidOperationException("max field missing");
+        Assert.Equal("System.Int64[]", maxField.FieldType.FullName);
+        for (int slot = 15; slot <= 19; slot++)
+        {
+            Assert.NotNull(helper.Methods.SingleOrDefault(m => m.Name == "Wrap_" + slot));
+        }
 
         var methodsByDisplayName = output.GetTypes()
             .SelectMany(type => type.Methods.Select(method => (Name: $"{type.FullName}::{method.Name}({string.Join(", ", method.Parameters.Select(p => p.ParameterType.FullName))})", Method: method)))
             .ToDictionary(pair => pair.Name, pair => pair.Method, StringComparer.Ordinal);
 
-        foreach (GamePatchChange change in pass.Changes)
+        // Method-slot edits: one "profile <label>: Begin(id)/End(id)..." change per method (15).
+        var methodEdits = pass.Changes.Where(change => !change.Edit.Contains("wrap", StringComparison.Ordinal)).ToList();
+        Assert.Equal(15, methodEdits.Count);
+        foreach (GamePatchChange change in methodEdits)
         {
             MethodDefinition method = methodsByDisplayName[change.Method];
             List<int> begins = CallSlots(method, "Begin");
@@ -153,10 +167,19 @@ public sealed class FpsProfilePassTests
         Assert.Contains(draw.Body.Instructions, i => i.OpCode.Code == Code.Call && i.Operand is MethodReference m && m.DeclaringType.FullName == HelperTypeName && m.Name == "Frame");
         MethodDefinition update = methodsByDisplayName["StardewValley.Game1::Update(Microsoft.Xna.Framework.GameTime)"];
         Assert.DoesNotContain(update.Body.Instructions, i => i.OpCode.Code == Code.Call && i.Operand is MethodReference m && m.DeclaringType.FullName == HelperTypeName && m.Name == "Frame");
+
+        // Call-site edits (5): the host calls are redirected to the generated wrappers.
+        var wrapEdits = pass.Changes.Where(change => change.Edit.Contains("wrap", StringComparison.Ordinal)).ToList();
+        Assert.Equal(5, wrapEdits.Count);
+        AssertWrappedCalls(methodsByDisplayName["StardewValley.Game1::DrawWorld(Microsoft.Xna.Framework.GameTime, Microsoft.Xna.Framework.Graphics.RenderTarget2D)"], "Wrap_15", 4);
+        AssertWrappedCalls(methodsByDisplayName["StardewValley.GameLocation::draw(Microsoft.Xna.Framework.Graphics.SpriteBatch)"], "Wrap_16", 2);
+        AssertWrappedCalls(methodsByDisplayName["StardewValley.GameLocation::drawAboveFrontLayer(Microsoft.Xna.Framework.Graphics.SpriteBatch)"], "Wrap_17", 1);
+        AssertWrappedCalls(methodsByDisplayName["StardewValley.GameLocation::UpdateWhenCurrentLocation(Microsoft.Xna.Framework.GameTime)"], "Wrap_18", 2);
+        AssertWrappedCalls(methodsByDisplayName["StardewValley.GameLocation::UpdateWhenCurrentLocation(Microsoft.Xna.Framework.GameTime)"], "Wrap_19", 2);
     }
 
     [Fact]
-    public void Apply_OnSyntheticGameLoop_HelperExecutesAndPrintsProfileLine()
+    public void Apply_OnSyntheticGameLoop_HelperExecutesAndPrintsProfileLines()
     {
         using var workspace = new TestWorkspace();
         string gameDir = workspace.PathOf("game");
@@ -169,7 +192,7 @@ public sealed class FpsProfilePassTests
         Assert.Equal(GamePatchStatus.Applied, TestAssert.Pass(report, PassId).Status);
 
         // Execute the generated helper IL in this process: load the patched assembly, call Begin/End/Frame for
-        // slightly more than one second, and check the printed 'fps-profile:' line.
+        // slightly more than one second, and check the printed 'fps-profile:' and 'fps-profile-max:' lines.
         System.Reflection.Assembly patched = System.Reflection.Assembly.LoadFrom(report.Output!.AssemblyPath);
         Type helper = patched.GetType(HelperTypeName) ?? throw new InvalidOperationException("helper type missing");
         System.Reflection.MethodInfo begin = helper.GetMethod("Begin")!;
@@ -191,6 +214,12 @@ public sealed class FpsProfilePassTests
                 begin.Invoke(null, [1]);
                 Thread.SpinWait(100);
                 end.Invoke(null, [1]);
+                begin.Invoke(null, [15]);
+                Thread.SpinWait(50);
+                end.Invoke(null, [15]);
+                begin.Invoke(null, [19]);
+                Thread.SpinWait(50);
+                end.Invoke(null, [19]);
                 frame.Invoke(null, null);
                 iterations++;
                 Thread.Sleep(0); // plenty of iterations even on a loaded machine; Frame() prints after 1 s
@@ -204,20 +233,40 @@ public sealed class FpsProfilePassTests
         }
 
         string output = capture.ToString();
-        int lineStart = output.IndexOf("fps-profile: frames=", StringComparison.Ordinal);
-        Assert.True(lineStart >= 0, "expected a 'fps-profile: frames=' line in: " + output);
-        string line = output[lineStart..].Split('\n')[0].Trim();
-        Assert.Contains(" avg=", line, StringComparison.Ordinal);
-        Assert.Contains("us update=", line, StringComparison.Ordinal);
-        Assert.Contains("us draw=", line, StringComparison.Ordinal);
-        Assert.Contains("us world=", line, StringComparison.Ordinal);
-        Assert.Contains("us lighting=", line, StringComparison.Ordinal);
-        Assert.Contains("us loc.draw=", line, StringComparison.Ordinal);
-        Assert.Contains("us loc.upd2=", line, StringComparison.Ordinal);
-        Assert.Contains(" gc=", line, StringComparison.Ordinal);
-        Assert.Contains(" heapDelta=", line, StringComparison.Ordinal);
-        Assert.EndsWith("kB", line, StringComparison.Ordinal);
-        Assert.Matches(@"fps-profile: frames=\d+ avg=\d+us update=\d+us draw=\d+us world=\d+us lighting=\d+us lightmap=\d+us weather=\d+us hud=\d+us upd\.loc=\d+us loc\.draw=\d+us loc\.water=\d+us loc\.floor=\d+us loc\.above=\d+us loc\.front=\d+us loc\.upd=\d+us loc\.upd2=\d+us gc=\d+/\d+/\d+ heapDelta=-?\d+kB", line);
+        string[] lines = output.Split('\n').Select(static l => l.Trim()).ToArray();
+
+        string avgLine = lines.FirstOrDefault(line => line.StartsWith("fps-profile: frames=", StringComparison.Ordinal))
+            ?? throw new InvalidOperationException("expected a 'fps-profile: frames=' line in: " + output);
+        Assert.Contains(" avg=", avgLine, StringComparison.Ordinal);
+        Assert.Contains("us update=", avgLine, StringComparison.Ordinal);
+        Assert.Contains("us draw=", avgLine, StringComparison.Ordinal);
+        Assert.Contains("us world=", avgLine, StringComparison.Ordinal);
+        Assert.Contains("us lighting=", avgLine, StringComparison.Ordinal);
+        Assert.Contains("us loc.draw=", avgLine, StringComparison.Ordinal);
+        Assert.Contains("us loc.upd2=", avgLine, StringComparison.Ordinal);
+        Assert.Contains("us tile=", avgLine, StringComparison.Ordinal);
+        Assert.Contains("us obj.draw=", avgLine, StringComparison.Ordinal);
+        Assert.Contains("us tf.draw=", avgLine, StringComparison.Ordinal);
+        Assert.Contains("us obj.upd=", avgLine, StringComparison.Ordinal);
+        Assert.Contains("us tf.upd=", avgLine, StringComparison.Ordinal);
+        Assert.Contains(" gc=", avgLine, StringComparison.Ordinal);
+        Assert.Contains(" heapDelta=", avgLine, StringComparison.Ordinal);
+        Assert.EndsWith("kB", avgLine, StringComparison.Ordinal);
+        Assert.Matches(@"fps-profile: frames=\d+ avg=\d+us update=\d+us draw=\d+us world=\d+us lighting=\d+us lightmap=\d+us weather=\d+us hud=\d+us upd\.loc=\d+us loc\.draw=\d+us loc\.water=\d+us loc\.floor=\d+us loc\.above=\d+us loc\.front=\d+us loc\.upd=\d+us loc\.upd2=\d+us tile=\d+us obj\.draw=\d+us tf\.draw=\d+us obj\.upd=\d+us tf\.upd=\d+us gc=\d+/\d+/\d+ heapDelta=-?\d+kB", avgLine);
+
+        string maxLine = lines.FirstOrDefault(line => line.StartsWith("fps-profile-max: frame=", StringComparison.Ordinal))
+            ?? throw new InvalidOperationException("expected a 'fps-profile-max: frame=' line in: " + output);
+        Assert.Matches(@"fps-profile-max: frame=\d+us update=\d+us draw=\d+us world=\d+us lighting=\d+us lightmap=\d+us weather=\d+us hud=\d+us upd\.loc=\d+us loc\.draw=\d+us loc\.water=\d+us loc\.floor=\d+us loc\.above=\d+us loc\.front=\d+us loc\.upd=\d+us loc\.upd2=\d+us tile=\d+us obj\.draw=\d+us tf\.draw=\d+us obj\.upd=\d+us tf\.upd=\d+us", maxLine);
+        Assert.DoesNotContain("gc=", maxLine, StringComparison.Ordinal);
+    }
+
+    private static void AssertWrappedCalls(MethodDefinition method, string wrapperName, int expected)
+    {
+        int count = method.Body.Instructions.Count(call => call.OpCode.Code == Code.Call
+            && call.Operand is MethodReference m
+            && m.DeclaringType.FullName == HelperTypeName
+            && m.Name == wrapperName);
+        Assert.Equal(expected, count);
     }
 
     private static List<int> CallSlots(MethodDefinition method, string name)
@@ -241,14 +290,17 @@ public sealed class FpsProfilePassTests
 
     /// <summary>
     /// Builds a minimal synthetic "Stardew Valley.dll" containing the Game1/GameLocation methods the fps-profile pass
-    /// instruments (with stub GameTime / RenderTarget2D / SpriteBatch parameter types) plus the BCL member references
-    /// the helper scans for (Stopwatch, GC, Console, String.Concat, Int64.ToString).
+    /// instruments (with stub GameTime / RenderTarget2D / SpriteBatch parameter types), the stubbed callees and hot
+    /// call sites for the 5 call-site slots (xTile.Layers.Layer.Draw, StardewValley.Object.draw,
+    /// StardewValley.TerrainFeatures.TerrainFeature.draw, Object.updateWhenCurrentLocation, TerrainFeature.tickUpdate)
+    /// plus the BCL member references the helper scans for (Stopwatch, GC, Console, String.Concat, Int64.ToString).
     /// </summary>
     private static class SyntheticGameLoopFixture
     {
         public static void Build(string path)
         {
             using ModuleDefinition module = ModuleDefinition.CreateModule("Stardew Valley", ModuleKind.Dll);
+            TypeSystem ts = module.TypeSystem;
 
             TypeDefinition gameTime = AddType(module, "Microsoft.Xna.Framework", "GameTime");
             TypeDefinition renderTarget = AddType(module, "Microsoft.Xna.Framework.Graphics", "RenderTarget2D");
@@ -256,51 +308,114 @@ public sealed class FpsProfilePassTests
 
             TypeDefinition game1 = AddType(module, "StardewValley", "Game1");
             TypeDefinition location = AddType(module, "StardewValley", "GameLocation");
+            TypeDefinition stardewObject = AddType(module, "StardewValley", "Object");
+            TypeDefinition terrainFeature = AddType(module, "StardewValley.TerrainFeatures", "TerrainFeature");
+
+            TypeDefinition displayDevice = AddType(module, "xTile.Display", "IDisplayDevice");
+            TypeDefinition xtileRectangle = AddType(module, "xTile.Dimensions", "Rectangle");
+            TypeDefinition xtileLocation = AddType(module, "xTile.Dimensions", "Location");
+            TypeDefinition layer = AddType(module, "xTile.Layers", "Layer");
+
+            // Callees (instance virtual methods, called with callvirt from the host methods).
+            MethodDefinition layerDraw = AddVirtual(module, layer, "Draw", ts.Void, displayDevice, xtileRectangle, xtileLocation, ts.Boolean, ts.Int32, ts.Single);
+            MethodDefinition objectDraw = AddVirtual(module, stardewObject, "draw", ts.Void, spriteBatch, ts.Int32, ts.Int32, ts.Single);
+            MethodDefinition objectUpdate = AddVirtual(module, stardewObject, "updateWhenCurrentLocation", ts.Void, gameTime);
+            MethodDefinition terrainDraw = AddVirtual(module, terrainFeature, "draw", ts.Void, spriteBatch);
+            MethodDefinition terrainTickUpdate = AddVirtual(module, terrainFeature, "tickUpdate", ts.Boolean, gameTime);
 
             AddBody(module, game1, "Update", [gameTime]);
             AddBody(module, game1, "Draw", [gameTime]);
-            AddBody(module, game1, "DrawWorld", [gameTime, renderTarget]);
+            AddBody(module, game1, "DrawWorld", [gameTime, renderTarget], il =>
+            {
+                // 4 xTile.Layers.Layer::Draw(IDisplayDevice, Rectangle, Location, bool, int, float) calls.
+                for (int i = 0; i < 4; i++)
+                {
+                    il.Emit(OpCodes.Ldnull); // Layer (receiver)
+                    il.Emit(OpCodes.Ldnull); // IDisplayDevice
+                    il.Emit(OpCodes.Ldnull); // Rectangle
+                    il.Emit(OpCodes.Ldnull); // Location
+                    il.Emit(OpCodes.Ldc_I4_0);
+                    il.Emit(OpCodes.Ldc_I4_0);
+                    il.Emit(OpCodes.Ldc_R4, 0f);
+                    il.Emit(OpCodes.Callvirt, layerDraw);
+                }
+            });
             AddBody(module, game1, "DrawLighting", [gameTime, renderTarget]);
             AddBody(module, game1, "DrawLightmapOnScreen", [gameTime, renderTarget]);
             AddBody(module, game1, "drawWeather", [gameTime, renderTarget]);
             AddBody(module, game1, "drawHUD", []);
             AddBody(module, game1, "UpdateLocations", [gameTime]);
 
-            AddBody(module, location, "draw", [spriteBatch]);
+            AddBody(module, location, "draw", [spriteBatch], il =>
+            {
+                // 2 StardewValley.Object::draw(SpriteBatch, int, int, float) calls.
+                for (int i = 0; i < 2; i++)
+                {
+                    il.Emit(OpCodes.Ldnull); // Object (receiver)
+                    il.Emit(OpCodes.Ldarg_0); // SpriteBatch
+                    il.Emit(OpCodes.Ldc_I4_0);
+                    il.Emit(OpCodes.Ldc_I4_0);
+                    il.Emit(OpCodes.Ldc_R4, 0f);
+                    il.Emit(OpCodes.Callvirt, objectDraw);
+                }
+            });
             AddBody(module, location, "drawWater", [spriteBatch]);
             AddBody(module, location, "drawFloorDecorations", [spriteBatch]);
-            AddBody(module, location, "drawAboveFrontLayer", [spriteBatch]);
+            AddBody(module, location, "drawAboveFrontLayer", [spriteBatch], il =>
+            {
+                // 1 StardewValley.TerrainFeatures.TerrainFeature::draw(SpriteBatch) call.
+                il.Emit(OpCodes.Ldnull); // TerrainFeature (receiver)
+                il.Emit(OpCodes.Ldarg_0); // SpriteBatch
+                il.Emit(OpCodes.Callvirt, terrainDraw);
+            });
             AddBody(module, location, "drawAboveAlwaysFrontLayer", [spriteBatch]);
-            AddBody(module, location, "UpdateWhenCurrentLocation", [gameTime]);
-            AddBody(module, location, "updateEvenIfFarmerIsntHere", [gameTime, module.TypeSystem.Boolean]);
+            AddBody(module, location, "UpdateWhenCurrentLocation", [gameTime], il =>
+            {
+                // 2 Object::updateWhenCurrentLocation(GameTime) + 2 TerrainFeature::tickUpdate(GameTime) calls.
+                for (int i = 0; i < 2; i++)
+                {
+                    il.Emit(OpCodes.Ldnull); // Object (receiver)
+                    il.Emit(OpCodes.Ldarg_0); // GameTime
+                    il.Emit(OpCodes.Callvirt, objectUpdate);
+                }
+
+                for (int i = 0; i < 2; i++)
+                {
+                    il.Emit(OpCodes.Ldnull); // TerrainFeature (receiver)
+                    il.Emit(OpCodes.Ldarg_0); // GameTime
+                    il.Emit(OpCodes.Callvirt, terrainTickUpdate);
+                    il.Emit(OpCodes.Pop); // bool result
+                }
+            });
+            AddBody(module, location, "updateEvenIfFarmerIsntHere", [gameTime, ts.Boolean]);
 
             // A type whose body references the BCL members the pass looks up by name (the pass scans method refs).
             TypeDefinition library = AddType(module, "Fixture", "BclRefs");
-            var touch = new MethodDefinition("Touch", MethodAttributes.Public | MethodAttributes.Static, module.TypeSystem.Void);
+            var touch = new MethodDefinition("Touch", MethodAttributes.Public | MethodAttributes.Static, ts.Void);
             touch.Body = new MethodBody(touch) { InitLocals = true, MaxStackSize = 4 };
-            var local = new VariableDefinition(module.TypeSystem.Int64);
+            var local = new VariableDefinition(ts.Int64);
             touch.Body.Variables.Add(local);
-            ILProcessor il = touch.Body.GetILProcessor();
-            il.Emit(OpCodes.Call, module.ImportReference(typeof(System.Diagnostics.Stopwatch).GetMethod(nameof(System.Diagnostics.Stopwatch.GetTimestamp))!));
-            il.Emit(OpCodes.Stloc, local);
-            il.Emit(OpCodes.Ldloca, local);
-            il.Emit(OpCodes.Call, module.ImportReference(typeof(long).GetMethod(nameof(long.ToString), Type.EmptyTypes)!));
-            il.Emit(OpCodes.Pop);
-            il.Emit(OpCodes.Ldsfld, module.ImportReference(typeof(System.Diagnostics.Stopwatch).GetField(nameof(System.Diagnostics.Stopwatch.Frequency))!));
-            il.Emit(OpCodes.Pop);
-            il.Emit(OpCodes.Ldc_I4_0);
-            il.Emit(OpCodes.Call, module.ImportReference(typeof(GC).GetMethod(nameof(GC.CollectionCount), [typeof(int)])!));
-            il.Emit(OpCodes.Pop);
-            il.Emit(OpCodes.Ldc_I4_0);
-            il.Emit(OpCodes.Call, module.ImportReference(typeof(GC).GetMethod(nameof(GC.GetTotalMemory), [typeof(bool)])!));
-            il.Emit(OpCodes.Pop);
-            il.Emit(OpCodes.Ldstr, "a");
-            il.Emit(OpCodes.Ldstr, "b");
-            il.Emit(OpCodes.Call, module.ImportReference(typeof(string).GetMethod(nameof(string.Concat), [typeof(string), typeof(string)])!));
-            il.Emit(OpCodes.Pop);
-            il.Emit(OpCodes.Ldstr, "c");
-            il.Emit(OpCodes.Call, module.ImportReference(typeof(Console).GetMethod(nameof(Console.WriteLine), [typeof(string)])!));
-            il.Emit(OpCodes.Ret);
+            ILProcessor refIl = touch.Body.GetILProcessor();
+            refIl.Emit(OpCodes.Call, module.ImportReference(typeof(System.Diagnostics.Stopwatch).GetMethod(nameof(System.Diagnostics.Stopwatch.GetTimestamp))!));
+            refIl.Emit(OpCodes.Stloc, local);
+            refIl.Emit(OpCodes.Ldloca, local);
+            refIl.Emit(OpCodes.Call, module.ImportReference(typeof(long).GetMethod(nameof(long.ToString), Type.EmptyTypes)!));
+            refIl.Emit(OpCodes.Pop);
+            refIl.Emit(OpCodes.Ldsfld, module.ImportReference(typeof(System.Diagnostics.Stopwatch).GetField(nameof(System.Diagnostics.Stopwatch.Frequency))!));
+            refIl.Emit(OpCodes.Pop);
+            refIl.Emit(OpCodes.Ldc_I4_0);
+            refIl.Emit(OpCodes.Call, module.ImportReference(typeof(GC).GetMethod(nameof(GC.CollectionCount), [typeof(int)])!));
+            refIl.Emit(OpCodes.Pop);
+            refIl.Emit(OpCodes.Ldc_I4_0);
+            refIl.Emit(OpCodes.Call, module.ImportReference(typeof(GC).GetMethod(nameof(GC.GetTotalMemory), [typeof(bool)])!));
+            refIl.Emit(OpCodes.Pop);
+            refIl.Emit(OpCodes.Ldstr, "a");
+            refIl.Emit(OpCodes.Ldstr, "b");
+            refIl.Emit(OpCodes.Call, module.ImportReference(typeof(string).GetMethod(nameof(string.Concat), [typeof(string), typeof(string)])!));
+            refIl.Emit(OpCodes.Pop);
+            refIl.Emit(OpCodes.Ldstr, "c");
+            refIl.Emit(OpCodes.Call, module.ImportReference(typeof(Console).GetMethod(nameof(Console.WriteLine), [typeof(string)])!));
+            refIl.Emit(OpCodes.Ret);
             library.Methods.Add(touch);
 
             module.Write(path);
@@ -313,17 +428,46 @@ public sealed class FpsProfilePassTests
             return type;
         }
 
-        private static void AddBody(ModuleDefinition module, TypeDefinition type, string name, TypeReference[] parameters)
+        private static MethodDefinition AddVirtual(ModuleDefinition module, TypeDefinition type, string name, TypeReference returnType, params TypeReference[] parameters)
         {
-            var method = new MethodDefinition(name, MethodAttributes.Public | MethodAttributes.Static, module.TypeSystem.Void);
+            var method = new MethodDefinition(name, MethodAttributes.Public | MethodAttributes.Virtual | MethodAttributes.NewSlot | MethodAttributes.HideBySig, returnType);
             foreach (TypeReference parameter in parameters)
             {
                 method.Parameters.Add(new ParameterDefinition("p" + method.Parameters.Count, ParameterAttributes.None, parameter));
             }
 
-            method.Body = new MethodBody(method);
+            method.Body = new MethodBody(method) { InitLocals = true, MaxStackSize = 8 };
             ILProcessor il = method.Body.GetILProcessor();
-            il.Emit(OpCodes.Nop);
+            if (returnType.FullName != "System.Void")
+            {
+                il.Emit(OpCodes.Ldc_I4_0);
+            }
+
+            il.Emit(OpCodes.Ret);
+            type.Methods.Add(method);
+            return method;
+        }
+
+        private static void AddBody(ModuleDefinition module, TypeDefinition type, string name, TypeReference[] parameters, Action<ILProcessor>? emit = null)
+        {
+            var method = new MethodDefinition(name, MethodAttributes.Public | MethodAttributes.Static, module.TypeSystem.Void);
+            method.Attributes |= MethodAttributes.HideBySig;
+            foreach (TypeReference parameter in parameters)
+            {
+                method.Parameters.Add(new ParameterDefinition("p" + method.Parameters.Count, ParameterAttributes.None, parameter));
+            }
+
+            method.Body = new MethodBody(method) { InitLocals = true, MaxStackSize = 8 };
+            ILProcessor il = method.Body.GetILProcessor();
+            if (emit is null)
+            {
+                il.Emit(OpCodes.Nop);
+            }
+            else
+            {
+                emit(il);
+            }
+
             il.Emit(OpCodes.Ret);
             type.Methods.Add(method);
         }

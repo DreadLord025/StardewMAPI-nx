@@ -321,7 +321,7 @@ public sealed class UseManagedModContentImagesPassTests
         GamePatchSetReport report = GamePatcher.ScanAssemblies(workspace.PathOf("game"));
 
         Assert.Empty(report.Errors);
-        Assert.Equal(["Stardew Valley", "Newtonsoft.Json"], report.Assemblies.Select(entry => entry.TargetAssembly).ToArray());
+        Assert.Equal(["Stardew Valley", "Newtonsoft.Json", "xTile"], report.Assemblies.Select(entry => entry.TargetAssembly).ToArray());
     }
 
     [Fact]
@@ -337,7 +337,7 @@ public sealed class UseManagedModContentImagesPassTests
         GamePatchSetReport report = GamePatcher.ApplyAssemblies(gameDir, workspace.PathOf("out"), options);
 
         Assert.Empty(report.Errors);
-        Assert.Equal(["Stardew Valley", "Newtonsoft.Json", "StardewModdingAPI"], report.Assemblies.Select(entry => entry.TargetAssembly).ToArray());
+        Assert.Equal(["Stardew Valley", "Newtonsoft.Json", "StardewModdingAPI", "xTile"], report.Assemblies.Select(entry => entry.TargetAssembly).ToArray());
         GameAssemblyPatchReport smapi = report.Assemblies.Single(entry => entry.TargetAssembly == "StardewModdingAPI");
         Assert.True(smapi.Present);
         GamePatchResult pass = Assert.Single(smapi.Report.Passes);

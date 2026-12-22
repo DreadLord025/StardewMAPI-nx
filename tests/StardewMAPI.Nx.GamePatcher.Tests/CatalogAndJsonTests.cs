@@ -26,6 +26,7 @@ public sealed class CatalogAndJsonTests
         "save-timing",
         "fps-profile",
         "switch-osk",
+        "xtile-draw-cache",
     ];
 
     [Fact]
@@ -45,8 +46,11 @@ public sealed class CatalogAndJsonTests
         }
 
         Assert.All(
-            GamePatcher.Passes.Where(pass => pass.Id is not ("disable-newtonsoft-dynamic-delegates" or "use-managed-mod-content-images")),
+            GamePatcher.Passes.Where(pass => pass.Id is not ("disable-newtonsoft-dynamic-delegates" or "use-managed-mod-content-images" or "xtile-draw-cache")),
             pass => Assert.Null(pass.TargetAssembly));
+        GamePatchDefinition xtile = GamePatcher.Passes.Single(pass => pass.Id == "xtile-draw-cache");
+        Assert.Equal("xTile", xtile.TargetAssembly);
+        Assert.Equal("xTile", GamePatchCatalog.XtileAssemblyName);
         GamePatchDefinition newtonsoft = GamePatcher.Passes.Single(pass => pass.Id == "disable-newtonsoft-dynamic-delegates");
         Assert.Equal("Newtonsoft.Json", newtonsoft.TargetAssembly);
         Assert.Equal("Newtonsoft.Json", GamePatchCatalog.NewtonsoftJsonAssemblyName);
@@ -74,7 +78,7 @@ public sealed class CatalogAndJsonTests
         Assert.NotNull(roundTripped.Game);
         Assert.Equal(report.Game!.Sha256, roundTripped.Game!.Sha256);
         Assert.Equal(
-            ExpectedPassIds.Where(id => id is not ("disable-newtonsoft-dynamic-delegates" or "register-baked-content-readers" or "nsp-content-root" or "use-managed-mod-content-images" or "compress-saves-zlib" or "json-saves" or "save-timing" or "fps-profile" or "switch-osk")).ToArray(),
+            ExpectedPassIds.Where(id => id is not ("disable-newtonsoft-dynamic-delegates" or "register-baked-content-readers" or "nsp-content-root" or "use-managed-mod-content-images" or "compress-saves-zlib" or "json-saves" or "save-timing" or "fps-profile" or "switch-osk" or "xtile-draw-cache")).ToArray(),
             roundTripped.Passes.Select(pass => pass.Id).ToArray());
         Assert.All(roundTripped.Passes, pass => Assert.Equal(GamePatchStatus.Available, pass.Status));
         Assert.All(roundTripped.Passes, pass => Assert.NotEmpty(pass.Changes));
@@ -125,14 +129,14 @@ public sealed class CatalogAndJsonTests
         Assert.NotNull(roundTripped);
         Assert.Equal(json, GamePatcherJson.Serialize(roundTripped));
         Assert.Equal("scan", roundTripped.Operation);
-        Assert.Equal(2, roundTripped.Assemblies.Count);
-        Assert.Equal(["Stardew Valley", "Newtonsoft.Json"], roundTripped.Assemblies.Select(assembly => assembly.TargetAssembly).ToArray());
-        Assert.All(roundTripped.Assemblies, assembly => Assert.True(assembly.Present));
-        Assert.Equal(2, roundTripped.Summary.AssembliesTargeted);
+        Assert.Equal(3, roundTripped.Assemblies.Count);
+        Assert.Equal(["Stardew Valley", "Newtonsoft.Json", "xTile"], roundTripped.Assemblies.Select(assembly => assembly.TargetAssembly).ToArray());
+        Assert.All(roundTripped.Assemblies.Where(assembly => assembly.TargetAssembly != "xTile"), assembly => Assert.True(assembly.Present));
+        Assert.Equal(3, roundTripped.Summary.AssembliesTargeted);
         Assert.Equal(2, roundTripped.Summary.AssembliesPresent);
         Assert.Equal(0, roundTripped.Summary.AssembliesWritten);
         Assert.Equal(11, roundTripped.Summary.PassesAvailable);
-        Assert.Equal(0, roundTripped.Summary.PassesSkipped);
+        Assert.Equal(1, roundTripped.Summary.PassesSkipped);
         Assert.True(roundTripped.Succeeded);
         Assert.DoesNotContain("\"succeeded\"", json, StringComparison.Ordinal);
     }

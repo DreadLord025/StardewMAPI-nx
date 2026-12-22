@@ -4,12 +4,14 @@
 # STATUS: implemented (v2). The patch stage runs three offline .NET CLIs over
 # the prepared game:
 #
-#   1. StardewMAPI.Nx.GamePatcher.Cli (offline game IL patcher, 10 passes):
+#   1. StardewMAPI.Nx.GamePatcher.Cli (offline game IL patcher, 11 default passes):
 #        apply --game-dir <prepare>/game/managed \
 #              --output-dir <patch>/gamepatcher-output \
 #              --json <patch>/game-patch-report.json
-#      Patches Stardew Valley.dll and, when present, the companion
-#      Newtonsoft.Json.dll (absent companion = skipped pass, not an error).
+#      Patches Stardew Valley.dll (10 passes) and, when present, the companion
+#      assemblies Newtonsoft.Json.dll (absent companion = skipped pass, not an
+#      error) and xTile.dll (xtile-draw-cache: per-tile TileSheet->Texture2D
+#      lookup cache in XnaDisplayDevice.DrawTile).
 #      The patched assemblies are overlaid onto a copy of the prepared managed
 #      set at <patch>/game/managed.
 #
@@ -70,12 +72,16 @@
 #
 #   2f. Optional diagnostic per-frame CPU profiling (--fps-profile): enables the
 #      GamePatcher fps-profile pass, which injects
-#      StardewMAPI.Nx.Diagnostics.FpsProfile.Begin/End(int) slot timers and a
-#      Frame() call that print one 'fps-profile: frames=.. avg=..us update=..us
-#      draw=..us ... gc=g0/g1/g2 heapDelta=..kB' line per second to stdout
-#      (launcher.log) from Game1.Update/Draw, DrawWorld, DrawLighting, HUD,
-#      weather and GameLocation draw/update. Diagnostic builds only; recorded as
-#      fpsProfile in patch.json.
+#      StardewMAPI.Nx.Diagnostics.FpsProfile.Begin/End(int) slot timers (15
+#      game-loop methods + 5 wrapped hot call sites: xTile Layer.Draw,
+#      Object.draw, TerrainFeature.draw, Object.updateWhenCurrentLocation,
+#      TerrainFeature.tickUpdate) and a Frame() call that print two lines per
+#      second to stdout (launcher.log): 'fps-profile: frames=.. avg=..us
+#      update=..us draw=..us ... tile=..us obj.draw=..us tf.draw=..us
+#      obj.upd=..us tf.upd=..us gc=g0/g1/g2 heapDelta=..kB' (averages) and
+#      'fps-profile-max: frame=..us update=..us ...' (worst frame / worst single
+#      call per slot). Diagnostic builds only; recorded as fpsProfile in
+#      patch.json.
 #
 #   2g. Optional system on-screen keyboard (--switch-osk): enables the
 #      GamePatcher switch-osk pass, which adds
@@ -214,11 +220,18 @@ Options:
                         saveTiming in patch.json.
   --fps-profile         Enable the diagnostic GamePatcher fps-profile pass:
                         adds StardewMAPI.Nx.Diagnostics.FpsProfile.Begin/End(int)
-                        slot timers and a Frame() call that print one
+                        slot timers (15 game-loop methods + 5 wrapped hot call
+                        sites: xTile Layer.Draw, Object.draw,
+                        TerrainFeature.draw, Object.updateWhenCurrentLocation,
+                        TerrainFeature.tickUpdate) and a Frame() call that print
+                        two lines per second to stdout (launcher.log):
                         'fps-profile: frames=.. avg=..us update=..us draw=..us
-                        world=..us ... gc=g0/g1/g2 heapDelta=..kB' line per
-                        second to stdout (launcher.log). Diagnostic builds only;
-                        off by default; recorded as fpsProfile in patch.json.
+                        world=..us ... tile=..us obj.draw=..us tf.draw=..us
+                        obj.upd=..us tf.upd=..us gc=g0/g1/g2 heapDelta=..kB'
+                        (averages) and 'fps-profile-max: frame=..us ...'
+                        (worst frame / worst single call per slot). Diagnostic
+                        builds only; off by default; recorded as fpsProfile in
+                        patch.json.
   --switch-osk          Enable the GamePatcher switch-osk pass: adds
                         StardewMAPI.Nx.Diagnostics.OskBridge (P/Invoke
                         mgruntime::stmapi_show_keyboard -> libnx swkbdShow) and
@@ -1277,6 +1290,7 @@ log "Writing $SUMMARY_PATH"
     printf '  "notes": [\n'
     printf '    "Game assembly patches are applied by StardewMAPI.Nx.GamePatcher.Cli to a copy of the prepared managed set; unmodified assemblies are carried through unchanged.",\n'
     printf '    "Newtonsoft.Json.dll is an optional companion target: it is patched only when present in the prepared managed set (the 1.6.15 desktop game ships none).",\n'
+    printf '    "xTile.dll is a companion target (always present in the game managed set): the default xtile-draw-cache pass caches the per-tile TileSheet->Texture2D lookup in xTile.Display.XnaDisplayDevice.DrawTile and reads Tile.TileSheet/Tile.TileIndex once per tile; the patched xTile.dll is overlaid with Stardew Valley.dll and AOT-compiled.",\n'
     printf '    "The mod Harmony patcher (when mod DLLs are staged) runs on the game-patched managed set; assemblies with no applied patches are copied through unchanged.",\n'
     printf '    "native-stubs/pinvoke_stubs.c is generated from the final patched managed set for the link stage (EXTRA_SOURCES); its stubs return 0 and are not runnable implementations.",\n'
     printf '    "When the mgruntime MonoGame.Framework.dll is swapped in, native-stubs-policy.json lists mgruntime as a real library so its 172 P/Invokes resolve against libmgruntime.a instead of being stubbed.",\n'
