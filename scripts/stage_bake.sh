@@ -2488,7 +2488,13 @@ export BAKE_MODCONTENT_HELPER_PATH="${MOD_CONTENT_IMAGES_DLL:-}"
 export BAKE_MODS_JSON="$OUTPUT_DIR/mods.json"
 
 log "Writing $OUTPUT_DIR/bake.json"
-python3 - "$OUTPUT_DIR/bake.json.tmp" <<'PY'
+# Dump the exported BAKE_* variables with bash's own env (NUL-separated) instead of relying on the
+# python3 process inheriting them: on Windows Git Bash, a python3 from another MSYS2 tree (for
+# example DevKitPro's) can start with a stripped environment, which silently produced an
+# all-default bake.json (schema "", modCount 0). The writer reads the dump first.
+BAKE_ENV_DUMP="$OUTPUT_DIR/.stage_bake-env.dump"
+env -0 > "$BAKE_ENV_DUMP"
+python3 - "$OUTPUT_DIR/bake.json.tmp" "$BAKE_ENV_DUMP" <<'PY'
 import datetime
 import hashlib
 import json
@@ -2496,8 +2502,30 @@ import os
 import sys
 
 
+def load_env_dump(path):
+    values = {}
+    if not path or not os.path.isfile(path):
+        return values
+    try:
+        with open(path, "rb") as handle:
+            data = handle.read()
+    except OSError:
+        return values
+    for chunk in data.split(b"\0"):
+        if b"=" not in chunk:
+            continue
+        key, value = chunk.split(b"=", 1)
+        values[key.decode("utf-8", "replace")] = value.decode("utf-8", "replace")
+    return values
+
+
+ENV_DUMP = load_env_dump(sys.argv[2] if len(sys.argv) > 2 else "")
+
+
 def env(key, default=""):
-    value = os.environ.get(key)
+    value = ENV_DUMP.get(key)
+    if value is None:
+        value = os.environ.get(key)
     return default if value is None else value
 
 
@@ -3033,6 +3061,7 @@ with open(tmp_path, "r", encoding="utf-8") as handle:
     json.load(handle)
 PY
 mv "$OUTPUT_DIR/bake.json.tmp" "$OUTPUT_DIR/bake.json"
+rm -f "$BAKE_ENV_DUMP"
 rm -f "$AOT_TSV_TMP" "$AOT_SKIPPED_TMP" "$AOT_MISSING_TMP" "$SMAPI_INTERNAL_TSV_TMP"
 # Final validation of the manifest (defence in depth).
 validate_json_file "$OUTPUT_DIR/bake.json" "bake.json"
