@@ -155,11 +155,11 @@ internal sealed class FakeRepo
           --mods-dir <dir>              Mod root directory
           --workdir <dir>               Work/cache directory
           --out-dir <dir>               Output directory
-          --no-bake                     Skip stage_bake.sh
+          --version <value>             Version string (default 1.00)
+          --minimal-aot-inputs          Collect minimal mod AOT inputs (recommended)
+          --full-aot-inputs             Collect all mod AOT inputs
+          --no-content-readers          Skip ContentReaders.dll generation
           --fresh                       Re-run stage_prepare.sh with --clean
-          --from-stage <stage>          Start at prepare|patch|bake|aot|link|package
-          --version <value>             Version string
-          --zip                         Forward --zip to scripts/stage_package.sh
           --inputs-dir <dir>            Link inputs directory
           --docker / --no-docker        Force or disable Docker wrapping
           --docker-image <image>        Toolchain image
@@ -172,7 +172,6 @@ internal sealed class FakeRepo
           --keys <path>                 prod.keys (read-only)
           --title-id <hex>              Title id (default 0100535444570000)
           --title <name>                NACP title name
-          --author <author>             NACP author
           --icon <path>                 256x256 JPEG icon
           --content-root <value>        Content root
           --json-saves                  Generate SaveSerialization.dll and enable the json-saves pass
@@ -259,7 +258,6 @@ internal sealed class FakeRepo
         probe.SetRun("docker", ["--version"], new ProcessProbeResult(true, 0, "Docker version 29.10.1, build c48360f\n", ""));
         probe.SetRun("docker", ["image", "inspect", GuiSettings.DefaultDockerImage, "--format", "{{.Id}}"],
             new ProcessProbeResult(true, 0, "sha256:135d763f3dc01635374bded9c7ab8fb71670b0ae992ba54c48f33053c04ec021\n", ""));
-        probe.SetRun("zip", ["-v"], new ProcessProbeResult(true, 0, "Zip 3.0 (July 5th 2008)\n", ""));
 
         return new FakeRepo
         {
@@ -286,7 +284,8 @@ internal sealed class FakeRepo
         OutputKind = kind,
         DockerImage = GuiSettings.DefaultDockerImage,
         Docker = DockerMode.Auto,
-        Zip = false,
         GenerateContentReaders = true,
+        JsonSaves = false,
+        ModAot = ModAotMode.Full,
     };
 }

@@ -2,97 +2,74 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="StardewMAPI-nx Builder"
-        Height="840" Width="1280" MinHeight="620" MinWidth="1000"
+        Height="880" Width="1320" MinHeight="680" MinWidth="1060"
         WindowStartupLocation="CenterScreen"
+        Background="{DynamicResource WindowBackgroundBrush}"
+        Foreground="{DynamicResource TextBrush}"
+        FontFamily="{StaticResource UiFont}"
+        FontSize="13"
+        TextOptions.TextFormattingMode="Display"
         UseLayoutRounding="True"
+        Icon="pack://application:,,,/Assets/chicken.ico"
         Loaded="Window_Loaded" Closing="Window_Closing">
-    <Window.Resources>
-        <Style TargetType="TextBox">
-            <Setter Property="Padding" Value="4,3"/>
-            <Setter Property="VerticalContentAlignment" Value="Center"/>
-            <Setter Property="ToolTipService.ShowOnDisabled" Value="True"/>
-        </Style>
-        <Style TargetType="ComboBox">
-            <Setter Property="Padding" Value="4,2"/>
-            <Setter Property="Margin" Value="0,2,0,0"/>
-            <Setter Property="ToolTipService.ShowOnDisabled" Value="True"/>
-        </Style>
-        <Style TargetType="CheckBox">
-            <Setter Property="Margin" Value="0,5,0,0"/>
-            <Setter Property="VerticalContentAlignment" Value="Center"/>
-            <Setter Property="ToolTipService.ShowOnDisabled" Value="True"/>
-        </Style>
-        <Style TargetType="Button">
-            <Setter Property="Padding" Value="10,5"/>
-            <Setter Property="ToolTipService.ShowOnDisabled" Value="True"/>
-        </Style>
-        <Style x:Key="FieldLabel" TargetType="TextBlock">
-            <Setter Property="Margin" Value="0,7,0,2"/>
-            <Setter Property="Foreground" Value="#444444"/>
-        </Style>
-        <Style x:Key="Hint" TargetType="TextBlock">
-            <Setter Property="Foreground" Value="#6A6A6A"/>
-            <Setter Property="FontSize" Value="11"/>
-            <Setter Property="TextWrapping" Value="Wrap"/>
-            <Setter Property="Margin" Value="0,2,0,0"/>
-        </Style>
-        <Style x:Key="SectionHeader" TargetType="TextBlock">
-            <Setter Property="FontWeight" Value="SemiBold"/>
-            <Setter Property="FontSize" Value="13"/>
-            <Setter Property="Margin" Value="0,0,0,4"/>
-        </Style>
-        <Style x:Key="BrowseButton" TargetType="Button">
-            <Setter Property="Width" Value="32"/>
-            <Setter Property="Margin" Value="4,0,0,0"/>
-            <Setter Property="Padding" Value="0"/>
-            <Setter Property="Content" Value="..."/>
-            <Setter Property="ToolTip" Value="Browse"/>
-            <Setter Property="ToolTipService.ShowOnDisabled" Value="True"/>
-        </Style>
-        <Style x:Key="LogToolButton" TargetType="Button">
-            <Setter Property="Padding" Value="8,2"/>
-            <Setter Property="FontSize" Value="11"/>
-            <Setter Property="Margin" Value="4,0,0,0"/>
-            <Setter Property="ToolTipService.ShowOnDisabled" Value="True"/>
-        </Style>
-        <Style x:Key="GroupBox" TargetType="GroupBox">
-            <Setter Property="Margin" Value="0,0,0,8"/>
-            <Setter Property="Padding" Value="6,4,6,6"/>
-        </Style>
-    </Window.Resources>
-
-    <Grid Margin="10">
+    <Grid>
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
-        <StackPanel Grid.Row="0" Margin="0,0,0,8">
-            <TextBlock Text="StardewMAPI-nx Builder" FontSize="20" FontWeight="Bold"/>
-            <TextBlock Style="{StaticResource Hint}" FontSize="12"
-                       Text="One entry point to build a custom Switch Stardew Valley NRO / single-file NSP (SMAPI-only builds) with your own mods — pick folders, check the build profile, run preflight, press Build."/>
-        </StackPanel>
+        <!-- Header band: the pixel chicken from the game sits beside the product name. -->
+        <Border Grid.Row="0" Background="{DynamicResource HeaderBackgroundBrush}" BorderBrush="{DynamicResource HeaderBorderBrush}" BorderThickness="0,0,0,1" Padding="18,10">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <Border Grid.Column="0" Width="46" Height="46" CornerRadius="8" Background="#2B4C3B" BorderBrush="#41654F" BorderThickness="1" Margin="0,0,13,0">
+                    <Image Source="pack://application:,,,/Assets/chicken.png" Width="34" Height="34" RenderOptions.BitmapScalingMode="NearestNeighbor" AutomationProperties.Name="Stardew chicken icon"/>
+                </Border>
+                <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                    <TextBlock Text="StardewMAPI-nx Builder" FontFamily="{StaticResource DisplayFont}" FontSize="21" FontWeight="SemiBold" Foreground="{DynamicResource HeaderTitleBrush}"/>
+                    <TextBlock Text="Build a Switch NRO or single-file NSP from Stardew Valley and your SMAPI mods" FontSize="12" Foreground="{DynamicResource HeaderSubtitleBrush}" Margin="0,1,0,0"/>
+                </StackPanel>
+                <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                    <TextBlock Text="Theme" VerticalAlignment="Center" Foreground="{DynamicResource HeaderLabelBrush}" FontSize="12" Margin="0,0,8,0"/>
+                    <ComboBox x:Name="ThemeBox" Style="{StaticResource HeaderComboBox}" Width="116" SelectionChanged="Theme_SelectionChanged" AutomationProperties.AutomationId="ThemeBox" AutomationProperties.Name="Theme" ToolTip="Colour theme. System follows the Windows app theme (light or dark).">
+                        <ComboBoxItem Content="System"/>
+                        <ComboBoxItem Content="Light"/>
+                        <ComboBoxItem Content="Dark"/>
+                    </ComboBox>
+                </StackPanel>
+            </Grid>
+        </Border>
 
-        <Grid Grid.Row="1">
+        <Grid Grid.Row="1" Margin="16,14,16,10">
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="500"/>
-                <ColumnDefinition Width="12"/>
+                <ColumnDefinition Width="468"/>
+                <ColumnDefinition Width="14"/>
                 <ColumnDefinition Width="*"/>
             </Grid.ColumnDefinitions>
 
-            <!-- Left: form -->
-            <ScrollViewer Grid.Column="0" VerticalScrollBarVisibility="Auto" Padding="0,0,6,0">
-                <StackPanel>
-                    <GroupBox Header="Folders" Style="{StaticResource GroupBox}">
+            <!-- Left: one settings sheet with ruled sections + pinned action dock -->
+            <Grid Grid.Column="0">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="*"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+                <ScrollViewer Grid.Row="0" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="0,0,8,0">
+                    <Border Style="{StaticResource SettingsSheet}">
                         <StackPanel>
-                            <TextBlock Style="{StaticResource FieldLabel}" Text="Stardew Valley game folder"/>
+                            <!-- Folders -->
+                            <TextBlock Style="{StaticResource SectionTitle}" Text="Folders"/>
+                            <TextBlock Style="{StaticResource FieldLabel}" Margin="0,0,0,3" Text="Stardew Valley game folder"/>
                             <Grid>
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBox x:Name="GameDirBox" Grid.Column="0" TextChanged="Options_TextChanged"
+                                <TextBox x:Name="GameDirBox" Grid.Column="0" TextChanged="Options_TextChanged" AutomationProperties.AutomationId="GameDirBox" AutomationProperties.Name="Stardew Valley game folder"
                                          ToolTip="PC install folder containing 'Stardew Valley.exe', 'Stardew Valley.dll', 'MonoGame.Framework.dll' and Content/."/>
                                 <Button Grid.Column="1" Style="{StaticResource BrowseButton}" Tag="GameDirBox" Click="BrowseFolder_Click" ToolTip="Browse for the Stardew Valley game folder" AutomationProperties.AutomationId="BrowseGameDirButton"/>
                             </Grid>
@@ -104,11 +81,11 @@
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBox x:Name="ModsDirBox" Grid.Column="0" TextChanged="Options_TextChanged"
-                                         ToolTip="Folder whose direct subfolders are SMAPI mods (each with a manifest.json). Leave empty for no mods."/>
+                                <TextBox x:Name="ModsDirBox" Grid.Column="0" TextChanged="ModsDir_TextChanged" AutomationProperties.AutomationId="ModsDirBox" AutomationProperties.Name="Mods folder"
+                                         ToolTip="Folder whose subfolders are SMAPI mods (each with a manifest.json). Leave empty for a build without mods. Selecting a folder scans the mods and logs a summary."/>
                                 <Button Grid.Column="1" Style="{StaticResource BrowseButton}" Tag="ModsDirBox" Click="BrowseFolder_Click" ToolTip="Browse for the mods folder" AutomationProperties.AutomationId="BrowseModsDirButton"/>
                             </Grid>
-                            <TextBlock Style="{StaticResource Hint}" Text="Subfolders are SMAPI mods (each with manifest.json), baked into the build. Builds are SMAPI-only; leave empty for no mods."/>
+                            <TextBlock Style="{StaticResource Hint}" Text="Subfolders are SMAPI mods (each with manifest.json). Choosing a folder scans it and writes the result to the build log. Leave empty to skip mod baking."/>
 
                             <TextBlock Style="{StaticResource FieldLabel}" Text="Output folder"/>
                             <Grid>
@@ -116,11 +93,11 @@
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBox x:Name="OutputDirBox" Grid.Column="0" TextChanged="Options_TextChanged"
-                                         ToolTip="Receives the .nsp (NSP output) or sdcard/ package + zip, plus build-manifest.json / build-plan.json. Prefer a folder outside the repository."/>
+                                <TextBox x:Name="OutputDirBox" Grid.Column="0" TextChanged="Options_TextChanged" AutomationProperties.AutomationId="OutputDirBox" AutomationProperties.Name="Output folder"
+                                         ToolTip="Receives the .nsp (NSP output) or sdcard/ package, plus build-manifest.json / build-plan.json. Prefer a folder outside the repository."/>
                                 <Button Grid.Column="1" Style="{StaticResource BrowseButton}" Tag="OutputDirBox" Click="BrowseFolder_Click" ToolTip="Browse for the output folder" AutomationProperties.AutomationId="BrowseOutputDirButton"/>
                             </Grid>
-                            <TextBlock Style="{StaticResource Hint}" Text="Receives the .nsp or sdcard/ package + zip, manifests and build-manifest.json. Prefer a folder outside the repo."/>
+                            <TextBlock Style="{StaticResource Hint}" Text="Receives the .nsp or sdcard/ package, manifests and build-manifest.json. Prefer a folder outside the repo."/>
 
                             <TextBlock Style="{StaticResource FieldLabel}" Text="Work / cache folder"/>
                             <Grid>
@@ -128,244 +105,267 @@
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBox x:Name="WorkDirBox" Grid.Column="0" TextChanged="Options_TextChanged"
+                                <TextBox x:Name="WorkDirBox" Grid.Column="0" TextChanged="Options_TextChanged" AutomationProperties.AutomationId="WorkDirBox" AutomationProperties.Name="Work cache folder"
                                          ToolTip="Stage work directory (prepare/patch/bake/aot/link/package/nsp outputs and per-stage logs under logs\). Also caches Docker/toolchain downloads."/>
                                 <Button Grid.Column="1" Style="{StaticResource BrowseButton}" Tag="WorkDirBox" Click="BrowseFolder_Click" ToolTip="Browse for the work/cache folder" AutomationProperties.AutomationId="BrowseWorkDirButton"/>
                             </Grid>
                             <TextBlock Style="{StaticResource Hint}" Text="Stage outputs and logs (logs\). Reused between builds unless 'Fresh prepare' is checked; keep it outside the repo."/>
-                        </StackPanel>
-                    </GroupBox>
 
-                    <GroupBox Header="Output format" Style="{StaticResource GroupBox}">
-                        <StackPanel>
-                            <TextBlock Style="{StaticResource FieldLabel}" Text="Output type"/>
-                            <ComboBox x:Name="OutputKindBox" SelectionChanged="Options_Changed"
-                                      ToolTip="Single-file NSP: installable from the Switch home menu (needs prod.keys, title metadata and Content). SD package: NRO + sdcard/ layout + optional zip.">
+                            <Border Style="{StaticResource GroupDivider}"/>
+
+                            <!-- Output -->
+                            <TextBlock Style="{StaticResource SectionTitle}" Text="Output"/>
+                            <TextBlock Style="{StaticResource FieldLabel}" Margin="0,0,0,3" Text="Output type"/>
+                            <ComboBox x:Name="OutputKindBox" SelectionChanged="Options_Changed" AutomationProperties.AutomationId="OutputKindBox" AutomationProperties.Name="Output type"
+                                      ToolTip="Single-file NSP: installable from the Switch home menu (needs prod.keys, title metadata and Content). SD package: NRO + sdcard/ layout.">
                                 <ComboBoxItem Content="Single-file NSP (install from the home menu)"/>
-                                <ComboBoxItem Content="SD package (NRO + sdcard/ layout, optional zip)"/>
+                                <ComboBoxItem Content="SD package (NRO + sdcard/ layout)"/>
                             </ComboBox>
                             <TextBlock x:Name="NspHintText" Style="{StaticResource Hint}"/>
 
                             <TextBlock Style="{StaticResource FieldLabel}" Text="Version string"/>
-                            <TextBox x:Name="VersionBox" ToolTip="Recorded in stage manifests, the package/NSP file name and the NACP version (NSP)."/>
-                            <TextBlock Style="{StaticResource Hint}" Text="Recorded in stage manifests, the package/NSP file name, and NACP (NSP)."/>
-                        </StackPanel>
-                    </GroupBox>
+                            <TextBox x:Name="VersionBox" TextChanged="Options_TextChanged" AutomationProperties.AutomationId="VersionBox" AutomationProperties.Name="Version string" ToolTip="Recorded in stage manifests, the output file name and the NACP version (NSP)."/>
+                            <TextBlock Style="{StaticResource Hint}" Text="Recorded in stage manifests, the output file name and NACP (NSP). Defaults to 1.00."/>
 
-                    <GroupBox Header="Build profile (AOT &amp; saves)" Style="{StaticResource GroupBox}">
-                        <StackPanel>
-                            <TextBlock Style="{StaticResource FieldLabel}" Text="AOT mode"/>
-                            <ComboBox x:Name="AotModeBox" SelectionChanged="Options_Changed"
+                            <Border Style="{StaticResource GroupDivider}"/>
+
+                            <!-- Build profile -->
+                            <TextBlock Style="{StaticResource SectionTitle}" Text="Build profile"/>
+                            <TextBlock Style="{StaticResource FieldLabel}" Margin="0,0,0,3" Text="AOT mode"/>
+                            <ComboBox x:Name="AotModeBox" SelectionChanged="Options_Changed" AutomationProperties.AutomationId="AotModeBox" AutomationProperties.Name="AOT mode"
                                       ToolTip="Fast = standard Mono AOT (aot stage takes minutes). Optimized = LLVM AOT + Mono generic-instance dedup: much longer AOT stage, smaller and faster code.">
-                                <ComboBoxItem Content="Fast — standard Mono AOT (recommended; shorter build)"/>
-                                <ComboBoxItem Content="Optimized — LLVM AOT + generic-instance dedup (longer build; smaller, faster code)"/>
+                                <ComboBoxItem Content="Fast (standard Mono AOT, shorter build)"/>
+                                <ComboBoxItem Content="Optimized (LLVM AOT + generic dedup, longer build)"/>
                             </ComboBox>
                             <TextBlock Style="{StaticResource Hint}"
                                        Text="Fast = default stage_aot.sh flags. Optimized passes --aot-mode optimized (stage_aot.sh --llvm --aot-dedup): the aot stage takes much longer. The Release SDK image bundles LLVM 19."/>
 
-                            <CheckBox x:Name="JsonSavesCheck" Margin="0,8,0,0" Checked="Options_CheckChanged" Unchecked="Options_CheckChanged"
+                            <CheckBox x:Name="JsonSavesCheck" Checked="Options_CheckChanged" Unchecked="Options_CheckChanged" AutomationProperties.AutomationId="JsonSavesCheck" AutomationProperties.Name="Fast JSON saves"
                                       Content="Fast JSON saves (--json-saves)"
                                       ToolTip="Generate SaveSerialization.dll and enable the GamePatcher json-saves pass: the main save is written/read as SJ01 + zlib typed JSON. Legacy XML saves still load."/>
                             <TextBlock Style="{StaticResource Hint}"
-                                       Text="Generates SaveSerialization.dll before patch; the main save becomes typed JSON (SJ01 + zlib). Legacy XML saves still load; SaveGameInfo stays XML."/>
-                        </StackPanel>
-                    </GroupBox>
+                                       Text="Generates SaveSerialization.dll before patch; the main save becomes typed JSON (SJ01 + zlib). Legacy XML saves still load; SaveGameInfo stays XML. On by default."/>
 
-                    <GroupBox Header="Build options" Style="{StaticResource GroupBox}">
-                        <StackPanel>
-                            <CheckBox x:Name="BakeModsCheck" Checked="Options_CheckChanged" Unchecked="Options_CheckChanged"
-                                      Content="Bake mods when a mods folder is present (--no-bake when unchecked)"
-                                      ToolTip="When a mods folder is set, bake the mods and SMAPI bootstrap into the build. Unchecked passes --no-bake (mod DLLs will not run)."/>
-                            <CheckBox x:Name="ContentReadersCheck" Checked="Options_CheckChanged" Unchecked="Options_CheckChanged"
-                                      Content="Generate ContentReaders.dll automatically (--no-content-readers when unchecked)"
+                            <Border Style="{StaticResource GroupDivider}"/>
+
+                            <!-- Mods: visible but non-interactive until a Mods folder is chosen. -->
+                            <TextBlock Style="{StaticResource SectionTitle}" Text="Mods"/>
+                            <TextBlock x:Name="ModsHintText" Style="{StaticResource Hint}" Margin="0,0,0,0"/>
+                            <StackPanel x:Name="ModsControls" Margin="0,2,0,0">
+                                <TextBlock Style="{StaticResource FieldLabel}" Text="Mod AOT inputs"/>
+                                <ComboBox x:Name="ModAotBox" SelectionChanged="Options_Changed" AutomationProperties.AutomationId="ModAotBox" AutomationProperties.Name="Mod AOT inputs"
+                                          ToolTip="How mod assemblies are passed to the AOT stage. Full passes --full-aot-inputs (all mod assemblies, default); Minimal passes --minimal-aot-inputs (trimmed set).">
+                                    <ComboBoxItem Content="Full (all mod assemblies: --full-aot-inputs)"/>
+                                    <ComboBoxItem Content="Minimal (trimmed set: --minimal-aot-inputs)"/>
+                                </ComboBox>
+                                <TextBlock Style="{StaticResource Hint}" Text="Full passes --full-aot-inputs (default); Minimal passes --minimal-aot-inputs. Only used when a Mods folder is selected."/>
+                            </StackPanel>
+
+                            <Border Style="{StaticResource GroupDivider}"/>
+
+                            <!-- Build options -->
+                            <TextBlock Style="{StaticResource SectionTitle}" Text="Build options"/>
+                            <CheckBox x:Name="ContentReadersCheck" Checked="Options_CheckChanged" Unchecked="Options_CheckChanged" AutomationProperties.AutomationId="ContentReadersCheck" AutomationProperties.Name="Generate ContentReaders"
+                                      Content="Generate ContentReaders.dll automatically"
                                       ToolTip="Generate ContentReaders.dll from the game folder before patch (faster content loading). Unchecked passes --no-content-readers."/>
-                            <CheckBox x:Name="ZipCheck" Checked="Options_CheckChanged" Unchecked="Options_CheckChanged"
-                                      Content="Also create zip (--zip): SD-card zip, or with NSP also StardewMAPI-nx-&lt;version&gt;-nsp.zip"
-                                      ToolTip="SD package: also write a zip of the sdcard/ layout. NSP: also package the NSP into StardewMAPI-nx-&lt;version&gt;-nsp.zip."/>
-                            <CheckBox x:Name="FreshCheck" Checked="Options_CheckChanged" Unchecked="Options_CheckChanged"
-                                      Content="Fresh prepare: re-run stage_prepare.sh with --clean (--fresh)"
-                                      ToolTip="Ignore an existing prepare.json and re-run the prepare stage from scratch."/>
-
-                            <TextBlock Style="{StaticResource FieldLabel}" Text="Mod AOT inputs"/>
-                            <ComboBox x:Name="ModAotBox" SelectionChanged="Options_Changed"
-                                      ToolTip="Minimal maps to the CLI default (--minimal-aot-inputs), which fits the link budget. Full needs a CLI that advertises --full-aot-inputs.">
-                                <ComboBoxItem Content="Minimal (CLI default — recommended, fits the link budget)"/>
-                                <ComboBoxItem Content="Full (all mod AOT inputs — requires a CLI with --full-aot-inputs; blocked otherwise)"/>
-                            </ComboBox>
-                            <TextBlock Style="{StaticResource Hint}" Text="Minimal = CLI default --minimal-aot-inputs (recommended). Full needs a CLI that advertises --full-aot-inputs; with the current CLI it is blocked in preflight, the banner and Build."/>
-
-                            <TextBlock Style="{StaticResource FieldLabel}" Text="Start from stage"/>
-                            <ComboBox x:Name="FromStageBox" SelectionChanged="Options_Changed" ToolTip="Skip earlier stages and reuse an existing work folder (--from-stage).">
-                                <ComboBoxItem Content="Beginning (prepare)"/>
-                                <ComboBoxItem Content="prepare"/>
-                                <ComboBoxItem Content="patch"/>
-                                <ComboBoxItem Content="bake"/>
-                                <ComboBoxItem Content="aot"/>
-                                <ComboBoxItem Content="link"/>
-                                <ComboBoxItem Content="package"/>
-                                <ComboBoxItem Content="nsp"/>
-                            </ComboBox>
-                            <TextBlock Style="{StaticResource Hint}" Text="Resume an existing work folder by skipping earlier stages (--from-stage). The AOT mode only affects the aot stage."/>
+                            <TextBlock Style="{StaticResource Hint}" Text="Generates ContentReaders.dll from the game folder before patch (faster content loading). Unchecked passes --no-content-readers."/>
+                            <CheckBox x:Name="FreshCheck" Checked="Options_CheckChanged" Unchecked="Options_CheckChanged" AutomationProperties.AutomationId="FreshCheck" AutomationProperties.Name="Fresh prepare"
+                                      Content="Fresh prepare: re-run stage_prepare.sh with --clean"
+                                      ToolTip="Ignore an existing prepare.json and re-run the prepare stage from scratch (--fresh)."/>
+                            <TextBlock Style="{StaticResource Hint}" Text="Ignore an existing prepare.json and re-run the prepare stage from scratch (--fresh)."/>
 
                             <TextBlock Style="{StaticResource FieldLabel}" Text="Docker (aot / link / nsp stages)"/>
-                            <ComboBox x:Name="DockerBox" SelectionChanged="Options_Changed" ToolTip="Auto uses Docker on Windows/macOS; Force adds --docker; Disable adds --no-docker and uses the host bash + devkitPro toolchain.">
+                            <ComboBox x:Name="DockerBox" SelectionChanged="Options_Changed" AutomationProperties.AutomationId="DockerBox" AutomationProperties.Name="Docker mode"
+                                      ToolTip="Auto uses Docker on Windows/macOS; Force adds --docker; Disable adds --no-docker and uses the host bash + devkitPro toolchain.">
                                 <ComboBoxItem Content="Auto (Docker on Windows/macOS)"/>
                                 <ComboBoxItem Content="Force Docker (--docker)"/>
-                                <ComboBoxItem Content="Disable Docker, use host toolchain (--no-docker)"/>
+                                <ComboBoxItem Content="Disable Docker (--no-docker)"/>
                             </ComboBox>
                             <TextBlock Style="{StaticResource Hint}" Text="Auto = Docker on Windows/macOS. Disable needs host bash + devkitPro (and an LLVM-enabled SDK for Optimized AOT)."/>
 
                             <TextBlock Style="{StaticResource FieldLabel}" Text="Content root (optional, e.g. romfs:/Content)"/>
-                            <TextBox x:Name="ContentRootBox" TextChanged="Options_TextChanged"
+                            <TextBox x:Name="ContentRootBox" TextChanged="Options_TextChanged" AutomationProperties.AutomationId="ContentRootBox" AutomationProperties.Name="Content root"
                                      ToolTip="Passed as --content-root when the CLI advertises it. Empty = CLI default (NSP builds default to romfs:/Content)."/>
-                            <TextBlock Style="{StaticResource Hint}" Text="Enabled only when the installed CLI advertises --content-root. NSP builds already default to romfs:/Content; plain NRO/SD builds omit it unless set."/>
-                        </StackPanel>
-                    </GroupBox>
+                            <TextBlock Style="{StaticResource Hint}" Text="Used only when the installed CLI advertises --content-root. NSP builds already default to romfs:/Content; plain NRO/SD builds omit it unless set."/>
 
-                    <GroupBox Header="NSP metadata (NSP output only)" Style="{StaticResource GroupBox}">
-                        <StackPanel>
-                            <TextBlock Style="{StaticResource FieldLabel}" Text="prod.keys (NSP only)"/>
+                            <Border Style="{StaticResource GroupDivider}"/>
+
+                            <!-- NSP metadata -->
+                            <TextBlock Style="{StaticResource SectionTitle}" Text="NSP metadata"/>
+                            <TextBlock Style="{StaticResource FieldLabel}" Margin="0,0,0,3" Text="prod.keys"/>
                             <Grid>
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBox x:Name="KeysFileBox" Grid.Column="0" TextChanged="Options_TextChanged"
+                                <TextBox x:Name="KeysFileBox" Grid.Column="0" TextChanged="Options_TextChanged" AutomationProperties.AutomationId="KeysFileBox" AutomationProperties.Name="prod.keys file"
                                          ToolTip="Path to your own prod.keys (keep it outside the repository). Only the path is remembered; contents are never shown, logged, copied or stored."/>
-                                <Button x:Name="BrowseKeysButton" Grid.Column="1" Style="{StaticResource BrowseButton}" Click="BrowseKeys_Click" ToolTip="Browse for prod.keys"/>
+                                <Button x:Name="BrowseKeysButton" Grid.Column="1" Style="{StaticResource BrowseButton}" Click="BrowseKeys_Click" ToolTip="Browse for prod.keys" AutomationProperties.AutomationId="BrowseKeysButton"/>
                             </Grid>
                             <TextBlock Style="{StaticResource Hint}" Text="Your own prod.keys (outside the repo). Only the path is stored; contents are never shown, logged or copied."/>
 
-                            <TextBlock Style="{StaticResource FieldLabel}" Text="Title ID (16 hex digits, NSP only)"/>
-                            <TextBox x:Name="TitleIdBox" TextChanged="Options_TextChanged" ToolTip="Homebrew title ID range 0100000000000000-01ffffffffffffff. Default 0100535444570000."/>
+                            <TextBlock Style="{StaticResource FieldLabel}" Text="Title ID (16 hex digits)"/>
+                            <TextBox x:Name="TitleIdBox" TextChanged="Options_TextChanged" AutomationProperties.AutomationId="TitleIdBox" AutomationProperties.Name="Title ID" ToolTip="Homebrew title ID range 0100000000000000-01ffffffffffffff. Default 0100535444570000."/>
                             <TextBlock Style="{StaticResource Hint}" Text="Homebrew range 0100000000000000-01ffffffffffffff; default 0100535444570000."/>
 
-                            <TextBlock Style="{StaticResource FieldLabel}" Text="Title name (NSP only)"/>
-                            <TextBox x:Name="TitleNameBox" ToolTip="NACP title name shown on the home menu for NSP builds."/>
+                            <TextBlock Style="{StaticResource FieldLabel}" Text="Title name"/>
+                            <TextBox x:Name="TitleNameBox" TextChanged="Options_TextChanged" AutomationProperties.AutomationId="TitleNameBox" AutomationProperties.Name="Title name" ToolTip="NACP title name shown on the home menu for NSP builds."/>
+                            <TextBlock Style="{StaticResource Hint}" Text="Shown on the home menu for NSP builds. The author is fixed to DreadLord025 and written by the CLI automatically."/>
 
-                            <TextBlock Style="{StaticResource FieldLabel}" Text="Author (NSP only)"/>
-                            <TextBox x:Name="AuthorBox" ToolTip="NACP author shown in the home menu for NSP builds."/>
-
-                            <TextBlock Style="{StaticResource FieldLabel}" Text="Icon (256x256 JPEG, NSP only)"/>
+                            <TextBlock Style="{StaticResource FieldLabel}" Text="Icon (256x256 JPEG)"/>
                             <Grid>
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBox x:Name="IconPathBox" Grid.Column="0" TextChanged="Options_TextChanged" ToolTip="256x256 JPEG icon for the NSP. Empty = repo scripts/nsp/icon-256.jpg."/>
-                                <Button x:Name="BrowseIconButton" Grid.Column="1" Style="{StaticResource BrowseButton}" Click="BrowseIcon_Click" ToolTip="Browse for a 256x256 JPEG icon"/>
+                                <TextBox x:Name="IconPathBox" Grid.Column="0" TextChanged="Options_TextChanged" AutomationProperties.AutomationId="IconPathBox" AutomationProperties.Name="NSP icon file" ToolTip="256x256 JPEG icon for the NSP. Empty = repo scripts/nsp/icon-256.jpg."/>
+                                <Button x:Name="BrowseIconButton" Grid.Column="1" Style="{StaticResource BrowseButton}" Click="BrowseIcon_Click" ToolTip="Browse for a 256x256 JPEG icon" AutomationProperties.AutomationId="BrowseIconButton"/>
                             </Grid>
-                            <TextBlock Style="{StaticResource Hint}" Text="Default: repo scripts/nsp/icon-256.jpg. NSP only."/>
+                            <TextBlock x:Name="NspMetadataHint" Style="{StaticResource Hint}" Text="Default: repo scripts/nsp/icon-256.jpg. Used for NSP builds only."/>
+
+                            <Button x:Name="BtnAdvanced" Style="{StaticResource GhostButton}" Content="Show advanced options ▸" Click="BtnAdvanced_Click" HorizontalAlignment="Left" Margin="0,14,0,0" AutomationProperties.AutomationId="AdvancedToggle"/>
+                            <StackPanel x:Name="AdvancedCard" Visibility="Collapsed">
+                                <Border Style="{StaticResource GroupDivider}" Margin="0,10,0,10"/>
+                                <TextBlock Style="{StaticResource SectionTitle}" Text="Advanced"/>
+                                <TextBlock Style="{StaticResource FieldLabel}" Margin="0,0,0,3" Text="Link inputs folder (--inputs-dir, optional)"/>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBox x:Name="InputsDirBox" Grid.Column="0" TextChanged="Options_TextChanged" AutomationProperties.AutomationId="InputsDirBox" AutomationProperties.Name="Link inputs folder" ToolTip="Folder with mgruntime/, turbo/ and vulkan-headers/ mounted as /inputs:ro for the link stage."/>
+                                    <Button Grid.Column="1" Style="{StaticResource BrowseButton}" Tag="InputsDirBox" Click="BrowseFolder_Click" ToolTip="Browse for the link inputs folder" AutomationProperties.AutomationId="BrowseInputsDirButton"/>
+                                </Grid>
+                                <TextBlock Style="{StaticResource Hint}" Text="Folder with mgruntime/, turbo/ and vulkan-headers/ mounted as /inputs for the link stage."/>
+
+                                <TextBlock Style="{StaticResource FieldLabel}" Text="Docker image (--docker-image)"/>
+                                <TextBox x:Name="DockerImageBox" TextChanged="Options_TextChanged" AutomationProperties.AutomationId="DockerImageBox" AutomationProperties.Name="Docker image" ToolTip="Toolchain image for Docker-wrapped aot/link/nsp stages. Empty field keeps the CLI default (Release SDK image with LLVM 19)."/>
+                                <TextBlock Style="{StaticResource Hint}" Text="Default: stardewmapi-nx-toolchain:20260219-rel3-sdk-v9023 (Release mono-nx SDK + LLVM 19; required for Optimized AOT unless LLVM is installed elsewhere). Leave empty to use the CLI default."/>
+
+                                <TextBlock Style="{StaticResource FieldLabel}" Text="CLI DLL override (optional)"/>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBox x:Name="CliDllBox" Grid.Column="0" TextChanged="Options_TextChanged" AutomationProperties.AutomationId="CliDllBox" AutomationProperties.Name="CLI DLL override" ToolTip="Absolute or repo-relative path to stardewmapi-nx.dll. Empty = auto-discover under src\StardewMAPI.Nx.Cli\bin."/>
+                                    <Button x:Name="BrowseCliButton" Grid.Column="1" Style="{StaticResource BrowseButton}" Click="BrowseCli_Click" ToolTip="Browse for stardewmapi-nx.dll" AutomationProperties.AutomationId="BrowseCliButton"/>
+                                </Grid>
+                                <TextBlock Style="{StaticResource Hint}" Text="Empty = auto-discover src\StardewMAPI.Nx.Cli\bin\{Release,Debug}\net11.0\stardewmapi-nx.dll. Absolute or repo-relative."/>
+
+                                <TextBlock Style="{StaticResource FieldLabel}" Text="Repository root override (optional)"/>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBox x:Name="RepoRootBox" Grid.Column="0" TextChanged="Options_TextChanged" AutomationProperties.AutomationId="RepoRootBox" AutomationProperties.Name="Repository root override" ToolTip="Folder containing StardewMAPI-nx.sln. Empty = auto-detect from STARDEWMAPI_NX_ROOT, the app folder or the current directory."/>
+                                    <Button Grid.Column="1" Style="{StaticResource BrowseButton}" Tag="RepoRootBox" Click="BrowseFolder_Click" ToolTip="Browse for the repository root" AutomationProperties.AutomationId="BrowseRepoRootButton"/>
+                                </Grid>
+                                <TextBlock Style="{StaticResource Hint}" Text="Empty = auto-detect (STARDEWMAPI_NX_ROOT, app folder, current directory)."/>
+                            </StackPanel>
                         </StackPanel>
-                    </GroupBox>
+                    </Border>
+                </ScrollViewer>
 
-                    <Expander Header="Advanced (CLI location, repo, link inputs, Docker image)" IsExpanded="False" Margin="0,0,0,8">
-                        <StackPanel Margin="0,4,0,0">
-                            <TextBlock Style="{StaticResource FieldLabel}" Text="Link inputs folder (--inputs-dir, optional)"/>
-                            <Grid>
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="Auto"/>
-                                </Grid.ColumnDefinitions>
-                                <TextBox x:Name="InputsDirBox" Grid.Column="0" TextChanged="Options_TextChanged" ToolTip="Folder with mgruntime/, turbo/ and vulkan-headers/ mounted as /inputs:ro for the link stage."/>
-                                <Button Grid.Column="1" Style="{StaticResource BrowseButton}" Tag="InputsDirBox" Click="BrowseFolder_Click" ToolTip="Browse for the link inputs folder" AutomationProperties.AutomationId="BrowseInputsDirButton"/>
-                            </Grid>
-                            <TextBlock Style="{StaticResource Hint}" Text="Folder with mgruntime/, turbo/ and vulkan-headers/ mounted as /inputs for the link stage."/>
+                <!-- Pinned actions -->
+                <Border Grid.Row="1" Style="{StaticResource SettingsSheet}" Padding="14,12,14,12" Margin="0,10,8,0">
+                    <StackPanel>
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="10"/>
+                                <ColumnDefinition Width="1.35*"/>
+                            </Grid.ColumnDefinitions>
+                            <Button x:Name="BtnPreflight" Grid.Column="0" Content="Run preflight" Click="BtnPreflight_Click" AutomationProperties.AutomationId="BtnPreflight" AutomationProperties.Name="Run preflight" ToolTip="Read-only checks: repo + stage scripts, CLI capabilities, Docker image, tool CLIs, game/mods folders, keys, icon, output folders, and the selected build options."/>
+                            <Button x:Name="BtnBuild" Grid.Column="2" Style="{StaticResource PrimaryButton}" Content="Build" Click="BtnBuild_Click" AutomationProperties.AutomationId="BtnBuild" AutomationProperties.Name="Build" ToolTip="Run stardewmapi-nx build with the current settings. The log streams live on the right."/>
+                        </Grid>
+                        <Grid Margin="0,8,0,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="8"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                            </Grid.RowDefinitions>
+                            <Button x:Name="BtnCancel" Grid.Row="0" Grid.Column="0" Style="{StaticResource MiniButton}" Content="Cancel build" IsEnabled="False" Click="BtnCancel_Click" AutomationProperties.AutomationId="BtnCancel" AutomationProperties.Name="Cancel build" ToolTip="Stop the build and kill its whole process tree."/>
+                            <Button x:Name="BtnOpenOutput" Grid.Row="0" Grid.Column="2" Style="{StaticResource MiniButton}" Content="Open output folder" IsEnabled="False" Click="BtnOpenOutput_Click" AutomationProperties.AutomationId="BtnOpenOutput" AutomationProperties.Name="Open output folder" ToolTip="Open the output folder in File Explorer."/>
+                            <Button x:Name="BtnOpenLogs" Grid.Row="1" Grid.Column="0" Style="{StaticResource MiniButton}" Content="Open stage logs" Click="BtnOpenLogs_Click" Margin="0,6,0,0" AutomationProperties.AutomationId="BtnOpenLogs" AutomationProperties.Name="Open stage logs" ToolTip="Open &lt;work folder&gt;\logs with the per-stage build logs."/>
+                            <Button x:Name="BtnCopyOutput" Grid.Row="1" Grid.Column="2" Style="{StaticResource MiniButton}" Content="Copy output path" Click="BtnCopyOutput_Click" Margin="0,6,0,0" AutomationProperties.AutomationId="BtnCopyOutput" AutomationProperties.Name="Copy output path" ToolTip="Copy the output folder path to the clipboard."/>
+                        </Grid>
+                    </StackPanel>
+                </Border>
+            </Grid>
 
-                            <TextBlock Style="{StaticResource FieldLabel}" Text="Docker image (--docker-image)"/>
-                            <TextBox x:Name="DockerImageBox" TextChanged="Options_TextChanged" ToolTip="Toolchain image for Docker-wrapped aot/link/nsp stages. Empty field keeps the CLI default (Release SDK image with LLVM 19)."/>
-                            <TextBlock Style="{StaticResource Hint}" Text="Default: stardewmapi-nx-toolchain:20260219-rel3-sdk-v9023 (Release mono-nx SDK + LLVM 19; required for Optimized AOT unless LLVM is installed elsewhere). Leave empty to use the CLI default."/>
-
-                            <TextBlock Style="{StaticResource FieldLabel}" Text="CLI DLL override (optional)"/>
-                            <Grid>
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="Auto"/>
-                                </Grid.ColumnDefinitions>
-                                <TextBox x:Name="CliDllBox" Grid.Column="0" TextChanged="Options_TextChanged" ToolTip="Absolute or repo-relative path to stardewmapi-nx.dll. Empty = auto-discover under src\StardewMAPI.Nx.Cli\bin."/>
-                                <Button x:Name="BrowseCliButton" Grid.Column="1" Style="{StaticResource BrowseButton}" Click="BrowseCli_Click" ToolTip="Browse for stardewmapi-nx.dll"/>
-                            </Grid>
-                            <TextBlock Style="{StaticResource Hint}" Text="Empty = auto-discover src\StardewMAPI.Nx.Cli\bin\{Release,Debug}\net11.0\stardewmapi-nx.dll. Absolute or repo-relative."/>
-
-                            <TextBlock Style="{StaticResource FieldLabel}" Text="Repository root override (optional)"/>
-                            <Grid>
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="Auto"/>
-                                </Grid.ColumnDefinitions>
-                                <TextBox x:Name="RepoRootBox" Grid.Column="0" TextChanged="Options_TextChanged" ToolTip="Folder containing StardewMAPI-nx.sln. Empty = auto-detect from STARDEWMAPI_NX_ROOT, the app folder or the current directory."/>
-                                <Button Grid.Column="1" Style="{StaticResource BrowseButton}" Tag="RepoRootBox" Click="BrowseFolder_Click" ToolTip="Browse for the repository root" AutomationProperties.AutomationId="BrowseRepoRootButton"/>
-                            </Grid>
-                            <TextBlock Style="{StaticResource Hint}" Text="Empty = auto-detect (STARDEWMAPI_NX_ROOT, app folder, current directory)."/>
-                        </StackPanel>
-                    </Expander>
-
-                    <Grid Margin="0,4,0,0">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*"/>
-                            <ColumnDefinition Width="8"/>
-                            <ColumnDefinition Width="*"/>
-                        </Grid.ColumnDefinitions>
-                        <Button x:Name="BtnPreflight" Grid.Column="0" Content="Run Preflight (Doctor)" Click="BtnPreflight_Click" ToolTip="Read-only checks: repo + stage scripts, CLI capabilities, Docker image, tool CLIs, game/mods folders, keys, icon, output folders, and the selected build options."/>
-                        <Button x:Name="BtnBuild" Grid.Column="2" Content="Build" FontWeight="Bold" MinHeight="36" Click="BtnBuild_Click" ToolTip="Run stardewmapi-nx build with the current settings. The log streams live below."/>
-                    </Grid>
-                    <Grid Margin="0,6,0,0">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*"/>
-                            <ColumnDefinition Width="8"/>
-                            <ColumnDefinition Width="*"/>
-                        </Grid.ColumnDefinitions>
-                        <Button x:Name="BtnCancel" Grid.Column="0" Content="Cancel build" IsEnabled="False" Click="BtnCancel_Click" ToolTip="Stop the build and kill its whole process tree."/>
-                        <Button x:Name="BtnOpenOutput" Grid.Column="2" Content="Open output folder" IsEnabled="False" Click="BtnOpenOutput_Click" ToolTip="Open the output folder in File Explorer."/>
-                    </Grid>
-                    <Grid Margin="0,6,0,0">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*"/>
-                            <ColumnDefinition Width="8"/>
-                            <ColumnDefinition Width="*"/>
-                        </Grid.ColumnDefinitions>
-                        <Button x:Name="BtnOpenLogs" Grid.Column="0" Content="Open stage logs folder" Click="BtnOpenLogs_Click" ToolTip="Open &lt;work folder&gt;\logs with the per-stage build logs."/>
-                        <Button x:Name="BtnCopyOutput" Grid.Column="2" Content="Copy output path" Click="BtnCopyOutput_Click" ToolTip="Copy the output folder path to the clipboard."/>
-                    </Grid>
-                </StackPanel>
-            </ScrollViewer>
-
-            <!-- Right: preflight, progress, log -->
+            <!-- Right: preflight, stage progress, log -->
             <Grid Grid.Column="2">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
-                    <RowDefinition Height="2*" MinHeight="150"/>
+                    <RowDefinition Height="1.25*" MinHeight="120"/>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
-                    <RowDefinition Height="3*" MinHeight="180"/>
+                    <RowDefinition Height="1.8*" MinHeight="170"/>
                 </Grid.RowDefinitions>
 
-                <Border x:Name="CapabilityNoticeBorder" Grid.Row="0" Background="#FFF3E0" BorderBrush="#EF6C00" BorderThickness="1" CornerRadius="2" Padding="8,5" Margin="0,0,0,6" Visibility="Collapsed">
-                    <TextBlock x:Name="CapabilityNotice" TextWrapping="Wrap" Foreground="#8A4B00"/>
+                <Border x:Name="CapabilityNoticeBorder" Grid.Row="0" Background="{DynamicResource NoticeBackgroundBrush}" BorderBrush="{DynamicResource NoticeBorderBrush}" BorderThickness="1" CornerRadius="8" Padding="12,8" Margin="0,0,0,10" Visibility="Collapsed">
+                    <TextBlock x:Name="CapabilityNotice" TextWrapping="Wrap" Foreground="{DynamicResource NoticeTextBrush}" FontSize="12"/>
                 </Border>
 
-                <DockPanel Grid.Row="1" Margin="0,0,0,3">
-                    <TextBlock x:Name="PreflightSummaryText" DockPanel.Dock="Right" Foreground="#555555" VerticalAlignment="Center" Text="Not run yet."/>
-                    <TextBlock DockPanel.Dock="Left" Style="{StaticResource SectionHeader}" Text="Preflight" Margin="0,0,0,4"/>
+                <DockPanel Grid.Row="1" Margin="2,0,2,6">
+                    <TextBlock x:Name="PreflightSummaryText" DockPanel.Dock="Right" Foreground="{DynamicResource TextMutedBrush}" FontSize="11" VerticalAlignment="Center" Text="Not run yet."/>
+                    <TextBlock Style="{StaticResource SectionTitle}" Margin="0" Text="Preflight" VerticalAlignment="Center"/>
                 </DockPanel>
 
-                <Border Grid.Row="2" BorderBrush="#DDDDDD" BorderThickness="1" Background="White">
-                    <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="6,4">
-                        <ItemsControl x:Name="PreflightList">
+                <Border Grid.Row="2" Style="{StaticResource Panel}" Padding="4" Margin="0,0,0,12">
+                    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="4,4">
+                        <ItemsControl x:Name="PreflightList" AutomationProperties.AutomationId="PreflightList">
                             <ItemsControl.ItemTemplate>
                                 <DataTemplate>
-                                    <Border Background="{Binding RowBackground}" BorderBrush="#EEEEEE" BorderThickness="0,0,0,1" Padding="2,5">
+                                    <Border Padding="9,6" CornerRadius="5" Margin="0,0,0,2">
+                                        <Border.Style>
+                                            <Style TargetType="Border">
+                                                <Setter Property="Background" Value="Transparent"/>
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding StatusName}" Value="Fail">
+                                                        <Setter Property="Background" Value="{DynamicResource FailTintBrush}"/>
+                                                    </DataTrigger>
+                                                    <DataTrigger Binding="{Binding StatusName}" Value="Warn">
+                                                        <Setter Property="Background" Value="{DynamicResource WarnTintBrush}"/>
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </Border.Style>
                                         <Grid>
                                             <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="46"/>
+                                                <ColumnDefinition Width="48"/>
                                                 <ColumnDefinition Width="*"/>
                                             </Grid.ColumnDefinitions>
-                                            <TextBlock Grid.Column="0" Text="{Binding StatusText}" Foreground="{Binding StatusBrush}" FontWeight="Bold" FontSize="11" VerticalAlignment="Top"/>
+                                            <Border Grid.Column="0" VerticalAlignment="Top" HorizontalAlignment="Left" CornerRadius="4" Padding="6,2" Margin="0,1,8,0">
+                                                <Border.Style>
+                                                    <Style TargetType="Border">
+                                                        <Setter Property="Background" Value="{DynamicResource SkipBrush}"/>
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding StatusName}" Value="Ok">
+                                                                <Setter Property="Background" Value="{DynamicResource OkBrush}"/>
+                                                            </DataTrigger>
+                                                            <DataTrigger Binding="{Binding StatusName}" Value="Warn">
+                                                                <Setter Property="Background" Value="{DynamicResource WarnBrush}"/>
+                                                            </DataTrigger>
+                                                            <DataTrigger Binding="{Binding StatusName}" Value="Fail">
+                                                                <Setter Property="Background" Value="{DynamicResource FailBrush}"/>
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </Border.Style>
+                                                <TextBlock Text="{Binding StatusText}" Foreground="{DynamicResource BadgeTextBrush}" FontWeight="Bold" FontSize="10"/>
+                                            </Border>
                                             <StackPanel Grid.Column="1">
-                                                <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextWrapping="Wrap"/>
-                                                <TextBlock Text="{Binding Detail}" TextWrapping="Wrap" Foreground="#333333" FontSize="11"/>
-                                                <TextBlock Text="{Binding FixText}" Visibility="{Binding FixVisibility}" TextWrapping="Wrap" Foreground="#0B5394" FontSize="11" Margin="0,2,0,0"/>
+                                                <TextBlock Text="{Binding Title}" Foreground="{DynamicResource TextBrush}" FontWeight="SemiBold" FontSize="12" TextWrapping="Wrap"/>
+                                                <TextBlock Text="{Binding Detail}" TextWrapping="Wrap" Foreground="{DynamicResource TextMutedBrush}" FontSize="11" Margin="0,1,0,0"/>
+                                                <TextBlock Text="{Binding FixText}" Visibility="{Binding FixVisibility}" TextWrapping="Wrap" Foreground="{DynamicResource FixBrush}" FontSize="11" Margin="0,2,0,0"/>
                                             </StackPanel>
                                         </Grid>
                                     </Border>
@@ -375,9 +375,9 @@
                     </ScrollViewer>
                 </Border>
 
-                <StackPanel Grid.Row="3" Margin="0,8,0,0">
-                    <TextBlock Style="{StaticResource SectionHeader}" Text="Stage progress"/>
-                    <ItemsControl x:Name="StageList" Margin="0,2,0,0">
+                <StackPanel Grid.Row="3" Margin="2,0,2,10">
+                    <TextBlock Style="{StaticResource SectionTitle}" Text="Stage progress"/>
+                    <ItemsControl x:Name="StageList" Margin="0,2,0,0" AutomationProperties.AutomationId="StageList">
                         <ItemsControl.ItemsPanel>
                             <ItemsPanelTemplate>
                                 <WrapPanel/>
@@ -385,46 +385,104 @@
                         </ItemsControl.ItemsPanel>
                         <ItemsControl.ItemTemplate>
                             <DataTemplate>
-                                <Border Background="{Binding Background}" BorderBrush="{Binding BorderBrush}" BorderThickness="1" CornerRadius="9" Padding="9,3" Margin="0,0,6,5" ToolTip="{Binding ToolTip}">
-                                    <TextBlock Text="{Binding Label}" Foreground="{Binding Foreground}" FontWeight="SemiBold" FontSize="11"/>
+                                <Border Padding="10,5" Margin="0,0,6,6" CornerRadius="12" BorderThickness="1" ToolTip="{Binding ToolTip}">
+                                    <Border.Style>
+                                        <Style TargetType="Border">
+                                            <Setter Property="Background" Value="{DynamicResource StagePendingBgBrush}"/>
+                                            <Setter Property="BorderBrush" Value="{DynamicResource StagePendingBorderBrush}"/>
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding StatusName}" Value="Running">
+                                                    <Setter Property="Background" Value="{DynamicResource StageRunningBgBrush}"/>
+                                                    <Setter Property="BorderBrush" Value="{DynamicResource StageRunningBorderBrush}"/>
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding StatusName}" Value="Completed">
+                                                    <Setter Property="Background" Value="{DynamicResource StageDoneBgBrush}"/>
+                                                    <Setter Property="BorderBrush" Value="{DynamicResource StageDoneBorderBrush}"/>
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding StatusName}" Value="Failed">
+                                                    <Setter Property="Background" Value="{DynamicResource StageFailedBgBrush}"/>
+                                                    <Setter Property="BorderBrush" Value="{DynamicResource StageFailedBorderBrush}"/>
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding StatusName}" Value="Skipped">
+                                                    <Setter Property="Background" Value="{DynamicResource StageSkippedBgBrush}"/>
+                                                    <Setter Property="BorderBrush" Value="{DynamicResource StageSkippedBorderBrush}"/>
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding StatusName}" Value="Cancelled">
+                                                    <Setter Property="Background" Value="{DynamicResource StageCancelledBgBrush}"/>
+                                                    <Setter Property="BorderBrush" Value="{DynamicResource StageCancelledBorderBrush}"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Border.Style>
+                                    <TextBlock Text="{Binding Label}" FontWeight="SemiBold" FontSize="11">
+                                        <TextBlock.Style>
+                                            <Style TargetType="TextBlock">
+                                                <Setter Property="Foreground" Value="{DynamicResource StagePendingFgBrush}"/>
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding StatusName}" Value="Running">
+                                                        <Setter Property="Foreground" Value="{DynamicResource StageRunningFgBrush}"/>
+                                                    </DataTrigger>
+                                                    <DataTrigger Binding="{Binding StatusName}" Value="Completed">
+                                                        <Setter Property="Foreground" Value="{DynamicResource StageDoneFgBrush}"/>
+                                                    </DataTrigger>
+                                                    <DataTrigger Binding="{Binding StatusName}" Value="Failed">
+                                                        <Setter Property="Foreground" Value="{DynamicResource StageFailedFgBrush}"/>
+                                                    </DataTrigger>
+                                                    <DataTrigger Binding="{Binding StatusName}" Value="Skipped">
+                                                        <Setter Property="Foreground" Value="{DynamicResource StageSkippedFgBrush}"/>
+                                                    </DataTrigger>
+                                                    <DataTrigger Binding="{Binding StatusName}" Value="Cancelled">
+                                                        <Setter Property="Foreground" Value="{DynamicResource StageCancelledFgBrush}"/>
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </TextBlock.Style>
+                                    </TextBlock>
                                 </Border>
                             </DataTemplate>
                         </ItemsControl.ItemTemplate>
                     </ItemsControl>
-                    <TextBlock x:Name="BuildNoteText" Visibility="Collapsed" TextWrapping="Wrap" Foreground="#8A4B00" FontSize="11" Margin="0,0,0,4"/>
+                    <TextBlock x:Name="BuildNoteText" Visibility="Collapsed" TextWrapping="Wrap" Foreground="{DynamicResource NoticeTextBrush}" FontSize="11" Margin="0,0,0,4"/>
                 </StackPanel>
 
-                <DockPanel Grid.Row="4" Margin="0,2,0,3">
-                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                        <Button x:Name="BtnClearLog" Style="{StaticResource LogToolButton}" Content="Clear" Click="BtnClearLog_Click" ToolTip="Clear the build log view."/>
-                        <Button x:Name="BtnCopyLog" Style="{StaticResource LogToolButton}" Content="Copy log" Click="BtnCopyLog_Click" ToolTip="Copy all log lines currently shown to the clipboard."/>
-                        <Button x:Name="BtnSaveLog" Style="{StaticResource LogToolButton}" Content="Save log..." Click="BtnSaveLog_Click" ToolTip="Save the build log to a .log file."/>
+                <DockPanel Grid.Row="4" Margin="2,0,2,6">
+                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                        <TextBlock Foreground="{DynamicResource TextSubtleBrush}" FontSize="11" VerticalAlignment="Center" Margin="0,0,6,0" Text="live output of dotnet stardewmapi-nx.dll build"/>
+                        <Button x:Name="BtnClearLog" Style="{StaticResource LogToolButton}" Content="Clear" Click="BtnClearLog_Click" AutomationProperties.AutomationId="BtnClearLog" ToolTip="Clear the build log view."/>
+                        <Button x:Name="BtnCopyLog" Style="{StaticResource LogToolButton}" Content="Copy log" Click="BtnCopyLog_Click" AutomationProperties.AutomationId="BtnCopyLog" ToolTip="Copy all log lines currently shown to the clipboard."/>
+                        <Button x:Name="BtnSaveLog" Style="{StaticResource LogToolButton}" Content="Save log…" Click="BtnSaveLog_Click" AutomationProperties.AutomationId="BtnSaveLog" ToolTip="Save the build log to a .log file."/>
                     </StackPanel>
-                    <TextBlock DockPanel.Dock="Right" Foreground="#777777" FontSize="11" VerticalAlignment="Center" Margin="0,0,6,0" Text="live stdout/stderr of dotnet stardewmapi-nx.dll build"/>
-                    <TextBlock DockPanel.Dock="Left" Style="{StaticResource SectionHeader}" Text="Build log" Margin="0,0,0,0" VerticalAlignment="Center"/>
+                    <TextBlock Style="{StaticResource SectionTitle}" Margin="0" Text="Build log" VerticalAlignment="Center"/>
                 </DockPanel>
 
-                <Border Grid.Row="5" BorderBrush="#DDDDDD" BorderThickness="1" Background="#1E1E1E">
-                    <RichTextBox x:Name="LogBox" IsReadOnly="True" IsReadOnlyCaretVisible="False"
-                                 SpellCheck.IsEnabled="False"
-                                 IsInactiveSelectionHighlightEnabled="True"
-                                 BorderThickness="0" Background="#1E1E1E" Foreground="#E6E6E6"
-                                 FontFamily="Consolas" FontSize="12" Padding="0"
-                                 VerticalContentAlignment="Top" HorizontalContentAlignment="Left"
-                                 VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"/>
+                <Border Grid.Row="5" Background="{DynamicResource LogBackgroundBrush}" BorderBrush="{DynamicResource SurfaceBorderBrush}" BorderThickness="1" CornerRadius="8">
+                    <Grid>
+                        <RichTextBox x:Name="LogBox" IsReadOnly="True" IsReadOnlyCaretVisible="False"
+                                     SpellCheck.IsEnabled="False"
+                                     IsInactiveSelectionHighlightEnabled="True"
+                                     BorderThickness="0" Background="{DynamicResource LogBackgroundBrush}" Foreground="{DynamicResource LogTextBrush}"
+                                     SelectionBrush="{DynamicResource LogSelectionBrush}"
+                                     FontFamily="{StaticResource MonoFont}" FontSize="12" Padding="0"
+                                     VerticalContentAlignment="Top" HorizontalContentAlignment="Left"
+                                     VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                                     AutomationProperties.AutomationId="LogBox" AutomationProperties.Name="Build log"/>
+                        <TextBlock x:Name="LogPlaceholder" Text="Build output appears here. Run preflight or press Build to start." FontFamily="{StaticResource MonoFont}" FontSize="12"
+                                   Foreground="{DynamicResource LogPlaceholderBrush}" Margin="14,12" IsHitTestVisible="False" TextWrapping="Wrap" VerticalAlignment="Top"/>
+                    </Grid>
                 </Border>
             </Grid>
         </Grid>
 
-        <Border Grid.Row="2" Background="#F0F0F0" BorderBrush="#D0D0D0" BorderThickness="1" CornerRadius="2" Padding="8,4" Margin="0,8,0,0">
+        <Border Grid.Row="2" Background="{DynamicResource StatusBarBackgroundBrush}" BorderBrush="{DynamicResource StatusBarBorderBrush}" BorderThickness="0,1,0,0" Padding="16,7">
             <Grid>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto"/>
-                    <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="*"/>
                 </Grid.ColumnDefinitions>
-                <ProgressBar x:Name="BusyBar" Grid.Column="0" Width="110" Height="12" IsIndeterminate="True" Visibility="Collapsed" Margin="0,0,8,0" VerticalAlignment="Center" ToolTip="A build is running."/>
-                <TextBlock x:Name="StatusText" Grid.Column="2" Text="Ready." TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+                <ProgressBar x:Name="BusyBar" Grid.Column="0" Width="120" Height="5" IsIndeterminate="True" Visibility="Collapsed" Margin="0,0,10,0" VerticalAlignment="Center"
+                             Foreground="{DynamicResource ProgressForegroundBrush}" Background="{DynamicResource ProgressTrackBrush}" BorderThickness="0"
+                             ToolTip="A build is running."/>
+                <TextBlock x:Name="StatusText" Grid.Column="1" Text="Ready." TextTrimming="CharacterEllipsis" FontSize="12" VerticalAlignment="Center" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
             </Grid>
         </Border>
     </Grid>
