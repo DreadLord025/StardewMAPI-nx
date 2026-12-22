@@ -11,6 +11,9 @@ and exits through libnx's applet-exit path.
 src/native/
   Makefile             link/package rules (compile launcher, static link, nacptool + elf2nro)
   main.c               Switch launcher (derived from native/hello/main.c → exelix11/mono-nx)
+  switch_saves.c/.h    read-only import of the official Switch save data into the desktop saves folder
+  switch_osk.c/.h      system on-screen keyboard bridge: stmapi_show_keyboard() over libnx swkbdShow
+                       (direct P/Invoke target of the switch-osk GamePatcher pass; see "System keyboard helper" below)
   aot_config.ini       default launcher config installed into RomFS when no overlay provides one
   aot-method-tables.ld augmenting GNU ld script: AOT method tables before .rodata (READONLY)
   aot-method-tables.specs  -specs wrapper template (Makefile substitutes the absolute .ld path)
@@ -319,6 +322,47 @@ definition stops static-archive members from being extracted for these
 symbols, so build with `BCL_NATIVE_STUBS=0` if the SDK or an extra archive
 starts providing real shims. The file compiles warning-clean under
 `-Wall -Wextra -Wpedantic`.
+
+### System keyboard helper (`switch_osk.c`, `switch-osk` GamePatcher pass)
+
+`switch_osk.c` (in `LAUNCHER_SOURCES`, linked into the NRO unconditionally next
+to `main.o`) exports one managed-callable symbol:
+
+```c
+int stmapi_show_keyboard(const char *initial_utf8, char *out_utf8, int out_capacity,
+                         int max_length, const char *header_utf8, uint32_t flags);
+/* returns 0 OK, 1 cancelled, -1 unavailable (applet failure), -2 bad input */
+```
+
+It wraps libnx's synchronous `swkbd` wrapper: `swkbdCreate` →
+`swkbdConfigMakePresetDefault` (single line: return button disabled) →
+`swkbdConfigSetStringLenMax` (clamped to 500) / `SetHeaderText` /
+`SetInitialText` / `SetPasswordFlag` / `SwkbdType_NumPad` (`flags` bit 0 =
+password, bit 1 = numbersOnly) → `swkbdShow` → `swkbdClose`. `swkbdShow`
+launches the `swkbd` library applet foreground and blocks until the player
+confirms or cancels, so call it on the main thread (the game calls it from
+`Game1.Update` through `Game1.showTextEntry`). libnx initialises the applet
+service lazily; no explicit `applet`/`hid` setup is needed. OK returns
+`R_SUCCEEDED` with the UTF-8 result in `out_utf8`; Cancel and applet exit
+failures surface as `LibnxError_LibAppletBadExit` (mapped to
+`STMAPI_OSK_CANCELLED`, so the game keeps the old text); any other error is
+`STMAPI_OSK_UNAVAILABLE` and the managed helper falls back to the game's own
+in-game keyboard. Each call logs one `switch-osk:` line to the launcher log
+via `io_debugf()`.
+
+The managed caller is injected into `Stardew Valley.dll` by the opt-in
+`switch-osk` GamePatcher pass (`--switch-osk` / `stage_patch.sh --switch-osk`):
+`StardewMAPI.Nx.Diagnostics.OskBridge` declares
+`[DllImport("mgruntime", EntryPoint = "stmapi_show_keyboard", ExactSpelling = true, CallingConvention = CallingConvention.Cdecl)]`
+with blittable `IntPtr`/`int`/`uint` parameters (allocated with
+`Marshal.AllocHGlobal`), the same link-time direct-P/Invoke resolution as
+`stmapi_thread_pin` in SaveSerialization. Link notes: `main.o` defines the
+symbol, so the ELF must resolve `stmapi_show_keyboard` (check the map); the
+generated `native-stubs-policy.json` (`--monogame-dll`) lists `mgruntime` as a
+real library so `pinvoke_stubs.c` does not define a duplicate symbol. If an
+explicit `--nativestubs-policy` is used, keep `mgruntime` in `realLibraries`
+(or add `stmapi_show_keyboard` to `excludeSymbols`). Full design, coverage and
+hardware test steps: `docs/research/switch-osk.md`.
 
 ### Optional link hooks (MonoGame / SDL2 / FAudio / Vulkan)
 

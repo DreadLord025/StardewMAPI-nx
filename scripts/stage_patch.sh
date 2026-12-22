@@ -77,6 +77,17 @@
 #      weather and GameLocation draw/update. Diagnostic builds only; recorded as
 #      fpsProfile in patch.json.
 #
+#   2g. Optional system on-screen keyboard (--switch-osk): enables the
+#      GamePatcher switch-osk pass, which adds
+#      StardewMAPI.Nx.Diagnostics.OskBridge (P/Invoke
+#      mgruntime::stmapi_show_keyboard -> libnx swkbdShow in the launcher's
+#      src/native/switch_osk.c) and hooks Game1.showTextEntry(TextBox) so text
+#      input fields open the Nintendo Switch system keyboard instead of the
+#      game's in-game TextEntryMenu; OK writes the text back and submits it,
+#      Cancel keeps the old text, and an unavailable native keyboard falls back
+#      to the in-game keyboard unchanged. Switch builds only (the launcher must
+#      link switch_osk.c); recorded as switchOsk in patch.json.
+#
 #   3. StardewMAPI.Nx.Patcher.Cli (mod Harmony patcher, only when mod DLLs are
 #      staged under <prepare>/mods):
 #        apply --mod <mod.dll...> --target-dir <patch>/game/managed \
@@ -208,6 +219,15 @@ Options:
                         world=..us ... gc=g0/g1/g2 heapDelta=..kB' line per
                         second to stdout (launcher.log). Diagnostic builds only;
                         off by default; recorded as fpsProfile in patch.json.
+  --switch-osk          Enable the GamePatcher switch-osk pass: adds
+                        StardewMAPI.Nx.Diagnostics.OskBridge (P/Invoke
+                        mgruntime::stmapi_show_keyboard -> libnx swkbdShow) and
+                        hooks Game1.showTextEntry(TextBox) so text input fields
+                        open the Nintendo Switch system keyboard instead of the
+                        in-game TextEntryMenu (OK writes and submits the text,
+                        Cancel keeps the old text, unavailable native keyboard
+                        falls back to the in-game keyboard). Switch builds only;
+                        off by default; recorded as switchOsk in patch.json.
   --nativestubs-policy PATH
                         Optional stardewmapi-nx-native-stubs policy JSON
                         (default: $STARDEWMAPI_NX_NATIVESTUBS_POLICY, else
@@ -264,6 +284,7 @@ SAVE_JSON_GENERATE=0
 SAVE_SERIALIZATION_OUT_DIR=""
 SAVE_TIMING=0
 FPS_PROFILE=0
+SWITCH_OSK=0
 NATIVESTUBS_POLICY=""
 DOTNET_BIN="${DOTNET:-dotnet}"
 DRY_RUN=0
@@ -333,6 +354,8 @@ while [[ $# -gt 0 ]]; do
             SAVE_TIMING=1; shift ;;
         --fps-profile)
             FPS_PROFILE=1; shift ;;
+        --switch-osk)
+            SWITCH_OSK=1; shift ;;
         --nativestubs-policy)
             [[ $# -ge 2 ]] || die "--nativestubs-policy requires a path"
             NATIVESTUBS_POLICY="$2"; shift 2 ;;
@@ -694,6 +717,9 @@ fi
 if (( FPS_PROFILE )); then
     gamepatcher_cmd+=(--fps-profile)
 fi
+if (( SWITCH_OSK )); then
+    gamepatcher_cmd+=(--switch-osk)
+fi
 zlib_saves_mode="skipped"
 if (( ZLIB_SAVES )); then
     zlib_saves_mode="enabled"
@@ -709,6 +735,10 @@ fi
 fps_profile_mode="skipped"
 if (( FPS_PROFILE )); then
     fps_profile_mode="enabled"
+fi
+switch_osk_mode="skipped"
+if (( SWITCH_OSK )); then
+    switch_osk_mode="enabled"
 fi
 
 if (( ${#mod_dlls[@]} > 0 )); then
@@ -808,6 +838,9 @@ if (( DRY_RUN )); then
     fi
     if (( FPS_PROFILE )); then
         log "dry-run: would enable GamePatcher diagnostic fps-profile pass (--fps-profile)"
+    fi
+    if (( SWITCH_OSK )); then
+        log "dry-run: would enable GamePatcher switch-osk pass (--switch-osk): system keyboard via libnx swkbd (needs src/native/switch_osk.c linked in the launcher)"
     fi
     if [[ "$patch_mode" == "patcher-cli" ]]; then
         log "dry-run: would execute mod patcher on the game-patched managed set:"
@@ -1171,6 +1204,18 @@ log "Writing $SUMMARY_PATH"
         printf '    "pass": null\n'
     fi
     printf '  },\n'
+    printf '  "switchOsk": {\n'
+    printf '    "mode": "%s",\n' "$switch_osk_mode"
+    if (( SWITCH_OSK )); then
+        printf '    "pass": "switch-osk",\n'
+        printf '    "nativeEntryPoint": "stmapi_show_keyboard",\n'
+        printf '    "nativeSource": "src/native/switch_osk.c"\n'
+    else
+        printf '    "pass": null,\n'
+        printf '    "nativeEntryPoint": null,\n'
+        printf '    "nativeSource": null\n'
+    fi
+    printf '  },\n'
     printf '  "managedDir": "game/managed",\n'
     printf '  "stardewValleyDll": {"path": "game/managed/Stardew Valley.dll", "bytes": %s, "sha256": "%s"},\n' \
         "$(file_size "$PATCHED_MANAGED/Stardew Valley.dll")" "$(sha256 "$PATCHED_MANAGED/Stardew Valley.dll")"
@@ -1242,7 +1287,8 @@ log "Writing $SUMMARY_PATH"
     printf '    "The compress-saves-zlib pass (zlibSaves.mode) is opt-in until hardware-verified; enable it with --zlib-saves once a save+reload round-trip on device has passed.",\n'
     printf '    "When --json-saves is set, GamePatcher runs the json-saves pass (mutually exclusive with --zlib-saves): SaveGame.getSaveEnumerator() writes the main save as SJ01+zlib typed JSON via SaveJsonCodec.Write, SaveGame.TryReadSaveFile reads it via SaveJsonCodec.Deserialize (plain-XML and zlib-XML saves still load through the XML fallback), SaveGameInfo stays plain XML, and SaveSerialization.dll is copied into the patched managed set for the AOT stage (jsonSaves.saveSerialization.mode generated when stage_patch ran stardewmapi-nx-save-json on the prepared game + mod DLLs, installed when --save-serialization supplied it). Off by default until a hardware save+reload round-trip passes.",\n'
     printf '    "When --save-timing is set, GamePatcher runs the diagnostic save-timing pass: StardewMAPI.Nx.Diagnostics.SaveTiming.Mark(string) calls print save-timing: <label> t=<ms>ms to stdout (launcher.log) at the save/load phase boundaries (save.main.xml.*, save.main.write.*, save.info.xml.*, save.rename.end, load.task.*, load.file.read.*, load.xml.deserialize.*, load.newgame.*, load.farmer.*, load.locations.*, load.done, load.menu.info.*). Diagnostic builds only; off by default.",\n'
-    printf '    "The save-timing pass (saveTiming.mode) is a diagnostic aid; enable it with --save-timing for timing builds and leave it off for release builds."\n'
+    printf '    "The save-timing pass (saveTiming.mode) is a diagnostic aid; enable it with --save-timing for timing builds and leave it off for release builds.",\n'
+    printf '    "When --switch-osk is set, GamePatcher runs the switch-osk pass: StardewMAPI.Nx.Diagnostics.OskBridge (P/Invoke mgruntime::stmapi_show_keyboard -> libnx swkbdShow in src/native/switch_osk.c, linked into the NRO next to main.o) is hooked into Game1.showTextEntry(TextBox), so text input fields open the Nintendo Switch system keyboard instead of the in-game TextEntryMenu; OK writes the text back and submits it, Cancel keeps the old text, and an unavailable native keyboard falls back to the in-game keyboard. Switch builds only: the launcher ELF must define stmapi_show_keyboard (check the linker map) and native-stubs must keep library mgruntime real-linked so the P/Invoke is not stubbed. Covers: name entries (farmer/farm/favorite thing on CharacterCustomization, pet/horse/child/animal names via NamingMenu, animal rename via AnimalQueryMenu, signs via TitleTextInputMenu), chat (ChatTextBox), number/seed entry (NumberSelectionMenu, AdvancedGameOptions) and options text boxes."\n'
     printf '  ]\n'
     printf '}\n'
 } > "$SUMMARY_PATH"

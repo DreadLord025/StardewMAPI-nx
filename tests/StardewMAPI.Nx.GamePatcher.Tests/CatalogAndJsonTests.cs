@@ -25,6 +25,7 @@ public sealed class CatalogAndJsonTests
         "json-saves",
         "save-timing",
         "fps-profile",
+        "switch-osk",
     ];
 
     [Fact]
@@ -73,7 +74,7 @@ public sealed class CatalogAndJsonTests
         Assert.NotNull(roundTripped.Game);
         Assert.Equal(report.Game!.Sha256, roundTripped.Game!.Sha256);
         Assert.Equal(
-            ExpectedPassIds.Where(id => id is not ("disable-newtonsoft-dynamic-delegates" or "register-baked-content-readers" or "nsp-content-root" or "use-managed-mod-content-images" or "compress-saves-zlib" or "json-saves" or "save-timing" or "fps-profile")).ToArray(),
+            ExpectedPassIds.Where(id => id is not ("disable-newtonsoft-dynamic-delegates" or "register-baked-content-readers" or "nsp-content-root" or "use-managed-mod-content-images" or "compress-saves-zlib" or "json-saves" or "save-timing" or "fps-profile" or "switch-osk")).ToArray(),
             roundTripped.Passes.Select(pass => pass.Id).ToArray());
         Assert.All(roundTripped.Passes, pass => Assert.Equal(GamePatchStatus.Available, pass.Status));
         Assert.All(roundTripped.Passes, pass => Assert.NotEmpty(pass.Changes));
