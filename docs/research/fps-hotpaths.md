@@ -10,6 +10,10 @@ safe native + managed optimizations implemented and verified on host/NeXium; **n
 hardware** (build recipe in §6). No full AOT/NSP build was run by this agent (the coordinator does the
 final build); no game files or keys committed.
 
+> **Phase 2 report:** [`fps-hotpaths-phase2.md`](fps-hotpaths-phase2.md) (branch `work/fps-hotpaths-2`):
+> `fps-profile` v2 (20 slots + `fps-profile-max` line), the `xtile-draw-cache` GamePatcher pass for
+> `xTile.dll` and compat patch 2 (`fixed`-pointer buffer uploads). The phase-1 text below is unchanged.
+
 ---
 
 ## 0. TL;DR

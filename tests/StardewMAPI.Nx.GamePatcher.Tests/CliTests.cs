@@ -21,7 +21,7 @@ public sealed class CliTests
 
         Assert.Equal(0, exitCode);
         Assert.Equal(string.Empty, stderr);
-        Assert.Contains("Available game patch passes (18):", stdout, StringComparison.Ordinal);
+        Assert.Contains("Available game patch passes (19):", stdout, StringComparison.Ordinal);
         foreach (GamePatchDefinition definition in GamePatcher.Passes)
         {
             Assert.Contains(definition.Id, stdout, StringComparison.Ordinal);
@@ -30,6 +30,7 @@ public sealed class CliTests
 
         Assert.Contains("assembly:    Stardew Valley (main)", stdout, StringComparison.Ordinal);
         Assert.Contains("assembly:    Newtonsoft.Json", stdout, StringComparison.Ordinal);
+        Assert.Contains("assembly:    xTile", stdout, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -84,13 +85,13 @@ public sealed class CliTests
         Assert.Equal(0, exitCode);
         Assert.Equal(string.Empty, stderr);
         Assert.True(File.Exists(jsonPath));
-        Assert.Contains("Assemblies: 2 targeted, 1 present, 0 written", stdout, StringComparison.Ordinal);
-        Assert.Contains("Passes overall: 10 available, 1 skipped, 0 unsupported", stdout, StringComparison.Ordinal);
+        Assert.Contains("Assemblies: 3 targeted, 1 present, 0 written", stdout, StringComparison.Ordinal);
+        Assert.Contains("Passes overall: 10 available, 2 skipped, 0 unsupported", stdout, StringComparison.Ordinal);
         Assert.Contains("Report:", stdout, StringComparison.Ordinal);
         GamePatchSetReport? report = GamePatcherJson.Deserialize<GamePatchSetReport>(File.ReadAllText(jsonPath));
         Assert.NotNull(report);
         Assert.Equal("scan", report!.Operation);
-        Assert.Equal(2, report.Assemblies.Count);
+        Assert.Equal(3, report.Assemblies.Count);
         GameAssemblyPatchReport main = report.Assemblies[0];
         Assert.Equal("Stardew Valley", main.TargetAssembly);
         Assert.True(main.Present);
@@ -122,10 +123,10 @@ public sealed class CliTests
         GamePatchSetReport? report = GamePatcherJson.Deserialize<GamePatchSetReport>(stdout);
         Assert.NotNull(report);
         Assert.Equal("scan", report!.Operation);
-        Assert.Equal(2, report.Assemblies.Count);
-        Assert.All(report.Assemblies, assembly => Assert.True(assembly.Present));
+        Assert.Equal(3, report.Assemblies.Count);
+        Assert.All(report.Assemblies.Where(assembly => assembly.TargetAssembly != "xTile"), assembly => Assert.True(assembly.Present));
         Assert.Equal(11, report.Summary.PassesAvailable);
-        Assert.Equal(0, report.Summary.PassesSkipped);
+        Assert.Equal(1, report.Summary.PassesSkipped);
         Assert.Empty(report.Errors);
     }
 
@@ -170,8 +171,8 @@ public sealed class CliTests
 
         Assert.Equal(0, exitCode);
         Assert.Equal(string.Empty, stderr);
-        Assert.Contains("Assemblies: 2 targeted, 1 present, 1 written", stdout, StringComparison.Ordinal);
-        Assert.Contains("Passes overall: 10 applied, 1 skipped, 0 unsupported", stdout, StringComparison.Ordinal);
+        Assert.Contains("Assemblies: 3 targeted, 1 present, 1 written", stdout, StringComparison.Ordinal);
+        Assert.Contains("Passes overall: 10 applied, 2 skipped, 0 unsupported", stdout, StringComparison.Ordinal);
         Assert.Contains("Passes: 10 applied, 0 skipped, 0 unsupported", stdout, StringComparison.Ordinal);
         Assert.Contains("Output SHA-256:", stdout, StringComparison.Ordinal);
 
@@ -185,7 +186,7 @@ public sealed class CliTests
         Assert.NotNull(report);
         Assert.Equal("apply", report!.Operation);
         Assert.Empty(report.Errors);
-        Assert.Equal(2, report.Assemblies.Count);
+        Assert.Equal(3, report.Assemblies.Count);
         GameAssemblyPatchReport main = report.Assemblies[0];
         Assert.Equal("Stardew Valley", main.TargetAssembly);
         Assert.True(main.Present);
@@ -196,7 +197,7 @@ public sealed class CliTests
         Assert.True(main.Report.Output.Verified);
         Assert.Equal(1, report.Summary.AssembliesWritten);
         Assert.Equal(10, report.Summary.PassesApplied);
-        Assert.Equal(1, report.Summary.PassesSkipped);
+        Assert.Equal(2, report.Summary.PassesSkipped);
         Assert.Equal(["Stardew Valley.dll", "game-patch-report.json"], Directory.GetFiles(outputDirectory).Select(file => Path.GetFileName(file)!).OrderBy(name => name, StringComparer.Ordinal).ToArray());
     }
 
@@ -214,8 +215,8 @@ public sealed class CliTests
 
         Assert.Equal(0, exitCode);
         Assert.Equal(string.Empty, stderr);
-        Assert.Contains("Assemblies: 2 targeted, 2 present, 2 written", stdout, StringComparison.Ordinal);
-        Assert.Contains("Passes overall: 11 applied, 0 skipped, 0 unsupported", stdout, StringComparison.Ordinal);
+        Assert.Contains("Assemblies: 3 targeted, 2 present, 2 written", stdout, StringComparison.Ordinal);
+        Assert.Contains("Passes overall: 11 applied, 1 skipped, 0 unsupported", stdout, StringComparison.Ordinal);
 
         Assert.True(File.Exists(Path.Combine(outputDirectory, "Stardew Valley.dll")));
         Assert.True(File.Exists(Path.Combine(outputDirectory, "Newtonsoft.Json.dll")));
@@ -225,14 +226,15 @@ public sealed class CliTests
         GamePatchSetReport? report = GamePatcherJson.Deserialize<GamePatchSetReport>(File.ReadAllText(Path.Combine(outputDirectory, "game-patch-report.json")));
         Assert.NotNull(report);
         Assert.Empty(report!.Errors);
-        Assert.Equal(2, report.Assemblies.Count);
-        Assert.All(report.Assemblies, assembly =>
+        Assert.Equal(3, report.Assemblies.Count);
+        Assert.All(report.Assemblies.Where(assembly => assembly.Present), assembly =>
         {
             Assert.True(assembly.Present);
             Assert.NotNull(assembly.Report.Output);
             Assert.True(assembly.Report.Output!.Verified);
             Assert.All(assembly.Report.Passes, pass => Assert.Equal(GamePatchStatus.Applied, pass.Status));
         });
+        Assert.False(report.Assemblies[2].Present);
         Assert.Equal(11, report.Summary.PassesApplied);
         Assert.Equal(2, report.Summary.AssembliesWritten);
     }
@@ -252,13 +254,13 @@ public sealed class CliTests
         Assert.Equal(0, firstExit);
         Assert.Equal(0, secondExit);
         Assert.Equal(string.Empty, secondStderr);
-        Assert.Contains("Passes overall: 0 applied, 11 skipped, 0 unsupported", secondStdout, StringComparison.Ordinal);
+        Assert.Contains("Passes overall: 0 applied, 12 skipped, 0 unsupported", secondStdout, StringComparison.Ordinal);
         Assert.Equal(TestWorkspace.Sha256OfFile(Path.Combine(firstOutput, "Stardew Valley.dll")), TestWorkspace.Sha256OfFile(Path.Combine(secondOutput, "Stardew Valley.dll")));
         Assert.Equal(TestWorkspace.Sha256OfFile(Path.Combine(firstOutput, "Newtonsoft.Json.dll")), TestWorkspace.Sha256OfFile(Path.Combine(secondOutput, "Newtonsoft.Json.dll")));
 
         GamePatchSetReport? report = GamePatcherJson.Deserialize<GamePatchSetReport>(File.ReadAllText(Path.Combine(secondOutput, "game-patch-report.json")));
         Assert.NotNull(report);
-        Assert.All(report!.Assemblies, assembly => Assert.All(assembly.Report.Passes, pass =>
+        Assert.All(report!.Assemblies.Where(assembly => assembly.Present), assembly => Assert.All(assembly.Report.Passes, pass =>
         {
             Assert.Equal(GamePatchStatus.Skipped, pass.Status);
             Assert.Contains("already patched", pass.Reason, StringComparison.OrdinalIgnoreCase);

@@ -176,7 +176,7 @@ public sealed class RegisterBakedContentReadersPassTests
         Assert.Empty(report.Errors);
         Assert.Equal(11, report.Assemblies[0].Report.Passes.Count);
         Assert.Equal(GamePatchStatus.Applied, TestAssert.Pass(report.Assemblies[0].Report, PassId).Status);
-        Assert.Equal(new GamePatchSummary(2, 2, 2, 0, 12, 0, 0), report.Summary);
+        Assert.Equal(new GamePatchSummary(3, 2, 2, 0, 12, 1, 0), report.Summary);
     }
 
     [Fact]

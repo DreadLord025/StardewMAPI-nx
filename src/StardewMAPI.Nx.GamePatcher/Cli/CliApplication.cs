@@ -778,10 +778,14 @@ public static class CliApplication
         writer.WriteLine("          boundaries. Diagnostic builds only; never enabled by default.");
         writer.WriteLine("          --fps-profile enables the opt-in diagnostic fps-profile pass (selected in addition to the default");
         writer.WriteLine("          passes; with --pass it is added to that list): adds StardewMAPI.Nx.Diagnostics.FpsProfile.Begin/End(int)");
-        writer.WriteLine("          slot timers and a Frame() call that print one 'fps-profile: frames=.. avg=..us update=..us draw=..us");
-        writer.WriteLine("          world=..us lighting=..us lightmap=..us weather=..us hud=..us upd.loc=..us loc.draw=..us loc.water=..us");
-        writer.WriteLine("          loc.floor=..us loc.above=..us loc.front=..us loc.upd=..us loc.upd2=..us gc=g0/g1/g2 heapDelta=..kB' line");
-        writer.WriteLine("          per second to stdout (launcher.log). Pair with the native mgruntime profiler (MGRUNTIME_PROFILE=1 ->");
+        writer.WriteLine("          slot timers (15 game-loop methods + 5 wrapped hot call sites: xTile Layer.Draw, Object.draw,");
+        writer.WriteLine("          TerrainFeature.draw, Object.updateWhenCurrentLocation, TerrainFeature.tickUpdate) and a Frame() call");
+        writer.WriteLine("          that print two lines per second to stdout (launcher.log): 'fps-profile: frames=.. avg=..us update=..us");
+        writer.WriteLine("          draw=..us world=..us lighting=..us lightmap=..us weather=..us hud=..us upd.loc=..us loc.draw=..us");
+        writer.WriteLine("          loc.water=..us loc.floor=..us loc.above=..us loc.front=..us loc.upd=..us loc.upd2=..us tile=..us");
+        writer.WriteLine("          obj.draw=..us tf.draw=..us obj.upd=..us tf.upd=..us gc=g0/g1/g2 heapDelta=..kB' (averages per frame)");
+        writer.WriteLine("          and 'fps-profile-max: frame=..us update=..us ... tf.upd=..us' (worst frame / worst single call per");
+        writer.WriteLine("          slot). Pair with the native mgruntime profiler (MGRUNTIME_PROFILE=1 ->");
         writer.WriteLine("          'mg-profile:' lines) for draw-call / state-change / Vulkan CPU numbers. Diagnostic builds only.");
         writer.WriteLine("          --reference-dir <dir> adds a Cecil assembly-resolver search directory (repeatable) for metadata");
         writer.WriteLine("          constants whose types live in assemblies not next to the input (e.g. MonoGame.Framework.dll when");

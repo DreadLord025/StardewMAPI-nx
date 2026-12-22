@@ -16,7 +16,8 @@
 #      applied for parity with native/mgruntime; it does not touch managed code),
 #      patches/monogame-stardew-compat.patch and
 #      patches/monogame-stardew-hotpath.patch (SpriteBatch / SpriteEffect CPU
-#      hot-path optimizations)
+#      hot-path optimizations) and patches/monogame-stardew-hotpath2.patch
+#      (fixed-pointer buffer uploads: no GCHandle.Alloc/Free per SetData)
 #   3. dotnet build MonoGame.Framework/MonoGame.Framework.Native.csproj -c Release
 #      -> out/MonoGame.Framework.dll (+ out/MonoGame.Framework.dll.sha256)
 #
@@ -160,13 +161,14 @@ STAGE="$BUILD/src/MonoGame-$MONOGAME_VERSION"
 SWITCH_PATCH="$PATCHES/mgruntime/monogame-switch.patch"
 COMPAT_PATCH="$PATCHES/monogame-stardew-compat.patch"
 HOTPATH_PATCH="$PATCHES/monogame-stardew-hotpath.patch"
-for p in "$SWITCH_PATCH" "$COMPAT_PATCH" "$HOTPATH_PATCH"; do
+HOTPATH2_PATCH="$PATCHES/monogame-stardew-hotpath2.patch"
+for p in "$SWITCH_PATCH" "$COMPAT_PATCH" "$HOTPATH_PATCH" "$HOTPATH2_PATCH"; do
     if [ ! -f "$p" ]; then
         echo "[monogame-compat] ERROR: missing patch: $p" >&2
         exit 2
     fi
 done
-PATCH_HASH="$(cat "$SWITCH_PATCH" "$COMPAT_PATCH" "$HOTPATH_PATCH" | sha256sum | awk '{print $1}')"
+PATCH_HASH="$(cat "$SWITCH_PATCH" "$COMPAT_PATCH" "$HOTPATH_PATCH" "$HOTPATH2_PATCH" | sha256sum | awk '{print $1}')"
 if [ "${MONOGAME_COMPAT_CLEAN_SRC:-0}" = "1" ] || [ ! -f "$STAGE/MonoGame.Framework/MonoGame.Framework.Native.csproj" ] \
     || [ "$(cat "$STAGE/.monogame-compat-patch" 2>/dev/null || true)" != "$PATCH_HASH" ]; then
     rm -rf "$STAGE"
@@ -182,6 +184,8 @@ if [ "${MONOGAME_COMPAT_CLEAN_SRC:-0}" = "1" ] || [ ! -f "$STAGE/MonoGame.Framew
     ( cd "$STAGE" && patch -p1 --no-backup-if-mismatch < "$COMPAT_PATCH" )
     echo "[monogame-compat] patching MonoGame (patches/monogame-stardew-hotpath.patch)"
     ( cd "$STAGE" && patch -p1 --no-backup-if-mismatch < "$HOTPATH_PATCH" )
+    echo "[monogame-compat] patching MonoGame (patches/monogame-stardew-hotpath2.patch)"
+    ( cd "$STAGE" && patch -p1 --no-backup-if-mismatch < "$HOTPATH2_PATCH" )
     if find "$STAGE" -name '*.rej' | grep -q .; then
         echo "[monogame-compat] ERROR: patch left reject files:" >&2
         find "$STAGE" -name '*.rej' >&2

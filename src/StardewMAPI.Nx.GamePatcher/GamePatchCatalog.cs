@@ -92,4 +92,10 @@ public static class GamePatchCatalog
 
     /// <summary>Diagnostic: logs per-frame CPU section timings + GC counts (<c>fps-profile: frames=.. avg=..us update=..us draw=..us ... gc=../../.. heapDelta=..kB</c>) to stdout (launcher log); opt-in.</summary>
     public const string FpsProfileId = "fps-profile";
+
+    /// <summary>Simple name of the xTile map renderer assembly targeted by <see cref="XtileDrawCacheId"/>.</summary>
+    public const string XtileAssemblyName = "xTile";
+
+    /// <summary>Caches the per-tile TileSheet-&gt;Texture2D lookup in <c>xTile.Display.XnaDisplayDevice.DrawTile</c> (reads TileSheet/TileIndex once; cache cleared by LoadTileSheet/DisposeTileSheet).</summary>
+    public const string XtileDrawCacheId = "xtile-draw-cache";
 }

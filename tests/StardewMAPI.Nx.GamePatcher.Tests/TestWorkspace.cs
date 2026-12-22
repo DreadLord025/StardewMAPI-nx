@@ -25,6 +25,8 @@ internal sealed class TestWorkspace : IDisposable
 
     public static string ModContentImagesFixtureAssemblyPath => Path.Combine(AppContext.BaseDirectory, "StardewMAPI.Nx.ModContent.dll");
 
+    public static string XtileFixtureAssemblyPath => Path.Combine(AppContext.BaseDirectory, "xTile.dll");
+
     public static string LibraryAssemblyPath => typeof(GamePatcher).Assembly.Location;
 
     public string PathOf(string relativePath) => Path.Combine(Root, relativePath.Replace('/', Path.DirectorySeparatorChar));
@@ -46,6 +48,16 @@ internal sealed class TestWorkspace : IDisposable
         Directory.CreateDirectory(directory);
         string target = Path.Combine(directory, fileName);
         File.WriteAllBytes(target, bytes ?? File.ReadAllBytes(NewtonsoftFixtureAssemblyPath));
+        return target;
+    }
+
+    /// <summary>Creates <c>game/xTile.dll</c> as a copy of the built xTile fixture assembly and returns its path.</summary>
+    public string CopyXtileFixtureToGameDirectory(string fileName = "xTile.dll", byte[]? bytes = null)
+    {
+        string directory = PathOf("game");
+        Directory.CreateDirectory(directory);
+        string target = Path.Combine(directory, fileName);
+        File.WriteAllBytes(target, bytes ?? File.ReadAllBytes(XtileFixtureAssemblyPath));
         return target;
     }
 
