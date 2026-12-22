@@ -1,4 +1,5 @@
 #include "io_util.h"
+#include "log_sink.h"
 
 #include <stdlib.h>
 #include <stdarg.h>
@@ -138,15 +139,159 @@ static ssize_t udp_log_write(struct _reent *r, void *fd, const char *ptr, size_t
 }
 
 static FILE* file_log_handle;
+
+// StardewMAPI-nx: batched, background-flushed launcher log (docs/research/launcher-log-buffering.md).
+// Every printf/Console.WriteLine used to be one write syscall to SD (~1 ms each) from the game
+// thread: ~4,400 save-timing lines per load cost 6-8 s in addlocations/characters and the 2
+// fps-profile lines/s caused a ~70 ms frame every second. Log output now lands in a RAM buffer
+// (memcpy under log_buf_mutex) and a low-priority libnx writer thread flushes it every 100 ms.
+// Two 32 KiB buffers (64 KiB total): the writer swaps the filled buffer for the empty one under
+// log_buf_mutex and writes the detached one under log_io_mutex only, so producers never wait for
+// an SD write unless the buffer overflows (> 32 KiB produced within one tick or while the writer
+// is starved); then the producer flushes synchronously (backpressure, order kept). Crash
+// trade-off: a hard exit that skips io_stdio_finish() loses at most the two buffers (64 KiB) /
+// one flush interval, instead of the old unbuffered guarantee of losing nothing.
+#define LOG_BUF_CAPACITY (32u * 1024u) // per half; two halves = 64 KiB static BSS
+#define LOG_FLUSH_INTERVAL_NS (100ll * 1000ll * 1000ll) // 100 ms
+#define LOG_WRITER_STACK_SIZE (16u * 1024u)
+// Horizon priorities: higher number = lower priority. The main thread runs at 0x2C (seen in
+// hardware logs); the writer sits below it and only gets CPU when nothing else needs it.
+#define LOG_WRITER_PRIORITY 0x2F
+
+// Lock order: log_buf_mutex before log_io_mutex. The writer never holds log_io_mutex while
+// locking log_buf_mutex (it drops the I/O lock before clearing log_spare_busy), so the order
+// cannot deadlock. log_io_mutex serialises every write to file_log_handle.
+static char log_buf_mem[2][LOG_BUF_CAPACITY];
+static log_sink log_active; // producers append here (log_buf_mutex)
+static log_sink log_spare;  // detached for flushing (log_buf_mutex, then log_io_mutex)
+static Mutex log_buf_mutex;
+static Mutex log_io_mutex;
+static bool log_mutex_ready = false;
+static Thread log_writer;
+static bool log_writer_started = false;
+static bool log_writer_stop = false;
+static bool log_spare_busy = false; // log_spare is being written (log_buf_mutex)
+
+static bool file_log_sink_write(void *ctx, const char *data, size_t len)
+{
+    (void)ctx;
+    if (!file_log_handle)
+        return false;
+    return fwrite(data, 1, len, file_log_handle) == len;
+}
+
+static void log_swap_buffers(void)
+{
+    log_sink tmp = log_active;
+    log_active = log_spare;
+    log_spare = tmp;
+}
+
+static void log_writer_main(void *arg)
+{
+    (void)arg;
+    for (;;)
+    {
+        svcSleepThread(LOG_FLUSH_INTERVAL_NS);
+
+        bool detached = false;
+        mutexLock(&log_buf_mutex);
+        if (log_active.len > 0 && !log_spare_busy)
+        {
+            // Hand the filled buffer to the writer; producers keep appending to the other
+            // buffer without waiting for the SD write below.
+            log_swap_buffers();
+            log_spare_busy = true;
+            detached = true;
+        }
+        bool stop = log_writer_stop;
+        mutexUnlock(&log_buf_mutex);
+
+        if (detached)
+        {
+            mutexLock(&log_io_mutex);
+            (void)log_sink_flush(&log_spare);
+            mutexUnlock(&log_io_mutex);
+
+            mutexLock(&log_buf_mutex);
+            log_spare_busy = false;
+            mutexUnlock(&log_buf_mutex);
+        }
+
+        if (stop)
+            return;
+    }
+}
+
+// Flushes both buffers. Called from atexit; may race with the writer, so log_spare is left to
+// the writer while log_spare_busy. io_stdio_finish() joins the writer first and has its own
+// flush+close under both locks.
+static void log_flush_all(void)
+{
+    if (!log_mutex_ready)
+        return;
+
+    mutexLock(&log_buf_mutex);
+    mutexLock(&log_io_mutex);
+    if (file_log_handle)
+    {
+        (void)log_sink_flush(&log_active);
+        if (!log_spare_busy)
+            (void)log_sink_flush(&log_spare);
+    }
+    mutexUnlock(&log_io_mutex);
+    mutexUnlock(&log_buf_mutex);
+}
+
 static ssize_t file_log_write(struct _reent *r, void *fd, const char *ptr, size_t len)
 {
-    if (!file_log_handle)
-        return -1;
-
     if (len == 0)
         return 0;
 
-    return fwrite(ptr, 1, len, file_log_handle);
+    mutexLock(&log_buf_mutex);
+    if (!file_log_handle)
+    {
+        mutexUnlock(&log_buf_mutex);
+        return -1;
+    }
+
+    if (!log_writer_started)
+    {
+        // threadCreate failed: keep the old synchronous write-through behaviour.
+        bool ok = fwrite(ptr, 1, len, file_log_handle) == len;
+        mutexUnlock(&log_buf_mutex);
+        return ok ? (ssize_t)len : -1;
+    }
+
+    if (len <= log_active.cap - log_active.len)
+    {
+        // Common path: memcpy only; never waits for the writer's SD write.
+        bool ok = log_sink_put(&log_active, ptr, len);
+        mutexUnlock(&log_buf_mutex);
+        return ok ? (ssize_t)len : -1;
+    }
+
+    // Buffer overflow (producer outpaced the 100 ms writer): flush synchronously for
+    // backpressure and to keep line order, then append. Rare: requires > 32 KiB per tick.
+    mutexLock(&log_io_mutex);
+    bool ok;
+    if (!log_spare_busy)
+    {
+        log_swap_buffers();
+        log_spare_busy = true;
+        ok = log_sink_flush(&log_spare);
+        log_spare_busy = false;
+    }
+    else
+    {
+        // The writer owns log_spare; flush log_active in place.
+        ok = log_sink_flush(&log_active);
+    }
+    if (!log_sink_put(&log_active, ptr, len))
+        ok = false;
+    mutexUnlock(&log_io_mutex);
+    mutexUnlock(&log_buf_mutex);
+    return ok ? (ssize_t)len : -1;
 }
 
 static int redirect_newlib_io(newlib_io_write_callback callback)
@@ -191,10 +336,35 @@ void io_stdio_finish()
         logUdpSocket = -1;
     }
 
+    if (log_writer_started)
+    {
+        // The writer wakes at the next LOG_FLUSH_INTERVAL_NS tick (<= 100 ms), flushes any
+        // buffer it detached and exits.
+        mutexLock(&log_buf_mutex);
+        log_writer_stop = true;
+        mutexUnlock(&log_buf_mutex);
+        threadWaitForExit(&log_writer);
+        threadClose(&log_writer);
+        log_writer_started = false;
+    }
+
     if (file_log_handle)
     {
-        fclose(file_log_handle);
-        file_log_handle = NULL;
+        // Flush and close under both locks so a late printf on another thread either lands
+        // before the flush or sees file_log_handle == NULL.
+        mutexLock(&log_buf_mutex);
+        mutexLock(&log_io_mutex);
+        if (file_log_handle)
+        {
+            (void)log_sink_flush(&log_active);
+            if (!log_spare_busy)
+                (void)log_sink_flush(&log_spare);
+            fflush(file_log_handle);
+            fclose(file_log_handle);
+            file_log_handle = NULL;
+        }
+        mutexUnlock(&log_io_mutex);
+        mutexUnlock(&log_buf_mutex);
     }
 }
 
@@ -224,23 +394,61 @@ int io_stdio_to_udp(const char *host, int port)
 
 int io_stdio_to_file(const char* filename)
 {
+    // Called from application_initialize (main), after libnx has started the thread/scheduler
+    // services, so threadCreate works here.
     file_log_handle = fopen(filename, "a");
     if (!file_log_handle)
         return -1;
 
-    // StardewMAPI-nx: unbuffered log file. The libnx exit path (svcExitProcess
-    // / __libnx_exit), abort() and Mono's g_error() do not flush stdio streams,
-    // so a default-buffered FILE* lost the last partial block (1 KiB) of
-    // launcher.log on every abnormal exit. Write-through keeps the tail.
+    // StardewMAPI-nx: the FILE* itself stays unbuffered; batching is done by log_sink above
+    // (one write syscall per flush instead of per line). The header is written synchronously
+    // so the log file exists on disk before anything is buffered.
     (void)setvbuf(file_log_handle, NULL, _IONBF, 0);
-
     fprintf(file_log_handle, "--- starting log ---\n");
+
+    if (!log_mutex_ready)
+    {
+        mutexInit(&log_buf_mutex);
+        mutexInit(&log_io_mutex);
+        log_mutex_ready = true;
+    }
+    log_sink_init(&log_active, log_buf_mem[0], sizeof(log_buf_mem[0]), file_log_sink_write, NULL);
+    log_sink_init(&log_spare, log_buf_mem[1], sizeof(log_buf_mem[1]), file_log_sink_write, NULL);
+    log_spare_busy = false;
+    log_writer_stop = false;
+
+    // Start the writer before redirecting stdio so no output can arrive while the buffers and
+    // mutexes are half-initialised. stack_mem NULL: libnx allocates the stack + TLS/reent block.
+    bool started = R_SUCCEEDED(threadCreate(&log_writer, log_writer_main, NULL, NULL,
+                                            LOG_WRITER_STACK_SIZE, LOG_WRITER_PRIORITY, -2));
+    if (started)
+        log_writer_started = true;
 
     if (redirect_newlib_io(file_log_write) < 0)
     {
+        if (started)
+        {
+            mutexLock(&log_buf_mutex);
+            log_writer_stop = true;
+            mutexUnlock(&log_buf_mutex);
+            threadWaitForExit(&log_writer);
+            threadClose(&log_writer);
+            log_writer_started = false;
+        }
         fclose(file_log_handle);
         file_log_handle = NULL;
         return -1;
+    }
+
+    // If threadCreate failed the log stays synchronous (old behaviour, no data loss).
+    if (started)
+    {
+        atexit(log_flush_all);
+        io_debugf("stardewmapi-nx: log writer thread started (prio 0x2F)");
+    }
+    else
+    {
+        io_debugf("stardewmapi-nx: log writer thread failed, log writes are synchronous");
     }
 
     return 0;

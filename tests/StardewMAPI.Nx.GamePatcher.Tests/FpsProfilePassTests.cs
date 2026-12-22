@@ -79,6 +79,8 @@ public sealed class FpsProfilePassTests
         Assert.Contains("fps-profile: frames=", stdout, StringComparison.Ordinal);
         Assert.Contains("fps-profile-max: frame=", stdout, StringComparison.Ordinal);
         Assert.Contains("tf.upd=", stdout, StringComparison.Ordinal);
+        Assert.Contains("allocDelta=..kB", stdout, StringComparison.Ordinal);
+        Assert.DoesNotContain("heapDelta", stdout, StringComparison.Ordinal);
 
         (int listExit, string listOut, _) = Run("list");
         Assert.Equal(0, listExit);
@@ -94,6 +96,8 @@ public sealed class FpsProfilePassTests
         Assert.Null(definition.TargetAssembly);
         Assert.Contains("fps-profile: frames=", definition.Description, StringComparison.Ordinal);
         Assert.Contains("fps-profile-max:", definition.Description, StringComparison.Ordinal);
+        Assert.Contains("allocDelta=..kB", definition.Description, StringComparison.Ordinal);
+        Assert.DoesNotContain("heapDelta", definition.Description, StringComparison.Ordinal);
         Assert.Contains("Opt-in", definition.Notes, StringComparison.Ordinal);
     }
 
@@ -125,6 +129,16 @@ public sealed class FpsProfilePassTests
         Assert.NotNull(helper.Methods.SingleOrDefault(m => m.Name == "Scale" && m.Parameters.Count == 2));
         FieldDefinition maxField = helper.Fields.SingleOrDefault(f => f.Name == "max") ?? throw new InvalidOperationException("max field missing");
         Assert.Equal("System.Int64[]", maxField.FieldType.FullName);
+        Assert.NotNull(helper.Fields.SingleOrDefault(f => f.Name == "allocLast"));
+        Assert.Null(helper.Fields.SingleOrDefault(f => f.Name == "heapLast"));
+        List<string> helperCalls = helper.Methods
+            .Where(m => m.HasBody)
+            .SelectMany(m => m.Body.Instructions)
+            .Where(i => i.OpCode.Code == Code.Call && i.Operand is MethodReference)
+            .Select(i => ((MethodReference)i.Operand).DeclaringType.FullName + "::" + ((MethodReference)i.Operand).Name)
+            .ToList();
+        Assert.Contains("System.GC::GetTotalAllocatedBytes", helperCalls);
+        Assert.DoesNotContain(helperCalls, call => call.Contains("GetTotalMemory", StringComparison.Ordinal));
         for (int slot = 15; slot <= 19; slot++)
         {
             MethodDefinition wrapper = helper.Methods.SingleOrDefault(m => m.Name == "Wrap_" + slot) ?? throw new InvalidOperationException($"Wrap_{slot} missing");
@@ -252,9 +266,10 @@ public sealed class FpsProfilePassTests
         Assert.Contains("us obj.upd=", avgLine, StringComparison.Ordinal);
         Assert.Contains("us tf.upd=", avgLine, StringComparison.Ordinal);
         Assert.Contains(" gc=", avgLine, StringComparison.Ordinal);
-        Assert.Contains(" heapDelta=", avgLine, StringComparison.Ordinal);
+        Assert.Contains(" allocDelta=", avgLine, StringComparison.Ordinal);
+        Assert.DoesNotContain("heapDelta", avgLine, StringComparison.Ordinal);
         Assert.EndsWith("kB", avgLine, StringComparison.Ordinal);
-        Assert.Matches(@"fps-profile: frames=\d+ avg=\d+us update=\d+us draw=\d+us world=\d+us lighting=\d+us lightmap=\d+us weather=\d+us hud=\d+us upd\.loc=\d+us loc\.draw=\d+us loc\.water=\d+us loc\.floor=\d+us loc\.above=\d+us loc\.front=\d+us loc\.upd=\d+us loc\.upd2=\d+us tile=\d+us obj\.draw=\d+us tf\.draw=\d+us obj\.upd=\d+us tf\.upd=\d+us gc=\d+/\d+/\d+ heapDelta=-?\d+kB", avgLine);
+        Assert.Matches(@"fps-profile: frames=\d+ avg=\d+us update=\d+us draw=\d+us world=\d+us lighting=\d+us lightmap=\d+us weather=\d+us hud=\d+us upd\.loc=\d+us loc\.draw=\d+us loc\.water=\d+us loc\.floor=\d+us loc\.above=\d+us loc\.front=\d+us loc\.upd=\d+us loc\.upd2=\d+us tile=\d+us obj\.draw=\d+us tf\.draw=\d+us obj\.upd=\d+us tf\.upd=\d+us gc=\d+/\d+/\d+ allocDelta=\d+kB", avgLine);
 
         string maxLine = lines.FirstOrDefault(line => line.StartsWith("fps-profile-max: frame=", StringComparison.Ordinal))
             ?? throw new InvalidOperationException("expected a 'fps-profile-max: frame=' line in: " + output);
@@ -295,7 +310,9 @@ public sealed class FpsProfilePassTests
     /// instruments (with stub GameTime / RenderTarget2D / SpriteBatch parameter types), the stubbed callees and hot
     /// call sites for the 5 call-site slots (xTile.Layers.Layer.Draw, StardewValley.Object.draw,
     /// StardewValley.TerrainFeatures.TerrainFeature.draw, Object.updateWhenCurrentLocation, TerrainFeature.tickUpdate)
-    /// plus the BCL member references the helper scans for (Stopwatch, GC, Console, String.Concat, Int64.ToString).
+    /// plus the BCL member references the helper scans for (Stopwatch, GC.CollectionCount, Console, String.Concat,
+    /// Int64.ToString). GC.GetTotalAllocatedBytes is deliberately absent: the pass must synthesize its member ref from
+    /// the existing System.GC type reference (the real game assembly does not reference it either).
     /// </summary>
     private static class SyntheticGameLoopFixture
     {
@@ -407,9 +424,6 @@ public sealed class FpsProfilePassTests
             refIl.Emit(OpCodes.Pop);
             refIl.Emit(OpCodes.Ldc_I4_0);
             refIl.Emit(OpCodes.Call, module.ImportReference(typeof(GC).GetMethod(nameof(GC.CollectionCount), [typeof(int)])!));
-            refIl.Emit(OpCodes.Pop);
-            refIl.Emit(OpCodes.Ldc_I4_0);
-            refIl.Emit(OpCodes.Call, module.ImportReference(typeof(GC).GetMethod(nameof(GC.GetTotalMemory), [typeof(bool)])!));
             refIl.Emit(OpCodes.Pop);
             refIl.Emit(OpCodes.Ldstr, "a");
             refIl.Emit(OpCodes.Ldstr, "b");

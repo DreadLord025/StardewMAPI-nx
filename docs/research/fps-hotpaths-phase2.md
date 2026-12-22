@@ -11,6 +11,11 @@ and compat patch 2 (fixed-pointer buffer uploads) are implemented and verified o
 assemblies; **not yet measured on hardware**. No full AOT/NSP build was run by this agent. Nothing in `main`
 was touched, and nothing was loaded from the save/content/GUI/OSK paths.
 
+> **Follow-up (branch `work/perf-logging`, 2026-12-22):** the hardware logs pinned the periodic 1 Hz 40–90 ms frame
+> stall on `FpsProfile.Print`'s `GC.GetTotalMemory(false)` call (major-heap walk under `LOCK_GC`, 60–75 ms in world,
+> every window). It is replaced by `GC.GetTotalAllocatedBytes(false)`, printed as `allocDelta=<KiB>kB` (see §2.8,
+> §3.1.1); the launcher log writer was also made asynchronous on the same branch (`launcher-log-buffering.md`).
+
 ---
 
 ## 0. TL;DR
@@ -49,6 +54,14 @@ was touched, and nothing was loaded from the save/content/GUI/OSK paths.
   console is expected from the phase-1 native/compat patches, which the currently measured v2 NSP does not
   contain yet** (`fps-hotpaths.md` §4–5). Phase 2's main deliverables are the *deeper map of the frame* and
   the *instrumentation* that will show the next real target on hardware.
+* **The 1 Hz 40–90 ms stall was the profiler itself (fixed in the `work/perf-logging` follow-up).** Every
+  in-world window in the `final2` hardware log had a ≥ 40 ms worst frame (237/237; p10 71.7 ms, median 83 ms,
+  p90 93 ms) while the profiled slots were tiny on that frame; the FPS analysis attributed it to
+  `FpsProfile.Print`'s `GC.GetTotalMemory(false)`, which on Mono walks the whole major heap under `LOCK_GC`
+  (0.24–3.6 ms on the title-screen heap, 60–75 ms in world). It is now `GC.GetTotalAllocatedBytes(false)`
+  (`allocDelta=<KiB>kB`), an O(1) cached-counter read. Removing the ~70 ms/60-frame stall predicts
+  `avg` ≈ 16.3–16.4 ms (the measured in-world median of 17.53 ms minus ~1.17 ms/frame) at a steady 60 fps,
+  with no periodic max-frame spike (§2.8).
 * **No native (`libmgruntime.a`) rebuild is needed** for any phase-2 change: the native library hashes from
   phase 1 stay (`077f6614…` default, `33acdedb…` with `MGRUNTIME_PROFILE=1`).
 
@@ -191,7 +204,7 @@ for **every loaded location** (~80 in a farm save). `GameLocation.UpdateWhenCurr
 
 Allocation note: the four `RemoveAll`/`RemoveWhere` lambdas above capture `this`/`time`, so each call
 allocates a display-class closure + two delegates (≈ 12 small objects ≈ 0.5–1 kB per frame for the current
-location). That is ~30–60 kB/s at 60 fps — visible in `heapDelta`/`gc` if it mattered, but not a per-frame
+location). That is ~30–60 kB/s at 60 fps — visible in `allocDelta`/`gc` if it mattered, but not a per-frame
 GC trigger by itself; it is listed as a candidate, **not** changed in phase 2 (game-logic edit, needs a
 behaviour test and a profile showing GC pressure).
 
@@ -211,10 +224,48 @@ topology, needs hardware measurement).
 | xTile `DrawTile`: 3–5 virtual getter calls + `GetTileImageBounds` div/mod + `Dictionary.TryGetValue` per tile, ×≈ 1 000 tiles/frame | slot `tile` (×4 `Layer.Draw` calls) + `fps-profile-max` | **`xtile-draw-cache`** pass: read once + one-entry sheet→texture cache | batching tiles into fewer `SpriteBatch.Draw` calls; `Layer.DrawNormal` IL changes |
 | `GameLocation.draw` object grid + `Object.draw` | slots `loc.draw`, `obj.draw` | none (measured only) | cache `objects.TryGetValue` misses; object draw caching is game logic, not safe blind |
 | `drawAboveFrontLayer` terrain-feature grid + `TerrainFeature.draw`/`tickUpdate` | slots `loc.above`, `tf.draw`, `tf.upd` | none (measured only) | grass/tree internals are game logic |
-| `UpdateWhenCurrentLocation` closure allocations, `objects.Values` loop | slots `loc.upd`, `obj.upd`, `gc`/`heapDelta` | none (measured only) | closure-free rewrite is a game-logic edit; revisit if hardware shows GC |
+| `UpdateWhenCurrentLocation` closure allocations, `objects.Values` loop | slots `loc.upd`, `obj.upd`, `gc`/`allocDelta` | none (measured only) | closure-free rewrite is a game-logic edit; revisit if hardware shows GC |
 | Lighting/lightmap RT + extra pass | slots `lighting`, `lightmap` | none | render-target topology changes need hardware A/B |
 | Dynamic buffer upload per `SpriteBatch` flush | `mg-profile` counters | **compat patch 2**: `fixed` pin instead of `GCHandle.Alloc/Free` | the vertex upload itself is inherent to the API |
 | Worker offload | — | **not done** (not safe: main-thread game state, 3 usable cores, Core1/Core2 reserved for GC/audio) | `[mono] env` + `MESA_VK_ENABLE_SUBMIT_THREAD=1` (multicore branch) |
+
+---
+
+### 2.8 The 1 Hz 40–90 ms frame stall: `GC.GetTotalMemory` in `FpsProfile.Print` (hardware finding)
+
+The `final2` hardware log (`build-final/hw-logs2/launcher-20261222-184815.log`, `--fps-profile` build) shows a
+worst-frame spike of ~70–90 ms in **every** in-world window, once per second, with the profiled slots small on
+that frame (e.g. `fps-profile-max: frame=69749us update=2277us draw=2193us world=1524us`). Across the 237
+in-world windows (index ≥ 60) the max frame is ≥ 40 ms in all 237 (p10 71.7 ms, median 83.0 ms, p90 93.0 ms)
+and the per-window average has median 17.53 ms; the title screen before any load has no such spike.
+
+The FPS analysis traced it to the diagnostic itself: `FpsProfile.Print` called `GC.GetTotalMemory(false)` for
+`heapDelta`. On Mono that is `ves_icall_System_GC_GetTotalMemory` → `mono_gc_get_used_size()` →
+`sgen_gc_get_used_size()` (`src/mono/mono/sgen/sgen-gc.c`), which takes `LOCK_GC` and calls
+`sgen_major_collector.get_used_size()` — a `major_iterate_objects(SWEEP_ALL)` walk over the whole major heap.
+Measured cost: 0.24–3.6 ms on the small title-screen heap, **60–75 ms in world**, once per second.
+
+**Fix.** The per-second `Print` must not sample the heap. `GC.GetAllocatedBytesForCurrentThread()` (O(1)
+thread-local counter) exists in the full desktop `System.Private.CoreLib.dll` and its runtime icall
+`ves_icall_System_GC_GetAllocatedBytesForCurrentThread` is linked, **but it is absent from the trimmed BCL
+CoreLib actually used by the AOT build** (`build-final/.../aot/trimmed/System.Private.CoreLib.dll`, 2.76 MB,
+has no `GetAllocatedBytesForCurrentThread`). The trimmed CoreLib does have
+`GC.GetTotalAllocatedBytes(bool precise = false)`, so the pass uses that with `precise = false`:
+
+```
+GC.GetTotalAllocatedBytes(false)
+  -> ves_icall_System_GC_GetTotalAllocatedBytes(false)   [in StardewMAPI-nx.elf]
+  -> mono_gc_get_total_allocated_bytes(false)
+  -> sgen_get_total_allocated_bytes(false)
+  -> bytes_allocated_attached + bytes_allocated_detached  [two cached globals, no lock, no heap walk]
+```
+
+Semantics: `bytes_allocated_attached` is refreshed by `sgen_clear_tlabs()` at each minor/major GC
+(`sgen-gc.c`), so `allocDelta = (now - last)/1024` advances in windows that contain a collection and is 0 in
+windows without one (`gc=g0/g1/g2` shows the collections); it is still an allocation-pressure signal over GC
+intervals and costs nanoseconds instead of 60–75 ms. The pass samples it at the start and end of `Print` (the
+second sample right after the last `Console.WriteLine`), so `Print`'s own line-building string allocations are
+excluded from the next window. The field is renamed `heapDelta` → `allocDelta`.
 
 ---
 
@@ -263,7 +314,7 @@ unchanged (10 main-assembly passes). What changed against phase 1:
   per window:
 
   ```
-  fps-profile: frames=60 avg=16800us update=4300us draw=12500us world=12200us lighting=300us lightmap=200us weather=150us hud=250us upd.loc=3500us loc.draw=6200us loc.water=80us loc.floor=200us loc.above=700us loc.front=120us loc.upd=1800us loc.upd2=400us tile=3100us obj.draw=900us tf.draw=1200us obj.upd=500us tf.upd=700us gc=3/0/0 heapDelta=123kB
+  fps-profile: frames=60 avg=16800us update=4300us draw=12500us world=12200us lighting=300us lightmap=200us weather=150us hud=250us upd.loc=3500us loc.draw=6200us loc.water=80us loc.floor=200us loc.above=700us loc.front=120us loc.upd=1800us loc.upd2=400us tile=3100us obj.draw=900us tf.draw=1200us obj.upd=500us tf.upd=700us gc=3/0/0 allocDelta=123kB
   fps-profile-max: frame=24000us update=9000us draw=17000us world=16500us lighting=400us lightmap=300us weather=200us hud=400us upd.loc=6000us loc.draw=9000us loc.water=120us loc.floor=300us loc.above=1500us loc.front=200us loc.upd=3500us loc.upd2=800us tile=4200us obj.draw=60us tf.draw=400us obj.upd=40us tf.upd=90us
   ```
 
@@ -271,6 +322,30 @@ unchanged (10 main-assembly passes). What changed against phase 1:
   i.e. the frame period including present); max line = the largest single occurrence in the window (`frame` =
   worst frame period; slots that run once per frame = worst frame; per-call slots 8/15–19 = worst single
   call). Both lines reset the window (`acc`, `max`, `frameCount`, `frameTicks`, `frameMax`).
+
+#### 3.1.1 `fps-profile` follow-up: `allocDelta` replaces `heapDelta` (branch `work/perf-logging`)
+
+* `Print` no longer calls `GC.GetTotalMemory(false)`; `Init`/`Print` call
+  `GC.GetTotalAllocatedBytes(false)` instead (member ref added against the existing `System.GC` type reference
+  — no new assembly reference; the real game does not reference it directly, and `ProfileReferences` falls back
+  to constructing the member ref when the game has no call to it).
+* Static field `heapLast` → `allocLast`; locals/print field `heapDelta=<KiB>kB` → `allocDelta=<KiB>kB`
+  (non-negative). `gc=<gen0>/<gen1>/<gen2>` stays.
+* `allocDelta` is sampled at the start of `Print` (before the line strings are built) and `allocLast` is
+  re-sampled after the second `Console.WriteLine`, so the helper's own ~140 string concats per print are not
+  counted in the next window. The metric semantics/caveat (updates at GC) are in §2.8.
+* The old `heapDelta`/`GC.GetTotalMemory` member ref is no longer required by the pass, so the helper contains
+  zero `GetTotalMemory` calls. The pass `Definition`, `--help`, `GamePatchCatalog`/`GamePatcherApplyOptions`
+  xmldocs, `scripts/stage_patch.sh` comments/usage and the XML docs/detail string were updated to
+  `allocDelta=..kB`.
+* `Print` still builds its two lines with `string.Concat` (~140 small transient strings, ~40–60 kB/s once per
+  second). Reducing that with `System.Text.StringBuilder` was considered and skipped: the game assembly has no
+  `System.Text.StringBuilder` reference, so it would add a new BCL type reference for a once-per-second burst
+  that is now excluded from `allocDelta`; it is not on the per-frame path.
+* `FpsProfilePassTests` (fixture now mirrors the real game by not referencing the GC allocation method):
+  asserts the helper has the `allocLast` field (not `heapLast`), calls
+  `System.GC::GetTotalAllocatedBytes`, has zero `GetTotalMemory` calls, and prints
+  `gc=g0/g1/g2 allocDelta=<n>kB` (no `heapDelta`); `--help` and the `Definition` text mention `allocDelta`.
 * **Branch widening.** Inserting 10–15 bytes at entry/returns shifts branch distances; a short branch
   (`br.s`…`leave.s`) near the 127-byte limit could overflow (e.g. `Game1.DrawWorld` is a 1 293-instruction
   method whose IsDisposed checks at the end branch back to the entry). `InsertSequences` now converts every
@@ -384,6 +459,10 @@ before phase 2). New/updated coverage:
   `CliTests`, `CatalogAndJsonTests`, `UseManagedModContentImagesPassTests`, `RegisterBakedContentReadersPassTests`,
   `ZlibSavesPassTests`, `JsonSavesPassTests`).
 
+Follow-up (`work/perf-logging`): `FpsProfilePassTests` extended for `allocDelta`/`GetTotalAllocatedBytes`
+(6/6 pass); full solution build and tests run (all pass except the pre-existing unrelated Windows-CRLF
+`Proxies.Tests.GeneratorTests.Generate_SourceIsDeterministic`, see §4.4).
+
 ### 4.2 Real 1.6.15.24356 assemblies (host apply, `verified=True`)
 
 Inputs (from the desktop game managed set, unchanged): `Stardew Valley.dll` `7f1e5b8e…deaee` (6,268,416 B,
@@ -419,6 +498,32 @@ pre-existing `Span<T>` overload in `VertexBuffer.Native.cs` already produces). D
 **135 MonoGame type refs / 559 member refs across 5 assemblies, 0 missing types, 0 kind mismatches, 0 missing
 members.**
 
+### 4.4 Follow-up: 1 Hz stall fix verification (`work/perf-logging`)
+
+* Real input `Stardew Valley.dll` `7f1e5b8e58d2758b78570ba771bbeb03d33522f62188bf6c32edf0cf626deaee` (6,268,416 B,
+  `build-final/final/work/build/prepare/game/managed`), command:
+  `dotnet StardewMAPI.Nx.GamePatcher.Cli.dll apply --game-dir <scratch>/game --output-dir <scratch>/out --pass fps-profile --reference-dir <prepare>/game/managed`
+  → `Passes overall: 1 applied, 0 skipped, 0 unsupported`, 20 changes, **output 5,402,112 B SHA-256
+  `2c461f7e8a4fd365c53d5aa215ca58135eccffe555e4689bcafc08a53b0a559d`**, MVID `aa1f513a-94f0-4ef6-a35f-2d5b4a3721bf`,
+  `verified=True`. (The combined full-pass hashes in §4.2 change accordingly; this single-pass hash is the one
+  checked here.)
+* Cecil check on the output (checkwrap style): `FpsProfile` fields `acc, beg, max, lastPrint, frameCount,
+  frameTicks, frameMax, lastFrame, allocLast`; `Init` calls `System.GC::GetTotalAllocatedBytes(System.Boolean)`
+  once, `Print` twice (start/end), **`helper GetTotalMemory calls=0`**; the member ref's scope is the existing
+  `System.Runtime, Version=6.0.0.0` type ref (same as `GC.CollectionCount`; no new assembly reference).
+* `ilspycmd -t StardewMAPI.Nx.Diagnostics.FpsProfile` shows `allocLast = GC.GetTotalAllocatedBytes();` in `Init`;
+  in `Print`: `long totalAllocatedBytes = GC.GetTotalAllocatedBytes(); long num2 = (totalAllocatedBytes - allocLast) / 1024L;`,
+  `text += " allocDelta="; ... Console.WriteLine(text);` (avg line), the max line, then
+  `allocLast = GC.GetTotalAllocatedBytes(); acc[0] = 0L; ...` — no `GetTotalMemory`, no `heapDelta`.
+* Runtime/BCL availability: `GC.GetTotalAllocatedBytes(bool)` is in the trimmed CoreLib the AOT build uses
+  (`build-final/.../aot/trimmed/System.Private.CoreLib.dll`, 2,764,288 B) and its runtime icall
+  `ves_icall_System_GC_GetTotalAllocatedBytes` plus `sgen_get_total_allocated_bytes` are in
+  `build-final/.../link/StardewMAPI-nx.elf` / `.map`. `GC.GetAllocatedBytesForCurrentThread` is present only in
+  the full desktop `System.Private.CoreLib.dll` (10,637,576 B), **not** in the trimmed CoreLib, hence the
+  `GetTotalAllocatedBytes(false)` fallback.
+* Synthetic execution test (`FpsProfilePassTests.Apply_OnSyntheticGameLoop_HelperExecutesAndPrintsProfileLines`)
+  executes the generated IL on the host and matches `gc=\d+/\d+/\d+ allocDelta=\d+kB`.
+
 ---
 
 ## 5. Hardware expectations and how to read the new output
@@ -453,6 +558,11 @@ entries and `tile` the largest call-site total (≈ 1 000 calls/frame across the
 `frame` should sit near 16.7–22.6 ms at 60–44 fps and show which slot spikes on a dip frame (e.g. `tf.draw` or
 `update`).
 
+With the `work/perf-logging` follow-up (`allocDelta` instead of `GC.GetTotalMemory`, §2.8) the periodic
+~70–90 ms max-frame spike of the v2 diagnostic build should be gone: `fps-profile-max: frame` should sit in the
+normal 16.7–22.6 ms range and `fps-profile:` `avg` near 16.3–16.4 ms (60 fps) in world instead of the measured
+17.53 ms median.
+
 `mg-profile:` (native, `MGRUNTIME_PROFILE=1`) is unchanged by phase 2; phase-1 expectations (`unifCopy` from
 ≈ draws to ≈ uniform changes, `descUpdate`/`bindDS` to ≈ texture switches, `bindIB` to a handful,
 `mappedFlushes` from draws+2×flushes to a handful) still hold and are the main lever for the frame time.
@@ -464,6 +574,7 @@ entries and `tile` the largest call-site total (≈ 1 000 calls/frame across the
 | `xtile-draw-cache` | per tile: 2–4 fewer virtual getter calls, animated-tile frame math once instead of up to 5×, dictionary lookup replaced by one reference compare for same-sheet tiles | ≈ 15–40 ns/tile saved → **≈ 0.02–0.1 ms/frame** at 1 000 tiles (0.1–0.6 % of 16.7 ms); larger in animated-sheet-heavy maps (e.g. beach/water anim tiles) |
 | compat hotpath2 (`fixed` pin) | one `GCHandle` alloc/free pair removed per dynamic buffer upload | ≈ 20–25 flushes × ~50–100 ns → **≈ 1–3 µs/frame**; a little less GC-handle table churn |
 | `fps-profile` v2 (diagnostic build only) | 20 slots, 11 per-call wrappers (≈ 500 wrapper calls/frame) | adds ≈ 20–40 µs/frame (≈ 0.1–0.3 %); **leave `--fps-profile` off for the release build** |
+| `fps-profile` follow-up (diagnostic build only) | `GC.GetTotalMemory(false)` (major-heap walk under `LOCK_GC`) → `GC.GetTotalAllocatedBytes(false)` (O(1) cached counters) once per second | removes the 1 Hz 60–75 ms frame stall: `avg` 17.53 ms → ≈ 16.3–16.4 ms (60 fps), `fps-profile-max: frame` 70–90 ms → normal 17–23 ms |
 | **Phase 1** native + compat patches (already on `main`, not in the measured `7d53334f…` NSP) | see `fps-hotpaths.md` §4–5 | the large expected gain (per-draw descriptor/uniform/upload work removed); phase 2 exists to measure and extend it |
 
 If, on hardware, `tile` is a large share of `world` (say > 20 %), the next step is batching
@@ -493,9 +604,17 @@ target. That decision needs the hardware `fps-profile`/`fps-profile-max` numbers
   wrapper timing is cumulative across calls (`tf.draw` etc. are sums, max line gives the worst single call).
   Short branches in the edited methods are widened to long form (slightly larger IL, no semantic change).
   `pixelZoom` etc. are untouched.
+* **fps-profile `allocDelta` (follow-up).** `GC.GetTotalAllocatedBytes(false)` is an O(1) lock-free read on
+  Mono sgen, but the underlying counters are refreshed only at a GC (`sgen_clear_tlabs`), so `allocDelta` is 0
+  in windows without a collection and jumps by the bytes allocated since the previous collection in windows
+  with one; `gc=` shows the collections. It is an allocation-pressure signal (aggregate over GC intervals), not
+  a per-window live-heap measurement like the old `heapDelta`. `GC.GetAllocatedBytesForCurrentThread` (per-thread,
+  exact) would be preferable but is not in the trimmed BCL CoreLib the AOT build uses; switch to it if that BCL
+  is rebuilt with the method. `Print` still allocates its transient line strings (~40–60 kB/s once per second)
+  but they are excluded from `allocDelta` and are off the per-frame path.
 * **Not done / remaining:** game-logic caches for `GameLocation.draw`/`drawAboveFrontLayer` grid probes or
   `Object.draw`, the closure-free `UpdateWhenCurrentLocation` rewrite (measured first with
-  `gc`/`heapDelta`/`loc.upd`), layout changes for `renderScreenBuffer`/`drawWeather`, xTile tile batching,
+  `gc`/`allocDelta`/`loc.upd`), layout changes for `renderScreenBuffer`/`drawWeather`, xTile tile batching,
   and any worker-thread offload (unsafe for game state; use the multicore `[mono] env` /
   `MESA_VK_ENABLE_SUBMIT_THREAD=1` knobs in `aot_config` instead). None of these is justified without the
   hardware numbers from this instrumentation.
@@ -527,6 +646,20 @@ target. That decision needs the hardware `fps-profile`/`fps-profile-max` numbers
 | `tests/StardewMAPI.Nx.GamePatcher.Tests/{StardewMAPI.Nx.GamePatcher.Tests.csproj,TestWorkspace.cs,MultiAssemblyTests.cs,CliTests.cs,CatalogAndJsonTests.cs,UseManagedModContentImagesPassTests.cs,RegisterBakedContentReadersPassTests.cs,ZlibSavesPassTests.cs,JsonSavesPassTests.cs}` | fixture project reference + xTile slot / 19-pass expectations |
 | `docs/research/fps-hotpaths-phase2.md` | this report |
 | `docs/research/fps-hotpaths.md`, `README{,.ru,.uk,.zh}.md` | link/pointer to phase 2 (phase-1 text unchanged) |
+
+Follow-up branch `work/perf-logging` (on top of `main`, 1 Hz stall + async launcher log):
+
+| Path | Change |
+|---|---|
+| `src/StardewMAPI.Nx.GamePatcher/Patching/Passes/FpsProfilePass.cs` | `heapDelta`/`GC.GetTotalMemory(false)` → `allocDelta`/`GC.GetTotalAllocatedBytes(false)` (synth member ref on existing `System.GC` type ref, sampled start/end of `Print`); docs/detail/Definition updated |
+| `src/StardewMAPI.Nx.GamePatcher/GamePatchCatalog.cs` | `FpsProfileId` doc: `allocDelta=..kB` |
+| `src/StardewMAPI.Nx.GamePatcher/Models/GamePatcherApplyOptions.cs` | `FpsProfile` doc: `allocDelta=..kB` |
+| `src/StardewMAPI.Nx.GamePatcher/Cli/CliApplication.cs` | `--fps-profile` help: `allocDelta=..kB` |
+| `scripts/stage_patch.sh` | header/usage: `allocDelta=..kB` |
+| `tests/StardewMAPI.Nx.GamePatcher.Tests/FpsProfilePassTests.cs` | fixture without a GC allocation ref; asserts `allocLast`, `get_TotalAllocatedBytes`, zero `get_TotalMemory`, `allocDelta` line regex; `--help`/definition checks |
+| `docs/research/fps-hotpaths.md` | `allocDelta` metric + pointer to §2.8 |
+| `docs/research/fps-hotpaths-phase2.md` | §2.8 finding, §3.1.1 change, §4.4 verification, §5.2/5.3 expected effect, risks |
+| `docs/research/launcher-log-buffering.md` | notes the SD-write fix and that the 1 Hz stall was mostly `GC.GetTotalMemory` in `Print` (fixed here) |
 
 Integration notes: only the **managed** artifacts change in phase 2 — the patched `xTile.dll` (written by
 GamePatcher, overlaid by `stage_patch.sh`), the patched `Stardew Valley.dll` (default 10 passes; the

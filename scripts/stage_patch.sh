@@ -78,7 +78,7 @@
 #      TerrainFeature.tickUpdate) and a Frame() call that print two lines per
 #      second to stdout (launcher.log): 'fps-profile: frames=.. avg=..us
 #      update=..us draw=..us ... tile=..us obj.draw=..us tf.draw=..us
-#      obj.upd=..us tf.upd=..us gc=g0/g1/g2 heapDelta=..kB' (averages) and
+#      obj.upd=..us tf.upd=..us gc=g0/g1/g2 allocDelta=..kB' (averages) and
 #      'fps-profile-max: frame=..us update=..us ...' (worst frame / worst single
 #      call per slot). Diagnostic builds only; recorded as fpsProfile in
 #      patch.json.
@@ -227,7 +227,7 @@ Options:
                         two lines per second to stdout (launcher.log):
                         'fps-profile: frames=.. avg=..us update=..us draw=..us
                         world=..us ... tile=..us obj.draw=..us tf.draw=..us
-                        obj.upd=..us tf.upd=..us gc=g0/g1/g2 heapDelta=..kB'
+                        obj.upd=..us tf.upd=..us gc=g0/g1/g2 allocDelta=..kB'
                         (averages) and 'fps-profile-max: frame=..us ...'
                         (worst frame / worst single call per slot). Diagnostic
                         builds only; off by default; recorded as fpsProfile in

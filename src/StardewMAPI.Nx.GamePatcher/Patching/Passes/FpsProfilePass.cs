@@ -11,8 +11,10 @@ namespace StardewMAPI.Nx.GamePatcher.Patching.Passes;
 /// <para>
 /// It adds one helper type, <c>StardewMAPI.Nx.Diagnostics.FpsProfile</c> (no new assembly
 /// reference: only <c>System.Diagnostics.Stopwatch</c>, <c>System.GC</c>, <c>System.Console</c>
-/// and <c>System.String</c> members that the game assembly already references; the helper is
-/// AOT-compiled with the game assembly like the <c>save-timing</c> helper), with:
+/// and <c>System.String</c> members/types that the game assembly already references — the
+/// <c>GC.GetTotalAllocatedBytes(bool)</c> member ref is added against the existing
+/// <c>System.GC</c> type reference; the helper is AOT-compiled with the game assembly like the
+/// <c>save-timing</c> helper), with:
 /// </para>
 /// <list type="bullet">
 /// <item><description><c>Begin(int slot)</c> / <c>End(int slot)</c>: accumulates the elapsed
@@ -30,7 +32,7 @@ namespace StardewMAPI.Nx.GamePatcher.Patching.Passes;
 /// </para>
 /// <code>
 /// fps-profile: frames=60 avg=16800us update=4300us draw=12100us ... tile=3100us obj.draw=900us
-///   tf.draw=1200us obj.upd=500us tf.upd=700us gc=3/0/0 heapDelta=123kB
+///   tf.draw=1200us obj.upd=500us tf.upd=700us gc=3/0/0 allocDelta=123kB
 /// fps-profile-max: frame=24000us update=9000us draw=15000us ... tile=4200us obj.draw=180us
 ///   tf.draw=400us obj.upd=40us tf.upd=90us
 /// </code>
@@ -45,7 +47,13 @@ namespace StardewMAPI.Nx.GamePatcher.Patching.Passes;
 /// slots (e.g. <c>update</c> includes <c>upd.loc</c>, <c>draw</c> includes <c>world</c> and
 /// <c>tile</c>). Sections not covered by a slot (menus, SMAPI hook callbacks) appear in the
 /// remainder of their parent slot. <c>gc</c> is <c>GC.CollectionCount(0/1/2)</c> over the
-/// window and <c>heapDelta</c> is the change of <c>GC.GetTotalMemory(false)</c> in KiB.
+/// window and <c>allocDelta</c> is the total allocated bytes reported by
+/// <c>GC.GetTotalAllocatedBytes(false)</c> during the window in KiB (on Mono sgen that is an
+/// O(1) read of a counter cached at the last GC: it advances in windows with a collection and
+/// is 0 otherwise; <c>gc</c> shows the collections). It deliberately does not call
+/// <c>GC.GetTotalMemory</c> (major-heap walk under the GC lock, 60-75 ms once per second in world) and
+/// <c>GC.GetAllocatedBytesForCurrentThread</c> is not available in the trimmed BCL CoreLib used
+/// by the AOT build.
 /// </para>
 /// <para>
 /// This pass changes no game logic, no save data and no rendering; it only inserts a few
@@ -155,10 +163,10 @@ internal sealed class FpsProfilePass : IOptInPatchPass
     public GamePatchDefinition Definition { get; } = new(
         GamePatchCatalog.FpsProfileId,
         "Log per-frame CPU section timings (diagnostic, opt-in)",
-        "Adds a StardewMAPI.Nx.Diagnostics.FpsProfile helper type (Begin(int)/End(int) slot timers over Stopwatch.GetTimestamp(), Frame() prints one 'fps-profile: frames=.. avg=..us update=..us draw=..us ... loc.upd2=..us tile=..us obj.draw=..us tf.draw=..us obj.upd=..us tf.upd=..us gc=g0/g1/g2 heapDelta=..kB' average line and one 'fps-profile-max: frame=..us update=..us ... tile=..us ...' worst-case line per second to stdout -> launcher.log and resets the window). Times 15 game loop methods (Game1.Update, Draw (+Frame), DrawWorld, DrawLighting, DrawLightmapOnScreen, drawWeather, drawHUD, UpdateLocations; GameLocation.draw, drawWater, drawFloorDecorations, drawAboveFrontLayer, drawAboveAlwaysFrontLayer, UpdateWhenCurrentLocation, updateEvenIfFarmerIsntHere) and 5 hot call sites (xTile.Layer.Draw x4 in Game1.DrawWorld, Object.draw x2 in GameLocation.draw, TerrainFeature.draw x1 in drawAboveFrontLayer, Object.updateWhenCurrentLocation x2 and TerrainFeature.tickUpdate x2 in UpdateWhenCurrentLocation). Diagnostic build only; changes no game logic or rendering.",
+        "Adds a StardewMAPI.Nx.Diagnostics.FpsProfile helper type (Begin(int)/End(int) slot timers over Stopwatch.GetTimestamp(), Frame() prints one 'fps-profile: frames=.. avg=..us update=..us draw=..us ... loc.upd2=..us tile=..us obj.draw=..us tf.draw=..us obj.upd=..us tf.upd=..us gc=g0/g1/g2 allocDelta=..kB' average line and one 'fps-profile-max: frame=..us update=..us ... tile=..us ...' worst-case line per second to stdout -> launcher.log and resets the window). Times 15 game loop methods (Game1.Update, Draw (+Frame), DrawWorld, DrawLighting, DrawLightmapOnScreen, drawWeather, drawHUD, UpdateLocations; GameLocation.draw, drawWater, drawFloorDecorations, drawAboveFrontLayer, drawAboveAlwaysFrontLayer, UpdateWhenCurrentLocation, updateEvenIfFarmerIsntHere) and 5 hot call sites (xTile.Layer.Draw x4 in Game1.DrawWorld, Object.draw x2 in GameLocation.draw, TerrainFeature.draw x1 in drawAboveFrontLayer, Object.updateWhenCurrentLocation x2 and TerrainFeature.tickUpdate x2 in UpdateWhenCurrentLocation). Diagnostic build only; changes no game logic or rendering.",
         "StardewValley.Game1::Update(GameTime), Draw(GameTime), DrawWorld(GameTime,RenderTarget2D), DrawLighting(GameTime,RenderTarget2D), DrawLightmapOnScreen(GameTime,RenderTarget2D), drawWeather(GameTime,RenderTarget2D), drawHUD(), UpdateLocations(GameTime); StardewValley.GameLocation::draw(SpriteBatch), drawWater(SpriteBatch), drawFloorDecorations(SpriteBatch), drawAboveFrontLayer(SpriteBatch), drawAboveAlwaysFrontLayer(SpriteBatch), UpdateWhenCurrentLocation(GameTime), updateEvenIfFarmerIsntHere(GameTime,bool); call sites: xTile.Layers.Layer::Draw in Game1.DrawWorld, StardewValley.Object::draw in GameLocation.draw, StardewValley.TerrainFeatures.TerrainFeature::draw in drawAboveFrontLayer, StardewValley.Object::updateWhenCurrentLocation and StardewValley.TerrainFeatures.TerrainFeature::tickUpdate in UpdateWhenCurrentLocation",
         GamePatchRisk.Low,
-        "Opt-in diagnostic: selected only with --fps-profile (or --pass fps-profile); never part of the default pass set. Adds one type to Stardew Valley.dll, a few Stopwatch reads/integer adds per frame and 5 tiny static call-site wrappers (no per-frame allocation or I/O; two Console.WriteLine per second). For a diagnostic NRO/NSP build only: remove the flag for release builds.");
+        "Opt-in diagnostic: selected only with --fps-profile (or --pass fps-profile); never part of the default pass set. Adds one type to Stardew Valley.dll, a few Stopwatch reads/integer adds per frame and 5 tiny static call-site wrappers (no per-frame allocation or I/O; two Console.WriteLine per second; allocDelta uses GC.GetTotalAllocatedBytes(false), an O(1) cached counter, not GC.GetTotalMemory). For a diagnostic NRO/NSP build only: remove the flag for release builds.");
 
     public GamePatchResult Execute(GamePatchExecution execution)
     {
@@ -296,7 +304,8 @@ internal sealed class FpsProfilePass : IOptInPatchPass
         }
 
         var detail = new System.Text.StringBuilder();
-        detail.Append("Log lines (stdout -> launcher.log), one pair per second: 'fps-profile: frames=<n> avg=<us>us update=<us>us draw=<us>us world=<us>us lighting=<us>us lightmap=<us>us weather=<us>us hud=<us>us upd.loc=<us>us loc.draw=<us>us loc.water=<us>us loc.floor=<us>us loc.above=<us>us loc.front=<us>us loc.upd=<us>us loc.upd2=<us>us tile=<us>us obj.draw=<us>us tf.draw=<us>us obj.upd=<us>us tf.upd=<us>us gc=<gen0>/<gen1>/<gen2> heapDelta=<KiB>kB' and 'fps-profile-max: frame=<us>us update=<us>us ... tf.upd=<us>us'. ");
+        detail.Append("Log lines (stdout -> launcher.log), one pair per second: 'fps-profile: frames=<n> avg=<us>us update=<us>us draw=<us>us world=<us>us lighting=<us>us lightmap=<us>us weather=<us>us hud=<us>us upd.loc=<us>us loc.draw=<us>us loc.water=<us>us loc.floor=<us>us loc.above=<us>us loc.front=<us>us loc.upd=<us>us loc.upd2=<us>us tile=<us>us obj.draw=<us>us tf.draw=<us>us obj.upd=<us>us tf.upd=<us>us gc=<gen0>/<gen1>/<gen2> allocDelta=<KiB>kB' and 'fps-profile-max: frame=<us>us update=<us>us ... tf.upd=<us>us'. ");
+        detail.Append("allocDelta is the total allocated bytes during the window in KiB from GC.GetTotalAllocatedBytes(false) (O(1) read of the allocation counter cached at the last GC: advances in windows with a collection, 0 otherwise; gc shows the collections); it does not call GC.GetTotalMemory (major-heap walk under the GC lock, 60-75 ms once per second in world), and GC.GetAllocatedBytesForCurrentThread is absent from the trimmed BCL CoreLib used by the AOT build. ");
         detail.Append("Average line: microseconds per frame (averaged over the window); 'avg' is the mean interval between Frame() calls (frame period incl. present). Max line: largest single value in the window ('frame' = worst frame period; once-per-frame slots = worst frame; per-call slots loc.draw/tile/obj.draw/tf.draw/obj.upd/tf.upd = worst single call). Slots are cumulative, so nested sections count in both parents and children (draw includes world and tile; update includes upd.loc). ");
         detail.Append($"Slots: {string.Join(", ", Slots.Select(s => $"{s.Id}={s.Label}"))}. ");
         detail.Append("Call-site wrappers: ");
@@ -677,7 +686,15 @@ internal sealed class FpsProfilePass : IOptInPatchPass
             StringConcat2 = Require("System.String::Concat(System.String,System.String)");
             Int64ToString = Require("System.Int64::ToString()");
             GcCollectionCount = Require("System.GC::CollectionCount(System.Int32)");
-            GcGetTotalMemory = Require("System.GC::GetTotalMemory(System.Boolean)");
+            // GC.GetTotalAllocatedBytes(false) is O(1) on Mono (two cached counters, no lock, no
+            // heap walk), unlike GC.GetTotalMemory which walks the whole major heap under the GC
+            // lock. GC.GetAllocatedBytesForCurrentThread is absent from the trimmed BCL CoreLib used
+            // by the AOT build, so use GetTotalAllocatedBytes instead. The game does not call it
+            // yet, so reuse the existing System.GC type reference from CollectionCount (no new
+            // assembly reference) to add the member reference.
+            GcGetTotalAllocatedBytes = _methods.TryGetValue("System.GC::GetTotalAllocatedBytes(System.Boolean)", out MethodReference? totalAllocated)
+                ? totalAllocated
+                : CreateGcMethodReference(module, GcCollectionCount.DeclaringType, "GetTotalAllocatedBytes", module.TypeSystem.Boolean);
 
             TypeReference? stopwatch = module.GetTypeReferences().FirstOrDefault(static type => type.FullName == "System.Diagnostics.Stopwatch");
             if (stopwatch is null)
@@ -697,7 +714,14 @@ internal sealed class FpsProfilePass : IOptInPatchPass
 
         public MethodReference GcCollectionCount { get; }
 
-        public MethodReference GcGetTotalMemory { get; }
+        public MethodReference GcGetTotalAllocatedBytes { get; }
+
+        private static MethodReference CreateGcMethodReference(ModuleDefinition module, TypeReference gcType, string name, TypeReference parameterType)
+        {
+            var method = new MethodReference(name, module.TypeSystem.Int64, gcType) { HasThis = false };
+            method.Parameters.Add(new ParameterDefinition(parameterType));
+            return method;
+        }
 
         public MethodReference StopwatchGetTimestamp { get; }
 
@@ -727,7 +751,7 @@ internal sealed class FpsProfilePass : IOptInPatchPass
         FieldDefinition frameTicks = AddStaticField(helperType, "frameTicks", module.TypeSystem.Int64);
         FieldDefinition frameMax = AddStaticField(helperType, "frameMax", module.TypeSystem.Int64);
         FieldDefinition lastFrame = AddStaticField(helperType, "lastFrame", module.TypeSystem.Int64);
-        FieldDefinition heapLast = AddStaticField(helperType, "heapLast", module.TypeSystem.Int64);
+        FieldDefinition allocLast = AddStaticField(helperType, "allocLast", module.TypeSystem.Int64);
 
         MethodDefinition init = AddStaticMethod(helperType, "Init", module.TypeSystem.Void);
         MethodDefinition print = AddStaticMethod(helperType, "Print", module.TypeSystem.Void, ("now", module.TypeSystem.Int64));
@@ -736,12 +760,12 @@ internal sealed class FpsProfilePass : IOptInPatchPass
         end = AddStaticMethod(helperType, EndMethodName, module.TypeSystem.Void, ("id", module.TypeSystem.Int32));
         frame = AddStaticMethod(helperType, FrameMethodName, module.TypeSystem.Void);
 
-        EmitInit(init, module, refs, acc, beg, max, lastPrint, lastFrame, heapLast);
+        EmitInit(init, module, refs, acc, beg, max, lastPrint, lastFrame, allocLast);
         EmitBegin(begin, refs, acc, beg, init);
         EmitEnd(end, module, refs, acc, beg, max);
         EmitFrame(frame, module, refs, acc, frameCount, frameTicks, frameMax, lastFrame, lastPrint, init, print);
         EmitScale(scale);
-        EmitPrint(print, module, refs, acc, max, lastPrint, frameCount, frameTicks, frameMax, heapLast, scale);
+        EmitPrint(print, module, refs, acc, max, lastPrint, frameCount, frameTicks, frameMax, allocLast, scale);
         return helperType;
     }
 
@@ -765,7 +789,7 @@ internal sealed class FpsProfilePass : IOptInPatchPass
         return method;
     }
 
-    private static void EmitInit(MethodDefinition method, ModuleDefinition module, ProfileReferences refs, FieldDefinition acc, FieldDefinition beg, FieldDefinition max, FieldDefinition lastPrint, FieldDefinition lastFrame, FieldDefinition heapLast)
+    private static void EmitInit(MethodDefinition method, ModuleDefinition module, ProfileReferences refs, FieldDefinition acc, FieldDefinition beg, FieldDefinition max, FieldDefinition lastPrint, FieldDefinition lastFrame, FieldDefinition allocLast)
     {
         ILProcessor il = method.Body.GetILProcessor();
         VariableDefinition now = new(module.TypeSystem.Int64);
@@ -787,10 +811,10 @@ internal sealed class FpsProfilePass : IOptInPatchPass
         il.Emit(OpCodes.Ldloc, now);
         il.Emit(OpCodes.Stsfld, lastFrame);
 
-        // heapLast = GC.GetTotalMemory(false);
+        // allocLast = GC.GetTotalAllocatedBytes(false);
         il.Emit(OpCodes.Ldc_I4_0);
-        il.Emit(OpCodes.Call, refs.GcGetTotalMemory);
-        il.Emit(OpCodes.Stsfld, heapLast);
+        il.Emit(OpCodes.Call, refs.GcGetTotalAllocatedBytes);
+        il.Emit(OpCodes.Stsfld, allocLast);
         il.Emit(OpCodes.Ret);
     }
 
@@ -933,23 +957,23 @@ internal sealed class FpsProfilePass : IOptInPatchPass
         il.Emit(OpCodes.Ret);
     }
 
-    private static void EmitPrint(MethodDefinition method, ModuleDefinition module, ProfileReferences refs, FieldDefinition acc, FieldDefinition max, FieldDefinition lastPrint, FieldDefinition frameCount, FieldDefinition frameTicks, FieldDefinition frameMax, FieldDefinition heapLast, MethodDefinition scale)
+    private static void EmitPrint(MethodDefinition method, ModuleDefinition module, ProfileReferences refs, FieldDefinition acc, FieldDefinition max, FieldDefinition lastPrint, FieldDefinition frameCount, FieldDefinition frameTicks, FieldDefinition frameMax, FieldDefinition allocLast, MethodDefinition scale)
     {
         ILProcessor il = method.Body.GetILProcessor();
         TypeSystem ts = module.TypeSystem;
-        // Locals: line(0), tmp(1), freq(2), frames(3), heap(4), heapDelta(5).
+        // Locals: line(0), tmp(1), freq(2), frames(3), alloc(4), allocDelta(5).
         var line = new VariableDefinition(ts.String);
         var tmp = new VariableDefinition(ts.Int64);
         var freq = new VariableDefinition(ts.Int64);
         var frames = new VariableDefinition(ts.Int64);
-        var heap = new VariableDefinition(ts.Int64);
-        var heapDelta = new VariableDefinition(ts.Int64);
+        var alloc = new VariableDefinition(ts.Int64);
+        var allocDelta = new VariableDefinition(ts.Int64);
         method.Body.Variables.Add(line);
         method.Body.Variables.Add(tmp);
         method.Body.Variables.Add(freq);
         method.Body.Variables.Add(frames);
-        method.Body.Variables.Add(heap);
-        method.Body.Variables.Add(heapDelta);
+        method.Body.Variables.Add(alloc);
+        method.Body.Variables.Add(allocDelta);
 
         void AppendText(string text)
         {
@@ -1020,22 +1044,18 @@ internal sealed class FpsProfilePass : IOptInPatchPass
         il.Emit(OpCodes.Stloc, frames);
         il.Append(framesOk);
 
-        // long heap = GC.GetTotalMemory(false);
+        // long alloc = GC.GetTotalAllocatedBytes(false);
         il.Emit(OpCodes.Ldc_I4_0);
-        il.Emit(OpCodes.Call, refs.GcGetTotalMemory);
-        il.Emit(OpCodes.Stloc, heap);
+        il.Emit(OpCodes.Call, refs.GcGetTotalAllocatedBytes);
+        il.Emit(OpCodes.Stloc, alloc);
 
-        // long heapDelta = (heap - heapLast) / 1024L;
-        il.Emit(OpCodes.Ldloc, heap);
-        il.Emit(OpCodes.Ldsfld, heapLast);
+        // long allocDelta = (alloc - allocLast) / 1024L;
+        il.Emit(OpCodes.Ldloc, alloc);
+        il.Emit(OpCodes.Ldsfld, allocLast);
         il.Emit(OpCodes.Sub);
         il.Emit(OpCodes.Ldc_I8, 1024L);
         il.Emit(OpCodes.Div);
-        il.Emit(OpCodes.Stloc, heapDelta);
-
-        // heapLast = heap;
-        il.Emit(OpCodes.Ldloc, heap);
-        il.Emit(OpCodes.Stsfld, heapLast);
+        il.Emit(OpCodes.Stloc, allocDelta);
 
         // ---- average line ----
         // string line = "fps-profile: frames=";
@@ -1072,8 +1092,8 @@ internal sealed class FpsProfilePass : IOptInPatchPass
         AppendText("/");
         AppendGcCount(2);
 
-        AppendText(" heapDelta=");
-        il.Emit(OpCodes.Ldloc, heapDelta);
+        AppendText(" allocDelta=");
+        il.Emit(OpCodes.Ldloc, allocDelta);
         il.Emit(OpCodes.Stloc, tmp);
         AppendTmp();
         AppendText("kB");
@@ -1095,6 +1115,12 @@ internal sealed class FpsProfilePass : IOptInPatchPass
         // Console.WriteLine(line);
         il.Emit(OpCodes.Ldloc, line);
         il.Emit(OpCodes.Call, refs.ConsoleWriteLine);
+
+        // allocLast = GC.GetTotalAllocatedBytes(false); sampled after printing so this
+        // helper's own line-building strings are not counted in the next window's allocDelta.
+        il.Emit(OpCodes.Ldc_I4_0);
+        il.Emit(OpCodes.Call, refs.GcGetTotalAllocatedBytes);
+        il.Emit(OpCodes.Stsfld, allocLast);
 
         // Reset the window: acc[0..SlotCount-1] = 0; max[0..SlotCount-1] = 0; frameCount = 0; frameTicks = 0; frameMax = 0; lastPrint = now;
         for (int slot = 0; slot < SlotCount; slot++)

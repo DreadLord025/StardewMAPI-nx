@@ -16,8 +16,11 @@ int io_stdio_to_svc();
 
 int io_stdio_to_udp(const char* host, int port);
 
+// Redirects stdout/stderr to a log file. Output is batched in a RAM buffer and flushed by a
+// low-priority background thread every ~100 ms (or synchronously when the buffer is full).
 int io_stdio_to_file(const char* filename);
 
+// Stops the background log writer, flushes the buffered log data and closes the log file.
 void io_stdio_finish();
 
 void io_debugf(const char *fmt, ...);
