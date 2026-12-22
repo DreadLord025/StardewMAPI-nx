@@ -1,4 +1,4 @@
-﻿using System.Collections;
+using System.Collections;
 using System.Globalization;
 using System.IO.Compression;
 using System.Text;
@@ -265,7 +265,7 @@ public sealed class ZlibSavesPassTests
 
         (int listExit, string listOut, _) = RunCli("list");
         Assert.Equal(0, listExit);
-        Assert.Contains("Available game patch passes (17):", listOut, StringComparison.Ordinal);
+        Assert.Contains("Available game patch passes (18):", listOut, StringComparison.Ordinal);
         Assert.Contains(PassId, listOut, StringComparison.Ordinal);
 
         string reportPath = workspace.PathOf("reports/zlib.json");

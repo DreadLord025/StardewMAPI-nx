@@ -1,0 +1,147 @@
+diff --git a/MonoGame.Framework/Graphics/SpriteBatcher.cs b/MonoGame.Framework/Graphics/SpriteBatcher.cs
+index b1c0f4a..374ebda 100644
+--- a/MonoGame.Framework/Graphics/SpriteBatcher.cs
++++ b/MonoGame.Framework/Graphics/SpriteBatcher.cs
+@@ -258,29 +258,16 @@ namespace Microsoft.Xna.Framework.Graphics
+                     // ends up in Textures[0].
+                     _device.Textures[0] = texture;
+ 
+-                    _device.DrawUserIndexedPrimitives(
+-                        PrimitiveType.TriangleList,
+-                        _vertexArray,
+-                        0,
+-                        vertexCount,
+-                        _index,
+-                        0,
+-                        (vertexCount / 4) * 2,
+-                        VertexPositionColorTexture.VertexDeclaration);
++                    // StardewMAPI-nx hot-path perf: sprites use the device's shared static
++                    // quad index buffer (built once) instead of re-uploading the identical
++                    // index array through the dynamic index buffer on every flush.
++                    _device.DrawSpriteBatch(_vertexArray, vertexCount);
+                 }
+             }
+             else
+             {
+                 // If no custom effect is defined, then simply render.
+-                _device.DrawUserIndexedPrimitives(
+-                    PrimitiveType.TriangleList,
+-                    _vertexArray,
+-                    0,
+-                    vertexCount,
+-                    _index,
+-                    0,
+-                    (vertexCount / 4) * 2,
+-                    VertexPositionColorTexture.VertexDeclaration);
++                _device.DrawSpriteBatch(_vertexArray, vertexCount);
+             }
+         }
+ 	}
+diff --git a/MonoGame.Framework/Platform/Native/GraphicsDevice.Native.cs b/MonoGame.Framework/Platform/Native/GraphicsDevice.Native.cs
+index b8161c3..1da87ec 100644
+--- a/MonoGame.Framework/Platform/Native/GraphicsDevice.Native.cs
++++ b/MonoGame.Framework/Platform/Native/GraphicsDevice.Native.cs
+@@ -27,6 +27,10 @@ public partial class GraphicsDevice
+     private unsafe readonly MGG_Texture*[] _curRenderTargets = new MGG_Texture*[4];
+     private readonly int[] _currentRenderTargetArraySlices = new int[4];
+ 
++    // StardewMAPI-nx hot-path perf: shared 16-bit quad index buffer for SpriteBatch
++    // flushes (0,1,2, 1,3,2, ...), uploaded once per device.
++    private IndexBuffer _spriteIndexBuffer;
++
+     internal static int ShaderProfile
+     {
+         get; private set;
+@@ -282,6 +286,12 @@ public partial class GraphicsDevice
+             _userIndexBuffer32 = null;
+         }
+ 
++        if (_spriteIndexBuffer != null)
++        {
++            _spriteIndexBuffer.Dispose();
++            _spriteIndexBuffer = null;
++        }
++
+         DefaultTexture.Dispose();
+ 
+         if (Handle != null)
+@@ -577,6 +587,37 @@ public partial class GraphicsDevice
+         MGG.GraphicsDevice_Draw(Handle, primitiveType, vertexStart, vertexCount);
+     }
+ 
++    internal unsafe void DrawSpriteBatch(VertexPositionColorTexture[] vertexData, int vertexCount)
++    {
++        var startVertex = SetUserVertexBuffer(vertexData, 0, vertexCount, VertexPositionColorTexture.VertexDeclaration);
++
++        if (_spriteIndexBuffer == null)
++        {
++            // Same index pattern as SpriteBatcher._index: 6 indices per quad, up to
++            // SpriteBatcher.MaxBatchSize (short.MaxValue / 6) quads per flush.
++            const int maxQuads = short.MaxValue / 6;
++            var indices = new short[maxQuads * 6];
++            for (int i = 0; i < maxQuads; i++)
++            {
++                int v = i * 4;
++                indices[i * 6 + 0] = (short)(v + 0);
++                indices[i * 6 + 1] = (short)(v + 1);
++                indices[i * 6 + 2] = (short)(v + 2);
++                indices[i * 6 + 3] = (short)(v + 1);
++                indices[i * 6 + 4] = (short)(v + 3);
++                indices[i * 6 + 5] = (short)(v + 2);
++            }
++
++            _spriteIndexBuffer = new IndexBuffer(this, IndexElementSize.SixteenBits, indices.Length, BufferUsage.WriteOnly);
++            _spriteIndexBuffer.SetData(indices);
++        }
++
++        Indices = _spriteIndexBuffer;
++        ApplyState(true);
++
++        MGG.GraphicsDevice_DrawIndexed(Handle, PrimitiveType.TriangleList, (vertexCount / 4) * 2, 0, startVertex);
++    }
++
+     private unsafe void PlatformDrawUserIndexedPrimitives<T>(PrimitiveType primitiveType, T[] vertexData, int vertexOffset, int numVertices, short[] indexData, int indexOffset, int primitiveCount, VertexDeclaration vertexDeclaration) where T : struct
+     {
+         var indexCount = GetElementCountArray(primitiveType, primitiveCount);
+diff --git a/MonoGame.Framework/Graphics/Effect/SpriteEffect.cs b/MonoGame.Framework/Graphics/Effect/SpriteEffect.cs
+index 3fa2b59..5bb0554 100644
+--- a/MonoGame.Framework/Graphics/Effect/SpriteEffect.cs
++++ b/MonoGame.Framework/Graphics/Effect/SpriteEffect.cs
+@@ -16,6 +16,13 @@ namespace Microsoft.Xna.Framework.Graphics
+         private Viewport _lastViewport;
+         private Matrix _projection;
+ 
++        // StardewMAPI-nx hot-path perf: last matrix uploaded to _matrixParam. OnApply()
++        // runs on every SpriteBatch Begin/End (and every EffectPass.Apply); skipping the
++        // EffectParameter.SetValue when the matrix did not change avoids re-marking the
++        // constant buffer dirty (and re-uploading it) for no reason.
++        private Matrix _lastMatrix;
++        private bool _hasLastMatrix;
++
+         /// <summary>
+         /// Creates a new SpriteEffect.
+         /// </summary>
+@@ -80,9 +87,21 @@ namespace Microsoft.Xna.Framework.Graphics
+             }
+ 
+             if (TransformMatrix.HasValue)
+-                _matrixParam.SetValue(TransformMatrix.GetValueOrDefault() * _projection);
+-            else
++            {
++                Matrix matrix = TransformMatrix.GetValueOrDefault() * _projection;
++                if (!_hasLastMatrix || !matrix.Equals(_lastMatrix))
++                {
++                    _lastMatrix = matrix;
++                    _hasLastMatrix = true;
++                    _matrixParam.SetValue(matrix);
++                }
++            }
++            else if (!_hasLastMatrix || !_projection.Equals(_lastMatrix))
++            {
++                _lastMatrix = _projection;
++                _hasLastMatrix = true;
+                 _matrixParam.SetValue(_projection);
++            }
+         }
+     }
+ }

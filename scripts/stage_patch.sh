@@ -68,6 +68,15 @@
 #      save/load phase boundaries. Diagnostic builds only; recorded as
 #      saveTiming in patch.json.
 #
+#   2f. Optional diagnostic per-frame CPU profiling (--fps-profile): enables the
+#      GamePatcher fps-profile pass, which injects
+#      StardewMAPI.Nx.Diagnostics.FpsProfile.Begin/End(int) slot timers and a
+#      Frame() call that print one 'fps-profile: frames=.. avg=..us update=..us
+#      draw=..us ... gc=g0/g1/g2 heapDelta=..kB' line per second to stdout
+#      (launcher.log) from Game1.Update/Draw, DrawWorld, DrawLighting, HUD,
+#      weather and GameLocation draw/update. Diagnostic builds only; recorded as
+#      fpsProfile in patch.json.
+#
 #   3. StardewMAPI.Nx.Patcher.Cli (mod Harmony patcher, only when mod DLLs are
 #      staged under <prepare>/mods):
 #        apply --mod <mod.dll...> --target-dir <patch>/game/managed \
@@ -192,6 +201,13 @@ Options:
                         SaveGameInfo, file read, XML deserialize, load phases).
                         Diagnostic builds only; off by default; recorded as
                         saveTiming in patch.json.
+  --fps-profile         Enable the diagnostic GamePatcher fps-profile pass:
+                        adds StardewMAPI.Nx.Diagnostics.FpsProfile.Begin/End(int)
+                        slot timers and a Frame() call that print one
+                        'fps-profile: frames=.. avg=..us update=..us draw=..us
+                        world=..us ... gc=g0/g1/g2 heapDelta=..kB' line per
+                        second to stdout (launcher.log). Diagnostic builds only;
+                        off by default; recorded as fpsProfile in patch.json.
   --nativestubs-policy PATH
                         Optional stardewmapi-nx-native-stubs policy JSON
                         (default: $STARDEWMAPI_NX_NATIVESTUBS_POLICY, else
@@ -247,6 +263,7 @@ SAVE_SERIALIZATION=""
 SAVE_JSON_GENERATE=0
 SAVE_SERIALIZATION_OUT_DIR=""
 SAVE_TIMING=0
+FPS_PROFILE=0
 NATIVESTUBS_POLICY=""
 DOTNET_BIN="${DOTNET:-dotnet}"
 DRY_RUN=0
@@ -314,6 +331,8 @@ while [[ $# -gt 0 ]]; do
             SAVE_SERIALIZATION="${1#*=}"; shift ;;
         --save-timing)
             SAVE_TIMING=1; shift ;;
+        --fps-profile)
+            FPS_PROFILE=1; shift ;;
         --nativestubs-policy)
             [[ $# -ge 2 ]] || die "--nativestubs-policy requires a path"
             NATIVESTUBS_POLICY="$2"; shift 2 ;;
@@ -672,6 +691,9 @@ fi
 if (( SAVE_TIMING )); then
     gamepatcher_cmd+=(--save-timing)
 fi
+if (( FPS_PROFILE )); then
+    gamepatcher_cmd+=(--fps-profile)
+fi
 zlib_saves_mode="skipped"
 if (( ZLIB_SAVES )); then
     zlib_saves_mode="enabled"
@@ -683,6 +705,10 @@ fi
 save_timing_mode="skipped"
 if (( SAVE_TIMING )); then
     save_timing_mode="enabled"
+fi
+fps_profile_mode="skipped"
+if (( FPS_PROFILE )); then
+    fps_profile_mode="enabled"
 fi
 
 if (( ${#mod_dlls[@]} > 0 )); then
@@ -779,6 +805,9 @@ if (( DRY_RUN )); then
     fi
     if (( SAVE_TIMING )); then
         log "dry-run: would enable GamePatcher diagnostic save-timing pass (--save-timing)"
+    fi
+    if (( FPS_PROFILE )); then
+        log "dry-run: would enable GamePatcher diagnostic fps-profile pass (--fps-profile)"
     fi
     if [[ "$patch_mode" == "patcher-cli" ]]; then
         log "dry-run: would execute mod patcher on the game-patched managed set:"
@@ -1130,6 +1159,14 @@ log "Writing $SUMMARY_PATH"
     printf '    "mode": "%s",\n' "$save_timing_mode"
     if (( SAVE_TIMING )); then
         printf '    "pass": "save-timing"\n'
+    else
+        printf '    "pass": null\n'
+    fi
+    printf '  },\n'
+    printf '  "fpsProfile": {\n'
+    printf '    "mode": "%s",\n' "$fps_profile_mode"
+    if (( FPS_PROFILE )); then
+        printf '    "pass": "fps-profile"\n'
     else
         printf '    "pass": null\n'
     fi

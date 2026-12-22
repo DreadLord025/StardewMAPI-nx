@@ -89,4 +89,7 @@ public static class GamePatchCatalog
 
     /// <summary>Diagnostic: logs save/load phase timings (<c>save-timing: &lt;label&gt; t=&lt;ms&gt;ms</c>) to stdout (launcher log); opt-in.</summary>
     public const string SaveTimingId = "save-timing";
+
+    /// <summary>Diagnostic: logs per-frame CPU section timings + GC counts (<c>fps-profile: frames=.. avg=..us update=..us draw=..us ... gc=../../.. heapDelta=..kB</c>) to stdout (launcher log); opt-in.</summary>
+    public const string FpsProfileId = "fps-profile";
 }
