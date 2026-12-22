@@ -95,6 +95,19 @@ public static class SdPayloadBuilder
             }
         }
 
+        var userContentDirs = new List<string>();
+        foreach (var rawUserContent in options.UserContentDirs ?? [])
+        {
+            string? resolvedUserContent = ResolveFullPath(rawUserContent);
+            if (resolvedUserContent is null || !Directory.Exists(resolvedUserContent))
+            {
+                errors.Add($"User content directory not found: {resolvedUserContent ?? rawUserContent}");
+                continue;
+            }
+
+            userContentDirs.Add(resolvedUserContent);
+        }
+
         string? nroPath = null;
         if (!string.IsNullOrWhiteSpace(options.NativeNroPath))
         {
@@ -150,6 +163,15 @@ public static class SdPayloadBuilder
             {
                 errors.Add(
                     $"Output content directory '{contentDestination}' must not be inside the content source '{contentSource}'.");
+            }
+
+            foreach (var userContentDir in userContentDirs)
+            {
+                if (IsSameOrUnder(contentDestination, userContentDir) || IsSameOrUnder(userContentDir, contentDestination))
+                {
+                    errors.Add(
+                        $"User content directory '{userContentDir}' must not overlap the output content directory '{contentDestination}'.");
+                }
             }
         }
 
@@ -224,7 +246,8 @@ public static class SdPayloadBuilder
             contentSource,
             overlayDir,
             nroPath,
-            orderedManifests.Select(manifest => manifest.Id).ToArray());
+            orderedManifests.Select(manifest => manifest.Id).ToArray(),
+            userContentDirs);
 
         var plan = new BuildPlan
         {
@@ -284,17 +307,39 @@ public static class SdPayloadBuilder
         var entries = new List<PlannedEntry>();
 
         var contentFiles = EnumerateSourceFiles(contentRoot, cancellationToken);
-        long contentBytes = 0;
+        var contentEntries = new Dictionary<string, PlannedEntry>(StringComparer.FromComparison(PathComparison));
         foreach (var source in contentFiles)
         {
-            contentBytes += source.SizeBytes;
-            entries.Add(new PlannedEntry(
+            contentEntries[source.RelativePath] = new PlannedEntry(
                 $"{ContentRelativeDir}/{source.RelativePath}",
                 TargetPath(outputRoot, $"{ContentRelativeDir}/{source.RelativePath}"),
                 source.FullPath,
                 null,
-                source.SizeBytes));
+                source.SizeBytes);
         }
+
+        // User Content overlays are merged after the base Content tree; later directories win per relative path.
+        foreach (var userContentDir in userContentDirs)
+        {
+            foreach (var source in EnumerateSourceFiles(userContentDir, cancellationToken))
+            {
+                contentEntries[source.RelativePath] = new PlannedEntry(
+                    $"{ContentRelativeDir}/{source.RelativePath}",
+                    TargetPath(outputRoot, $"{ContentRelativeDir}/{source.RelativePath}"),
+                    source.FullPath,
+                    null,
+                    source.SizeBytes);
+            }
+        }
+
+        long contentBytes = 0;
+        foreach (var entry in contentEntries.Values.OrderBy(item => item.RelativePath, StringComparer.Ordinal))
+        {
+            entries.Add(entry);
+            contentBytes += entry.SizeBytes;
+        }
+
+        int contentFileCount = contentEntries.Count;
 
         var overlayFiles = overlayDir is null
             ? []
@@ -353,11 +398,12 @@ public static class SdPayloadBuilder
             contentRoot,
             overlayDir,
             nroPath,
-            contentFiles.Count,
+            contentFileCount,
             contentBytes,
             overlayFiles.Count,
             overlayBytes,
-            nroBytes);
+            nroBytes,
+            userContentDirs);
         var reportBytes = Encoding.UTF8.GetBytes(report);
         entries.Add(new PlannedEntry(
             BuildReportRelativePath,
@@ -420,7 +466,8 @@ public static class SdPayloadBuilder
         string? contentSource,
         string? overlayDir,
         string? nroPath,
-        IReadOnlyList<string> modIds)
+        IReadOnlyList<string> modIds,
+        IReadOnlyList<string> userContentDirs)
     {
         var writeStatus = failed
             ? BuildStageStatus.Skipped
@@ -438,6 +485,8 @@ public static class SdPayloadBuilder
         {
             validationInputs.Add(contentSource);
         }
+
+        validationInputs.AddRange(userContentDirs);
 
         if (overlayDir is not null)
         {
@@ -471,6 +520,7 @@ public static class SdPayloadBuilder
                 Outputs = contentSource is null ? [] : [ContentRelativeDir],
                 ScriptHint = "recursive-copy",
             },
+            ..BuildUserContentStage(userContentDirs, writeStatus),
             new BuildStage
             {
                 Id = "stage-overlay",
@@ -521,6 +571,23 @@ public static class SdPayloadBuilder
             },
         ];
     }
+
+    private static BuildStage[] BuildUserContentStage(IReadOnlyList<string> userContentDirs, BuildStageStatus status) =>
+        userContentDirs.Count == 0
+            ? []
+            :
+            [
+                new BuildStage
+                {
+                    Id = "stage-user-content",
+                    Name = "Stage user Content overlay",
+                    Description = "Overlay user-supplied Content directories (later directories win) onto switch/StardewMAPI-nx/Content.",
+                    Status = status,
+                    Inputs = userContentDirs.ToArray(),
+                    Outputs = [ContentRelativeDir],
+                    ScriptHint = "recursive-copy",
+                },
+            ];
 
     private static string[] BuildModRoots(
         IReadOnlyList<string>? optionModRoots,
@@ -673,7 +740,8 @@ public static class SdPayloadBuilder
         long contentBytes,
         int overlayFileCount,
         long overlayBytes,
-        long nroBytes)
+        long nroBytes,
+        IReadOnlyList<string> userContentDirs)
     {
         var sb = new StringBuilder();
         sb.Append("# StardewMAPI-nx SD Payload Build Report\n\n");
@@ -690,6 +758,12 @@ public static class SdPayloadBuilder
         sb.Append("- Plan hash: `").Append(metadata.PlanHash).Append("`\n");
         sb.Append("- Game path: `").Append(plan.Game.Path).Append("`\n");
         sb.Append("- Content source: `").Append(contentSource).Append("`\n");
+        if (userContentDirs.Count > 0)
+        {
+            sb.Append("- User Content overlays (merged last, later wins): ")
+                .Append(string.Join(", ", userContentDirs.Select(dir => $"`{dir}`"))).Append('\n');
+        }
+
         sb.Append("- Output directory: `").Append(plan.OutputDir).Append("`\n\n");
 
         sb.Append("## Payload layout\n\n");

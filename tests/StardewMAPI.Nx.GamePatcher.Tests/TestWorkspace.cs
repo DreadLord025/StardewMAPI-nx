@@ -25,6 +25,8 @@ internal sealed class TestWorkspace : IDisposable
 
     public static string ModContentImagesFixtureAssemblyPath => Path.Combine(AppContext.BaseDirectory, "StardewMAPI.Nx.ModContent.dll");
 
+    public static string GlyphDirectReadFixtureAssemblyPath => Path.Combine(AppContext.BaseDirectory, "FixtureGlyphDirectRead.dll");
+
     public static string LibraryAssemblyPath => typeof(GamePatcher).Assembly.Location;
 
     public string PathOf(string relativePath) => Path.Combine(Root, relativePath.Replace('/', Path.DirectorySeparatorChar));

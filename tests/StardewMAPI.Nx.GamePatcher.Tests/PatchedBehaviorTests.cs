@@ -211,6 +211,29 @@ public sealed class PatchedBehaviorTests
         Assert.Equal(260 + 576, GetRectangleField(rectangleType, glyph, "Y"));
         Assert.Equal(28, GetRectangleField(rectangleType, glyph, "Width"));
         Assert.Equal(28, GetRectangleField(rectangleType, glyph, "Height"));
+
+        // Logical B cell (band-0 x=569, e.g. LocalCoopJoinMenu cancel prompt) -> Switch band B cell (x=541).
+        object cancelCell = patched.InvokeStatic("StardewValley.Utility", "controllerMapSourceRect", CreateRectangle(rectangleType, 569, 260, 28, 28))!;
+        Assert.Equal(541, GetRectangleField(rectangleType, cancelCell, "X"));
+        Assert.Equal(260 + 576, GetRectangleField(rectangleType, cancelCell, "Y"));
+
+        // Logical A cell (x=541) -> Switch band A cell (x=569).
+        object confirmCell = patched.InvokeStatic("StardewValley.Utility", "controllerMapSourceRect", CreateRectangle(rectangleType, 541, 260, 28, 28))!;
+        Assert.Equal(569, GetRectangleField(rectangleType, confirmCell, "X"));
+        Assert.Equal(260 + 576, GetRectangleField(rectangleType, confirmCell, "Y"));
+
+        // 26 px glyph interiors (x=570 B, x=542 A) swap the same way.
+        object cancelInterior = patched.InvokeStatic("StardewValley.Utility", "controllerMapSourceRect", CreateRectangle(rectangleType, 570, 260, 26, 26))!;
+        Assert.Equal(542, GetRectangleField(rectangleType, cancelInterior, "X"));
+        object confirmInterior = patched.InvokeStatic("StardewValley.Utility", "controllerMapSourceRect", CreateRectangle(rectangleType, 542, 260, 26, 26))!;
+        Assert.Equal(570, GetRectangleField(rectangleType, confirmInterior, "X"));
+
+        // Non-glyph rects keep X even when their X happens to equal a glyph coordinate; only Y shifts.
+        object panel = patched.InvokeStatic("StardewValley.Utility", "controllerMapSourceRect", CreateRectangle(rectangleType, 542, 0, 160, 96))!;
+        Assert.Equal(542, GetRectangleField(rectangleType, panel, "X"));
+        Assert.Equal(576, GetRectangleField(rectangleType, panel, "Y"));
+        object wideRow = patched.InvokeStatic("StardewValley.Utility", "controllerMapSourceRect", CreateRectangle(rectangleType, 569, 260, 168, 28))!;
+        Assert.Equal(569, GetRectangleField(rectangleType, wideRow, "X"));
     }
 
     [Fact]

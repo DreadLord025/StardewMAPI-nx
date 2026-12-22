@@ -80,7 +80,7 @@ public sealed class CatalogAndJsonTests
         Assert.All(roundTripped.Passes, pass => Assert.NotEmpty(pass.Changes));
         Assert.Null(roundTripped.Output);
         Assert.Equal(3, TestAssert.Pass(roundTripped, "disable-local-multiplayer-init").Changes.Count);
-        Assert.Contains("576", TestAssert.Pass(roundTripped, "switch-controller-glyphs").Changes[0].After);
+        Assert.StartsWith("66 instr:", TestAssert.Pass(roundTripped, "switch-controller-glyphs").Changes[0].After, StringComparison.Ordinal);
         Assert.Equal(7, TestAssert.Pass(roundTripped, "disable-lz4-compression").Changes.Count);
     }
 

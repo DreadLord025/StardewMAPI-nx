@@ -625,6 +625,11 @@ internal static class BuildOrchestrator
             packageArgs.AddRange(["--mods-dir", Path.Combine(layout.PrepareDir, "mods")]);
         }
 
+        foreach (var userContentDir in options.UserContentDirs)
+        {
+            packageArgs.AddRange(["--user-content", Path.GetFullPath(userContentDir)]);
+        }
+
         if (inputsDir is not null && validate && !Directory.Exists(inputsDir))
         {
             AddError("INPUTS_DIR_NOT_FOUND", $"Link inputs directory not found: {inputsDir}", 1);

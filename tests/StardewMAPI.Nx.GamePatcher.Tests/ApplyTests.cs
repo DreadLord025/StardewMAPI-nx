@@ -71,7 +71,7 @@ public sealed class ApplyTests
             TestAssert.ReadMethodBody(outputPath, "StardewValley.DesktopClipboard", "SetText", 1).ToArray());
 
         IReadOnlyList<string> glyphBody = TestAssert.ReadMethodBody(outputPath, "StardewValley.Utility", "controllerMapSourceRect", 1);
-        Assert.Equal(12, glyphBody.Count);
+        Assert.Equal(66, glyphBody.Count);
         Assert.Contains(glyphBody, line => line == "ldc.i4 576");
         Assert.Contains(glyphBody, line => line == "add");
         Assert.Contains(glyphBody, line => line.Contains("Rectangle::.ctor", StringComparison.Ordinal));
@@ -109,7 +109,7 @@ public sealed class ApplyTests
         Assert.Equal(GamePatchStatus.Applied, pass.Status);
 
         string outputPath = report.Output!.AssemblyPath;
-        Assert.Equal(12, TestAssert.ReadMethodBody(outputPath, "StardewValley.Utility", "controllerMapSourceRect", 1).Count);
+        Assert.Equal(66, TestAssert.ReadMethodBody(outputPath, "StardewValley.Utility", "controllerMapSourceRect", 1).Count);
         Assert.False(TestAssert.IsRetOnly(TestAssert.ReadMethodBody(outputPath, "StardewValley.KeyboardInput", "Initialize", 1)));
         Assert.Contains(TestAssert.ReadMethodBody(outputPath, "StardewValley.KeyboardInput", "Initialize", 1),
             line => line.Contains("GetFunctionPointerForDelegate", StringComparison.Ordinal));

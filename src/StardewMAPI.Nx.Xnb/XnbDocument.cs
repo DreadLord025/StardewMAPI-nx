@@ -133,23 +133,35 @@ public sealed record XnbDocument
         }
 
         XnbHeader header = headerResult.Value;
+        Result<byte[]> payloadResult = DecompressPayload(fileBytes, header);
+        if (payloadResult.IsFailure)
+        {
+            return Result<XnbDocument>.Fail(payloadResult.Error!);
+        }
+
+        return ParsePayload(payloadResult.Value, header);
+    }
+
+    /// <summary>Decompresses the payload of an XNB file whose header has already been parsed.</summary>
+    internal static Result<byte[]> DecompressPayload(byte[] fileBytes, XnbHeader header)
+    {
         if (header.DeclaredSize < (uint)header.HeaderSize)
         {
-            return Result<XnbDocument>.Fail($"Declared XNB size {header.DeclaredSize} is smaller than its {header.HeaderSize}-byte header.");
+            return Result<byte[]>.Fail($"Declared XNB size {header.DeclaredSize} is smaller than its {header.HeaderSize}-byte header.");
         }
 
         if (header.DeclaredSize > fileBytes.Length)
         {
-            return Result<XnbDocument>.Fail($"Declared XNB size {header.DeclaredSize} exceeds the file length {fileBytes.Length}.");
+            return Result<byte[]>.Fail($"Declared XNB size {header.DeclaredSize} exceeds the file length {fileBytes.Length}.");
         }
 
         if (header.DecompressedSize > MaxDecompressedSize)
         {
-            return Result<XnbDocument>.Fail($"Declared decompressed size {header.DecompressedSize} exceeds the {MaxDecompressedSize}-byte audit limit.");
+            return Result<byte[]>.Fail($"Declared decompressed size {header.DecompressedSize} exceeds the {MaxDecompressedSize}-byte audit limit.");
         }
 
         int compressedPayloadSize = (int)header.DeclaredSize - header.HeaderSize;
-        Result<byte[]> payloadResult = header.Compression switch
+        return header.Compression switch
         {
             XnbCompression.None => Result<byte[]>.Ok(fileBytes[header.HeaderSize..(int)header.DeclaredSize]),
             XnbCompression.Lzx => XnbPayloadDecompressor.DecompressLzx(
@@ -164,13 +176,6 @@ public sealed record XnbDocument
                 (int)header.DecompressedSize),
             _ => Result<byte[]>.Fail($"Unsupported XNB compression flags 0x{header.Flags:X2}."),
         };
-
-        if (payloadResult.IsFailure)
-        {
-            return Result<XnbDocument>.Fail(payloadResult.Error!);
-        }
-
-        return ParsePayload(payloadResult.Value, header);
     }
 
     private static Result<XnbDocument> ParsePayload(byte[] payload, XnbHeader header)
