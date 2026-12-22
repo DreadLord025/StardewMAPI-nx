@@ -145,9 +145,9 @@ choice stays 1920x1080. In windowed mode `ClientBounds` stays the logical 1920x1
 `isSwapchain` is set before destroying the swapchain textures (the flag is still valid at that
 point), so `MGG_GraphicsDevice_SetViewport`'s `MGVK_GetSwapchainOutputScale` sees `nullptr` instead
 of a freed texture between the `OUT_OF_DATE` recreate and the next `PlatformApplyDefaultRenderTarget`.
-`MGG_GraphicsDevice_SetViewport` logs the scaling state on transitions (`scale=0.6667` when
-handheld 720p output, `scale=1.0000` when back to 1080p / logical output); initial unscaled
-viewports (e.g. `mg-smoke2`) do not log. The `OUT_OF_DATE` recreate logs
+`MGG_GraphicsDevice_SetViewport` logs the output scaling state once when the swapchain backbuffer scale changes (`scale=0.6667` when
+handheld 720p output, `scale=1.0000` when back to 1080p / logical output); offscreen render-target viewports
+always use 1.0 and alternate with the backbuffer every frame, so they never drive the log (per-frame `fflush` logging stalled the SD write and cost ~8 ms/frame on hardware); initial unscaled viewports (e.g. `mg-smoke2`) do not log. The `OUT_OF_DATE` recreate logs
 `mg-display: native swapchain out-of-date logical=... output_req=...`.
 
 **Untouched behavior.** `AllowUserResizing` stays false on Switch, `ClientResize` still ignores SDL

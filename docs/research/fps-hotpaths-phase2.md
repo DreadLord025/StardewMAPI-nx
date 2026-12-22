@@ -250,7 +250,7 @@ unchanged (10 main-assembly passes). What changed against phase 1:
   | 18 | `obj.upd` | **call-site wrapper** ×2: `StardewValley.Object::updateWhenCurrentLocation(GameTime)` in `GameLocation.UpdateWhenCurrentLocation` |
   | 19 | `tf.upd` | **call-site wrapper** ×2: `StardewValley.TerrainFeatures.TerrainFeature::tickUpdate(GameTime)` (returns `bool`) in `GameLocation.UpdateWhenCurrentLocation` |
 
-* **Call-site wrappers.** For each call-site target a private static wrapper
+* **Call-site wrappers.** For each call-site target a **public** static wrapper (public because Mono's AOT runtime enforces access checks: a private wrapper failed with `MethodAccessException: FpsProfile.Wrap_15 is inaccessible from Game1.DrawWorld` on hardware; fixed 2026-12-22)
   `FpsProfile.Wrap_<slot>(<receiving type> target, <original params…>) → <original return type>` is added to
   the helper type: `Begin(slot); callvirt <original>; End(slot); return result` (the original result is kept
   in a local for the `bool` `tickUpdate`). Every matching call instruction in the host method is rewritten

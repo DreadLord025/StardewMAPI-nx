@@ -566,7 +566,9 @@ internal sealed class FpsProfilePass : IOptInPatchPass
     private static MethodDefinition AddCallSiteWrapper(ModuleDefinition module, TypeDefinition helper, MethodDefinition begin, MethodDefinition end, CallSiteTarget target, MethodReference callee, OpCode siteOpCode)
     {
         string name = "Wrap_" + target.SlotId;
-        var wrapper = new MethodDefinition(name, MethodAttributes.Private | MethodAttributes.Static | MethodAttributes.HideBySig, callee.ReturnType);
+        // Public: the wrapper is called from game methods (e.g. Game1.DrawWorld) and Mono's AOT runtime
+        // enforces access checks at run time, so a private wrapper fails with MethodAccessException.
+        var wrapper = new MethodDefinition(name, MethodAttributes.Public | MethodAttributes.Static | MethodAttributes.HideBySig, callee.ReturnType);
         wrapper.Body = new MethodBody(wrapper) { InitLocals = true, MaxStackSize = 16 };
 
         // A callvirt/call instruction on an instance method consumes the instance first: the wrapper takes it as arg 0.

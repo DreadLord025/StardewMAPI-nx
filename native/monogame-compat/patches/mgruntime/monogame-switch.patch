@@ -273,7 +273,7 @@
  void MGG_GraphicsDevice_SetViewport(MGG_GraphicsDevice* device, mgint x, mgint y, mgint width, mgint height, mgfloat minDepth, mgfloat maxDepth)
  {
  	assert(device != nullptr);
-@@ -2795,7 +2947,33 @@
+@@ -2795,7 +2947,34 @@
  	auto& frame = device->frames[device->frameIndex];
  	assert(frame.is_recording);
  
@@ -286,9 +286,10 @@
 +
 +	// Log the output scaling state when it changes: 0.6667 when the 1920x1080
 +	// logical backbuffer is presented through a 1280x720 swapchain (handheld),
-+	// 1.0000 when the physical output matches the logical size (docked / Full HD).
-+	const bool wasScaled = device->loggedViewportScaleX != 1.0f || device->loggedViewportScaleY != 1.0f;
-+	if (scaled || wasScaled)
++	// 1.0000 when the physical output matches the logical size (docked / Full HD). Offscreen
++	// render targets always use 1.0 and alternate every frame, so only the swapchain backbuffer logs.
++	const bool isBackbuffer = device->targets.targets[0] != nullptr && device->targets.targets[0]->isSwapchain;
++	if (isBackbuffer)
 +	{
 +		if (device->loggedViewportScaleX != scaleX || device->loggedViewportScaleY != scaleY ||
 +			device->loggedViewportWidth != (uint32_t)width || device->loggedViewportHeight != (uint32_t)height)

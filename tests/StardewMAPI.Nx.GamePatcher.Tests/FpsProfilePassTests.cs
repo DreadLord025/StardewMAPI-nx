@@ -127,7 +127,9 @@ public sealed class FpsProfilePassTests
         Assert.Equal("System.Int64[]", maxField.FieldType.FullName);
         for (int slot = 15; slot <= 19; slot++)
         {
-            Assert.NotNull(helper.Methods.SingleOrDefault(m => m.Name == "Wrap_" + slot));
+            MethodDefinition wrapper = helper.Methods.SingleOrDefault(m => m.Name == "Wrap_" + slot) ?? throw new InvalidOperationException($"Wrap_{slot} missing");
+            Assert.True(wrapper.IsPublic, $"Wrap_{slot} must be public: game call sites are in another type and Mono enforces access (MethodAccessException on hardware with a private wrapper)");
+            Assert.True(wrapper.IsStatic, $"Wrap_{slot} must be static");
         }
 
         var methodsByDisplayName = output.GetTypes()
