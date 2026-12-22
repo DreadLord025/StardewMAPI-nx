@@ -533,12 +533,24 @@ internal static class MethodInjector
         {
             PatchInjectionPlan plan = prefixPlans[i];
             Instruction next = body.Instructions[0];
-            List<Instruction> block = rewritesReturns
-                ? BuildPrefixBlockForFinalizer(plan, next, postfixPlans, resultLocal, stateLocal, targetModule, method, afterTry)
-                : BuildPrefixBlock(plan, next, resultLocal, stateLocal, null, targetModule, method);
-            if (rewritesReturns && plan.PrefixReturnsBool && postfixPlans.Count > 0)
+            List<Instruction> block;
+            if (hasFinalizers)
             {
-                returnPoints++;
+                // Skip path runs postfixes and leaves for the finalizer wrapper.
+                block = BuildPrefixBlockForFinalizer(plan, next, postfixPlans, resultLocal, stateLocal, targetModule, method, afterTry);
+                if (plan.PrefixReturnsBool && postfixPlans.Count > 0)
+                {
+                    returnPoints++;
+                }
+            }
+            else if (postfixPlans.Count > 0)
+            {
+                // Skip path leaves for the shared epilogue, which runs postfixes once and returns.
+                block = BuildPrefixBlockForEpilogue(plan, next, resultLocal, stateLocal, targetModule, method, afterTry);
+            }
+            else
+            {
+                block = BuildPrefixBlock(plan, next, resultLocal, stateLocal, null, targetModule, method);
             }
 
             InsertBefore(body, next, block);
@@ -635,6 +647,38 @@ internal static class MethodInjector
         return returnPoints;
     }
 
+    /// <summary>
+    /// Prefix block for the EH-aware epilogue path (no finalizers): a false bool prefix leaves for the
+    /// shared epilogue without running postfixes, because the epilogue runs them exactly once for both
+    /// the normal and the skipped path.
+    /// </summary>
+    private static List<Instruction> BuildPrefixBlockForEpilogue(
+        PatchInjectionPlan plan,
+        Instruction nextInstruction,
+        VariableDefinition? resultLocal,
+        VariableDefinition? stateLocal,
+        ModuleDefinition targetModule,
+        MethodDefinition targetMethod,
+        Instruction afterTry)
+    {
+        var block = new List<Instruction>();
+        foreach (var binding in plan.Bindings)
+        {
+            EmitLoad(block, binding, targetMethod, targetModule, resultLocal, stateLocal, null);
+        }
+
+        var patchReference = targetModule.ImportReference(plan.Resolved.ScannedPatch.Method);
+        block.Add(Instruction.Create(OpCodes.Call, patchReference));
+
+        if (plan.PrefixReturnsBool)
+        {
+            block.Add(Instruction.Create(OpCodes.Brtrue, nextInstruction));
+            block.Add(Instruction.Create(OpCodes.Leave, afterTry));
+        }
+
+        return block;
+    }
+
     private static void AppendPostfixCalls(
         ICollection<Instruction> block,
         IReadOnlyList<PatchInjectionPlan> postfixPlans,
@@ -678,6 +722,11 @@ internal static class MethodInjector
             indexOf[body.Instructions[i]] = i;
         }
 
+        if (!indexOf.TryGetValue(oldFirst, out int firstOriginalIndex))
+        {
+            return;
+        }
+
         bool IsProtected(Instruction instruction) =>
             indexOf.TryGetValue(instruction, out int index) &&
             body.ExceptionHandlers.Any(handler =>
@@ -687,6 +736,13 @@ internal static class MethodInjector
 
         foreach (Instruction instruction in body.Instructions)
         {
+            // Prefix blocks were inserted before the old first instruction and keep branching to it
+            // (jump to the original body); only branches in the original code are redirected.
+            if (!indexOf.TryGetValue(instruction, out int instructionIndex) || instructionIndex < firstOriginalIndex)
+            {
+                continue;
+            }
+
             bool isLeave = instruction.OpCode.Code is Code.Leave or Code.Leave_S;
             if (instruction.Operand is Instruction target && ReferenceEquals(target, oldFirst))
             {

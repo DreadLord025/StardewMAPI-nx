@@ -22,10 +22,24 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\StardewMAPI.Nx.Patcher\StardewMAPI.Nx.Patcher.csproj" />
     <ProjectReference Include="..\..\src\StardewMAPI.Nx.Patcher\Cli\StardewMAPI.Nx.Patcher.Cli.csproj" />
+    <!-- Builds the offline transpiler worker (net8.0 + Lib.Harmony 2.3.3) and copies it next to the
+         tests (StardewMAPI.Nx.TranspilerHost.dll + 0Harmony.dll), which is also where the Patcher looks
+         for it by default. -->
+    <ProjectReference Include="..\..\src\StardewMAPI.Nx.TranspilerHost\StardewMAPI.Nx.TranspilerHost.csproj" />
     <ProjectReference Include="Fixtures\FixtureTarget\FixtureTarget.csproj" />
     <ProjectReference Include="Fixtures\FixtureMod\FixtureMod.csproj" />
     <ProjectReference Include="Fixtures\PlanContractTarget\PlanContractTarget.csproj" />
     <ProjectReference Include="Fixtures\PlanContractMod\PlanContractMod.csproj" />
+    <ProjectReference Include="Fixtures\FixtureTargetTranspiler\FixtureTargetTranspiler.csproj" />
+    <ProjectReference Include="Fixtures\FixtureModTranspiler\FixtureModTranspiler.csproj" />
+    <ProjectReference Include="Fixtures\FixtureEhTarget\FixtureEhTarget.csproj" />
+    <ProjectReference Include="Fixtures\FixtureEhMod\FixtureEhMod.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The net8.0 transpiler fixture target is copied explicitly: it is loaded both by the net8 worker
+         (via the test output directory) and by the importer tests. -->
+    <None Include="Fixtures\FixtureTargetTranspiler\bin\$(Configuration)\net8.0\FixtureTargetTranspiler.dll" Link="FixtureTargetTranspiler.dll" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <!-- Compile the real no-JIT SMAPI plan registry from the submodule so the tests load the

@@ -251,8 +251,8 @@ internal sealed class IlSerializer
 
     private TranspilerOperand MethodOperand(MethodBase method)
     {
-        string display = $"{method.DeclaringType?.Name}.{method.Name}";
-        if (method.Module.Assembly.IsDynamic)
+        string display = $"{method.DeclaringType?.Name ?? "<dynamic>"}.{method.Name}";
+        if (method is DynamicMethod || method.DeclaringType is null || method.Module.Assembly.IsDynamic)
         {
             throw new TranspilerHostException(
                 "serialize",
