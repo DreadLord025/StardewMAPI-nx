@@ -41,6 +41,7 @@ public static class GamePatcher
         new CompressSavesZlibPass(),
         new JsonSavesPass(),
         new SaveTimingPass(),
+        new FpsProfilePass(),
     ];
 
     private static readonly TargetAssemblySlot[] TargetSlots = BuildTargetSlots();
@@ -680,6 +681,7 @@ public static class GamePatcher
         GamePatchCatalog.CompressSavesZlibId => options.ZlibSaves,
         GamePatchCatalog.JsonSavesId => options.JsonSaves,
         GamePatchCatalog.SaveTimingId => options.SaveTiming,
+        GamePatchCatalog.FpsProfileId => options.FpsProfile,
         _ => false,
     };
 

@@ -175,6 +175,7 @@ public static class CliApplication
         bool zlibSaves = false;
         bool jsonSaves = false;
         bool saveTiming = false;
+        bool fpsProfile = false;
 
         for (int i = 0; i < args.Length; i++)
         {
@@ -305,6 +306,10 @@ public static class CliApplication
             {
                 saveTiming = true;
             }
+            else if (arg == "--fps-profile")
+            {
+                fpsProfile = true;
+            }
             else if (arg.StartsWith("--pass=", StringComparison.Ordinal))
             {
                 string value = arg["--pass=".Length..];
@@ -386,6 +391,13 @@ public static class CliApplication
             passIds.Add(GamePatchCatalog.SaveTimingId);
         }
 
+        if (fpsProfile && passIds.Count > 0 && !passIds.Contains(GamePatchCatalog.FpsProfileId, StringComparer.OrdinalIgnoreCase))
+        {
+            // --fps-profile adds the diagnostic fps-profile pass on top of an explicit --pass list; with no --pass
+            // it joins the default pass set through FpsProfile.
+            passIds.Add(GamePatchCatalog.FpsProfileId);
+        }
+
         var options = new GamePatcherApplyOptions
         {
             PassIds = passIds.Count == 0 ? null : passIds,
@@ -396,6 +408,7 @@ public static class CliApplication
             ZlibSaves = zlibSaves,
             JsonSaves = jsonSaves,
             SaveTiming = saveTiming,
+            FpsProfile = fpsProfile,
         };
         if (Directory.Exists(gameDir))
         {
@@ -729,7 +742,7 @@ public static class CliApplication
         writer.WriteLine("Usage:");
         writer.WriteLine("  StardewMAPI.Nx.GamePatcher.Cli list");
         writer.WriteLine("  StardewMAPI.Nx.GamePatcher.Cli scan <gameDir|assembly.dll> [--json <out.json>]");
-        writer.WriteLine("  StardewMAPI.Nx.GamePatcher.Cli apply --game-dir <dir|dll> --output-dir <dir> [--pass <id>...] [--zlib-saves|--json-saves] [--save-timing] [--content-readers <ContentReaders.dll>] [--content-root [<root>]] [--mod-content-images <StardewMAPI.Nx.ModContent.dll>] [--reference-dir <dir>...] [--json <report.json>]");
+        writer.WriteLine("  StardewMAPI.Nx.GamePatcher.Cli apply --game-dir <dir|dll> --output-dir <dir> [--pass <id>...] [--zlib-saves|--json-saves] [--save-timing] [--fps-profile] [--content-readers <ContentReaders.dll>] [--content-root [<root>]] [--mod-content-images <StardewMAPI.Nx.ModContent.dll>] [--reference-dir <dir>...] [--json <report.json>]");
         writer.WriteLine("  StardewMAPI.Nx.GamePatcher.Cli patch-bcl --input <System.Private.Xml.dll> --output <System.Private.Xml.dll>");
         writer.WriteLine();
         writer.WriteLine("Commands:");
@@ -763,6 +776,13 @@ public static class CliApplication
         writer.WriteLine("          passes; with --pass it is added to that list): adds StardewMAPI.Nx.Diagnostics.SaveTiming.Mark(string)");
         writer.WriteLine("          calls that print 'save-timing: <label> t=<ms>ms' to stdout (launcher.log) at the save/load phase");
         writer.WriteLine("          boundaries. Diagnostic builds only; never enabled by default.");
+        writer.WriteLine("          --fps-profile enables the opt-in diagnostic fps-profile pass (selected in addition to the default");
+        writer.WriteLine("          passes; with --pass it is added to that list): adds StardewMAPI.Nx.Diagnostics.FpsProfile.Begin/End(int)");
+        writer.WriteLine("          slot timers and a Frame() call that print one 'fps-profile: frames=.. avg=..us update=..us draw=..us");
+        writer.WriteLine("          world=..us lighting=..us lightmap=..us weather=..us hud=..us upd.loc=..us loc.draw=..us loc.water=..us");
+        writer.WriteLine("          loc.floor=..us loc.above=..us loc.front=..us loc.upd=..us loc.upd2=..us gc=g0/g1/g2 heapDelta=..kB' line");
+        writer.WriteLine("          per second to stdout (launcher.log). Pair with the native mgruntime profiler (MGRUNTIME_PROFILE=1 ->");
+        writer.WriteLine("          'mg-profile:' lines) for draw-call / state-change / Vulkan CPU numbers. Diagnostic builds only.");
         writer.WriteLine("          --reference-dir <dir> adds a Cecil assembly-resolver search directory (repeatable) for metadata");
         writer.WriteLine("          constants whose types live in assemblies not next to the input (e.g. MonoGame.Framework.dll when");
         writer.WriteLine("          patching StardewModdingAPI.dll outside the game directory).");

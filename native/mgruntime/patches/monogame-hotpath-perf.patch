@@ -1,0 +1,863 @@
+diff --git a/native/monogame/vulkan/MGG_Vulkan.cpp b/native/monogame/vulkan/MGG_Vulkan.cpp
+index d66144a..b2b6749 100644
+--- a/native/monogame/vulkan/MGG_Vulkan.cpp
++++ b/native/monogame/vulkan/MGG_Vulkan.cpp
+@@ -14,6 +14,7 @@
+ #include "SkinnedEffect.vk.mgfxo.h"
+ #include "SpriteEffect.vk.mgfxo.h"
+ #include "mg_effect.h"
++#include "MGG_Profile.h"
+ 
+ #define VULKAN_HPP_DISPATCH_LOADER_DYNAMIC 1
+ #define VULKAN_HPP_NO_EXCEPTIONS
+@@ -396,6 +397,30 @@ struct MGG_GraphicsDevice
+ 	std::vector<MGG_Texture*> all_textures;
+ 
+ 	std::vector<MGG_OcclusionQuery*> deferredOcclusionQueries;
++
++	// StardewMAPI-nx (hot-path perf): CPU-side bookkeeping that removes redundant
++	// per-draw Vulkan state changes and batches the mapped-buffer cache flushes.
++	struct MGVK_PendingFlush
++	{
++		VmaAllocation allocation;
++		VkDeviceSize offset;
++		VkDeviceSize size;
++	};
++	std::vector<MGVK_PendingFlush> pendingFlushes;
++
++	// Descriptor sets + dynamic offsets bound in the command buffer being recorded
++	// (reset whenever a new command buffer starts or the pipeline layout changes).
++	VkDescriptorSet boundDescriptorSets[2] = { VK_NULL_HANDLE, VK_NULL_HANDLE };
++	uint32_t boundDynamicOffsets[2] = { 0, 0 };
++	int boundDescriptorSetOffset = -1;
++	int boundDescriptorSetCount = 0;
++
++	// True when the index buffer still has to be (re)bound in the current command buffer.
++	bool indexBufferDirty = true;
++
++	// Incremented whenever a stage's constant data changes (or the pipeline changes) so that a
++	// cached descriptor set's uniform offset is only reused while it still holds the current data.
++	uint32_t uniformGeneration[2] = { 0, 0 };
+ };
+ 
+ struct MGG_Texture
+@@ -448,6 +473,12 @@ struct MGVK_DescriptorInfo
+ {
+ 	FrameCounter frame;
+ 	VkDescriptorSet set;
++	// Frame-uniform-buffer offset of the uniform data this cached set was last
++	// uploaded with in `frame` (StardewMAPI-nx hot-path perf: reused when the
++	// uniform data did not change again in the same frame) and the stage's
++	// uniform generation that data belongs to.
++	uint32_t uniformOffset;
++	uint32_t uniformGeneration;
+ };
+ 
+ 
+@@ -557,6 +588,7 @@ static void MGVK_CmdTransitionImageLayout(
+ 	uint32_t baseArrayLayer = 0,
+ 	uint32_t layerCount = 1);
+ static void MGVK_FlushCommands(MGG_GraphicsDevice* device, MGVK_Frame& frame);
++static void MGVK_FlushPendingBufferWrites(MGG_GraphicsDevice* device);
+ static void MGVK_PrepareFrame(MGG_GraphicsDevice* device);
+ static void MGVK_CleanupPendingTransfers(MGG_GraphicsDevice* device);
+ static void MGVK_WaitPendingTransfers(MGG_GraphicsDevice* device, MGG_Texture* texture);
+@@ -1339,6 +1371,7 @@ static void MGVK_FlushCommands(MGG_GraphicsDevice* device, MGVK_Frame& frame)
+ 	submitInfo.pCommandBuffers = &frame.commandBuffer;
+ 	{
+ 		std::lock_guard lock(device->queueMutex);
++		MGVK_FlushPendingBufferWrites(device);
+ 		vkQueueSubmit(device->queue, 1, &submitInfo, renderFence);
+ 	}
+ 	vkWaitForFences(device->device, 1, &renderFence, VK_TRUE, UINT64_MAX);
+@@ -2467,7 +2500,13 @@ void MGVK_TryAcquireSwap(MGG_GraphicsDevice* device, MGVK_Frame& frame)
+ 	// Block and wait for the frame to be done rendering.
+ 	if (frame.is_rendering)
+ 	{
++#ifdef MGRUNTIME_PROFILE
++		unsigned long long profWaitStart = MGP_PROF_NOW();
++#endif
+ 		res = vkWaitForFences(device->device, 1, &frame.completedFence, VK_TRUE, UINT64_MAX);
++#ifdef MGRUNTIME_PROFILE
++		MGG_Profile_AddWaitFence(MGP_PROF_NOW() - profWaitStart);
++#endif
+ 		VK_CHECK_RESULT(res);
+ 		frame.is_rendering = false;
+ 	}
+@@ -2510,6 +2549,17 @@ void MGVK_PrepareFrame(MGG_GraphicsDevice* device)
+ 
+ 	MGVK_BeginCommandBuffer(frame.commandBuffer);
+ 
++	// StardewMAPI-nx (hot-path perf): a freshly recorded command buffer has no
++	// bindings, so the per-command-buffer binding caches start over.
++	device->boundDescriptorSetOffset = -1;
++	device->boundDescriptorSetCount = 0;
++	device->boundDescriptorSets[0] = VK_NULL_HANDLE;
++	device->boundDescriptorSets[1] = VK_NULL_HANDLE;
++	device->boundDynamicOffsets[0] = 0;
++	device->boundDynamicOffsets[1] = 0;
++	device->indexBufferDirty = true;
++	device->vertexBuffersDirty = 0xFFFFFFFF;
++
+ 	//device->dynamicOffsets[0] = 0;
+ 	//device->dynamicOffsets[1] = 0;
+ 
+@@ -2532,6 +2582,8 @@ void MGG_GraphicsDevice_Clear(MGG_GraphicsDevice* device, MGClearOptions options
+ 	if ((mgint)options == 0)
+ 		return;
+ 
++	MGP_PROF_ADD(MGP_CTR_CLEARS, 1);
++
+ 	auto& frame = device->frames[device->frameIndex];
+ 	assert(frame.is_recording);
+ 
+@@ -2854,9 +2906,22 @@ void MGG_GraphicsDevice_Present(MGG_GraphicsDevice* device, mgint currentFrame,
+ 	{
+ 		std::lock_guard lock(device->queueMutex);
+ 
++#ifdef MGRUNTIME_PROFILE
++		unsigned long long profT0 = MGP_PROF_NOW();
++#endif
+ 		res = vkEndCommandBuffer(frame.commandBuffer);
+ 		VK_CHECK_RESULT(res);
+ 		frame.is_recording = false;
++#ifdef MGRUNTIME_PROFILE
++		unsigned long long profT1 = MGP_PROF_NOW();
++#endif
++
++		// StardewMAPI-nx (hot-path perf): make all mapped-buffer writes of this
++		// frame visible to the GPU in one batch right before the submit.
++		MGVK_FlushPendingBufferWrites(device);
++#ifdef MGRUNTIME_PROFILE
++		unsigned long long profT2 = MGP_PROF_NOW();
++#endif
+ 
+ 		VkSemaphore waits[] = { frame.imageAcquiredSemaphore };
+ 		VkPipelineStageFlags waitFlags[] = { VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT };
+@@ -2871,6 +2936,9 @@ void MGG_GraphicsDevice_Present(MGG_GraphicsDevice* device, mgint currentFrame,
+ 		submitInfo.signalSemaphoreCount = 1;
+ 		submitInfo.pSignalSemaphores = &swap.renderCompleteSemaphore;
+ 		res = vkQueueSubmit(device->queue, 1, &submitInfo, frame.completedFence);
++#ifdef MGRUNTIME_PROFILE
++		unsigned long long profT3 = MGP_PROF_NOW();
++#endif
+ 
+ 		VkPresentInfoKHR presentInfo = { VK_STRUCTURE_TYPE_PRESENT_INFO_KHR };
+ 		presentInfo.waitSemaphoreCount = 1;
+@@ -2879,6 +2947,10 @@ void MGG_GraphicsDevice_Present(MGG_GraphicsDevice* device, mgint currentFrame,
+ 		presentInfo.pSwapchains = &device->swapchain;
+ 		presentInfo.pImageIndices = &frame.image_index;
+ 		res = vkQueuePresentKHR(device->queue, &presentInfo);
++#ifdef MGRUNTIME_PROFILE
++		unsigned long long profT4 = MGP_PROF_NOW();
++		MGG_Profile_Present(profT1 - profT0, profT3 - profT2, profT4 - profT3, 0);
++#endif
+ #if defined(__SWITCH__)
+ 		// StardewMAPI-nx: publish this frame to the SaltyNX NX-FPS shared block so
+ 		// Status Monitor / HorizonOC status monitor can show the game FPS (our static
+@@ -3106,6 +3178,12 @@ void MGG_GraphicsDevice_SetScissorRectangle(MGG_GraphicsDevice* device, mgint x,
+ 	assert(device != nullptr);
+ 
+ 	VkRect2D& scissor = device->scissor;
++	// StardewMAPI-nx (hot-path perf): skip the redundant dirty flag when the
++	// scissor rectangle did not change.
++	if (scissor.offset.x == x && scissor.offset.y == y &&
++		scissor.extent.width == (uint32_t)width && scissor.extent.height == (uint32_t)height)
++		return;
++
+ 	scissor.offset.x = x;
+ 	scissor.offset.y = y;
+ 	scissor.extent.width = width;
+@@ -3117,6 +3195,8 @@ void MGG_GraphicsDevice_SetRenderTargets(MGG_GraphicsDevice* device, MGG_Texture
+ {
+ 	assert(device != nullptr);
+ 
++	MGP_PROF_ADD(MGP_CTR_SETTARGETS, 1);
++
+ 	auto& frame = device->frames[device->frameIndex];
+ 
+ 	if (targets == nullptr || count == 0)
+@@ -3168,11 +3248,15 @@ void MGG_GraphicsDevice_SetConstantBuffer(MGG_GraphicsDevice* device, MGShaderSt
+ 	{
+ 		uniforms[(int)stage] = buffer;
+ 		device->uniformsDirty |= 1 << (int)stage;
++		device->uniformGeneration[(int)stage]++;
+ 	}
+ 	else
+ 	{
+ 		if (buffer->dirty)
++		{
+ 			device->uniformsDirty |= 1 << (int)stage;
++			device->uniformGeneration[(int)stage]++;
++		}
+ 	}
+ }
+ 
+@@ -3182,6 +3266,11 @@ void MGG_GraphicsDevice_SetTexture(MGG_GraphicsDevice* device, MGShaderStage sta
+ 	assert(slot >= 0);
+ 	assert(slot < MAX_TEXTURE_SLOTS);
+ 
++	// StardewMAPI-nx (hot-path perf): skip the redundant dirty flag for an
++	// unchanged binding (the pipeline-change path already dirties all slots).
++	if (device->textures[(mgint)stage][slot] == texture)
++		return;
++
+ 	device->textures[(mgint)stage][slot] = texture;
+ 	device->textureSamplerDirty |= 1 << slot;
+ }
+@@ -3192,6 +3281,9 @@ void MGG_GraphicsDevice_SetSamplerState(MGG_GraphicsDevice* device, MGShaderStag
+ 	assert(slot >= 0);
+ 	assert(slot < MAX_TEXTURE_SLOTS);
+ 
++	if (device->samplers[(mgint)stage][slot] == state)
++		return;
++
+ 	device->samplers[(mgint)stage][slot] = state;
+ 	device->textureSamplerDirty |= 1 << slot;
+ }
+@@ -3203,6 +3295,7 @@ void MGG_GraphicsDevice_SetIndexBuffer(MGG_GraphicsDevice* device, MGIndexElemen
+ 
+ 	device->indexBuffer = buffer;
+ 	device->indexBufferSize = size;
++	device->indexBufferDirty = true;
+ }
+ 
+ void MGG_GraphicsDevice_SetVertexBuffer(MGG_GraphicsDevice* device, mgint slot, MGG_Buffer* buffer, mgint vertexOffset)
+@@ -3212,9 +3305,17 @@ void MGG_GraphicsDevice_SetVertexBuffer(MGG_GraphicsDevice* device, mgint slot,
+ 
+ 	assert(slot >= 0 && slot < 8);
+ 
++	// StardewMAPI-nx (hot-path perf): do not mark the slot dirty again when the
++	// same buffer and offset are already pending/active for this command buffer.
++	const uint64_t mask = 1ULL << slot;
++	if ((device->vertexBuffersDirty & mask) == 0
++		&& device->vertexBuffers[slot] == buffer
++		&& device->vertexOffsets[slot] == (uint32_t)vertexOffset)
++		return;
++
+ 	device->vertexBuffers[slot] = buffer;
+ 	device->vertexOffsets[slot] = vertexOffset;
+-	device->vertexBuffersDirty |= 1 << slot;
++	device->vertexBuffersDirty |= mask;
+ }
+ 
+ void MGG_GraphicsDevice_SetShader(MGG_GraphicsDevice* device, MGShaderStage stage, MGG_Shader* shader)
+@@ -3738,6 +3839,7 @@ static void MGVK_UpdateRenderPass(MGG_GraphicsDevice* device, FrameCounter curre
+ 	}
+ 
+ 	vkCmdBeginRenderPass(commandBuffer, &render_pass_begin_info, VK_SUBPASS_CONTENTS_INLINE);
++	MGP_PROF_ADD(MGP_CTR_RENDERPASSES, 1);
+ 
+ 	for (auto query : device->deferredOcclusionQueries)
+ 		vkCmdBeginQuery(commandBuffer, query->queryPool, 0, flags);
+@@ -3761,6 +3863,8 @@ static void MGVK_FillDescriptorSetCache(MGG_GraphicsDevice* device, MGG_Shader*
+ 	{
+ 		MGVK_DescriptorInfo* info = new MGVK_DescriptorInfo;
+ 		info->frame = 0;
++		info->uniformOffset = 0;
++		info->uniformGeneration = 0;
+ 		shader->freeSets.push(info);
+ 
+ 		VkResult res = vkAllocateDescriptorSets(device->device, &alloc_info, &info->set);
+@@ -3777,6 +3881,8 @@ static void MGVK_UpdateDescriptors(MGG_GraphicsDevice* device, FrameCounter curr
+ 		(device->textureSamplerDirty & shader->samplerSlots) == 0)
+ 		return;
+ 
++	MGP_PROF_ADD(MGP_CTR_DESC_UPDATES, 1);
++
+ 	// If we got here we must have some sort of bindings!
+ 	assert(!shader->bindings.empty());
+ 
+@@ -3831,9 +3937,11 @@ static void MGVK_UpdateDescriptors(MGG_GraphicsDevice* device, FrameCounter curr
+ 	hash = MG_ComputeHash(device->frameIndex, hash);
+ 
+ 	// Do we have this same descriptor cached?
++	bool created = false;
+ 	info = shader->usedSets[hash];
+ 	if (!info)
+ 	{
++		MGP_PROF_ADD(MGP_CTR_DESC_MISS, 1);
+ 		// The descriptor wasn't cached... so we need to
+ 		// create a new one from the free sets.
+ 		if (shader->freeSets.size() == 0)
+@@ -3849,6 +3957,7 @@ static void MGVK_UpdateDescriptors(MGG_GraphicsDevice* device, FrameCounter curr
+ 
+ 		// Cache the new or recycled set for later use.
+ 		shader->usedSets[hash] = info;
++		created = true;
+ 
+ 		for (int i = 0; i < shader->bindings.size(); i++)
+ 		{
+@@ -3890,33 +3999,69 @@ static void MGVK_UpdateDescriptors(MGG_GraphicsDevice* device, FrameCounter curr
+ 		}
+ 
+ 		vkUpdateDescriptorSets(device->device, shader->bindings.size(), shader->writes, 0, nullptr);
++		MGP_PROF_ADD(MGP_CTR_DESC_VKUPDATE, 1);
++	}
++	else
++	{
++		MGP_PROF_ADD(MGP_CTR_DESC_HIT, 1);
+ 	}
+ 
+ 	// Update the uniform data into the buffer.
++	//
++	// StardewMAPI-nx (hot-path perf): the uniform data is only appended to the
++	// frame's uniform buffer when the source constant buffer actually changed
++	// (or the cached descriptor set has no data for this frame yet). Before
++	// this, the source buffer's native `dirty` flag was never cleared after
++	// being copied, so every draw re-hashed the state, re-copied the same
++	// uniform bytes and issued a mapped-memory flush; and every texture switch
++	// re-copied the uniforms even when the data was unchanged. On a same-frame
++	// descriptor cache hit with clean uniform data the cached dynamic offset is
++	// reused instead.
+ 	if (shader->uniformSlots)
+ 	{
+-		for (int i = 0; i < shader->bindings.size(); i++)
++		const bool uniformDirty = (device->uniformsDirty & shader->uniformSlots) != 0;
++		const uint32_t uniformGeneration = device->uniformGeneration[(int)shader->stage];
++		const bool needUniformCopy = uniformDirty || created || info->frame != currentFrame || info->uniformGeneration != uniformGeneration;
++
++		if (needUniformCopy)
+ 		{
+-			auto& w = shader->writes[i];
+-			if (w.descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC)
++			for (int i = 0; i < shader->bindings.size(); i++)
+ 			{
+-				auto src = device->uniforms[(int)shader->stage + w.dstBinding];
++				auto& w = shader->writes[i];
++				if (w.descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC)
++				{
++					auto src = device->uniforms[(int)shader->stage + w.dstBinding];
+ 
+-				*dynamicOffset = offset;
++					*dynamicOffset = offset;
++					info->uniformOffset = offset;
++					info->uniformGeneration = uniformGeneration;
+ 
+-				if ((offset + src->dataSize) < buffer->dataSize)
+-					MGVK_BufferCopyAndFlush(device, buffer, offset, src->push, src->dataSize);
+-				else
+-				{
+-					// TODO: Discard or wrap around?
+-					assert(0);
+-				}
++					if ((offset + src->dataSize) < buffer->dataSize)
++						MGVK_BufferCopyAndFlush(device, buffer, offset, src->push, src->dataSize);
++					else
++					{
++						// TODO: Discard or wrap around?
++						assert(0);
++					}
++
++					MGP_PROF_ADD(MGP_CTR_UNIFORM_COPY, 1);
+ 
+-				// Must meet the alignment limit for the device.
+-				auto alignedSize = MG_AlignUp(src->dataSize, (int)device->minUniformBufferOffsetAlignment);
+-				offset += alignedSize;
++					// The push data has been consumed into the frame uniform
++					// buffer: the next SetConstantBuffer with the same buffer
++					// no longer needs to mark the uniforms dirty.
++					src->dirty = false;
++
++					// Must meet the alignment limit for the device.
++					auto alignedSize = MG_AlignUp(src->dataSize, (int)device->minUniformBufferOffsetAlignment);
++					offset += alignedSize;
++				}
+ 			}
+ 		}
++		else
++		{
++			*dynamicOffset = info->uniformOffset;
++			MGP_PROF_ADD(MGP_CTR_UNIFORM_REUSE, 1);
++		}
+ 	}
+ 
+ 	// Mark when we used this set last so we
+@@ -4085,6 +4230,7 @@ static VkPipeline MGVK_CreatePipeline(MGG_GraphicsDevice* device)
+ 
+ 	VkResult res = vkCreateGraphicsPipelines(device->device, device->pipelineCache, 1, &pipelineInfo, nullptr, &pipeline.cache);
+ 	VK_CHECK_RESULT(res);
++	MGP_PROF_ADD(MGP_CTR_PIPELINES_CREATED, 1);
+ 	VK_SET_OBJECT_NAME(device->device, pipeline.cache, VK_OBJECT_TYPE_PIPELINE, "MGVK_PipelineCache.cache (hash: %u)", hash);
+ 
+ 	device->pipelines[hash] = pipeline;
+@@ -4127,10 +4273,13 @@ static void MGVK_UpdatePipeline(MGG_GraphicsDevice* device, VkCommandBuffer comm
+ 
+ 		auto pipeline = MGVK_CreatePipeline(device);
+ 		vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
++		MGP_PROF_ADD(MGP_CTR_BIND_PIPE, 1);
+ 
+ 		// Since the pipeline changed we need to update other states.
+ 		device->scissorDirty = true;
+ 		device->uniformsDirty = 0xFFFFFFFF;
++		device->uniformGeneration[0]++;
++		device->uniformGeneration[1]++;
+ 		device->textureSamplerDirty = 0xFFFFFFFF;
+ 		device->descriptorSets[0] = nullptr;
+ 		device->descriptorSets[1] = nullptr;
+@@ -4138,6 +4287,11 @@ static void MGVK_UpdatePipeline(MGG_GraphicsDevice* device, VkCommandBuffer comm
+ 		device->dynamicOffsets[1] = 0;
+ 		device->vertexBuffersDirty = 0xFFFFFFFF;
+ 		device->blendFactorDirty = true;
++		// StardewMAPI-nx (hot-path perf): force the descriptor sets and the index
++		// buffer to be bound again after the pipeline (layout) change.
++		device->boundDescriptorSetOffset = -1;
++		device->boundDescriptorSetCount = 0;
++		device->indexBufferDirty = true;
+ 
+ 		// We need to re-apply the viewport too.
+ 		{
+@@ -4147,6 +4301,7 @@ static void MGVK_UpdatePipeline(MGG_GraphicsDevice* device, VkCommandBuffer comm
+ 			if (targets && MGVK_GetSwapchainOutputScale(device, targets->set.targets[0], scaleX, scaleY))
+ 				viewport = MGVK_ScaleViewport(device->viewport, scaleX, scaleY);
+ 			vkCmdSetViewport(commandBuffer, 0, 1, &viewport);
++			MGP_PROF_ADD(MGP_CTR_VIEWPORTS, 1);
+ 		}
+ 	}
+ 
+@@ -4164,6 +4319,7 @@ static void MGVK_UpdatePipeline(MGG_GraphicsDevice* device, VkCommandBuffer comm
+ 			if (targets && MGVK_GetSwapchainOutputScale(device, targets->set.targets[0], scaleX, scaleY))
+ 				scissor = MGVK_ScaleScissor(device->scissor, scaleX, scaleY, targets->width, targets->height);
+ 			vkCmdSetScissor(commandBuffer, 0, 1, &scissor);
++			MGP_PROF_ADD(MGP_CTR_SCISSORS, 1);
+ 		}
+ 		else
+ 		{
+@@ -4178,6 +4334,7 @@ static void MGVK_UpdatePipeline(MGG_GraphicsDevice* device, VkCommandBuffer comm
+ 			scissor.extent.height = targets->height;
+ 
+ 			vkCmdSetScissor(commandBuffer, 0, 1, &scissor);
++			MGP_PROF_ADD(MGP_CTR_SCISSORS, 1);
+ 		}
+ 	}
+ 
+@@ -4190,6 +4347,7 @@ static void MGVK_UpdatePipeline(MGG_GraphicsDevice* device, VkCommandBuffer comm
+ 	// Do we need to update the descriptors?
+ 	if (device->uniformsDirty || device->textureSamplerDirty)
+ 	{
++		MGP_PROF_ADD(MGP_CTR_DESC_DIRTY, 1);
+ 		auto program = device->pipelineState.program;
+ 
+ 		// Update the shader bindings.
+@@ -4216,9 +4374,28 @@ static void MGVK_UpdatePipeline(MGG_GraphicsDevice* device, VkCommandBuffer comm
+ 			MGVK_UpdateDescriptors(device, currentFrame, program->pixel, &device->descriptorSets[setCount++], dynamicOffset);
+ 		}
+ 
+-		// Bind the new descriptor sets.
+-		vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
+-			program->layout, setOffset, setCount, device->descriptorSets, offsetCount, device->dynamicOffsets);
++		// Bind the new descriptor sets (unless the same sets and dynamic offsets
++		// are already bound in this command buffer; StardewMAPI-nx hot-path perf).
++		bool sameDescriptorBindings = device->boundDescriptorSetOffset == setOffset
++			&& device->boundDescriptorSetCount == setCount;
++		for (int i = 0; sameDescriptorBindings && i < setCount; i++)
++			sameDescriptorBindings = device->boundDescriptorSets[i] == device->descriptorSets[i];
++		for (int i = 0; sameDescriptorBindings && i < offsetCount; i++)
++			sameDescriptorBindings = device->boundDynamicOffsets[i] == device->dynamicOffsets[i];
++
++		if (!sameDescriptorBindings)
++		{
++			vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
++				program->layout, setOffset, setCount, device->descriptorSets, offsetCount, device->dynamicOffsets);
++			MGP_PROF_ADD(MGP_CTR_BIND_DS, 1);
++
++			device->boundDescriptorSetOffset = setOffset;
++			device->boundDescriptorSetCount = setCount;
++			for (int i = 0; i < setCount; i++)
++				device->boundDescriptorSets[i] = device->descriptorSets[i];
++			for (int i = 0; i < offsetCount; i++)
++				device->boundDynamicOffsets[i] = device->dynamicOffsets[i];
++		}
+ 
+ 		// Clear all the dirty flags.
+ 		device->uniformsDirty = 0;
+@@ -4247,6 +4424,7 @@ static void MGVK_UpdatePipeline(MGG_GraphicsDevice* device, VkCommandBuffer comm
+ 		}
+ 
+ 		vkCmdBindVertexBuffers(commandBuffer, 0, count, buffers, offsets);
++		MGP_PROF_ADD(MGP_CTR_BIND_VB, 1);
+ 
+ 		device->vertexBuffersDirty = 0;
+ 	}
+@@ -4311,6 +4489,7 @@ void MGG_GraphicsDevice_Draw(MGG_GraphicsDevice* device, MGPrimitiveType primiti
+ 	MGVK_TouchDrawBuffers(device);
+ 
+ 	vkCmdDraw(frame.commandBuffer, vertexCount, 1, vertexStart, 0);
++	MGP_PROF_ADD(MGP_CTR_DRAW, 1);
+ }
+ 
+ void MGG_GraphicsDevice_DrawIndexed(MGG_GraphicsDevice* device, MGPrimitiveType primitiveType, mgint primitiveCount, mgint indexStart, mgint vertexStart)
+@@ -4342,11 +4521,17 @@ void MGG_GraphicsDevice_DrawIndexed(MGG_GraphicsDevice* device, MGPrimitiveType
+ 	assert(indexBuffer != nullptr);
+ 
+ 	// TODO: Detect if we need to rebind the same index buffer?
+-	vkCmdBindIndexBuffer(frame.commandBuffer, indexBuffer->buffer, 0, device->indexBufferSize == MGIndexElementSize::SixteenBits ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32);
++	if (device->indexBufferDirty)
++	{
++		vkCmdBindIndexBuffer(frame.commandBuffer, indexBuffer->buffer, 0, device->indexBufferSize == MGIndexElementSize::SixteenBits ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32);
++		device->indexBufferDirty = false;
++		MGP_PROF_ADD(MGP_CTR_BIND_IB, 1);
++	}
+ 
+ 	auto indexCount = MGVK_GetIndexCount(primitiveType, primitiveCount);
+ 
+ 	vkCmdDrawIndexed(frame.commandBuffer, indexCount, 1, indexStart, vertexStart, 0);
++	MGP_PROF_ADD(MGP_CTR_DRAW_INDEXED, 1);
+ }
+ 
+ void MGG_GraphicsDevice_DrawIndexedInstanced(
+@@ -4384,7 +4569,12 @@ void MGG_GraphicsDevice_DrawIndexedInstanced(
+ 
+ 	auto indexBuffer = device->indexBuffer;
+ 	assert(indexBuffer != nullptr);
+-	vkCmdBindIndexBuffer(frame.commandBuffer, indexBuffer->buffer, 0, device->indexBufferSize == MGIndexElementSize::SixteenBits ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32);
++	if (device->indexBufferDirty)
++	{
++		vkCmdBindIndexBuffer(frame.commandBuffer, indexBuffer->buffer, 0, device->indexBufferSize == MGIndexElementSize::SixteenBits ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32);
++		device->indexBufferDirty = false;
++		MGP_PROF_ADD(MGP_CTR_BIND_IB, 1);
++	}
+ 
+ 	auto indexCount = MGVK_GetIndexCount(primitiveType, primitiveCount);
+ 
+@@ -4395,6 +4585,7 @@ void MGG_GraphicsDevice_DrawIndexedInstanced(
+ 		indexStart,
+ 		vertexStart,
+ 		baseInstance);
++	MGP_PROF_ADD(MGP_CTR_DRAW_INSTANCED, 1);
+ }
+ 
+ inline mgint getMipScalar(mgint level, mgint value)
+@@ -4639,6 +4830,7 @@ void MGG_GraphicsDevice_GetBackBufferData(MGG_GraphicsDevice* device, mgint x, m
+ 
+ 	{
+ 		std::lock_guard lock(device->queueMutex);
++		MGVK_FlushPendingBufferWrites(device);
+ 		vkQueueSubmit(device->queue, 1, &flushSubmitInfo, flushFence);
+ 	}
+ 	vkWaitForFences(device->device, 1, &flushFence, VK_TRUE, UINT64_MAX);
+@@ -5219,6 +5411,7 @@ void MGG_SamplerState_Destroy(MGG_GraphicsDevice* device, MGG_SamplerState* stat
+ 
+ static MGG_Buffer* MGVK_BufferDiscard(MGG_GraphicsDevice* device, MGG_Buffer* buffer)
+ {
++	MGP_PROF_ADD(MGP_CTR_BUF_DISCARDS, 1);
+ 	// Get the info we need to find/allocate a new buffer.
+ 	auto dataSize = buffer->dataSize;
+ 	auto type = buffer->type;
+@@ -5282,6 +5475,7 @@ static MGG_Buffer* MGVK_BufferDiscard(MGG_GraphicsDevice* device, MGG_Buffer* bu
+ static MGG_Buffer* MGVK_Buffer_Create(MGG_GraphicsDevice* device, MGBufferType type, mgint sizeInBytes, bool no_push)
+ {
+ 	assert(device != nullptr);
++	MGP_PROF_ADD(MGP_CTR_BUF_CREATES, 1);
+ 
+ 	auto buffer = new MGG_Buffer();
+ 	memset(buffer, 0, sizeof(MGG_Buffer));
+@@ -5344,6 +5538,57 @@ MGG_Buffer* MGG_Buffer_Create(MGG_GraphicsDevice* device, MGBufferType type, mgb
+ 	return MGVK_Buffer_Create(device, type, sizeInBytes, !dynamic);
+ }
+ 
++// StardewMAPI-nx (hot-path perf): mapped dynamic buffer writes (vertex, index and
++// frame-uniform data) are recorded here and flushed once per frame right before
++// the queue submit, instead of calling vmaFlushAllocation (which issues
++// vkFlushMappedMemoryRanges on non-coherent memory such as NVK/Tegra) for every
++// write. The GPU only consumes these buffers after the submit, so deferring the
++// cache flush to that point is equivalent and removes several driver calls per
++// draw call / texture flush.
++static void MGVK_MarkBufferFlush(MGG_GraphicsDevice* device, MGG_Buffer* buffer, VkDeviceSize offset, VkDeviceSize size)
++{
++	assert(device != nullptr);
++	assert(buffer != nullptr);
++	MGP_PROF_ADD(MGP_CTR_MAPPED_WRITES, 1);
++	if (size == 0)
++		return;
++
++	for (auto& pending : device->pendingFlushes)
++	{
++		if (pending.allocation == buffer->allocation)
++		{
++			VkDeviceSize pendingEnd = pending.offset + pending.size;
++			VkDeviceSize writeEnd = offset + size;
++			if (offset < pending.offset)
++				pending.offset = offset;
++			if (writeEnd > pendingEnd)
++				pendingEnd = writeEnd;
++			pending.size = pendingEnd - pending.offset;
++			return;
++		}
++	}
++
++	MGG_GraphicsDevice::MGVK_PendingFlush entry;
++	entry.allocation = buffer->allocation;
++	entry.offset = offset;
++	entry.size = size;
++	device->pendingFlushes.push_back(entry);
++}
++
++static void MGVK_FlushPendingBufferWrites(MGG_GraphicsDevice* device)
++{
++	assert(device != nullptr);
++	for (auto& pending : device->pendingFlushes)
++	{
++		if (pending.allocation != VK_NULL_HANDLE && pending.size > 0)
++		{
++			MGP_PROF_ADD(MGP_CTR_MAPPED_FLUSHES, 1);
++			vmaFlushAllocation(device->allocator, pending.allocation, pending.offset, pending.size);
++		}
++	}
++	device->pendingFlushes.clear();
++}
++
+ static void MGVK_BufferCopyAndFlush(MGG_GraphicsDevice* device, MGG_Buffer* buffer, int destOffset, mgbyte* data, int dataBytes)
+ {
+ 	assert(device);
+@@ -5361,7 +5606,9 @@ static void MGVK_BufferCopyAndFlush(MGG_GraphicsDevice* device, MGG_Buffer* buff
+ 	// Without this flush the GPU can read stale/partially written vertex,
+ 	// index and uniform data (torn geometry on hardware). vmaFlushAllocation
+ 	// is a no-op when the allocation's memory is HOST_COHERENT.
+-	vmaFlushAllocation(device->allocator, buffer->allocation, destOffset, dataBytes);
++	// StardewMAPI-nx hot-path perf: the flush is deferred to the end of the
++	// frame (MGVK_FlushPendingBufferWrites before vkQueueSubmit).
++	MGVK_MarkBufferFlush(device, buffer, destOffset, dataBytes);
+ 
+ 	buffer->dirty = false;
+ }
+@@ -5392,7 +5639,7 @@ static void MGVK_BufferCopyAndFlush(MGG_GraphicsDevice* device, MGG_Buffer* buff
+ 	}
+ 
+ 	// Flush the whole written span (see the other overload).
+-	vmaFlushAllocation(device->allocator, buffer->allocation, destOffset, (dataCount - 1) * dataStride + dataBytes);
++	MGVK_MarkBufferFlush(device, buffer, destOffset, (VkDeviceSize)(dataCount - 1) * dataStride + dataBytes);
+ 
+ 	buffer->dirty = false;
+ }
+@@ -5877,7 +6124,9 @@ void MGG_Texture_SetData(MGG_GraphicsDevice* device, MGG_Texture* texture, mgint
+ 	assert(data != nullptr);
+ 	assert(dataBytes > 0);
+ 
+-	// TODO: Pool staging buffers or used discarded ones?
++	MGP_PROF_ADD(MGP_CTR_TEX_UPLOADS, 1);
++	MGP_PROF_ADD(MGP_CTR_TEX_BYTES, (unsigned long long)dataBytes);
++
+ 
+ 	// Reclaim completed staging uploads first. During a long asset-load burst
+ 	// no Present happens between uploads, so every texture would otherwise keep
+@@ -6359,6 +6608,7 @@ void MGG_OcclusionQuery_End(MGG_GraphicsDevice* device, MGG_OcclusionQuery* quer
+     submitInfo.pCommandBuffers = &frame.commandBuffer;
+ 	{
+ 		std::lock_guard lock(device->queueMutex);
++		MGVK_FlushPendingBufferWrites(device);
+ 		VK_CHECK_RESULT(vkQueueSubmit(device->queue, 1, &submitInfo, fence));
+ 	}
+ 
+diff --git b/native/monogame/vulkan/MGG_Profile.h b/native/monogame/vulkan/MGG_Profile.h
+new file mode 100644
+index 0000000..450bc9c
+--- /dev/null
++++ b/native/monogame/vulkan/MGG_Profile.h
+@@ -0,0 +1,80 @@
++// StardewMAPI-nx: optional native frame profiler for the MonoGame DesktopVK runtime.
++//
++// Compiled in only when mgruntime is built with -DMGRUNTIME_PROFILE=1
++// (host: MGRUNTIME_PROFILE=1 bash native/mgruntime/build.sh). Every macro
++// compiles to nothing in normal builds. When enabled, MGG_Profile_Present()
++// prints one 'mg-profile:' line per second to stdout (the launcher log) with
++// the per-frame native draw/state counters and the CPU time spent in
++// vkEndCommandBuffer / mapped-buffer flush / vkQueueSubmit / vkQueuePresentKHR
++// / vkWaitForFences.
++#pragma once
++
++#ifdef MGRUNTIME_PROFILE
++
++enum MGGProfileCounter
++{
++	MGP_CTR_FRAMES = 0,
++	MGP_CTR_DRAW,
++	MGP_CTR_DRAW_INDEXED,
++	MGP_CTR_DRAW_INSTANCED,
++	MGP_CTR_BIND_VB,
++	MGP_CTR_BIND_IB,
++	MGP_CTR_BIND_DS,
++	MGP_CTR_DESC_DIRTY,
++	MGP_CTR_DESC_UPDATES,
++	MGP_CTR_DESC_HIT,
++	MGP_CTR_DESC_MISS,
++	MGP_CTR_DESC_VKUPDATE,
++	MGP_CTR_UNIFORM_COPY,
++	MGP_CTR_UNIFORM_REUSE,
++	MGP_CTR_MAPPED_WRITES,
++	MGP_CTR_MAPPED_FLUSHES,
++	MGP_CTR_BUF_DISCARDS,
++	MGP_CTR_BUF_CREATES,
++	MGP_CTR_TEX_UPLOADS,
++	MGP_CTR_TEX_BYTES,
++	MGP_CTR_RENDERPASSES,
++	MGP_CTR_CLEARS,
++	MGP_CTR_SETTARGETS,
++	MGP_CTR_VIEWPORTS,
++	MGP_CTR_SCISSORS,
++	MGP_CTR_PIPELINES_CREATED,
++	MGP_CTR_BLEND_BINDS,
++	MGP_CTR_BIND_PIPE,
++	MGP_CTR_COUNT
++};
++
++enum MGGProfileTimer
++{
++	MGP_TIMER_END_COMMAND_BUFFER = 0,
++	MGP_TIMER_PENDING_FLUSH,
++	MGP_TIMER_QUEUE_SUBMIT,
++	MGP_TIMER_QUEUE_PRESENT,
++	MGP_TIMER_WAIT_FENCE,
++	MGP_TIMER_COUNT
++};
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++unsigned long long MGG_Profile_NowNs(void);
++void MGG_Profile_Add(int counter, unsigned long long value);
++void MGG_Profile_AddWaitFence(unsigned long long ns);
++void MGG_Profile_Present(unsigned long long endCommandBufferNs, unsigned long long pendingFlushNs, unsigned long long queueSubmitNs, unsigned long long queuePresentNs);
++
++#ifdef __cplusplus
++}
++#endif
++
++#define MGP_PROF_NOW() MGG_Profile_NowNs()
++#define MGP_PROF_ADD(counter, value) MGG_Profile_Add((counter), (unsigned long long)(value))
++#define MGP_PROF_TIME(counter, startNs) MGG_Profile_Add((counter), MGG_Profile_NowNs() - (startNs))
++
++#else
++
++#define MGP_PROF_NOW() 0ULL
++#define MGP_PROF_ADD(counter, value) ((void)0)
++#define MGP_PROF_TIME(counter, startNs) ((void)0)
++
++#endif
+diff --git b/native/monogame/vulkan/MGG_Profile.cpp b/native/monogame/vulkan/MGG_Profile.cpp
+new file mode 100644
+index 0000000..144a8a6
+--- /dev/null
++++ b/native/monogame/vulkan/MGG_Profile.cpp
+@@ -0,0 +1,120 @@
++// StardewMAPI-nx: optional native frame profiler (compiled in with -DMGRUNTIME_PROFILE=1).
++// See MGG_Profile.h. Prints one 'mg-profile:' line per second to stdout (launcher log).
++
++#include "MGG_Profile.h"
++
++#ifdef MGRUNTIME_PROFILE
++
++#include <stdio.h>
++#include <string.h>
++#include <time.h>
++
++#if defined(__SWITCH__)
++#include <switch.h>
++#endif
++// libnx's clock_gettime(CLOCK_MONOTONIC) is backed by the system tick and also works
++// under emulators (armGetSystemTick's cntpct_el0 read is not emulated by NeXium).
++static inline unsigned long long MGG_Profile_Ticks(void)
++{
++	struct timespec ts;
++	clock_gettime(CLOCK_MONOTONIC, &ts);
++	return (unsigned long long)ts.tv_sec * 1000000000ULL + (unsigned long long)ts.tv_nsec;
++}
++
++namespace
++{
++unsigned long long g_counters[MGP_CTR_COUNT];
++unsigned long long g_timers[MGP_TIMER_COUNT];
++unsigned long long g_timerWaitFence;
++unsigned long long g_lastPresentTicks;
++unsigned long long g_windowStartTicks;
++int g_windowInit;
++}
++
++extern "C" unsigned long long MGG_Profile_NowNs(void)
++{
++	return MGG_Profile_Ticks();
++}
++
++extern "C" void MGG_Profile_Add(int counter, unsigned long long value)
++{
++	if (counter >= 0 && counter < MGP_CTR_COUNT)
++		g_counters[counter] += value;
++}
++
++// vkWaitForFences is timed in MGVK_TryAcquireSwap and reported by the next Present().
++extern "C" void MGG_Profile_AddWaitFence(unsigned long long ns)
++{
++	g_timerWaitFence += ns;
++}
++
++static unsigned long long MGP_Us(unsigned long long ns, unsigned long long frames)
++{
++	if (frames == 0)
++		return 0;
++	return ns / frames / 1000ULL;
++}
++
++extern "C" void MGG_Profile_Present(unsigned long long endCommandBufferNs, unsigned long long pendingFlushNs, unsigned long long queueSubmitNs, unsigned long long queuePresentNs)
++{
++	const unsigned long long nowTicks = MGG_Profile_Ticks();
++	if (!g_windowInit)
++	{
++		g_windowInit = 1;
++		g_windowStartTicks = nowTicks;
++		g_lastPresentTicks = nowTicks;
++	}
++
++	g_counters[MGP_CTR_FRAMES]++;
++	g_timers[MGP_TIMER_END_COMMAND_BUFFER] += endCommandBufferNs;
++	g_timers[MGP_TIMER_PENDING_FLUSH] += pendingFlushNs;
++	g_timers[MGP_TIMER_QUEUE_SUBMIT] += queueSubmitNs;
++	g_timers[MGP_TIMER_QUEUE_PRESENT] += queuePresentNs;
++	g_lastPresentTicks = nowTicks;
++
++	if ((nowTicks - g_windowStartTicks) < 1000000000ULL)
++		return;
++
++	const unsigned long long frames = g_counters[MGP_CTR_FRAMES];
++	const unsigned long long intervalUs = frames ? (nowTicks - g_windowStartTicks) / frames / 1000ULL : 0;
++	const unsigned long long draws = g_counters[MGP_CTR_DRAW] + g_counters[MGP_CTR_DRAW_INDEXED] + g_counters[MGP_CTR_DRAW_INSTANCED];
++
++	char line[1024];
++	// All times are integer microseconds per frame (averaged over the window); integer-only
++	// formatting keeps the line independent of newlib's float printf support.
++	int lineLength = snprintf(line, sizeof(line), "mg-profile: frames=%llu interval=%lluus | cpu endCB=%llu flush=%llu submit=%llu present=%llu wait=%lluus | draws=%llu (draw=%llu indexed=%llu inst=%llu) bindVB=%llu bindIB=%llu bindDS=%llu descDirty=%llu descUpdate=%llu descHit=%llu descMiss=%llu descVkUpdate=%llu unifCopy=%llu unifReuse=%llu | mappedWrites=%llu mappedFlushes=%llu discards=%llu bufCreates=%llu | passes=%llu clears=%llu setTargets=%llu viewports=%llu scissors=%llu pipeCreate=%llu | texUp=%llu texBytes=%llu\n",
++		frames, intervalUs,
++		MGP_Us(g_timers[MGP_TIMER_END_COMMAND_BUFFER], frames),
++		MGP_Us(g_timers[MGP_TIMER_PENDING_FLUSH], frames),
++		MGP_Us(g_timers[MGP_TIMER_QUEUE_SUBMIT], frames),
++		MGP_Us(g_timers[MGP_TIMER_QUEUE_PRESENT], frames),
++		MGP_Us(g_timerWaitFence, frames),
++		draws,
++		g_counters[MGP_CTR_DRAW], g_counters[MGP_CTR_DRAW_INDEXED], g_counters[MGP_CTR_DRAW_INSTANCED],
++		g_counters[MGP_CTR_BIND_VB], g_counters[MGP_CTR_BIND_IB], g_counters[MGP_CTR_BIND_DS],
++		g_counters[MGP_CTR_DESC_DIRTY], g_counters[MGP_CTR_DESC_UPDATES], g_counters[MGP_CTR_DESC_HIT], g_counters[MGP_CTR_DESC_MISS],
++		g_counters[MGP_CTR_DESC_VKUPDATE], g_counters[MGP_CTR_UNIFORM_COPY], g_counters[MGP_CTR_UNIFORM_REUSE],
++		g_counters[MGP_CTR_MAPPED_WRITES], g_counters[MGP_CTR_MAPPED_FLUSHES], g_counters[MGP_CTR_BUF_DISCARDS], g_counters[MGP_CTR_BUF_CREATES],
++		g_counters[MGP_CTR_RENDERPASSES], g_counters[MGP_CTR_CLEARS], g_counters[MGP_CTR_SETTARGETS], g_counters[MGP_CTR_VIEWPORTS], g_counters[MGP_CTR_SCISSORS], g_counters[MGP_CTR_PIPELINES_CREATED],
++		g_counters[MGP_CTR_TEX_UPLOADS], g_counters[MGP_CTR_TEX_BYTES]);
++	if (lineLength > 0)
++	{
++		if (lineLength > (int)sizeof(line) - 1)
++			lineLength = (int)sizeof(line) - 1;
++		// stdout -> launcher log on hardware.
++		fwrite(line, 1, (size_t)lineLength, stdout);
++		fflush(stdout);
++#if defined(__SWITCH__)
++		// Mirror to the debug output as well so emulators (NeXium) and nxlink show the line
++		// (native stdout is only captured in the hardware launcher log).
++		svcOutputDebugString(line, (size_t)lineLength);
++#endif
++	}
++
++	memset(g_counters, 0, sizeof(g_counters));
++	memset(g_timers, 0, sizeof(g_timers));
++	g_timerWaitFence = 0;
++	g_windowStartTicks = nowTicks;
++}
++
++#endif // MGRUNTIME_PROFILE
