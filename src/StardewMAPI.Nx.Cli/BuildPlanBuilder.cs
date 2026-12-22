@@ -225,7 +225,7 @@ internal static class BuildPlanBuilder
         var version = string.IsNullOrWhiteSpace(options.Version) ? CliInfo.Version : options.Version.Trim();
         var overlayDir = CommandSupport.ResolveOptionalPath(options.OverlayDir);
         var patcherDll = StageScripts.FindPatcherDll(paths.RepositoryRoot);
-        var nspRequested = options.Nsp || string.Equals(options.FromStage, "nsp", StringComparison.OrdinalIgnoreCase);
+        var nspRequested = options.Nsp;
         var contentRoot = NspSupport.ResolveContentRoot(options, nspRequested);
         if (contentRoot is not null)
         {
@@ -265,7 +265,6 @@ internal static class BuildPlanBuilder
                 version,
                 overlayDir,
                 options.AllowMissingOverlay,
-                options.Zip,
                 patcherDll,
                 contentRoot),
             contributionDtos,
@@ -305,7 +304,6 @@ internal static class BuildPlanBuilder
             StageScripts = stageScriptsPattern,
             OverlayDir = overlayDir,
             AllowMissingOverlay = options.AllowMissingOverlay,
-            Zip = options.Zip,
             PatcherDll = patcherDll,
             ContentRoot = contentRoot,
             AotMode = options.AotMode,

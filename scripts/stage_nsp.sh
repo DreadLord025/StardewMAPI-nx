@@ -89,10 +89,9 @@ Options:
                            valid range 0100000000000000-01ffffffffffffff)
   --title NAME             NACP title name (default: link-manifest title or
                            StardewMAPI-nx)
-  --author AUTHOR          NACP author (default: link-manifest author or
-                           StardewMAPI-nx contributors)
+  --author AUTHOR          NACP author (default: DreadLord025)
   --version VERSION        Package version (default: $STARDEWMAPI_NX_VERSION,
-                           prepare.json, link-manifest, git describe, 0.0.0-dev)
+                           prepare.json, link-manifest, 1.00)
   --icon PATH              256x256 JPEG without EXIF (default:
                            <repo>/scripts/nsp/icon-256.jpg)
   --key-generation N       1..32 (default 1 -> key_area_key_application_00)
@@ -156,7 +155,7 @@ MOD_DATA=1
 KEYS=""
 TITLE_ID="0100535444570000"
 TITLE=""
-AUTHOR=""
+AUTHOR="DreadLord025"
 VERSION=""
 ICON=""
 ICON_SET=0
@@ -537,12 +536,9 @@ if [[ -f "$link_manifest" ]]; then
     if [[ -z "$TITLE" ]]; then
         TITLE="$(sed -n 's/^  "title": "\(.*\)",$/\1/p' "$link_manifest" | head -n 1)"
     fi
-    if [[ -z "$AUTHOR" ]]; then
-        AUTHOR="$(sed -n 's/^  "author": "\(.*\)",$/\1/p' "$link_manifest" | head -n 1)"
-    fi
 fi
 [[ -n "$TITLE" ]] || TITLE="StardewMAPI-nx"
-[[ -n "$AUTHOR" ]] || AUTHOR="StardewMAPI-nx contributors"
+[[ -n "$AUTHOR" ]] || AUTHOR="DreadLord025"
 if [[ -z "$VERSION" ]]; then
     VERSION="${STARDEWMAPI_NX_VERSION:-}"
 fi
@@ -552,11 +548,8 @@ fi
 if [[ -z "$VERSION" ]]; then
     VERSION="$link_manifest_version"
 fi
-if [[ -z "$VERSION" ]] && command -v git >/dev/null 2>&1; then
-    VERSION="$(git -C "$STARDEWMAPI_NX_REPO_ROOT" describe --tags --always --dirty 2>/dev/null || true)"
-fi
 if [[ -z "$VERSION" ]]; then
-    VERSION="0.0.0-dev"
+    VERSION="1.00"
 fi
 SAFE_VERSION="$(printf '%s' "$VERSION" | sed 's/[^A-Za-z0-9._-]/_/g')"
 

@@ -838,8 +838,6 @@ internal sealed record BuildPlanDto
 
     public bool AllowMissingOverlay { get; init; }
 
-    public bool Zip { get; init; }
-
     public string? PatcherDll { get; init; }
 
     public string? ContentRoot { get; init; }
@@ -1045,12 +1043,6 @@ internal sealed record BuildNspDto
     public string? Sha256 { get; init; }
 
     public string? ManifestPath { get; init; }
-
-    public string? ZipPath { get; init; }
-
-    public long? ZipBytes { get; init; }
-
-    public string? ZipSha256 { get; init; }
 }
 
 /// <summary>JSON result of the standalone <c>nsp</c> command.</summary>

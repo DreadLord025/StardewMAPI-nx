@@ -185,6 +185,7 @@ Options:
   --clean                 Remove the bake stage output directory before running
   --version [VERSION]     Print the script version and exit (no value), or
                           record VERSION in bake.json when a value follows
+                          (default: prepare manifest version / 1.00)
   -h, --help              Show this help
 
 Environment:
@@ -1391,11 +1392,8 @@ else
     if [[ -z "$VERSION_VALUE" ]]; then
         VERSION_VALUE="${STARDEWMAPI_NX_VERSION:-}"
     fi
-    if [[ -z "$VERSION_VALUE" ]] && command -v git >/dev/null 2>&1; then
-        VERSION_VALUE="$(git -C "$STARDEWMAPI_NX_REPO_ROOT" describe --tags --always --dirty 2>/dev/null || true)"
-    fi
     if [[ -z "$VERSION_VALUE" ]]; then
-        VERSION_VALUE="0.0.0-dev"
+        VERSION_VALUE="1.00"
     fi
 fi
 

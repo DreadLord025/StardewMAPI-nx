@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Reflection;
 using System.Text;
 
 namespace StardewMAPI.Nx.Packaging;
@@ -18,6 +17,9 @@ public static class SdPayloadBuilder
     public const string VersionMetadataRelativePath = "switch/StardewMAPI-nx/version.json";
     public const string SavesKeepRelativePath = "switch/StardewMAPI-nx/saves/.keep";
     public const string BuildReportRelativePath = "BUILD-REPORT.md";
+
+    /// <summary>Default tooling version recorded in <c>version.json</c> / the build plan when <c>--tool-version</c> is omitted.</summary>
+    public const string DefaultToolVersion = "1.00";
 
     /// <summary>Expected Nintendo Switch NRO magic (<c>NRO0</c>) at <see cref="NroMagicOffset"/>.</summary>
     public const string NroMagic = "NRO0";
@@ -890,18 +892,7 @@ public static class SdPayloadBuilder
         return new DateTimeOffset(utc.Ticks - (utc.Ticks % TimeSpan.TicksPerSecond), TimeSpan.Zero);
     }
 
-    private static string GetDefaultToolVersion()
-    {
-        var assembly = typeof(SdPayloadBuilder).Assembly;
-        var informational = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
-        if (!string.IsNullOrWhiteSpace(informational))
-        {
-            var plus = informational.IndexOf('+');
-            return plus >= 0 ? informational[..plus] : informational;
-        }
-
-        return assembly.GetName().Version?.ToString() ?? "0.0.0";
-    }
+    private static string GetDefaultToolVersion() => DefaultToolVersion;
 
     private sealed record SourceFile(string FullPath, string RelativePath, long SizeBytes);
 

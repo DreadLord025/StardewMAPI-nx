@@ -199,7 +199,6 @@ public sealed class PlanBuildTests
             Version: "1.2.3",
             OverlayDir: @"C:\overlay",
             AllowMissingOverlay: true,
-            Zip: true,
             PatcherDll: null);
         var warnings = new List<(string Code, string Message, string? Path)>();
         var stages = StageScripts.BuildStages(
@@ -216,7 +215,7 @@ public sealed class PlanBuildTests
         Assert.Contains("--allow-missing-overlay", stages[0].Arguments);
         Assert.DoesNotContain("--zip", stages[0].Arguments);
         Assert.Contains(stages[1].Notes, static note => note.Contains("--patcher-dll", StringComparison.Ordinal));
-        Assert.Contains("--zip", stages[4].Arguments);
+        Assert.DoesNotContain("--zip", stages[4].Arguments);
         Assert.Empty(warnings);
 
         var plan = new BuildPlanDto

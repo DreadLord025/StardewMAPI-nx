@@ -88,8 +88,8 @@ Options:
                         Release (v9.0.23 Release+LLVM SDK, default) and Debug
                         (legacy rel-3 SDK) layouts are auto-detected.
   --title TITLE         NRO title (default: StardewMAPI-nx)
-  --author AUTHOR       NRO author (default: StardewMAPI-nx contributors)
-  --version VERSION     NRO version (default: prepare manifest version / 0.0.0-dev)
+  --author AUTHOR       NRO author (default: DreadLord025)
+  --version VERSION     NRO version (default: prepare manifest version / 1.00)
   --icon PATH           Optional 256x256 JPEG icon for elf2nro
   --dry-run             Validate inputs/tools and print the planned make command
   --clean               Remove the link stage output before building (always fresh)
@@ -125,7 +125,7 @@ NATIVE_DIR=""
 OUT_DIR=""
 SDK_ARG=""
 TITLE="StardewMAPI-nx"
-AUTHOR="StardewMAPI-nx contributors"
+AUTHOR="DreadLord025"
 VERSION=""
 ICON=""
 DRY_RUN=0
@@ -226,11 +226,8 @@ fi
 if [[ -z "$VERSION" && -f "$PREPARE_DIR/prepare.json" ]]; then
     VERSION="$(sed -n 's/^  "version": "\(.*\)",$/\1/p' "$PREPARE_DIR/prepare.json" | head -n 1)"
 fi
-if [[ -z "$VERSION" ]] && command -v git >/dev/null 2>&1; then
-    VERSION="$(git -C "$STARDEWMAPI_NX_REPO_ROOT" describe --tags --always --dirty 2>/dev/null || true)"
-fi
 if [[ -z "$VERSION" ]]; then
-    VERSION="0.0.0-dev"
+    VERSION="1.00"
 fi
 
 missing_toolchain() {

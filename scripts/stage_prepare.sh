@@ -33,7 +33,7 @@ Options:
   --allow-missing-overlay Continue without an overlay (logs a warning)
   --workdir PATH          Work/cache root (default: $STARDEWMAPI_NX_WORKDIR or
                           ~/.cache/stardewmapi-nx)
-  --version VERSION       Version string recorded in the manifest
+  --version VERSION       Version string recorded in the manifest (default: 1.00)
   --clean                 Remove the existing prepare stage directory first
   -h, --help              Show this help
 
@@ -183,11 +183,8 @@ fi
 if [[ -z "$VERSION" ]]; then
     VERSION="${STARDEWMAPI_NX_VERSION:-}"
 fi
-if [[ -z "$VERSION" ]] && command -v git >/dev/null 2>&1; then
-    VERSION="$(git -C "$STARDEWMAPI_NX_REPO_ROOT" describe --tags --always --dirty 2>/dev/null || true)"
-fi
 if [[ -z "$VERSION" ]]; then
-    VERSION="0.0.0-dev"
+    VERSION="1.00"
 fi
 
 WORKDIR="$(resolve_workdir "$WORKDIR")"

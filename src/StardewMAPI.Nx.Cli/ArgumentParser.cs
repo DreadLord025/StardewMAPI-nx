@@ -26,8 +26,6 @@ internal sealed record CommandOptions
 
     public bool AllowMissingOverlay { get; init; }
 
-    public bool Zip { get; init; }
-
     public string? EmulatorPath { get; init; }
 
     public bool DryRun { get; init; }
@@ -54,15 +52,15 @@ internal sealed record CommandOptions
 
     public bool NoBake { get; init; }
 
+    public bool FullAotInputs { get; init; }
+
+    public bool MinimalAotInputs { get; init; }
+
     public bool BuildHarmony { get; init; }
 
     public string? Version { get; init; }
 
     public bool Fresh { get; init; }
-
-    public string? FromStage { get; init; }
-
-    public IReadOnlyList<string> SkipStages { get; init; } = [];
 
     public string? ScriptsDir { get; init; }
 
@@ -91,8 +89,6 @@ internal sealed record CommandOptions
     public string? TitleId { get; init; }
 
     public string? Title { get; init; }
-
-    public string? Author { get; init; }
 
     public string? IconPath { get; init; }
 
@@ -266,9 +262,7 @@ internal static class ArgumentParser
             ["smapi-dll"] = "smapi-dll",
             ["smapi-dir"] = "smapi-dir",
             ["version"] = "version",
-            ["from-stage"] = "from-stage",
             ["aot-mode"] = "aot-mode",
-            ["skip"] = "skip",
             ["scripts-dir"] = "scripts-dir",
             ["docker-image"] = "docker-image",
             ["inputs-dir"] = "inputs-dir",
@@ -278,7 +272,6 @@ internal static class ArgumentParser
             ["link-dir"] = "link-dir",
             ["title-id"] = "title-id",
             ["title"] = "title",
-            ["author"] = "author",
             ["icon"] = "icon",
             ["key-generation"] = "key-generation",
             ["hacbrewpack"] = "hacbrewpack",
@@ -293,13 +286,14 @@ internal static class ArgumentParser
             ["no-color"] = "no-color",
             ["verbose"] = "verbose",
             ["dry-run"] = "dry-run",
-            ["zip"] = "zip",
             ["allow-missing-overlay"] = "allow-missing-overlay",
             ["no-content-readers"] = "no-content-readers",
             ["json-saves"] = "json-saves",
             ["no-content"] = "no-content",
             ["no-mod-data"] = "no-mod-data",
             ["no-bake"] = "no-bake",
+            ["full-aot-inputs"] = "full-aot-inputs",
+            ["minimal-aot-inputs"] = "minimal-aot-inputs",
             ["build-harmony"] = "build-harmony",
             ["fresh"] = "fresh",
             ["nsp"] = "nsp",
@@ -329,7 +323,6 @@ internal static class ArgumentParser
             ["link-dir"] = "link-dir",
             ["title-id"] = "title-id",
             ["title"] = "title",
-            ["author"] = "author",
             ["icon"] = "icon",
             ["key-generation"] = "key-generation",
             ["hacbrewpack"] = "hacbrewpack",
@@ -340,7 +333,6 @@ internal static class ArgumentParser
             ["no-color"] = "no-color",
             ["verbose"] = "verbose",
             ["dry-run"] = "dry-run",
-            ["zip"] = "zip",
             ["no-content"] = "no-content",
             ["no-mod-data"] = "no-mod-data",
             ["docker"] = "docker",
@@ -350,8 +342,6 @@ internal static class ArgumentParser
         {
             ["json"] = "json",
         });
-
-    private static readonly string[] BuildStageNames = ["prepare", "patch", "bake", "aot", "link", "package", "nsp"];
 
     private static readonly string[] BuildAotModes = ["fast", "optimized"];
 
@@ -808,7 +798,6 @@ internal static class ArgumentParser
             !TryGetSingle(raw, "smapi-dll", out var smapiDll, out error) ||
             !TryGetSingle(raw, "smapi-dir", out var smapiDir, out error) ||
             !TryGetSingle(raw, "version", out var version, out error) ||
-            !TryGetSingle(raw, "from-stage", out var fromStage, out error) ||
             !TryGetSingle(raw, "aot-mode", out var aotMode, out error) ||
             !TryGetSingle(raw, "scripts-dir", out var scriptsDir, out error) ||
             !TryGetSingle(raw, "docker-image", out var dockerImage, out error) ||
@@ -818,7 +807,6 @@ internal static class ArgumentParser
             !TryGetSingle(raw, "link-dir", out var linkDir, out error) ||
             !TryGetSingle(raw, "title-id", out var titleId, out error) ||
             !TryGetSingle(raw, "title", out var title, out error) ||
-            !TryGetSingle(raw, "author", out var author, out error) ||
             !TryGetSingle(raw, "icon", out var icon, out error) ||
             !TryGetSingle(raw, "key-generation", out var keyGeneration, out error) ||
             !TryGetSingle(raw, "hacbrewpack", out var hacbrewpack, out error) ||
@@ -855,7 +843,6 @@ internal static class ArgumentParser
             ("--smapi-dll", smapiDll),
             ("--smapi-dir", smapiDir),
             ("--version", version),
-            ("--from-stage", fromStage),
             ("--aot-mode", aotMode),
             ("--scripts-dir", scriptsDir),
             ("--docker-image", dockerImage),
@@ -865,7 +852,6 @@ internal static class ArgumentParser
             ("--link-dir", linkDir),
             ("--title-id", titleId),
             ("--title", title),
-            ("--author", author),
             ("--icon", icon),
             ("--key-generation", keyGeneration),
             ("--hacbrewpack", hacbrewpack),
@@ -901,15 +887,11 @@ internal static class ArgumentParser
             return Result<CommandOptions>.Fail("Option '--plugin' requires a non-empty value.");
         }
 
-        string? normalizedFromStage = null;
-        if (fromStage is not null)
+        var fullAotInputs = raw.Flags.Contains("full-aot-inputs");
+        var minimalAotInputs = raw.Flags.Contains("minimal-aot-inputs");
+        if (fullAotInputs && minimalAotInputs)
         {
-            normalizedFromStage = fromStage.Trim().ToLowerInvariant();
-            if (!BuildStageNames.Contains(normalizedFromStage, StringComparer.Ordinal))
-            {
-                return Result<CommandOptions>.Fail(
-                    $"Invalid --from-stage '{fromStage}'. Use one of: {string.Join(", ", BuildStageNames)}.");
-            }
+            return Result<CommandOptions>.Fail("Options '--full-aot-inputs' and '--minimal-aot-inputs' are mutually exclusive.");
         }
 
         var normalizedAotMode = "fast";
@@ -920,28 +902,6 @@ internal static class ArgumentParser
             {
                 return Result<CommandOptions>.Fail(
                     $"Invalid --aot-mode '{aotMode}'. Use one of: {string.Join(", ", BuildAotModes)}.");
-            }
-        }
-
-        var skipStages = new List<string>();
-        if (raw.Values.TryGetValue("skip", out var skipValues))
-        {
-            foreach (var skipValue in skipValues)
-            {
-                foreach (var part in skipValue.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-                {
-                    var normalized = part.ToLowerInvariant();
-                    if (!BuildStageNames.Contains(normalized, StringComparer.Ordinal))
-                    {
-                        return Result<CommandOptions>.Fail(
-                            $"Invalid --skip stage '{part}'. Use one of: {string.Join(", ", BuildStageNames)}.");
-                    }
-
-                    if (!skipStages.Contains(normalized, StringComparer.Ordinal))
-                    {
-                        skipStages.Add(normalized);
-                    }
-                }
             }
         }
 
@@ -982,7 +942,6 @@ internal static class ArgumentParser
             Workdir = workdir,
             OverlayDir = overlay,
             AllowMissingOverlay = raw.Flags.Contains("allow-missing-overlay"),
-            Zip = raw.Flags.Contains("zip"),
             EmulatorPath = emulator,
             DryRun = raw.Flags.Contains("dry-run"),
             MonogameDll = monogameDll,
@@ -995,12 +954,12 @@ internal static class ArgumentParser
             SmapiDll = smapiDll,
             SmapiDir = smapiDir,
             NoBake = raw.Flags.Contains("no-bake"),
+            FullAotInputs = fullAotInputs,
+            MinimalAotInputs = minimalAotInputs,
             BuildHarmony = raw.Flags.Contains("build-harmony"),
             Version = version,
             Fresh = raw.Flags.Contains("fresh"),
-            FromStage = normalizedFromStage,
             AotMode = normalizedAotMode,
-            SkipStages = skipStages,
             ScriptsDir = scriptsDir,
             DockerMode = useDocker ? "always" : noDocker ? "never" : null,
             DockerImage = dockerImage,
@@ -1015,7 +974,6 @@ internal static class ArgumentParser
             LinkDir = linkDir,
             TitleId = titleId,
             Title = title,
-            Author = author,
             IconPath = icon,
             KeyGeneration = keyGeneration,
             HacbrewpackPath = hacbrewpack,

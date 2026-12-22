@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.IO.Compression;
 using System.Text.Json;
 
 namespace StardewMAPI.Nx.Cli;
@@ -19,10 +18,12 @@ internal sealed record NspStageBuild(
     string? Title,
     string? Author);
 
-/// <summary>NSP-specific path resolution, validation, argument building and zip helpers.</summary>
+/// <summary>NSP-specific path resolution, validation and argument building.</summary>
 internal static class NspSupport
 {
     public const string DefaultTitleId = "0100535444570000";
+
+    public const string DefaultAuthor = "DreadLord025";
 
     public const string DefaultContentRoot = "romfs:/Content";
 
@@ -47,7 +48,7 @@ internal static class NspSupport
 
     /// <summary>
     /// Effective <c>--content-root</c> passed to <c>stage_patch.sh</c>: <c>--no-content-root</c> disables it,
-    /// an explicit <c>--content-root [ROOT]</c> wins, and NSP builds (<c>--nsp</c> / <c>--from-stage nsp</c>)
+    /// an explicit <c>--content-root [ROOT]</c> wins, and NSP builds (<c>--nsp</c>)
     /// default to <c>romfs:/Content</c>. Plain NRO/SD builds keep the pass off.
     /// </summary>
     public static string? ResolveContentRoot(CommandOptions options, bool nspRequested)
@@ -511,11 +512,7 @@ internal static class NspSupport
             arguments.AddRange(["--title", options.Title.Trim()]);
         }
 
-        if (!string.IsNullOrWhiteSpace(options.Author))
-        {
-            arguments.AddRange(["--author", options.Author.Trim()]);
-        }
-
+        arguments.AddRange(["--author", DefaultAuthor]);
         arguments.AddRange(["--title-id", titleId]);
         arguments.AddRange(["--key-generation", keyGenValid ? keyGen.ToString(CultureInfo.InvariantCulture) : keyGenText]);
 
@@ -543,34 +540,7 @@ internal static class NspSupport
             noContent,
             titleId,
             string.IsNullOrWhiteSpace(options.Title) ? null : options.Title.Trim(),
-            string.IsNullOrWhiteSpace(options.Author) ? null : options.Author.Trim());
-    }
-
-    /// <summary>Creates <c>StardewMAPI-nx-&lt;version&gt;-nsp.zip</c> containing the NSP (and nsp-manifest.json when present).</summary>
-    public static (string? Path, string? Error) CreateNspZip(string nspPath, string? manifestPath, string version, string outputDir)
-    {
-        var zipPath = Path.Combine(outputDir, $"StardewMAPI-nx-{SafeVersion(version)}-nsp.zip");
-        try
-        {
-            Directory.CreateDirectory(outputDir);
-            if (File.Exists(zipPath))
-            {
-                File.Delete(zipPath);
-            }
-
-            using var archive = ZipFile.Open(zipPath, ZipArchiveMode.Create);
-            archive.CreateEntryFromFile(nspPath, Path.GetFileName(nspPath), CompressionLevel.Fastest);
-            if (manifestPath is not null && File.Exists(manifestPath))
-            {
-                archive.CreateEntryFromFile(manifestPath, Path.GetFileName(manifestPath), CompressionLevel.Optimal);
-            }
-
-            return (zipPath, null);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException)
-        {
-            return (null, $"{zipPath}: {ex.Message}");
-        }
+            DefaultAuthor);
     }
 
     public static BuildArtifactDto? TryCreateArtifact(string name, string path)
@@ -604,7 +574,6 @@ internal static class NspSupport
         {
             ("nsp", nspPath ?? Path.Combine(outputDir, $"StardewMAPI-nx-{safeVersion}.nsp")),
             ("nsp-manifest", Path.Combine(outputDir, "nsp-manifest.json")),
-            ("nsp-zip", Path.Combine(outputDir, $"StardewMAPI-nx-{safeVersion}-nsp.zip")),
         };
         var artifacts = new List<BuildArtifactDto>(candidates.Length);
         foreach (var (name, path) in candidates)
