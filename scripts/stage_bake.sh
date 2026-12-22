@@ -742,11 +742,20 @@ resolve_harmony_dll() {
         "$STARDEWMAPI_NX_REPO_ROOT/external/Switch-Smapi/upstream/SMAPI/src/0Harmony/bin/Release/0Harmony.dll"
         "$(toolchain_dir_for "$WORKDIR")/harmony/0Harmony.dll"
     )
+    # Prefer a candidate that is the AOT-safe facade (exposes HarmonyRuntimeBridge): a SMAPI bin
+    # directory that also holds the real bundled 0Harmony.dll must not shadow the facade.
+    local fallback=""
     for candidate in "${candidates[@]}"; do
         if [[ -f "$candidate" ]]; then
-            HARMONY_DLL="$(abspath "$candidate")"
-            HARMONY_SOURCE="discovered"
-            return 0
+            candidate="$(abspath "$candidate")"
+            if harmony_looks_like_facade "$candidate"; then
+                HARMONY_DLL="$candidate"
+                HARMONY_SOURCE="discovered"
+                return 0
+            fi
+            if [[ -z "$fallback" ]]; then
+                fallback="$candidate"
+            fi
         fi
     done
     shopt -s nullglob
@@ -755,8 +764,19 @@ resolve_harmony_dll() {
         "$STARDEWMAPI_NX_REPO_ROOT"/external/Switch-Smapi/upstream/SMAPI/src/0Harmony/bin/Debug/0Harmony.dll
     )
     shopt -u nullglob
-    if (( ${#globbed[@]} > 0 )); then
-        HARMONY_DLL="$(abspath "${globbed[0]}")"
+    for candidate in "${globbed[@]}"; do
+        candidate="$(abspath "$candidate")"
+        if harmony_looks_like_facade "$candidate"; then
+            HARMONY_DLL="$candidate"
+            HARMONY_SOURCE="discovered"
+            return 0
+        fi
+        if [[ -z "$fallback" ]]; then
+            fallback="$candidate"
+        fi
+    done
+    if [[ -n "$fallback" ]]; then
+        HARMONY_DLL="$fallback"
         HARMONY_SOURCE="discovered"
         return 0
     fi
@@ -991,6 +1011,20 @@ def inside(child, parent):
     sep = "/" if "/" in parent_key and "\\" not in parent_key else os.sep
     return child_key.startswith(parent_key.rstrip("/\\") + sep)
 
+# Framework/library assemblies the pipeline supplies itself (SMAPI, Harmony facade, Newtonsoft, ...).
+# Mods sometimes bundle copies of these next to their entry DLL; they must not be treated as mod
+# assemblies (Patcher plan/apply, Harmony facade detection, AOT inputs) or scanned as mod code.
+FRAMEWORK_DLL_NAMES = {
+    "0harmony.dll", "stardewmoddingapi.dll", "smapi.toolkit.dll", "smapi.toolkit.coreinterfaces.dll",
+    "newtonsoft.json.dll", "newtonsoft.json.bson.dll", "mono.cecil.dll", "mono.cecil.pdb.dll",
+    "mono.cecil.mdb.dll", "mono.cecil.rocks.dll", "monomod.runtimedetour.dll", "monomod.utils.dll",
+    "monomod.ilhelpers.dll", "monomod.backports.dll", "monomod.common.dll", "skiasharp.dll",
+    "bakedmods.dll", "netstandard.dll", "mscorlib.dll", "tmxtile.dll", "pathoschild.http.client.dll",
+    "markdig.dll", "system.net.http.formatting.dll", "htmlagilitypack.dll", "pintail.dll",
+    "vdfconverter.dll",
+}
+framework_skips = []
+
 
 manifest_entries = []
 for root, dirs, files in os.walk(mods_dir):
@@ -1075,6 +1109,9 @@ for manifest_path in manifest_entries:
                 if key in claimed:
                     continue
                 claimed.add(key)
+                if name.lower() in FRAMEWORK_DLL_NAMES:
+                    framework_skips.append({"path": path, "name": name, "modDir": mod_dir, "modUniqueId": record["uniqueId"]})
+                    continue
                 mod_dlls.append({"path": path, "name": name, "kind": "dependency"})
     record["dlls"] = mod_dlls
     mods.append(record)
@@ -1093,6 +1130,9 @@ for root, dirs, files in os.walk(mods_dir):
         if key in claimed:
             continue
         claimed.add(key)
+        if name.lower() in FRAMEWORK_DLL_NAMES:
+            framework_skips.append({"path": path, "name": name, "modDir": "", "modUniqueId": ""})
+            continue
         loose.append({"path": path, "name": name, "kind": "loose"})
 
 all_dlls = []
@@ -1127,6 +1167,7 @@ payload = {
     "modsDir": mods_dir,
     "mods": mods,
     "dlls": all_dlls,
+    "skippedFrameworkDlls": framework_skips,
     "contentPacks": [
         {"directory": record["directory"], "uniqueId": record["uniqueId"], "contentPackFor": record["contentPackFor"]}
         for record in mods if record["isContentPack"]
@@ -1136,6 +1177,7 @@ payload = {
         "assemblyMods": sum(1 for record in mods if not record["isContentPack"]),
         "contentPacks": sum(1 for record in mods if record["isContentPack"]),
         "dlls": len(all_dlls),
+        "skippedFrameworkDlls": len(framework_skips),
     },
 }
 if json_out:
@@ -1167,6 +1209,15 @@ for dll in all_dlls:
         fld(dll["path"]),
         fld(dll["modDir"]),
         fld(dll["modUniqueId"]),
+    ]
+    out.write(("\x1f".join(fields) + "\n").encode("utf-8", "replace"))
+for skip in framework_skips:
+    fields = [
+        "SKIP",
+        fld(skip["name"]),
+        fld(skip["path"]),
+        fld(skip["modDir"]),
+        fld(skip["modUniqueId"]),
     ]
     out.write(("\x1f".join(fields) + "\n").encode("utf-8", "replace"))
 PY
@@ -1352,6 +1403,7 @@ fi
 _discovery_out="$(run_mod_discovery "")"
 declare -a MOD_DIRS=() MOD_MANIFESTS=() MOD_UNIQUE_IDS=() MOD_NAMES=() MOD_VERSIONS=() MOD_ENTRY_DLLS=() MOD_ENTRY_PATHS=() MOD_IS_CP=() MOD_CP_FOR=() MOD_ERRORS=()
 declare -a MOD_DLL_PATHS=() MOD_DLL_KINDS=() MOD_DLL_DIRS=() MOD_DLL_IDS=()
+declare -a MOD_SKIPPED_FRAMEWORK_DLLS=()
 declare -A MOD_KIND_BY_PATH=() MOD_MODDIR_BY_PATH=()
 MOD_COUNT=0
 ASSEMBLY_MOD_COUNT=0
@@ -1374,12 +1426,22 @@ while IFS=$'\x1f' read -r _tag _f1 _f2 _f3 _f4 _f5 _f6 _f7 _f8 _f9 _f10 _f11; do
             MOD_KIND_BY_PATH["$_f2"]="$_f1"
             MOD_MODDIR_BY_PATH["$_f2"]="$_f3"
             ;;
+        SKIP)
+            if [[ "$_f4" == "-" ]]; then
+                MOD_SKIPPED_FRAMEWORK_DLLS+=("$_f1 ($_f2)")
+            else
+                MOD_SKIPPED_FRAMEWORK_DLLS+=("$_f1 ($_f2; mod $_f4)")
+            fi
+            ;;
     esac
 done <<< "$_discovery_out"
 for _err in "${MOD_ERRORS[@]}"; do
     if [[ "$_err" != "-" && -n "$_err" ]]; then
         warn "mod manifest: $_err"
     fi
+done
+for _skip in "${MOD_SKIPPED_FRAMEWORK_DLLS[@]}"; do
+    log "Bundled framework DLL skipped (not a mod assembly): $_skip"
 done
 MOD_DLL_COUNT=${#MOD_DLL_PATHS[@]}
 
@@ -2426,7 +2488,13 @@ export BAKE_MODCONTENT_HELPER_PATH="${MOD_CONTENT_IMAGES_DLL:-}"
 export BAKE_MODS_JSON="$OUTPUT_DIR/mods.json"
 
 log "Writing $OUTPUT_DIR/bake.json"
-python3 - "$OUTPUT_DIR/bake.json.tmp" <<'PY'
+# Dump the exported BAKE_* variables with bash's own env (NUL-separated) instead of relying on the
+# python3 process inheriting them: on Windows Git Bash, a python3 from another MSYS2 tree (for
+# example DevKitPro's) can start with a stripped environment, which silently produced an
+# all-default bake.json (schema "", modCount 0). The writer reads the dump first.
+BAKE_ENV_DUMP="$OUTPUT_DIR/.stage_bake-env.dump"
+env -0 > "$BAKE_ENV_DUMP"
+python3 - "$OUTPUT_DIR/bake.json.tmp" "$BAKE_ENV_DUMP" <<'PY'
 import datetime
 import hashlib
 import json
@@ -2434,8 +2502,30 @@ import os
 import sys
 
 
+def load_env_dump(path):
+    values = {}
+    if not path or not os.path.isfile(path):
+        return values
+    try:
+        with open(path, "rb") as handle:
+            data = handle.read()
+    except OSError:
+        return values
+    for chunk in data.split(b"\0"):
+        if b"=" not in chunk:
+            continue
+        key, value = chunk.split(b"=", 1)
+        values[key.decode("utf-8", "replace")] = value.decode("utf-8", "replace")
+    return values
+
+
+ENV_DUMP = load_env_dump(sys.argv[2] if len(sys.argv) > 2 else "")
+
+
 def env(key, default=""):
-    value = os.environ.get(key)
+    value = ENV_DUMP.get(key)
+    if value is None:
+        value = os.environ.get(key)
     return default if value is None else value
 
 
@@ -2971,6 +3061,7 @@ with open(tmp_path, "r", encoding="utf-8") as handle:
     json.load(handle)
 PY
 mv "$OUTPUT_DIR/bake.json.tmp" "$OUTPUT_DIR/bake.json"
+rm -f "$BAKE_ENV_DUMP"
 rm -f "$AOT_TSV_TMP" "$AOT_SKIPPED_TMP" "$AOT_MISSING_TMP" "$SMAPI_INTERNAL_TSV_TMP"
 # Final validation of the manifest (defence in depth).
 validate_json_file "$OUTPUT_DIR/bake.json" "bake.json"

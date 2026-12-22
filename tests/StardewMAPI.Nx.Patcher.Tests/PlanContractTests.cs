@@ -291,6 +291,41 @@ public sealed class PlanContractTests
     }
 
     [Test]
+    public void ModOwnerResolver_IgnoresBundledFrameworkAssemblies()
+    {
+        string workspace = TestPaths.CreateTempWorkspace();
+        try
+        {
+            string modDir = Path.Combine(workspace, "BundledMod");
+            Directory.CreateDirectory(modDir);
+            File.WriteAllText(
+                Path.Combine(modDir, "manifest.json"),
+                """{ "Name": "Bundled", "Author": "Tests", "Version": "1.0.0", "Description": "x", "UniqueID": "Author.Bundled", "EntryDll": "FixtureTarget.dll" }""");
+            string fixture = Path.Combine(AppContext.BaseDirectory, "FixtureTarget.dll");
+            File.Copy(fixture, Path.Combine(modDir, "FixtureTarget.dll"));
+            foreach (string frameworkDll in new[] { "0Harmony.dll", "StardewModdingAPI.dll", "Newtonsoft.Json.dll", "SkiaSharp.dll" })
+            {
+                // Only the file name matters for the skip; the content is any readable assembly.
+                File.Copy(fixture, Path.Combine(modDir, frameworkDll));
+            }
+
+            var resolver = ModOwnerResolver.FromModsDirectory(workspace);
+
+            Assert.That(resolver.Resolve("FixtureTarget"), Is.EqualTo("Author.Bundled"));
+            Assert.That(resolver.OwnersByAssembly.ContainsKey("0Harmony"), Is.False);
+            Assert.That(resolver.OwnersByAssembly.ContainsKey("StardewModdingAPI"), Is.False);
+            Assert.That(resolver.OwnersByAssembly.ContainsKey("Newtonsoft.Json"), Is.False);
+            Assert.That(resolver.OwnersByAssembly.ContainsKey("SkiaSharp"), Is.False);
+            Assert.That(resolver.Resolve("0Harmony"), Is.EqualTo("0Harmony"));
+            Assert.That(resolver.Resolve("StardewModdingAPI"), Is.EqualTo("StardewModdingAPI"));
+        }
+        finally
+        {
+            TestPaths.TryDeleteDirectory(workspace);
+        }
+    }
+
+    [Test]
     public void RuntimeLookup_RealHarmonyPlanRegistry_ReportsAppliedPatches()
     {
         using var workspace = new ContractWorkspace();

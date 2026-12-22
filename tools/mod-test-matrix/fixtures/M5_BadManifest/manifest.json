@@ -1,0 +1,6 @@
+{
+  "Name": "Matrix M5 Bad Manifest",
+  "Author": "StardewMAPI-nx tests",
+  "Version": "1.0.0",
+  "UniqueID": "Matrix.M5.BadManifest",
+  "EntryDll": "MatrixM5BadManifest.dll"

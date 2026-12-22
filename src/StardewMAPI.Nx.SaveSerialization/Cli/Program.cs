@@ -72,8 +72,8 @@ var skipNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     "0Harmony.dll", "StardewModdingAPI.dll", "SMAPI.Toolkit.dll", "SMAPI.Toolkit.CoreInterfaces.dll",
     "Newtonsoft.Json.dll", "Newtonsoft.Json.Bson.dll", "Mono.Cecil.dll", "Mono.Cecil.Pdb.dll", "Mono.Cecil.Mdb.dll",
     "Mono.Cecil.Rocks.dll", "MonoMod.RuntimeDetour.dll", "MonoMod.Utils.dll", "MonoMod.ILHelpers.dll", "MonoMod.Backports.dll",
-    "SkiaSharp.dll", "BakedMods.dll", "netstandard.dll", "mscorlib.dll", "TMXTile.dll", "Pathoschild.Http.Client.dll",
-    "Markdig.dll", "System.Net.Http.Formatting.dll",
+    "MonoMod.Common.dll", "SkiaSharp.dll", "BakedMods.dll", "netstandard.dll", "mscorlib.dll", "TMXTile.dll", "Pathoschild.Http.Client.dll",
+    "Markdig.dll", "System.Net.Http.Formatting.dll", "HtmlAgilityPack.dll", "Pintail.dll", "VdfConverter.dll",
 };
 foreach (string dir in refDirs)
 {

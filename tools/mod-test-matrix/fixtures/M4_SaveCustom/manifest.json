@@ -1,0 +1,10 @@
+{
+  "Name": "Matrix M4 Save Custom Type",
+  "Author": "StardewMAPI-nx tests",
+  "Version": "1.0.0",
+  "Description": "Mod with a custom StardewValley.GameLocation subclass and custom serializable data for the SaveSerialization generator.",
+  "UniqueID": "Matrix.M4.SaveCustom",
+  "EntryDll": "MatrixSaveCustom.dll",
+  "MinimumApiVersion": "4.0.0",
+  "UpdateKeys": []
+}

@@ -1,0 +1,10 @@
+{
+  "Name": "Matrix M3 Harmony",
+  "Author": "StardewMAPI-nx tests",
+  "Version": "1.0.0",
+  "Description": "Harmony attribute patch mod: prefix/postfix/finalizer, __state, __result, ref/out, __instance, ___field and a nested target type.",
+  "UniqueID": "Matrix.M3.Harmony",
+  "EntryDll": "MatrixHarmony.dll",
+  "MinimumApiVersion": "4.0.0",
+  "UpdateKeys": []
+}

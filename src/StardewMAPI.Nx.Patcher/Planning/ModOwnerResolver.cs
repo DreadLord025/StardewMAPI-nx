@@ -11,12 +11,27 @@ namespace StardewMAPI.Nx.Patcher;
 /// A mod folder is a directory containing <c>manifest.json</c>; nested folders with their own
 /// manifest are separate mods. The manifest <c>EntryDll</c> (resolved to its assembly simple name
 /// when readable, else its file stem) claims its assembly first; other DLLs under the same mod
-/// folder are claimed only when no entry DLL claims the name. An assembly name claimed by more
-/// than one mod is left unmapped so the plan falls back to the assembly simple name instead of
-/// guessing an owner.
+/// folder are claimed only when no entry DLL claims the name (well-known framework assemblies such as
+/// <c>0Harmony</c>, <c>StardewModdingAPI</c> and <c>Newtonsoft.Json</c> are never claimed as dependencies).
+/// An assembly name claimed by more than one mod is left unmapped so the plan falls back to the assembly
+/// simple name instead of guessing an owner.
 /// </remarks>
 public sealed class ModOwnerResolver
 {
+    /// <summary>
+    /// Framework/library assemblies that the pipeline supplies itself (or that mods sometimes bundle next to
+    /// their entry DLL). They are never claimed as a mod's dependency assembly, so a mod that bundles
+    /// <c>0Harmony.dll</c> or <c>StardewModdingAPI.dll</c> does not inherit those assemblies' Harmony calls.
+    /// </summary>
+    private static readonly HashSet<string> FrameworkAssemblyNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "0Harmony", "StardewModdingAPI", "SMAPI.Toolkit", "SMAPI.Toolkit.CoreInterfaces",
+        "Newtonsoft.Json", "Newtonsoft.Json.Bson", "Mono.Cecil", "Mono.Cecil.Pdb", "Mono.Cecil.Mdb", "Mono.Cecil.Rocks",
+        "MonoMod.RuntimeDetour", "MonoMod.Utils", "MonoMod.ILHelpers", "MonoMod.Backports", "MonoMod.Common",
+        "SkiaSharp", "BakedMods", "netstandard", "mscorlib", "TMXTile", "Pathoschild.Http.Client",
+        "Markdig", "System.Net.Http.Formatting", "HtmlAgilityPack", "Pintail", "VdfConverter",
+    };
+
     private readonly Dictionary<string, string> _ownersByAssembly;
 
     private ModOwnerResolver(Dictionary<string, string> ownersByAssembly)
@@ -114,8 +129,14 @@ public sealed class ModOwnerResolver
                     continue;
                 }
 
-                var assemblyName = ReadAssemblyName(dllPath) ?? Path.GetFileNameWithoutExtension(dllPath);
-                if (!string.IsNullOrWhiteSpace(assemblyName))
+                string fileStem = Path.GetFileNameWithoutExtension(dllPath);
+                if (FrameworkAssemblyNames.Contains(fileStem))
+                {
+                    continue;
+                }
+
+                var assemblyName = ReadAssemblyName(dllPath) ?? fileStem;
+                if (!string.IsNullOrWhiteSpace(assemblyName) && !FrameworkAssemblyNames.Contains(assemblyName))
                 {
                     AddClaim(dependencyClaims, assemblyName, manifest.UniqueId);
                 }

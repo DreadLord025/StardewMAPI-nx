@@ -1,0 +1,10 @@
+{
+  "Name": "Matrix M2 Content Mod",
+  "Author": "StardewMAPI-nx tests",
+  "Version": "1.0.0",
+  "Description": "AssetRequested load/edit mod (Data/Objects edit + custom asset load/edit via SMAPI content API).",
+  "UniqueID": "Matrix.M2.Content",
+  "EntryDll": "MatrixM2Content.dll",
+  "MinimumApiVersion": "4.0.0",
+  "UpdateKeys": []
+}

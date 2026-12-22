@@ -1,0 +1,10 @@
+{
+  "Name": "Matrix M2 Framework",
+  "Author": "StardewMAPI-nx tests",
+  "Version": "1.0.0",
+  "Description": "Minimal content framework mod for the Matrix M2 content pack (reads content.json via CreateContentPack).",
+  "UniqueID": "Matrix.M2.Framework",
+  "EntryDll": "MatrixM2Framework.dll",
+  "MinimumApiVersion": "4.0.0",
+  "UpdateKeys": []
+}

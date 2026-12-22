@@ -1,0 +1,17 @@
+{
+  "Name": "Matrix M5 Missing Dependency",
+  "Author": "StardewMAPI-nx tests",
+  "Version": "1.0.0",
+  "Description": "Mod declaring a required dependency that is not installed.",
+  "UniqueID": "Matrix.M5.MissingDep",
+  "EntryDll": "MatrixM5MissingDep.dll",
+  "MinimumApiVersion": "4.0.0",
+  "Dependencies": [
+    {
+      "UniqueID": "Matrix.NotInstalled",
+      "MinimumVersion": "2.0.0",
+      "IsRequired": true
+    }
+  ],
+  "UpdateKeys": []
+}
