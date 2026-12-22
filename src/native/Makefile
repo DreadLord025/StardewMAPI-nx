@@ -5,6 +5,16 @@
 #            MONO_NX_ROOT, AOT_DIR, AOT_OBJECTS, AOT_HEADER, ROMFS_DIR/ROMFS,
 #            OVERLAY_DIR, NATIVE_OVERLAY_DIR, OUT_DIR, BUILD_DIR, optional
 #            ICON, DEVKITPRO, PORTLIBS, CROSS.
+#   Build info (optional; empty -> "unknown" in the launcher log):
+#            BUILD_INFO_APP_VERSION, BUILD_INFO_MONO_NX_SDK_RELEASE,
+#            BUILD_INFO_MONO_NX_SDK_COMMIT, BUILD_INFO_DOTNET_VERSION,
+#            BUILD_INFO_DOTNET_COMMIT, BUILD_INFO_MONOGAME_VERSION,
+#            BUILD_INFO_MONOGAME_SHA256, BUILD_INFO_SDL2_VERSION,
+#            BUILD_INFO_FAUDIO_VERSION, BUILD_INFO_VULKAN_VERSION,
+#            BUILD_INFO_TURBO_VERSION, BUILD_INFO_TURBO_VARIANT,
+#            BUILD_INFO_MESA_VERSION, BUILD_INFO_LIBNX_VERSION
+#            (stage_link.sh passes all but APP_VERSION/SDL2, which are
+#            derived here).
 #   Outputs: $(OUT_DIR)/$(TARGET).nro   (elf2nro: HOMEBREW 0x0, NRO0 0x10)
 #            $(OUT_DIR)/$(TARGET).elf   (aarch64 ELF, static PIE)
 #            $(OUT_DIR)/$(TARGET).map   (GNU ld map)
@@ -106,6 +116,47 @@ else
 MONO_NX_SDK_CONFIG := $(strip $(MONO_NX_CONFIG))
 endif
 
+# Build info: component versions logged by build_info.c at launcher start-up
+# ("stardewmapi-nx: build info: ..." lines in the per-run launcher log).
+# scripts/stage_link.sh resolves them from the staged inputs/toolchain and
+# passes BUILD_INFO_<NAME>=... (see README.md); a direct make invocation
+# (fixture builds) leaves them empty and the launcher logs "unknown". Values
+# are embedded as string literals with -DNAME='"value"' and must not contain
+# single quotes. SDL2 and APP_VERSION are derived here.
+BUILD_INFO_APP_VERSION ?= $(APP_VERSION)
+BUILD_INFO_MONO_NX_SDK_RELEASE ?=
+BUILD_INFO_MONO_NX_SDK_COMMIT ?=
+BUILD_INFO_DOTNET_VERSION ?=
+BUILD_INFO_DOTNET_COMMIT ?=
+BUILD_INFO_MONOGAME_VERSION ?=
+BUILD_INFO_MONOGAME_SHA256 ?=
+BUILD_INFO_FAUDIO_VERSION ?=
+BUILD_INFO_VULKAN_VERSION ?=
+BUILD_INFO_TURBO_VERSION ?=
+BUILD_INFO_TURBO_VARIANT ?=
+BUILD_INFO_MESA_VERSION ?=
+BUILD_INFO_LIBNX_VERSION ?=
+BUILD_INFO_SDL2_VERSION ?= $(shell f="$(PORTLIBS)/include/SDL2/SDL_version.h"; [ -f "$$f" ] && awk '$$1 == "#define" && $$2 ~ /^SDL_(MAJOR_VERSION|MINOR_VERSION|PATCHLEVEL)$$/ { printf "%s%s", sep, $$3; sep="." }' "$$f")
+BUILD_INFO_CFLAGS := \
+	-DSTARDEWMAPI_BUILD_APP_VERSION='"$(BUILD_INFO_APP_VERSION)"' \
+	-DSTARDEWMAPI_BUILD_MONO_NX_SDK_RELEASE='"$(BUILD_INFO_MONO_NX_SDK_RELEASE)"' \
+	-DSTARDEWMAPI_BUILD_MONO_NX_SDK_CONFIG='"$(MONO_NX_SDK_CONFIG)"' \
+	-DSTARDEWMAPI_BUILD_MONO_NX_SDK_COMMIT='"$(BUILD_INFO_MONO_NX_SDK_COMMIT)"' \
+	-DSTARDEWMAPI_BUILD_DOTNET_VERSION='"$(BUILD_INFO_DOTNET_VERSION)"' \
+	-DSTARDEWMAPI_BUILD_DOTNET_COMMIT='"$(BUILD_INFO_DOTNET_COMMIT)"' \
+	-DSTARDEWMAPI_BUILD_MONOGAME_VERSION='"$(BUILD_INFO_MONOGAME_VERSION)"' \
+	-DSTARDEWMAPI_BUILD_MONOGAME_SHA256='"$(BUILD_INFO_MONOGAME_SHA256)"' \
+	-DSTARDEWMAPI_BUILD_SDL2_VERSION='"$(BUILD_INFO_SDL2_VERSION)"' \
+	-DSTARDEWMAPI_BUILD_FAUDIO_VERSION='"$(BUILD_INFO_FAUDIO_VERSION)"' \
+	-DSTARDEWMAPI_BUILD_VULKAN_VERSION='"$(BUILD_INFO_VULKAN_VERSION)"' \
+	-DSTARDEWMAPI_BUILD_TURBO_VERSION='"$(BUILD_INFO_TURBO_VERSION)"' \
+	-DSTARDEWMAPI_BUILD_TURBO_VARIANT='"$(BUILD_INFO_TURBO_VARIANT)"' \
+	-DSTARDEWMAPI_BUILD_MESA_VERSION='"$(BUILD_INFO_MESA_VERSION)"' \
+	-DSTARDEWMAPI_BUILD_LIBNX_VERSION='"$(BUILD_INFO_LIBNX_VERSION)"'
+ifneq ($(strip $(MGRUNTIME_LIB_DIR)),)
+BUILD_INFO_CFLAGS += -DSTARDEWMAPI_BUILD_HAVE_FAUDIO=1
+endif
+
 ICU_NX_INSTALL_DIR := $(MONO_NX_SDK)/icu/libnx
 MONO_INC_DIR := $(MONO_NX_ROOT)/artifacts/bin/mono/libnx.arm64.$(MONO_NX_SDK_CONFIG)/include/mono-2.0
 NATIVE_LIB_DIR := $(MONO_NX_ROOT)/artifacts/bin/native/net9.0-libnx-$(MONO_NX_SDK_CONFIG)-arm64
@@ -133,7 +184,7 @@ BASE_CFLAGS := -g -O2 -std=gnu17 -ffunction-sections -fdata-sections \
 	$(ARCH_FLAGS) -D__SWITCH__ -DU_DISABLE_RENAMING=1 -DDLSHIM_DISABLE=1
 # Our launcher sources are kept warning-clean under -Wall -Wextra -Wpedantic.
 # The verbatim exelix11/mono-nx shared/ helpers disable unused-parameter only.
-LAUNCHER_CFLAGS := $(BASE_CFLAGS) -Wall -Wextra -Wpedantic
+LAUNCHER_CFLAGS := $(BASE_CFLAGS) -Wall -Wextra -Wpedantic $(BUILD_INFO_CFLAGS)
 SHARED_CFLAGS := $(BASE_CFLAGS) -Wall -Wextra -Wno-unused-parameter
 
 INCLUDES := \
@@ -229,7 +280,7 @@ else
 BCL_NATIVE_STUBS_SOURCES := $(BCL_NATIVE_STUBS_SOURCE)
 endif
 
-LAUNCHER_SOURCES := main.c switch_saves.c switch_osk.c
+LAUNCHER_SOURCES := main.c build_info.c staging_cleanup.c switch_saves.c switch_osk.c
 SHARED_SOURCES := \
 	shared/core.c \
 	shared/heap.c \

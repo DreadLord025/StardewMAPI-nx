@@ -15,8 +15,10 @@ Project constraints:
   clean SD test artifacts after each run.
 - **SD data layout (user rule, 2026-12-21):** all runtime data on the Switch SD card lives under
   `/switch/StardewMAPI-nx/` (`sdmc:/switch/StardewMAPI-nx/`): `home/` (saves, config, ErrorLogs), `logs/`,
-  `tmp/`, `Content/ContentHashes.json` (manifest mirror), `Mods/`, `smapi-internal/`, `official-save-data/`,
-  `saves-import/`, alongside the NRO/NSP (`sdmc:/switch/StardewMAPI-nx.nro`). Never scatter data under
-  `sdmc:/stardew/`. The native launcher, `SwitchHostPaths`, Baking, Packaging, GamePatcher
+  `home/.cache` (`TMPDIR`), `Content/ContentHashes.json` (manifest mirror), `Mods/`, `smapi-internal/`,
+  alongside the NRO/NSP (`sdmc:/switch/StardewMAPI-nx.nro`). The one-shot
+  `tmp/`, `official-save-data/`, `saves-import/` staging folders are created lazily and removed after
+  the startup save import (`saves-import/` is kept only when it has failed/unimported user files).
+  Never scatter data under `sdmc:/stardew/`. The native launcher, `SwitchHostPaths`, Baking, Packaging, GamePatcher
   (`SdContentRoot`), CLI, stage scripts and tests must all use the `/switch/StardewMAPI-nx` root.
 - Plan: `docs/plans/2026-12-19-initial-plan.md`; research/evidence: `docs/research/*.md`.

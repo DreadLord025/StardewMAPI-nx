@@ -18,6 +18,7 @@
  * mono_aot_modules.h (scripts/stage_aot.sh), CoreLib first.
  */
 #include "core.h"
+#include "build_info.h"
 #include "switch_saves.h"
 
 #include <dirent.h>
@@ -59,13 +60,17 @@
 #define LAUNCHER_SD_ROOT LAUNCHER_SD_PREFIX LAUNCHER_SD_ROOT_DIR
 
 /*
- * Create the SD-card directories used by the default aot_config.ini
- * (sdmc:/switch/StardewMAPI-nx/logs/launcher/launcher-<date>-<time>.log, so
- * the per-run log directory logs/launcher/ too), by overlay test configs
- * (sdmc:/switch/StardewMAPI-nx/<log>.txt), by SWITCH-SMAPI's logs/ folder
- * (SMAPI-latest.txt, created by the managed host) and by the managed home
- * tree (HOME/XDG_* below), plus the tmp and import/mirror folders. mkdir()
- * fails with EEXIST on later runs, which is fine; the return value is ignored.
+ * Create the persistent SD-card directories used by the default
+ * aot_config.ini (sdmc:/switch/StardewMAPI-nx/logs/launcher/launcher-<date>-
+ * <time>.log, so the per-run log directory logs/launcher/ too), by overlay
+ * test configs (sdmc:/switch/StardewMAPI-nx/<log>.txt), by SWITCH-SMAPI's
+ * logs/ folder (SMAPI-latest.txt, created by the managed host) and by the
+ * managed home tree (HOME/XDG_* below). The one-shot staging folders
+ * official-save-data/ and saves-import/ are created lazily by
+ * switch_saves_import() and removed when it finishes; tmp/ is no longer
+ * created (TMPDIR points at home/.cache) and a legacy one is removed by the
+ * same cleanup. mkdir() fails with EEXIST on later runs, which is fine; the
+ * return value is ignored.
  */
 static void launcher_ensure_sdmc_log_dirs(void)
 {
@@ -73,10 +78,7 @@ static void launcher_ensure_sdmc_log_dirs(void)
     (void)mkdir(LAUNCHER_SD_ROOT, 0777);
     (void)mkdir(LAUNCHER_SD_ROOT "/logs", 0777);
     (void)mkdir(LAUNCHER_SD_ROOT "/logs/launcher", 0777);
-    (void)mkdir(LAUNCHER_SD_ROOT "/tmp", 0777);
     (void)mkdir(LAUNCHER_SD_ROOT "/Content", 0777);
-    (void)mkdir(LAUNCHER_SD_ROOT "/official-save-data", 0777);
-    (void)mkdir(LAUNCHER_SD_ROOT "/saves-import", 0777);
     (void)mkdir(LAUNCHER_SD_PREFIX LAUNCHER_HOME_DIR, 0777);
     (void)mkdir(LAUNCHER_SD_PREFIX LAUNCHER_HOME_DIR "/.local", 0777);
     (void)mkdir(LAUNCHER_SD_PREFIX LAUNCHER_HOME_DIR "/.local/share", 0777);
@@ -411,7 +413,9 @@ static void launcher_mirror_romfs_mod_data(void)
  * with IOException and Debug.Fail() terminates the process before the game
  * (StardewValley.Program.handleException -> Program.WriteLog) can report the
  * real exception. Point HOME and the XDG base dirs at the SD-card home tree
- * and TMPDIR at a writable SD-card directory before Mono starts.
+ * and TMPDIR at a writable SD-card directory before Mono starts. TMPDIR is
+ * the persistent home/.cache tree: nothing in the managed runtime used the
+ * old sdmc:/switch/StardewMAPI-nx/tmp folder, so it is no longer created.
  */
 static void launcher_set_managed_env(void)
 {
@@ -424,7 +428,7 @@ static void launcher_set_managed_env(void)
         { "XDG_DATA_HOME", LAUNCHER_HOME_DIR "/.local/share" },
         { "XDG_CONFIG_HOME", LAUNCHER_HOME_DIR "/.config" },
         { "XDG_CACHE_HOME", LAUNCHER_HOME_DIR "/.cache" },
-        { "TMPDIR", LAUNCHER_SD_ROOT_DIR "/tmp" },
+        { "TMPDIR", LAUNCHER_HOME_DIR "/.cache" },
     };
 
     for (size_t i = 0; i < sizeof(env) / sizeof(env[0]); i++)
@@ -513,6 +517,9 @@ int main(int argc, char *argv[])
         return 1;
     }
 
+    /* Log the launcher and component versions into the per-run launcher log. */
+    build_info_log();
+
     /* NSP builds: romfs:/Content -> STARDEWMAPI_NX_CONTENT_ROOT + SD manifest mirror. */
     launcher_mirror_romfs_content_manifest();
 
@@ -528,7 +535,8 @@ int main(int argc, char *argv[])
      * Read-only import of the official Stardew Valley save data into the
      * desktop-layout Saves folder
      * (sdmc:/switch/StardewMAPI-nx/home/.config/StardewValley/Saves) before
-     * Mono starts. Logs to the per-run launcher log via io_debugf(); never fatal.
+     * Mono starts, then removes the one-shot SD staging folders. Logs to the
+     * per-run launcher log via io_debugf(); never fatal.
      */
     switch_saves_import();
 

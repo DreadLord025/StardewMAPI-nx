@@ -23,6 +23,13 @@
  * HOME=/switch/StardewMAPI-nx/home,
  * XDG_CONFIG_HOME=/switch/StardewMAPI-nx/home/.config via
  * Program.GetSavesFolder()).
+ * Both staging folders are created lazily: official-save-data/ only when a
+ * console save is actually mirrored; saves-import/ is only read, never
+ * created. When the import pass ends, official-save-data/ is always removed
+ * (it is regenerated on every boot), saves-import/ is removed unless a folder
+ * in it failed to import or it contains files that were not recognized as a
+ * save (then the user's files are kept for a retry), and a legacy tmp/ folder
+ * is removed; see staging_cleanup.c.
  * The console layout (save:/Saves/<farm>_<id>/..., save:/<farm>_<id>/... or
  * save:/SaveGameInfo + save:/<farm>_<id>) is detected by content, not assumed.
  * Hardware run 3 showed the layout save:/<farm>_<id>/{SaveGameInfo,<farm>_<id>}
@@ -53,6 +60,7 @@
 
 #include <switch.h>
 
+#include "staging_cleanup.h"
 #include "switch_saves.h"
 
 /* All runtime data lives under one SD folder: sdmc:/switch/StardewMAPI-nx. */
@@ -403,31 +411,6 @@ static bool save_import_file(const char *src, const char *dst, save_copy_stats *
     return save_copy_file(src, dst, stats);
 }
 
-static void save_remove_tree(const char *path)
-{
-    if (!save_is_dir(path)) {
-        (void)remove(path);
-        return;
-    }
-    DIR *d = opendir(path);
-    if (d != NULL) {
-        struct dirent *ent;
-        while ((ent = readdir(d)) != NULL) {
-            if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0)
-                continue;
-            char child[SAVE_PATH_MAX];
-            if (!save_join_path(child, sizeof(child), path, ent->d_name))
-                continue;
-            if (save_is_dir(child))
-                save_remove_tree(child);
-            else
-                (void)remove(child);
-        }
-        closedir(d);
-    }
-    (void)rmdir(path);
-}
-
 static void save_copy_tree(const char *src, const char *dst, save_copy_stats *stats, unsigned depth)
 {
     if (depth > 16)
@@ -535,7 +518,7 @@ static void save_promote_folder(const char *dir, save_tally *tally)
         return;
     }
 
-    save_remove_tree(tmp_path);
+    (void)staging_remove_tree(tmp_path);
     save_ensure_dir(tmp_path);
     if (!save_is_dir(tmp_path)) {
         io_debugf("switch-saves: cannot create %s", tmp_path);
@@ -578,13 +561,13 @@ static void save_promote_folder(const char *dir, save_tally *tally)
 
     if (!ok || stats.files != 2) {
         io_debugf("switch-saves: import of '%s' from %s failed (%u file(s) staged)", target, dir, stats.files);
-        save_remove_tree(tmp_path);
+        (void)staging_remove_tree(tmp_path);
         tally->failed++;
         return;
     }
     if (rename(tmp_path, final_path) != 0) {
         io_debugf("switch-saves: rename %s -> %s failed (errno=%d)", tmp_path, final_path, errno);
-        save_remove_tree(tmp_path);
+        (void)staging_remove_tree(tmp_path);
         tally->failed++;
         return;
     }
@@ -595,28 +578,42 @@ static void save_promote_folder(const char *dir, save_tally *tally)
 
 /* Any directory that directly contains SaveGameInfo is a save folder (desktop
  * layout: SaveGameInfo + <farm>_<id> + optional _old/_STARDEWVALLEYSAVETMP
- * variants); otherwise recurse into subdirectories. */
-static void save_scan_dir(const char *root, unsigned depth, save_tally *tally)
+ * variants); otherwise recurse into subdirectories. When unimported is not
+ * NULL it is set for any file (or unreadable/too-deep directory) that is not
+ * part of a recognized save folder, so saves-import/ is kept instead of
+ * deleting user files that were not imported. */
+static void save_scan_dir(const char *root, unsigned depth, save_tally *tally, bool *unimported)
 {
-    if (depth > SAVE_SCAN_DEPTH)
+    if (depth > SAVE_SCAN_DEPTH) {
+        if (unimported != NULL)
+            *unimported = true;
         return;
+    }
     char info[SAVE_PATH_MAX];
     if (save_join_path(info, sizeof(info), root, "SaveGameInfo") && save_is_file(info)) {
         save_promote_folder(root, tally);
         return;
     }
     DIR *d = opendir(root);
-    if (d == NULL)
+    if (d == NULL) {
+        if (unimported != NULL)
+            *unimported = true;
         return;
+    }
     struct dirent *ent;
     while ((ent = readdir(d)) != NULL) {
         if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0)
             continue;
         char child[SAVE_PATH_MAX];
-        if (!save_join_path(child, sizeof(child), root, ent->d_name))
+        if (!save_join_path(child, sizeof(child), root, ent->d_name)) {
+            if (unimported != NULL)
+                *unimported = true;
             continue;
+        }
         if (save_is_dir(child))
-            save_scan_dir(child, depth + 1, tally);
+            save_scan_dir(child, depth + 1, tally, unimported);
+        else if (unimported != NULL)
+            *unimported = true;
     }
     closedir(d);
 }
@@ -706,7 +703,7 @@ static bool save_mirror_from_console(void)
                 if (dev < 0)
                     continue;
 
-                save_remove_tree(SD_MIRROR_DIR);
+                (void)staging_remove_tree(SD_MIRROR_DIR);
                 save_ensure_dir(SD_STAGING_ROOT);
                 save_ensure_dir(SD_MIRROR_DIR);
                 save_copy_stats stats = { 0, 0 };
@@ -742,10 +739,37 @@ void switch_saves_import(void)
 
     save_tally tally = { 0, 0, 0 };
     if (save_is_dir(SD_MIRROR_DIR))
-        save_scan_dir(SD_MIRROR_DIR, 0, &tally);
-    if (save_is_dir(SD_IMPORT_DIR))
-        save_scan_dir(SD_IMPORT_DIR, 0, &tally);
+        save_scan_dir(SD_MIRROR_DIR, 0, &tally, NULL);
+    /* Failures or unrecognized content in the user-supplied saves-import/
+     * folder keep that folder so the user can inspect/fix the files;
+     * failures from the console mirror do not (the mirror is regenerated on
+     * every boot anyway). */
+    unsigned import_failed = 0;
+    bool import_unimported = false;
+    if (save_is_dir(SD_IMPORT_DIR)) {
+        save_tally import_tally = { 0, 0, 0 };
+        save_scan_dir(SD_IMPORT_DIR, 0, &import_tally, &import_unimported);
+        tally.imported += import_tally.imported;
+        tally.kept += import_tally.kept;
+        tally.failed += import_tally.failed;
+        import_failed = import_tally.failed;
+    }
 
     io_debugf("switch-saves: done (console mirror=%s, imported=%u, kept=%u, failed=%u)",
               mirrored ? "yes" : "no", tally.imported, tally.kept, tally.failed);
+
+    /* Remove the one-shot staging folders: official-save-data/ always,
+     * saves-import/ only when everything in it was consumed (imported or
+     * already present), legacy tmp/ always. */
+    bool keep_import = import_failed > 0 || import_unimported;
+    staging_cleanup_result cleanup = staging_cleanup(SD_MIRROR_DIR, SD_IMPORT_DIR,
+                                                     SD_ROOT_DIR "/tmp", keep_import);
+    const char *import_status = staging_status_name(cleanup.import);
+    if (cleanup.import == STAGING_KEPT) {
+        import_status = import_failed > 0
+            ? "kept (import failures; fix or remove the files and reboot)"
+            : "kept (files not recognized as a save; fix or remove them and reboot)";
+    }
+    io_debugf("switch-saves: cleanup: official-save-data=%s, saves-import=%s, tmp=%s",
+              staging_status_name(cleanup.mirror), import_status, staging_status_name(cleanup.tmp));
 }

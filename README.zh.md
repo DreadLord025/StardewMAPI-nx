@@ -52,7 +52,7 @@ StardewMAPI-nx 从你自有的桌面版 Stardew Valley 与 SMAPI 模组构建出
 2. **离线 SMAPI：** 烘焙的无 JIT SMAPI 4.5.2 构建，加上分析器兼容性门禁、离线 Harmony 修补（特性 prefix/postfix/finalizer）、生成的 `GetApi<T>` 代理以及单一的 `BakedMods.dll` 引导；无运行时 JIT 或动态代码。尚不支持 transpiler 与动态 Harmony。
 3. **运行时栈：** mono-nx Mono AOT（无解释器）、MonoGame DesktopVK + Mesa NVK（Vulkan）、SDL2 + FAudio 以及原生 libnx 启动器。托管 PNG 模组内容由 `StardewMAPI.Nx.ModContent` 解码，而不再使用 SkiaSharp。
 4. **NSP RomFS：** 内嵌 `Content`、`Mods` 与 `smapi-internal`；启动器仅将 `ContentHashes.json`（以及模组数据）镜像到 SD，并设置 `STARDEWMAPI_NX_CONTENT_ROOT=romfs:/Content`。
-5. **SD 布局：** 所有运行时数据都位于 `sdmc:/switch/StardewMAPI-nx/` 下——`home/`（存档、配置、`ErrorLogs`）、`logs/launcher/`、`tmp/`、`Content/ContentHashes.json`、`Mods/`、`smapi-internal/`、`official-save-data/`、`saves-import/`——与 `sdmc:/switch/StardewMAPI-nx.nro` 并列。旧的 `sdmc:/stardew/` 数据不做迁移。
+5. **SD 布局：** 所有运行时数据都位于 `sdmc:/switch/StardewMAPI-nx/` 下——`home/`（存档、配置、`ErrorLogs`）、`logs/launcher/`、`home/.cache`（`TMPDIR`）、`Content/ContentHashes.json`、`Mods/`、`smapi-internal/`；一次性暂存目录 `tmp/`、`official-save-data/`、`saves-import/` 按需创建，并在启动存档导入后删除（仅当 `saves-import/` 导入失败或含有未识别文件时保留）——与 `sdmc:/switch/StardewMAPI-nx.nro` 并列。旧的 `sdmc:/stardew/` 数据不做迁移。
 6. **存档：** 启动时从 NAND 以只读方式导入官方 Switch 存档（必要时解压 zlib）；游戏以生成的强类型 JSON（`SJ01` + zlib，`--json-saves`）写入主存档，并仍能读取旧 XML/zlib 存档；两者都使用 `home/.config/StardewValley/Saves`。
 7. **构建均为纯 SMAPI：** 不存在原版构建路径。一个镜像包含烘焙好的模组集合；更改模组意味着重新构建。
 8. **输出：** 带 `--nsp` 时为 `<out>/StardewMAPI-nx-<version>.nsp`，否则为 `<out>/sdcard/`（NRO + `/switch/StardewMAPI-nx/` 负载）、`build-manifest.json`，以及 `<workdir>/logs/` 下的各阶段日志。
