@@ -228,6 +228,18 @@ internal static class SyntheticXnb
         return ms.ToArray();
     }
 
+    public static byte[] TextureData(int surfaceFormat, int width, int height, int levelCount, byte[] pixels)
+    {
+        using var ms = new MemoryStream();
+        WriteInt32(ms, surfaceFormat);
+        WriteInt32(ms, width);
+        WriteInt32(ms, height);
+        WriteInt32(ms, levelCount);
+        WriteInt32(ms, pixels.Length);
+        ms.Write(pixels, 0, pixels.Length);
+        return ms.ToArray();
+    }
+
     public static byte[] TextureData(int surfaceFormat, int width, int height, int levelCount, int bytesPerLevel = 4)
     {
         using var ms = new MemoryStream();
