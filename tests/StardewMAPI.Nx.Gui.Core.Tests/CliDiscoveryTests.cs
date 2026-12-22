@@ -19,6 +19,8 @@ public sealed class CliDiscoveryTests
         Assert.False(caps.SupportsIcon);
         Assert.False(caps.SupportsContentRoot);
         Assert.False(caps.SupportsFullModAot);
+        Assert.False(caps.SupportsJsonSaves);
+        Assert.False(caps.SupportsAotMode);
     }
 
     [Fact]
@@ -33,7 +35,20 @@ public sealed class CliDiscoveryTests
         Assert.True(caps.SupportsAuthor);
         Assert.True(caps.SupportsIcon);
         Assert.True(caps.SupportsContentRoot);
+        Assert.True(caps.SupportsJsonSaves);
+        Assert.True(caps.SupportsAotMode);
         Assert.False(caps.SupportsTitleName);
+    }
+
+    [Fact]
+    public void ParseBuildHelp_DetectsAotModeFlag()
+    {
+        var withAotMode = CliCapabilities.ParseBuildHelp("--aot-mode <fast|optimized>   AOT profile");
+        Assert.True(withAotMode.SupportsAotMode);
+        Assert.False(withAotMode.SupportsNsp);
+
+        var lookalike = CliCapabilities.ParseBuildHelp("--aot-mode-extra --my-aot-mode --aot-modes");
+        Assert.False(lookalike.SupportsAotMode);
     }
 
     [Fact]

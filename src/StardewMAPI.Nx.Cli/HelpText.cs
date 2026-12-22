@@ -43,6 +43,7 @@ internal static class HelpText
           --no-bake                    Skip stage_bake.sh even when mods are present
           --fresh                      Re-run stage_prepare.sh with --clean
           --from-stage <stage>         Start at prepare|patch|bake|aot|link|package|nsp (skips earlier stages)
+          --aot-mode <fast|optimized>  AOT profile: fast = standard Mono AOT (default); optimized = LLVM AOT + generic-instance dedup (slower build, smaller/faster code)
           --skip <stage[,stage...]>    Skip named stages (repeatable)
           --zip                        Package zip: forwarded to stage_package.sh; for nsp/build --nsp also creates StardewMAPI-nx-<version>-nsp.zip (built-in zip, no external zip tool)
           --version <value>            Version string recorded in stage manifests/package (build/plan/nsp)
@@ -100,6 +101,7 @@ internal static class HelpText
           {CliInfo.Name} plan --game ./StardewValley --mods ./Mods --renderer vulkan --json
           {CliInfo.Name} build --game-dir ./StardewValley --mods ./Mods --workdir ./work --output ./dist --dry-run
           {CliInfo.Name} build --game-dir ./StardewValley --workdir ./work --output ./dist --nsp --keys ./prod.keys --zip
+          {CliInfo.Name} build --game-dir ./StardewValley --mods-dir ./Mods --workdir ./work --output ./dist --json-saves --nsp --keys ./prod.keys --aot-mode optimized
           {CliInfo.Name} build --game-dir ./StardewValley --workdir ./work --output ./dist --nsp --keys ./prod.keys --content-root romfs:/Content --dry-run
           {CliInfo.Name} nsp --workdir ./work --output ./dist --keys ./prod.keys --no-content --dry-run
         """;
@@ -325,6 +327,7 @@ internal static class HelpText
           --overlay <dir>               Switch assets overlay forwarded to scripts/stage_prepare.sh
           --allow-missing-overlay       Continue prepare without an overlay (forwarded to scripts/stage_prepare.sh)
           --zip                         Forward --zip to scripts/stage_package.sh in the plan
+          --aot-mode <fast|optimized>   AOT profile: fast (default) = standard Mono AOT; optimized = LLVM AOT + dedup (stage_aot.sh --llvm --aot-dedup)
           --content-root [ROOT]         stage_patch.sh content root (default ROOT: romfs:/Content; implied by --nsp/--from-stage nsp)
           --no-content-root             Disable the stage_patch.sh content-root pass even with --nsp
           --renderer <vulkan|gl>        Renderer backend (default: vulkan)
@@ -345,7 +348,7 @@ internal static class HelpText
           stage_prepare.sh  (skipped when <workdir>/build/prepare/prepare.json exists; --fresh reruns with --clean)
           stage_patch.sh    (--clean, --content-root [ROOT] for NSP builds, --monogame-dll, --content-readers, discovered tool DLLs)
           stage_bake.sh     (only when mods are present and --no-bake is not set)
-          stage_aot.sh      (--game-dir <workdir>/build/patch/game/managed [--extra-assemblies-dir <bake>/aot-inputs])
+          stage_aot.sh      (--game-dir <workdir>/build/patch/game/managed [--extra-assemblies-dir <bake>/aot-inputs]; --llvm --aot-dedup with --aot-mode optimized)
           stage_link.sh     (--version; DEFAULT_ASSEMBLY=/BakedMods.dll when baked; --inputs-dir hook env)
           stage_package.sh  (--nro <link>/StardewMAPI-nx.nro --out-dir <output> [--zip] [--bake-dir ...] [--mods-dir ...])
           stage_nsp.sh      (only with --nsp: --workdir/--out-dir/--version, keys, Content, title/icon options)
@@ -367,6 +370,11 @@ internal static class HelpText
         the planned stage commands are printed and included in the JSON result.
         On Windows/macOS the aot, link and nsp stages run in Docker by default (use --no-docker to
         run them on the host; --docker-image overrides stardewmapi-nx-toolchain:20260219-rel3-sdk-v9023).
+        --aot-mode selects the AOT profile: fast (default) = standard Mono AOT; optimized = LLVM
+        AOT + Mono generic-instance dedup (stage_aot.sh --llvm --aot-dedup): much slower to
+        compile, smaller and faster code. The default Release toolchain image bundles LLVM 19;
+        stage_link.sh picks up the LLVM sidecar objects automatically. Recorded as "AotMode" in
+        build-plan.json / build-manifest.json.
         With --nsp the NSP stage runs after package and build-manifest.json records the NSP
         stage, artifact paths and SHA-256 hashes; --nsp --zip also creates
         StardewMAPI-nx-<version>-nsp.zip with the built-in zip writer.
@@ -400,6 +408,9 @@ internal static class HelpText
           --no-bake                     Skip stage_bake.sh and the AOT extra assemblies even when mods are present
           --fresh                       Re-run stage_prepare.sh with --clean
           --from-stage <stage>          Start at prepare|patch|bake|aot|link|package|nsp (earlier stages are skipped)
+          --aot-mode <fast|optimized>   AOT profile: fast (default) = standard Mono AOT; optimized = LLVM AOT +
+                                        generic-instance dedup (stage_aot.sh --llvm --aot-dedup; slower AOT compile,
+                                        smaller and faster code; the Release SDK toolchain image bundles LLVM 19)
           --skip <stage[,stage...]>     Skip named stages (repeatable)
           --version <value>             Version string recorded in stage manifests and the package (default: CLI version)
           --zip                         Forward --zip to scripts/stage_package.sh; with --nsp also create StardewMAPI-nx-<version>-nsp.zip (built-in zip)

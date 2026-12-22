@@ -844,6 +844,8 @@ internal sealed record BuildPlanDto
 
     public string? ContentRoot { get; init; }
 
+    public string AotMode { get; init; } = "fast";
+
     public string Renderer { get; init; } = "vulkan";
 
     public string? GamePath { get; init; }
@@ -1139,6 +1141,8 @@ internal sealed record BuildManifestDto
     public string? DockerImage { get; init; }
 
     public string? ContentRoot { get; init; }
+
+    public string AotMode { get; init; } = "fast";
 
     public string[] Warnings { get; init; } = [];
 

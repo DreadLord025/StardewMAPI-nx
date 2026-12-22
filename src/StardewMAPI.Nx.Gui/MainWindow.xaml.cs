@@ -3,6 +3,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Documents;
@@ -28,6 +29,7 @@ public partial class MainWindow : Window
     private readonly LogClassifier _logClassifier = new();
     private readonly ObservableCollection<PreflightRow> _preflightRows = [];
     private readonly ObservableCollection<StageRow> _stageRows = [];
+    private readonly List<string> _logLines = [];
     private readonly Stopwatch _buildStopwatch = new();
     private readonly DispatcherTimer _statusTimer;
 
@@ -37,12 +39,17 @@ public partial class MainWindow : Window
     private CancellationTokenSource? _buildCts;
     private StageProgressParser _stageParser = new();
     private bool _running;
+    private bool _preflighting;
     private bool _loaded;
     private string _lastOutputDir = string.Empty;
 
     public MainWindow()
     {
         InitializeComponent();
+        // Fit the window on smaller / high-DPI displays (e.g. 1080p at 125% = 1536x864 DIPs) and center it.
+        var workArea = SystemParameters.WorkArea;
+        Width = Math.Min(Width, Math.Max(MinWidth, workArea.Width - 32));
+        Height = Math.Min(Height, Math.Max(MinHeight, workArea.Height - 32));
         LogBox.Document.PagePadding = new Thickness(4);
         LogBox.Document.TextAlignment = TextAlignment.Left;
         LogBox.Document.FontFamily = new FontFamily("Consolas");
@@ -59,12 +66,19 @@ public partial class MainWindow : Window
     {
         try
         {
-            _settings = SettingsStore.Load(SettingsStore.DefaultPath);
-            LoadControlsFromSettings(_settings);
+            SettingsStore.TryLoad(SettingsStore.DefaultPath, out var loaded, out var loadError);
+            _settings = loaded;
             _loaded = true;
+            LoadControlsFromSettings(_settings);
             _stageParser = new StageProgressParser(nspMode: OutputKindBox.SelectedIndex == 0);
             RebuildStageRows(_stageParser);
             AppendLog("StardewMAPI-nx Builder ready. Settings: " + SettingsStore.DefaultPath);
+            if (loadError is not null)
+            {
+                AppendLog($"warning: could not load settings ({loadError}); using defaults.");
+            }
+
+            UpdateActionButtons();
             await RunPreflightAsync(quiet: false);
         }
         catch (Exception ex)
@@ -117,7 +131,8 @@ public partial class MainWindow : Window
         RepoRootBox.Text = settings.RepoRoot;
         OutputKindBox.SelectedIndex = settings.OutputKind == OutputKind.SdPackage ? 1 : 0;
         ModAotBox.SelectedIndex = settings.ModAot == ModAotMode.Full ? 1 : 0;
-        DockerBox.SelectedIndex = (int)settings.Docker;
+        AotModeBox.SelectedIndex = settings.AotMode == AotMode.Optimized ? 1 : 0;
+        DockerBox.SelectedIndex = Math.Clamp((int)settings.Docker, 0, 2);
         var fromStage = settings.FromStage.Trim().ToLowerInvariant();
         var fromStageIndex = Array.IndexOf(FromStageValues, fromStage);
         FromStageBox.SelectedIndex = fromStageIndex >= 0 ? fromStageIndex : 0;
@@ -127,6 +142,7 @@ public partial class MainWindow : Window
         ZipCheck.IsChecked = settings.Zip;
         FreshCheck.IsChecked = settings.Fresh;
         UpdateOptionStates();
+        UpdateActionButtons();
     }
 
     private GuiSettings CaptureSettings()
@@ -148,6 +164,7 @@ public partial class MainWindow : Window
         _settings.RepoRoot = RepoRootBox.Text.Trim();
         _settings.OutputKind = OutputKindBox.SelectedIndex == 1 ? OutputKind.SdPackage : OutputKind.Nsp;
         _settings.ModAot = ModAotBox.SelectedIndex == 1 ? ModAotMode.Full : ModAotMode.Minimal;
+        _settings.AotMode = AotModeBox.SelectedIndex == 1 ? AotMode.Optimized : AotMode.Fast;
         _settings.Docker = (DockerMode)Math.Clamp(DockerBox.SelectedIndex, 0, 2);
         var fromStageIndex = FromStageBox.SelectedIndex;
         _settings.FromStage = fromStageIndex > 0 && fromStageIndex < FromStageValues.Length ? FromStageValues[fromStageIndex] : string.Empty;
@@ -160,6 +177,22 @@ public partial class MainWindow : Window
     }
 
     private void Options_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loaded)
+        {
+            UpdateOptionStates();
+        }
+    }
+
+    private void Options_CheckChanged(object sender, RoutedEventArgs e)
+    {
+        if (_loaded)
+        {
+            UpdateOptionStates();
+        }
+    }
+
+    private void Options_TextChanged(object sender, TextChangedEventArgs e)
     {
         if (_loaded)
         {
@@ -213,6 +246,11 @@ public partial class MainWindow : Window
             notices.Add("'Full' mod AOT inputs are not supported by the current CLI (bake always uses minimal AOT inputs). Select 'Minimal' to build.");
         }
 
+        if (AotModeBox.SelectedIndex == 1 && _capabilitiesKnown && !_capabilities.SupportsAotMode)
+        {
+            notices.Add("'Optimized (LLVM AOT + dedup)' is not supported by the current CLI (build --help does not list --aot-mode). Update/rebuild the CLI or select 'Fast (standard AOT)'.");
+        }
+
         if (ContentRootBox.Text.Trim().Length > 0 && _capabilitiesKnown && !_capabilities.SupportsContentRoot)
         {
             notices.Add("The installed CLI does not support --content-root; the content-root value is ignored.");
@@ -229,7 +267,7 @@ public partial class MainWindow : Window
 
     private async void BtnPreflight_Click(object sender, RoutedEventArgs e)
     {
-        if (_running)
+        if (_running || _preflighting)
         {
             return;
         }
@@ -249,58 +287,65 @@ public partial class MainWindow : Window
     {
         CaptureSettings();
         SaveSettingsQuietly();
-        BtnPreflight.IsEnabled = false;
+        _preflighting = true;
         PreflightSummaryText.Text = "Checking...";
         SetStatus("Running preflight checks (read-only)...");
-        var request = PreflightRequest.FromSettings(_settings, string.IsNullOrWhiteSpace(_settings.RepoRoot) ? null : _settings.RepoRoot.Trim());
+        UpdateActionButtons();
 
-        PreflightReport report;
         try
         {
-            var environmentRoot = Environment.GetEnvironmentVariable(RepoLocator.RootEnvironmentVariable);
-            report = await Task.Run(() => PreflightChecker.Check(request, new SystemProbe(), environmentRoot));
-        }
-        catch (Exception ex)
-        {
-            PreflightSummaryText.Text = "Preflight error.";
-            AppendLog("error: preflight failed: " + ex.Message);
-            SetStatus("Preflight failed: " + ex.Message);
-            BtnPreflight.IsEnabled = true;
-            return;
-        }
-
-        _capabilities = report.Capabilities;
-        _capabilitiesKnown = true;
-        _preflightRows.Clear();
-        foreach (var check in report.Checks)
-        {
-            _preflightRows.Add(PreflightRow.FromCheck(check));
-        }
-
-        var okCount = report.Checks.Count(static check => check.Status == CheckStatus.Ok);
-        var skippedCount = report.Checks.Count(static check => check.Status == CheckStatus.Skipped);
-        PreflightSummaryText.Text = $"{okCount} ok, {report.WarningCount} warning(s), {report.FailureCount} failure(s), {skippedCount} skipped";
-        UpdateOptionStates();
-        BtnPreflight.IsEnabled = true;
-
-        if (!quiet)
-        {
-            AppendLog($"preflight: {report.FailureCount} failure(s), {report.WarningCount} warning(s)" + (report.CliDll is null ? string.Empty : $"; CLI: {report.CliDll}") + (report.RepoRoot is null ? string.Empty : $"; repo: {report.RepoRoot}"));
-            foreach (var check in report.Checks.Where(static check => check.Status is CheckStatus.Fail or CheckStatus.Warn))
+            var request = PreflightRequest.FromSettings(_settings, string.IsNullOrWhiteSpace(_settings.RepoRoot) ? null : _settings.RepoRoot.Trim());
+            PreflightReport report;
+            try
             {
-                var status = check.Status == CheckStatus.Fail ? "FAIL" : "WARN";
-                AppendLog($"  {status}: {check.Title} — {check.Detail}" + (string.IsNullOrWhiteSpace(check.Fix) ? string.Empty : $" | Fix: {check.Fix}"));
+                var environmentRoot = Environment.GetEnvironmentVariable(RepoLocator.RootEnvironmentVariable);
+                report = await Task.Run(() => PreflightChecker.Check(request, new SystemProbe(), environmentRoot));
             }
-        }
+            catch (Exception ex)
+            {
+                PreflightSummaryText.Text = "Preflight error.";
+                AppendLog("error: preflight failed: " + ex.Message);
+                SetStatus("Preflight failed: " + ex.Message);
+                return;
+            }
 
-        SetStatus(report.HasFailures
-            ? $"Preflight: {report.FailureCount} blocker(s) found — see the Preflight panel."
-            : $"Preflight OK ({report.WarningCount} warning(s)). Ready to build.");
+            _capabilities = report.Capabilities;
+            _capabilitiesKnown = true;
+            _preflightRows.Clear();
+            foreach (var check in report.Checks)
+            {
+                _preflightRows.Add(PreflightRow.FromCheck(check));
+            }
+
+            var okCount = report.Checks.Count(static check => check.Status == CheckStatus.Ok);
+            var skippedCount = report.Checks.Count(static check => check.Status == CheckStatus.Skipped);
+            PreflightSummaryText.Text = $"{okCount} ok, {report.WarningCount} warning(s), {report.FailureCount} failure(s), {skippedCount} skipped";
+            UpdateOptionStates();
+
+            if (!quiet)
+            {
+                AppendLog($"preflight: {report.FailureCount} failure(s), {report.WarningCount} warning(s)" + (report.CliDll is null ? string.Empty : $"; CLI: {report.CliDll}") + (report.RepoRoot is null ? string.Empty : $"; repo: {report.RepoRoot}"));
+                foreach (var check in report.Checks.Where(static check => check.Status is CheckStatus.Fail or CheckStatus.Warn))
+                {
+                    var status = check.Status == CheckStatus.Fail ? "FAIL" : "WARN";
+                    AppendLog($"  {status}: {check.Title} — {check.Detail}" + (string.IsNullOrWhiteSpace(check.Fix) ? string.Empty : $" | Fix: {check.Fix}"));
+                }
+            }
+
+            SetStatus(report.HasFailures
+                ? $"Preflight: {report.FailureCount} blocker(s) found — see the Preflight panel."
+                : $"Preflight OK ({report.WarningCount} warning(s)). Ready to build.");
+        }
+        finally
+        {
+            _preflighting = false;
+            UpdateActionButtons();
+        }
     }
 
     private async void BtnBuild_Click(object sender, RoutedEventArgs e)
     {
-        if (_running)
+        if (_running || _preflighting)
         {
             return;
         }
@@ -366,7 +411,7 @@ public partial class MainWindow : Window
             }
 
             SetStatus("Build not started: fix the errors shown in the log.");
-            MessageBox.Show(this, string.Join("\n\n", built.Errors), "StardewMAPI-nx Builder — cannot start build", MessageBoxButton.OK, MessageBoxImage.Warning);
+            MessageBox.Show(this, string.Join("\n\n", built.Errors), "StardewMAPI.nx Builder — cannot start build", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
 
@@ -439,7 +484,6 @@ public partial class MainWindow : Window
             {
                 AppendLog("build cancelled by user (process tree killed).");
                 SetRunningState(false);
-                BtnOpenOutput.IsEnabled = Directory.Exists(_lastOutputDir);
                 SetStatus("Build cancelled.");
                 return;
             }
@@ -459,7 +503,6 @@ public partial class MainWindow : Window
                 AppendLog($"build succeeded (exit code 0) in {result.Duration.TotalSeconds:0.0} s.");
                 ReportOutputs(request.OutputDir);
                 SetRunningState(false);
-                BtnOpenOutput.IsEnabled = Directory.Exists(_lastOutputDir);
                 SetStatus($"Build succeeded in {result.Duration.TotalSeconds:0.0} s — output: {_lastOutputDir}");
             }
             else
@@ -472,7 +515,6 @@ public partial class MainWindow : Window
                 }
 
                 SetRunningState(false);
-                BtnOpenOutput.IsEnabled = Directory.Exists(_lastOutputDir);
                 SetStatus($"Build failed (exit code {result.ExitCode}) — see the log above.");
             }
         }
@@ -481,6 +523,10 @@ public partial class MainWindow : Window
             if (ReferenceEquals(_buildCts, cts))
             {
                 _buildCts = null;
+                if (_running)
+                {
+                    ResetRunningState();
+                }
             }
         }
     }
@@ -496,17 +542,23 @@ public partial class MainWindow : Window
 
     private void SetRunningState(bool running)
     {
-        BtnBuild.IsEnabled = !running;
-        BtnPreflight.IsEnabled = !running;
-        BtnCancel.IsEnabled = running;
-        if (running)
+        if (!running)
         {
-            BtnOpenOutput.IsEnabled = false;
+            BtnCancel.Content = "Cancel build";
         }
-        else
-        {
-            BtnOpenOutput.IsEnabled = Directory.Exists(_lastOutputDir);
-        }
+
+        BusyBar.Visibility = running ? Visibility.Visible : Visibility.Collapsed;
+        UpdateActionButtons();
+    }
+
+    private void UpdateActionButtons()
+    {
+        BtnBuild.IsEnabled = !_running && !_preflighting;
+        BtnPreflight.IsEnabled = !_running && !_preflighting;
+        BtnCancel.IsEnabled = _running;
+        BtnOpenOutput.IsEnabled = !_running && OutputDirectoryExists();
+        BtnOpenLogs.IsEnabled = !_running && Directory.Exists(GetLogsDirectory());
+        BtnCopyOutput.IsEnabled = !_running && CurrentOutputPath().Length > 0;
     }
 
     private void BtnCancel_Click(object sender, RoutedEventArgs e)
@@ -519,6 +571,7 @@ public partial class MainWindow : Window
         AppendLog("cancelling... killing the build process tree.");
         SetStatus("Cancelling...");
         BtnCancel.IsEnabled = false;
+        BtnCancel.Content = "Cancelling...";
         try
         {
             _buildCts.Cancel();
@@ -528,12 +581,45 @@ public partial class MainWindow : Window
         }
     }
 
-    private void BtnOpenOutput_Click(object sender, RoutedEventArgs e)
+    private string CurrentOutputPath() => _lastOutputDir.Length > 0 ? _lastOutputDir : OutputDirBox.Text.Trim();
+
+    private bool OutputDirectoryExists()
     {
-        var directory = _lastOutputDir.Length > 0 ? _lastOutputDir : OutputDirBox.Text.Trim();
+        var directory = CurrentOutputPath();
+        return directory.Length > 0 && Directory.Exists(directory);
+    }
+
+    private string GetLogsDirectory()
+    {
+        var work = string.IsNullOrWhiteSpace(WorkDirBox.Text) ? GuiSettings.DefaultWorkDir() : WorkDirBox.Text.Trim();
+        return Path.Combine(work, "logs");
+    }
+
+    private void BtnOpenOutput_Click(object sender, RoutedEventArgs e) => OpenDirectory(CurrentOutputPath(), "output folder");
+
+    private void BtnOpenLogs_Click(object sender, RoutedEventArgs e) => OpenDirectory(GetLogsDirectory(), "stage logs folder");
+
+    private void BtnCopyOutput_Click(object sender, RoutedEventArgs e)
+    {
+        var directory = CurrentOutputPath();
+        if (directory.Length == 0)
+        {
+            SetStatus("No output folder set yet.");
+            return;
+        }
+
+        if (TrySetClipboardText(directory))
+        {
+            SetStatus("Copied output path: " + directory);
+        }
+    }
+
+    private void OpenDirectory(string directory, string what)
+    {
         if (directory.Length == 0 || !Directory.Exists(directory))
         {
-            AppendLog("note: output folder does not exist yet: " + directory);
+            AppendLog($"note: {what} does not exist yet: {directory}");
+            SetStatus($"The {what} does not exist yet.");
             return;
         }
 
@@ -543,7 +629,78 @@ public partial class MainWindow : Window
         }
         catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or IOException)
         {
-            AppendLog("error: could not open output folder: " + ex.Message);
+            AppendLog($"error: could not open {what}: " + ex.Message);
+            SetStatus($"Could not open the {what}.");
+        }
+    }
+
+    private bool TrySetClipboardText(string text)
+    {
+        try
+        {
+            Clipboard.SetText(text);
+            return true;
+        }
+        catch (Exception ex) when (ex is ExternalException or InvalidOperationException)
+        {
+            AppendLog("error: clipboard is unavailable: " + ex.Message);
+            SetStatus("Clipboard is unavailable — try again.");
+            return false;
+        }
+    }
+
+    private void BtnClearLog_Click(object sender, RoutedEventArgs e)
+    {
+        ClearLog();
+        SetStatus("Log cleared.");
+    }
+
+    private void BtnCopyLog_Click(object sender, RoutedEventArgs e)
+    {
+        if (_logLines.Count == 0)
+        {
+            SetStatus("Log is empty.");
+            return;
+        }
+
+        if (TrySetClipboardText(string.Join(Environment.NewLine, _logLines)))
+        {
+            SetStatus($"Copied {_logLines.Count} log line(s) to the clipboard.");
+        }
+    }
+
+    private void BtnSaveLog_Click(object sender, RoutedEventArgs e)
+    {
+        var dialog = new SaveFileDialog
+        {
+            Title = "Save build log",
+            Filter = "Log files (*.log)|*.log|Text files (*.txt)|*.txt|All files|*.*",
+            FileName = $"stardewmapi-nx-build-{DateTime.Now:yyyyMMdd-HHmmss}.log",
+            AddExtension = true,
+            DefaultExt = ".log",
+        };
+        var outputDir = CurrentOutputPath();
+        if (outputDir.Length > 0 && Directory.Exists(outputDir))
+        {
+            dialog.InitialDirectory = outputDir;
+        }
+
+        if (dialog.ShowDialog(this) != true)
+        {
+            return;
+        }
+
+        try
+        {
+            File.WriteAllLines(dialog.FileName, _logLines);
+            AppendLog("note: log saved to " + dialog.FileName);
+            SetStatus("Saved log: " + dialog.FileName);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException)
+        {
+            AppendLog("error: could not save log: " + ex.Message);
+            SetStatus("Could not save log: " + ex.Message);
+            MessageBox.Show(this, "Could not save the log file:\n\n" + ex.Message, "StardewMAPI.nx Builder — save log", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
     }
 
@@ -747,6 +904,7 @@ public partial class MainWindow : Window
     private void ClearLog()
     {
         _logClassifier.Reset();
+        _logLines.Clear();
         LogBox.Document.Blocks.Clear();
     }
 
@@ -775,6 +933,12 @@ public partial class MainWindow : Window
             TextAlignment = TextAlignment.Left,
         };
         LogBox.Document.Blocks.Add(paragraph);
+        _logLines.Add(line);
+        while (_logLines.Count > MaxLogLines)
+        {
+            _logLines.RemoveAt(0);
+        }
+
         while (LogBox.Document.Blocks.Count > MaxLogLines && LogBox.Document.Blocks.FirstBlock is { } firstBlock)
         {
             LogBox.Document.Blocks.Remove(firstBlock);
@@ -808,9 +972,14 @@ public partial class MainWindow : Window
 
 internal sealed class PreflightRow
 {
+    private static readonly Brush FailBackground = MakeRowBrush(0xFF, 0xF1, 0xF1);
+    private static readonly Brush WarnBackground = MakeRowBrush(0xFF, 0xFA, 0xEB);
+
     public string StatusText { get; init; } = string.Empty;
 
     public Brush StatusBrush { get; init; } = Brushes.Gray;
+
+    public Brush RowBackground { get; init; } = Brushes.Transparent;
 
     public string Title { get; init; } = string.Empty;
 
@@ -836,11 +1005,24 @@ internal sealed class PreflightRow
             CheckStatus.Fail => Brushes.Firebrick,
             _ => Brushes.Gray,
         },
+        RowBackground = check.Status switch
+        {
+            CheckStatus.Fail => FailBackground,
+            CheckStatus.Warn => WarnBackground,
+            _ => Brushes.Transparent,
+        },
         Title = check.Title,
         Detail = check.Detail,
         FixText = string.IsNullOrWhiteSpace(check.Fix) ? string.Empty : "Fix: " + check.Fix,
         FixVisibility = string.IsNullOrWhiteSpace(check.Fix) ? Visibility.Collapsed : Visibility.Visible,
     };
+
+    private static Brush MakeRowBrush(byte red, byte green, byte blue)
+    {
+        var brush = new SolidColorBrush(Color.FromRgb(red, green, blue));
+        brush.Freeze();
+        return brush;
+    }
 }
 
 internal sealed class StageRow : INotifyPropertyChanged

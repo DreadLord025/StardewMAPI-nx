@@ -31,6 +31,8 @@ public sealed record BuildRequest
 
     public ModAotMode ModAot { get; init; } = ModAotMode.Minimal;
 
+    public AotMode AotMode { get; init; } = AotMode.Fast;
+
     public bool BakeMods { get; init; } = true;
 
     public bool GenerateContentReaders { get; init; } = true;
@@ -69,6 +71,7 @@ public sealed record BuildRequest
             IconPath = settings.IconPath.Trim(),
             OutputKind = settings.OutputKind,
             ModAot = settings.ModAot,
+            AotMode = settings.AotMode,
             BakeMods = settings.BakeMods,
             GenerateContentReaders = settings.GenerateContentReaders,
             JsonSaves = settings.JsonSaves,
@@ -229,6 +232,22 @@ public static class BuildArguments
         if (!request.GenerateContentReaders)
         {
             args.Add("--no-content-readers");
+        }
+
+        if (request.AotMode == AotMode.Optimized)
+        {
+            if (capabilities.SupportsAotMode)
+            {
+                args.AddRange(["--aot-mode", "optimized"]);
+                if (fromStage is "link" or "package" or "nsp")
+                {
+                    warnings.Add($"'Optimized (LLVM AOT + dedup)' only changes the aot stage, which is skipped when starting from stage '{fromStage}'.");
+                }
+            }
+            else
+            {
+                errors.Add("Optimized AOT (--aot-mode optimized: LLVM AOT + generic-instance dedup) is not supported by the current CLI. Update/rebuild the CLI or select 'Fast (standard AOT)'.");
+            }
         }
 
         if (request.JsonSaves)

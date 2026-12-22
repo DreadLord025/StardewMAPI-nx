@@ -15,6 +15,7 @@ public sealed class SettingsTests
         Assert.Equal("scripts/nsp/icon-256.jpg", settings.IconPath);
         Assert.Equal(OutputKind.Nsp, settings.OutputKind);
         Assert.Equal(ModAotMode.Minimal, settings.ModAot);
+        Assert.Equal(AotMode.Fast, settings.AotMode);
         Assert.Equal(DockerMode.Auto, settings.Docker);
         Assert.True(settings.BakeMods);
         Assert.True(settings.GenerateContentReaders);
@@ -47,8 +48,10 @@ public sealed class SettingsTests
             IconPath = @"D:\icon.jpg",
             OutputKind = OutputKind.SdPackage,
             ModAot = ModAotMode.Full,
+            AotMode = AotMode.Optimized,
             BakeMods = false,
             GenerateContentReaders = false,
+            JsonSaves = true,
             Zip = true,
             Fresh = true,
             FromStage = "package",
@@ -82,8 +85,10 @@ public sealed class SettingsTests
         Assert.Equal(settings.IconPath, loaded.IconPath);
         Assert.Equal(OutputKind.SdPackage, loaded.OutputKind);
         Assert.Equal(ModAotMode.Full, loaded.ModAot);
+        Assert.Equal(AotMode.Optimized, loaded.AotMode);
         Assert.False(loaded.BakeMods);
         Assert.False(loaded.GenerateContentReaders);
+        Assert.True(loaded.JsonSaves);
         Assert.True(loaded.Zip);
         Assert.True(loaded.Fresh);
         Assert.Equal("package", loaded.FromStage);
@@ -131,6 +136,7 @@ public sealed class SettingsTests
               "outputKind": "SdPackage",
               "docker": "Force",
               "modAot": "Full",
+              "aotMode": "Optimized",
               "titleId": "0100111122223333",
               "unknownFutureSetting": 42
             }
@@ -142,7 +148,58 @@ public sealed class SettingsTests
         Assert.Equal(OutputKind.SdPackage, loaded.OutputKind);
         Assert.Equal(DockerMode.Force, loaded.Docker);
         Assert.Equal(ModAotMode.Full, loaded.ModAot);
+        Assert.Equal(AotMode.Optimized, loaded.AotMode);
         Assert.Equal("0100111122223333", loaded.TitleId);
         Assert.Equal(GuiSettings.DefaultDockerImage, loaded.DockerImage);
+    }
+
+    [Fact]
+    public void TryLoad_MigratesLegacyDockerImage_AndToleratesNullStrings()
+    {
+        using var temp = new TemporaryDirectory();
+        var path = temp.Combine("gui-settings.json");
+        File.WriteAllText(path, """
+            {
+              "gameDir": null,
+              "modsDir": null,
+              "dockerImage": "stardewmapi-nx-toolchain:20260219-rel3",
+              "workDir": null,
+              "titleName": null,
+              "contentRoot": null
+            }
+            """);
+
+        Assert.True(SettingsStore.TryLoad(path, out var loaded, out var error));
+        Assert.Null(error);
+        Assert.Equal(GuiSettings.DefaultDockerImage, loaded.DockerImage);
+        Assert.Equal(string.Empty, loaded.GameDir);
+        Assert.Equal(string.Empty, loaded.ModsDir);
+        Assert.Equal(string.Empty, loaded.WorkDir);
+        Assert.Equal(string.Empty, loaded.ContentRoot);
+        Assert.Equal(GuiSettings.DefaultTitleName, loaded.TitleName);
+        Assert.Equal(AotMode.Fast, loaded.AotMode);
+
+        var custom = temp.Combine("custom.json");
+        File.WriteAllText(custom, """{ "dockerImage": "my-image:1" }""");
+        Assert.True(SettingsStore.TryLoad(custom, out var customLoaded, out _));
+        Assert.Equal("my-image:1", customLoaded.DockerImage);
+
+        var emptyImage = temp.Combine("empty-image.json");
+        File.WriteAllText(emptyImage, """{ "dockerImage": "   " }""");
+        Assert.True(SettingsStore.TryLoad(emptyImage, out var emptyLoaded, out _));
+        Assert.Equal(GuiSettings.DefaultDockerImage, emptyLoaded.DockerImage);
+    }
+
+    [Fact]
+    public void TryLoad_SettingsWithoutAotMode_DefaultsToFast()
+    {
+        using var temp = new TemporaryDirectory();
+        var path = temp.Combine("gui-settings.json");
+        File.WriteAllText(path, """{ "gameDir": "C:\\Game", "modAot": "Minimal" }""");
+
+        Assert.True(SettingsStore.TryLoad(path, out var loaded, out var error));
+        Assert.Null(error);
+        Assert.Equal(AotMode.Fast, loaded.AotMode);
+        Assert.False(loaded.JsonSaves);
     }
 }
