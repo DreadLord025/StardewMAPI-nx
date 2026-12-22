@@ -62,6 +62,9 @@ namespace StardewMAPI.Nx.SaveSerialization
                 }
 
                 var reader = new JsonIn(payload, 0, payload.Length);
+                // Run the game's SerializableDictionary<,> static constructors (SaveSerializer.GetSerializer is not
+                // thread-safe) on this thread before SaveJsonParallel starts its helper threads.
+                Generated.SaveJsonGenerated.WarmupForParallel();
                 StardewValley.SaveGame? save = Generated.SaveJsonGenerated.Read(reader);
                 return save ?? throw new SaveJsonFormatException("Save JSON has no root object.");
             }

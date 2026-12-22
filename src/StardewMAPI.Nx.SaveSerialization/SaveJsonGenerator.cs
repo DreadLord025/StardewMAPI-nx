@@ -72,7 +72,7 @@ public static class SaveJsonGenerator
             Directory.CreateDirectory(outputDir);
             string runtimeDir = Path.Combine(outputDir, RuntimeFolderName);
             Directory.CreateDirectory(runtimeDir);
-            foreach (string name in new[] { "JsonOut.cs", "JsonIn.cs", "SaveJsonCodec.cs" })
+            foreach (string name in new[] { "JsonOut.cs", "JsonIn.cs", "SaveJsonCodec.cs", "SaveJsonParallel.cs" })
             {
                 using Stream? stream = typeof(SaveJsonGenerator).Assembly.GetManifestResourceStream("Runtime." + name);
                 if (stream is null) throw new InvalidOperationException($"Embedded runtime source 'Runtime.{name}' was not found.");
@@ -806,6 +806,19 @@ internal sealed class Emitter
         _indent--;
         Line("}");
         Line();
+        foreach (TypeModel singleModel in order)
+        {
+            if (singleModel.FullName != "StardewValley.GameLocation") continue;
+            // Element entry for SaveJsonParallel.ReadLocations (each location slice is parsed by ReadLocation).
+            Line("public static " + singleModel.CsType + "? ReadLocation(global::" + _options.Namespace + ".JsonIn r)");
+            Line("{");
+            _indent++;
+            Line("return R_" + singleModel.Key + "(r);");
+            _indent--;
+            Line("}");
+            Line();
+            break;
+        }
 
         _models.AddRange(order);
         foreach (TypeModel model in order)
@@ -821,6 +834,19 @@ internal sealed class Emitter
         }
 
         EmitDynamicHelpers();
+        Line("private static int __parallelWarmup;");
+        Line("public static void WarmupForParallel()");
+        Line("{");
+        _indent++;
+        Line("if (__parallelWarmup != 0) return;");
+        Line("__parallelWarmup = 1;");
+        foreach (string warmupType in _warmupTypes)
+        {
+            Line($"_ = new {warmupType}();");
+        }
+        _indent--;
+        Line("}");
+        Line();
         _indent--;
         Line("}");
         _indent--;
@@ -1141,11 +1167,13 @@ internal sealed class Emitter
                 }
                 else if (m.Kind.HasDefaultCtor)
                 {
+                    TrackWarmupType(m.Kind.CsType);
                     Line($"o.{m.Name} = new {m.Kind.CsType}();");
                 }
             }
             else if (m.Kind.Kind == JsonKind.Dictionary && m.Kind.HasDefaultCtor)
             {
+                TrackWarmupType(m.Kind.CsType);
                 Line($"o.{m.Name} = new {m.Kind.CsType}();");
             }
         }
@@ -1334,9 +1362,40 @@ internal sealed class Emitter
     private int _lastId;
     private int NextId() { _lastId = ++_idCounter; return _lastId; }
 
+    // SerializableDictionary<TKey, TValue> static constructors call the game's
+    // SaveSerializer.GetSerializer(Type), which mutates a plain Dictionary<Type, XmlSerializer> without a lock.
+    // Parallel slice readers would race in that cctor (observed: ArgumentException "An item with the same key has
+    // already been added. Key: Vector2"), so the generator emits WarmupForParallel(), called on the caller thread
+    // before helpers start: it instantiates every SerializableDictionary<,> type the reader uses exactly once,
+    // which runs those cctors serialized and fills the SaveSerializer lookup.
+    private readonly SortedSet<string> _warmupTypes = new(StringComparer.Ordinal);
+
+    private void TrackWarmupType(string csType)
+    {
+        if (csType.StartsWith("global::StardewValley.SerializableDictionary<", StringComparison.Ordinal))
+            _warmupTypes.Add(csType);
+    }
+
+    private bool IsParallelLocationsMember(string owner, MemberModel m) =>
+        owner == _options.RootTypeName
+        && m.Name == "locations"
+        && m.Kind.Kind == JsonKind.Collection
+        && !m.Kind.ArrayTarget
+        && m.CanSet
+        && m.Kind.Elem is { Kind: JsonKind.Struct } elem
+        && ScanFullNameOf(elem.Type) == "StardewValley.GameLocation";
+
     private void ReadMemberInto(MemberModel m, string target, string owner)
     {
         _dbg = owner + "." + m.Name + " [kind " + m.Kind.Kind + "]";
+        if (IsParallelLocationsMember(owner, m))
+        {
+            // 98 % of the save JSON is this array (80-83 GameLocation objects, Farm alone up to ~1.4 MB); the
+            // generated reader hands it to SaveJsonParallel, which slices the array, parses the slices on helper
+            // threads (core 1-2 on Switch) and returns the list in declared order.
+            Line($"{target} = global::StardewMAPI.Nx.SaveSerialization.SaveJsonParallel.ReadLocations(r, ReadLocation)!;");
+            return;
+        }
         switch (m.Kind.Kind)
         {
             case JsonKind.Collection:
@@ -1413,6 +1472,7 @@ internal sealed class Emitter
                     bool replaceField = !m.CanSet && m.IsField && k.HasDefaultCtor;
                     if (replaceField)
                     {
+                        TrackWarmupType(k.CsType);
                         Line($"var {d} = new {k.CsType}();");
                     }
                     else
@@ -1438,6 +1498,7 @@ internal sealed class Emitter
                     {
                         string b = "__b_" + NextId();
                         string bs = k.BatchCs!;
+                        TrackWarmupType(bs);
                         Line($"{bs}? {b} = null;");
                         void EmitBatchEntry(string? staticKey)
                         {
@@ -1631,6 +1692,7 @@ internal sealed class Emitter
             }
             else if (k.HasDefaultCtor)
             {
+                TrackWarmupType(k.CsType);
                 Line($"{k.CsType} {c};");
                 Line($"if (r.TryNull()) {{ {c} = {target}; }}");
                 Line("else");
@@ -1783,7 +1845,7 @@ internal sealed class Emitter
                     }
                     else
                     {
-                        if (k.HasDefaultCtor) Line($"{name} = new {k.CsType}();"); else Line($"{name} = default!;");
+                        if (k.HasDefaultCtor) { TrackWarmupType(k.CsType); Line($"{name} = new {k.CsType}();"); } else Line($"{name} = default!;");
                         Line("if (!r.TryNull() && r.BeginArr()) { do {");
                         _indent++;
                         EmitReadCollectionItem(k.Elem!, name, owner, k);
@@ -1795,6 +1857,7 @@ internal sealed class Emitter
                 break;
             case JsonKind.Dictionary:
                 {
+                    if (k.HasDefaultCtor) TrackWarmupType(k.CsType);
                     Line($"{k.CsType} {name} = {(k.HasDefaultCtor ? "new " + k.CsType + "()" : "default!")};");
                     bool stringKey = k.Key!.Kind == JsonKind.String;
                     Line("if (!r.TryNull())");
@@ -1966,6 +2029,7 @@ internal static class ProjectBuilder
         sb.Append("    <Compile Include=\"").Append(SaveJsonGenerator.RuntimeFolderName).Append("/JsonOut.cs\" />\n");
         sb.Append("    <Compile Include=\"").Append(SaveJsonGenerator.RuntimeFolderName).Append("/JsonIn.cs\" />\n");
         sb.Append("    <Compile Include=\"").Append(SaveJsonGenerator.RuntimeFolderName).Append("/SaveJsonCodec.cs\" />\n");
+        sb.Append("    <Compile Include=\"").Append(SaveJsonGenerator.RuntimeFolderName).Append("/SaveJsonParallel.cs\" />\n");
         sb.Append("  </ItemGroup>\n\n  <ItemGroup>\n");
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var candidates = new List<string> { options.GameAssemblyPath };

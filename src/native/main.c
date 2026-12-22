@@ -433,6 +433,54 @@ static void launcher_set_managed_env(void)
     }
 }
 
+/*
+ * Managed-callable thread helpers (direct P/Invoke: [DllImport("mgruntime", EntryPoint = "<name>")], resolved at
+ * link time to these launcher symbols). Used by SaveSerialization's parallel JSON decode to put its helper threads
+ * on application cores 1 and 2 (Horizon app mode: process core mask 0x7 = cores 0-2; core 0 runs the game main
+ * loop at priority 0x2C; pthreads start at 0x3B, time-sliced, with the whole 0x7 mask).
+ * Return 0 on success, negative on failure. A thread must change its own mask (setting another running thread's
+ * mask can hang, per Horizon behaviour).
+ */
+int stmapi_sched_getcpu(void)
+{
+    return (int)svcGetCurrentProcessorNumber();
+}
+
+int stmapi_thread_pin(int core)
+{
+    if (core < 0 || core > 2)
+        return -1;
+    Result rc = svcSetThreadCoreMask(CUR_THREAD_HANDLE, core, 1u << (u32)core);
+    return R_SUCCEEDED(rc) ? 0 : -2;
+}
+
+int stmapi_thread_set_priority(int prio)
+{
+    if (prio < 0 || prio > 0x3F)
+        return -1;
+    Result rc = svcSetThreadPriority(CUR_THREAD_HANDLE, (u32)prio);
+    return R_SUCCEEDED(rc) ? 0 : -2;
+}
+
+/* out[0] = current core, out[1] = priority, out[2] = preferred/ideal core, out[3] = affinity mask. */
+int stmapi_thread_info(int *out4)
+{
+    if (out4 == NULL)
+        return -1;
+    s32 prio = -1;
+    s32 core = -1;
+    u64 mask = 0;
+    Result rc1 = svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
+    Result rc2 = svcGetThreadCoreMask(&core, &mask, CUR_THREAD_HANDLE);
+    if (R_FAILED(rc1) || R_FAILED(rc2))
+        return -2;
+    out4[0] = (int)svcGetCurrentProcessorNumber();
+    out4[1] = (int)prio;
+    out4[2] = (int)core;
+    out4[3] = (int)(u32)mask;
+    return 0;
+}
+
 int main(int argc, char *argv[])
 {
     (void)argc;
@@ -506,6 +554,18 @@ int main(int argc, char *argv[])
     mono_jit_set_aot_mode(MONO_AOT_MODE_FULL);
 
     application_configure_mono();
+
+    {
+        s32 prio = -1;
+        s32 ideal_core = -1;
+        u64 mask = 0;
+        if (R_SUCCEEDED(svcGetThreadPriority(&prio, CUR_THREAD_HANDLE))
+            && R_SUCCEEDED(svcGetThreadCoreMask(&ideal_core, &mask, CUR_THREAD_HANDLE)))
+        {
+            io_debugf("stardewmapi-nx: main thread core=%u prio=0x%X ideal_core=%d mask=0x%llX",
+                (unsigned)svcGetCurrentProcessorNumber(), (unsigned)prio, (int)ideal_core, (unsigned long long)mask);
+        }
+    }
 
     io_debugf("stardewmapi-nx: mono_jit_init");
     MonoDomain *domain = mono_jit_init("embedded_mono");

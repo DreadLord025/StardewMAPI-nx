@@ -44,6 +44,10 @@ struct AppConfiguration
     bool force_full_application;
 
     bool enable_debug_server;
+
+    // [mono] env = KEY=VALUE;KEY2=VALUE2 -- exported with setenv() before mono_jit_init (MONO_GC_PARAMS,
+    // MESA_VK_ENABLE_SUBMIT_THREAD, STARDEWMAPI_* knobs, ...). Semicolon-separated so values may contain commas.
+    char *mono_env;
 };
 
 extern struct AppConfiguration g_config;

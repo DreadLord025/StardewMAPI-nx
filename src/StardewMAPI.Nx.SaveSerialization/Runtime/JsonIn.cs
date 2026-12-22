@@ -62,6 +62,9 @@ namespace StardewMAPI.Nx.SaveSerialization
 
         public int Position => _pos;
 
+        /// <summary>Raw backing buffer, for slicing a document into independently parsed values (SaveJsonParallel).</summary>
+        public byte[] RawBuffer => _buf;
+
         private byte Peek()
         {
             if (_pos >= _len)

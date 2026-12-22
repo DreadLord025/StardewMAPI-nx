@@ -219,6 +219,8 @@ static int handle_ini_line(void *user, const char *section, const char *name, co
         pconfig->default_assembly = inf_dup_unquote(value);
     else if (MATCH("mono", "enable_debug_server"))
         pconfig->enable_debug_server = inf_dup_unquote(value);
+    else if (MATCH("mono", "env"))
+        pconfig->mono_env = inf_dup_unquote(value);
     else if (MATCH("nx", "svc_io_redirect"))
         pconfig->svc_io_redirect = (strcmp(value, "true") == 0);
     else if (MATCH("nx", "udp_io_redirect"))
@@ -352,6 +354,32 @@ bool application_initialize(const char* configFile)
 
 void application_configure_mono()
 {
+    // [mono] env = KEY=VALUE;KEY2=VALUE2 from aot_config.ini: set before mono_jit_init so mono_gc_params_set /
+    // SGen (MONO_GC_PARAMS), the Vulkan driver (MESA_VK_*, NVK_*) and managed knobs (STARDEWMAPI_*) see them.
+    if (g_config.mono_env != NULL && g_config.mono_env[0] != '\0')
+    {
+        char *copy = io_strdup(g_config.mono_env);
+        if (copy != NULL)
+        {
+            char *item = copy;
+            while (item != NULL && *item != '\0')
+            {
+                char *next = strchr(item, ';');
+                if (next != NULL)
+                    *next++ = '\0';
+                char *eq = strchr(item, '=');
+                if (eq != NULL && eq != item)
+                {
+                    *eq = '\0';
+                    (void)setenv(item, eq + 1, 1);
+                    io_debugf("stardewmapi-nx: env %s=%s", item, eq + 1);
+                }
+                item = next;
+            }
+            free(copy);
+        }
+    }
+
     if (g_config.mono_runtime_logging)
     {
         mono_trace_set_log_handler(on_mono_log, NULL);
@@ -395,6 +423,7 @@ void application_terminate()
     if (g_config.default_assembly) free(g_config.default_assembly);
     if (g_config.udp_io_redirect) free(g_config.udp_io_redirect);
     if (g_config.file_io_redirect) free(g_config.file_io_redirect);
+    if (g_config.mono_env) free(g_config.mono_env);
 
     if (g_config.exit_process_on_end) 
     {
