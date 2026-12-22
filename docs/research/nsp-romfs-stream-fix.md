@@ -122,6 +122,11 @@ taken as-is. Saved outside the repo: `%TEMP%\opencode\nsp-icon\switch-original-i
 * Note: the official icon contains EXIF (`FF E1 Exif`), so `stage_nsp.sh` prints its EXIF warning; it is
   the exact official console icon and is used unchanged (the original NSP ships the same file).
 * Extracted artifacts: `nsp-content-root-fixed\verify-out\control\{control.nacp,icon_AmericanEnglish.dat}`.
+* Update 2026-12-22: this official icon is now the repo default `scripts/nsp/icon-256.jpg`, with only its
+  255-byte APP1 EXIF segment (length field 0x00FD) removed losslessly (89,807 B, SHA-256
+  `210f7314027b1b9442bf0fe56ca0dca94ebd14f94c3aa7628c58e35691642f26`; decoded 256×256 pixels identical
+  to the 90,062 B official file, so `stage_nsp.sh` no longer prints the EXIF warning). Re-extracted with
+  hactool 1.4.0 in the toolchain image from the same NSP's Control NCA `947c6ed6….nca` (`--romfsdir`).
 
 ## Independent verification of the published NSP (`scripts\verify_nsp.sh` + `verify_hashes.sh`)
 
