@@ -4,146 +4,138 @@
 
 # StardewMAPI-nx
 
-**一个离线构建器：把你自有的桌面版 Stardew Valley 1.6.15.x 与 SMAPI 模组构造成 Nintendo Switch 自制程序 NSP/NRO —— Mono AOT、MonoGame Vulkan/NVK、mono-nx。**
+**一个离线自制程序构建器：用你自己的桌面版 Stardew Valley 和 SMAPI 模组，生成自包含的 Nintendo Switch 应用——全部提前编译、无需 JIT、基于开放的 Vulkan 栈。**
 
-[![Status](https://img.shields.io/badge/status-early%20preview-F59E0B?style=for-the-badge)](#status)
+[![Status](https://img.shields.io/badge/status-early%20preview-F59E0B?style=for-the-badge)](#roadmap)
 [![License](https://img.shields.io/badge/license-MIT-22C55E?style=for-the-badge)](LICENSE)
 [![Host](https://img.shields.io/badge/host-Windows%20%7C%20Linux-3B82F6?style=for-the-badge)](#quick-start)
 [![Target](https://img.shields.io/badge/target-Switch%20homebrew-E11D48?style=for-the-badge)](#how-it-works)
-[![.NET](https://img.shields.io/badge/.NET-11-7C3AED?style=for-the-badge)](#quick-start)
-[![Toolchain](https://img.shields.io/badge/toolchain-Docker%20%7C%20WSL2-0EA5E9?style=for-the-badge)](#quick-start)
 
 </div>
 
-StardewMAPI-nx 从你自有的桌面版 Stardew Valley 与 SMAPI 模组构建出包含游戏与模组的自包含 Switch 自制程序应用，在保留游戏原生性能（完整 Mono AOT，无 JIT 或解释器）的同时加入 SMAPI 模组支持。这是一个供个人使用的独立研究/自制程序项目：不分发也不提交任何游戏文件、模组二进制文件或主机密钥，且不会向官方 eShop 游戏加载任何内容。
+StardewMAPI-nx 是一个独立的研究/自制程序项目，仅供个人使用。它从不接触 eShop 官方版本，也不包含任何游戏文件、模组二进制或主机密钥：你需要自备合法拥有的桌面游戏、自己的模组和自己的主机。构建仅支持 SMAPI：游戏与受支持的模组集合一起编译进同一个镜像。
 
----
+<a id="features"></a>
 
-<a id="roadmap"></a><a id="status"></a>
+## 它带来什么
 
-## 状态
+### 无需 JIT 的模组：烘焙与预先编译
 
-### 已可用 / 已实现
+Switch 自制程序没有 JIT 和解释器，因此游戏和模组必须提前编译。构建器静态分析每个模组，在构建时应用受支持的 Harmony 补丁和 API 代理，把模组集合与 no-JIT 的 SMAPI 一起烘焙进镜像，并为主机 CPU 编译全部内容。模组因此以原生速度运行——代价是更改模组集合必须重新构建。
 
-- **主机端流水线与工具：** `stardewmapi-nx` CLI（`prepare → patch → bake → aot → link → package`，可选 `nsp` 阶段）、带预检与按状态着色实时日志的 WPF GUI（`StardewMAPI.nx.Builder`）。
-- **纯 SMAPI 的 NSP：** RomFS 内嵌 `Content`、`Mods` 与 `smapi-internal`，官方 Switch 图标，content-root + `TitleContainer` devoptab 修复；SMAPI 4.5.2 no-JIT、烘焙 API 代理、离线 Harmony 计划、托管 PNG 模组内容解码器；若没有模组修改资源，返回标题界面时跳过资源传播。
-- **硬件上的模组：** `NPCMapLocations 3.5.2` 可在 Switch 硬件上加载，其地图标记/PNG 解码均正常工作。
-- **运行时：** 音频（XACT/FAudio）、显示 Design C（720p 默认输出，可选 Full HD）、振动（SDL2 HID）、`logs/launcher/` 下按次运行带日期的启动器日志。
-- **存档：** 生成的强类型 JSON 内部存档格式（`--json-saves`，`SJ01` + zlib；旧 XML/zlib 存档仍可读取，`SaveGameInfo` 保持 XML）以及官方 NAND 存档只读导入；Switch V2 硬件验证：首次读取 15 秒 / 重新读取 10.5 秒，保存约 0.7 秒（LLVM + 去重构建，Release SDK）；修复宠物/角色缓存显示名与 JSON 读取器；可选旧版 zlib 写入器（`--zlib-saves`）。
-- **AOT/构建选项：** 默认工具链为 mono-nx Release SDK v9.0.23（`sdk-release-v9023`，内置 LLVM 19.1）；完整游戏 LLVM AOT（`--llvm`）+ Mono AOT 去重（`--aot-dedup`）的 SMAPI 构建已在 Switch V2 验证（AOT `.text` −41%，NRO 144.7 MB 对比 202.1 MB，CALL26 余量 62.5 MiB；农场植被场景配合 `NPCMapLocations` 稳定 60 FPS，观测范围 38.9–67.9）；兼容层 `Texture2D.CopyFromTexture` 修复；通过 SaltyNX `NxFpsSharedBlock` 的 FPS 计数器已用 HorizonOC Status Monitor 验证。
-- **基础分支已发布：** `DreadLord025/mono-nx`（`master`，发布 `sdk-release-v9023` 与 `sdk-release-net10`）与 `DreadLord025/dotnet_runtime`（`libnx`、`libnx-v9.0.23`、`libnx-net10`）；见[分支与致谢](#forks)。
-- **测试循环：** Windows 上的 NeXium 0.1.0 用于快速 NRO 启动，Switch V2（Mariko，HOS 23.6.0，UltraNX 3.1 R4）用于硬件验证。
-- **Switch 手柄图标：** 桌面版 `LooseSprites/ControllerMaps*.xnb` 已包含 Switch 图标带；GamePatcher `switch-controller-glyphs` 重映射 A/B 标签以及 `TooManyFarmsMenu` 直接绘制的图标，`StardewMAPI.Nx.SwitchAssets.Cli glyphs ...` 生成本地 `--user-content` 覆盖层（绝不提交），同时适用于 SD payload 与 NSP 构建。
+### 图形：通过 Mesa NVK 使用 Vulkan
 
-### 进行中 / 计划中
+桌面版游戏通过 MonoGame 渲染，其原生 Vulkan 后端很适合静态的提前编译构建；而自制程序的 SDL2 移植只提供 OpenGL ES，那意味着要更换渲染器。Mesa 的开源 NVK 驱动为主机提供了真正的 Vulkan 实现，并通过系统显示表面呈现，因此游戏保留了桌面渲染路径，且完全基于开源组件，不使用专有图形 API。
 
-- **读档时间与 CPU 优化：** JSON 读取器分配优化与在核心 1–2 上并行解析 `locations`（`STARDEWMAPI_JSON_WORKERS=0..8`）已合入；MonoGame/mgruntime 帧热路径优化（描述符/统一变量/绑定缓存、映射缓冲区批量刷新、共享 quad 索引缓冲、矩阵变更保护）以及可选 `fps-profile` / `MGRUNTIME_PROFILE=1` 计数器已合入（主机/NeXium 验证，硬件 A/B 待测）；`save-timing` 子阶段显示剩余读档主要耗在 `load.newgame.addlocations` 与 `load.locations.characters`；多核/读档阶段与热路径研究仍在继续。
-- **基础：** .NET 10 LTS（`sdk-release-net10` / `libnx-net10`）仅完成 hello 验证，仍待完整游戏/SMAPI 构建与硬件验证；Release v9.0.23 SDK 是默认工具链。
-- **模组：** 更大的模组集合（40–100 个代码模组）、transpiler 与动态 Harmony。
-- **打磨：** GUI 打磨、系统屏幕键盘（OSK）、底座/VI 缩放、最终 NSP/模组重建、发布。
+### 显示输出：底座、掌机与 Full HD
 
----
+游戏在固定的逻辑画布上绘制界面，实际输出则根据主机的使用方式调整：底座模式 1080p，掌机模式 720p，游戏内也可选择 Full HD。底座与掌机切换在运行时被检测并跟随调整输出；需要时由系统合成器完成最终缩放。结果是电视上画面清晰，各种窗口模式下界面缩放一致。
+
+### 存档：类型化格式与官方存档导入
+
+原始存档路径基于反射的 XML，在没有 JIT 时很慢。构建器改为为存档模型（包括模组新增的类型）生成类型化序列化器，并以压缩 JSON 保存存档，采用分阶段的并行解码：读取数据、应用更改和写入各自独立，最重的部分并行解码。存档读写明显更快，同时保持可读。旧的 XML 存档仍可加载，加载菜单的摘要仍为 XML。官方 Switch 存档在启动时从主机存档数据或备份文件夹只读导入；从不写入主机，也不支持导回主机。
+
+### 更快的加载与帧时间
+
+标题界面显示期间，资源在后台预取并解压，已解码的数据被缓存复用，最重的加载步骤分摊到主机空闲的核心上。常见内容文件可以在离线阶段重压缩为更快的格式。帧方面，优化了精灵批处理与渲染运行时的热路径（缓存描述符与缓冲、批量上传、减少每次绘制的分配），并提供可选的 FPS 计数器和帧分析器来测量结果。
+
+### Switch 集成
+
+- **系统键盘：** 游戏内所有文本输入框都打开 Switch 自带的屏幕键盘，而不是桌面风格的面板。
+- **手柄图标：** 操作提示显示 Switch 按键图标，标签已按主机物理布局重映射；图标素材本就存在于桌面内容中，还可以用你自己的转储构建可选的本地覆盖层。
+- **音频与振动：** XACT 音乐与音效通过 SDL2 上的 FAudio 运行，HD 振动使用主机的 HID 振动。
+
+### GUI 与 CLI
+
+同一条离线流水线有两个前端：跨平台的命令行工具（`stardewmapi-nx`），提供环境检查、静态模组分析、只读构建计划和一键构建；以及 Windows 桌面构建器应用，具备同样的选项、预检和按状态着色的实时日志。
+
+### SD 卡目录布局
+
+所有运行时数据都放在 NRO 旁边的一个文件夹 `/switch/StardewMAPI-nx/` 中：`home/` 下的存档与配置、构建产出的模组与 SMAPI 数据、启动器日志、临时文件以及导入的官方存档。不会散落到卡的其他地方，旧布局的数据不会迁移。
 
 <a id="how-it-works"></a>
 
-## 工作原理
+## 工作原理（简要）
 
-1. **流水线（`prepare → patch → bake → aot → link → package/nsp`）：** 所有阶段均离线运行；`aot`、`link` 与 `nsp` 使用固定版本的 Docker 工具链镜像。
-2. **离线 SMAPI：** 烘焙的无 JIT SMAPI 4.5.2 构建，加上分析器兼容性门禁、离线 Harmony 修补（特性 prefix/postfix/finalizer）、生成的 `GetApi<T>` 代理以及单一的 `BakedMods.dll` 引导；无运行时 JIT 或动态代码。尚不支持 transpiler 与动态 Harmony。
-3. **运行时栈：** mono-nx Mono AOT（无解释器）、MonoGame DesktopVK + Mesa NVK（Vulkan）、SDL2 + FAudio 以及原生 libnx 启动器。托管 PNG 模组内容由 `StardewMAPI.Nx.ModContent` 解码，而不再使用 SkiaSharp。
-4. **NSP RomFS：** 内嵌 `Content`、`Mods` 与 `smapi-internal`；启动器仅将 `ContentHashes.json`（以及模组数据）镜像到 SD，并设置 `STARDEWMAPI_NX_CONTENT_ROOT=romfs:/Content`。
-5. **SD 布局：** 所有运行时数据都位于 `sdmc:/switch/StardewMAPI-nx/` 下——`home/`（存档、配置、`ErrorLogs`）、`logs/launcher/`、`tmp/`、`Content/ContentHashes.json`、`Mods/`、`smapi-internal/`、`official-save-data/`、`saves-import/`——与 `sdmc:/switch/StardewMAPI-nx.nro` 并列。旧的 `sdmc:/stardew/` 数据不做迁移。
-6. **存档：** 启动时从 NAND 以只读方式导入官方 Switch 存档（必要时解压 zlib）；游戏以生成的强类型 JSON（`SJ01` + zlib，`--json-saves`）写入主存档，并仍能读取旧 XML/zlib 存档；两者都使用 `home/.config/StardewValley/Saves`。
-7. **构建均为纯 SMAPI：** 不存在原版构建路径。一个镜像包含烘焙好的模组集合；更改模组意味着重新构建。
-8. **输出：** 带 `--nsp` 时为 `<out>/StardewMAPI-nx-<version>.nsp`，否则为 `<out>/sdcard/`（NRO + `/switch/StardewMAPI-nx/` 负载）、`build-manifest.json`，以及 `<workdir>/logs/` 下的各阶段日志。
-9. **硬件要求：** 已破解的 Switch（带签名补丁的 CFW，例如 UltraNX/sys-patch）、用于安装的 DBI 或 MTP（`tools/mtp-tool`）、你自己的游戏/模组输入，以及用户提供的 `prod.keys`（永不存入仓库）。
-10. **模组预期：** 无运行时代码生成的静态 SMAPI 模组；分析器门禁会标记不支持的 API/模式，而更改模组集合或游戏版本都需要重新构建。
+1. **准备** —— 校验桌面游戏目录与模组，然后把你的输入复制到仓库之外的工作目录。
+2. **修补** —— 为主机重写游戏 IL：桩掉桌面服务、将文本输入指向系统键盘、选择 Switch 图标、注册烘焙的内容读取器、选择内容根，并换入兼容的 MonoGame 构建。
+3. **烘焙** —— 分析模组、离线应用受支持的 Harmony 补丁、生成 API 代理和烘焙模组目录，并把 no-JIT SMAPI、托管模组内容解码器和模组组装成一个入口程序集。
+4. **AOT** —— 裁剪未使用的代码，并为主机 CPU 提前编译游戏、运行时、SMAPI 和模组；热点代码可启用 LLVM 后端和泛型去重以缩小体积。
+5. **链接** —— 把原生启动器、Mono 运行时、图形/音频库和编译产物链接成自制程序 NRO。可选的打包阶段会组装含内嵌内容和图标的未签名自制程序 NSP。
 
----
+所有阶段都在离线环境运行；重量级阶段在容器化工具链中执行，所以主机只需要 CLI 和 Docker。在主机端，一个小的原生启动器负责准备环境、按需导入官方存档，并启动预编译的运行时。
 
 <a id="quick-start"></a>
 
 ## 快速开始
 
-**要求：** Windows 或 Linux 主机；.NET 11 SDK（`11.0.101`）；Docker（默认工具链镜像 `stardewmapi-nx-toolchain:20260219-rel3-sdk-v9023`，mono-nx Release SDK v9.0.23 + LLVM 19.1）；带子模块的 Git（`--recurse-submodules`）；桌面版 Stardew Valley 1.6.15.x；你的模组；仅 NSP 需要的 `prod.keys`。
+**要求：** Windows 或 Linux 主机（Linux 工具链需要 Docker）、.NET SDK、带子模块的 Git、自有的桌面版 Stardew Valley 1.6.x、你的模组，以及仅在构建 NSP 时才需要的、来自你自己主机的 `prod.keys`。
 
 ```bash
-# Build the default toolchain image once (base image is built when missing)
+# One-time: build the toolchain image, then build a modded NSP
+# (drop --nsp/--keys for an SD card NRO package)
 bash scripts/docker/build_release_sdk_image.sh
-
-# Build a modded NSP (or omit --nsp/--keys for the SD NRO package)
 dotnet run --project src/StardewMAPI.Nx.Cli -- build \
   --game-dir "/path/to/Stardew Valley" \
   --mods-dir "/path/to/Mods" \
   --workdir "$HOME/.cache/stardewmapi-nx" \
   --out-dir "$HOME/.cache/stardewmapi-nx/out" \
-  --json-saves --nsp --keys "/path/to/prod.keys"
+  --nsp --keys "/path/to/prod.keys"
 ```
 
-- `stardewmapi-nx doctor` 检查主机、工具链镜像、脚本、子模块与 NSP 输入；`build --dry-run` 在不构建的情况下打印阶段计划。
-- GUI（Windows）：`dotnet build src\StardewMAPI.Nx.Gui\StardewMAPI.Nx.Gui.csproj -c Release`，然后从 `src\StardewMAPI.Nx.Gui\bin\Release\net11.0-windows\` 运行 `StardewMAPI.nx.Builder.exe`。
-- `--json-saves` 在修补前从游戏 + 模组生成 `SaveSerialization.dll`（快速 `SJ01` 存档；旧存档仍可读取）。脚本级可在 `scripts/stage_aot.sh` 中加入 `--llvm` 和/或 `--aot-dedup` 以使用已验证的 LLVM + 去重 AOT 构建（LLVM 19.1 内置于 Release SDK；`scripts/fetch_llvm_aot.sh` 仅用于旧版 Debug SDK）。通过 CLI，`--aot-mode optimized` 会把这两个参数传给 `stage_aot.sh`（默认 `--aot-mode fast` 使用标准 Mono AOT）；GUI 中对应 **AOT mode: Fast / Optimized** 选项。
-- 部署：在 CFW 主机上用 DBI（MTP）安装 `.nsp`，或将 `sdcard/`（`switch/StardewMAPI-nx.nro` + `switch/StardewMAPI-nx/`）复制到 SD 卡，并在全内存/标题接管模式下从 hbmenu 启动 NRO。运行时日志写入 `/switch/StardewMAPI-nx/logs/launcher/` 下。
-- 完整选项参考：[`docs/research/cli-build-pipeline.md`](docs/research/cli-build-pipeline.md) 与 [`scripts/README.md`](scripts/README.md)。
+- `stardewmapi-nx doctor` 检查主机是否就绪，`--help` 列出所有选项。
+- Windows GUI：构建 `src/StardewMAPI.Nx.Gui/StardewMAPI.Nx.Gui.csproj`，然后从输出目录运行 `StardewMAPI.nx.Builder.exe`。
+- 部署：在已破解（CFW）主机上通过 DBI（MTP）安装 `.nsp`，或把 `sdcard/`（NRO 与 `/switch/StardewMAPI-nx/` 文件夹）复制到 SD 卡，在 hbmenu 中以 full-memory/title-takeover 模式启动 NRO。运行日志写入 `/switch/StardewMAPI-nx/logs/`。
 
----
+<a id="roadmap"></a>
 
-<a id="versions"></a>
+## 路线图
 
-## 版本
+- **加载与帧率：** 继续把加载工作分摊到空闲核心，并针对更大的模组集合优化帧热路径。
+- **模组规模化：** 数十个代码模组、transpiler 与动态 Harmony 补丁。
+- **显示与打磨：** 运行时底座/掌机切换检查、GUI 打磨、最终重建与发布。
+- **运行时基础：** 从已验证的 .NET 代际迁移到当前 .NET LTS（两个 fork 都已有预览移植）。
 
-| 组件 | 版本 |
-| --- | --- |
-| 桌面游戏 / Switch 存档格式 | Stardew Valley `1.6.15.24356`（桌面版）/ `1.6.15.13`（官方 Switch 存档：`0100E65002BB8000`，Japan `01009DF004CBC000`） |
-| SMAPI | `4.5.2`（Switch-Smapi no-JIT 分支，固定 `562add0`） |
-| 主机 / 构建 SDK | .NET SDK `11.0.101`（主机 + CLI）、.NET `9.0.102`（工具链镜像内的 ILLink） |
-| 游戏运行时 | .NET 9 BCL、经 mono-nx Release SDK `sdk-release-v9023` 的 Mono `9.0.23.0`（`DreadLord025/mono-nx` @ `31c37ea`，运行时 `DreadLord025/dotnet_runtime` `libnx-v9.0.23` @ `4ccf7cb0d`） |
-| .NET 10 LTS SDK（预览） | `sdk-release-net10`（`mono-nx-sdk-net10-linux-x64-release.tar.gz`），运行时 `libnx-net10` @ `3d5179750` —— 仅通过 hello 验证 |
-| LLVM AOT | LLVM `19.1.0`（内置于 `sdk-release-v9023`，`mono-aot-cross` LLVM 后端） |
-| MonoGame | 兼容程序集 `3.8.3.1`（由源码 `3.8.6.1` 构建，旧版 `3.8.0.1641` API 表面） |
-| 图形 / 音频 | SDL2 `2.28.5`（devkitPro 分支，Vulkan WSI 补丁）、FAudio（SDL2 后端，静态）、Mesa NVK `26.2.3`（`turbo-switch-vulkan` v2.0，`VK_NN_vi_surface`） |
-| Switch 工具链 | libnx `4.12.0`、devkitA64 GCC `15.2.0`（`devkitpro/devkita64:20260219`）、hactool `1.4.0` |
-| NSP 打包 | hacBrewPack `3.05`（hacbrewpack） |
-| 测试模组 | `NPCMapLocations 3.5.2` |
+<a id="credits"></a>
 
----
+## 致谢
 
-<a id="credits"></a><a id="forks"></a>
+**特别感谢所有原作者：**
 
-## 分支与致谢
+- **Eric "ConcernedApe" Barone** 与 Stardew Valley 团队 —— 创作了 Stardew Valley。
+- **Pathoschild 与 SMAPI 贡献者** —— 带来 SMAPI、其工具包、文档与模组生态。
+- **jackson-72811** —— 创建了最初的 Switch-Smapi 项目，本移植由此起步。
+- **Sickhead Games** —— MonoGame 主机移植与 BRUTE（官方 Switch 版本使用 BRUTE；本项目不使用其专有工具）。
+- **MonoGame 团队** —— 提供 MonoGame 与 DesktopVK/Vulkan 后端。
+- **Atmosphere-NX 与 UltraNX（redraz）** —— 提供用于硬件验证的 CFW/自制程序生态。
+- **devkitPro、libnx、switch-tools、Mesa / NVK、SDL2 与 FAudio 贡献者** —— 提供开源自制程序工具链。
+- **Andreas Pardeike (pardeike) 与 Harmony / MonoMod 贡献者** —— 提供 Harmony 与运行时修补。
+- **exelix11 (mono-nx、dotnet_runtime 的 libnx 移植) 与 JohnUzoka (mono-nx / terrabuilder-nx)** —— 证明 .NET 游戏可通过 Mono AOT 在 Switch 自制程序上运行；我们对基础所做的改进以他们工作的分支形式发布（[`DreadLord025/mono-nx`](https://github.com/DreadLord025/mono-nx)、[`DreadLord025/dotnet_runtime`](https://github.com/DreadLord025/dotnet_runtime)），见 [`docs/FORKS.md`](docs/FORKS.md)。
+- **pixelomer 与 zxkzxx** —— 独立的 mono-nx LLVM AOT 与发布构建工作，以及 Stardew on Switch 的移植。
+- **StardewModders、NeXium 模拟器开发者、rlaphoenix (hacBrewPack) 与 SciresM (hactool)** —— 提供引用程序集、开发循环所用的开源 Switch 模拟器，以及 NSP 打包与校验工具。
+- Stardew Valley 与 Switch 自制程序社区的所有模组作者、测试者与贡献者。
 
-我们对 Mono 运行时基础的改进以保留上游历史与署名的分支形式发布：
-
-- [`DreadLord025/mono-nx`](https://github.com/DreadLord025/mono-nx) —— [exelix11/mono-nx](https://github.com/exelix11/mono-nx) 的分支，唯一分支 `master` @ `31c37ea`；发布 `sdk-release-v9023`（.NET 9.0.23 Release + LLVM）与 `sdk-release-net10`（.NET 10 LTS，仅 hello 验证）。
-- [`DreadLord025/dotnet_runtime`](https://github.com/DreadLord025/dotnet_runtime) —— [exelix11/dotnet_runtime](https://github.com/exelix11/dotnet_runtime) 的分支，默认分支 `libnx` @ `4c1e33df9f`（上游 + `FORK_NOTES.md`）、`libnx-v9.0.23` @ `4ccf7cb0d`、`libnx-net10` @ `3d5179750`。
-
-`mono-nx` 分支包含受限堆拆分、无缓冲/带日期的文件日志、`file_io_redirect` 模板、INI 修复、`Debug|Release` 构建以及 `patches/runtime/`；`dotnet_runtime` 提供 fork README + `FORK_NOTES.md`，并包含经过验证的 .NET 9.0.23 分支与 .NET 10 LTS 移植。
-
-感谢 **exelix11**（mono-nx、dotnet_runtime 的 libnx 移植）、**JohnUzoka**（terrabuilder-nx）、**pixelomer**、**zxkzxx**、**dotnet/Mono**、**MonoGame**、**devkitPro/libnx**、**SDL2/FAudio**、**Mesa/NVK**、**hacBrewPack**，以及所有 Stardew Valley、SMAPI、Harmony 与自制程序贡献者。完整致谢与上游链接：[`docs/FORKS.md`](docs/FORKS.md)；第三方许可证：[`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。
-
----
+位于 [`external/Switch-Smapi`](external/Switch-Smapi) 的 **Switch-Smapi 分支** 作为插件嵌入（SMAPI no-JIT 兼容层、`0Harmony` 外观、模组语义），而不是 Atmosphere 引导模块。
 
 <a id="docs"></a>
 
 ## 文档
 
 - [架构](docs/ARCHITECTURE.md) —— 组件、流水线、运行时栈、约束。
-- [分支与上游项目](docs/FORKS.md) —— 已发布的分支、改动内容、致谢。
+- [分支与上游项目](docs/FORKS.md) —— 已发布的基础分支、改动内容、上游链接。
 - [第三方声明](THIRD_PARTY_NOTICES.md) —— 许可证与上游链接。
-- [构建脚本 README](scripts/README.md) —— 每个阶段脚本、选项、清单与退出码。
-- [WPF GUI README](src/StardewMAPI.Nx.Gui/README.md) —— 构建器表单、预检项、运行器与设置。
-- 研究笔记（`docs/research/`）：
-  - **流水线与构建：** [`cli-build-pipeline.md`](docs/research/cli-build-pipeline.md) · [`toolchain-layout.md`](docs/research/toolchain-layout.md) · [`mono-nx.md`](docs/research/mono-nx.md) · [`mono-sdk-release.md`](docs/research/mono-sdk-release.md) · [`mono-dotnet10-port.md`](docs/research/mono-dotnet10-port.md) · [`mono-llvm-aot.md`](docs/research/mono-llvm-aot.md) · [`aot-size-budget.md`](docs/research/aot-size-budget.md) · [`native-launcher.md`](docs/research/native-launcher.md)
-  - **模组与 SMAPI：** [`smapi-nojit-implementation.md`](docs/research/smapi-nojit-implementation.md) · [`mod-bake-stage.md`](docs/research/mod-bake-stage.md) · [`baked-mod-catalog.md`](docs/research/baked-mod-catalog.md) · [`mod-content-images.md`](docs/research/mod-content-images.md) · [`mods-link-budget.md`](docs/research/mods-link-budget.md) · [`transpiler-harmony.md`](docs/research/transpiler-harmony.md) · [`analyzer-gates.md`](docs/research/analyzer-gates.md) · [`smapi-aot-propagatetexture.md`](docs/research/smapi-aot-propagatetexture.md) · [`return-to-title-freeze.md`](docs/research/return-to-title-freeze.md)
-  - **NSP、存档与硬件：** [`nsp-packaging.md`](docs/research/nsp-packaging.md) · [`nsp-implementation.md`](docs/research/nsp-implementation.md) · [`nsp-romfs-stream-fix.md`](docs/research/nsp-romfs-stream-fix.md) · [`nsp-size-comparison.md`](docs/research/nsp-size-comparison.md) · [`switch-save-compat.md`](docs/research/switch-save-compat.md) · [`xml-save-crash.md`](docs/research/xml-save-crash.md) · [`xml-load-crash.md`](docs/research/xml-load-crash.md) · [`zlib-saves.md`](docs/research/zlib-saves.md) · [`save-load-performance.md`](docs/research/save-load-performance.md) · [`save-format-design.md`](docs/research/save-format-design.md) · [`save-format-implementation.md`](docs/research/save-format-implementation.md) · [`multicore-parallelism.md`](docs/research/multicore-parallelism.md) · [`fps-hotpaths.md`](docs/research/fps-hotpaths.md) В· [`fps-hotpaths-phase2.md`](docs/research/fps-hotpaths-phase2.md) · [`fps-counter.md`](docs/research/fps-counter.md) · [`hw-defect-audio.md`](docs/research/hw-defect-audio.md) · [`hw-defect-ui-scaling.md`](docs/research/hw-defect-ui-scaling.md) · [`hw-defect-rumble.md`](docs/research/hw-defect-rumble.md) · [`switch-glyphs-overlay.md`](docs/research/switch-glyphs-overlay.md) · [`switch-osk.md`](docs/research/switch-osk.md) · [`asset-load-perf.md`](docs/research/asset-load-perf.md) · [`docked-display.md`](docs/research/docked-display.md) · [`harmony-llvm-modscale.md`](docs/research/harmony-llvm-modscale.md)
-- [初始计划与启动调试日志](docs/plans/2026-12-19-initial-plan.md) —— 原始清单与硬件日志。
-
----
+- [构建脚本 README](scripts/README.md) 与 [GUI README](src/StardewMAPI.Nx.Gui/README.md) —— 阶段、选项、清单与退出码；构建器表单、预检与设置。
+- [系统设计](docs/superpowers/specs/2026-12-19-stardewmapi-nx-design.md) 与 [bring-up 日志](docs/plans/2026-12-19-initial-plan.md) —— 最初方向与硬件记录。
+- [`docs/research/`](docs/research/) 中的研究笔记：
+  - **运行时、构建与渲染：** [`monogame-vulkan.md`](docs/research/monogame-vulkan.md) · [`native-launcher.md`](docs/research/native-launcher.md) · [`mono-llvm-aot.md`](docs/research/mono-llvm-aot.md) · [`nsp-packaging.md`](docs/research/nsp-packaging.md)
+  - **模组与 SMAPI：** [`smapi-nojit-implementation.md`](docs/research/smapi-nojit-implementation.md) · [`mod-bake-stage.md`](docs/research/mod-bake-stage.md) · [`transpiler-harmony.md`](docs/research/transpiler-harmony.md) · [`analyzer-gates.md`](docs/research/analyzer-gates.md) · [`mod-content-images.md`](docs/research/mod-content-images.md)
+  - **存档、加载与性能：** [`save-format-design.md`](docs/research/save-format-design.md) · [`save-load-performance.md`](docs/research/save-load-performance.md) · [`switch-save-compat.md`](docs/research/switch-save-compat.md) · [`asset-load-perf.md`](docs/research/asset-load-perf.md) · [`multicore-parallelism.md`](docs/research/multicore-parallelism.md) · [`fps-hotpaths.md`](docs/research/fps-hotpaths.md)
+  - **Switch 特性：** [`docked-display.md`](docs/research/docked-display.md) · [`switch-osk.md`](docs/research/switch-osk.md) · [`switch-glyphs-overlay.md`](docs/research/switch-glyphs-overlay.md) · [`fps-counter.md`](docs/research/fps-counter.md)
 
 <a id="license"></a>
 
-## 许可证与法律
+## 许可与法律说明
 
-- **项目许可证：** [MIT](LICENSE)（Copyright © 2026 DreadLord025）。第三方组件保留各自许可证——见 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) 与 [`docs/FORKS.md`](docs/FORKS.md)。
-- **不含专有材料：** 本仓库及其发布物不包含 Stardew Valley 游戏文件/资源、模组二进制文件、Nintendo SDK、Sickhead BRUTE、主机密钥（`prod.keys`/`title.keys`）、固件或转储。你必须拥有该游戏并自行提供输入与密钥（密钥以只读方式使用，永不存入仓库）。
-- **仅限自制程序：** 未签名 NSP 需要带签名补丁的已启用 CFW/自制程序的主机（测试基线：UltraNX 3.1 R4 / sys-patch）；本项目仅用于对你拥有的游戏进行合法的个人使用，而非盗版或再分发游戏内容。它与 ConcernedApe、SMAPI、Nintendo 或 devkitPro 没有关联，也未获其认可。
+- **项目许可证：** [MIT](LICENSE)（Copyright © 2026 DreadLord025）。第三方组件保留各自许可证 —— 见 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) 与 [`docs/FORKS.md`](docs/FORKS.md)。
+- **不含专有材料：** 本仓库及其发布不含任何 Stardew Valley 游戏文件或资源、模组二进制、Nintendo SDK、Sickhead BRUTE、主机密钥（`prod.keys`/`title.keys`）、固件或转储。你必须拥有游戏并提供自己的输入与密钥；密钥仅只读使用，从不存入仓库。
+- **仅限自制程序：** 未签名的 NSP 需要带签名补丁的 CFW/自制程序主机。本项目用于对你拥有的游戏进行合法的个人使用，而非盗版或再分发游戏内容。Stardew Valley 与 Nintendo Switch 为其各自所有者的商标；本项目与 ConcernedApe、SMAPI、Sickhead Games、Nintendo 或 devkitPro 没有关联，也未获其认可。
