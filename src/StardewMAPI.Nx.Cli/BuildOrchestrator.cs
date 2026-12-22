@@ -154,7 +154,7 @@ internal sealed class BuildExecutionPlan
 /// </summary>
 internal static class BuildOrchestrator
 {
-    public const string DefaultDockerImage = "stardewmapi-nx-toolchain:20260219-rel3-sdk-v9023";
+    public const string DefaultDockerImage = "stardewmapi-nx-toolchain:20260219-rel3-sdk-net10";
 
     public const string BakedModsAssembly = "/BakedMods.dll";
 

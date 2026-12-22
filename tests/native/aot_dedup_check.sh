@@ -17,19 +17,19 @@
 # compiles the fixture with --llvm --aot-dedup and asserts the combined LLVM +
 # dedup manifest contract (llvm + dedup blocks, 12 main + 12 *-llvm.o sidecars
 # incl. obj/aot-instances.dll[-llvm].o, header symbols, combined totals).
-# With the default Release mono-nx SDK image (stardewmapi-nx-toolchain:20260219-rel3-sdk-v9023)
+# With the default .NET 10 LTS Release mono-nx SDK image (stardewmapi-nx-toolchain:20260219-rel3-sdk-net10)
 # the LLVM compiler is bundled in the SDK, so the --llvm checks run without
 # STARDEWMAPI_NX_LLVM_AOT_DIR; with the legacy rel-3 image they run only when
 # STARDEWMAPI_NX_LLVM_AOT_DIR is set.
 #
 # Usage: bash tests/native/aot_dedup_check.sh
-# Env: STARDEWMAPI_NX_TOOLCHAIN_IMAGE (default stardewmapi-nx-toolchain:20260219-rel3-sdk-v9023)
+# Env: STARDEWMAPI_NX_TOOLCHAIN_IMAGE (default stardewmapi-nx-toolchain:20260219-rel3-sdk-net10)
 #      STARDEWMAPI_NX_TEST_DIR (optional scratch dir; default mktemp -d)
 #      STARDEWMAPI_NX_LLVM_AOT_DIR (optional LLVM AOT compiler dir for the --llvm --aot-dedup check)
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-IMAGE="${STARDEWMAPI_NX_TOOLCHAIN_IMAGE:-stardewmapi-nx-toolchain:20260219-rel3-sdk-v9023}"
+IMAGE="${STARDEWMAPI_NX_TOOLCHAIN_IMAGE:-stardewmapi-nx-toolchain:20260219-rel3-sdk-net10}"
 SCRATCH="${STARDEWMAPI_NX_TEST_DIR:-$(mktemp -d 2>/dev/null || mktemp -d -t aot-dedup)}"
 mkdir -p "$SCRATCH/src/App" "$SCRATCH/src/DedupLib"
 if command -v cygpath >/dev/null 2>&1; then
@@ -253,7 +253,7 @@ echo "AOT-DEDUP-DRY-RUN: PASS"
 # LLVM AOT compiler: mounted component (/llvm) or bundled in the SDK (Release SDK).
 SDK_DT=/opt/mono-nx-sdk/dotnet_runtime
 SDK_CFG=Release
-[ -d "$SDK_DT/artifacts/bin/runtime/net9.0-libnx-Release-arm64" ] || SDK_CFG=Debug
+[ -d "$SDK_DT/artifacts/bin/runtime/net10.0-libnx-Release-arm64" ] || [ -d "$SDK_DT/artifacts/bin/runtime/net9.0-libnx-Release-arm64" ] || SDK_CFG=Debug
 SDK_LLVM="$SDK_DT/artifacts/bin/mono/linux.x64.$SDK_CFG/cross/linux-x64/libnx-arm64"
 llvm_args=()
 have_llvm=0

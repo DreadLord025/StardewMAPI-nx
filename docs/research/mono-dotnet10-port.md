@@ -21,9 +21,10 @@ doc was added to the repo.
 > NRO 147,102,828 B (net9 145,237,472 B, +1.28 %), CALL26 headroom 61,247,512 B ≈ 58.4 MiB
 > (net9 59.5 MiB), status ok**; `patch-bcl` applied unchanged to the net10 `System.Private.Xml.dll`
 > (`verified=True`). The net10 hello NRO boots in NeXium (`Runtime: 10.0.16` path already proven;
-> rebuilt with the repo scripts, `DEDUP_HELLO_OK checksum=5410`). v9.0.23 remains the default and
-> was re-verified unchanged. Still pending: NeXium/hardware boot of the full net10 NRO and flipping
-> the default. Commands, numbers, files and the remaining checklist are in
+> rebuilt with the repo scripts, `DEDUP_HELLO_OK checksum=5410`). **Default flipped to .NET 10 on
+> 2026-12-23** (the repo image/SDK/TFM defaults now point at the net10 SDK; v9.0.23 remained
+> verified unchanged and is the opt-in legacy release via `--release v9023` / `MONO_NX_TFM=net9.0`).
+> Still pending: NeXium/hardware boot of the full net10 NRO (in progress on the flipped default). Commands, numbers, files and the remaining checklist are in
 > `docs/research/dotnet10-status.md`; §6 items 1–3 and 5 below are implemented there, item 4
 > (`native/hello`) remains optional and item 6 (launcher preload hook) turned out unnecessary (the
 > `assembly.c` `assemblies_path` fallback is in `libnx-net10`).

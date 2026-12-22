@@ -1,7 +1,6 @@
 # syntax=docker/dockerfile:1
 #
-# StardewMAPI-nx toolchain image with the .NET 10 LTS Release mono-nx SDK (opt-in;
-# the default toolchain remains stardewmapi-nx-toolchain:20260219-rel3-sdk-v9023).
+# StardewMAPI-nx toolchain image with the .NET 10 LTS Release mono-nx SDK (default image).
 #
 # Derives from the base toolchain image (scripts/docker/Containerfile.toolchain,
 # tag stardewmapi-nx-toolchain:20260219-rel3: devkitA64 20260219 + .NET SDK
@@ -21,7 +20,7 @@
 # scripts/aot-trim/dotnet10-illink/ and they are installed at the SDK paths
 # scripts/stage_aot.sh expects.
 #
-# Build (recommended wrapper picks a local tarball or downloads sdk-release-net10):
+# Build (recommended wrapper picks a local tarball or downloads it, and builds the base if missing):
 #   bash scripts/docker/build_release_sdk_image.sh --release net10 [--sdk-zip PATH]
 # Manual build (build context = this scripts/docker directory containing
 # aot-trim/dotnet10-illink/ and the tarball named below):

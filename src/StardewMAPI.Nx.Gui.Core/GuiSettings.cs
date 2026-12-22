@@ -64,7 +64,10 @@ public sealed class GuiSettings
     /// <summary>Version default saved by earlier GUI builds; migrated to <see cref="DefaultVersion"/> on load.</summary>
     public const string LegacyDefaultVersion = "0.1.0";
 
-    public const string DefaultDockerImage = "stardewmapi-nx-toolchain:20260219-rel3-sdk-v9023";
+    public const string DefaultDockerImage = "stardewmapi-nx-toolchain:20260219-rel3-sdk-net10";
+
+    /// <summary>Previous default Docker image tag (v9.0.23 Release SDK); migrated to <see cref="DefaultDockerImage"/> on load.</summary>
+    public const string LegacyV9023DockerImage = "stardewmapi-nx-toolchain:20260219-rel3-sdk-v9023";
 
     /// <summary>Base image tag earlier GUI builds saved as the default; migrated to <see cref="DefaultDockerImage"/> on load.</summary>
     public const string LegacyDefaultDockerImage = "stardewmapi-nx-toolchain:20260219-rel3";
@@ -211,10 +214,12 @@ public static class SettingsStore
             settings.Docker = DockerMode.Auto;
         }
 
-        settings.DockerImage = string.IsNullOrWhiteSpace(settings.DockerImage)
-            || string.Equals(settings.DockerImage.Trim(), GuiSettings.LegacyDefaultDockerImage, StringComparison.Ordinal)
+        var legacyImage = settings.DockerImage?.Trim();
+        settings.DockerImage = string.IsNullOrEmpty(legacyImage)
+            || string.Equals(legacyImage, GuiSettings.LegacyDefaultDockerImage, StringComparison.Ordinal)
+            || string.Equals(legacyImage, GuiSettings.LegacyV9023DockerImage, StringComparison.Ordinal)
             ? GuiSettings.DefaultDockerImage
-            : settings.DockerImage.Trim();
+            : legacyImage;
         settings.InputsDir ??= string.Empty;
         settings.RepoRoot ??= string.Empty;
         settings.CliDll ??= string.Empty;

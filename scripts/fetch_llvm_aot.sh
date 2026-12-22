@@ -2,7 +2,9 @@
 # fetch_llvm_aot.sh - fetch and verify the pinned LLVM-enabled Mono AOT compiler
 # component (mono-aot-cross + opt + llc + libc++ runtime) for opt-in LLVM AOT.
 #
-# NOTE: the default Release mono-nx SDK (stardewmapi-nx-toolchain:20260219-rel3-sdk-v9023 /
+# NOTE: the default Release mono-nx SDK (stardewmapi-nx-toolchain:20260219-rel3-sdk-net10 /
+# mono-nx-sdk-net10-linux-x64-release.tar.gz, docs/research/dotnet10-status.md; legacy
+# stardewmapi-nx-toolchain:20260219-rel3-sdk-v9023 /
 # mono-nx-sdk-linux-x64-release.zip, docs/research/mono-sdk-release.md) already bundles an
 # LLVM 19-enabled mono-aot-cross with opt/llc/libc++.so.1/libc++abi.so.1 in its
 # cross-compiler directory, and `stage_aot.sh --llvm` uses that bundled compiler

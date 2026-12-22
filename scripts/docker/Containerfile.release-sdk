@@ -1,6 +1,8 @@
 # syntax=docker/dockerfile:1
 #
-# StardewMAPI-nx toolchain image with the Release mono-nx SDK (default image).
+# StardewMAPI-nx toolchain image with the legacy .NET 9.0.23 Release mono-nx SDK
+# (opt-in only: bash scripts/docker/build_release_sdk_image.sh --release v9023).
+# The default image is built by Containerfile.release-sdk-net10 (.NET 10 LTS).
 #
 # Derives from the base toolchain image (scripts/docker/Containerfile.toolchain,
 # tag stardewmapi-nx-toolchain:20260219-rel3: devkitA64 20260219 + .NET SDK
@@ -16,7 +18,7 @@
 #     in the same cross-compiler directory (no separate aot-compiler component)
 # See docs/research/mono-sdk-release.md.
 #
-# Build (recommended wrapper picks the local zip and builds the base if missing):
+# Build (recommended wrapper: build_release_sdk_image.sh --release v9023):
 #   bash scripts/docker/build_release_sdk_image.sh [--sdk-zip PATH]
 # Manual build (build context = directory containing the zip named below):
 #   docker build --platform linux/amd64 \

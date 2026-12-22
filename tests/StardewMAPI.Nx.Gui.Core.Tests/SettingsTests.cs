@@ -247,6 +247,11 @@ public sealed class SettingsTests
         File.WriteAllText(emptyImage, """{ "dockerImage": "   " }""");
         Assert.True(SettingsStore.TryLoad(emptyImage, out var emptyLoaded, out _));
         Assert.Equal(GuiSettings.DefaultDockerImage, emptyLoaded.DockerImage);
+
+        var legacyV9023 = temp.Combine("legacy-v9023.json");
+        File.WriteAllText(legacyV9023, """{ "dockerImage": "stardewmapi-nx-toolchain:20260219-rel3-sdk-v9023" }""");
+        Assert.True(SettingsStore.TryLoad(legacyV9023, out var legacyV9023Loaded, out _));
+        Assert.Equal(GuiSettings.DefaultDockerImage, legacyV9023Loaded.DockerImage);
     }
 
     [Fact]

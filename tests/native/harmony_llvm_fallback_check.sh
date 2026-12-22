@@ -28,14 +28,14 @@
 # not list a sidecar-less fallback module.
 #
 # Usage: bash tests/native/harmony_llvm_fallback_check.sh
-# Env: STARDEWMAPI_NX_TOOLCHAIN_IMAGE (default stardewmapi-nx-toolchain:20260219-rel3-sdk-v9023)
+# Env: STARDEWMAPI_NX_TOOLCHAIN_IMAGE (default stardewmapi-nx-toolchain:20260219-rel3-sdk-net10)
 #      STARDEWMAPI_NX_TEST_DIR (optional scratch dir; default mktemp -d)
 #      STARDEWMAPI_NX_FALLBACK_BOOT=1 + STARDEWMAPI_NX_NEXIUM_EXE to also boot
 #      the linked fixture NRO in NeXium (host side; prints HARMONY_LLVM_FALLBACK_OK).
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-IMAGE="${STARDEWMAPI_NX_TOOLCHAIN_IMAGE:-stardewmapi-nx-toolchain:20260219-rel3-sdk-v9023}"
+IMAGE="${STARDEWMAPI_NX_TOOLCHAIN_IMAGE:-stardewmapi-nx-toolchain:20260219-rel3-sdk-net10}"
 SCRATCH="${STARDEWMAPI_NX_TEST_DIR:-$(mktemp -d 2>/dev/null || mktemp -d -t harmony-llvm)}"
 mkdir -p "$SCRATCH/src/Zero" "$SCRATCH/src/Mod" "$SCRATCH/src/App" "$SCRATCH/src/Odd"
 if command -v cygpath >/dev/null 2>&1; then
