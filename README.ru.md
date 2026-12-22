@@ -94,7 +94,7 @@ dotnet run --project src/StardewMAPI.Nx.Cli -- build \
 | Компонент | Версия |
 | --- | --- |
 | Настольная игра / формат сохранений Switch | Stardew Valley `1.6.15.24356` (desktop) / `1.6.15.13` (официальные сохранения Switch: `0100E65002BB8000`, Япония `01009DF004CBC000`) |
-| SMAPI | `4.5.2` (no-JIT форк Switch-Smapi, закреплён `6ca17d3`) |
+| SMAPI | `4.5.2` (no-JIT форк Switch-Smapi, закреплён `461070a`) |
 | SDK хоста / сборки | .NET SDK `11.0.101` (хост + CLI), .NET `9.0.102` (ILLink внутри образа тулчейна) |
 | Среда выполнения игры | .NET 9 BCL, Mono `9.0.23.0` через mono-nx Release SDK `sdk-release-v9023` (`DreadLord025/mono-nx` @ `31c37ea`, рантайм `DreadLord025/dotnet_runtime` `libnx-v9.0.23` @ `4ccf7cb0d`) |
 | .NET 10 LTS SDK (предварительно) | `sdk-release-net10` (`mono-nx-sdk-net10-linux-x64-release.tar.gz`), рантайм `libnx-net10` @ `3d5179750` — проверено только на hello |
