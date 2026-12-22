@@ -472,3 +472,181 @@ doc).
 | `%TEMP%\opencode\multicore\decomp\` | `Object`, `Grass`, `HoeDirt` decompiled; `Game1.decompiled.cs` (also in `multicore\`), `SaveGame` in `save-perf\json-fixes-decomp`, `GameLocation` in `save-perf\json-impl\decomp`. |
 | `%TEMP%\opencode\multicore\*.sh` | docker scripts for libnx/libvulkan disassembly, SGen symbol checks, native syntax check. |
 | `terrabuilder-nx/docs/tmodloader-optimization-runbook.md` §4/Horizon facts; `docs/research/hw-defect-audio.md`; `docs/research/monogame-vulkan.md`; `docs/research/content-readers.md`; `docs/research/fps-counter.md`; `native/mgruntime/patches/sdl2-audio.patch` | prior evidence referenced above. |
+
+---
+
+## 9. Follow-up on `work/load-phase2` (based on `e4482cc`): v2 hardware sub-phases, diagnostic fixes, SMAPI reload cache, XNB LZX -> LZ4
+
+Trigger: v2 NSP `7d53334f…` hardware log `%TEMP%\opencode\v2-hw1\launcher-20261222-031115.log` (includes the fast JSON
+reader and the first `save-timing` sub-phase marks; NOT the parallel JSON merge). Reload 10.1–10.4 s, first load
+14.8–15 s, save ~0.5–0.6 s, FPS avg 60 (44.3–68.4).
+
+### 9.1 v2 sub-phase timings (ms)
+
+| Phase | Reload | First load |
+|---|---:|---:|
+| `load.file.read` | 55 | 51 |
+| `load.xml.deserialize` (JSON codec) | 3,999 | 4,986 |
+| `load.newgame` total | 2,336 | 5,166 |
+| — before `AddLocations` (`resetVariables` + `new Farm`) | 279 | 720 |
+| — `load.newgame.addlocations` | **1,969** | **4,337** |
+| — `PopulateCache` (incl. `AddDefaultBuildings` loop + `farm.onNewGame`) | 55 | 60 |
+| — `setGraphicsForSeason` | 11 | 13 |
+| `load.locations` total | 3,486 | 4,171 |
+| — before/after `MigrateLostVillagers` | 287 + 61 | 333 + 68 |
+| — `load.locations.characters` (`Utility.ForEachLocation` NPC pass) | **3,136** | **3,759** |
+| `load.done` tail | 159 | 151 |
+
+`load.newgame.pathcache.begin` is missing on the two save loads (`loadedGame=true`) but present on the third
+(`loadedGame=false`) load. Root cause (confirmed in the patched IL): the begin mark was inserted before the
+`PopulateCache` call without retargeting branches, and the `if (!loadedGame) AddNPCs();` join `brtrue` targeted the
+call instruction, jumping over the mark. Fixed in `SaveTimingPass` (see 9.2).
+
+### 9.2 `SaveTimingPass` fixes + finer marks (`src/StardewMAPI.Nx.GamePatcher/Patching/Passes/SaveTimingPass.cs`)
+
+* `TryAddCallBoundary` begin marks now use `Retarget: true`: branches that target the call land on the begin mark
+  (fixes the missing `load.newgame.pathcache.begin`; verified in the patched `Game1.loadForNewGame` IL:
+  `brtrue IL_02d5` -> `IL_02d5: ldstr "load.newgame.pathcache.begin"`).
+* `CommitMarkPoints` handles a `ret` that is also an exception-handler boundary (shared exit after try/catch, e.g.
+  `NPC.reloadSprite`): instructions cannot be inserted before it without falling inside the handler region, so for
+  void methods the boundary `ret` becomes `br <appended block>` and `ldstr; call Mark; ret` is appended at the end
+  (the handler boundaries stay on the same instruction). Non-void boundary rets are refused as before.
+* Inserted marks shift branch distances: every short branch in the edited method is widened to its long form before
+  writing (Cecil does not expand `*.s`; the verifier caught a truncated offset on `GameLocation.loadObjects`).
+* New diagnostic marks (still `--save-timing` only; labels repeat once per location (~84x) / per NPC (~40–60x) so
+  pair consecutive begin/end lines by label for sums and outliers; expect ~2,000 extra log lines per load):
+  * newgame/AddLocations: `load.newgame.farm` (`new Farm`), `gm.create` (`AddLocations` -> `CreateGameLocation`),
+    `gm.create.type` (`Type.GetType`), `gm.create.reflect` (`Activator.CreateInstance`), `gm.create.new`
+    (`new GameLocation`), `gm.ctor` (`GameLocation(string,string)`), `gm.ctor.reloadmap`, `gm.ctor.loadobjects`,
+    `gm.loadmap`, `gm.loadmap.mapload` (`xTileContent.Load<Map>`), `gm.loadmap.season`,
+    `gm.loadmap.tilesheets`, `gm.loadmap.lights`, `gm.season`, `gm.season.tilesheets`, `gm.loadobjects`,
+    `gm.loadobjects.warps`, `gm.loadobjects.paths`, `gm.loadobjects.spawn`, `gm.loadobjects.doors`.
+  * characters pass: `char.init` (`SaveGame.initializeCharacter`), `npc.reloadsprite`, `npc.reloaddata`,
+    `npc.chooseappearance`, `npc.portraits`, `npc.sprites`, `npc.schedule`, `npc.schedraw`,
+    `npc.seasondialogue`, `npc.currentdialogue`, `npc.specialschedule`, `npc.constructionanim`.
+* Host verification: `apply --pass save-timing` on the real 1.6.15 `Stardew Valley.dll` -> `Applied, verified=True`
+  (44 edits, 24 methods; `5,401,600` B) and `apply --json-saves --save-timing` -> `verified=True` (all default passes
+  + json-saves + save-timing; `5,399,040` B). `dotnet test tests\StardewMAPI.Nx.GamePatcher.Tests` 173 passed.
+
+### 9.3 `load.newgame.addlocations` (2.0–4.3 s) and `load.locations.characters` (3.1–3.8 s): what the code does
+
+* `AddLocations` walks `Game1.locationData` and, for every entry with `CreateOnLoad` (~84), calls
+  `CreateGameLocation(id, data)`: `Type.GetType(createData.Type)` + `Activator.CreateInstance(type, mapPath, id)`
+  (or `new GameLocation(mapPath, id)`); the `GameLocation(mapPath, name)` ctor runs `reloadMap()` -> `loadMap()` and
+  `loadObjects()`.
+* `loadMap`: `getMapLoader().Load<Map>(mapPath)` (`Game1.xTileContent`, a `LocalizedContentManager`; `Maps/*.xnb`
+  hold a `TideReader` payload = xTile binary format), `OnMapLoad`, `SortLayers`, `updateSeasonalTileSheets(map)`
+  (for non-Desert outdoor maps: dispose tile sheets, switch `ImageSource` to `spring_/summer_/fall_/winter_`,
+  `XnaDisplayDevice.LoadTileSheet` per sheet, `map.LoadTileSheets`), `map.LoadTileSheets(mapDisplayDevice)` again,
+  water-tile scan over every map tile (`doesTileHaveProperty(i, j, "Water", "Back")`), `loadLights()` (full-map scan
+  for indoor maps). `loadObjects`: `updateWarps`, `"Trees"` map property, `loadPathsLayerObjectsInArea(0,0,w,h)` over
+  the whole Paths layer for outdoor maps, `spawnObjects()` when the `<Season>_Objects` map property exists
+  (`Utility.CreateDaySaveRandom`, forage placement, `spawnWeedsAndStones` which consumes `Game1.random`), `updateDoors`.
+  *Parallelisation note:* `spawnWeedsAndStones` uses the static `Game1.random` (and `spawnObjects` mutates
+  `objects`/`terrainFeatures`), so constructing locations on worker threads would change world RNG/determinism;
+  `AddLocations` must stay on one thread unless the `spawnObjects` part is separated. `xTileContent` is disposed and
+  recreated in `Game1.ResetGameStateOnTitleScreen`, so every reload re-reads/re-parses all maps; reusing live xTile
+  `Map` objects across loads is unsafe (gameplay mutates map tiles: `DayTiles`/`NightTiles` properties, `removeTile`).
+* characters pass (`SaveGame.loadDataToLocations`): `Utility.ForEachLocation` -> per location with characters ->
+  `SaveGame.initializeCharacter(npc, location)` (`currentLocation = location; reloadData()`: `GetData()`,
+  `reloadDefaultLocation` -> `ReadNpcHomeData` -> `GameStateQuery.CheckConditions` per home entry, `translateName` ->
+  `TokenParser.ParseText(GetDisplayName)`) and `npc.reloadSprite()` -> `ChooseAppearance()` (map `UniquePortrait`/
+  `UniqueSprite` properties, `CharacterData.Appearance` selection with `GameStateQuery.CheckConditions` +
+  `Utility.CreateDaySaveRandom`, `TryLoadPortraits` / `TryLoadSprites` -> `content.Load<Texture2D>`); because the
+  task runs while `Game1.gameMode == 6`, `reloadSprite` continues: `faceDirection`, `TryLoadSchedule()`
+  (`getMasterScheduleRawData` -> `Characters/schedules/<Name>` dictionary load; `parseMasterSchedule` evaluates
+  MAIL/friendship/GOTO/season keys and builds `SchedulePathDescription` routes), `performSpecialScheduleChanges`
+  (Pam / BusStop), `resetSeasonalDialogue`/`resetCurrentDialogue` (cheap), `updateConstructionAnimation` (Robin),
+  `translateName`.
+  No per-NPC logic is shared through the content manager in a thread-safe way: SMAPI's `GameContentManager` cache
+  (`LoadedAssets`/`LocalizedAssetNames`) and the game's static `LocalizedContentManager.localizedAssetNames`,
+  `GameStateQuery.ParseCache`, `TokenParser`, `Game1.random` (rain schedules) are plain dictionaries/statics; and the
+  load task is itself one ThreadPool thread. Parallelising this pass needs those warmed/locked first; the new marks
+  show whether the time is in `npc.schedule`/`npc.chooseappearance`/texture loads before attempting it.
+
+### 9.4 SMAPI: return-to-title invalidation wipes the non-English reload cache (`external/Switch-Smapi` submodule)
+
+v2 SMAPI log on return to title: `Invalidated 375 asset names (129 Maps, 80 Characters, 52 Data, 39 Portraits, 25
+LooseSprites, 16 TileSheets, 15 Strings, 7 Fonts, ...)` + `Propagated 0 core assets.` Source
+(`upstream/SMAPI/src/SMAPI/Framework/ContentCoordinator.cs::OnReturningToTitleScreen`): when the language is not
+English (the user runs `ru-RU`), SMAPI invalidates every `GameContentManager` cache entry because the game clears
+its static `LocalizedContentManager.localizedAssetNames` on return to title (guards a mod-load-op localized-key edge
+case). `ContentCoordinator.InvalidateCache` keeps `Texture2D` entries in cache (`if (asset is not Texture2D)`) but
+removes dictionaries/objects, so the next reload re-reads Maps, `Characters/schedules/*`, `Data/*`, `Strings/*` ...
+from XNB. (Textures were already cached; the characters pass still costs ~3.1 s on reload, so most of it is the
+per-NPC logic above plus schedule/Data/Strings loads, not texture uploads.)
+
+Branch change (submodule `upstream/SMAPI/src/SMAPI/Framework/ContentCoordinator.cs`): invalidate only entries that
+can actually go stale — `WasAssetLoadedWithModEdits(asset)` or managed asset keys (`TryParseManagedAssetKey`).
+Plain game assets are deterministic from `ContentHashes.json` + locale, and in this port's `SMAPI_NO_JIT` build
+`BaseContentManager.RawLoad` serves cache hits straight from `LoadedAssets` (no base `LoadRaw` localized-key lookup
+that the upstream comment is about; the original full invalidation is still required for a desktop non-NO_JIT
+build). Builds clean with `-p:SMAPI_NO_JIT=true` (`StardewModdingAPI.dll` 1,040,384 B). Expected gain: modest on
+reload (~0.3–0.8 s: skips ~100 small XNB reads, e.g. 28 schedules + 4 dialogue + 52 Data + 15 Strings; Maps are
+unaffected because `xTileContent` is recreated anyway). Risk: mods no longer get `OnAssetsInvalidated` for plain
+assets on return to title (SMAPI-internal behaviour change); needs submodule commit + gitlink update and merge with
+the submodule's `main` (461070a).
+
+### 9.5 XNB LZX compression is a major hidden cost — offline LZX -> LZ4 transcode (implemented)
+
+All Stardew desktop XNB files are **LZX** compressed (`flags 0x81`). MonoGame's `LzxDecoderStream` allocates a
+`new LzxDecoder(16)` (four Huffman tables) + a `MemoryStream(decompressedSize)` per asset and runs the managed LZX
+bit decoder. The 373 assets SMAPI listed for one save are 5.28 MB on disk but **106.0 MB decompressed** (~20x; Maps
+129 files 1.97 MB -> 33.0 MB, LooseSprites 1.08 -> 28.6 MB, TileSheets 0.39 -> 16.1 MB, Characters 0.37 -> 16.1 MB,
+Portraits 0.13 -> 4.2 MB, Data/Strings ~1.6 MB). Whole Content: 3,541 LZX XNB, 60 MB -> 899 MB decompressed.
+
+Host measurements (CoreCLR, 373-asset set, `%TEMP%\opencode\multicore\lp2\lzxbench` + `verify`, 3 iterations):
+* MonoGame `LzxDecoder` block loop: 145 ms (730 MB/s decompressed), 106 MB of MemoryStream allocations + 373 decoder
+  allocations per pass.
+* MonoGame `Lz4DecoderStream` on the transcoded files: **84 ms (1,260 MB/s), 1.73x faster**, 64 KB window buffer
+  per asset; on the Switch AOT C# the gap should be larger (LZX bit/Huffman code is much slower than LZ4 copies;
+  ROM data suggests Switch LZX is ~15–25x slower than host, i.e. ~2–4 s for all 373 assets on first load and
+  ~0.6–1.2 s for the reload maps — the hardware A/B will confirm).
+
+Implemented on the branch:
+* `src/StardewMAPI.Nx.Xnb/XnbLz4Transcoder.cs`: `ToLz4(byte[])` — decompresses LZX/LZ4 via the existing
+  `XnbPayloadDecompressor`, recompresses the payload as one raw LZ4 block (hash-table LZ4 block encoder, 64 KB
+  window, last-5-literals rule) and writes a normal XNB header with flag `0x40` (or flagless/uncompressed when LZ4
+  would be larger). Reader table/payload are untouched; `ContentManager.ReadAsset` already selects
+  `Lz4DecoderStream` from the flag, no runtime change.
+* `xnb-scan lz4 <content-dir> [--apply] [--categories <name,...>]` (CLI; dry run by default): on the 370 compressed
+  files of the save-load set: **5.28 MB -> 19.32 MB (+14.0 MB)**; whole Content dry run: 60.0 MB -> 212.9 MB
+  (+153 MB); recommended hot categories (exclude `Fonts` +43 MB and `Minigames` +6.5 MB) ~+100 MB for all locales,
+  or restrict to the 373 save-load assets (+14 MB).
+* Host parity: all **373/373** transcoded files decode identically with MonoGame's real `Lz4DecoderStream` class
+  compared to the original LZX payload; 7 new unit tests (`XnbLz4TranscoderTests` + CLI test), `Xnb.Tests` 77 pass.
+* `stage_package.sh` and `stage_nsp.sh`: new opt-in `--lz4-xnb` (after all Content overlays, before size/count
+  checks), `--lz4-xnb-categories LIST`, `--xnb-cli PATH`, `--dotnet PATH`. Default off. Caveat: if SMAPI
+  `CheckContentIntegrity` were enabled, it would compare MD5 hashes from `ContentHashes.json` against the files
+  (the port runs with `CheckContentIntegrity: False`, as in the v2 log; names in the manifest stay valid).
+
+### 9.6 Expected combined effect & next hardware test plan
+
+Reload 10.1 s (v2) = JSON 4.0 + newgame 2.34 + characters 3.49 + read/tail 0.2. With the changes already in main
+(parallel JSON) + this branch:
+* parallel JSON: 4.0 -> ~2.3–2.8 s (measured host non-GC scaling; A/B `STARDEWMAPI_JSON_WORKERS=0` vs 2);
+* `--lz4-xnb` (Maps, Characters, Portraits, TileSheets, LooseSprites, Data, Strings, Buildings, Animals,
+  TerrainFeatures or the 373-file set): LZX share of reload AddLocations (~0.6–1.2 s estimate) -> LZ4 (~0.3–0.5 s);
+  first load additionally skips the big texture LooseSprites/TileSheets/Portraits/Characters decodes (~1–2 s);
+* SMAPI narrowed invalidation: ~0.3–0.8 s off characters on reload (non-English); zero on first load.
+Estimated reload after this branch alone + parallel JSON: **~6.5–8 s** (from 10.1 s); first load ~12–13.5 s (from
+14.8 s), before any parallelisation of the remaining per-NPC logic. The characters pass on reload is then dominated
+by schedule parsing/appearance logic; the new `npc.*` marks will split it and decide whether the next step is a
+pre-warmed parallel NPC pass (needs locks around SMAPI cache / `LocalizedAssetNames` / `GameStateQuery.ParseCache`
+or sequential pre-warm on the caller thread) or targeted caching/IL patches.
+
+Hardware test order:
+1. Build with `--save-timing` + `--lz4-xnb` (try `--lz4-xnb-categories Maps,Characters,Portraits,TileSheets,LooseSprites,Data,Strings,Buildings,Animals,TerrainFeatures` or the default all; sizes above).
+2. Load a JSON save twice; compare `load.newgame.addlocations`, `load.locations.characters`, `load.xml.deserialize`
+   and read the new per-location / per-NPC marks (sum pairs, look for outlier locations/NPCs and for
+   `gm.loadmap.mapload` vs `gm.spawn` vs `npc.schedule` vs `npc.chooseappearance`).
+3. A/B `STARDEWMAPI_JSON_WORKERS=0` vs default (parallel JSON parity already verified by the coordinator).
+4. GC/NVK knobs via `[mono] env` (unchanged from section 5): first `MONO_GC_PARAMS=nursery-size=16m,minor=simple-par`,
+   then `nursery-size=32m`, `,major=marksweep-conc-par`, `mode=throughput`; then `MESA_VK_ENABLE_SUBMIT_THREAD=1`.
+5. `SaveSerializer.GetSerializer` lock: not added in this branch (`WarmupForParallel` covers every
+   `SerializableDictionary<,>` type in the generated reader graph); a cheap belt-and-braces follow-up is a
+   `Monitor.Enter/Exit(_serializerLookup)` edit in `JsonSavesPass` if mod-generated cctors ever call it in parallel.
+
+Scratch/evidence for this follow-up: `%TEMP%\opencode\multicore\lp2\` (`assets.txt` 373-file list, `lzxbench\`
+host LZX timing, `hot\` transcoded copies, `verify\` MonoGame-`Lz4DecoderStream` parity + LZX/LZ4 benchmark,
+`out1\`/`out2\` patched game DLLs + `report1.json`/`report2.json`, `Game1.patched.il`).

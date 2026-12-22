@@ -25,6 +25,7 @@ public static class CliApp
             "-h" or "--help" or "help" => RunHelp(stdout),
             "scan" => RunScan(args, stdout, stderr),
             "inspect" => RunInspect(args, stdout, stderr),
+            "lz4" => RunLz4(args, stdout, stderr),
             "version" or "--version" => RunVersion(stdout),
             _ => FailUsage(stderr, $"Unknown command '{args[0]}'."),
         };
@@ -232,6 +233,172 @@ public static class CliApp
         return 0;
     }
 
+    /// <summary>
+    /// Build-time transcoder: rewrites LZX/LZ4-compressed XNB files under a Content tree as raw LZ4 streams
+    /// (MonoGame flag 0x40) so the Switch build decodes them with Lz4DecoderStream instead of the managed
+    /// LzxDecoder. Dry run unless --apply is passed.
+    /// </summary>
+    private static int RunLz4(string[] args, TextWriter stdout, TextWriter stderr)
+    {
+        string? contentRoot = null;
+        bool apply = false;
+        HashSet<string>? categories = null;
+
+        for (int i = 1; i < args.Length; i++)
+        {
+            switch (args[i])
+            {
+                case "--apply":
+                    apply = true;
+                    break;
+                case "--categories":
+                    if (i + 1 >= args.Length)
+                    {
+                        return FailUsage(stderr, "Missing value for --categories <name,...>.");
+                    }
+
+                    categories = new HashSet<string>(args[++i].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries), StringComparer.OrdinalIgnoreCase);
+                    break;
+                case "-h":
+                case "--help":
+                    PrintLz4Usage(stdout);
+                    return 0;
+                default:
+                    if (args[i].StartsWith("--", StringComparison.Ordinal))
+                    {
+                        return FailUsage(stderr, $"Unknown option '{args[i]}'.");
+                    }
+
+                    if (contentRoot is not null)
+                    {
+                        return FailUsage(stderr, $"Unexpected argument '{args[i]}'.");
+                    }
+
+                    contentRoot = args[i];
+                    break;
+            }
+        }
+
+        if (contentRoot is null)
+        {
+            return FailUsage(stderr, "Missing required argument <content-dir>.");
+        }
+
+        if (!Directory.Exists(contentRoot))
+        {
+            stderr.WriteLine($"error: content directory not found: {contentRoot}");
+            return 1;
+        }
+
+        string root = Path.GetFullPath(contentRoot);
+        var stats = new SortedDictionary<string, (int Seen, int Changed, long InBytes, long OutBytes, long PayloadBytes)>(StringComparer.OrdinalIgnoreCase);
+        var failures = new List<(string Path, string Error)>();
+        var files = Directory.EnumerateFiles(root, "*.xnb", SearchOption.AllDirectories)
+            .OrderBy(static path => path, StringComparer.Ordinal)
+            .ToList();
+
+        foreach (string file in files)
+        {
+            string relative = Path.GetRelativePath(root, file);
+            int slash = relative.IndexOfAny(['/', '\\']);
+            string category = slash > 0 ? relative[..slash] : "(root)";
+            if (categories is not null && !categories.Contains(category))
+            {
+                continue;
+            }
+
+            byte[] input;
+            try
+            {
+                input = File.ReadAllBytes(file);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                failures.Add((relative, ex.Message));
+                continue;
+            }
+
+            Result<XnbTranscodeResult> result = XnbLz4Transcoder.ToLz4(input);
+            if (result.IsFailure)
+            {
+                // Non-compressed or unrecognised XNB files are not errors for this tool.
+                if (input.Length >= 6 && input[0] == (byte)'X' && input[1] == (byte)'N' && input[2] == (byte)'B' && XnbHeader.Parse(input).IsSuccess)
+                {
+                    failures.Add((relative, result.Error!));
+                }
+
+                continue;
+            }
+
+            XnbTranscodeResult transcoded = result.Value;
+            bool changed = transcoded.InputCompression != XnbCompression.None && !ReferenceEquals(transcoded.Bytes, input);
+            stats.TryGetValue(category, out var entry);
+            entry.Seen += transcoded.InputCompression == XnbCompression.None ? 0 : 1;
+            entry.InBytes += input.Length;
+            entry.PayloadBytes += transcoded.PayloadSize;
+            if (changed)
+            {
+                entry.Changed++;
+                entry.OutBytes += transcoded.Bytes.Length;
+                if (apply)
+                {
+                    try
+                    {
+                        string temp = file + ".lz4tmp";
+                        File.WriteAllBytes(temp, transcoded.Bytes);
+                        File.Move(temp, file, overwrite: true);
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        failures.Add((relative, ex.Message));
+                    }
+                }
+            }
+            else
+            {
+                entry.OutBytes += input.Length;
+            }
+
+            stats[category] = entry;
+        }
+
+        long totalSeen = 0, totalChanged = 0, totalIn = 0, totalOut = 0, totalPayload = 0;
+        foreach ((string category, var entry) in stats)
+        {
+            totalSeen += entry.Seen;
+            totalChanged += entry.Changed;
+            totalIn += entry.InBytes;
+            totalOut += entry.OutBytes;
+            totalPayload += entry.PayloadBytes;
+            stdout.WriteLine(string.Create(
+                CultureInfo.InvariantCulture,
+                $"  {category,-16} compressed={entry.Seen,5} rewritten={entry.Changed,5} bytes={entry.InBytes} -> {entry.OutBytes} ({(entry.OutBytes - entry.InBytes >= 0 ? "+" : "")}{entry.OutBytes - entry.InBytes}; payload {entry.PayloadBytes})"));
+        }
+
+        stdout.WriteLine(string.Create(
+            CultureInfo.InvariantCulture,
+            $"XNB->LZ4 {(apply ? "applied" : "dry run")}: {totalChanged} of {totalSeen} compressed XNB files rewritten; {totalIn} -> {totalOut} bytes ({(totalOut - totalIn >= 0 ? "+" : "")}{totalOut - totalIn}); decompressed payload {totalPayload} bytes."));
+
+        if (failures.Count > 0)
+        {
+            foreach ((string path, string error) in failures)
+            {
+                stderr.WriteLine($"error: {path}: {error}");
+            }
+
+            return 3;
+        }
+
+        return 0;
+    }
+
+    private static void PrintLz4Usage(TextWriter writer)
+    {
+        writer.WriteLine("Usage: xnb-scan lz4 <content-dir> [--apply] [--categories <name,...>]");
+        writer.WriteLine("  Rewrites LZX/LZ4-compressed XNB files as raw LZ4 streams (MonoGame flag 0x40) read by");
+        writer.WriteLine("  Lz4DecoderStream; incompressible payloads become uncompressed XNB. Dry run without --apply.");
+    }
+
     private static void PrintSection(TextWriter stdout, string title, IReadOnlyList<XnbCountEntry> entries)
     {
         stdout.WriteLine($"{title}:");
@@ -253,6 +420,8 @@ public static class CliApp
         writer.WriteLine("Usage:");
         writer.WriteLine("  xnb-scan scan <content-dir> [--json <report.json>]   Scan a Content tree and print an XNB inventory");
         writer.WriteLine("  xnb-scan inspect <xnb-file> [--json]                 Inspect one XNB file (header, readers, Texture2D/Effect info)");
+        writer.WriteLine("  xnb-scan lz4 <content-dir> [--apply] [--categories <name,...>]");
+        writer.WriteLine("                                                       Rewrite LZX/LZ4 XNBs as raw LZ4 streams (dry run without --apply)");
         writer.WriteLine("  xnb-scan version                                     Show the tool version");
     }
 
