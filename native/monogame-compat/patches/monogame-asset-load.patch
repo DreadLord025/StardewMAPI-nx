@@ -1,0 +1,1065 @@
+diff --git a/MonoGame.Framework/Content/ContentManager.cs b/MonoGame.Framework/Content/ContentManager.cs
+index 1a283c0..f4de929 100644
+--- a/MonoGame.Framework/Content/ContentManager.cs
++++ b/MonoGame.Framework/Content/ContentManager.cs
+@@ -521,7 +521,15 @@ namespace Microsoft.Xna.Framework.Content
+                 // Decompress the xnb
+                 int decompressedSize = xnbReader.ReadInt32();
+ 
+-                if (compressedLzx)
++                // StardewMAPI-nx: reuse a payload that XnbPrefetch already decompressed on a background thread
++                // (or kept cached from an earlier load). The declared size is validated; on any mismatch the
++                // normal decompression path below runs unchanged.
++                byte[] prefetchedPayload = XnbPrefetch.TakeDecompressed(RootDirectory, originalAssetName, decompressedSize);
++                if (prefetchedPayload != null)
++                {
++                    decompressedStream = new MemoryStream(prefetchedPayload, 0, prefetchedPayload.Length, writable: false);
++                }
++                else if (compressedLzx)
+                 {
+                     int compressedSize = xnbLength - 14;
+                     decompressedStream = new LzxDecoderStream(stream, decompressedSize, compressedSize);
+diff --git a/MonoGame.Framework/Content/XnbPrefetch.cs b/MonoGame.Framework/Content/XnbPrefetch.cs
+new file mode 100644
+index 0000000..3806693
+--- /dev/null
++++ b/MonoGame.Framework/Content/XnbPrefetch.cs
+@@ -0,0 +1,1038 @@
++// StardewMAPI-nx: background XNB decompression prefetch and bounded decompressed-payload cache.
++//
++// The content pipeline spends a large part of the save-load phases inside MonoGame's LzxDecoderStream
++// (LZX decompression of XNB payloads on the loading thread). The Switch has two idle application cores
++// during load (cores 1-2); decompressing an XNB payload is pure CPU work that needs no GraphicsDevice,
++// no ContentManager state and no game state. XnbPrefetch therefore:
++//
++//   1. Accepts a list of assets to warm (ScheduleContentLoad, called by ContentReaders' LoadPrefetch once
++//      the game data is loaded) and decodes them on one background thread: file read -> XNB header ->
++//      LZX/LZ4 decode -> decompressed payload bytes.
++//   2. For maps (xTile "tBIN10" payloads) it also extracts the referenced tilesheet image sources (a tiny
++//      read-only Tbin header scan) and queues those tilesheet XNBs next, followed by the extra assets
++//      (character sprites/portraits). When a non-English locale is active, each non-map asset resolves to
++//      the same localized file SMAPI's localized content lookup would pick: <asset>.<locale>, then
++//      <asset>_international, then <asset>.
++//   3. Keeps the decompressed payloads in a bounded cache. ContentManager.GetContentReaderFromXnb asks
++//      XnbPrefetch.TakeDecompressed(...) before creating a decompressor stream: a ready payload of the
++//      expected declared size is wrapped in a read-only MemoryStream and the XNB decompression is skipped.
++//      Map payloads (~40 KB average, 3.2 MB for all 86 location maps) stay cached after use (bounded by
++//      the budget), because xTileContent is recreated on every load and maps are re-requested each time;
++//      the other payloads (tilesheet/character textures, which stay cached in ContentManager's own asset
++//      cache) are released once consumed, so the steady-state retained footprint is ~4 MB.
++//
++// Thread-safety: the worker touches only its own local decoder and the prefetch tables (guarded by a
++// single lock for short bookkeeping sections; I/O and decompression run outside the lock). It never
++// calls into ContentManager, GraphicsDevice or game code. Payloads are immutable once published.
++//
++// Environment switches (for on-device A/B runs, no rebuild needed):
++//   STARDEWMAPI_XNB_PREFETCH=0        disable the prefetch and the payload cache entirely (baseline path)
++//   STARDEWMAPI_XNB_CACHE_MB=<n>      retained-payload byte budget in MiB (default 16; 0 = keep nothing)
++//   STARDEWMAPI_XNB_PREFETCH_LOG=0    silence the one-line 'xnb-prefetch: ...' summary printed when the
++//                                     worker drains its queue (default: printed once per drained batch)
++
++using System;
++using System.Collections.Generic;
++using System.Diagnostics;
++using System.Globalization;
++using System.IO;
++using System.Text;
++using System.Threading;
++using MonoGame.Framework.Utilities;
++
++namespace Microsoft.Xna.Framework.Content
++{
++    /// <summary>Background XNB decompression prefetch and decompressed-payload cache (StardewMAPI-nx).</summary>
++    public static class XnbPrefetch
++    {
++        /// <summary>Environment variable: set to <c>0</c> to disable prefetch and payload reuse.</summary>
++        public const string EnableEnvironmentVariable = "STARDEWMAPI_XNB_PREFETCH";
++
++        /// <summary>Environment variable: retained decompressed-payload budget in MiB (default 16).</summary>
++        public const string CacheMegabytesEnvironmentVariable = "STARDEWMAPI_XNB_CACHE_MB";
++
++        /// <summary>Environment variable: set to <c>0</c> to silence the drain summary line.</summary>
++        public const string LogEnvironmentVariable = "STARDEWMAPI_XNB_PREFETCH_LOG";
++
++        private const int DefaultCacheMegabytes = 16;
++        private const int MaxPayloadBytes = 64 * 1024 * 1024;
++        private const int WaitForInFlightMilliseconds = 10000;
++        private const int WaitIdleDefaultMilliseconds = 60000;
++
++        private enum EntryState
++        {
++            Queued = 0,
++            Decoding = 1,
++            Ready = 2,
++            Failed = 3,
++            Claimed = 4,
++        }
++
++        private sealed class Entry
++        {
++            public Entry(string key)
++            {
++                Key = key;
++                Done = new ManualResetEventSlim(false);
++            }
++
++            public readonly string Key;
++            public readonly ManualResetEventSlim Done;
++            public byte[] Payload;
++            public bool Keep;
++            public int State;
++            public long RetainedBytes;
++        }
++
++        private sealed class Job
++        {
++            public Job(string assetName, string key, bool isMap)
++            {
++                AssetName = assetName;
++                Key = key;
++                IsMap = isMap;
++            }
++
++            public readonly string AssetName;
++            public readonly string Key;
++            public readonly bool IsMap;
++        }
++
++        private static readonly object Gate = new object();
++        private static readonly Dictionary<string, Entry> Entries = new Dictionary<string, Entry>(StringComparer.OrdinalIgnoreCase);
++        private static readonly Queue<string> RetainedOrder = new Queue<string>();
++        private static readonly Queue<Job> Jobs = new Queue<Job>();
++
++        private static readonly bool Enabled = ReadSwitchEnabled();
++        private static readonly bool LogEnabled = ReadLogEnabled();
++        private static readonly long CacheBudgetBytes = ReadCacheBudgetBytes();
++
++        private static string rootDirectory = string.Empty;
++        private static string localeSuffix = string.Empty;
++        private static Thread worker;
++        private static bool workerRunning;
++        private static long retainedBytes;
++        private static long batchStarted;
++        private static int entryCount;
++
++        // Counters (read by GetStatsLine; updated with Interlocked).
++        private static long statJobs;
++        private static long statDecoded;
++        private static long statFailed;
++        private static long statSkipped;
++        private static long statTilesheetsQueued;
++        private static long statBytesIn;
++        private static long statBytesOut;
++        private static long statDecodeTicks;
++        private static long statHitsRetained;
++        private static long statHitsConsumed;
++        private static long statWaits;
++        private static long statClaimed;
++        private static long statMisses;
++        private static long statSizeMismatch;
++
++        /// <summary>Gets whether prefetch and payload reuse are enabled (<c>STARDEWMAPI_XNB_PREFETCH</c> != <c>0</c>).</summary>
++        public static bool IsEnabled
++        {
++            get { return Enabled; }
++        }
++
++        private static bool ReadSwitchEnabled()
++        {
++            try
++            {
++                string value = Environment.GetEnvironmentVariable(EnableEnvironmentVariable);
++                return string.IsNullOrEmpty(value) || value.Trim() != "0";
++            }
++            catch
++            {
++                return true;
++            }
++        }
++
++        private static bool ReadLogEnabled()
++        {
++            try
++            {
++                string value = Environment.GetEnvironmentVariable(LogEnvironmentVariable);
++                return string.IsNullOrEmpty(value) || value.Trim() != "0";
++            }
++            catch
++            {
++                return true;
++            }
++        }
++
++        private static long ReadCacheBudgetBytes()
++        {
++            int megabytes = DefaultCacheMegabytes;
++            try
++            {
++                string value = Environment.GetEnvironmentVariable(CacheMegabytesEnvironmentVariable);
++                if (!string.IsNullOrEmpty(value) && int.TryParse(value.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsed))
++                    megabytes = parsed;
++            }
++            catch
++            {
++            }
++
++            if (megabytes < 0)
++                megabytes = 0;
++            return (long)megabytes * 1024L * 1024L;
++        }
++
++        /// <summary>
++        /// Gets the normalized cache key / file path for a content asset: <c>&lt;root&gt;/&lt;asset&gt;.xnb</c>
++        /// with forward slashes. Both the prefetch worker and <see cref="ContentManager"/> derive the key this way.
++        /// </summary>
++        internal static string GetAssetKey(string root, string assetName)
++        {
++            string normalizedRoot = (root ?? string.Empty).Replace('\\', '/');
++            if (normalizedRoot.Length > 0 && normalizedRoot[normalizedRoot.Length - 1] == '/')
++                normalizedRoot = normalizedRoot.Substring(0, normalizedRoot.Length - 1);
++            return normalizedRoot + "/" + (assetName ?? string.Empty).Replace('\\', '/') + ".xnb";
++        }
++
++        /// <summary>
++        /// Starts prefetching the assets loaded by a save load: <paramref name="mapAssetNames"/> (location maps;
++        /// their tilesheets are discovered from each decompressed map), then <paramref name="extraAssetNames"/>
++        /// (character sprites/portraits). Safe to call from any thread; only the first call starts the worker.
++        /// </summary>
++        /// <returns><see langword="true"/> if the job list was accepted; <see langword="false"/> when disabled or already started.</returns>
++        public static bool ScheduleContentLoad(string contentRootDirectory, string[] mapAssetNames, string[] extraAssetNames, string locale)
++        {
++            if (!Enabled || string.IsNullOrEmpty(contentRootDirectory) || mapAssetNames == null || mapAssetNames.Length == 0)
++                return false;
++
++            lock (Gate)
++            {
++                if (workerRunning || Jobs.Count > 0)
++                    return false;
++                rootDirectory = contentRootDirectory;
++                localeSuffix = NormalizeLocale(locale);
++                batchStarted = Stopwatch.GetTimestamp();
++            }
++
++            // Maps are never localized in the game's content (only their tilesheets are).
++            for (int i = 0; i < mapAssetNames.Length; i++)
++            {
++                if (!string.IsNullOrEmpty(mapAssetNames[i]))
++                    EnqueueAsset(mapAssetNames[i], isMap: true, resolveLocalized: false);
++            }
++
++            if (extraAssetNames != null)
++            {
++                for (int i = 0; i < extraAssetNames.Length; i++)
++                {
++                    if (!string.IsNullOrEmpty(extraAssetNames[i]))
++                        EnqueueAsset(extraAssetNames[i], isMap: false, resolveLocalized: true);
++                }
++            }
++
++            lock (Gate)
++            {
++                if (Jobs.Count == 0)
++                    return false;
++                workerRunning = true;
++                worker = new Thread(WorkerLoop);
++                worker.IsBackground = true;
++                worker.Name = "XnbPrefetch";
++                worker.Start();
++                return true;
++            }
++        }
++
++        private static string NormalizeLocale(string locale)
++        {
++            if (string.IsNullOrEmpty(locale))
++                return string.Empty;
++            string trimmed = locale.Trim();
++            if (trimmed.Length == 0 || string.Equals(trimmed, "en", StringComparison.OrdinalIgnoreCase))
++                return string.Empty;
++            return trimmed;
++        }
++
++        private static string ResolveLocalizedKey(string baseKey)
++        {
++            if (localeSuffix.Length == 0 || !baseKey.EndsWith(".xnb", StringComparison.OrdinalIgnoreCase))
++                return baseKey;
++            string stem = baseKey.Substring(0, baseKey.Length - 4);
++            string localized = stem + "." + localeSuffix + ".xnb";
++            if (File.Exists(localized))
++                return localized;
++            string international = stem + "_international.xnb";
++            if (File.Exists(international))
++                return international;
++            return baseKey;
++        }
++
++        private static string GetRootPrefix()
++        {
++            string normalizedRoot = (rootDirectory ?? string.Empty).Replace('\\', '/');
++            if (normalizedRoot.Length > 0 && normalizedRoot[normalizedRoot.Length - 1] == '/')
++                normalizedRoot = normalizedRoot.Substring(0, normalizedRoot.Length - 1);
++            return normalizedRoot + "/";
++        }
++
++        private static void EnqueueAsset(string assetName, bool isMap, bool resolveLocalized)
++        {
++            string key = GetAssetKey(rootDirectory, assetName);
++            if (resolveLocalized)
++            {
++                key = ResolveLocalizedKey(key);
++                // Keep the asset name in sync with the resolved file so map-directory logic never sees a suffix.
++                string prefix = GetRootPrefix();
++                if (key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) && key.Length > prefix.Length + 4)
++                    assetName = key.Substring(prefix.Length, key.Length - prefix.Length - 4);
++            }
++
++            lock (Gate)
++            {
++                if (Entries.TryGetValue(key, out Entry existing))
++                {
++                    int state = existing.State;
++                    if (state == (int)EntryState.Queued || state == (int)EntryState.Decoding || state == (int)EntryState.Ready)
++                        return; // already scheduled or decoded
++                    Entries.Remove(key);
++                }
++
++                var entry = new Entry(key);
++                entry.Keep = isMap;
++                entry.State = (int)EntryState.Queued;
++                Entries[key] = entry;
++                Interlocked.Increment(ref entryCount);
++                Jobs.Enqueue(new Job(assetName, key, isMap));
++                Interlocked.Increment(ref statJobs);
++            }
++        }
++
++        /// <summary>
++        /// Returns a prefetched/cached decompressed XNB payload for the asset, or <see langword="null"/> when none is
++        /// available (the caller then decompresses normally). Waits briefly for an asset that the worker is decoding
++        /// right now; an asset that is only queued is claimed so the caller decodes it directly instead of waiting.
++        /// </summary>
++        internal static byte[] TakeDecompressed(string root, string assetName, int expectedDecompressedSize)
++        {
++            if (!Enabled)
++                return null;
++            if (Volatile.Read(ref entryCount) == 0)
++                return null;
++            if (expectedDecompressedSize <= 0 || expectedDecompressedSize > MaxPayloadBytes)
++                return null;
++
++            string key = GetAssetKey(root, assetName);
++            Entry entry;
++            bool wait = false;
++            lock (Gate)
++            {
++                if (!Entries.TryGetValue(key, out entry))
++                    return null;
++
++                int state = entry.State;
++                if (state == (int)EntryState.Queued)
++                {
++                    // The worker has not started this asset yet; decode it on the loading thread instead of waiting
++                    // behind the queue. The worker skips claimed entries.
++                    entry.State = (int)EntryState.Claimed;
++                    Entries.Remove(key);
++                    entry.Done.Set();
++                    Interlocked.Increment(ref statClaimed);
++                    return null;
++                }
++
++                if (state == (int)EntryState.Decoding)
++                {
++                    wait = true;
++                }
++                else if (state != (int)EntryState.Ready || entry.Payload == null)
++                {
++                    if (state == (int)EntryState.Failed)
++                        RemoveEntryLocked(key, entry);
++                    Interlocked.Increment(ref statMisses);
++                    return null;
++                }
++            }
++
++            if (wait)
++            {
++                Interlocked.Increment(ref statWaits);
++                entry.Done.Wait(WaitForInFlightMilliseconds);
++            }
++
++            lock (Gate)
++            {
++                if (entry.State != (int)EntryState.Ready || entry.Payload == null)
++                {
++                    if (entry.State == (int)EntryState.Failed)
++                        RemoveEntryLocked(key, entry);
++                    Interlocked.Increment(ref statMisses);
++                    return null;
++                }
++
++                if (entry.Payload.Length != expectedDecompressedSize)
++                {
++                    // The XNB on disk differs from what was prefetched (patched/mod-provided asset): drop the entry.
++                    RemoveEntryLocked(key, entry);
++                    Interlocked.Increment(ref statSizeMismatch);
++                    return null;
++                }
++
++                if (entry.Keep)
++                {
++                    Interlocked.Increment(ref statHitsRetained);
++                    return entry.Payload;
++                }
++
++                // One-shot payload (texture): hand it out and release the cache entry.
++                RemoveEntryLocked(key, entry);
++                Interlocked.Increment(ref statHitsConsumed);
++                return entry.Payload;
++            }
++        }
++
++        private static void RemoveEntryLocked(string key, Entry entry)
++        {
++            if (Entries.TryGetValue(key, out Entry current) && ReferenceEquals(current, entry))
++            {
++                Entries.Remove(key);
++                Interlocked.Decrement(ref entryCount);
++            }
++
++            if (entry.RetainedBytes > 0)
++            {
++                retainedBytes -= entry.RetainedBytes;
++                entry.RetainedBytes = 0;
++            }
++
++            if (entry.State != (int)EntryState.Claimed)
++                entry.State = (int)EntryState.Failed;
++            // Release any waiter.
++            entry.Done.Set();
++        }
++
++        private static void WorkerLoop()
++        {
++            int processedInBatch = 0;
++            while (true)
++            {
++                Job job;
++                lock (Gate)
++                {
++                    if (Jobs.Count == 0)
++                    {
++                        workerRunning = false;
++                        if (processedInBatch > 0 && LogEnabled)
++                        {
++                            try
++                            {
++                                Console.WriteLine(GetStatsLine());
++                            }
++                            catch
++                            {
++                            }
++                        }
++
++                        return;
++                    }
++
++                    job = Jobs.Dequeue();
++                }
++
++                bool processed;
++                try
++                {
++                    processed = ProcessJob(job);
++                }
++                catch
++                {
++                    // Never let a prefetch fault escape the background thread; the loading thread falls back to
++                    // MonoGame's normal decompression for any asset that was not prefetched.
++                    processed = false;
++                }
++
++                if (processed)
++                    processedInBatch++;
++            }
++        }
++
++        private static bool ProcessJob(Job job)
++        {
++            Entry entry;
++            lock (Gate)
++            {
++                if (!Entries.TryGetValue(job.Key, out entry))
++                    return false; // claimed by the loading thread while queued
++                if (entry.State != (int)EntryState.Queued)
++                    return false;
++                entry.State = (int)EntryState.Decoding;
++            }
++
++            long started = Stopwatch.GetTimestamp();
++            byte[] fileBytes = null;
++            byte[] payload = null;
++            bool exists = false;
++            bool compressed = false;
++            try
++            {
++                exists = TryReadFile(job.Key, out fileBytes);
++                if (exists)
++                {
++                    compressed = IsCompressedXnb(fileBytes);
++                    if (compressed)
++                        payload = DecodeXnbPayload(fileBytes);
++                }
++            }
++            catch
++            {
++                payload = null;
++            }
++
++            long elapsedTicks = Stopwatch.GetTimestamp() - started;
++            Interlocked.Add(ref statDecodeTicks, elapsedTicks);
++            if (fileBytes != null)
++                Interlocked.Add(ref statBytesIn, fileBytes.Length);
++
++            if (payload == null)
++            {
++                lock (Gate)
++                {
++                    if (entry.State == (int)EntryState.Claimed)
++                        return false;
++                    RemoveEntryLocked(job.Key, entry);
++                }
++
++                if (exists && compressed)
++                    Interlocked.Increment(ref statFailed);
++                else
++                    Interlocked.Increment(ref statSkipped);
++                return true;
++            }
++
++            Interlocked.Add(ref statBytesOut, payload.Length);
++
++            List<string> tilesheets = null;
++            if (job.IsMap)
++            {
++                if (TryReadMapTilesheets(payload, out List<string> imageSources))
++                {
++                    tilesheets = new List<string>(imageSources.Count);
++                    string mapDirectory = GetAssetDirectory(job.AssetName);
++                    for (int i = 0; i < imageSources.Count; i++)
++                    {
++                        string flattened = FlattenTilesheetPath(mapDirectory, imageSources[i]);
++                        if (!string.IsNullOrEmpty(flattened))
++                            tilesheets.Add(flattened);
++                    }
++                }
++            }
++
++            lock (Gate)
++            {
++                if (entry.State == (int)EntryState.Claimed)
++                    return false; // the loading thread already decoded this asset itself; drop our result
++
++                entry.Payload = payload;
++                entry.State = (int)EntryState.Ready;
++                entry.Done.Set();
++
++                if (entry.Keep && CacheBudgetBytes > 0)
++                {
++                    // Retain the payload after use (maps: re-requested on every load because xTileContent is
++                    // recreated; held until the byte budget is exceeded, oldest first).
++                    entry.RetainedBytes = payload.Length;
++                    retainedBytes += payload.Length;
++                    RetainedOrder.Enqueue(job.Key);
++                    TrimRetainedLocked();
++                }
++                else
++                {
++                    entry.Keep = false;
++                }
++            }
++
++            Interlocked.Increment(ref statDecoded);
++
++            if (tilesheets != null && tilesheets.Count > 0)
++            {
++                for (int i = 0; i < tilesheets.Count; i++)
++                {
++                    Interlocked.Increment(ref statTilesheetsQueued);
++                    EnqueueAsset(tilesheets[i], isMap: false, resolveLocalized: true);
++                }
++            }
++
++            return true;
++        }
++
++        private static void TrimRetainedLocked()
++        {
++            while (retainedBytes > CacheBudgetBytes && RetainedOrder.Count > 0)
++            {
++                string oldestKey = RetainedOrder.Dequeue();
++                if (!Entries.TryGetValue(oldestKey, out Entry oldest))
++                    continue;
++                if (oldest.State != (int)EntryState.Ready || oldest.RetainedBytes <= 0)
++                    continue;
++                Entries.Remove(oldestKey);
++                Interlocked.Decrement(ref entryCount);
++                retainedBytes -= oldest.RetainedBytes;
++                oldest.RetainedBytes = 0;
++                oldest.Keep = false;
++            }
++        }
++
++        private static bool TryReadFile(string fullPath, out byte[] bytes)
++        {
++            bytes = null;
++            try
++            {
++                if (!File.Exists(fullPath))
++                    return false;
++                bytes = File.ReadAllBytes(fullPath);
++                return true;
++            }
++            catch (FileNotFoundException)
++            {
++                return false;
++            }
++            catch (DirectoryNotFoundException)
++            {
++                return false;
++            }
++            catch (IOException)
++            {
++                return false;
++            }
++            catch (UnauthorizedAccessException)
++            {
++                return false;
++            }
++        }
++
++        /// <summary>Gets whether the bytes are a valid XNB file whose payload is LZX- or LZ4-compressed.</summary>
++        internal static bool IsCompressedXnb(byte[] fileBytes)
++        {
++            if (fileBytes == null || fileBytes.Length < 14)
++                return false;
++            if (fileBytes[0] != 'X' || fileBytes[1] != 'N' || fileBytes[2] != 'B')
++                return false;
++            byte version = fileBytes[4];
++            if (version != 5 && version != 4)
++                return false;
++            return (fileBytes[5] & 0xC0) != 0;
++        }
++
++        /// <summary>Decodes an XNB file's compressed payload into a new byte array, or returns <see langword="null"/>.</summary>
++        internal static byte[] DecodeXnbPayload(byte[] fileBytes)
++        {
++            if (fileBytes == null || fileBytes.Length < 14)
++                return null;
++            if (fileBytes[0] != 'X' || fileBytes[1] != 'N' || fileBytes[2] != 'B')
++                return null;
++            byte version = fileBytes[4];
++            if (version != 5 && version != 4)
++                return null;
++            byte flags = fileBytes[5];
++            bool compressedLzx = (flags & 0x80) != 0;
++            bool compressedLz4 = (flags & 0x40) != 0;
++            if (!compressedLzx && !compressedLz4)
++                return null; // already uncompressed: nothing to save
++
++            int xnbLength = ReadInt32LittleEndian(fileBytes, 6);
++            if (xnbLength < 14 || xnbLength > fileBytes.Length)
++                return null;
++            int decompressedSize = ReadInt32LittleEndian(fileBytes, 10);
++            if (decompressedSize <= 0 || decompressedSize > MaxPayloadBytes)
++                return null;
++            int compressedSize = xnbLength - 14;
++
++            try
++            {
++                if (compressedLzx)
++                    return DecompressLzxPayload(fileBytes, 14, compressedSize, decompressedSize);
++                return DecompressLz4Payload(fileBytes, 14, compressedSize, decompressedSize);
++            }
++            catch
++            {
++                return null;
++            }
++        }
++
++        private static byte[] DecompressLzxPayload(byte[] fileBytes, int payloadOffset, int compressedSize, int decompressedSize)
++        {
++            // Same chunk framing as MonoGame.Framework.Utilities.LzxDecoderStream.Decompress, writing straight
++            // into one byte[]-backed MemoryStream (no extra ToArray copy when the size matches).
++            var decoder = new LzxDecoder(16);
++            var output = new MemoryStream(decompressedSize);
++            using (var stream = new MemoryStream(fileBytes, payloadOffset, compressedSize, writable: false))
++            {
++                long startPos = stream.Position;
++                long pos = startPos;
++                while (pos - startPos < compressedSize)
++                {
++                    int hi = stream.ReadByte();
++                    int lo = stream.ReadByte();
++                    if (hi < 0 || lo < 0)
++                        return null;
++                    int blockSize = (hi << 8) | lo;
++                    int frameSize = 0x8000;
++                    if (hi == 0xFF)
++                    {
++                        hi = lo;
++                        lo = stream.ReadByte();
++                        if (lo < 0)
++                            return null;
++                        frameSize = (hi << 8) | lo;
++                        hi = stream.ReadByte();
++                        lo = stream.ReadByte();
++                        if (hi < 0 || lo < 0)
++                            return null;
++                        blockSize = (hi << 8) | lo;
++                        pos += 5;
++                    }
++                    else
++                    {
++                        pos += 2;
++                    }
++
++                    if (blockSize == 0 || frameSize == 0)
++                        break;
++                    if (pos + blockSize > compressedSize)
++                        return null;
++
++                    int rc = decoder.Decompress(stream, blockSize, output, frameSize);
++                    if (rc != 0)
++                        return null;
++
++                    pos += blockSize;
++                    stream.Seek(pos, SeekOrigin.Begin);
++                }
++            }
++
++            if (output.Length != decompressedSize)
++                return null;
++            byte[] buffer = output.GetBuffer();
++            if (buffer.Length != decompressedSize)
++                buffer = output.ToArray();
++            return buffer;
++        }
++
++        private static byte[] DecompressLz4Payload(byte[] fileBytes, int payloadOffset, int compressedSize, int decompressedSize)
++        {
++            using (var input = new MemoryStream(fileBytes, payloadOffset, compressedSize, writable: false))
++            using (var lz4 = new Lz4DecoderStream(input))
++            {
++                byte[] output = new byte[decompressedSize];
++                int read = 0;
++                while (read < decompressedSize)
++                {
++                    int n = lz4.Read(output, read, decompressedSize - read);
++                    if (n <= 0)
++                        return null;
++                    read += n;
++                }
++
++                return output;
++            }
++        }
++
++        private static int ReadInt32LittleEndian(byte[] data, int offset)
++        {
++            return data[offset] | (data[offset + 1] << 8) | (data[offset + 2] << 16) | (data[offset + 3] << 24);
++        }
++
++        /// <summary>
++        /// Extracts the tilesheet image sources from a decompressed xTile map XNB payload (TideReader -> "tBIN10"
++        /// blob). Reads only the XNB reader table, the primary object length and the Tbin header up to the
++        /// tilesheet table; returns <see langword="false"/> on any unexpected shape (the caller then prefetches
++        /// no tilesheets; this never affects loading correctness).
++        /// </summary>
++        internal static bool TryReadMapTilesheets(byte[] payload, out List<string> imageSources)
++        {
++            imageSources = null;
++            try
++            {
++                if (payload == null || payload.Length < 16)
++                    return false;
++
++                int pos = 0;
++                if (!TryRead7BitEncodedInt(payload, ref pos, out int readerCount) || readerCount < 1 || readerCount > 1024)
++                    return false;
++                string primaryReader = null;
++                for (int i = 1; i <= readerCount; i++)
++                {
++                    if (!TryReadXnbString(payload, ref pos, out string name))
++                        return false;
++                    if (pos + 4 > payload.Length)
++                        return false;
++                    pos += 4; // reader version (int32)
++                    if (i == 1)
++                        primaryReader = name;
++                }
++
++                if (!TryRead7BitEncodedInt(payload, ref pos, out int sharedResourceCount))
++                    return false;
++                if (sharedResourceCount != 0)
++                    return false; // maps have no shared resources; unusual shape -> skip
++                if (!TryRead7BitEncodedInt(payload, ref pos, out int primaryReaderIndex))
++                    return false;
++                if (primaryReaderIndex < 1 || primaryReaderIndex > readerCount)
++                    return false;
++                if (primaryReaderIndex != 1)
++                {
++                    // The primary reader name is only known after the index when it is not the first entry.
++                    int scan = 0;
++                    if (!TryRead7BitEncodedInt(payload, ref scan, out int scanReaderCount) || scanReaderCount != readerCount)
++                        return false;
++                    primaryReader = null;
++                    for (int i = 1; i <= primaryReaderIndex; i++)
++                    {
++                        if (!TryReadXnbString(payload, ref scan, out string name))
++                            return false;
++                        if (i == primaryReaderIndex)
++                        {
++                            primaryReader = name;
++                            break;
++                        }
++
++                        if (scan + 4 > payload.Length)
++                            return false;
++                        scan += 4;
++                    }
++                }
++
++                if (primaryReader == null || primaryReader.IndexOf("TideReader", StringComparison.Ordinal) < 0)
++                    return false;
++
++                if (pos + 4 > payload.Length)
++                    return false;
++                int tbinLength = ReadInt32LittleEndian(payload, pos);
++                pos += 4;
++                if (tbinLength < 12 || pos + tbinLength > payload.Length)
++                    return false;
++                return TryReadTbinTilesheets(payload, pos, tbinLength, out imageSources);
++            }
++            catch
++            {
++                imageSources = null;
++                return false;
++            }
++        }
++
++        private static bool TryReadTbinTilesheets(byte[] data, int offset, int count, out List<string> imageSources)
++        {
++            imageSources = null;
++            int pos = offset;
++            int end = offset + count;
++            if (pos + 6 > end)
++                return false;
++            // TbinFormat signature sequence "tBIN10".
++            if (data[pos] != (byte)'t' || data[pos + 1] != (byte)'B' || data[pos + 2] != (byte)'I' || data[pos + 3] != (byte)'N' || data[pos + 4] != (byte)'1' || data[pos + 5] != (byte)'0')
++                return false;
++            pos += 6;
++
++            if (!TryReadTbinString(data, ref pos, end, out _)) // map id
++                return false;
++            if (!TryReadTbinString(data, ref pos, end, out _)) // map description
++                return false;
++            if (!SkipTbinProperties(data, ref pos, end))
++                return false;
++            if (pos + 4 > end)
++                return false;
++            int sheetCount = ReadInt32LittleEndian(data, pos);
++            pos += 4;
++            if (sheetCount < 0 || sheetCount > 4096)
++                return false;
++
++            var list = new List<string>(sheetCount);
++            for (int i = 0; i < sheetCount; i++)
++            {
++                if (!TryReadTbinString(data, ref pos, end, out _)) // sheet id
++                    return false;
++                if (!TryReadTbinString(data, ref pos, end, out _)) // sheet description
++                    return false;
++                if (!TryReadTbinString(data, ref pos, end, out string imageSource))
++                    return false;
++                pos += 32; // SheetSize, TileSize, Margin, Spacing: four (int32, int32) pairs
++                if (pos > end)
++                    return false;
++                if (!SkipTbinProperties(data, ref pos, end))
++                    return false;
++                list.Add(imageSource);
++            }
++
++            imageSources = list;
++            return true;
++        }
++
++        private static bool SkipTbinProperties(byte[] data, ref int pos, int end)
++        {
++            if (pos + 4 > end)
++                return false;
++            int count = ReadInt32LittleEndian(data, pos);
++            pos += 4;
++            if (count < 0 || count > 65536)
++                return false;
++            for (int i = 0; i < count; i++)
++            {
++                if (!TryReadTbinString(data, ref pos, end, out _)) // key
++                    return false;
++                if (pos >= end)
++                    return false;
++                byte type = data[pos++];
++                switch (type)
++                {
++                    case 0: // bool
++                        pos += 1;
++                        break;
++                    case 1: // int32
++                    case 2: // float
++                        pos += 4;
++                        break;
++                    case 3: // string
++                        if (!TryReadTbinString(data, ref pos, end, out _))
++                            return false;
++                        break;
++                    default:
++                        return false;
++                }
++
++                if (pos > end)
++                    return false;
++            }
++
++            return true;
++        }
++
++        private static bool TryReadTbinString(byte[] data, ref int pos, int end, out string value)
++        {
++            value = null;
++            if (pos + 4 > end)
++                return false;
++            int length = ReadInt32LittleEndian(data, pos);
++            pos += 4;
++            if (length < 0 || length > end - pos)
++                return false;
++            value = length == 0 ? string.Empty : Encoding.UTF8.GetString(data, pos, length);
++            pos += length;
++            return true;
++        }
++
++        private static bool TryRead7BitEncodedInt(byte[] data, ref int pos, out int value)
++        {
++            value = 0;
++            int shift = 0;
++            for (int i = 0; i < 5; i++)
++            {
++                if (pos >= data.Length)
++                    return false;
++                byte b = data[pos++];
++                value |= (b & 0x7F) << shift;
++                if ((b & 0x80) == 0)
++                    return true;
++                shift += 7;
++            }
++
++            return false;
++        }
++
++        private static bool TryReadXnbString(byte[] data, ref int pos, out string value)
++        {
++            value = null;
++            if (!TryRead7BitEncodedInt(data, ref pos, out int length) || length < 0 || length > data.Length - pos)
++                return false;
++            value = length == 0 ? string.Empty : Encoding.UTF8.GetString(data, pos, length);
++            pos += length;
++            return true;
++        }
++
++        /// <summary>Mirrors <c>Path.GetDirectoryName</c> for content asset names ("Maps\Farm" -> "Maps").</summary>
++        internal static string GetAssetDirectory(string assetName)
++        {
++            if (string.IsNullOrEmpty(assetName))
++                return string.Empty;
++            int slash = assetName.LastIndexOfAny(new[] { '/', '\\' });
++            return slash <= 0 ? string.Empty : assetName.Substring(0, slash);
++        }
++
++        /// <summary>Mirrors xTile's <c>Map.FlattenTileSheetPaths</c> for a tilesheet image source relative to the map.</summary>
++        internal static string FlattenTilesheetPath(string mapDirectory, string imageSource)
++        {
++            if (string.IsNullOrEmpty(imageSource))
++                return null;
++            string normalized = imageSource.Replace('\\', '/');
++            if (normalized.Length > 0 && normalized[0] == '/')
++                return normalized.TrimStart('/');
++            if (string.IsNullOrEmpty(mapDirectory))
++                return normalized;
++            return mapDirectory.Replace('\\', '/').TrimEnd('/') + "/" + normalized;
++        }
++
++        /// <summary>Waits until the worker has drained its queue (tests / hosts without a game loop).</summary>
++        /// <returns><see langword="true"/> if the worker became idle before the timeout.</returns>
++        public static bool WaitIdle(int timeoutMilliseconds = WaitIdleDefaultMilliseconds)
++        {
++            long deadline = Stopwatch.GetTimestamp() + (long)(timeoutMilliseconds / 1000.0 * Stopwatch.Frequency);
++            while (true)
++            {
++                Thread thread;
++                lock (Gate)
++                {
++                    if (!workerRunning && Jobs.Count == 0)
++                        return true;
++                    thread = worker;
++                }
++
++                if (Stopwatch.GetTimestamp() > deadline)
++                    return false;
++                thread?.Join(10);
++            }
++        }
++
++        /// <summary>Drops all queued jobs and cached payloads (diagnostics / tests).</summary>
++        public static void Clear()
++        {
++            lock (Gate)
++            {
++                Jobs.Clear();
++                foreach (KeyValuePair<string, Entry> pair in Entries)
++                {
++                    pair.Value.State = (int)EntryState.Failed;
++                    pair.Value.Done.Set();
++                }
++
++                Entries.Clear();
++                RetainedOrder.Clear();
++                retainedBytes = 0;
++                Interlocked.Exchange(ref entryCount, 0);
++                workerRunning = false;
++            }
++        }
++
++        /// <summary>Returns one diagnostic line with the prefetch counters (also printed when the queue drains).</summary>
++        public static string GetStatsLine()
++        {
++            double decodeMs = Interlocked.Read(ref statDecodeTicks) * 1000.0 / Stopwatch.Frequency;
++            double totalMs = batchStarted == 0 ? 0 : (Stopwatch.GetTimestamp() - batchStarted) * 1000.0 / Stopwatch.Frequency;
++            return string.Format(
++                CultureInfo.InvariantCulture,
++                "xnb-prefetch: jobs={0} decoded={1} failed={2} skipped={3} tilesheets={4} bytesIn={5} bytesOut={6} decodeMs={7:F0} batchMs={8:F0} hitsRetained={9} hitsConsumed={10} waits={11} claimed={12} misses={13} sizeMismatch={14} retainedKB={15}",
++                Interlocked.Read(ref statJobs),
++                Interlocked.Read(ref statDecoded),
++                Interlocked.Read(ref statFailed),
++                Interlocked.Read(ref statSkipped),
++                Interlocked.Read(ref statTilesheetsQueued),
++                Interlocked.Read(ref statBytesIn),
++                Interlocked.Read(ref statBytesOut),
++                decodeMs,
++                totalMs,
++                Interlocked.Read(ref statHitsRetained),
++                Interlocked.Read(ref statHitsConsumed),
++                Interlocked.Read(ref statWaits),
++                Interlocked.Read(ref statClaimed),
++                Interlocked.Read(ref statMisses),
++                Interlocked.Read(ref statSizeMismatch),
++                Interlocked.Read(ref retainedBytes) / 1024);
++        }
++    }
++}

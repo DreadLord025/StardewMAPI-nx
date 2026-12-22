@@ -69,8 +69,24 @@ internal static class GeneratedSourceWriter
             builder.Append("            // No reader strings required a generated registration.\n");
         }
 
+        builder.Append('\n');
+        builder.Append("            // Start the background XNB decompression prefetch for the assets the next save load will request\n");
+        builder.Append("            // (location maps + their tilesheets + NPC sprites/portraits). The list is built once the game\n");
+        builder.Append("            // data tables are loaded; prefetching is a no-op when MonoGame's XnbPrefetch is disabled\n");
+        builder.Append("            // (STARDEWMAPI_XNB_PREFETCH=0) or unavailable.\n");
+        builder.Append("            try\n");
+        builder.Append("            {\n");
+        builder.Append("                global::").Append(options.Namespace).Append(".LoadPrefetch.Start();\n");
+        builder.Append("            }\n");
+        builder.Append("            catch\n");
+        builder.Append("            {\n");
+        builder.Append("            }\n");
         builder.Append("        }\n");
         builder.Append("    }\n");
+
+        builder.Append('\n');
+        AppendLoadPrefetch(builder, options.Namespace);
+
         builder.Append("}\n");
 
         if (requiredBakedReaders.Contains("Texture2D"))
@@ -92,6 +108,138 @@ internal static class GeneratedSourceWriter
         }
 
         return builder.ToString();
+    }
+
+    private static void AppendLoadPrefetch(StringBuilder builder, string rootNamespace)
+    {
+        builder.Append("    /// <summary>\n");
+        builder.Append("    /// Starts the background XNB decompression prefetch (<c>Microsoft.Xna.Framework.Content.XnbPrefetch</c>) for the\n");
+        builder.Append("    /// assets a save load requests: the location maps (and their tilesheets, discovered from the decompressed\n");
+        builder.Append("    /// map payloads), the farm map variants and the NPC sprites/portraits from <c>Data/Characters</c>. The list is\n");
+        builder.Append("    /// built on a helper thread once <c>Game1</c>'s data tables are populated; decoding runs on one background\n");
+        builder.Append("    /// thread and never touches <c>GraphicsDevice</c> or <c>ContentManager</c> state. Safe to call more than once.\n");
+        builder.Append("    /// </summary>\n");
+        builder.Append("    [global::System.CodeDom.Compiler.GeneratedCodeAttribute(\"").Append(ContentReadersGenerator.GeneratorName).Append("\", \"").Append(ContentReadersGenerator.GeneratorVersion).Append("\")]\n");
+        builder.Append("    public static class LoadPrefetch\n");
+        builder.Append("    {\n");
+        builder.Append(
+            """
+                    private static int s_started;
+
+                    /// <summary>Starts the one-time prefetch list builder for this process.</summary>
+                    public static void Start()
+                    {
+                        if (global::System.Threading.Interlocked.Exchange(ref s_started, 1) != 0)
+                        {
+                            return;
+                        }
+
+                        if (!global::Microsoft.Xna.Framework.Content.XnbPrefetch.IsEnabled)
+                        {
+                            return;
+                        }
+
+                        try
+                        {
+                            var thread = new global::System.Threading.Thread(WaitForGameContent);
+                            thread.IsBackground = true;
+                            thread.Name = "XnbPrefetchList";
+                            thread.Start();
+                        }
+                        catch
+                        {
+                        }
+                    }
+
+                    private static void WaitForGameContent()
+                    {
+                        try
+                        {
+                            // Wait until Game1.LoadContent has populated the location and character data tables (title screen).
+                            for (int attempt = 0; attempt < 2400; attempt++)
+                            {
+                                var content = global::StardewValley.Game1.content;
+                                var locations = global::StardewValley.Game1.locationData;
+                                var characters = global::StardewValley.Game1.characterData;
+                                if (content != null && locations != null && characters != null && locations.Count > 0 && characters.Count > 0)
+                                {
+                                    Schedule(content.RootDirectory, locations, characters);
+                                    return;
+                                }
+
+                                global::System.Threading.Thread.Sleep(25);
+                            }
+                        }
+                        catch
+                        {
+                        }
+                    }
+
+                    private static void Schedule(
+                        string rootDirectory,
+                        global::System.Collections.Generic.IDictionary<string, global::StardewValley.GameData.Locations.LocationData> locations,
+                        global::System.Collections.Generic.IDictionary<string, global::StardewValley.GameData.Characters.CharacterData> characters)
+                    {
+                        if (string.IsNullOrEmpty(rootDirectory))
+                        {
+                            return;
+                        }
+
+                        var maps = new global::System.Collections.Generic.List<string>(96);
+
+                        // Game1.loadForNewGame creates the farm from "Maps\\" + Farm.getMapNameFromTypeInt(whichFarm) before
+                        // AddLocations; whichFarm is only known after the save header is read, so warm every built-in farm map.
+                        for (int farmType = 0; farmType <= 6; farmType++)
+                        {
+                            string farmMap = "Maps\\" + global::StardewValley.Farm.getMapNameFromTypeInt(farmType);
+                            if (!maps.Contains(farmMap))
+                            {
+                                maps.Add(farmMap);
+                            }
+                        }
+
+                        foreach (var pair in locations)
+                        {
+                            var location = pair.Value;
+                            var createOnLoad = location == null ? null : location.CreateOnLoad;
+                            string? mapPath = createOnLoad == null ? null : createOnLoad.MapPath;
+                            if (!string.IsNullOrEmpty(mapPath) && !maps.Contains(mapPath))
+                            {
+                                maps.Add(mapPath);
+                            }
+                        }
+
+                        var extras = new global::System.Collections.Generic.List<string>(128);
+                        foreach (var pair in characters)
+                        {
+                            var character = pair.Value;
+                            string texture = character == null || string.IsNullOrEmpty(character.TextureName) ? pair.Key : character.TextureName;
+                            string sprite = "Characters\\" + texture;
+                            string portrait = "Portraits\\" + texture;
+                            if (!extras.Contains(sprite))
+                            {
+                                extras.Add(sprite);
+                            }
+
+                            if (!extras.Contains(portrait))
+                            {
+                                extras.Add(portrait);
+                            }
+                        }
+
+                        string? locale = null;
+                        try
+                        {
+                            locale = global::StardewValley.LocalizedContentManager.CurrentLanguageString;
+                        }
+                        catch
+                        {
+                        }
+
+                        global::Microsoft.Xna.Framework.Content.XnbPrefetch.ScheduleContentLoad(rootDirectory, maps.ToArray(), extras.ToArray(), locale);
+                    }
+                }
+            """);
     }
 
     private static void AppendBakedTexture2DReader(StringBuilder builder, string rootNamespace)

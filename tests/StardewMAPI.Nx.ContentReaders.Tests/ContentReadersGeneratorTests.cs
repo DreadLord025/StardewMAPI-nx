@@ -138,6 +138,10 @@ public sealed class ContentReadersGeneratorTests
         Assert.Contains("internal sealed class BakedTexture2DReader", source, StringComparison.Ordinal);
         Assert.Contains("internal sealed class BakedSpriteFontReader", source, StringComparison.Ordinal);
         Assert.Contains("internal sealed class BakedEffectReader", source, StringComparison.Ordinal);
+        Assert.Contains("public static class LoadPrefetch", source, StringComparison.Ordinal);
+        Assert.Contains("global::StardewMAPI.Nx.ContentReaders.LoadPrefetch.Start();", source, StringComparison.Ordinal);
+        Assert.Contains("global::Microsoft.Xna.Framework.Content.XnbPrefetch.ScheduleContentLoad(", source, StringComparison.Ordinal);
+        Assert.Equal(1, CountOccurrences(source, "LoadPrefetch.Start();"));
         Assert.EndsWith("}\n", source, StringComparison.Ordinal);
         Assert.DoesNotContain("\r\n", source, StringComparison.Ordinal);
 
