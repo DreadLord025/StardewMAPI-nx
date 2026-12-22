@@ -17,6 +17,17 @@ public enum ModAotMode
     Full,
 }
 
+/// <summary>
+/// AOT profile passed to the CLI as <c>--aot-mode</c>: <see cref="Fast"/> is the default
+/// standard Mono AOT; <see cref="Optimized"/> is LLVM AOT plus Mono generic-instance dedup
+/// (<c>--aot-mode optimized</c>; much slower to compile, smaller and faster code).
+/// </summary>
+public enum AotMode
+{
+    Fast,
+    Optimized,
+}
+
 /// <summary>Docker wrapping of the aot/link stages.</summary>
 public enum DockerMode
 {
@@ -36,6 +47,10 @@ public sealed class GuiSettings
     public const string DefaultAuthor = "StardewMAPI-nx contributors";
     public const string DefaultVersion = "0.1.0";
     public const string DefaultDockerImage = "stardewmapi-nx-toolchain:20260219-rel3-sdk-v9023";
+
+    /// <summary>Base image tag earlier GUI builds saved as the default; migrated to <see cref="DefaultDockerImage"/> on load.</summary>
+    public const string LegacyDefaultDockerImage = "stardewmapi-nx-toolchain:20260219-rel3";
+
     public const string DefaultIconRelativePath = "scripts/nsp/icon-256.jpg";
 
     public string GameDir { get; set; } = string.Empty;
@@ -61,6 +76,8 @@ public sealed class GuiSettings
     public OutputKind OutputKind { get; set; } = OutputKind.Nsp;
 
     public ModAotMode ModAot { get; set; } = ModAotMode.Minimal;
+
+    public AotMode AotMode { get; set; } = AotMode.Fast;
 
     public bool BakeMods { get; set; } = true;
 
@@ -132,7 +149,7 @@ public static class SettingsStore
                 return false;
             }
 
-            settings = loaded;
+            settings = Normalize(loaded);
             return true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or NotSupportedException)
@@ -140,6 +157,31 @@ public static class SettingsStore
             error = ex.Message;
             return false;
         }
+    }
+
+    /// <summary>Repairs null strings, migrates the old default Docker image, and never lets a partial file crash callers.</summary>
+    private static GuiSettings Normalize(GuiSettings settings)
+    {
+        settings.GameDir ??= string.Empty;
+        settings.ModsDir ??= string.Empty;
+        settings.KeysFile ??= string.Empty;
+        settings.OutputDir ??= string.Empty;
+        settings.WorkDir ??= string.Empty;
+        settings.TitleId ??= GuiSettings.DefaultTitleId;
+        settings.TitleName ??= GuiSettings.DefaultTitleName;
+        settings.Author ??= GuiSettings.DefaultAuthor;
+        settings.Version ??= GuiSettings.DefaultVersion;
+        settings.IconPath ??= GuiSettings.DefaultIconRelativePath;
+        settings.FromStage ??= string.Empty;
+        settings.DockerImage = string.IsNullOrWhiteSpace(settings.DockerImage)
+            || string.Equals(settings.DockerImage.Trim(), GuiSettings.LegacyDefaultDockerImage, StringComparison.Ordinal)
+            ? GuiSettings.DefaultDockerImage
+            : settings.DockerImage.Trim();
+        settings.InputsDir ??= string.Empty;
+        settings.RepoRoot ??= string.Empty;
+        settings.CliDll ??= string.Empty;
+        settings.ContentRoot ??= string.Empty;
+        return settings;
     }
 
     public static GuiSettings Load(string path) => TryLoad(path, out var settings, out _) ? settings : GuiSettings.CreateDefault();

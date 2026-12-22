@@ -49,6 +49,8 @@ public sealed class BuildArgumentsTests
 
         public ModAotMode ModAot { get; set; } = ModAotMode.Minimal;
 
+        public AotMode AotMode { get; set; } = AotMode.Fast;
+
         public bool BakeMods { get; set; } = true;
 
         public bool GenerateContentReaders { get; set; } = true;
@@ -84,6 +86,7 @@ public sealed class BuildArgumentsTests
             IconPath = IconPath,
             OutputKind = OutputKind,
             ModAot = ModAot,
+            AotMode = AotMode,
             BakeMods = BakeMods,
             GenerateContentReaders = GenerateContentReaders,
             JsonSaves = JsonSaves,
@@ -381,8 +384,10 @@ public sealed class BuildArgumentsTests
             IconPath = "scripts/nsp/icon-256.jpg",
             OutputKind = OutputKind.SdPackage,
             ModAot = ModAotMode.Full,
+            AotMode = AotMode.Optimized,
             BakeMods = false,
             GenerateContentReaders = false,
+            JsonSaves = true,
             Zip = true,
             Fresh = true,
             FromStage = "aot",
@@ -401,8 +406,10 @@ public sealed class BuildArgumentsTests
         Assert.Equal(GuiSettings.DefaultWorkDir(), request.WorkDir);
         Assert.Equal(OutputKind.SdPackage, request.OutputKind);
         Assert.Equal(ModAotMode.Full, request.ModAot);
+        Assert.Equal(AotMode.Optimized, request.AotMode);
         Assert.False(request.BakeMods);
         Assert.False(request.GenerateContentReaders);
+        Assert.True(request.JsonSaves);
         Assert.True(request.Zip);
         Assert.True(request.Fresh);
         Assert.Equal("aot", request.FromStage);
@@ -452,6 +459,59 @@ public sealed class BuildArgumentsTests
         }
 
         Assert.Equal("/opt/icons/icon.jpg", BuildArguments.ResolveIconPath("/opt/icons/icon.jpg", "/repo"));
+    }
+
+    [Fact]
+    public void AotMode_Optimized_RequiresCliSupport_AndForwardsTheFlag()
+    {
+        var unsupported = BuildArguments.Build(Request(b =>
+        {
+            b.OutputKind = OutputKind.SdPackage;
+            b.AotMode = AotMode.Optimized;
+        }), CliCapabilities.None);
+        Assert.False(unsupported.IsValid);
+        Assert.Contains(unsupported.Errors, error => error.Contains("--aot-mode optimized", StringComparison.Ordinal));
+        Assert.DoesNotContain("--aot-mode", unsupported.Arguments);
+
+        var supported = BuildArguments.Build(Request(b =>
+        {
+            b.OutputKind = OutputKind.SdPackage;
+            b.AotMode = AotMode.Optimized;
+        }), new CliCapabilities(SupportsAotMode: true));
+        Assert.True(supported.IsValid, string.Join("; ", supported.Errors));
+        var args = supported.Arguments.ToList();
+        Assert.Equal("optimized", args[args.IndexOf("--aot-mode") + 1]);
+        Assert.Empty(supported.Warnings);
+
+        var fast = BuildArguments.Build(Request(b => b.OutputKind = OutputKind.SdPackage), new CliCapabilities(SupportsAotMode: true));
+        Assert.True(fast.IsValid, string.Join("; ", fast.Errors));
+        Assert.DoesNotContain("--aot-mode", fast.Arguments);
+    }
+
+    [Fact]
+    public void AotMode_Optimized_AfterAotStage_IsWarnedButStillValid()
+    {
+        var optimized = new CliCapabilities(SupportsAotMode: true);
+        var link = BuildArguments.Build(Request(b =>
+        {
+            b.OutputKind = OutputKind.SdPackage;
+            b.AotMode = AotMode.Optimized;
+            b.FromStage = "link";
+            b.GameDir = string.Empty;
+        }), optimized);
+        Assert.True(link.IsValid, string.Join("; ", link.Errors));
+        Assert.Contains("--aot-mode", link.Arguments);
+        Assert.Contains(link.Warnings, warning => warning.Contains("only changes the aot stage", StringComparison.Ordinal));
+
+        var aot = BuildArguments.Build(Request(b =>
+        {
+            b.OutputKind = OutputKind.SdPackage;
+            b.AotMode = AotMode.Optimized;
+            b.FromStage = "aot";
+            b.GameDir = string.Empty;
+        }), optimized);
+        Assert.True(aot.IsValid, string.Join("; ", aot.Errors));
+        Assert.Empty(aot.Warnings);
     }
 
     [Fact]

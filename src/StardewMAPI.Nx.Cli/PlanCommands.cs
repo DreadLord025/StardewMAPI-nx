@@ -217,6 +217,7 @@ internal static class PlanCommands
             ("Allow missing overlay", plan.AllowMissingOverlay ? "yes" : "no"),
             ("Zip package", plan.Zip ? "yes" : "no"),
             ("Content root", plan.ContentRoot ?? "disabled"),
+            ("AOT mode", FormatAotMode(plan.AotMode)),
             ("Patcher DLL", plan.PatcherDll),
             ("Dry run", plan.DryRun ? "yes" : "no"),
         ]);
@@ -430,6 +431,7 @@ internal static class PlanCommands
             ("Work directory", manifest.Workdir),
             ("Stage logs", Path.Combine(manifest.Workdir, "logs")),
             ("Version", manifest.Version),
+            ("AOT mode", FormatAotMode(manifest.AotMode)),
             ("Mods present", manifest.ModsPresent ? (manifest.Bake ? "yes (baked)" : "yes (no bake)") : "no"),
             ("ContentReaders", manifest.ContentReaders.Mode == "skipped"
                 ? "skipped"
@@ -505,6 +507,11 @@ internal static class PlanCommands
             ui.Line(ui.Red($"Build failed with exit code {exitCode}{failingStage}."));
         }
     }
+
+    private static string FormatAotMode(string? aotMode) =>
+        string.Equals(aotMode, "optimized", StringComparison.OrdinalIgnoreCase)
+            ? "optimized (LLVM AOT + generic-instance dedup)"
+            : "fast (standard Mono AOT)";
 
     private static void PrintStageTable(ConsoleUi ui, IReadOnlyList<BuildStageResultDto> stages)
     {

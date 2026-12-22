@@ -76,6 +76,17 @@ public sealed record GamePatcherApplyOptions
     /// </summary>
     public bool FpsProfile { get; init; }
 
+    /// <summary>
+    /// Gets a value indicating whether the opt-in <c>switch-osk</c> pass is included in the default pass set for
+    /// <see cref="GamePatcher.Scan"/>, <see cref="GamePatcher.Apply"/> and the assembly-set variants. The pass adds
+    /// <c>StardewMAPI.Nx.Diagnostics.OskBridge</c> and hooks <c>Game1.showTextEntry(TextBox)</c> so text input fields
+    /// open the Nintendo Switch system keyboard (libnx <c>swkbd</c> via the launcher's <c>stmapi_show_keyboard</c>)
+    /// instead of the game's in-game <c>TextEntryMenu</c>; when the native keyboard is unavailable the helper returns
+    /// <see langword="false"/> and the original in-game keyboard opens unchanged. Switch builds only; the default is
+    /// <see langword="false"/>.
+    /// </summary>
+    public bool SwitchOsk { get; init; }
+
     /// <summary>Gets the default options that apply every pass.</summary>
     public static GamePatcherApplyOptions All { get; } = new();
 }

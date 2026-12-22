@@ -176,6 +176,7 @@ public static class CliApplication
         bool jsonSaves = false;
         bool saveTiming = false;
         bool fpsProfile = false;
+        bool switchOsk = false;
 
         for (int i = 0; i < args.Length; i++)
         {
@@ -310,6 +311,10 @@ public static class CliApplication
             {
                 fpsProfile = true;
             }
+            else if (arg == "--switch-osk")
+            {
+                switchOsk = true;
+            }
             else if (arg.StartsWith("--pass=", StringComparison.Ordinal))
             {
                 string value = arg["--pass=".Length..];
@@ -398,6 +403,13 @@ public static class CliApplication
             passIds.Add(GamePatchCatalog.FpsProfileId);
         }
 
+        if (switchOsk && passIds.Count > 0 && !passIds.Contains(GamePatchCatalog.SwitchOskId, StringComparer.OrdinalIgnoreCase))
+        {
+            // --switch-osk adds the switch-osk pass on top of an explicit --pass list; with no --pass it joins the
+            // default pass set through SwitchOsk.
+            passIds.Add(GamePatchCatalog.SwitchOskId);
+        }
+
         var options = new GamePatcherApplyOptions
         {
             PassIds = passIds.Count == 0 ? null : passIds,
@@ -409,6 +421,7 @@ public static class CliApplication
             JsonSaves = jsonSaves,
             SaveTiming = saveTiming,
             FpsProfile = fpsProfile,
+            SwitchOsk = switchOsk,
         };
         if (Directory.Exists(gameDir))
         {
@@ -742,7 +755,7 @@ public static class CliApplication
         writer.WriteLine("Usage:");
         writer.WriteLine("  StardewMAPI.Nx.GamePatcher.Cli list");
         writer.WriteLine("  StardewMAPI.Nx.GamePatcher.Cli scan <gameDir|assembly.dll> [--json <out.json>]");
-        writer.WriteLine("  StardewMAPI.Nx.GamePatcher.Cli apply --game-dir <dir|dll> --output-dir <dir> [--pass <id>...] [--zlib-saves|--json-saves] [--save-timing] [--fps-profile] [--content-readers <ContentReaders.dll>] [--content-root [<root>]] [--mod-content-images <StardewMAPI.Nx.ModContent.dll>] [--reference-dir <dir>...] [--json <report.json>]");
+        writer.WriteLine("  StardewMAPI.Nx.GamePatcher.Cli apply --game-dir <dir|dll> --output-dir <dir> [--pass <id>...] [--zlib-saves|--json-saves] [--save-timing] [--fps-profile] [--switch-osk] [--content-readers <ContentReaders.dll>] [--content-root [<root>]] [--mod-content-images <StardewMAPI.Nx.ModContent.dll>] [--reference-dir <dir>...] [--json <report.json>]");
         writer.WriteLine("  StardewMAPI.Nx.GamePatcher.Cli patch-bcl --input <System.Private.Xml.dll> --output <System.Private.Xml.dll>");
         writer.WriteLine();
         writer.WriteLine("Commands:");
@@ -783,6 +796,12 @@ public static class CliApplication
         writer.WriteLine("          loc.floor=..us loc.above=..us loc.front=..us loc.upd=..us loc.upd2=..us gc=g0/g1/g2 heapDelta=..kB' line");
         writer.WriteLine("          per second to stdout (launcher.log). Pair with the native mgruntime profiler (MGRUNTIME_PROFILE=1 ->");
         writer.WriteLine("          'mg-profile:' lines) for draw-call / state-change / Vulkan CPU numbers. Diagnostic builds only.");
+        writer.WriteLine("          --switch-osk enables the opt-in switch-osk pass (selected in addition to the default passes; with");
+        writer.WriteLine("          --pass it is added to that list): adds StardewMAPI.Nx.Diagnostics.OskBridge and hooks");
+        writer.WriteLine("          Game1.showTextEntry(TextBox) so text input fields open the Nintendo Switch system keyboard (libnx");
+        writer.WriteLine("          swkbd applet via the launcher's stmapi_show_keyboard) instead of the in-game TextEntryMenu; OK writes");
+        writer.WriteLine("          the text back and submits it, Cancel keeps the old text, and an unavailable native keyboard falls");
+        writer.WriteLine("          back to the in-game keyboard unchanged. Switch builds only (needs src/native/switch_osk.c linked).");
         writer.WriteLine("          --reference-dir <dir> adds a Cecil assembly-resolver search directory (repeatable) for metadata");
         writer.WriteLine("          constants whose types live in assemblies not next to the input (e.g. MonoGame.Framework.dll when");
         writer.WriteLine("          patching StardewModdingAPI.dll outside the game directory).");

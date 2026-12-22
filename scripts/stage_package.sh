@@ -60,6 +60,19 @@ Options:
                          <prepare>/mods is used when no --mods-dir is given
   --zip                  Also create <out-dir>/StardewMAPI-nx-<version>.zip
   --no-zip               Do not create an archive (default)
+  --lz4-xnb              Opt-in build-time XNB transcode: rewrite LZX/LZ4-compressed XNB files
+                         in the staged Content as raw LZ4 streams (MonoGame flag 0x40) so the
+                         console decodes them with Lz4DecoderStream (simple 64 KB window) instead
+                         of the managed LzxDecoder (Huffman tables + per-asset decoder). Host
+                         measurements: decode 1.73x faster, no per-asset LzxDecoder allocation.
+                         Size: all XNBs +153 MB, save-load categories ~+100 MB, the 373 assets
+                         loaded for a save +14 MB. Dry run: run `xnb-scan lz4 <content-dir>`.
+  --lz4-xnb-categories LIST  Comma list of top-level Content folders to transcode with
+                         --lz4-xnb (default: all). Example: Maps,Characters,Portraits,TileSheets,
+                         LooseSprites,Data,Strings,Buildings,Animals,TerrainFeatures
+  --xnb-cli PATH         StardewMAPI.Nx.Xnb.Cli.dll for --lz4-xnb (default:
+                         src/StardewMAPI.Nx.Xnb/Cli/bin/Release/net11.0/StardewMAPI.Nx.Xnb.Cli.dll)
+  --dotnet PATH          dotnet executable (default: $DOTNET or "dotnet")
   --clean                Accepted for symmetry (the sdcard staging dir is always rebuilt)
   -h, --help             Show this help
 
@@ -82,6 +95,10 @@ NRO_SRC=""
 OUT_DIR=""
 VERSION=""
 DO_ZIP=0
+LZ4_XNB=0
+LZ4_XNB_CATEGORIES=""
+XNB_CLI=""
+DOTNET_BIN="${DOTNET:-dotnet}"
 USER_CONTENT_DIRS=()
 USER_MODS_DIRS=()
 USER_MODS_DATA_DIRS=()
@@ -161,6 +178,23 @@ while [[ $# -gt 0 ]]; do
             DO_ZIP=1; shift ;;
         --no-zip)
             DO_ZIP=0; shift ;;
+        --lz4-xnb)
+            LZ4_XNB=1; shift ;;
+        --lz4-xnb-categories)
+            [[ $# -ge 2 ]] || die "--lz4-xnb-categories requires a comma-separated list"
+            LZ4_XNB_CATEGORIES="$2"; shift 2 ;;
+        --lz4-xnb-categories=*)
+            LZ4_XNB_CATEGORIES="${1#*=}"; shift ;;
+        --xnb-cli)
+            [[ $# -ge 2 ]] || die "--xnb-cli requires a path"
+            XNB_CLI="$2"; shift 2 ;;
+        --xnb-cli=*)
+            XNB_CLI="${1#*=}"; shift ;;
+        --dotnet)
+            [[ $# -ge 2 ]] || die "--dotnet requires a path"
+            DOTNET_BIN="$2"; shift 2 ;;
+        --dotnet=*)
+            DOTNET_BIN="${1#*=}"; shift ;;
         --clean)
             shift ;;
         -h|--help)
@@ -286,6 +320,25 @@ for _dir in "${resolved_user_content[@]}"; do
     log "Overlaying user content from $_dir into switch/StardewMAPI-nx/Content..."
     cp -a "$_dir/." "$SD_ROOT/switch/StardewMAPI-nx/Content/"
 done
+
+# 3b. Optional offline XNB LZX->LZ4 transcode of the staged Content (see --lz4-xnb in usage()).
+#     Runs after every Content overlay so overlay XNBs are converted too; the XNB reader table and
+#     payload are unchanged, only the container compression flag/stream (LZX -> raw LZ4 or plain).
+if (( LZ4_XNB )); then
+    xnb_cli="$XNB_CLI"
+    if [[ -z "$xnb_cli" ]]; then
+        xnb_cli="$STARDEWMAPI_NX_REPO_ROOT/src/StardewMAPI.Nx.Xnb/Cli/bin/Release/net11.0/StardewMAPI.Nx.Xnb.Cli.dll"
+    fi
+    [[ -f "$xnb_cli" ]] || die "--lz4-xnb: XNB CLI not found: $xnb_cli (build it with: dotnet build src/StardewMAPI.Nx.Xnb/Cli/StardewMAPI.Nx.Xnb.Cli.csproj -c Release, or pass --xnb-cli PATH)"
+    lz4_xnb_args=("$xnb_cli" lz4 "$SD_ROOT/switch/StardewMAPI-nx/Content" --apply)
+    if [[ -n "$LZ4_XNB_CATEGORIES" ]]; then
+        lz4_xnb_args+=(--categories "$LZ4_XNB_CATEGORIES")
+    fi
+    log "Transcoding staged Content XNBs LZX -> LZ4${LZ4_XNB_CATEGORIES:+ (categories: $LZ4_XNB_CATEGORIES)}..."
+    if ! DOTNET_NOLOGO=1 DOTNET_CLI_TELEMETRY_OPTOUT=1 "$DOTNET_BIN" "${lz4_xnb_args[@]}"; then
+        die "--lz4-xnb: XNB transcode failed"
+    fi
+fi
 
 # 4. Mods and SMAPI internal files.
 #    Baked-mod mode (bake.json present): mod folders are staged as data only

@@ -65,6 +65,7 @@ failure), the ContentReaders step and key artifacts with byte counts and SHA-256
 | `--build-harmony` | Forwarded to `stage_bake.sh`. |
 | `--no-bake` | Skip bake/extras even with mods present. |
 | `--fresh` | Run prepare with `--clean` even when `prepare.json` exists. |
+| `--aot-mode <fast\|optimized>` | AOT profile for the `aot` stage: `fast` (default) leaves `stage_aot.sh` on standard Mono AOT; `optimized` appends `--llvm --aot-dedup` (LLVM 19 AOT + Mono generic-instance dedup; much slower compile, smaller/faster code; the default Release SDK image bundles LLVM). Recorded as `AotMode` in `build-plan.json` / `build-manifest.json`; warns when the aot stage is skipped. |
 | `--from-stage <prepare\|patch\|bake\|aot\|link\|package\|nsp>` | Skip all earlier stages. |
 | `--skip <stage[,stage...]>` | Skip named stages (repeatable). |
 | `--version <value>` | Version string for stage manifests/package (default CLI version `0.1.0`). |

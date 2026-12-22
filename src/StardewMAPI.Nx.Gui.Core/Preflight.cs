@@ -32,6 +32,8 @@ public sealed record PreflightRequest
 
     public OutputKind OutputKind { get; init; } = OutputKind.Nsp;
 
+    public AotMode AotMode { get; init; } = AotMode.Fast;
+
     public DockerMode Docker { get; init; } = DockerMode.Auto;
 
     public bool Zip { get; init; }
@@ -59,6 +61,7 @@ public sealed record PreflightRequest
             CliDll = settings.CliDll.Trim(),
             DockerImage = string.IsNullOrWhiteSpace(settings.DockerImage) ? GuiSettings.DefaultDockerImage : settings.DockerImage.Trim(),
             OutputKind = settings.OutputKind,
+            AotMode = settings.AotMode,
             Docker = settings.Docker,
             Zip = settings.Zip,
             GenerateContentReaders = settings.GenerateContentReaders,
@@ -143,6 +146,8 @@ public static class PreflightChecker
         checks.Add(cliCheck);
         checks.Add(CheckNspSupport(isNsp, cliAvailable, capabilities));
         checks.Add(CheckContentRoot(cliAvailable, capabilities, request.ContentRoot));
+        checks.Add(CheckJsonSaves(cliAvailable, capabilities, request.JsonSaves));
+        checks.Add(CheckAotMode(cliAvailable, capabilities, request.AotMode, request.Docker, request.DockerImage));
 
         checks.Add(CheckDocker(request, probe));
         checks.Add(CheckBuildTools(repoRoot, request.GenerateContentReaders, request.JsonSaves, earlyStagesRun, fromStage, probe));
@@ -241,7 +246,9 @@ public static class PreflightChecker
         var detail = $"CLI: {location.Path} ({location.Source}); options detected: " +
             $"build --nsp: {(capabilities.SupportsNsp ? "yes" : "no")}, " +
             $"--keys: {(capabilities.SupportsKeys ? "yes" : "no")}, " +
-            $"--content-root: {(capabilities.SupportsContentRoot ? "yes" : "no")}.";
+            $"--content-root: {(capabilities.SupportsContentRoot ? "yes" : "no")}, " +
+            $"--json-saves: {(capabilities.SupportsJsonSaves ? "yes" : "no")}, " +
+            $"--aot-mode: {(capabilities.SupportsAotMode ? "yes" : "no")}.";
         return (new PreflightCheck("cli", title, CheckStatus.Ok, detail), location.Path, capabilities, true);
     }
 
@@ -301,6 +308,58 @@ public static class PreflightChecker
             : new PreflightCheck("content-root", title, CheckStatus.Ok, "Supported by the CLI (optional; e.g. romfs:/Content).");
     }
 
+    private static PreflightCheck CheckJsonSaves(bool cliAvailable, CliCapabilities capabilities, bool jsonSaves)
+    {
+        const string title = "Fast JSON saves (--json-saves)";
+        if (!jsonSaves)
+        {
+            return new PreflightCheck("json-saves", title, CheckStatus.Skipped, "Not requested; the game keeps its legacy XML main save format.");
+        }
+
+        if (!cliAvailable)
+        {
+            return new PreflightCheck("json-saves", title, CheckStatus.Skipped, "CLI not available; --json-saves support was not checked.");
+        }
+
+        if (!capabilities.SupportsJsonSaves)
+        {
+            return new PreflightCheck("json-saves", title, CheckStatus.Fail,
+                "Fast JSON saves are enabled, but the installed CLI's 'build --help' does not list --json-saves.",
+                "Rebuild/update the CLI (src\\StardewMAPI.Nx.Cli), or uncheck 'Fast JSON saves'.");
+        }
+
+        return new PreflightCheck("json-saves", title, CheckStatus.Ok,
+            "Supported by the CLI; SaveSerialization.dll is generated before the patch stage and the main save is written as SJ01 typed JSON (legacy XML saves still load).");
+    }
+
+    private static PreflightCheck CheckAotMode(bool cliAvailable, CliCapabilities capabilities, AotMode aotMode, DockerMode docker, string dockerImage)
+    {
+        const string title = "AOT mode (Fast vs Optimized)";
+        if (aotMode != AotMode.Optimized)
+        {
+            return new PreflightCheck("aot-mode", title, CheckStatus.Ok,
+                "Fast (standard Mono AOT) selected; the aot stage runs stage_aot.sh with its default flags.");
+        }
+
+        if (!cliAvailable)
+        {
+            return new PreflightCheck("aot-mode", title, CheckStatus.Skipped, "CLI not available; --aot-mode support was not checked.");
+        }
+
+        if (!capabilities.SupportsAotMode)
+        {
+            return new PreflightCheck("aot-mode", title, CheckStatus.Fail,
+                "Optimized AOT is selected, but the installed CLI's 'build --help' does not list --aot-mode.",
+                "Rebuild/update the CLI (src\\StardewMAPI.Nx.Cli), or select 'Fast (standard AOT)'.");
+        }
+
+        var image = string.IsNullOrWhiteSpace(dockerImage) ? GuiSettings.DefaultDockerImage : dockerImage.Trim();
+        var llvmBundled = docker != DockerMode.Disable && string.Equals(image, GuiSettings.DefaultDockerImage, StringComparison.Ordinal);
+        return new PreflightCheck("aot-mode", title, CheckStatus.Ok, llvmBundled
+            ? "Optimized (LLVM AOT + generic-instance dedup): stage_aot.sh runs with --llvm --aot-dedup; the default Release toolchain image bundles the LLVM 19 compiler. The AOT stage takes much longer and produces smaller, faster code."
+            : "Optimized (LLVM AOT + generic-instance dedup): stage_aot.sh runs with --llvm --aot-dedup. The LLVM compiler must exist in the aot toolchain (bundled in the default Release SDK image; with Docker disabled or a legacy Debug SDK, install it with scripts/fetch_llvm_aot.sh or pass --llvm-aot-dir). The AOT stage takes much longer.");
+    }
+
     private static PreflightCheck CheckDocker(PreflightRequest request, ISystemProbe probe)
     {
         const string title = "Docker + toolchain image";
@@ -333,9 +392,12 @@ public static class PreflightChecker
         var imageId = inspect.StandardOutput.Trim();
         if (!inspect.Started || inspect.ExitCode != 0 || imageId.Length == 0)
         {
+            var buildHint = string.Equals(image, GuiSettings.DefaultDockerImage, StringComparison.Ordinal)
+                ? "Build the default toolchain image once from the repo root: bash scripts/docker/build_release_sdk_image.sh (Containerfile.release-sdk / Containerfile.toolchain), or run with Docker disabled."
+                : $"Build or pull the toolchain image '{image}' (the default Release SDK image is built with: bash scripts/docker/build_release_sdk_image.sh), or clear the Docker image override under Advanced.";
             return new PreflightCheck("docker", title, CheckStatus.Fail,
                 $"Docker found ({dockerVersion}), but the toolchain image '{image}' is not present locally.",
-                $"Build it once from the repo root: docker build -f scripts\\docker\\Containerfile.toolchain -t {image} .");
+                buildHint);
         }
 
         var shortId = imageId.Length > 19 ? imageId[..19] : imageId;

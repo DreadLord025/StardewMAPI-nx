@@ -42,6 +42,7 @@ public static class GamePatcher
         new JsonSavesPass(),
         new SaveTimingPass(),
         new FpsProfilePass(),
+        new SwitchOskPass(),
     ];
 
     private static readonly TargetAssemblySlot[] TargetSlots = BuildTargetSlots();
@@ -682,6 +683,7 @@ public static class GamePatcher
         GamePatchCatalog.JsonSavesId => options.JsonSaves,
         GamePatchCatalog.SaveTimingId => options.SaveTiming,
         GamePatchCatalog.FpsProfileId => options.FpsProfile,
+        GamePatchCatalog.SwitchOskId => options.SwitchOsk,
         _ => false,
     };
 

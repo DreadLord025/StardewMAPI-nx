@@ -168,6 +168,85 @@ public sealed class BuildOrchestrationTests
     }
 
     [Fact]
+    public async Task Build_AotModeOptimized_ForwardsLlvmAndDedupToAotStage_AndRecordsManifest()
+    {
+        using var h = CreateHarness(withMods: true);
+
+        var result = await CliRunner.RunAsync(BuildArgs(h, "--aot-mode", "optimized"));
+
+        Assert.True(result.ExitCode == 0, result.Output);
+        var aot = h.Scripts.Find("aot")!;
+        Assert.Contains("--llvm", aot.Arguments);
+        Assert.Contains("--aot-dedup", aot.Arguments);
+        Assert.Equal(["--llvm", "--aot-dedup"], aot.Arguments.TakeLast(2).ToArray());
+        using var document = ReadManifest(h);
+        Assert.Equal("optimized", document.RootElement.GetProperty("AotMode").GetString());
+    }
+
+    [Fact]
+    public async Task Build_AotModeFastOrDefault_DoesNotPassLlvmOrDedup()
+    {
+        using var h = CreateHarness(withMods: false);
+
+        var result = await CliRunner.RunAsync(BuildArgs(h, "--aot-mode", "FAST"));
+
+        Assert.True(result.ExitCode == 0, result.Output);
+        var aot = h.Scripts.Find("aot")!;
+        Assert.DoesNotContain("--llvm", aot.Arguments);
+        Assert.DoesNotContain("--aot-dedup", aot.Arguments);
+        using var document = ReadManifest(h);
+        Assert.Equal("fast", document.RootElement.GetProperty("AotMode").GetString());
+    }
+
+    [Fact]
+    public async Task Build_InvalidAotMode_ReturnsExit2()
+    {
+        var invalid = await CliRunner.RunAsync("build", "--aot-mode", "turbo");
+
+        Assert.Equal(2, invalid.ExitCode);
+        Assert.Contains("Invalid --aot-mode", invalid.StdErr);
+        Assert.Contains("fast, optimized", invalid.StdErr);
+
+        var empty = await CliRunner.RunAsync("build", "--aot-mode", "");
+        Assert.Equal(2, empty.ExitCode);
+        Assert.Contains("requires a non-empty value", empty.StdErr);
+    }
+
+    [Fact]
+    public async Task Build_DryRun_WithOptimizedAot_PlansLlvmAndDedupInAotCommand_AndWarnsWhenAotSkipped()
+    {
+        using var h = CreateHarness(withMods: false);
+
+        var json = await CliRunner.RunAsync(BuildArgs(h, "--dry-run", "--aot-mode", "optimized", "--json", "-"));
+        Assert.True(json.ExitCode == 0, json.Output);
+        using var document = json.ParseJson();
+        var root = document.RootElement;
+        var aot = root.GetProperty("Manifest").GetProperty("Stages").EnumerateArray()
+            .Single(static stage => stage.GetProperty("Name").GetString() == "aot");
+        var command = aot.GetProperty("Command").EnumerateArray().Select(static element => element.GetString()!).ToArray();
+        Assert.Contains("--llvm", command);
+        Assert.Contains("--aot-dedup", command);
+        Assert.Equal("optimized", root.GetProperty("Manifest").GetProperty("AotMode").GetString());
+        Assert.Equal("optimized", root.GetProperty("Plan").GetProperty("AotMode").GetString());
+
+        var skipped = await CliRunner.RunAsync(BuildArgs(h, "--dry-run", "--aot-mode", "optimized", "--from-stage", "link", "--json", "-"));
+        Assert.True(skipped.ExitCode == 0, skipped.Output);
+        using var skippedDocument = skipped.ParseJson();
+        var warnings = skippedDocument.RootElement.GetProperty("Manifest").GetProperty("Warnings").EnumerateArray()
+            .Select(static element => element.GetString()!).ToArray();
+        Assert.Contains(warnings, static warning => warning.Contains("AOT_MODE_IGNORED", StringComparison.Ordinal));
+
+        var plan = await CliRunner.RunAsync("plan", "--aot-mode", "optimized", "--json", "-");
+        Assert.Equal(0, plan.ExitCode);
+        using var planDocument = plan.ParseJson();
+        Assert.Equal("optimized", planDocument.RootElement.GetProperty("AotMode").GetString());
+
+        var human = await CliRunner.RunAsync("build", "--aot-mode", "optimized", "--from-stage", "link", "--no-docker", "--dry-run");
+        Assert.Contains("optimized (LLVM AOT + generic-instance dedup)", human.StdOut);
+        Assert.Contains("AOT_MODE_IGNORED", human.StdOut);
+    }
+
+    [Fact]
     public async Task Build_WithoutMods_SkipsBakeAndExtraAssemblies()
     {
         using var h = CreateHarness(withMods: false);

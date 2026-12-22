@@ -81,7 +81,7 @@ dotnet run --project src/StardewMAPI.Nx.Cli -- build \
 
 - `stardewmapi-nx doctor` 检查主机、工具链镜像、脚本、子模块与 NSP 输入；`build --dry-run` 在不构建的情况下打印阶段计划。
 - GUI（Windows）：`dotnet build src\StardewMAPI.Nx.Gui\StardewMAPI.Nx.Gui.csproj -c Release`，然后从 `src\StardewMAPI.Nx.Gui\bin\Release\net11.0-windows\` 运行 `StardewMAPI.nx.Builder.exe`。
-- `--json-saves` 在修补前从游戏 + 模组生成 `SaveSerialization.dll`（快速 `SJ01` 存档；旧存档仍可读取）。脚本级可在 `scripts/stage_aot.sh` 中加入 `--llvm` 和/或 `--aot-dedup` 以使用已验证的 LLVM + 去重 AOT 构建（LLVM 19.1 内置于 Release SDK；`scripts/fetch_llvm_aot.sh` 仅用于旧版 Debug SDK）。
+- `--json-saves` 在修补前从游戏 + 模组生成 `SaveSerialization.dll`（快速 `SJ01` 存档；旧存档仍可读取）。脚本级可在 `scripts/stage_aot.sh` 中加入 `--llvm` 和/或 `--aot-dedup` 以使用已验证的 LLVM + 去重 AOT 构建（LLVM 19.1 内置于 Release SDK；`scripts/fetch_llvm_aot.sh` 仅用于旧版 Debug SDK）。通过 CLI，`--aot-mode optimized` 会把这两个参数传给 `stage_aot.sh`（默认 `--aot-mode fast` 使用标准 Mono AOT）；GUI 中对应 **AOT mode: Fast / Optimized** 选项。
 - 部署：在 CFW 主机上用 DBI（MTP）安装 `.nsp`，或将 `sdcard/`（`switch/StardewMAPI-nx.nro` + `switch/StardewMAPI-nx/`）复制到 SD 卡，并在全内存/标题接管模式下从 hbmenu 启动 NRO。运行时日志写入 `/switch/StardewMAPI-nx/logs/launcher/` 下。
 - 完整选项参考：[`docs/research/cli-build-pipeline.md`](docs/research/cli-build-pipeline.md) 与 [`scripts/README.md`](scripts/README.md)。
 
@@ -94,7 +94,7 @@ dotnet run --project src/StardewMAPI.Nx.Cli -- build \
 | 组件 | 版本 |
 | --- | --- |
 | 桌面游戏 / Switch 存档格式 | Stardew Valley `1.6.15.24356`（桌面版）/ `1.6.15.13`（官方 Switch 存档：`0100E65002BB8000`，Japan `01009DF004CBC000`） |
-| SMAPI | `4.5.2`（Switch-Smapi no-JIT 分支，固定 `6ca17d3`） |
+| SMAPI | `4.5.2`（Switch-Smapi no-JIT 分支，固定 `562add0`） |
 | 主机 / 构建 SDK | .NET SDK `11.0.101`（主机 + CLI）、.NET `9.0.102`（工具链镜像内的 ILLink） |
 | 游戏运行时 | .NET 9 BCL、经 mono-nx Release SDK `sdk-release-v9023` 的 Mono `9.0.23.0`（`DreadLord025/mono-nx` @ `31c37ea`，运行时 `DreadLord025/dotnet_runtime` `libnx-v9.0.23` @ `4ccf7cb0d`） |
 | .NET 10 LTS SDK（预览） | `sdk-release-net10`（`mono-nx-sdk-net10-linux-x64-release.tar.gz`），运行时 `libnx-net10` @ `3d5179750` —— 仅通过 hello 验证 |
@@ -114,9 +114,9 @@ dotnet run --project src/StardewMAPI.Nx.Cli -- build \
 我们对 Mono 运行时基础的改进以保留上游历史与署名的分支形式发布：
 
 - [`DreadLord025/mono-nx`](https://github.com/DreadLord025/mono-nx) —— [exelix11/mono-nx](https://github.com/exelix11/mono-nx) 的分支，唯一分支 `master` @ `31c37ea`；发布 `sdk-release-v9023`（.NET 9.0.23 Release + LLVM）与 `sdk-release-net10`（.NET 10 LTS，仅 hello 验证）。
-- [`DreadLord025/dotnet_runtime`](https://github.com/DreadLord025/dotnet_runtime) —— [exelix11/dotnet_runtime](https://github.com/exelix11/dotnet_runtime) 的分支，默认分支 `libnx` @ `a6657d4639`（上游 + `FORK_NOTES.md`）、`libnx-v9.0.23` @ `4ccf7cb0d`、`libnx-net10` @ `3d5179750`。
+- [`DreadLord025/dotnet_runtime`](https://github.com/DreadLord025/dotnet_runtime) —— [exelix11/dotnet_runtime](https://github.com/exelix11/dotnet_runtime) 的分支，默认分支 `libnx` @ `4c1e33df9f`（上游 + `FORK_NOTES.md`）、`libnx-v9.0.23` @ `4ccf7cb0d`、`libnx-net10` @ `3d5179750`。
 
-`mono-nx` 分支包含受限堆拆分、无缓冲/带日期的文件日志、`file_io_redirect` 模板、INI 修复、`Debug|Release` 构建以及 `patches/runtime/`；`dotnet_runtime` 记录了运行时修复，并提供经过验证的 .NET 9.0.23 分支与 .NET 10 LTS 移植。
+`mono-nx` 分支包含受限堆拆分、无缓冲/带日期的文件日志、`file_io_redirect` 模板、INI 修复、`Debug|Release` 构建以及 `patches/runtime/`；`dotnet_runtime` 提供 fork README + `FORK_NOTES.md`，并包含经过验证的 .NET 9.0.23 分支与 .NET 10 LTS 移植。
 
 感谢 **exelix11**（mono-nx、dotnet_runtime 的 libnx 移植）、**JohnUzoka**（terrabuilder-nx）、**pixelomer**、**zxkzxx**、**dotnet/Mono**、**MonoGame**、**devkitPro/libnx**、**SDL2/FAudio**、**Mesa/NVK**、**hacBrewPack**，以及所有 Stardew Valley、SMAPI、Harmony 与自制程序贡献者。完整致谢与上游链接：[`docs/FORKS.md`](docs/FORKS.md)；第三方许可证：[`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。
 
@@ -134,7 +134,7 @@ dotnet run --project src/StardewMAPI.Nx.Cli -- build \
 - 研究笔记（`docs/research/`）：
   - **流水线与构建：** [`cli-build-pipeline.md`](docs/research/cli-build-pipeline.md) · [`toolchain-layout.md`](docs/research/toolchain-layout.md) · [`mono-nx.md`](docs/research/mono-nx.md) · [`mono-sdk-release.md`](docs/research/mono-sdk-release.md) · [`mono-dotnet10-port.md`](docs/research/mono-dotnet10-port.md) · [`mono-llvm-aot.md`](docs/research/mono-llvm-aot.md) · [`aot-size-budget.md`](docs/research/aot-size-budget.md) · [`native-launcher.md`](docs/research/native-launcher.md)
   - **模组与 SMAPI：** [`smapi-nojit-implementation.md`](docs/research/smapi-nojit-implementation.md) · [`mod-bake-stage.md`](docs/research/mod-bake-stage.md) · [`baked-mod-catalog.md`](docs/research/baked-mod-catalog.md) · [`mod-content-images.md`](docs/research/mod-content-images.md) · [`mods-link-budget.md`](docs/research/mods-link-budget.md) · [`transpiler-harmony.md`](docs/research/transpiler-harmony.md) · [`analyzer-gates.md`](docs/research/analyzer-gates.md) · [`smapi-aot-propagatetexture.md`](docs/research/smapi-aot-propagatetexture.md) · [`return-to-title-freeze.md`](docs/research/return-to-title-freeze.md)
-  - **NSP、存档与硬件：** [`nsp-packaging.md`](docs/research/nsp-packaging.md) · [`nsp-implementation.md`](docs/research/nsp-implementation.md) · [`nsp-romfs-stream-fix.md`](docs/research/nsp-romfs-stream-fix.md) · [`nsp-size-comparison.md`](docs/research/nsp-size-comparison.md) · [`switch-save-compat.md`](docs/research/switch-save-compat.md) · [`xml-save-crash.md`](docs/research/xml-save-crash.md) · [`xml-load-crash.md`](docs/research/xml-load-crash.md) · [`zlib-saves.md`](docs/research/zlib-saves.md) · [`save-load-performance.md`](docs/research/save-load-performance.md) · [`save-format-design.md`](docs/research/save-format-design.md) · [`save-format-implementation.md`](docs/research/save-format-implementation.md) · [`multicore-parallelism.md`](docs/research/multicore-parallelism.md) · [`fps-hotpaths.md`](docs/research/fps-hotpaths.md) · [`fps-counter.md`](docs/research/fps-counter.md) · [`hw-defect-audio.md`](docs/research/hw-defect-audio.md) · [`hw-defect-ui-scaling.md`](docs/research/hw-defect-ui-scaling.md) · [`hw-defect-rumble.md`](docs/research/hw-defect-rumble.md)
+  - **NSP、存档与硬件：** [`nsp-packaging.md`](docs/research/nsp-packaging.md) · [`nsp-implementation.md`](docs/research/nsp-implementation.md) · [`nsp-romfs-stream-fix.md`](docs/research/nsp-romfs-stream-fix.md) · [`nsp-size-comparison.md`](docs/research/nsp-size-comparison.md) · [`switch-save-compat.md`](docs/research/switch-save-compat.md) · [`xml-save-crash.md`](docs/research/xml-save-crash.md) · [`xml-load-crash.md`](docs/research/xml-load-crash.md) · [`zlib-saves.md`](docs/research/zlib-saves.md) · [`save-load-performance.md`](docs/research/save-load-performance.md) · [`save-format-design.md`](docs/research/save-format-design.md) · [`save-format-implementation.md`](docs/research/save-format-implementation.md) · [`multicore-parallelism.md`](docs/research/multicore-parallelism.md) · [`fps-hotpaths.md`](docs/research/fps-hotpaths.md) · [`fps-counter.md`](docs/research/fps-counter.md) · [`hw-defect-audio.md`](docs/research/hw-defect-audio.md) · [`hw-defect-ui-scaling.md`](docs/research/hw-defect-ui-scaling.md) · [`hw-defect-rumble.md`](docs/research/hw-defect-rumble.md) · [`switch-osk.md`](docs/research/switch-osk.md)
 - [初始计划与启动调试日志](docs/plans/2026-12-19-initial-plan.md) —— 原始清单与硬件日志。
 
 ---

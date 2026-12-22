@@ -92,4 +92,13 @@ public static class GamePatchCatalog
 
     /// <summary>Diagnostic: logs per-frame CPU section timings + GC counts (<c>fps-profile: frames=.. avg=..us update=..us draw=..us ... gc=../../.. heapDelta=..kB</c>) to stdout (launcher log); opt-in.</summary>
     public const string FpsProfileId = "fps-profile";
+
+    /// <summary>Library name of the launcher's direct P/Invoke symbols (resolved at link time from the launcher objects, like <c>stmapi_thread_pin</c>).</summary>
+    public const string LauncherNativeLibraryName = "mgruntime";
+
+    /// <summary>Launcher entry point (<c>src/native/switch_osk.c</c>) that shows the Switch system keyboard (libnx <c>swkbdShow</c>) and blocks until OK/Cancel.</summary>
+    public const string ShowKeyboardEntryPoint = "stmapi_show_keyboard";
+
+    /// <summary>Shows the Nintendo Switch system keyboard (libnx <c>swkbd</c>) for text input fields by hooking <c>Game1.showTextEntry(TextBox)</c> to <c>StardewMAPI.Nx.Diagnostics.OskBridge.Show(TextBox)</c>; falls back to the in-game keyboard when the native call is unavailable; opt-in.</summary>
+    public const string SwitchOskId = "switch-osk";
 }

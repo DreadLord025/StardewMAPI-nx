@@ -175,6 +175,8 @@ internal sealed class FakeRepo
           --author <author>             NACP author
           --icon <path>                 256x256 JPEG icon
           --content-root <value>        Content root
+          --json-saves                  Generate SaveSerialization.dll and enable the json-saves pass
+          --aot-mode <fast|optimized>   AOT profile: fast = standard Mono AOT; optimized = LLVM AOT + dedup
         """;
 
     public static readonly (string Project, string Dll)[] ToolDlls =

@@ -65,6 +65,16 @@ Options:
   --no-content             Do not embed Content (structure/debug NSP)
   --user-content PATH      Extra Content overlay merged after the patch stage
                            (repeatable)
+  --lz4-xnb                Opt-in build-time XNB transcode: rewrite LZX/LZ4-compressed XNB
+                           files in the embedded Content as raw LZ4 streams (MonoGame flag 0x40;
+                           decoded by Lz4DecoderStream instead of the managed LzxDecoder).
+                           Same tool as stage_package.sh --lz4-xnb; see that script's help for
+                           size numbers (all XNBs +153 MB, the 373 save-load assets +14 MB).
+  --lz4-xnb-categories LIST  Comma list of top-level Content folders to transcode with
+                           --lz4-xnb (default: all)
+  --xnb-cli PATH           StardewMAPI.Nx.Xnb.Cli.dll for --lz4-xnb (default: built from
+                           src/StardewMAPI.Nx.Xnb/Cli/bin/Release/net11.0)
+  --dotnet PATH            dotnet executable (default: $DOTNET or "dotnet")
   --smapi-internal-dir PATH  SMAPI internal files embedded at romfs:/smapi-internal
                            (default: <bake-dir>/smapi-internal when present)
   --mods-dir PATH          Mod folders whose non-DLL data files are embedded at
@@ -133,6 +143,10 @@ BAKE_DIR=""
 CONTENT_DIR=""
 CONTENT_SET=0
 NO_CONTENT=0
+LZ4_XNB=0
+LZ4_XNB_CATEGORIES=""
+XNB_CLI=""
+DOTNET_BIN="${DOTNET:-dotnet}"
 USER_CONTENT_DIRS=()
 SMAPI_INTERNAL_DIR=""
 SMAPI_INTERNAL_SET=0
@@ -192,6 +206,23 @@ while [[ $# -gt 0 ]]; do
             USER_CONTENT_DIRS+=("$2"); shift 2 ;;
         --user-content=*)
             USER_CONTENT_DIRS+=("${1#*=}"); shift ;;
+        --lz4-xnb)
+            LZ4_XNB=1; shift ;;
+        --lz4-xnb-categories)
+            [[ $# -ge 2 ]] || die "--lz4-xnb-categories requires a comma-separated list"
+            LZ4_XNB_CATEGORIES="$2"; shift 2 ;;
+        --lz4-xnb-categories=*)
+            LZ4_XNB_CATEGORIES="${1#*=}"; shift ;;
+        --xnb-cli)
+            [[ $# -ge 2 ]] || die "--xnb-cli requires a path"
+            XNB_CLI="$2"; shift 2 ;;
+        --xnb-cli=*)
+            XNB_CLI="${1#*=}"; shift ;;
+        --dotnet)
+            [[ $# -ge 2 ]] || die "--dotnet requires a path"
+            DOTNET_BIN="$2"; shift 2 ;;
+        --dotnet=*)
+            DOTNET_BIN="${1#*=}"; shift ;;
         --smapi-internal-dir)
             [[ $# -ge 2 ]] || die "--smapi-internal-dir requires a path"
             SMAPI_INTERNAL_DIR="$2"; SMAPI_INTERNAL_SET=1; shift 2 ;;
@@ -776,6 +807,22 @@ if (( ! NO_CONTENT )); then
         log "Applying Content overlay: $dir"
         cp -a "$dir/." "$NSP_ROOT/romfs/Content/"
     done
+    # Optional offline XNB LZX->LZ4 transcode of the staged RomFS Content (see --lz4-xnb in usage()).
+    if (( LZ4_XNB )); then
+        xnb_cli="$XNB_CLI"
+        if [[ -z "$xnb_cli" ]]; then
+            xnb_cli="$STARDEWMAPI_NX_REPO_ROOT/src/StardewMAPI.Nx.Xnb/Cli/bin/Release/net11.0/StardewMAPI.Nx.Xnb.Cli.dll"
+        fi
+        [[ -f "$xnb_cli" ]] || die "--lz4-xnb: XNB CLI not found: $xnb_cli (build it with: dotnet build src/StardewMAPI.Nx.Xnb/Cli/StardewMAPI.Nx.Xnb.Cli.csproj -c Release, or pass --xnb-cli PATH)"
+        lz4_xnb_args=("$xnb_cli" lz4 "$NSP_ROOT/romfs/Content" --apply)
+        if [[ -n "$LZ4_XNB_CATEGORIES" ]]; then
+            lz4_xnb_args+=(--categories "$LZ4_XNB_CATEGORIES")
+        fi
+        log "Transcoding staged Content XNBs LZX -> LZ4${LZ4_XNB_CATEGORIES:+ (categories: $LZ4_XNB_CATEGORIES)}..."
+        if ! DOTNET_NOLOGO=1 DOTNET_CLI_TELEMETRY_OPTOUT=1 "$DOTNET_BIN" "${lz4_xnb_args[@]}"; then
+            die "--lz4-xnb: XNB transcode failed"
+        fi
+    fi
     require_file "$NSP_ROOT/romfs/Content/ContentHashes.json" "Content/ContentHashes.json missing after staging; provide a complete Content directory or pass --no-content"
     content_files="$(dir_file_count "$NSP_ROOT/romfs/Content")"
     content_bytes="$(dir_byte_count "$NSP_ROOT/romfs/Content")"
