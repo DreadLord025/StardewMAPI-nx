@@ -462,7 +462,7 @@ scripts/stage_nsp.sh --workdir PATH [options]
   --keys PATH            REQUIRED (or $STARDEWMAPI_NX_KEYS; fallback ~/.switch/prod.keys); never copied/echoed
   --title-id HEX         default 0100535444570000 ("STDW"; 0x0100000000000000-0x0fffffffffffffff, lower-case)
   --title / --author / --version   defaults: link-manifest / StardewMAPI-nx / prepare.json version
-  --icon PATH            256x256 JPEG (no EXIF); default: prepare overlay icon or generated placeholder
+  --icon PATH            256x256 JPEG (no EXIF); default: <repo>/scripts/nsp/icon-256.jpg (official Switch icon, EXIF stripped)
   --key-generation N     1..32 (default 1 -> key_area_key_application_00)
   --sdk-version HEX      default 000C1100
   --logo-dir PATH        optional (default: --nologo; Nintendo logo assets are not shipped)
