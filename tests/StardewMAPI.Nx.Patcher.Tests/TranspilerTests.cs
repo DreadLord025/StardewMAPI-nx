@@ -82,7 +82,7 @@ public sealed class TranspilerTests
     [Test]
     public void Apply_WithTranspilers_ReportsAppliedAndUnsupportedOutcomes()
     {
-        using var fixture = Apply(enableTranspilers: true, timeoutSeconds: 2);
+        using var fixture = Apply(enableTranspilers: true);
         var report = fixture.Report;
 
         Assert.That(report.Errors, Is.Empty);
@@ -102,6 +102,7 @@ public sealed class TranspilerTests
             "FixtureModTranspiler.FieldOperandPatch:Transpiler",
             "FixtureModTranspiler.GenericOperandPatch:Transpiler",
             "FixtureModTranspiler.NullReturnPatch:Transpiler",
+            "FixtureModTranspiler.HangingTranspilerPatch:Transpiler",
             "FixtureModTranspiler.ThrowMePrefixPatch:Prefix",
         }));
 
@@ -112,7 +113,6 @@ public sealed class TranspilerTests
             "FixtureModTranspiler.BadParameterTranspilerPatch",
             "FixtureModTranspiler.MalformedBlockTranspilerPatch",
             "FixtureModTranspiler.UndefinedLabelTranspilerPatch",
-            "FixtureModTranspiler.HangingTranspilerPatch",
             "FixtureModTranspiler.CapturedClosureTranspilerPatch",
         }));
         Assert.That(unsupported["FixtureModTranspiler.ThrowingTranspilerPatch"], Does.Contain("transpiler-boom"));
@@ -122,7 +122,6 @@ public sealed class TranspilerTests
         Assert.That(unsupported["FixtureModTranspiler.BadParameterTranspilerPatch"], Does.Contain("not supported"));
         Assert.That(unsupported["FixtureModTranspiler.MalformedBlockTranspilerPatch"], Does.Contain("BeginCatchBlock without an open try block"));
         Assert.That(unsupported["FixtureModTranspiler.UndefinedLabelTranspilerPatch"], Does.Contain("not attached to any instruction"));
-        Assert.That(unsupported["FixtureModTranspiler.HangingTranspilerPatch"], Does.Contain("timed out"));
         Assert.That(unsupported["FixtureModTranspiler.CapturedClosureTranspilerPatch"], Does.Contain("CallClosure").And.Contain("dynamic"));
         Assert.That(report.Unsupported.All(e => e.OutputAssemblyPath is null), Is.True);
 
@@ -157,13 +156,40 @@ public sealed class TranspilerTests
         var roundTripped = PatcherJson.Deserialize<PatchApplicationReport>(PatcherJson.Serialize(report));
         Assert.That(roundTripped, Is.Not.Null);
         Assert.That(roundTripped!.Applied.Single(e => e.Patch.SourceType == "FixtureModTranspiler.ChainFirstPatch").TranspilerRun!.Steps, Has.Count.EqualTo(2));
-        Assert.That(roundTripped.Unsupported.Single(e => e.Patch.SourceType == "FixtureModTranspiler.HangingTranspilerPatch").Reason, Does.Contain("timed out"));
+        Assert.That(roundTripped.Unsupported.Single(e => e.Patch.SourceType == "FixtureModTranspiler.ThrowingTranspilerPatch").Reason, Does.Contain("transpiler-boom"));
+    }
+
+    [Test]
+    public void Apply_WithTranspilers_TimedOutTranspiler_IsKilledAndReported()
+    {
+        string? previous = Environment.GetEnvironmentVariable("FIXTURE_MOD_TRANSPILER_HANG");
+        Environment.SetEnvironmentVariable("FIXTURE_MOD_TRANSPILER_HANG", "1");
+        try
+        {
+            using var fixture = Apply(enableTranspilers: true, timeoutSeconds: 2);
+            Assert.That(fixture.Report.Errors, Is.Empty);
+
+            // The runaway worker was killed after the timeout and reported as unsupported; its target body
+            // is left untouched and even the prefix on the same target still applies.
+            var hanging = fixture.Report.Unsupported.Single(e => e.Patch.SourceType == "FixtureModTranspiler.HangingTranspilerPatch");
+            Assert.That(hanging.Reason, Does.Contain("timed out"));
+            Assert.That(hanging.OutputAssemblyPath, Is.Null);
+            Assert.That(fixture.Report.Unsupported.All(e => e.OutputAssemblyPath is null), Is.True);
+
+            using var assembly = AssemblyDefinition.ReadAssembly(fixture.OutputAssemblyPath);
+            var hangTarget = GetMethod(assembly.MainModule, "HangTarget", 1);
+            Assert.That(hangTarget.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.DeclaringType.FullName.StartsWith("FixtureModTranspiler", StringComparison.Ordinal)), Is.False);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("FIXTURE_MOD_TRANSPILER_HANG", previous);
+        }
     }
 
     [Test]
     public void Apply_WithTranspilers_PatchedIlExecutesViaReflection()
     {
-        using var fixture = Apply(enableTranspilers: true, timeoutSeconds: 5);
+        using var fixture = Apply(enableTranspilers: true);
         Assert.That(fixture.Report.Errors, Is.Empty);
 
         // Every method of the patched target passes the shared IL verifier after transpile + injection.
@@ -291,7 +317,6 @@ public sealed class TranspilerTests
                 "--report", reportJson,
                 "--full-plan-out", fullPlanJson,
                 "--transpilers",
-                "--transpiler-timeout", "2",
             ]);
             Assert.That(exit, Is.EqualTo(0));
 

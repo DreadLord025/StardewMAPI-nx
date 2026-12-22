@@ -239,17 +239,24 @@ public static class UndefinedLabelTranspilerPatch
     }
 }
 
-// Unsupported (worker timeout): a transpiler that never returns is killed by the Patcher's timeout.
+// Unsupported (worker timeout): hangs only when FIXTURE_MOD_TRANSPILER_HANG=1, so the dedicated timeout
+// test can force a runaway transpiler without slowing down the other transpiler tests (where it is a
+// plain identity transpiler and applies as a no-op).
 [HarmonyPatch(typeof(TranspilerTargets), nameof(TranspilerTargets.HangTarget))]
 public static class HangingTranspilerPatch
 {
     [HarmonyTranspiler]
     public static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)
     {
-        while (true)
+        if (Environment.GetEnvironmentVariable("FIXTURE_MOD_TRANSPILER_HANG") == "1")
         {
-            System.Threading.Thread.Sleep(100);
+            while (true)
+            {
+                System.Threading.Thread.Sleep(100);
+            }
         }
+
+        return instructions;
     }
 }
 
