@@ -32,7 +32,7 @@
 #   6. copies the extra managed AOT inputs into <bake>/aot-inputs/:
 #      BakedMods.dll (baked catalog + executable bootstrap), the no-JIT SMAPI
 #      assemblies + runtime dependency closure, the AOT-safe 0Harmony facade
-#      (when found/built) and every managed mod DLL;
+#      (only when a mod references 0Harmony/HarmonyLib) and every managed mod DLL;
 #   7. patches <bake>/aot-inputs/Newtonsoft.Json.dll with StardewMAPI.Nx.GamePatcher's
 #      disable-newtonsoft-dynamic-delegates pass (on by default; needs the built
 #      GamePatcher CLI; --no-patch-newtonsoft leaves the stock copy) so JSON
@@ -2275,8 +2275,14 @@ else
     log "Mod content image helper not found (skipped): build src/StardewMAPI.Nx.ModContent (dotnet build src/StardewMAPI.Nx.ModContent/StardewMAPI.Nx.ModContent.csproj -c Release) or pass --mod-content-images PATH"
     AOT_MISSING_LINES+=("StardewMAPI.Nx.ModContent.dll"$'\x1f'"modcontent-images"$'\x1f'"src/StardewMAPI.Nx.ModContent/bin/Release/net8.0/StardewMAPI.Nx.ModContent.dll")
 fi
+HARMONY_AOT_INCLUDED=0
 if [[ -n "$HARMONY_DLL" ]]; then
-    aot_add_file "$HARMONY_DLL" "harmony" "$HARMONY_SOURCE"
+    if (( mods_need_harmony == 1 )); then
+        aot_add_file "$HARMONY_DLL" "harmony" "$HARMONY_SOURCE"
+        HARMONY_AOT_INCLUDED=1
+    else
+        log "0Harmony facade found ($HARMONY_DLL) but no mod references 0Harmony/HarmonyLib; not adding it to aot-inputs (reference library only kept for Harmony-using mods; also avoids LLVM GNU-as symbols starting with a digit)"
+    fi
 fi
 
 if (( ${#MOD_DLL_PATHS[@]} > 0 )); then
@@ -2374,6 +2380,7 @@ SMAPI_INTERNAL_TSV_TMP="$OUTPUT_DIR/.stage_bake-smapi-internal.tsv"
 for _row in "${SMAPI_INTERNAL_TSV_LINES[@]}"; do printf '%s\n' "$_row" >> "$SMAPI_INTERNAL_TSV_TMP"; done
 export BAKE_SMAPI_INTERNAL_TSV="$SMAPI_INTERNAL_TSV_TMP"
 export BAKE_HARMONY_FOUND="0"
+export BAKE_HARMONY_INCLUDED="$HARMONY_AOT_INCLUDED"
 export BAKE_HARMONY_PATH=""
 export BAKE_HARMONY_BUILT="$HARMONY_BUILT"
 export BAKE_HARMONY_SOURCE="$HARMONY_SOURCE"
@@ -2714,6 +2721,7 @@ aot_inputs = {
     "excludedOptional": [item for item in env("BAKE_AOT_EXCLUDED_OPTIONAL").splitlines() if item],
     "harmony": {
         "found": env("BAKE_HARMONY_FOUND") == "1",
+        "included": env("BAKE_HARMONY_INCLUDED") == "1",
         "path": opt(env("BAKE_HARMONY_PATH")),
         "built": env("BAKE_HARMONY_BUILT") == "1",
         "source": env("BAKE_HARMONY_SOURCE"),
@@ -2876,6 +2884,8 @@ else:
     notes.append("Patch application passthrough: aotGameDir equals gameDir; patched-game/ is a complete passthrough copy of the game managed set.")
 if env("BAKE_HARMONY_FOUND") != "1":
     notes.append("0Harmony facade DLL was not found; build it with `dotnet build external/Switch-Smapi/upstream/SMAPI/src/0Harmony/0Harmony.csproj -c Release` (or pass --build-harmony) before AOT for Harmony-using mods.")
+elif env("BAKE_HARMONY_INCLUDED") != "1":
+    notes.append("0Harmony facade DLL was found but not included in aot-inputs: no mod assembly references 0Harmony/HarmonyLib (the facade is a reference library kept only for Harmony-using mods; LLVM AOT cannot emit valid GNU-as symbols for an assembly name starting with a digit).")
 if env("BAKE_BAKING_MODE") == "generate-only":
     notes.append("Baking ran with --no-compile: BakedMods.dll (the executable bootstrap entry assembly) was not built and is absent from aot-inputs/.")
 if env("BAKE_AOT_MODE") == "minimal":

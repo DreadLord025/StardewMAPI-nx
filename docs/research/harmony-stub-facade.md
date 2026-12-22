@@ -180,6 +180,14 @@ Pure-reflection `Traverse`: `Create(Type)`, `Create<T>()`, `Create(object)`, `Cr
 | `HarmonyPatch` named properties (`methodType`, `argumentTypes`, `category`, `priority`) | Not present (matches real 2.2.2/2.3.3: only `info` + ctors) | Checked against decompiled real `0Harmony.dll`; mods use ctors/attributes. |
 | Facade-only extras (not in real Harmony 2.2.2/2.3.3) | `Harmony.PatchAll(Type)`, `Harmony.Unpatch(MethodBase, HarmonyMethod?)`, `Harmony.Unpatch(MethodBase, MethodType?)`, `HarmonyMethod(HarmonyMethod)` copy ctor, `AccessTools.MethodNamed`, `Patches()` parameterless ctor | Supersets requested by the brief; harmless for binary compatibility, but `Unpatch(original, null)` becomes ambiguous in source compiled against the facade. |
 
+> **LLVM AOT + assembly name starting with a digit (2026-12-22):** LLVM AOT emits GNU-as symbols such as
+> `bl 0Harmony_<Type>_<Method>` for compiled methods in an assembly whose name starts with a digit, and GNU as rejects
+> them. `stage_bake.sh` first shipped `0Harmony.dll` in `aot-inputs` whenever the facade existed; since v2 it adds the
+> facade **only when a mod DLL references `0Harmony`/`HarmonyLib`** (`bake.json` records `harmony.included`), so
+> mods-without-Harmony builds (e.g. NPCMapLocations) never pull the unused stub into ILLink/AOT. Harmony-using mods
+> under `--llvm` still need the symbol names sanitized/rewritten (or a non-LLVM module fallback) before this path is
+> usable; non-LLVM AOT is unaffected.
+
 ---
 
 ## 6. Assembly identity and version/binding caveat
