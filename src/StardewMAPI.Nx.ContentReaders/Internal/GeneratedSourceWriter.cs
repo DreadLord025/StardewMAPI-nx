@@ -107,7 +107,9 @@ internal static class GeneratedSourceWriter
             AppendBakedEffectReader(builder, options.Namespace);
         }
 
-        return builder.ToString();
+        // Raw string literals inherit the source file's line endings (CRLF on a Windows autocrlf checkout);
+        // the generator contract and the tests require LF-only output.
+        return builder.ToString().Replace("\r\n", "\n");
     }
 
     private static void AppendLoadPrefetch(StringBuilder builder, string rootNamespace)
