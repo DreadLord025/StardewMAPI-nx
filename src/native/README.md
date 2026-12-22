@@ -258,6 +258,7 @@ icu = romfs:/icudt77l.dat
 assembly_dir = /
 config_dir = /
 default_assembly = /Stardew Valley.dll
+env = MONO_GC_PARAMS=nursery-size=16m,minor=simple-par
 
 [nx]
 file_io_redirect = sdmc:/switch/StardewMAPI-nx/logs/launcher/launcher-%Y%m%d-%H%M%S.log
@@ -269,7 +270,26 @@ rewrite the `default_assembly` / `file_io_redirect` lines when the Makefile
 generates the config from the template or `NATIVE_OVERLAY_DIR/aot_config.ini`.
 The sed replacement keeps `%` tokens intact, so
 `LAUNCHER_LOG="sdmc:/switch/StardewMAPI-nx/logs/launcher/run-%Y%m%d-%H%M%S.log"`
-produces a dated override; a fixed path (no `%`) is used as-is.
+produces a dated override; a fixed path (no `%`) is used as-is. The sed touches
+only those two lines, so `env = ...` survives staging unchanged.
+
+`[mono] env = KEY=VALUE;KEY2=VALUE2` is parsed in `shared/core.c`
+(`handle_ini_line`) and exported with `setenv` by `application_configure_mono()`
+right before `mono_jit_init`, so SGen (`MONO_GC_PARAMS` / `MONO_GC_DEBUG`), NVK
+(`MESA_VK_*`) and managed knobs (`STARDEWMAPI_*`) see the variables. Values may
+contain commas and `=`, and items are separated by `;` **without** whitespace
+before it: inih treats ` ;` as an inline comment and would truncate the rest of
+the line. Each variable is logged as `stardewmapi-nx: env KEY=VALUE` in the
+launcher log before `stardewmapi-nx: mono_jit_init`; an invalid GC value prints
+`Warning: In environment variable ...` there instead.
+
+The template currently ships the GC A/B candidate
+`MONO_GC_PARAMS=nursery-size=16m,minor=simple-par` (16 MiB static nursery +
+parallel minor; 4x fewer minor GCs, fewer majors via the 4x-nursery allowance
+floor) with the alternatives and the A/B procedure in
+[`docs/research/gc-tuning.md`](../../docs/research/gc-tuning.md). To go back to
+the runtime default, comment that line out (or replace it with `; env =`).
+An overlay `aot_config.ini` (see precedence above) wins over this template.
 
 ## `scripts/stage_link.sh` contract
 

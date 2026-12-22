@@ -196,7 +196,9 @@ Implications:
 * The concurrent-major GC thread is one of the idle 0x3B threads; major collections already overlap mutator
   work. The **minor (nursery) collection is still single-threaded STW** and runs on whichever thread triggers it
   (the main thread during gameplay; the load task thread during JSON decode).
-* Candidate settings to A/B-test on hardware via `[mono] env = MONO_GC_PARAMS=...` (default stays untouched):
+* Candidate settings to A/B-test on hardware via `[mono] env = MONO_GC_PARAMS=...` (the launcher
+  template `src/native/aot_config.ini` now ships the first one, `nursery-size=16m,minor=simple-par`;
+  full analysis, evidence lines and A/B procedure in `docs/research/gc-tuning.md`):
   `nursery-size=16m,minor=simple-par`, `nursery-size=32m,minor=simple-par`,
   `nursery-size=16m,minor=simple-par,major=marksweep-conc-par`, `mode=throughput`. A larger nursery reduces the
   number of minor GCs (the JSON reader allocates ~60 MB per parse on the host probe; allocations are the
