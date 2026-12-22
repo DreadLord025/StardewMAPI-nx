@@ -6,6 +6,13 @@ Related research: `docs/research/smapi-aot.md` (§1 blockers 1, 2, 7, 8; §3.1; 
 
 ---
 
+> **Update (2026-12-22, `work/switch-glyphs`):** pass 7 `switch-controller-glyphs` was extended after
+> `docs/research/switch-glyphs-overlay.md`: `controllerMapSourceRect` now uses 66 instructions (+576 band shift
+> plus A/B glyph x-remap 569↔541 / 570↔542 for y=260, 26/28 px rects), and `TooManyFarmsMenu.draw`'s direct
+> `Game1.controllerMaps` rect `(542,260,26,26)` is redirected to `(570,836,26,26)`. Real-DLL apply:
+> `Stardew Valley.dll` 6,268,416 → 5,394,432 B, SHA-256 `6b6c6345…a8e6`, 2 changes, verified; tests: 182.
+> The historical text below describes the original 12-instruction implementation and its direct-read caveat.
+
 ## 1. What was built
 
 | Path | Purpose |

@@ -1,5 +1,16 @@
 # Switch assets & input research: PC vs Switch Stardew Valley glyphs, gamepad and rumble
 
+> **Correction / update (2026-12-22, `work/switch-glyphs`, see [`switch-glyphs-overlay.md`](switch-glyphs-overlay.md)):**
+> (1) The Switch band's glyph row is ordered by physical position `Y, B, A, X, −, +` at the same x slots as Xbox
+> `X, A, B, Y, Back, Start`; a bare `+576` y-shift therefore shows Switch B where the game means A and Switch A
+> where it means B under the port's Switch-label mapping (`a:b0, b:b1, x:b3, y:b2`). The `switch-controller-glyphs`
+> pass now also swaps the A/B glyph x cells (`569↔541`, `570↔542` for y=260, 26/28 px rects) and patches
+> `TooManyFarmsMenu.draw`'s direct `(542,260,26,26)` read to `(570,836,26,26)`. (2) In 1.6.15.24356 the emote and
+> local-co-op join menus **do** call `Utility.controllerMapSourceRect`; the only direct `Game1.controllerMaps`
+> reader is `TooManyFarmsMenu.draw`. (3) The desktop `ControllerMaps*.xnb` files already contain the Switch band;
+> `StardewMAPI.Nx.SwitchAssets.Cli glyphs` now builds a local `--user-content` overlay (band 0 = Switch band with
+> logical A/B swap, band 2 = physical Switch band, merged `ContentHashes.json`, report) without shipping assets.
+
 Date: 2026-12-19
 Scope: PC Steam Stardew Valley 1.6.15.24356 (`C:\Program Files (x86)\Steam\steamapps\common\Stardew Valley`)
 vs. the user's Switch NSPs (`Stardew Valley [0100E65002BB8000][v0].nsp`,
