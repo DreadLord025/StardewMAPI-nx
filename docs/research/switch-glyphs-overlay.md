@@ -308,6 +308,9 @@ All commands run in the isolated worktree; real Content/DLL reads were read-only
   - `StardewMAPI.Nx.Packaging.Tests` — 31 passed (new `Build_UserContentOverlays_MergeInOrderAndWinPerRelativePath`,
     `Build_MissingUserContentDirectory_ReturnsError`).
   - `StardewMAPI.Nx.Cli.Tests` — 124 passed (new `Build_UserContent_ForwardsOverlayToPackageStage`).
+  - Full solution `dotnet test StardewMAPI-nx.sln -c Release --no-build`: **14 test assemblies, 1,422 passed, 0 failed**
+    (`Xnb 82, Core 98, Analyzer 47, NativeStubs 70, SwitchAssets 65, ContentReaders 64, ModContent 312, Packaging 31,
+    Patcher 34, Gui.Core 182, Proxies 53, GamePatcher 182, Baking 78, Cli 124`).
 - **No full AOT/NSP build, no NSP extraction, no keys accessed/printed, no game assets committed.**
 
 ---
@@ -363,7 +366,13 @@ All commands run in the isolated worktree; real Content/DLL reads were read-only
   `Cli/Program.cs`; `tests/StardewMAPI.Nx.Packaging.Tests/PayloadBuilderTests.cs`
 - `src/StardewMAPI.Nx.Cli/BuildOrchestrator.cs`, `HelpText.cs`;
   `tests/StardewMAPI.Nx.Cli.Tests/BuildOrchestrationTests.cs`
-- `docs/research/switch-assets-input.md` (correction note), `docs/plans/2026-12-19-initial-plan.md` (item 115)
+- `docs/research/switch-assets-input.md` (correction note), `docs/plans/2026-12-19-initial-plan.md` (item 115),
+  `docs/research/game-patcher.md` (update note), `README.md`, `README.ru.md`, `README.uk.md`, `README.zh.md`
+  (same structural glyph bullet + research link in all four), `scripts/README.md` (`--user-content` overlay and
+  `glyphs` CLI reference)
+- `docs/ARCHITECTURE.md` intentionally left unchanged on this branch to avoid merge conflicts with concurrent
+  ARCHITECTURE edits; its pass-table row still says `switch-controller-glyphs` (+576 band) and can be updated
+  after merge to `(+576 band, A/B glyph x-remap, direct TooManyFarmsMenu.draw)`.
 
 **Not touched:** no game/NSP assets, keys, external submodule commits, full AOT/NSP scripts (beyond docs),
 no main branch edits.
