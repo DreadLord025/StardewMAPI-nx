@@ -239,6 +239,13 @@ internal static class TranspilerRunner
 
         try
         {
+            if (Environment.Version.Major != 8)
+            {
+                throw new TranspilerHostException(
+                    "runtime",
+                    $"the offline transpiler host requires the .NET 8 runtime (Lib.Harmony 2.3.3 / MonoMod CecilILGenerator does not support .NET {Environment.Version.Major}+ where System.Reflection.Emit.LocalBuilder is abstract); current runtime {Environment.Version}");
+            }
+
             if (string.IsNullOrWhiteSpace(job.TargetAssembly) || !File.Exists(job.TargetAssembly))
             {
                 throw new TranspilerHostException("job", $"target assembly not found: '{job.TargetAssembly}'");

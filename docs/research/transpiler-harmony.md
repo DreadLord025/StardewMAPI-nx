@@ -22,6 +22,114 @@ Related documents: [`harmony-stub-facade.md`](harmony-stub-facade.md),
 
 ---
 
+## Implementation status (M1/M2 slice landed 2026-12-22, branch `work/transpiler-m1`)
+
+Status: **partial implementation of the design below**: the offline transpiler host worker, the
+Patcher-side client/importer/integration behind an opt-in `--transpilers` flag, and the EH-aware
+injector slice are implemented and tested on the host. Facade transpiler surface (M3), dynamic-Harmony
+site resolution (M4), Analyzer gates / bake wiring / real-mod validation (M5) and the remaining M1
+semantics fixes are **not** implemented yet. Branch `work/transpiler-m1` is based on `14f5e9e`
+(commits `32f449b`, `00a5144`, `896fccb`, `66243df`, plus the docs commit); nothing was pushed or
+merged into `main`.
+
+### What landed
+
+| Area | Files | Notes |
+|---|---|---|
+| Transpiler host worker (net8.0 exe, `PackageReference Lib.Harmony 2.3.3` from the NuGet cache, MIT) | `src/StardewMAPI.Nx.TranspilerHost/{Program,TranspilerProtocol,TranspilerRunner,IlSerializer}.cs` | One process per target method; `TranspilerJobLoadContext` (custom ALC probing explicit dirs, mapping any `0Harmony`/`Lib.Harmony` request — 2.2.2.0, 2.3.3.0, … — to the real 2.3.3 in the default context, keeping TPA/platform assemblies in the default context); target and transpiler resolution by name + friendly parameter type names + metadata-token tie-break; chain invocation mirrors Harmony's `CodeTranspiler.GetResult` (parameters bound by type: `ILGenerator`, `MethodBase`, `IEnumerable<CodeInstruction>`-compatible; `null` return keeps the previous list; result materialized with a 50 000-instruction cap; exceptions carry stage/transpiler); serializer normalizes opcode value, operand kinds (`null`, `int32`, `int64`, `single`, `double`, `string`, `label`, `labels`, `local`, `arg`, `type`, `method`, `field`), labels, `ExceptionBlock` markers and locals; operands carry Cecil-style friendly type names + simple assembly hint, member module/token, parameter list and generic method arguments; dynamic methods (`DynamicMethod`/dynamic assembly/`CodeInstruction.CallClosure` captured closure), open generic operands and unsupported operand types are rejected with a reason. |
+| Patcher host client | `src/StardewMAPI.Nx.Patcher/Patching/TranspilerHostClient.cs` (DTOs + process host) | `PatchApplyOptions.EnableTranspilers` (default **false**), `TranspilerHostPath`, `TranspilerTimeoutSeconds` (default 30). Spawns `dotnet <StardewMAPI.Nx.TranspilerHost.dll> --job … --result …` via `DOTNET_HOST_PATH`/`dotnet`, passes job/result JSON through a temp directory, kills the process tree on timeout, parses the result and returns structured diagnostics. Host path lookup: explicit option → `STARDEWMAPI_NX_TRANSPILER_HOST` → next to the Patcher assembly. Mod transpiler code never runs inside the Patcher process. |
+| Cecil importer + operand resolver | `src/StardewMAPI.Nx.Patcher/Patching/{TranspilerIlImporter,CecilTypeResolver}.cs` | Opcode value → `OpCode`; short branches widened to long forms; operand translation with opcode `OperandType` validation; labels → `Instruction` (undefined/duplicate-owner labels rejected); new locals appended from operand type descriptors (unused index gaps filled with `System.Object`); arg slot 0 maps to `ThisParameter`; `ExceptionBlock` markers → `ExceptionHandler`s (multi-catch clauses share `TryEnd` at the first handler start; finally/fault `TryEnd` = own handler start; filter handler starts at the following `BeginCatchBlock`; empty/inverted ranges, missing catch types, unterminated blocks rejected; clauses ordered innermost-first, then `TryStart`, then source order — matching Roslyn); trailing `nop` anchor when a handler ends on the last instruction; the body is committed and checked with the shared `IlVerifier`, and **any failure restores the snapshot**. `CecilTypeResolver` resolves friendly type names (nested `/`, generic instantiations, arrays/byref/pointer), methods/fields on generic-instance types with signature substitution and generic method instances; module lookup uses known modules + the Patcher resolver (worker assembly hints; CoreLib/facades fall back to scanning known modules). |
+| Shared IL verifier | new `src/StardewMAPI.Nx.CecilIl/` (`IlVerifier.cs` + `IlFormatting.cs` moved out of GamePatcher, `InternalsVisibleTo` GamePatcher/Patcher + tests); `StardewMAPI.Nx.GamePatcher.csproj` references it with a global `<Using>` | No behavior change in GamePatcher; Patcher uses it for transpiler output validation. |
+| Patcher integration | `Patching/{PatchApplier,MethodInjector}.cs`, `Models/PatchApplicationReport.cs`, `Cli/Program.cs` | Opt-in `apply --transpilers` (also `--no-transpilers`, `--transpiler-host <dll>`, `--transpiler-timeout <seconds>`); default behavior unchanged (transpilers stay `unsupported` with the old message + a `--transpilers` hint). With the flag: up-front transpiler signature validation (static, non-generic, `IEnumerable<CodeInstruction>`-compatible return, parameters `IEnumerable<CodeInstruction>`-compatible/`ILGenerator`/`MethodBase`, assembly on disk); per target the sorted transpiler chain runs first in one worker job on the **on-disk** target assembly (Patcher invariant), the result is imported, then prefix/postfix/finalizer injection runs on the rewritten body (EH-aware path automatically when the imported body has handlers). Failure policy: worker error/timeout/import rejection → that target's transpilers are `unsupported` with a reason naming the stage/transpiler, the body is untouched and other kinds on the same target still apply (degraded mode); a later injection throw clears applied transpilers and fails the target context as before. Applied transpiler entries carry `TranspilerRun` diagnostics (host, hostPath, harmonyVersion, runtime, instructionsBefore/After, exceptionHandlers, newLocals, durationMs, steps); `HarmonyPlanBuilder.FromReport` / `--plan-out`/`--full-plan-out` mark applied transpilers `applied`, scan-only plans still mark them `unsupported`. |
+| EH-aware injector (M1 slice) | `MethodInjector.EmitForExceptionHandlers`, `ValidateTargetForInjection`; `PatchApplier.TryFindTargetMethod` no longer rejects EH targets | Targets with existing exception handlers (9.9 % of game methods, 37.5 % of large ones) are now supported for prefix/postfix/finalizer injection: original `ret`s are rewritten **in place** (`stloc result; leave epilogue` without finalizers; `stloc result; postfix…; leave afterTry` with finalizers), postfixes run once at a single method-end epilogue outside all original regions (no finalizers) or inside one outer `try/catch System.Exception` wrapping the whole body including original handlers (finalizers; fresh `nop` as outer `TryStart`; defensive `leave afterTry` when the last original instruction can fall through; outer handler appended after existing handlers = Roslyn innermost-first order); prefix blocks stay at method entry before the first original instruction; branches/switch targets on the old first instruction are redirected to the prefix start only when not inside a protected region (or when `leave`) — prefix blocks keep branching to the original body; bool-prefix skip paths run postfixes exactly once; handlers with `HandlerEnd == null` are anchored at `afterTry`; `ValidateTargetForInjection` rejects only targets with a `ret` inside a finally/fault/filter region when postfix/finalizer return rewriting is needed (0 such methods in the measured game DLL). Non-EH targets keep the previous injectors unchanged. |
+
+### Implementation finding that changes §3.2 (worker runtime)
+
+The design said to re-verify the worker on net11. **Lib.Harmony 2.3.3 cannot run on .NET 9+**: since
+.NET 9 `System.Reflection.Emit.LocalBuilder` is abstract, and MonoMod's `CecilILGenerator.DeclareLocal`
+(used by `PatchProcessor.GetOriginalInstructions` for any method with locals) throws
+`MemberAccessException: Cannot create an instance of System.Reflection.Emit.LocalBuilder because it is
+an abstract class` (verified on .NET 11.0.1). The worker therefore targets **`net8.0`**
+(`RollForward=LatestPatch`, runtime guard rejecting non-8.x runtimes) and is started by the net11
+Patcher as `dotnet StardewMAPI.Nx.TranspilerHost.dll`; the .NET 8 runtime (8.0.31 present on this
+machine) is a builder prerequisite. Assemblies loaded by the worker must be loadable on .NET 8: the
+synthetic fixtures target net8.0, real mods (net472/netstandard2.0) and the game (net472) are
+compatible. `PatchProcessor.CreateILGenerator(m)` + `GetOriginalInstructions(m, generator)` (instead of
+the `out ILGenerator` overload, which returned null in a probe) are used.
+
+### Tests and evidence (host)
+
+New fixtures: `tests/StardewMAPI.Nx.Patcher.Tests/Fixtures/FixtureTargetTranspiler` +
+`FixtureModTranspiler` (net8.0; 16 transpiler patches + 2 prefix/postfix: linear replacement,
+`CodeMatcher` insert, `DefineLabel`+`DeclareLocal`+short branch+new `ret`, chained transpilers
+(priority 600→300 with a `List<CodeInstruction>` parameter), try/finally preservation, `AccessTools`
+helper call, `LoadField` static field operand, generic-instance operand (`List<int>.get_Count`
+`callvirt`→`call`), null return, throwing transpiler + prefix on the same target (degraded mode), bad
+parameter (Patcher validation), malformed block markers, undefined label, `DynamicMethod` captured
+closure operand, env-gated hanging transpiler for the timeout kill test) and `FixtureEhTarget` +
+`FixtureEhMod` (14 patches over try/catch, try/finally with loop, nested try/finally in try/catch,
+returns inside try, two sequential try/finally, filter clause, bool-prefix skip path + postfix,
+finalizer returning a replacement exception, bool prefix + postfix + void swallowing finalizer).
+New tests: `TranspilerImporterTests` (7), `TranspilerTests` (7: default-off unchanged, applied/
+unsupported outcomes + diagnostics, reflection execution of the patched assembly, CLI `--transpilers`
++ plan output, missing host path, option validation, timeout kill), `EhAwareInjectorTests` (3:
+handler structure/order, reflection execution of every EH shape, report round-trip). Existing
+`FixtureMod` tests were updated because `Probe.EhTarget` is now patched (37 applied / 3 skipped /
+6 unsupported instead of 36/3/7).
+
+```text
+dotnet build StardewMAPI-nx.sln -c Debug                 # 0 warnings, 0 errors (~10 s)
+dotnet test tests/StardewMAPI.Nx.Patcher.Tests -c Debug  # 51/51 passed (~24 s)
+dotnet test StardewMAPI-nx.sln -c Debug --no-build       # 14/14 test assemblies green, 1417 passed, 0 failed
+```
+
+(In the full-solution run, 1417 tests passed across Xnb 70, Core 98, Analyzer 47, SwitchAssets 61,
+NativeStubs 70, Packaging 29, ContentReaders 64, ModContent 312, Gui.Core 182, GamePatcher 179,
+Proxies 53, Baking 78, Cli 123 and Patcher 51. On Windows checkouts with `core.autocrlf=true` some
+pre-existing generator tests that assert `\n` in generated source fail because the generator's
+verbatim string literals pick up CRLF; this is a checkout line-ending artifact, not related to this
+change — the worktree used LF sources like main.)
+
+### Not implemented yet (vs design milestones) and limitations
+
+- **M0 remaining**: `[HarmonyBefore]`/`[HarmonyAfter]` are still not scanned and there is no
+  Harmony dependency-graph sorter (order = priority desc, source assembly/type/method, kind); plan
+  export from report / manifest owner mapping / `/`→`+` normalization were already in the branch base.
+- **M1 semantics remaining**: per-class `__state`, `__instance` on static targets → `null`, by-value
+  struct `__instance`, conventional method names, `[HarmonyPatch(string)]` single-string fix,
+  pass-through postfix return, `__args`/`__runOriginal`/`__originalMethod`/`___N`/
+  `[HarmonyArgument]`/`argumentVariations`. EH handler tables of good order are preserved and a new
+  outer finalizer handler is appended; pre-existing out-of-order handler tables are not re-sorted.
+  The EH-aware injector is covered by synthetic fixtures + reflection execution on .NET; Mono AOT
+  acceptance (nested/filter handler tables on device/NeXium) is not yet measured.
+- **M2 remaining**: `stage_bake.sh` / `scripts/README.md` wiring (build or locate
+  `StardewMAPI.Nx.TranspilerHost.dll` + `0Harmony.dll`, pass `--transpilers`, bake the report-derived
+  plan — `--plan-out` already exists); `IlVerifier` is run on transpiler imports but not on the
+  injected EH result in Patcher; no real-game-IL smoke run in this slice (tests use synthetic
+  fixtures); one worker process per target group (no batching/parallelism); PDBs are not rewritten.
+- **M3 (not started)**: the `0Harmony` facade has no `CodeInstruction`/`CodeMatcher`/`Transpilers`/
+  `Code`/`ExceptionBlock` surface and no `0Harmony` 2.3.x→2.2.2.0 reference retarget. A baked
+  transpiler mod still contains its transpiler method body referencing those types, so **link/AOT of
+  transpiler mods fails until M3 lands** even though the transpiler ran at build time.
+- **M4 (not started)**: no static site evaluator for `Harmony.Patch`/`PatchProcessor`/
+  `PatchClassProcessor`/`ReversePatch`, reachability/categories/conditional registration,
+  `[HarmonyTargetMethod(s)]`/`[HarmonyPrepare]`/`[HarmonyArgument]`/`[HarmonyPatchAll]`,
+  `MethodType.Enumerator`/`Async`, or manual `harmony.Patch(..., transpiler:)` routing to the host.
+- **M5 (not started)**: Analyzer gates (`HARMONY_TRANSPILER_UNSUPPORTED`, `DYNAMIC_HARMONY_CALL`,
+  instance-patch message, new transpiler-host warnings), user docs in scripts/README, real-mod
+  validation (no Harmony-using real mod in the repo), AOT/link-budget measurement, hardware run.
+- **Slice limits**: untrusted build-time code runs in a separate worker process with a per-target
+  timeout, output cap and no OS sandbox (same trust as MSBuild tasks; `--transpilers` is opt-in);
+  worker static state is fresh (transpilers depending on initialized game/mod state fail visibly);
+  operand kinds `calli`/`CallSite`, dynamic methods, open generic operands and generic-parameter
+  type operands are rejected; probe directories are the target dirs, mod dirs, Patcher base dir and
+  worker dir (other assemblies fail resolution with a clear diagnostic); the worker needs the .NET 8
+  runtime on the builder; the Patcher pre-validates transpiler signatures, so the worker's own
+  parameter-binding diagnostics only appear for gaps in that validation; `HarmonyPlanBuilder.FromScan`
+  still reports transpilers `unsupported` (scan-only runs cannot claim them applied).
+
+---
+
 ## 0. TL;DR
 
 1. **How the no-JIT runtime applies patches today (verified).** It does not. `EmbeddedEntry.Run`
