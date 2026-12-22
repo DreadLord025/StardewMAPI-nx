@@ -425,6 +425,113 @@ if [[ -z "$jobs" ]]; then
     jobs="$(nproc 2>/dev/null || printf '2')"
 fi
 
+# --- Build info (logged by the launcher at start-up; src/native/build_info.c) ---
+# Component versions are resolved from the staged inputs and the toolchain
+# where possible; anything left empty is passed as "" and the launcher logs
+# "unknown" (direct Makefile builds keep working the same way). Overrides:
+# STARDEWMAPI_NX_MONO_NX_SDK_RELEASE, STARDEWMAPI_NX_MONO_NX_SDK_COMMIT,
+# STARDEWMAPI_NX_DOTNET_COMMIT, STARDEWMAPI_NX_FAUDIO_VERSION.
+BUILD_INFO_MONO_NX_SDK_RELEASE="${STARDEWMAPI_NX_MONO_NX_SDK_RELEASE:-}"
+if [[ -z "$BUILD_INFO_MONO_NX_SDK_RELEASE" ]]; then
+    if [[ "$SDK_CONFIG" == "Release" ]]; then
+        BUILD_INFO_MONO_NX_SDK_RELEASE="$(printf '%s\n' "$STARDEWMAPI_NX_MONO_NX_SDK_URL_DEFAULT" | sed -n 's|.*/releases/download/\([^/]*\)/.*|\1|p')"
+        BUILD_INFO_MONO_NX_SDK_RELEASE="${BUILD_INFO_MONO_NX_SDK_RELEASE:-sdk-release-v9023}"
+    else
+        BUILD_INFO_MONO_NX_SDK_RELEASE="rel-3"
+    fi
+fi
+BUILD_INFO_MONO_NX_SDK_COMMIT="${STARDEWMAPI_NX_MONO_NX_SDK_COMMIT:-}"
+if [[ -z "$BUILD_INFO_MONO_NX_SDK_COMMIT" && "$BUILD_INFO_MONO_NX_SDK_RELEASE" == "sdk-release-v9023" ]]; then
+    # mono-nx foundation-proto @ 1592bdd (docs/research/mono-sdk-release.md)
+    BUILD_INFO_MONO_NX_SDK_COMMIT="1592bdd334b7baf283d5e46831345018a516605b"
+fi
+BUILD_INFO_DOTNET_COMMIT="${STARDEWMAPI_NX_DOTNET_COMMIT:-}"
+if [[ -z "$BUILD_INFO_DOTNET_COMMIT" && "$BUILD_INFO_MONO_NX_SDK_RELEASE" == "sdk-release-v9023" ]]; then
+    # dotnet_runtime libnx-v9.0.23 @ 4ccf7cb0d, tag sdk-release-v9023 (docs/research/mono-sdk-release.md)
+    BUILD_INFO_DOTNET_COMMIT="4ccf7cb0dec725094c2b55ea9300c075a4ec1867"
+fi
+
+# .NET runtime (BCL) version: the CoreLib staged into RomFS, else the SDK's.
+# mono stamps VERSION right after the fixed FULL_VERSION placeholder 42.42.42.42424.
+BUILD_INFO_DOTNET_VERSION=""
+_build_info_corelib=""
+for _f in "$AOT_DIR/romfs/System.Private.CoreLib.dll" \
+          "$SDK_DIR/dotnet_runtime/artifacts/bin/mono/libnx.arm64.$SDK_CONFIG/System.Private.CoreLib.dll" \
+          "$SDK_DIR/dotnet_runtime/artifacts/bin/runtime/net9.0-libnx-$SDK_CONFIG-arm64/System.Private.CoreLib.dll"; do
+    if [[ -f "$_f" ]]; then
+        _build_info_corelib="$_f"
+        break
+    fi
+done
+if [[ -n "$_build_info_corelib" ]] && command -v strings >/dev/null 2>&1; then
+    BUILD_INFO_DOTNET_VERSION="$(strings -a "$_build_info_corelib" 2>/dev/null | awk 'prev == "42.42.42.42424" && !found && /^[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$/ { print; found = 1 } { prev = $0 }' || true)"
+fi
+
+# MonoGame compat DLL (staged RomFS, else patch stage, else the compat build).
+# Its managed assembly version sits next to the "MonoGame.Framework" metadata string.
+BUILD_INFO_MONOGAME_VERSION=""
+BUILD_INFO_MONOGAME_SHA256=""
+_build_info_monogame=""
+for _f in "$AOT_DIR/romfs/MonoGame.Framework.dll" \
+          "$PATCH_DIR/romfs/MonoGame.Framework.dll" \
+          "$PATCH_DIR/game/managed/MonoGame.Framework.dll" \
+          "$NATIVE_DIR/monogame-compat/out/MonoGame.Framework.dll"; do
+    if [[ -f "$_f" ]]; then
+        _build_info_monogame="$_f"
+        break
+    fi
+done
+if [[ -n "$_build_info_monogame" ]]; then
+    BUILD_INFO_MONOGAME_SHA256="$(sha256 "$_build_info_monogame")"
+    if command -v strings >/dev/null 2>&1; then
+        BUILD_INFO_MONOGAME_VERSION="$(strings -a "$_build_info_monogame" 2>/dev/null | awk '
+            /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ && $0 != "42.42.42.42424" && $0 != "42.42.42.42" { cand = $0; next }
+            $0 == "MonoGame.Framework" && cand != "" { print cand; found = 1; exit }
+        ' || true)"
+    fi
+fi
+
+# FAudio: the launcher logs FAudioLinkedVersion() at runtime; this is only
+# the compile-time fallback when the runtime reports 0.
+BUILD_INFO_FAUDIO_VERSION="${STARDEWMAPI_NX_FAUDIO_VERSION:-}"
+
+# turbo-switch-vulkan (NVK/Mesa libvulkan.a): VALIDATION.json next to lib/.
+BUILD_INFO_TURBO_VERSION=""
+BUILD_INFO_TURBO_VARIANT=""
+BUILD_INFO_MESA_VERSION=""
+if [[ -n "${VULKAN_LIB_DIR:-}" ]]; then
+    _build_info_validation="$(dirname "$VULKAN_LIB_DIR")/VALIDATION.json"
+    if [[ ! -f "$_build_info_validation" && -f "$VULKAN_LIB_DIR/VALIDATION.json" ]]; then
+        _build_info_validation="$VULKAN_LIB_DIR/VALIDATION.json"
+    fi
+    if [[ -f "$_build_info_validation" ]]; then
+        BUILD_INFO_TURBO_VERSION="$(sed -n 's/^[[:space:]]*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*$/\1/p' "$_build_info_validation" | head -n 1 || true)"
+        BUILD_INFO_TURBO_VARIANT="$(sed -n 's/^[[:space:]]*"variant"[[:space:]]*:[[:space:]]*"\([^"]*\)".*$/\1/p' "$_build_info_validation" | head -n 1 || true)"
+        BUILD_INFO_MESA_VERSION="$(sed -n 's/^[[:space:]]*"mesa_version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*$/\1/p' "$_build_info_validation" | head -n 1 || true)"
+    fi
+fi
+# Vulkan headers version (VK_HEADER_VERSION_COMPLETE VK_MAKE_API_VERSION(variant, major, minor, VK_HEADER_VERSION)).
+BUILD_INFO_VULKAN_VERSION=""
+if [[ -n "${VULKAN_HEADERS_DIR:-}" && -f "$VULKAN_HEADERS_DIR/include/vulkan/vulkan_core.h" ]]; then
+    _build_info_vk="$VULKAN_HEADERS_DIR/include/vulkan/vulkan_core.h"
+    _vk_line="$(grep -m 1 '^#define VK_HEADER_VERSION_COMPLETE ' "$_build_info_vk" || true)"
+    _vk_major="$(printf '%s\n' "$_vk_line" | sed -n 's/.*VK_MAKE_API_VERSION([^,]*, *\([0-9][0-9]*\), *[0-9][0-9]*,.*/\1/p')"
+    _vk_minor="$(printf '%s\n' "$_vk_line" | sed -n 's/.*VK_MAKE_API_VERSION([^,]*, *[0-9][0-9]*, *\([0-9][0-9]*\),.*/\1/p')"
+    _vk_patch="$(sed -n 's/^#define VK_HEADER_VERSION \([0-9][0-9]*\).*/\1/p' "$_build_info_vk" | head -n 1 || true)"
+    if [[ -n "$_vk_major" && -n "$_vk_minor" && -n "$_vk_patch" ]]; then
+        BUILD_INFO_VULKAN_VERSION="$((10#$_vk_major)).$((10#$_vk_minor)).$((10#$_vk_patch))"
+    fi
+fi
+
+# libnx version from the devkitPro pacman database.
+BUILD_INFO_LIBNX_VERSION=""
+for _f in "${DEVKITPRO:-/opt/devkitpro}"/pacman/var/lib/pacman/local/libnx-*/desc; do
+    if [[ -f "$_f" ]]; then
+        BUILD_INFO_LIBNX_VERSION="$(sed -n '/^%VERSION%$/{n;p;q;}' "$_f" || true)"
+        break
+    fi
+done
+
 make_args=(
     "TARGET=StardewMAPI-nx"
     "APP_TITLE=$TITLE"
@@ -442,6 +549,18 @@ make_args=(
     "NATIVE_OVERLAY_DIR=$NATIVE_OVERLAY_STAGE"
     "OUT_DIR=$OUT_DIR"
     "BUILD_DIR=$BUILD_STAGE"
+    "BUILD_INFO_MONO_NX_SDK_RELEASE=$BUILD_INFO_MONO_NX_SDK_RELEASE"
+    "BUILD_INFO_MONO_NX_SDK_COMMIT=$BUILD_INFO_MONO_NX_SDK_COMMIT"
+    "BUILD_INFO_DOTNET_VERSION=$BUILD_INFO_DOTNET_VERSION"
+    "BUILD_INFO_DOTNET_COMMIT=$BUILD_INFO_DOTNET_COMMIT"
+    "BUILD_INFO_MONOGAME_VERSION=$BUILD_INFO_MONOGAME_VERSION"
+    "BUILD_INFO_MONOGAME_SHA256=$BUILD_INFO_MONOGAME_SHA256"
+    "BUILD_INFO_FAUDIO_VERSION=$BUILD_INFO_FAUDIO_VERSION"
+    "BUILD_INFO_VULKAN_VERSION=$BUILD_INFO_VULKAN_VERSION"
+    "BUILD_INFO_TURBO_VERSION=$BUILD_INFO_TURBO_VERSION"
+    "BUILD_INFO_TURBO_VARIANT=$BUILD_INFO_TURBO_VARIANT"
+    "BUILD_INFO_MESA_VERSION=$BUILD_INFO_MESA_VERSION"
+    "BUILD_INFO_LIBNX_VERSION=$BUILD_INFO_LIBNX_VERSION"
 )
 if [[ -n "$ICON" ]]; then
     make_args+=("ICON=$ICON")
@@ -676,6 +795,19 @@ log "Writing $OUT_DIR/link-manifest.json"
         printf '  "map": null,\n'
     fi
     printf '  "buildLog": "build.log",\n'
+    printf '  "buildInfo": {"monoNxSdkRelease": "%s", "monoNxSdkConfig": "%s", "monoNxSdkCommit": "%s", "dotnetVersion": "%s", "dotnetCommit": "%s", "monogameVersion": "%s", "monogameSha256": "%s", "vulkanHeaders": "%s", "turboSwitchVulkan": "%s", "turboVariant": "%s", "mesaVersion": "%s", "libnxVersion": "%s"},\n' \
+        "$(json_escape "${BUILD_INFO_MONO_NX_SDK_RELEASE:-unknown}")" \
+        "$(json_escape "$SDK_CONFIG")" \
+        "$(json_escape "${BUILD_INFO_MONO_NX_SDK_COMMIT:-unknown}")" \
+        "$(json_escape "${BUILD_INFO_DOTNET_VERSION:-unknown}")" \
+        "$(json_escape "${BUILD_INFO_DOTNET_COMMIT:-unknown}")" \
+        "$(json_escape "${BUILD_INFO_MONOGAME_VERSION:-unknown}")" \
+        "$(json_escape "${BUILD_INFO_MONOGAME_SHA256:-unknown}")" \
+        "$(json_escape "${BUILD_INFO_VULKAN_VERSION:-unknown}")" \
+        "$(json_escape "${BUILD_INFO_TURBO_VERSION:-unknown}")" \
+        "$(json_escape "${BUILD_INFO_TURBO_VARIANT:-unknown}")" \
+        "$(json_escape "${BUILD_INFO_MESA_VERSION:-unknown}")" \
+        "$(json_escape "${BUILD_INFO_LIBNX_VERSION:-unknown}")"
     printf '  "notes": [\n'
     printf '    "Native launcher src/native links the AOT objects, mono-nx static runtime libraries and libnx with aarch64-none-elf-gcc, then packages the staged RomFS with nacptool and elf2nro.",\n'
     printf '    "End-to-end validated with hello.dll (stage_aot -> stage_link -> NRO boot in NeXium 0.1.0) and with the full vanilla Stardew Valley AOT set (patch-stage P/Invoke stubs picked up from <patch>/native-stubs, MonoGame/SDL2/FAudio/Vulkan hooks via the environment; see docs/research/vanilla-nro-bringup-v2.md)."'

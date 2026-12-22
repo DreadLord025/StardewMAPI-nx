@@ -11,6 +11,8 @@ and exits through libnx's applet-exit path.
 src/native/
   Makefile             link/package rules (compile launcher, static link, nacptool + elf2nro)
   main.c               Switch launcher (derived from native/hello/main.c → exelix11/mono-nx)
+  build_info.c/.h      startup build-info log: launcher / SDK / Mono / .NET / MonoGame / SDL2 / FAudio / Vulkan / libnx versions
+  staging_cleanup.c/.h one-shot SD staging dir cleanup (official-save-data/, saves-import/, legacy tmp/)
   switch_saves.c/.h    read-only import of the official Switch save data into the desktop saves folder
   switch_osk.c/.h      system on-screen keyboard bridge: stmapi_show_keyboard() over libnx swkbdShow
                        (direct P/Invoke target of the switch-osk GamePatcher pass; see "System keyboard helper" below)
@@ -27,20 +29,26 @@ src/native/
 
 ## What the launcher does
 
-1. Creates the SD-card directories under the single runtime folder
-   `sdmc:/switch/StardewMAPI-nx`: `logs`, `logs/launcher`, `tmp`, `Content`,
-   `official-save-data`, `saves-import` and the managed home tree (`home`,
-   `.local/share`, `.config`, `.cache`); `mkdir` EEXIST is ignored.
+1. Creates the persistent SD-card directories under the single runtime folder
+   `sdmc:/switch/StardewMAPI-nx`: `logs`, `logs/launcher`, `Content` and the
+   managed home tree (`home`, `.local/share`, `.config`, `.cache`); `mkdir`
+   EEXIST is ignored. The one-shot staging folders (`official-save-data`,
+   `saves-import`, `tmp`) are NOT created here: `official-save-data` is created
+   lazily only when a console save is mirrored, `saves-import` is an optional
+   user drop folder that is never created, and `tmp` is no longer used at all.
 2. Sets the managed environment (overwrite = 1):
    `HOME=/switch/StardewMAPI-nx/home`,
    `XDG_DATA_HOME=/switch/StardewMAPI-nx/home/.local/share`,
    `XDG_CONFIG_HOME=/switch/StardewMAPI-nx/home/.config`,
    `XDG_CACHE_HOME=/switch/StardewMAPI-nx/home/.cache`,
-   `TMPDIR=/switch/StardewMAPI-nx/tmp`.
+   `TMPDIR=/switch/StardewMAPI-nx/home/.cache` (the old `.../tmp` folder is
+   unused; a legacy one is removed by the staging cleanup).
 3. `romfsInit()`, `chdir("romfs:/")` (Mono rejects `:` in paths),
    `application_initialize("romfs:/aot_config.ini")`: INI config, libnx/mono
    heap split logging, stdio redirection (file/svc/UDP), ICU data from
    `romfs:/icudt77l.dat`, `mono_set_dirs(assembly_dir, config_dir)`.
+   Immediately afterwards `build_info_log()` writes the `stardewmapi-nx: build
+   info:` component-version lines (see "Startup build info" below).
 4. `mono_set_assemblies_path("romfs:/")` so the trimmed DLLs stay resolvable
    after the cwd moves to the SD card.
 5. Registers every AOT module from `mono_aot_modules.h`
@@ -74,20 +82,62 @@ Every runtime file lives under one SD folder, `sdmc:/switch/StardewMAPI-nx/`
 | --- | --- |
 | `sdmc:/switch/StardewMAPI-nx/logs/launcher/launcher-<YYYYMMDD-HHMMSS>.log` | launcher/SMAPI stdout+stderr (`file_io_redirect` in `aot_config.ini`), a new dated file per run (same-second relaunch: `…-2.log`, `…-3.log`, …) |
 | `sdmc:/switch/StardewMAPI-nx/logs` | SMAPI's log directory (`SMAPI-latest.txt`, `SMAPI-crash.txt`); SMAPI `PurgeNormalLogs()` only enumerates top-level files here, so the open per-run launcher log lives in `logs/launcher/` and is never stat'ed/purged |
-| `sdmc:/switch/StardewMAPI-nx/tmp` | `TMPDIR` |
 | `sdmc:/switch/StardewMAPI-nx/Content/ContentHashes.json` | NSP manifest mirror (Content itself stays in `romfs:/Content`) |
 | `sdmc:/switch/StardewMAPI-nx/Mods` | baked/user mod data (mirrored from `romfs:/Mods` on NSP builds) |
 | `sdmc:/switch/StardewMAPI-nx/smapi-internal` | SMAPI internal files (mirrored from `romfs:/smapi-internal` on NSP builds) |
-| `sdmc:/switch/StardewMAPI-nx/official-save-data` | raw read-only mirror of the console save data (`switch_saves.c`) |
-| `sdmc:/switch/StardewMAPI-nx/saves-import` | optional manual save folders to import (`switch_saves.c`) |
+| `sdmc:/switch/StardewMAPI-nx/official-save-data` | **one-shot**: raw read-only mirror of the console save data, created only when a console save is mirrored and removed after the import pass (`switch_saves.c` + `staging_cleanup.c`) |
+| `sdmc:/switch/StardewMAPI-nx/saves-import` | **one-shot**: optional manual save folders to import (never created by the launcher; removed after a successful pass, kept only when an import failed or it contains files not recognized as a save) |
 | `sdmc:/switch/StardewMAPI-nx/home/.config/StardewValley/Saves` | imported/game saves (`XDG_CONFIG_HOME`, `SwitchHostPaths.SavesPath`) |
 | `sdmc:/switch/StardewMAPI-nx/home/.local/share/StardewValley` | `ErrorLogs` and SMAPI data (`XDG_DATA_HOME`, `SwitchHostPaths.DataPath`) |
-| `sdmc:/switch/StardewMAPI-nx/home/.cache` | `XDG_CACHE_HOME` |
+| `sdmc:/switch/StardewMAPI-nx/home/.cache` | `XDG_CACHE_HOME` and `TMPDIR` |
 
 Nothing is read from or written under `sdmc:/stardew/` any more. There is no
 legacy-data migration: the official console save data is imported read-only
 from the Switch NAND at every boot by `switch_saves.c` into the new `Saves`
-path above.
+path above. After that import pass `staging_cleanup()` removes
+`official-save-data/` (even when the save was already present in `Saves/`),
+removes `saves-import/` once everything in it was imported or already present,
+and removes a legacy `tmp/` directory left by older builds. Persistent folders
+(`home/`, `Mods/`, `logs/`, `smapi-internal/`, `Content/`) are never touched.
+If an import from `saves-import/` fails (or it holds files not recognized as a
+save), that folder is kept intact so the user can fix/remove it and reboot.
+
+### Startup build info
+
+`build_info_log()` runs right after `application_initialize()` and writes the
+component versions the build was made from into the per-run launcher log; any
+value not supplied by the build is printed as `unknown`:
+
+```text
+stardewmapi-nx: build info: launcher StardewMAPI-nx 0.1.0
+stardewmapi-nx: build info: mono-nx SDK sdk-release-v9023 (Release, commit 1592bdd334b7baf283d5e46831345018a516605b)
+stardewmapi-nx: build info: Mono runtime 9.0.23.0 (42.42.42.42424) (dotnet_runtime commit 4ccf7cb0dec725094c2b55ea9300c075a4ec1867)
+stardewmapi-nx: build info: .NET runtime 9.0.23 (System.Private.CoreLib.dll, dotnet_runtime commit 4ccf7cb0dec725094c2b55ea9300c075a4ec1867)
+stardewmapi-nx: build info: MonoGame compat 3.8.3.1 (sha256 6e0e4c1b…)
+stardewmapi-nx: build info: SDL2 2.28.5
+stardewmapi-nx: build info: FAudio 25.9.0
+stardewmapi-nx: build info: turbo-switch-vulkan 2.0 (Turbo v10 (non-diag), Mesa 26.2.3), Vulkan headers 1.3.296
+stardewmapi-nx: build info: libnx 4.12.0-1
+```
+
+- `scripts/stage_link.sh` resolves these from the staged inputs/toolchain and
+  passes `BUILD_INFO_*` values to `src/native/Makefile`: CoreLib version and
+  SDK release/commit, dotnet_runtime commit (both known SDK release mappings in
+  `docs/research/mono-sdk-release.md`), MonoGame compat DLL assembly version +
+  SHA-256, turbo-switch-vulkan `VALIDATION.json` (version/variant/Mesa) and
+  Vulkan header version, devkitPro pacman libnx version. Overrides:
+  `STARDEWMAPI_NX_MONO_NX_SDK_RELEASE`, `STARDEWMAPI_NX_MONO_NX_SDK_COMMIT`,
+  `STARDEWMAPI_NX_DOTNET_COMMIT`, `STARDEWMAPI_NX_FAUDIO_VERSION`.
+- The Makefile derives `SDL2` from `$(PORTLIBS)/include/SDL2/SDL_version.h`
+  and `APP_VERSION` from `APP_VERSION`. Mono runtime version comes from
+  `mono_get_runtime_build_info()` and FAudio from `FAudioLinkedVersion()` at
+  runtime (the compile-time `BUILD_INFO_FAUDIO_VERSION` is a fallback).
+- A direct `make` without `BUILD_INFO_*` args (fixture builds) compiles the
+  same code and logs `unknown` for the missing values.
+- `link-manifest.json` records the resolved values under `buildInfo`.
+- ICU/CLDR (logged by `io_init_libicu()`) and SMAPI's version (logged by
+  SMAPI) are separate existing lines. Host check:
+  `bash tests/native/launcher_buildinfo_cleanup_check.sh`.
 
 ### Per-run dated launcher logs (`logs/launcher/`)
 
