@@ -4,7 +4,7 @@
 # STATUS: implemented (v2). The patch stage runs three offline .NET CLIs over
 # the prepared game:
 #
-#   1. StardewMAPI.Nx.GamePatcher.Cli (offline game IL patcher, 11 default passes):
+#   1. StardewMAPI.Nx.GamePatcher.Cli (offline game IL patcher, 12 default passes):
 #        apply --game-dir <prepare>/game/managed \
 #              --output-dir <patch>/gamepatcher-output \
 #              --json <patch>/game-patch-report.json
