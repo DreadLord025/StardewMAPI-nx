@@ -660,3 +660,11 @@ FPS win from the swapchain size alone.
   only the Vulkan swapchain images are 1280x720 (verified working on NeXium with IGBP 1280x720
   buffers and, in v1, already accepted by hardware for Fullscreen+HD). Hardware visual check is
   still pending.
+
+### 9.9 v3 follow-up (2026-12-22)
+
+Docked/handheld automatic output selection (docked -> 1920x1080, handheld -> 1280x720, explicit
+Full HD request preserved), runtime dock/undock polling + swapchain recreate, and the
+`ClientBounds`/`OUT_OF_DATE` fixes are in `docs/research/docked-display.md` (branch
+`work/docked-display`). Section 9.4's matrix remains valid for the v2 libs/DLL; v3 changes the
+docked default output from 720p to 1080p and adds `mg-display: compat ...` diagnostics.
