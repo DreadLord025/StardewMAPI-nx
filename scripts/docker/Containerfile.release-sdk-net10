@@ -1,0 +1,72 @@
+# syntax=docker/dockerfile:1
+#
+# StardewMAPI-nx toolchain image with the .NET 10 LTS Release mono-nx SDK (opt-in;
+# the default toolchain remains stardewmapi-nx-toolchain:20260219-rel3-sdk-v9023).
+#
+# Derives from the base toolchain image (scripts/docker/Containerfile.toolchain,
+# tag stardewmapi-nx-toolchain:20260219-rel3: devkitA64 20260219 + .NET SDK
+# 11.0.101/9.0.102 + hacbrewpack) and replaces /opt/mono-nx-sdk with the .NET 10
+# LTS Release SDK (DreadLord025/mono-nx release sdk-release-net10, tar.gz, prefix
+# sdk/):
+#   - dotnet/runtime v10.0.16 + libnx-net10 (DreadLord025/dotnet_runtime
+#     libnx-net10 @ 3d5179750, tag sdk-release-net10)
+#   - runtime/net10.0-libnx-Release-arm64 (171 framework DLLs),
+#     Mono.Linker/Release/net10.0/illink.dll (runs on the base image's .NET 11
+#     runtime), mono/libnx.arm64.Release (CoreLib + headers),
+#     native/net10.0-libnx-Release-arm64 (+ separate brotli/zlib archives),
+#     LLVM 19.1 mono-aot-cross + opt + llc + libc++ in linux.x64.Release.
+# The published net10 tarball does not contain the two shared CoreLib ILLink XMLs
+# (src/libraries/System.Private.CoreLib/src/ILLink/*.Shared.xml); the build
+# wrapper stages the vendored dotnet/runtime v10.0.16 copies from
+# scripts/aot-trim/dotnet10-illink/ and they are installed at the SDK paths
+# scripts/stage_aot.sh expects.
+#
+# Build (recommended wrapper picks a local tarball or downloads sdk-release-net10):
+#   bash scripts/docker/build_release_sdk_image.sh --release net10 [--sdk-zip PATH]
+# Manual build (build context = this scripts/docker directory containing
+# aot-trim/dotnet10-illink/ and the tarball named below):
+#   docker build --platform linux/amd64 \
+#     -f scripts/docker/Containerfile.release-sdk-net10 \
+#     -t stardewmapi-nx-toolchain:20260219-rel3-sdk-net10 scripts/docker
+#
+# Run a stage (repo read-only at /repo, workdir at /workdir):
+#   docker run --rm --platform linux/amd64 \
+#     -v "$PWD:/repo:ro" -v "$WORKDIR:/workdir" -e STARDEWMAPI_NX_WORKDIR=/workdir \
+#     stardewmapi-nx-toolchain:20260219-rel3-sdk-net10 \
+#     /bin/bash /repo/scripts/stage_aot.sh --workdir /workdir
+# See docs/research/dotnet10-status.md and docs/research/mono-dotnet10-port.md.
+
+ARG BASE_IMAGE=stardewmapi-nx-toolchain:20260219-rel3
+FROM ${BASE_IMAGE}
+
+ARG MONO_NX_SDK_SHA256=b38c0abfaf1c79211c74188ccee32bc3ba4596a8c949c25c44c10c1257f24830
+COPY mono-nx-sdk-net10-linux-x64-release.tar.gz /tmp/mono-nx-sdk-net10-release.tar.gz
+COPY aot-trim/dotnet10-illink/ /tmp/dotnet10-illink/
+
+RUN set -eux; \
+    echo "${MONO_NX_SDK_SHA256}  /tmp/mono-nx-sdk-net10-release.tar.gz" | sha256sum -c -; \
+    rm -rf "${MONO_NX_SDK}"; mkdir -p "${MONO_NX_SDK}"; \
+    tar -xzf /tmp/mono-nx-sdk-net10-release.tar.gz --strip-components=1 -C "${MONO_NX_SDK}"; \
+    mkdir -p "${MONO_NX_SDK}/dotnet_runtime/src/libraries/System.Private.CoreLib/src/ILLink"; \
+    cp /tmp/dotnet10-illink/ILLink.Descriptors.Shared.xml /tmp/dotnet10-illink/ILLink.LinkAttributes.Shared.xml \
+       "${MONO_NX_SDK}/dotnet_runtime/src/libraries/System.Private.CoreLib/src/ILLink/"; \
+    AOT_DIR="${MONO_NX_SDK}/dotnet_runtime/artifacts/bin/mono/linux.x64.Release/cross/linux-x64/libnx-arm64"; \
+    chmod +x "${AOT_DIR}/mono-aot-cross" "${AOT_DIR}/opt" "${AOT_DIR}/llc"; \
+    test -x "${AOT_DIR}/mono-aot-cross"; \
+    test -x "${AOT_DIR}/opt"; test -x "${AOT_DIR}/llc"; \
+    test -f "${AOT_DIR}/libc++.so.1"; test -f "${AOT_DIR}/libc++abi.so.1"; \
+    test -f "${MONO_NX_SDK}/dotnet_runtime/artifacts/bin/Mono.Linker/Release/net10.0/illink.dll"; \
+    test -f "${MONO_NX_SDK}/dotnet_runtime/src/mono/System.Private.CoreLib/src/ILLink/ILLink.Descriptors.xml"; \
+    test -f "${MONO_NX_SDK}/dotnet_runtime/src/libraries/System.Private.CoreLib/src/ILLink/ILLink.Descriptors.Shared.xml"; \
+    test -f "${MONO_NX_SDK}/dotnet_runtime/src/libraries/System.Private.CoreLib/src/ILLink/ILLink.LinkAttributes.Shared.xml"; \
+    test -f "${MONO_NX_SDK}/dotnet_runtime/artifacts/bin/mono/libnx.arm64.Release/System.Private.CoreLib.dll"; \
+    test -f "${MONO_NX_SDK}/dotnet_runtime/artifacts/bin/runtime/net10.0-libnx-Release-arm64/System.Collections.dll"; \
+    test -f "${MONO_NX_SDK}/dotnet_runtime/artifacts/bin/native/net10.0-libnx-Release-arm64/libbrotlienc.a"; \
+    test -f "${MONO_NX_SDK}/dotnet_runtime/artifacts/obj/mono/libnx.arm64.Release/out/lib/libmonosgen-2.0.a"; \
+    rm -rf /tmp/mono-nx-sdk-net10-release.tar.gz /tmp/dotnet10-illink
+
+ENV STARDEWMAPI_NX_TOOLCHAIN_IMAGE=stardewmapi-nx-toolchain:20260219-rel3-sdk-net10
+LABEL org.opencontainers.image.title="StardewMAPI-nx toolchain (.NET 10 LTS Release mono-nx SDK, opt-in)" \
+      org.opencontainers.image.description="devkitA64 20260219 + .NET SDK 11.0.101/.NET 9.0.102 + .NET 10 LTS mono-nx SDK v10.0.16 (libnx-net10, LLVM 19 AOT, Release BCL/runtime) for StardewMAPI-nx AOT and NRO linking" \
+      org.opencontainers.image.version="20260219-rel3-sdk-net10" \
+      org.opencontainers.image.base.name="stardewmapi-nx-toolchain:20260219-rel3"

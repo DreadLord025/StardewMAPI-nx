@@ -19,11 +19,17 @@
 # Usage:
 #   scripts/docker/build_release_sdk_image.sh [options]
 # Options:
-#   --sdk-zip PATH        Local mono-nx-sdk-linux-x64-release.zip
+#   --release NAME        SDK release to install: v9023 (default, .NET 9.0.23 Release SDK)
+#                         or net10 (.NET 10 LTS v10.0.16 Release SDK, tar.gz;
+#                         builds stardewmapi-nx-toolchain:20260219-rel3-sdk-net10)
+#   --sdk-zip PATH        Local mono-nx SDK archive (v9023 zip or net10 tar.gz;
+#                         for --release net10 the file name may be anything)
 #   --sdk-url URL         Download URL when no local zip is found
 #   --sha256 HEX          Expected zip SHA-256 (default: pinned Release SDK hash)
 #   --image TAG           Target image tag (default: $STARDEWMAPI_NX_TOOLCHAIN_IMAGE
-#                         or ST.*_TOOLCHAIN_IMAGE_DEFAULT = :20260219-rel3-sdk-v9023)
+#                         or, for --release v9023, ST.*_TOOLCHAIN_IMAGE_DEFAULT =
+#                         :20260219-rel3-sdk-v9023; for --release net10
+#                         ST.*_TOOLCHAIN_NET10_IMAGE_DEFAULT = :20260219-rel3-sdk-net10)
 #   --base-image TAG      Base image tag (default: ST.*_TOOLCHAIN_BASE_IMAGE_DEFAULT)
 #   --download-dir DIR    Where a downloaded / staged zip is kept
 #                         (default: $XDG_CACHE_HOME/stardewmapi-nx/downloads)
@@ -44,7 +50,7 @@ STARDEWMAPI_NX_LOG_TAG="build_release_sdk_image"
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/common.sh"
 
 usage() {
-    sed -n '2,38p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,44p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 SDK_ZIP_ARG=""
@@ -53,12 +59,15 @@ SDK_SHA256=""
 IMAGE=""
 BASE_IMAGE=""
 DOWNLOAD_DIR=""
+SDK_RELEASE="v9023"
 FORCE=0
 DRY_RUN=0
 BUILD_BASE=1
 
 while (( $# > 0 )); do
     case "$1" in
+        --release) SDK_RELEASE="${2:?--release needs a name}"; shift 2 ;;
+        --release=*) SDK_RELEASE="${1#*=}"; shift ;;
         --sdk-zip) SDK_ZIP_ARG="${2:?--sdk-zip needs a path}"; shift 2 ;;
         --sdk-zip=*) SDK_ZIP_ARG="${1#*=}"; shift ;;
         --sdk-url) SDK_URL="${2:?--sdk-url needs a URL}"; shift 2 ;;
@@ -84,13 +93,31 @@ if ! command -v "$DOCKER_BIN" >/dev/null 2>&1; then
     die "'$DOCKER_BIN' not found; Docker (or Podman with DOCKER=podman) is required to build the toolchain image"
 fi
 
-IMAGE="${IMAGE:-${STARDEWMAPI_NX_TOOLCHAIN_IMAGE:-$STARDEWMAPI_NX_TOOLCHAIN_IMAGE_DEFAULT}}"
+IMAGE="${IMAGE:-${STARDEWMAPI_NX_TOOLCHAIN_IMAGE:-}}"
 BASE_IMAGE="${BASE_IMAGE:-${STARDEWMAPI_NX_TOOLCHAIN_BASE_IMAGE:-$STARDEWMAPI_NX_TOOLCHAIN_BASE_IMAGE_DEFAULT}}"
-SDK_URL="${SDK_URL:-${STARDEWMAPI_NX_MONO_NX_SDK_URL:-$STARDEWMAPI_NX_MONO_NX_SDK_URL_DEFAULT}}"
-SDK_SHA256="${SDK_SHA256:-${STARDEWMAPI_NX_MONO_NX_SDK_SHA256:-$STARDEWMAPI_NX_MONO_NX_SDK_SHA256_DEFAULT}}"
-SDK_ZIP_NAME="$STARDEWMAPI_NX_MONO_NX_SDK_ZIP_DEFAULT"
+case "$SDK_RELEASE" in
+    v9023|net9)
+        SDK_RELEASE="v9023"
+        SDK_URL="${SDK_URL:-${STARDEWMAPI_NX_MONO_NX_SDK_URL:-$STARDEWMAPI_NX_MONO_NX_SDK_URL_DEFAULT}}"
+        SDK_SHA256="${SDK_SHA256:-${STARDEWMAPI_NX_MONO_NX_SDK_SHA256:-$STARDEWMAPI_NX_MONO_NX_SDK_SHA256_DEFAULT}}"
+        SDK_ZIP_NAME="$STARDEWMAPI_NX_MONO_NX_SDK_ZIP_DEFAULT"
+        IMAGE="${IMAGE:-$STARDEWMAPI_NX_TOOLCHAIN_IMAGE_DEFAULT}"
+        DOCKERFILE="$STARDEWMAPI_NX_REPO_ROOT/scripts/docker/Containerfile.release-sdk"
+        VERIFY_ILLINK_TFM="net9.0"
+        ;;
+    net10)
+        SDK_URL="${SDK_URL:-${STARDEWMAPI_NX_MONO_NX_SDK_URL:-$STARDEWMAPI_NX_MONO_NX_SDK_NET10_URL_DEFAULT}}"
+        SDK_SHA256="${SDK_SHA256:-${STARDEWMAPI_NX_MONO_NX_SDK_SHA256:-$STARDEWMAPI_NX_MONO_NX_SDK_NET10_SHA256_DEFAULT}}"
+        SDK_ZIP_NAME="$STARDEWMAPI_NX_MONO_NX_SDK_NET10_ARCHIVE_DEFAULT"
+        IMAGE="${IMAGE:-$STARDEWMAPI_NX_TOOLCHAIN_NET10_IMAGE_DEFAULT}"
+        DOCKERFILE="$STARDEWMAPI_NX_REPO_ROOT/scripts/docker/Containerfile.release-sdk-net10"
+        VERIFY_ILLINK_TFM="net10.0"
+        ;;
+    *)
+        die "unknown --release '$SDK_RELEASE' (expected v9023 or net10)"
+        ;;
+esac
 DOWNLOAD_DIR="${DOWNLOAD_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/stardewmapi-nx/downloads}"
-DOCKERFILE="$STARDEWMAPI_NX_REPO_ROOT/scripts/docker/Containerfile.release-sdk"
 BASE_DOCKERFILE="$STARDEWMAPI_NX_REPO_ROOT/scripts/docker/Containerfile.toolchain"
 
 # Docker Desktop on Windows needs forward-slash host paths for -v/-f/context.
@@ -174,8 +201,10 @@ if (( ! FORCE )) && "$DOCKER_BIN" image inspect "$IMAGE" >/dev/null 2>&1; then
     exit 0
 fi
 
-# Build context: directory containing the zip under the file name the
-# Containerfile COPYs. Stage a copy when the source file has another name.
+# Build context: directory containing the archive under the name the
+# Containerfile COPYs. Stage a copy when the source file has another name, and
+# always for net10 (Containerfile.release-sdk-net10 also needs the vendored
+# shared ILLink XMLs under aot-trim/dotnet10-illink/).
 context_dir=""
 cleanup_context() {
     if [[ -n "$context_dir" && -d "$context_dir" ]]; then
@@ -183,16 +212,24 @@ cleanup_context() {
     fi
 }
 trap cleanup_context EXIT
-if [[ -n "$SDK_ZIP" && "$(basename "$SDK_ZIP")" == "$SDK_ZIP_NAME" ]]; then
-    context_dir="$(dirname "$SDK_ZIP")"
-else
+need_stage=1
+if [[ "$SDK_RELEASE" == "v9023" && -n "$SDK_ZIP" && "$(basename "$SDK_ZIP")" == "$SDK_ZIP_NAME" ]]; then
+    need_stage=0
+fi
+if (( need_stage )); then
     if (( DRY_RUN )); then
         log "dry-run: would stage $SDK_ZIP as $SDK_ZIP_NAME in a temporary build context"
         context_dir="<tmp>"
     elif [[ -n "$SDK_ZIP" ]]; then
         context_dir="$(mktemp -d "${TMPDIR:-/tmp}/mono-nx-sdk-ctx.XXXXXX")"
         cp -f "$SDK_ZIP" "$context_dir/$SDK_ZIP_NAME"
+        if [[ "$SDK_RELEASE" == "net10" ]]; then
+            mkdir -p "$context_dir/aot-trim"
+            cp -R "$STARDEWMAPI_NX_REPO_ROOT/scripts/aot-trim/dotnet10-illink" "$context_dir/aot-trim/dotnet10-illink"
+        fi
     fi
+else
+    context_dir="$(dirname "$SDK_ZIP")"
 fi
 
 build_cmd=(
@@ -207,22 +244,22 @@ if (( DRY_RUN )); then
     log "dry-run: ${build_cmd[*]}"
     exit 0
 fi
-[[ -n "$SDK_ZIP" ]] || die "no SDK zip resolved (pass --sdk-zip PATH)"
+[[ -n "$SDK_ZIP" ]] || die "no SDK archive resolved (pass --sdk-zip PATH)"
 
-log "Building $IMAGE from $BASE_IMAGE + Release mono-nx SDK"
+log "Building $IMAGE from $BASE_IMAGE + Release mono-nx SDK ($SDK_RELEASE)"
 "${build_cmd[@]}"
 
 image_id="$("$DOCKER_BIN" image inspect --format '{{.Id}}' "$IMAGE")"
 log "Built $IMAGE ($image_id)"
 # MSYS_NO_PATHCONV keeps Git Bash on Windows from rewriting /bin/bash and /opt/... paths.
-MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' "$DOCKER_BIN" run --rm --platform linux/amd64 --entrypoint /bin/bash "$IMAGE" -c '
+MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' "$DOCKER_BIN" run --rm --platform linux/amd64 --entrypoint /bin/bash -e "ILLINK_TFM=$VERIFY_ILLINK_TFM" "$IMAGE" -c '
 set -e
 SDK=${MONO_NX_SDK:-/opt/mono-nx-sdk}
 AOT="$SDK/dotnet_runtime/artifacts/bin/mono/linux.x64.Release/cross/linux-x64/libnx-arm64"
 test -x "$AOT/mono-aot-cross" && test -x "$AOT/opt" && test -x "$AOT/llc"
 LD_LIBRARY_PATH="$AOT" "$AOT/mono-aot-cross" --version | grep -E "Mono JIT compiler version|LLVM:"
-test -f "$SDK/dotnet_runtime/artifacts/bin/Mono.Linker/Release/net9.0/illink.dll"
+test -f "$SDK/dotnet_runtime/artifacts/bin/Mono.Linker/Release/${ILLINK_TFM}/illink.dll"
 test -f "$SDK/dotnet_runtime/artifacts/obj/mono/libnx.arm64.Release/out/lib/libmonosgen-2.0.a"
-echo "Release SDK layout OK: $SDK"
+echo "Release SDK layout OK: $SDK ($ILLINK_TFM)"
 ' || die "image verification failed for $IMAGE"
 log "done: use ${IMAGE} (or simply rerun stage scripts, it is the default)"
