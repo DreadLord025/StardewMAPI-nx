@@ -26,21 +26,20 @@ StardewMAPI-nx собирает самодостаточное homebrew-прил
 ### Работает / реализовано
 
 - **Хостовый конвейер и инструменты:** CLI `stardewmapi-nx` (`prepare → patch → bake → aot → link → package`, опциональная стадия `nsp`), WPF GUI (`StardewMAPI.nx.Builder`) с проверками preflight и живым логом с цветовой раскраской по статусу.
-- **NSP только с SMAPI:** встроенные `Content`, `Mods` и `smapi-internal` в RomFS, официальная иконка Switch, исправления content-root и devoptab `TitleContainer`; SMAPI 4.5.2 no-JIT, запечённые API-прокси, офлайн-план Harmony, managed PNG-декодер контента модов.
+- **NSP только с SMAPI:** встроенные `Content`, `Mods` и `smapi-internal` в RomFS, официальная иконка Switch, исправления content-root и devoptab `TitleContainer`; SMAPI 4.5.2 no-JIT, запечённые API-прокси, офлайн-план Harmony, managed PNG-декодер контента модов; пропагация ассетов при выходе в меню пропускается, если ни один мод не менял ассет.
 - **Моды на железе:** `NPCMapLocations 3.5.2` загружается, а его маркеры карты и PNG-декодирование работают на реальной Switch.
 - **Среда выполнения:** звук (XACT/FAudio), дисплей Design C (вывод по умолчанию 720p, Full HD выбирается), вибрация (SDL2 HID), логи лаунчера с датой для каждого запуска в `logs/launcher/`.
-- **Сохранения:** исправления загрузки/записи и импорт официальных сохранений NAND только для чтения с распаковкой zlib; кэши метаданных BCL для производительности сохранения/загрузки (на железе: первая загрузка ~34 s → перезагрузка ~27 s, сохранение ~6.5 s; всё ещё улучшаем); совместимость с официальными сохранениями Switch; опциональный zlib-writer сохранений (`--zlib-saves`).
-- **Опции AOT/сборки:** опциональный LLVM AOT (`--llvm`) и дедупликация Mono AOT + `nodebug` (проверено на фикстуре); совместимое исправление `Texture2D.CopyFromTexture` для SMAPI; writer счётчика FPS через `NxFpsSharedBlock` SaltyNX влит (проверка на железе ожидается).
-- **Опубликованы форки-основы:** `DreadLord025/mono-nx` и `DreadLord025/dotnet_runtime` (см. [Форки и благодарности](#forks)).
+- **Сохранения:** генерируемый типизированный JSON-формат внутренних сохранений (`--json-saves`, `SJ01` + zlib; старые XML/zlib-сохранения по-прежнему загружаются, `SaveGameInfo` остаётся XML) и импорт официальных сохранений NAND только для чтения; проверено на железе Switch V2: первая загрузка 15 с / повторная 10.5 с, сохранение ~0.7 с (LLVM + dedup сборка, Release SDK); исправления кэша отображаемого имени питомца/персонажей и JSON-ридера; опциональный устаревший zlib-writer (`--zlib-saves`).
+- **Опции AOT/сборки:** тулчейн по умолчанию — mono-nx Release SDK v9.0.23 (`sdk-release-v9023`) со встроенным LLVM 19.1; полная сборка игры с LLVM AOT (`--llvm`) + дедупликацией Mono AOT (`--aot-dedup`) проверена на Switch V2 (AOT `.text` −41 %, NRO 144.7 МБ против 202.1 МБ, запас CALL26 62.5 МиБ; 60 FPS в растительности фермы с `NPCMapLocations`, наблюдаемый диапазон 38.9–67.9); фикс совместимости `Texture2D.CopyFromTexture`; счётчик FPS через SaltyNX `NxFpsSharedBlock` проверен с HorizonOC Status Monitor.
+- **Опубликованы форки-основы:** `DreadLord025/mono-nx` (`master`, релизы `sdk-release-v9023` и `sdk-release-net10`) и `DreadLord025/dotnet_runtime` (`libnx`, `libnx-v9.0.23`, `libnx-net10`); см. [Форки и благодарности](#forks).
 - **Цикл тестирования:** NeXium 0.1.0 под Windows для быстрых загрузок NRO и проверки на железе Switch V2 (Mariko, HOS 23.6.0, UltraNX 3.1 R4).
 
 ### В работе / запланировано
 
-- **Генерируемый типизированный JSON-формат внутренних сохранений** для более быстрых сохранения/загрузки (импорт официального XML и существующие XML/zlib-сохранения остаются читаемыми); стадия проектирования/прототипа.
-- **Проверка счётчика FPS на железе** (HorizonOC Status Monitor); **проверка LLVM + дедупликации на полной игре**.
-- **Фундамент рантайма:** Release-сборка mono-nx SDK + обслуживание .NET 9.0.23, затем порт на .NET 10 LTS (см. `DreadLord025/dotnet_runtime` `FORK_NOTES.md`).
-- **Моды:** больше тестов модов на устройстве, большие наборы модов, транспайлеры и динамический Harmony.
-- **Полировка:** полировка GUI, системная экранная клавиатура (OSK), масштабирование в доке/VI, финальные пересборки NSP/модов, релиз. Пункты, ещё не проверенные на железе, помечены как таковые выше.
+- **Оптимизация загрузки и CPU:** сокращение аллокаций в JSON-ридере уже влито; добавлены подфазовые метки `save-timing` для `load.newgame`/`load.locations`; исследуются многопоточность и оптимизация горячих путей кадра.
+- **Фундамент:** .NET 10 LTS (`sdk-release-net10` / `libnx-net10`) проверен только на hello и ждёт полной сборки игры/SMAPI и проверки на железе; Release SDK v9.0.23 — тулчейн по умолчанию.
+- **Моды:** большие наборы модов (40–100 код-модов), транспайлеры и динамический Harmony.
+- **Полировка:** полировка GUI, системная экранная клавиатура (OSK), масштабирование в доке/VI, финальные пересборки NSP/модов, релиз.
 
 ---
 
@@ -53,7 +52,7 @@ StardewMAPI-nx собирает самодостаточное homebrew-прил
 3. **Стек рантайма:** mono-nx Mono AOT (без интерпретатора), MonoGame DesktopVK + Mesa NVK (Vulkan), SDL2 + FAudio и нативный лаунчер libnx. Managed PNG-контент модов декодируется `StardewMAPI.Nx.ModContent` вместо SkiaSharp.
 4. **RomFS NSP:** встраивает `Content`, `Mods` и `smapi-internal`; лаунчер зеркалирует на SD только `ContentHashes.json` (плюс данные модов) и задаёт `STARDEWMAPI_NX_CONTENT_ROOT=romfs:/Content`.
 5. **Раскладка SD:** все runtime-данные находятся в `sdmc:/switch/StardewMAPI-nx/` — `home/` (сохранения, конфиг, `ErrorLogs`), `logs/launcher/`, `tmp/`, `Content/ContentHashes.json`, `Mods/`, `smapi-internal/`, `official-save-data/`, `saves-import/` — рядом с `sdmc:/switch/StardewMAPI-nx.nro`. Старые данные `sdmc:/stardew/` не мигрируются.
-6. **Сохранения:** официальное сохранение Switch импортируется только для чтения из NAND при загрузке (с распаковкой zlib, если нужно); собственные сохранения игры используют ту же папку `home/.config/StardewValley/Saves`.
+6. **Сохранения:** официальное сохранение Switch импортируется только для чтения из NAND при загрузке (с распаковкой zlib, если нужно); игра записывает основное сохранение как генерируемый типизированный JSON (`SJ01` + zlib, `--json-saves`) и по-прежнему загружает старые XML/zlib-сохранения; оба используют `home/.config/StardewValley/Saves`.
 7. **Сборки только с SMAPI:** пути vanilla-сборки нет. Один образ содержит запечённый набор модов; изменение модов требует пересборки.
 8. **Результаты:** `<out>/StardewMAPI-nx-<version>.nsp` с `--nsp`, иначе `<out>/sdcard/` (NRO + payload `/switch/StardewMAPI-nx/`), `build-manifest.json` и логи стадий в `<workdir>/logs/`.
 9. **Требования к железу:** Switch с модификацией (CFW с патчами подписи, например UltraNX/sys-patch), DBI или MTP для установки (`tools/mtp-tool`), собственные входные данные игры/модов и предоставленные пользователем `prod.keys` (никогда не хранятся в репозитории).
@@ -65,13 +64,11 @@ StardewMAPI-nx собирает самодостаточное homebrew-прил
 
 ## Быстрый старт
 
-**Требования:** хост под Windows или Linux; .NET 11 SDK (`11.0.101`); Docker (образ тулчейна `stardewmapi-nx-toolchain:20260219-rel3`); Git с сабмодулями (`--recurse-submodules`); настольная Stardew Valley 1.6.15.x; ваши моды; `prod.keys` только для NSP.
+**Требования:** хост под Windows или Linux; .NET 11 SDK (`11.0.101`); Docker (образ тулчейна по умолчанию `stardewmapi-nx-toolchain:20260219-rel3-sdk-v9023`, mono-nx Release SDK v9.0.23 + LLVM 19.1); Git с сабмодулями (`--recurse-submodules`); настольная Stardew Valley 1.6.15.x; ваши моды; `prod.keys` только для NSP.
 
 ```bash
-# Build the pinned toolchain image (once)
-docker build --platform linux/amd64 \
-  -f scripts/docker/Containerfile.toolchain \
-  -t stardewmapi-nx-toolchain:20260219-rel3 scripts/docker
+# Build the default toolchain image once (base image is built when missing)
+bash scripts/docker/build_release_sdk_image.sh
 
 # Build a modded NSP (or omit --nsp/--keys for the SD NRO package)
 dotnet run --project src/StardewMAPI.Nx.Cli -- build \
@@ -79,12 +76,12 @@ dotnet run --project src/StardewMAPI.Nx.Cli -- build \
   --mods-dir "/path/to/Mods" \
   --workdir "$HOME/.cache/stardewmapi-nx" \
   --out-dir "$HOME/.cache/stardewmapi-nx/out" \
-  --nsp --keys "/path/to/prod.keys"
+  --json-saves --nsp --keys "/path/to/prod.keys"
 ```
 
 - `stardewmapi-nx doctor` проверяет хост, образ тулчейна, скрипты, сабмодуль и входные данные NSP; `build --dry-run` печатает план стадий без сборки.
 - GUI (Windows): `dotnet build src\StardewMAPI.Nx.Gui\StardewMAPI.Nx.Gui.csproj -c Release`, затем запустите `StardewMAPI.nx.Builder.exe` из `src\StardewMAPI.Nx.Gui\bin\Release\net11.0-windows\`.
-- Опциональный меньший/более быстрый AOT (на уровне скриптов): `scripts/fetch_llvm_aot.sh --workdir <work>`, затем добавьте `--llvm` и/или `--aot-dedup` в `scripts/stage_aot.sh`.
+- `--json-saves` генерирует `SaveSerialization.dll` из игры + модов перед патчингом (быстрые `SJ01`-сохранения; старые сохранения по-прежнему загружаются). На уровне скриптов добавьте `--llvm` и/или `--aot-dedup` в `scripts/stage_aot.sh` для проверенной LLVM + dedup AOT сборки (LLVM 19.1 встроен в Release SDK; `scripts/fetch_llvm_aot.sh` нужен только для старого Debug SDK).
 - Развёртывание: установите `.nsp` через DBI (MTP) на консоль с CFW или скопируйте `sdcard/` (`switch/StardewMAPI-nx.nro` + `switch/StardewMAPI-nx/`) на SD-карту и запустите NRO из hbmenu в режиме full-memory/title-takeover. Runtime-логи пишутся в `/switch/StardewMAPI-nx/logs/launcher/`.
 - Полный справочник опций: [`docs/research/cli-build-pipeline.md`](docs/research/cli-build-pipeline.md) и [`scripts/README.md`](scripts/README.md).
 
@@ -97,10 +94,11 @@ dotnet run --project src/StardewMAPI.Nx.Cli -- build \
 | Компонент | Версия |
 | --- | --- |
 | Настольная игра / формат сохранений Switch | Stardew Valley `1.6.15.24356` (desktop) / `1.6.15.13` (официальные сохранения Switch: `0100E65002BB8000`, Япония `01009DF004CBC000`) |
-| SMAPI | `4.5.2` (no-JIT форк Switch-Smapi, закреплён `c3eaa12`) |
+| SMAPI | `4.5.2` (no-JIT форк Switch-Smapi, закреплён `6ca17d3`) |
 | SDK хоста / сборки | .NET SDK `11.0.101` (хост + CLI), .NET `9.0.102` (ILLink внутри образа тулчейна) |
-| Среда выполнения игры | .NET 9 BCL, Mono `9.0.3.0` через mono-nx SDK `rel-3` + `DreadLord025/mono-nx` @ `18b0df1` |
-| Опциональный LLVM AOT | LLVM `19.1.0` (бэкенд LLVM `mono-aot-cross`, закреплённый бандл terrabuilder) |
+| Среда выполнения игры | .NET 9 BCL, Mono `9.0.23.0` через mono-nx Release SDK `sdk-release-v9023` (`DreadLord025/mono-nx` @ `31c37ea`, рантайм `DreadLord025/dotnet_runtime` `libnx-v9.0.23` @ `4ccf7cb0d`) |
+| .NET 10 LTS SDK (предварительно) | `sdk-release-net10` (`mono-nx-sdk-net10-linux-x64-release.tar.gz`), рантайм `libnx-net10` @ `3d5179750` — проверено только на hello |
+| LLVM AOT | LLVM `19.1.0` встроен в `sdk-release-v9023` (бэкенд LLVM `mono-aot-cross`) |
 | MonoGame | совместимая сборка `3.8.3.1` (собрана из исходников `3.8.6.1`, устаревшая поверхность API `3.8.0.1641`) |
 | Графика / аудио | SDL2 `2.28.5` (форк devkitPro, патч Vulkan WSI), FAudio (бэкенд SDL2, статически), Mesa NVK `26.2.3` (`turbo-switch-vulkan` v2.0, `VK_NN_vi_surface`) |
 | Тулчейн Switch | libnx `4.12.0`, devkitA64 GCC `15.2.0` (`devkitpro/devkita64:20260219`), hactool `1.4.0` |
@@ -115,10 +113,10 @@ dotnet run --project src/StardewMAPI.Nx.Cli -- build \
 
 Наши улучшения фундамента среды выполнения Mono опубликованы в виде форков, сохраняющих историю upstream и атрибуцию:
 
-- [`DreadLord025/mono-nx`](https://github.com/DreadLord025/mono-nx) — форк [exelix11/mono-nx](https://github.com/exelix11/mono-nx), ветка `switch-improvements` @ `18b0df1` (также `master`).
-- [`DreadLord025/dotnet_runtime`](https://github.com/DreadLord025/dotnet_runtime) — форк [exelix11/dotnet_runtime](https://github.com/exelix11/dotnet_runtime), `FORK_NOTES.md` в `fork-docs` @ `3c10796a7` (`libnx` без изменений).
+- [`DreadLord025/mono-nx`](https://github.com/DreadLord025/mono-nx) — форк [exelix11/mono-nx](https://github.com/exelix11/mono-nx), единственная ветка `master` @ `31c37ea`; релизы `sdk-release-v9023` (.NET 9.0.23 Release + LLVM) и `sdk-release-net10` (.NET 10 LTS, проверен на hello).
+- [`DreadLord025/dotnet_runtime`](https://github.com/DreadLord025/dotnet_runtime) — форк [exelix11/dotnet_runtime](https://github.com/exelix11/dotnet_runtime), ветка по умолчанию `libnx` @ `a6657d4639` (upstream + `FORK_NOTES.md`), `libnx-v9.0.23` @ `4ccf7cb0d`, `libnx-net10` @ `3d5179750`.
 
-Форк `mono-nx` содержит constrained-heap split, небуферизованные файловые логи с датами, шаблоны `file_io_redirect`, исправления INI, сборку `Debug|Release` и `patches/runtime/`; `dotnet_runtime` документирует исправления рантайма и планы для .NET 9.0.23 / .NET 10 LTS.
+Форк `mono-nx` содержит constrained-heap split, небуферизованные файловые логи с датами, шаблоны `file_io_redirect`, исправления INI, сборку `Debug|Release` и `patches/runtime/`; `dotnet_runtime` документирует исправления рантайма и содержит проверенную ветку .NET 9.0.23 и порт .NET 10 LTS.
 
 Спасибо **exelix11** (mono-nx, порт libnx для dotnet_runtime), **JohnUzoka** (terrabuilder-nx), **pixelomer**, **zxkzxx**, **dotnet/Mono**, **MonoGame**, **devkitPro/libnx**, **SDL2/FAudio**, **Mesa/NVK**, **hacBrewPack** и всем контрибьюторам Stardew Valley, SMAPI, Harmony и homebrew. Полные благодарности и ссылки на upstream: [`docs/FORKS.md`](docs/FORKS.md); лицензии сторонних компонентов: [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 
@@ -134,9 +132,9 @@ dotnet run --project src/StardewMAPI.Nx.Cli -- build \
 - [README скриптов сборки](scripts/README.md) — каждый stage-скрипт, опции, манифесты и коды выхода.
 - [README WPF GUI](src/StardewMAPI.Nx.Gui/README.md) — форма сборщика, проверки preflight, запуск и настройки.
 - Заметки исследований (`docs/research/`):
-  - **Конвейер и сборка:** [`cli-build-pipeline.md`](docs/research/cli-build-pipeline.md) · [`toolchain-layout.md`](docs/research/toolchain-layout.md) · [`mono-nx.md`](docs/research/mono-nx.md) · [`mono-llvm-aot.md`](docs/research/mono-llvm-aot.md) · [`aot-size-budget.md`](docs/research/aot-size-budget.md) · [`native-launcher.md`](docs/research/native-launcher.md)
-  - **Моды и SMAPI:** [`smapi-nojit-implementation.md`](docs/research/smapi-nojit-implementation.md) · [`mod-bake-stage.md`](docs/research/mod-bake-stage.md) · [`baked-mod-catalog.md`](docs/research/baked-mod-catalog.md) · [`mod-content-images.md`](docs/research/mod-content-images.md) · [`mods-link-budget.md`](docs/research/mods-link-budget.md) · [`transpiler-harmony.md`](docs/research/transpiler-harmony.md) · [`analyzer-gates.md`](docs/research/analyzer-gates.md) · [`smapi-aot-propagatetexture.md`](docs/research/smapi-aot-propagatetexture.md)
-  - **NSP, сохранения и железо:** [`nsp-packaging.md`](docs/research/nsp-packaging.md) · [`nsp-implementation.md`](docs/research/nsp-implementation.md) · [`nsp-romfs-stream-fix.md`](docs/research/nsp-romfs-stream-fix.md) · [`switch-save-compat.md`](docs/research/switch-save-compat.md) · [`xml-save-crash.md`](docs/research/xml-save-crash.md) · [`xml-load-crash.md`](docs/research/xml-load-crash.md) · [`zlib-saves.md`](docs/research/zlib-saves.md) · [`save-load-performance.md`](docs/research/save-load-performance.md) · [`save-format-design.md`](docs/research/save-format-design.md) · [`fps-counter.md`](docs/research/fps-counter.md) · [`hw-defect-audio.md`](docs/research/hw-defect-audio.md) · [`hw-defect-ui-scaling.md`](docs/research/hw-defect-ui-scaling.md) · [`hw-defect-rumble.md`](docs/research/hw-defect-rumble.md)
+  - **Конвейер и сборка:** [`cli-build-pipeline.md`](docs/research/cli-build-pipeline.md) · [`toolchain-layout.md`](docs/research/toolchain-layout.md) · [`mono-nx.md`](docs/research/mono-nx.md) · [`mono-sdk-release.md`](docs/research/mono-sdk-release.md) · [`mono-dotnet10-port.md`](docs/research/mono-dotnet10-port.md) · [`mono-llvm-aot.md`](docs/research/mono-llvm-aot.md) · [`aot-size-budget.md`](docs/research/aot-size-budget.md) · [`native-launcher.md`](docs/research/native-launcher.md)
+  - **Моды и SMAPI:** [`smapi-nojit-implementation.md`](docs/research/smapi-nojit-implementation.md) · [`mod-bake-stage.md`](docs/research/mod-bake-stage.md) · [`baked-mod-catalog.md`](docs/research/baked-mod-catalog.md) · [`mod-content-images.md`](docs/research/mod-content-images.md) · [`mods-link-budget.md`](docs/research/mods-link-budget.md) · [`transpiler-harmony.md`](docs/research/transpiler-harmony.md) · [`analyzer-gates.md`](docs/research/analyzer-gates.md) · [`smapi-aot-propagatetexture.md`](docs/research/smapi-aot-propagatetexture.md) · [`return-to-title-freeze.md`](docs/research/return-to-title-freeze.md)
+  - **NSP, сохранения и железо:** [`nsp-packaging.md`](docs/research/nsp-packaging.md) · [`nsp-implementation.md`](docs/research/nsp-implementation.md) · [`nsp-romfs-stream-fix.md`](docs/research/nsp-romfs-stream-fix.md) · [`nsp-size-comparison.md`](docs/research/nsp-size-comparison.md) · [`switch-save-compat.md`](docs/research/switch-save-compat.md) · [`xml-save-crash.md`](docs/research/xml-save-crash.md) · [`xml-load-crash.md`](docs/research/xml-load-crash.md) · [`zlib-saves.md`](docs/research/zlib-saves.md) · [`save-load-performance.md`](docs/research/save-load-performance.md) · [`save-format-design.md`](docs/research/save-format-design.md) · [`save-format-implementation.md`](docs/research/save-format-implementation.md) · [`fps-counter.md`](docs/research/fps-counter.md) · [`hw-defect-audio.md`](docs/research/hw-defect-audio.md) · [`hw-defect-ui-scaling.md`](docs/research/hw-defect-ui-scaling.md) · [`hw-defect-rumble.md`](docs/research/hw-defect-rumble.md)
 - [Первоначальный план и журнал bring-up](docs/plans/2026-12-19-initial-plan.md) — исходный чек-лист и журнал проверок на железе.
 
 ---
