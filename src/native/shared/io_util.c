@@ -419,10 +419,23 @@ int io_stdio_to_file(const char* filename)
 
     // Start the writer before redirecting stdio so no output can arrive while the buffers and
     // mutexes are half-initialised. stack_mem NULL: libnx allocates the stack + TLS/reent block.
+    // libnx threadCreate() only creates the thread in a paused state: threadStart() is required
+    // (without it the writer never runs, the buffer never flushes and io_stdio_finish() hangs
+    // forever in threadWaitForExit()).
     bool started = R_SUCCEEDED(threadCreate(&log_writer, log_writer_main, NULL, NULL,
                                             LOG_WRITER_STACK_SIZE, LOG_WRITER_PRIORITY, -2));
     if (started)
-        log_writer_started = true;
+    {
+        if (R_SUCCEEDED(threadStart(&log_writer)))
+        {
+            log_writer_started = true;
+        }
+        else
+        {
+            (void)threadClose(&log_writer);
+            started = false;
+        }
+    }
 
     if (redirect_newlib_io(file_log_write) < 0)
     {

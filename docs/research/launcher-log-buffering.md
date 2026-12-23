@@ -76,7 +76,7 @@ printf / Console.WriteLine
 - **Thread:** created in `io_stdio_to_file()` — which runs from `application_initialize()` in `main()`, after libnx
   has started its thread/scheduler services (and before stdio is redirected, so no output can arrive while the
   buffers/mutexes are half-initialised). `threadCreate(&log_writer, log_writer_main, NULL, NULL, 16 KiB, prio 0x2F,
-  cpuid -2)`; `stack_mem == NULL` makes libnx allocate the stack + TLS/reent (verified in this SDK's
+  cpuid -2)` and then **`threadStart(&log_writer)`** — libnx `threadCreate` only creates the thread in a paused state (`threadStart` -> `svcStartThread` is required; without it the writer never ran, the log stayed at the 21-byte header and `io_stdio_finish()` hung forever in `threadWaitForExit` — hardware bug found and fixed 2026-12-23); `stack_mem == NULL` makes libnx allocate the stack + TLS/reent (verified in this SDK's
   `switch/kernel/thread.h`). Main thread priority is 0x2C on hardware; 0x2F runs below it (higher number = lower
   priority) and only gets CPU when nothing else needs it; `-2` = default core. The thread is joined in
   `io_stdio_finish()` (`log_writer_stop = true`, `threadWaitForExit`, `threadClose`).
@@ -103,7 +103,7 @@ printf / Console.WriteLine
   order cannot deadlock. The writer does not touch stdout/stderr. newlib gives each `FILE` its own recursive lock
   (`sys/stdio.h`: `_flockfile(fp)` → `__lock_acquire_recursive((fp)->_lock)`), so the game thread holding stdout's
   lock while entering `file_log_write` cannot deadlock with the writer locking `file_log_handle`'s lock.
-- **Fallback:** if `threadCreate` fails, `log_writer_started` stays false and `file_log_write` writes through
+- **Fallback:** if `threadCreate`/`threadStart` fails, `log_writer_started` stays false and `file_log_write` writes through
   synchronously under `log_buf_mutex` — the old `_IONBF` behaviour, no data loss.
 - **Managed side unchanged:** `SaveTiming.Mark` and `FpsProfile.Print` (`Console.WriteLine` through newlib's
   `_IOLBF` stdout) still deliver each line to `file_log_write`; the line format/labels are untouched and all
@@ -195,7 +195,7 @@ aarch64-none-elf-gcc -g -O2 -std=gnu17 -ffunction-sections -fdata-sections \
 `nm` on the object shows `threadCreate`, `threadWaitForExit`, `threadClose`, `mutexLock`/`mutexUnlock` and
 `svcSleepThread` referenced from libnx, `fwrite` from newlib, and `log_sink_*` inlined into `io_util.o`.
 
-libnx API note: this SDK's libnx has `threadCreate(t, entry, arg, stack_mem, stack_sz, prio, cpuid)` (7 args,
+libnx API note: this SDK's libnx has `threadCreate(t, entry, arg, stack_mem, stack_sz, prio, cpuid)` (7 args, creates the thread paused — call `threadStart(t)` to run it),
 `stack_mem = NULL` + size for libnx-allocated stack) and `threadWaitForExit(Thread*)` (one arg).
 
 ---
