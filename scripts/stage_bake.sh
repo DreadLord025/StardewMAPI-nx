@@ -2601,6 +2601,18 @@ if [[ -n "$HARMONY_DLL" ]]; then
     fi
 fi
 
+# Mod dependency stubs: API-compatible stand-ins for third-party libraries that
+# some mods reference but that are absent from the pack (for example Pintail
+# 2.6.1.0, referenced by BetterCrafting's base class field type but only used by
+# its optional dynamic-proxy feature). Without the assembly Mono AOT cannot set
+# up the mod entry type hierarchy and silently skips the baked catalog ctor,
+# which then fails at runtime in no-JIT mode. Keep the stub in aot-inputs so
+# the assembly identity resolves and the catalog stays fully AOT compiled.
+for _stub in "$STARDEWMAPI_NX_REPO_ROOT"/src/StardewMAPI.Nx.ModStubs/*/bin/Release/net8.0/*.dll; do
+    [[ -f "$_stub" ]] || continue
+    aot_add_file "$_stub" "mod-stub" "mod-stub"
+done
+
 if (( ${#MOD_DLL_PATHS[@]} > 0 )); then
     while IFS=$'\x1f' read -r _managed _path; do
         [[ -n "$_path" ]] || continue

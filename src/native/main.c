@@ -21,6 +21,7 @@
 #include "build_info.h"
 #include "switch_saves.h"
 #include "overlay.h"
+#include "sd_names.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -231,12 +232,18 @@ static int launcher_files_equal(const char *a_path, const char *b_path)
 static int launcher_copy_file(const char *src_path, const char *dst_path)
 {
     static unsigned char buf[131072]; /* larger chunk: fewer fsdev write round-trips over MTP/SD */
+    errno = 0;
     FILE *in = fopen(src_path, "rb");
     if (in == NULL)
+    {
+        io_debugf("stardewmapi-nx: romfs mirror: source open failed: %s (errno=%d)", src_path, errno);
         return -1;
+    }
+    errno = 0;
     FILE *out = fopen(dst_path, "wb");
     if (out == NULL)
     {
+        io_debugf("stardewmapi-nx: romfs mirror: destination open failed: %s (errno=%d)", dst_path, errno);
         (void)fclose(in);
         return -1;
     }
@@ -425,8 +432,29 @@ static void launcher_mirror_file(const char *src, const char *dst, const char *n
     if (launcher_copy_file(src, dst) == 0)
     {
         counts->copied++;
+        return;
     }
-    else
+    /* Ensure the destination directory exists before retrying once (defensive:
+     * nested RomFS directories should already have been created). */
+    {
+        char parent[LAUNCHER_MIRROR_PATH_MAX];
+        size_t plen = strlen(dst);
+        if (plen < sizeof(parent))
+        {
+            memcpy(parent, dst, plen + 1);
+            char *slash = strrchr(parent, '/');
+            if (slash != NULL && slash != parent)
+            {
+                *slash = '\0';
+                launcher_mkdir_p(parent);
+            }
+        }
+    }
+    if (launcher_copy_file(src, dst) == 0)
+    {
+        counts->copied++;
+        return;
+    }
     {
         int err = errno;
         counts->failed++;
@@ -434,7 +462,7 @@ static void launcher_mirror_file(const char *src, const char *dst, const char *n
         {
             (void)snprintf(g_mp_first_error, sizeof(g_mp_first_error), "Copy failed: %s (errno %d)", name, err);
         }
-        if (counts->failed <= 16)
+        if (counts->failed <= 256)
         {
             io_debugf("stardewmapi-nx: romfs mirror copy failed: %s -> %s (errno=%d)", src, dst, err);
         }
@@ -807,6 +835,14 @@ int main(int argc, char *argv[])
 
     /* Log the launcher and component versions into the per-run launcher log. */
     build_info_log();
+
+    /*
+     * Horizon FS rejects non-ASCII file names (ENOENT), so escape non-ASCII
+     * bytes as "%XX" in the newlib sdmc devoptab for the launcher mirror and
+     * all later managed SMAPI/mod file I/O; directory listings are decoded
+     * back to the original UTF-8 names.
+     */
+    sd_names_install();
 
     /* NSP builds: romfs:/Content -> STARDEWMAPI_NX_CONTENT_ROOT + SD manifest mirror. */
     launcher_mirror_romfs_content_manifest();

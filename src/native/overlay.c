@@ -7,6 +7,7 @@
 #include <sys/iosupport.h>
 
 static bool g_overlay_active = false;
+static PrintConsole *g_console = NULL;
 static const devoptab_t *g_saved_stdout = NULL;
 static const devoptab_t *g_saved_stderr = NULL;
 
@@ -17,7 +18,7 @@ bool overlay_active(void)
 
 static PrintConsole *ov_console(void)
 {
-    PrintConsole *con = consoleGetDefault();
+    PrintConsole *con = g_console;
     if (con == NULL || !con->consoleInitialised || con->renderer == NULL)
         return NULL;
     return con;
@@ -77,7 +78,7 @@ static bool ov_ensure(void)
          * intact while libnx console initialises its own framebuffer renderer. */
         g_saved_stdout = devoptab_list[STD_OUT];
         g_saved_stderr = devoptab_list[STD_ERR];
-        (void)consoleInit(NULL);
+        g_console = consoleInit(NULL);
         devoptab_list[STD_OUT] = g_saved_stdout;
         devoptab_list[STD_ERR] = g_saved_stderr;
         g_overlay_active = true;
@@ -191,7 +192,9 @@ void overlay_end(void)
     if (!g_overlay_active)
         return;
     g_overlay_active = false;
-    (void)consoleExit(NULL);
+    if (g_console != NULL)
+        (void)consoleExit(g_console);
+    g_console = NULL;
     if (g_saved_stdout != NULL)
         devoptab_list[STD_OUT] = g_saved_stdout;
     if (g_saved_stderr != NULL)

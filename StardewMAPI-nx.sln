@@ -1,4 +1,4 @@
-
+﻿
 Microsoft Visual Studio Solution File, Format Version 12.00
 # Visual Studio Version 17
 VisualStudioVersion = 17.0.31903.59
@@ -158,6 +158,10 @@ EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "FixtureModTranspiler", "tests\StardewMAPI.Nx.Patcher.Tests\Fixtures\FixtureModTranspiler\FixtureModTranspiler.csproj", "{3A929D03-DCD2-4408-A392-AAB17A71C414}"
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "FixtureEhMod", "tests\StardewMAPI.Nx.Patcher.Tests\Fixtures\FixtureEhMod\FixtureEhMod.csproj", "{9C42292C-FE2C-42C0-A4E4-8D376624C074}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "ModStubs", "ModStubs", "{3338EF64-835C-1354-1F89-75AA3EA97B9C}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Pintail", "src\StardewMAPI.Nx.ModStubs\Pintail\Pintail.csproj", "{3870D3D6-49AC-4E71-9A90-9E3190C2DDA0}"
 EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
@@ -1057,6 +1061,18 @@ Global
 		{9C42292C-FE2C-42C0-A4E4-8D376624C074}.Release|x64.Build.0 = Release|Any CPU
 		{9C42292C-FE2C-42C0-A4E4-8D376624C074}.Release|x86.ActiveCfg = Release|Any CPU
 		{9C42292C-FE2C-42C0-A4E4-8D376624C074}.Release|x86.Build.0 = Release|Any CPU
+		{3870D3D6-49AC-4E71-9A90-9E3190C2DDA0}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{3870D3D6-49AC-4E71-9A90-9E3190C2DDA0}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{3870D3D6-49AC-4E71-9A90-9E3190C2DDA0}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{3870D3D6-49AC-4E71-9A90-9E3190C2DDA0}.Debug|x64.Build.0 = Debug|Any CPU
+		{3870D3D6-49AC-4E71-9A90-9E3190C2DDA0}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{3870D3D6-49AC-4E71-9A90-9E3190C2DDA0}.Debug|x86.Build.0 = Debug|Any CPU
+		{3870D3D6-49AC-4E71-9A90-9E3190C2DDA0}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{3870D3D6-49AC-4E71-9A90-9E3190C2DDA0}.Release|Any CPU.Build.0 = Release|Any CPU
+		{3870D3D6-49AC-4E71-9A90-9E3190C2DDA0}.Release|x64.ActiveCfg = Release|Any CPU
+		{3870D3D6-49AC-4E71-9A90-9E3190C2DDA0}.Release|x64.Build.0 = Release|Any CPU
+		{3870D3D6-49AC-4E71-9A90-9E3190C2DDA0}.Release|x86.ActiveCfg = Release|Any CPU
+		{3870D3D6-49AC-4E71-9A90-9E3190C2DDA0}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
@@ -1077,5 +1093,6 @@ Global
 		{B485C546-90EC-4322-B259-128A0A90ED1E} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
 		{55B5DA8F-32F6-404A-8E08-E27500F94FF5} = {0AB3BF05-4346-4AA6-1389-037BE0695223}
 		{1C1BFDE0-2AED-49BD-AEF3-55BFCCB18CBB} = {0AB3BF05-4346-4AA6-1389-037BE0695223}
+		{3870D3D6-49AC-4E71-9A90-9E3190C2DDA0} = {3338EF64-835C-1354-1F89-75AA3EA97B9C}
 	EndGlobalSection
 EndGlobal
