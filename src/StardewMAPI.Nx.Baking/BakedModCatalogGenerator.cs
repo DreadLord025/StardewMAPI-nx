@@ -94,9 +94,7 @@ public static class BakedModCatalogGenerator
 
         // 3. Validate each spec, resolve entry types with Cecil and hash the entry DLLs.
         string[] hostDirectories = AssignHostDirectories(specs, hostModsPath, diagnostics);
-        Dictionary<string, List<(string TypeName, string MethodName)>> appliedPatchMethods =
-            HarmonyPlanValidator.CollectAppliedPatchMethods(options.PatchPlanPath, diagnostics);
-        List<BakedResolvedMod> resolvedMods = ResolveMods(specs, hostDirectories, smapiPath, options.PublicizeEntryTypes, BuildEntrySearchDirs(specs, options, additionalReferences), appliedPatchMethods, diagnostics, cancellationToken);
+        List<BakedResolvedMod> resolvedMods = ResolveMods(specs, hostDirectories, smapiPath, options.PublicizeEntryTypes, BuildEntrySearchDirs(specs, options, additionalReferences), new Dictionary<string, List<(string TypeName, string MethodName)>>(), diagnostics, cancellationToken);
         if (HasErrors(diagnostics))
             return Failed(diagnostics);
 

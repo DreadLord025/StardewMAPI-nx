@@ -53,6 +53,7 @@ public sealed class PatchApplier
         private readonly HarmonyAwareAssemblyResolver _resolver = new();
         private readonly HashSet<string> _searchDirectories = new(StringComparer.OrdinalIgnoreCase);
         private readonly List<AssemblyDefinition> _modAssemblies = [];
+        private readonly Dictionary<AssemblyDefinition, string> _modAssemblyPaths = [];
         private readonly List<ScannedPatch> _patches = [];
         private readonly Dictionary<string, TargetContext> _targetContexts = new(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, List<string>> _targetPathsByAssembly = new(StringComparer.OrdinalIgnoreCase);
@@ -106,6 +107,7 @@ public sealed class PatchApplier
         {
             DiscoverTargetAssemblies();
             ConfigureResolver();
+            PatchForwarders.Reset();
             LoadModsAndScan();
             ProcessPatches();
             WriteOutputs();
@@ -258,6 +260,7 @@ public sealed class PatchApplier
                 }
 
                 _modAssemblies.Add(assembly);
+                _modAssemblyPaths[assembly] = fullPath;
                 try
                 {
                     var scan = _scanner.ScanLoadedAssembly(assembly, fullPath);
@@ -1182,6 +1185,8 @@ public sealed class PatchApplier
 
         private void WriteOutputs()
         {
+            WriteModForwarders();
+
             foreach (var context in _targetContexts.Values.OrderBy(c => c.SourcePath, StringComparer.OrdinalIgnoreCase))
             {
                 if (context.Failed)
@@ -1196,6 +1201,35 @@ public sealed class PatchApplier
                 }
 
                 WriteContext(context);
+            }
+        }
+
+        private void WriteModForwarders()
+        {
+            if (PatchForwarders.ModifiedAssemblies.Count == 0)
+            {
+                return;
+            }
+
+            foreach (AssemblyDefinition assembly in PatchForwarders.ModifiedAssemblies)
+            {
+                if (!_modAssemblyPaths.TryGetValue(assembly, out string? destination))
+                {
+                    _report.Errors.Add($"Cannot write patch forwarders for mod assembly '{assembly.Name.Name}': source path is unknown.");
+                    continue;
+                }
+
+                string temporaryPath = destination + ".forwarders.tmp-" + Guid.NewGuid().ToString("N");
+                try
+                {
+                    assembly.Write(temporaryPath, new WriterParameters { WriteSymbols = false });
+                    File.Move(temporaryPath, destination, overwrite: true);
+                }
+                catch (Exception ex)
+                {
+                    try { File.Delete(temporaryPath); } catch { /* best effort */ }
+                    _report.Errors.Add($"Failed to write patch forwarders into mod assembly '{destination}': {ex.Message}");
+                }
             }
         }
 

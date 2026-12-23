@@ -1508,7 +1508,7 @@ internal static class MethodInjector
             EmitLoad(block, binding, plan, context);
         }
 
-        MethodReference patchReference = context.Module.ImportReference(plan.Resolved.ScannedPatch.Method);
+        MethodReference patchReference = PatchForwarders.GetCallTarget(context.Module, plan.Resolved.ScannedPatch);
         block.Add(Instruction.Create(OpCodes.Call, patchReference));
 
         if (plan.UsesArgs)
@@ -1946,7 +1946,7 @@ internal static class MethodInjector
         if (!patchMethod.IsPublic || !IsEffectivelyPublic(patchType))
         {
             resolved.Entry.Warnings.Add(
-                $"patch method '{patchType.FullName}::{patchMethod.Name}' is not public; cross-assembly IL access checks may fail at runtime unless the mod assembly's visibility is widened");
+                $"patch method '{patchType.FullName}::{patchMethod.Name}' is not public; injected calls target a generated public forwarder in the mod assembly (original visibility kept for mod reflection)");
         }
     }
 

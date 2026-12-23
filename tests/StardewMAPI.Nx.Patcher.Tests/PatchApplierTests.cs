@@ -199,10 +199,28 @@ public sealed class PatchApplierTests
             Assert.That(reference.Name, Is.EqualTo("Postfix"));
         }
 
-        // Reset: void prefix injected at method entry.
+        // Reset: void prefix injected at method entry. The patch class is non-public, so the
+        // injected call targets a generated public forwarder in the mod assembly and the
+        // original patch method keeps its visibility (mods reflect on it with BindingFlags.NonPublic).
         var reset = GetMethod(module, "FixtureTarget.Calculator", "Reset", 0);
         var resetCalls = CallIndices(reset, "FixtureMod.ResetPrefixPatch", "Prefix");
         Assert.That(resetCalls, Is.EqualTo(new[] { 0 }));
+        var resetInstruction = reset.Body.Instructions[0];
+        Assert.That(resetInstruction.OpCode, Is.EqualTo(OpCodes.Call));
+        var forwarderRef = (MethodReference)resetInstruction.Operand;
+        Assert.That(forwarderRef.DeclaringType.FullName, Is.EqualTo("StardewMAPI.Nx.PatchForwarders"));
+        Assert.That(forwarderRef.Name, Does.StartWith("F_"));
+        using (var modAssembly = AssemblyDefinition.ReadAssembly(TestPaths.FixtureModAssembly))
+        {
+            var forwarder = modAssembly.MainModule.Types
+                .Single(t => t.FullName == "StardewMAPI.Nx.PatchForwarders").Methods
+                .Single(m => m.Name == forwarderRef.Name);
+            Assert.That(forwarder.IsPublic && forwarder.IsStatic, Is.True);
+            var forwardCall = forwarder.Body.Instructions.Single(i => i.OpCode.Code == Code.Call);
+            Assert.That(((MethodReference)forwardCall.Operand).FullName, Is.EqualTo("System.Void FixtureMod.ResetPrefixPatch::Prefix()"));
+            var originalType = modAssembly.MainModule.Types.Single(t => t.FullName == "FixtureMod.ResetPrefixPatch");
+            Assert.That(originalType.IsPublic, Is.False, "original patch type visibility must stay untouched");
+        }
 
         // Subtract: TypeName target + transpiler is reported unsupported and not injected.
         var subtract = GetMethod(module, "FixtureTarget.Calculator", "Subtract", 2);
@@ -581,11 +599,18 @@ public sealed class PatchApplierTests
     private static List<int> CallIndices(MethodDefinition method, string declaringTypeName, string methodName)
     {
         var indices = new List<int>();
+        var forwarders = ForwarderTargets.Value;
         for (int i = 0; i < method.Body.Instructions.Count; i++)
         {
-            if (method.Body.Instructions[i].Operand is MethodReference reference &&
-                reference.DeclaringType.FullName == declaringTypeName &&
-                reference.Name == methodName)
+            if (method.Body.Instructions[i].Operand is not MethodReference reference)
+                continue;
+            if (reference.DeclaringType.FullName == declaringTypeName && reference.Name == methodName)
+            {
+                indices.Add(i);
+            }
+            else if (reference.DeclaringType.FullName == "StardewMAPI.Nx.PatchForwarders" &&
+                     forwarders.TryGetValue(reference.Name, out var target) &&
+                     target.Type == declaringTypeName && target.Method == methodName)
             {
                 indices.Add(i);
             }
@@ -593,6 +618,23 @@ public sealed class PatchApplierTests
 
         return indices;
     }
+
+    private static readonly Lazy<Dictionary<string, (string Type, string Method)>> ForwarderTargets = new(() =>
+    {
+        var map = new Dictionary<string, (string Type, string Method)>(StringComparer.Ordinal);
+        using var assembly = AssemblyDefinition.ReadAssembly(TestPaths.FixtureModAssembly);
+        var forwarderType = assembly.MainModule.Types.FirstOrDefault(t => t.FullName == "StardewMAPI.Nx.PatchForwarders");
+        if (forwarderType is null)
+            return map;
+        foreach (var forwarder in forwarderType.Methods)
+        {
+            var call = forwarder.Body.Instructions.FirstOrDefault(i => i.OpCode.Code == Code.Call)?.Operand as MethodReference;
+            if (call is not null)
+                map[forwarder.Name] = (call.DeclaringType.FullName, call.Name);
+        }
+
+        return map;
+    });
 
     private static List<MethodReference> FixtureModCalls(MethodDefinition method)
     {
