@@ -13,7 +13,9 @@ internal sealed record StageScriptInputs(
     string? OverlayDir,
     bool AllowMissingOverlay,
     string? PatcherDll,
-    string? ContentRoot = null);
+    string? ContentRoot = null,
+    bool Lz4Xnb = false,
+    string? Lz4XnbCategories = null);
 
 /// <summary>
 /// Defines the canonical <c>scripts/stage_*.sh</c> pipeline order and renders the thin
@@ -354,6 +356,16 @@ internal static class StageScripts
                 arguments.Add(inputs.Workdir);
                 arguments.Add("--version");
                 arguments.Add(inputs.Version);
+                if (inputs.Lz4Xnb)
+                {
+                    arguments.Add("--lz4-xnb");
+                    if (!string.IsNullOrWhiteSpace(inputs.Lz4XnbCategories))
+                    {
+                        arguments.Add("--lz4-xnb-categories");
+                        arguments.Add(inputs.Lz4XnbCategories);
+                    }
+                }
+
                 break;
         }
 

@@ -72,6 +72,12 @@ internal sealed record CommandOptions
 
     public bool Nsp { get; init; }
 
+    /// <summary>Opt-in build-time XNB transcode (LZX/LZ4 -> raw LZ4), forwarded to stage_package.sh and stage_nsp.sh. Default off.</summary>
+    public bool Lz4Xnb { get; init; }
+
+    /// <summary>Optional comma-separated Content folder list for <c>--lz4-xnb</c> (empty = all; passed through verbatim).</summary>
+    public string? Lz4XnbCategories { get; init; }
+
     public string? ContentRoot { get; init; }
 
     public bool NoContentRoot { get; init; }
@@ -280,6 +286,7 @@ internal static class ArgumentParser
             ["gamepatcher-dll"] = "gamepatcher-dll",
             ["nativestubs-dll"] = "nativestubs-dll",
             ["baking-dll"] = "baking-dll",
+            ["lz4-xnb-categories"] = "lz4-xnb-categories",
         },
         new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
@@ -292,6 +299,7 @@ internal static class ArgumentParser
             ["no-content"] = "no-content",
             ["no-mod-data"] = "no-mod-data",
             ["no-bake"] = "no-bake",
+            ["lz4-xnb"] = "lz4-xnb",
             ["full-aot-inputs"] = "full-aot-inputs",
             ["minimal-aot-inputs"] = "minimal-aot-inputs",
             ["build-harmony"] = "build-harmony",
@@ -327,6 +335,7 @@ internal static class ArgumentParser
             ["key-generation"] = "key-generation",
             ["hacbrewpack"] = "hacbrewpack",
             ["hactool"] = "hactool",
+            ["lz4-xnb-categories"] = "lz4-xnb-categories",
         },
         new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
@@ -335,6 +344,7 @@ internal static class ArgumentParser
             ["dry-run"] = "dry-run",
             ["no-content"] = "no-content",
             ["no-mod-data"] = "no-mod-data",
+            ["lz4-xnb"] = "lz4-xnb",
             ["docker"] = "docker",
             ["no-docker"] = "no-docker",
         },
@@ -815,6 +825,7 @@ internal static class ArgumentParser
             !TryGetSingle(raw, "gamepatcher-dll", out var gamePatcherDll, out error) ||
             !TryGetSingle(raw, "nativestubs-dll", out var nativeStubsDll, out error) ||
             !TryGetSingle(raw, "baking-dll", out var bakingDll, out error) ||
+            !TryGetSingle(raw, "lz4-xnb-categories", out var lz4XnbCategories, out error) ||
             !TryGetSingle(raw, "content-root", out var contentRootValue, out error))
         {
             return Result<CommandOptions>.Fail(error!);
@@ -860,6 +871,7 @@ internal static class ArgumentParser
             ("--gamepatcher-dll", gamePatcherDll),
             ("--nativestubs-dll", nativeStubsDll),
             ("--baking-dll", bakingDll),
+            ("--lz4-xnb-categories", lz4XnbCategories),
             ("--content-root", contentRootValue),
         };
         foreach (var (name, value) in nonEmptyChecks)
@@ -874,6 +886,11 @@ internal static class ArgumentParser
         if (contentRootFlag && contentRootValue is not null)
         {
             return Result<CommandOptions>.Fail("Option '--content-root' can only be specified once.");
+        }
+
+        if (lz4XnbCategories is not null && !raw.Flags.Contains("lz4-xnb"))
+        {
+            return Result<CommandOptions>.Fail("Option '--lz4-xnb-categories' requires '--lz4-xnb'.");
         }
 
         var noContentRoot = raw.Flags.Contains("no-content-root");
@@ -965,6 +982,8 @@ internal static class ArgumentParser
             DockerImage = dockerImage,
             InputsDir = inputsDir,
             Nsp = raw.Flags.Contains("nsp"),
+            Lz4Xnb = raw.Flags.Contains("lz4-xnb"),
+            Lz4XnbCategories = lz4XnbCategories,
             ContentRoot = contentRootValue ?? (contentRootFlag ? NspSupport.DefaultContentRoot : null),
             NoContentRoot = noContentRoot,
             KeysPath = keys,

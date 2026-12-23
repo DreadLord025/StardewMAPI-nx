@@ -531,6 +531,17 @@ internal static class NspSupport
             arguments.Add("--no-mod-data");
         }
 
+        // Opt-in offline XNB LZX->LZ4 transcode (default off; stage_nsp.sh --lz4-xnb [--lz4-xnb-categories LIST]).
+        if (options.Lz4Xnb)
+        {
+            arguments.Add("--lz4-xnb");
+            if (!string.IsNullOrWhiteSpace(options.Lz4XnbCategories))
+            {
+                arguments.Add("--lz4-xnb-categories");
+                arguments.Add(options.Lz4XnbCategories.Trim());
+            }
+        }
+
         return new NspStageBuild(
             [.. arguments],
             mounts,

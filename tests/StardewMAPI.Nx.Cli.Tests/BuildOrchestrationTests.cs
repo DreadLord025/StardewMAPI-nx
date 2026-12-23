@@ -212,6 +212,134 @@ public sealed class BuildOrchestrationTests
     }
 
     [Fact]
+    public async Task Build_Lz4Xnb_DefaultOff_DoesNotForwardFlagToAnyStage()
+    {
+        using var h = CreateHarness(withMods: false);
+        var nsp = CreateNspInputs(h, withContent: false);
+        h.Scripts.WriteStage("nsp", body: FakeStageScripts.NspBody());
+
+        var result = await CliRunner.RunAsync(BuildArgs(h, "--nsp", "--no-content", "--keys", nsp.Keys, "--icon", nsp.Icon));
+
+        Assert.True(result.ExitCode == 0, result.Output);
+        foreach (var stage in new[] { "prepare", "patch", "aot", "link", "package", "nsp" })
+        {
+            Assert.Contains(h.Scripts.RunOrder, name => name == stage);
+            Assert.DoesNotContain(h.Scripts.Find(stage)!.Arguments, argument => argument.Contains("lz4", StringComparison.OrdinalIgnoreCase));
+        }
+
+        using var document = ReadManifest(h);
+        Assert.False(document.RootElement.GetProperty("Lz4Xnb").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, document.RootElement.GetProperty("Lz4XnbCategories").ValueKind);
+    }
+
+    [Fact]
+    public async Task Build_Lz4Xnb_ForwardsToPackageAndNspStages_AndRecordsManifest()
+    {
+        using var h = CreateHarness(withMods: false);
+        var nsp = CreateNspInputs(h, withContent: false);
+        h.Scripts.WriteStage("nsp", body: FakeStageScripts.NspBody());
+
+        var result = await CliRunner.RunAsync(BuildArgs(
+            h,
+            "--nsp",
+            "--no-content",
+            "--lz4-xnb",
+            "--lz4-xnb-categories",
+            "Data,Maps",
+            "--keys",
+            nsp.Keys,
+            "--icon",
+            nsp.Icon));
+
+        Assert.True(result.ExitCode == 0, result.Output);
+        var package = h.Scripts.Find("package")!;
+        Assert.Contains("--lz4-xnb", package.Arguments);
+        Assert.Equal("Data,Maps", ArgAfter(package.Arguments, "--lz4-xnb-categories"));
+        var nspStage = h.Scripts.Find("nsp")!;
+        Assert.Contains("--lz4-xnb", nspStage.Arguments);
+        Assert.Equal("Data,Maps", ArgAfter(nspStage.Arguments, "--lz4-xnb-categories"));
+        foreach (var stage in new[] { "prepare", "patch", "aot", "link" })
+        {
+            Assert.DoesNotContain(h.Scripts.Find(stage)!.Arguments, argument => argument.Contains("lz4", StringComparison.OrdinalIgnoreCase));
+        }
+
+        using var document = ReadManifest(h);
+        Assert.True(document.RootElement.GetProperty("Lz4Xnb").GetBoolean());
+        Assert.Equal("Data,Maps", document.RootElement.GetProperty("Lz4XnbCategories").GetString());
+    }
+
+    [Fact]
+    public async Task Build_Lz4XnbWithoutCategories_ForwardsBareFlagOnly()
+    {
+        using var h = CreateHarness(withMods: false);
+
+        var result = await CliRunner.RunAsync(BuildArgs(h, "--lz4-xnb"));
+
+        Assert.True(result.ExitCode == 0, result.Output);
+        var package = h.Scripts.Find("package")!;
+        Assert.Contains("--lz4-xnb", package.Arguments);
+        Assert.DoesNotContain("--lz4-xnb-categories", package.Arguments);
+        using var document = ReadManifest(h);
+        Assert.True(document.RootElement.GetProperty("Lz4Xnb").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, document.RootElement.GetProperty("Lz4XnbCategories").ValueKind);
+    }
+
+    [Fact]
+    public async Task Build_DryRun_AndPlan_Lz4Xnb_ExposedInJsonAndPackageStageArgs()
+    {
+        using var h = CreateHarness(withMods: false);
+
+        var json = await CliRunner.RunAsync(BuildArgs(h, "--dry-run", "--lz4-xnb", "--lz4-xnb-categories", "Data", "--json", "-"));
+        Assert.True(json.ExitCode == 0, json.Output);
+        using (var document = json.ParseJson())
+        {
+            var root = document.RootElement;
+            Assert.True(root.GetProperty("Manifest").GetProperty("Lz4Xnb").GetBoolean());
+            Assert.Equal("Data", root.GetProperty("Manifest").GetProperty("Lz4XnbCategories").GetString());
+            Assert.True(root.GetProperty("Plan").GetProperty("Lz4Xnb").GetBoolean());
+            Assert.Equal("Data", root.GetProperty("Plan").GetProperty("Lz4XnbCategories").GetString());
+            var package = root.GetProperty("Plan").GetProperty("Stages").EnumerateArray()
+                .Single(static stage => stage.GetProperty("Name").GetString() == "package");
+            var arguments = package.GetProperty("Arguments").EnumerateArray().Select(static element => element.GetString()!).ToArray();
+            Assert.Contains("--lz4-xnb", arguments);
+            Assert.Equal("Data", ArgAfter(arguments, "--lz4-xnb-categories"));
+        }
+
+        var defaultPlan = await CliRunner.RunAsync("plan", "--json", "-");
+        Assert.Equal(0, defaultPlan.ExitCode);
+        using (var document = defaultPlan.ParseJson())
+        {
+            Assert.False(document.RootElement.GetProperty("Lz4Xnb").GetBoolean());
+            Assert.Equal(JsonValueKind.Null, document.RootElement.GetProperty("Lz4XnbCategories").ValueKind);
+            var package = document.RootElement.GetProperty("Stages").EnumerateArray()
+                .Single(static stage => stage.GetProperty("Name").GetString() == "package");
+            var arguments = package.GetProperty("Arguments").EnumerateArray().Select(static element => element.GetString()!).ToArray();
+            Assert.DoesNotContain("--lz4-xnb", arguments);
+        }
+
+        var plan = await CliRunner.RunAsync("plan", "--lz4-xnb", "--json", "-");
+        Assert.Equal(0, plan.ExitCode);
+        using (var document = plan.ParseJson())
+        {
+            Assert.True(document.RootElement.GetProperty("Lz4Xnb").GetBoolean());
+            var package = document.RootElement.GetProperty("Stages").EnumerateArray()
+                .Single(static stage => stage.GetProperty("Name").GetString() == "package");
+            var arguments = package.GetProperty("Arguments").EnumerateArray().Select(static element => element.GetString()!).ToArray();
+            Assert.Contains("--lz4-xnb", arguments);
+        }
+    }
+
+    [Fact]
+    public async Task Build_Lz4XnbCategoriesWithoutFlag_ReturnsExit2()
+    {
+        var result = await CliRunner.RunAsync("build", "--lz4-xnb-categories", "Data");
+
+        Assert.Equal(2, result.ExitCode);
+        Assert.Contains("--lz4-xnb-categories", result.StdErr);
+        Assert.Contains("--lz4-xnb", result.StdErr);
+    }
+
+    [Fact]
     public async Task Build_DryRun_WithOptimizedAot_PlansLlvmAndDedupInAotCommand()
     {
         using var h = CreateHarness(withMods: false);

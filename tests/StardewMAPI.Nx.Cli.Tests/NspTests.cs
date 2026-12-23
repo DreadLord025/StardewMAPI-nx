@@ -145,6 +145,41 @@ public sealed class NspTests
     }
 
     [Fact]
+    public async Task Nsp_Command_Lz4Xnb_DefaultOffAndOptInForwarding()
+    {
+        using var h = CreateHarness();
+
+        var off = await CliRunner.RunAsync(BaseArgs(h, "--keys", h.Keys, "--icon", h.Icon, "--no-content"));
+        Assert.True(off.ExitCode == 0, off.Output);
+        var offArgs = h.Scripts.Find("nsp")!.Arguments;
+        Assert.DoesNotContain("--lz4-xnb", offArgs);
+        Assert.DoesNotContain("--lz4-xnb-categories", offArgs);
+
+        h.Scripts.ResetLog();
+        var on = await CliRunner.RunAsync(BaseArgs(
+            h,
+            "--keys",
+            h.Keys,
+            "--icon",
+            h.Icon,
+            "--no-content",
+            "--lz4-xnb",
+            "--lz4-xnb-categories",
+            "Data,Maps"));
+        Assert.True(on.ExitCode == 0, on.Output);
+        var onArgs = h.Scripts.Find("nsp")!.Arguments;
+        Assert.Contains("--lz4-xnb", onArgs);
+        Assert.Equal("Data,Maps", ArgAfter(onArgs, "--lz4-xnb-categories"));
+
+        h.Scripts.ResetLog();
+        var bare = await CliRunner.RunAsync(BaseArgs(h, "--keys", h.Keys, "--icon", h.Icon, "--no-content", "--lz4-xnb"));
+        Assert.True(bare.ExitCode == 0, bare.Output);
+        var bareArgs = h.Scripts.Find("nsp")!.Arguments;
+        Assert.Contains("--lz4-xnb", bareArgs);
+        Assert.DoesNotContain("--lz4-xnb-categories", bareArgs);
+    }
+
+    [Fact]
     public async Task Nsp_Command_HumanOutput_PrintsSummary()
     {
         using var h = CreateHarness();
