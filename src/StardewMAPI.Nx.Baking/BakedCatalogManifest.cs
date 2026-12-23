@@ -5,6 +5,10 @@ namespace StardewMAPI.Nx.Baking;
 /// <summary>One baked mod recorded in <c>baked-catalog.json</c>.</summary>
 public sealed record BakedCatalogModRecord
 {
+    /// <summary>Shared empty extra-fields map so records without extra fields compare equal by value.</summary>
+    public static readonly IReadOnlyDictionary<string, System.Text.Json.JsonElement> EmptyExtraFields =
+        new System.Collections.ObjectModel.ReadOnlyDictionary<string, System.Text.Json.JsonElement>(new Dictionary<string, System.Text.Json.JsonElement>());
+
     /// <summary>The mod's unique ID.</summary>
     [JsonPropertyName("uniqueId")]
     public required string UniqueID { get; init; }

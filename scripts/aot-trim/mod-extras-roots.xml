@@ -70,4 +70,7 @@
     <type fullname="StardewModdingAPI.Toolkit.Framework.ModData.ModWarning" preserve="all" />
     <type fullname="StardewModdingAPI.Toolkit.Framework.ModData.ModDataField" preserve="all" />
   </assembly>
+  <!-- Mod-content .tmx loading uses xTile's XmlSerializer (TMXFormat.Load -> TMXData/TMXLayer),
+       which ILLink removes when TMXTile is only reachability-trimmed as a library. Keep all. -->
+  <assembly fullname="TMXTile" preserve="all" />
 </linker>

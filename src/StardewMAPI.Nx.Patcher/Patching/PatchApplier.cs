@@ -1229,12 +1229,33 @@ public sealed class PatchApplier
                 try
                 {
                     assembly.Write(temporaryPath, new WriterParameters { WriteSymbols = false });
-                    File.Move(temporaryPath, destination, overwrite: true);
+                    ReplaceFileWithRetry(temporaryPath, destination);
                 }
                 catch (Exception ex)
                 {
                     try { File.Delete(temporaryPath); } catch { /* best effort */ }
                     _report.Errors.Add($"Failed to write patch forwarders into mod assembly '{destination}': {ex.Message}");
+                }
+            }
+        }
+
+        private static void ReplaceFileWithRetry(string temporaryPath, string destination)
+        {
+            for (int attempt = 0; ; attempt++)
+            {
+                try
+                {
+                    File.Move(temporaryPath, destination, overwrite: true);
+                    return;
+                }
+                catch (IOException) when (attempt < 20)
+                {
+                    // The destination DLL can still be briefly mapped by test/analysis load contexts on Windows.
+                    Thread.Sleep(50);
+                }
+                catch (UnauthorizedAccessException) when (attempt < 20)
+                {
+                    Thread.Sleep(50);
                 }
             }
         }

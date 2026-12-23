@@ -157,13 +157,30 @@ internal static class BakedCatalogSourceWriter
 
         if (spec.UpdateKeys.Count == 0)
         {
-            builder.Append("                updateKeys: null),\n");
+            builder.Append("                updateKeys: null)");
         }
         else
         {
             builder.Append("                updateKeys: new string[] { ")
                 .Append(string.Join(", ", spec.UpdateKeys.Select(key => CSharpText.Quote(key))))
-                .Append(" }),\n");
+                .Append(" })");
+        }
+
+        if (spec.ExtraFields.Count > 0)
+        {
+            builder.Append("\n                {\n                    ExtraFields =\n                    {\n");
+            int index = 0;
+            foreach ((string key, System.Text.Json.JsonElement value) in spec.ExtraFields.OrderBy(pair => pair.Key, StringComparer.Ordinal))
+            {
+                builder.Append("                        [").Append(CSharpText.Quote(key)).Append("] = ")
+                    .Append(RenderExtraFieldValue(value)).Append(index == spec.ExtraFields.Count - 1 ? "\n" : ",\n");
+                index++;
+            }
+            builder.Append("                    }\n                },\n");
+        }
+        else
+        {
+            builder.Append(",\n");
         }
 
         builder.Append("            DirectoryPath: ").Append(CSharpText.Quote(resolved.HostDirectory)).Append(",\n");
@@ -173,6 +190,37 @@ internal static class BakedCatalogSourceWriter
 
     private static string RenderNullableVersionExpression(string? version)
         => version is null ? "null" : RenderVersionExpression(version);
+
+    /// <summary>Render a manifest extra-field JSON value as an object-literal expression (SMAPI
+    /// IManifest.ExtraFields values are the deserialized JSON values: string/bool/number/null or
+    /// containers). Nested arrays/objects become plain object[]/Dictionary&lt;string, object&gt;.</summary>
+    private static string RenderExtraFieldValue(System.Text.Json.JsonElement value)
+    {
+        switch (value.ValueKind)
+        {
+            case System.Text.Json.JsonValueKind.String:
+                return CSharpText.Quote(value.GetString() ?? string.Empty);
+            case System.Text.Json.JsonValueKind.True:
+                return "true";
+            case System.Text.Json.JsonValueKind.False:
+                return "false";
+            case System.Text.Json.JsonValueKind.Null:
+            case System.Text.Json.JsonValueKind.Undefined:
+                return "null";
+            case System.Text.Json.JsonValueKind.Number:
+                if (value.TryGetInt64(out long integral))
+                    return $"(object){integral}L";
+                return $"(object){value.GetRawText()}d";
+            case System.Text.Json.JsonValueKind.Array:
+                return "(object)new object[] { " + string.Join(", ", value.EnumerateArray().Select(RenderExtraFieldValue)) + " }";
+            case System.Text.Json.JsonValueKind.Object:
+                return "(object)new global::System.Collections.Generic.Dictionary<string, object> { "
+                    + string.Join(", ", value.EnumerateObject().Select(prop => $"{{ {CSharpText.Quote(prop.Name)}, {RenderExtraFieldValue(prop.Value)} }}"))
+                    + " }";
+            default:
+                return "null";
+        }
+    }
 
     private static string RenderDependencyVersionExpression(string? version)
         => version is null

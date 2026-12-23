@@ -72,8 +72,12 @@ internal static class PatchForwarders
             methodName,
             MethodAttributes.Public | MethodAttributes.Static | MethodAttributes.HideBySig,
             module.ImportReference(patchMethod.ReturnType));
+        PromoteSignatureType(module, patchMethod.ReturnType);
         foreach (ParameterDefinition parameter in patchMethod.Parameters)
+        {
+            PromoteSignatureType(module, parameter.ParameterType);
             forwarder.Parameters.Add(new ParameterDefinition(module.ImportReference(parameter.ParameterType)));
+        }
 
         forwarderType.Methods.Add(forwarder);
         ILProcessor il = forwarder.Body.GetILProcessor();
@@ -194,6 +198,41 @@ internal static class PatchForwarders
             yield return type;
             foreach (TypeDefinition nested in EnumerateTypes(type.NestedTypes))
                 yield return nested;
+        }
+    }
+
+    /// <summary>A public forwarder cannot expose non-public parameter/return types of the mod assembly
+    /// (e.g. private __state types), so widen the visibility of those types in the same module.</summary>
+    private static void PromoteSignatureType(ModuleDefinition module, TypeReference type)
+    {
+        while (type is TypeSpecification specification)
+            type = specification.ElementType;
+        if (type is not TypeDefinition definition || definition.Module != module)
+        {
+            try
+            {
+                TypeDefinition? resolved = type.Resolve();
+                if (resolved is null || resolved.Module != module)
+                    return;
+                definition = resolved;
+            }
+            catch (Exception)
+            {
+                return;
+            }
+        }
+
+        for (TypeDefinition? current = definition; current is not null; current = current.DeclaringType)
+        {
+            if (current.DeclaringType is null)
+            {
+                if ((current.Attributes & TypeAttributes.VisibilityMask) != TypeAttributes.Public)
+                    current.Attributes = (current.Attributes & ~TypeAttributes.VisibilityMask) | TypeAttributes.Public;
+            }
+            else if (!current.IsNestedPublic)
+            {
+                current.Attributes = (current.Attributes & ~TypeAttributes.VisibilityMask) | TypeAttributes.NestedPublic;
+            }
         }
     }
 

@@ -75,6 +75,10 @@ public sealed record BakedModSpec
     /// <summary>The manifest update keys, if any.</summary>
     public IReadOnlyList<string> UpdateKeys { get; init; } = [];
 
+    /// <summary>Non-standard manifest keys (SMAPI <c>IManifest.ExtraFields</c>, e.g. mod-defined capability flags).</summary>
+    public IReadOnlyDictionary<string, System.Text.Json.JsonElement> ExtraFields { get; init; } =
+        BakedCatalogModRecord.EmptyExtraFields;
+
     /// <summary>An explicit host (SD card) directory for this mod; derived from the host mods root and folder name when omitted.</summary>
     public string? HostDirectory { get; init; }
 
@@ -118,6 +122,7 @@ public sealed record BakedModSpec
                 .Select(dependency => new BakedModDependency(dependency.UniqueID, dependency.MinimumVersion, dependency.IsRequired))
                 .ToArray(),
             UpdateKeys = manifest.UpdateKeys.ToArray(),
+            ExtraFields = manifest.ExtraFields,
             HostDirectory = hostDirectory,
         };
     }
