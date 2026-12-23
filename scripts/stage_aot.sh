@@ -2210,10 +2210,16 @@ for _base in "${ORDERED_MODULES[@]}"; do
         if grep -Eq 'Error: unexpected characters following instruction at operand 1 -- `bl [0-9]' "$_log"; then
             _fallback_reason="LLVM AOT emitted GNU-as-invalid digit-leading method symbols (assembled from '$(basename "$_dll")'; its metadata assembly name starts with a digit although its file name does not)"
             warn "LLVM AOT failed for $_base with GNU-as digit-leading method symbols; retrying with the standard Mono AOT backend"
+        elif grep -Eq 'LLVM ERROR:' "$_log"; then
+            _llvm_error_line="$(grep -m1 -o 'LLVM ERROR:.*' "$_log" | cut -c1-160)"
+            _fallback_reason="LLVM backend failed to compile the module ($_llvm_error_line); compiled with the standard Mono AOT backend instead (module stays functional; no LLVM sidecar)"
+            warn "LLVM AOT failed for $_base ($_llvm_error_line); retrying with the standard Mono AOT backend"
+        fi
+        if [[ -n "$_fallback_reason" ]]; then
             log "  LLVM fallback: $_fallback_reason"
             _module_llvm=0
             {
-                printf '\n--- [stage_aot] LLVM AOT attempt failed (exit %s) with GNU-as digit-leading symbols; retrying with the standard Mono AOT backend ---\n' "$aot_status"
+                printf '\n--- [stage_aot] LLVM AOT attempt failed (exit %s); retrying with the standard Mono AOT backend ---\n' "$aot_status"
             } >> "$_log"
             rm -f "$_pending" "$_llvm_pending" "$_llvm_obj"
             rm -rf "$_llvm_tmp"
