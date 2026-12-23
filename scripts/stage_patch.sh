@@ -1068,6 +1068,13 @@ fi
 rm -rf "$NATIVE_STUBS_SCAN_DIR"
 mkdir -p "$NATIVE_STUBS_SCAN_DIR"
 cp -a "$PATCHED_MANAGED"/*.dll "$NATIVE_STUBS_SCAN_DIR/"
+# Keep the runtime manifest: NativeStubs uses *.deps.json to skip .NET runtime
+# assemblies (System.Private.CoreLib, System.Net.*, ...) whose P/Invokes are
+# provided by the runtime/libnx rather than stubbed.
+for _ns_deps in "$PATCHED_MANAGED"/*.deps.json; do
+    [[ -f "$_ns_deps" ]] || continue
+    cp -a "$_ns_deps" "$NATIVE_STUBS_SCAN_DIR/"
+done
 _native_stubs_scan_mod_dlls=0
 if [[ -d "$PREPARE_DIR/mods" ]]; then
     while IFS= read -r -d '' _ns_dll; do
