@@ -51,9 +51,10 @@ internal static class BadPatch
     }
 
     [HarmonyPrefix]
-    private static void PrefixWithArgs(object[] __args)
+    private static void PrefixWithArgs(object[] __args, object __bogus)
     {
         _ = __args;
+        _ = __bogus;
     }
 
     [HarmonyPrefix]

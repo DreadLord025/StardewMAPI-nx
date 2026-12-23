@@ -219,6 +219,7 @@ public static class Program
         string? outputDirectory = null;
         string? reportPath = null;
         string? modsDir = null;
+        ModOwnerResolver? modOwnerResolver = null;
         string? planOutPath = null;
         string? fullPlanOutPath = null;
         bool transpilers = false;
@@ -412,6 +413,7 @@ public static class Program
             return UsageError("--transpiler-host requires a non-empty path.");
         }
 
+        modOwnerResolver = modsDir is null ? null : ModOwnerResolver.FromModsDirectory(modsDir);
         var applier = new PatchApplier();
         var report = applier.Apply(new PatchApplyOptions
         {
@@ -421,6 +423,7 @@ public static class Program
             EnableTranspilers = transpilers,
             TranspilerHostPath = transpilerHostPath,
             TranspilerTimeoutSeconds = transpilerTimeoutSeconds ?? 30,
+            ModsDirectory = modsDir,
         });
 
         string reportTarget = reportPath ?? Path.Combine(Path.GetFullPath(outputDirectory), "patch-application-report.json");
@@ -432,7 +435,7 @@ public static class Program
 
         if (planOutPath is not null || fullPlanOutPath is not null)
         {
-            var resolver = modsDir is null ? null : ModOwnerResolver.FromModsDirectory(modsDir);
+            var resolver = modOwnerResolver;
             var plan = HarmonyPlanBuilder.FromReport(report, resolver?.AsModIdResolver());
             WriteOwnerSummary(resolver);
             if (planOutPath is not null)
@@ -527,7 +530,9 @@ public static class Program
         writer.WriteLine("      Apply supported static prefix/postfix/finalizer patches to target assemblies and write patched copies");
         writer.WriteLine("      plus a JSON report (defaults to <output-dir>/patch-application-report.json). --plan-out /");
         writer.WriteLine("      --full-plan-out write the apply-derived plan (applied/skipped/unsupported statuses, resolved");
-        writer.WriteLine("      targets, owner IDs from --mods-dir) for baking. --transpilers opts in to executing");
+        writer.WriteLine("      targets, owner IDs from --mods-dir) for baking. --mods-dir also maps manifest UniqueIDs");
+        writer.WriteLine("      as Harmony owner IDs for [HarmonyBefore]/[HarmonyAfter] ordering (otherwise manifests next to");
+        writer.WriteLine("      the mod assemblies are used, falling back to the assembly simple name). --transpilers opts in to executing");
         writer.WriteLine("      [HarmonyTranspiler] methods at build time in the out-of-process StardewMAPI.Nx.TranspilerHost");
         writer.WriteLine("      worker (real Lib.Harmony 2.3.3, requires the .NET 8 runtime; default off). --transpiler-host");
         writer.WriteLine("      overrides the worker DLL path (default: next to the Patcher or STARDEWMAPI_NX_TRANSPILER_HOST).");

@@ -34,18 +34,23 @@ public sealed class GateTests
             Assert.Contains(issue.Gate, AnalysisGates.All);
         });
 
-        Assert.Equal(4, report.HarmonyPatches.Count);
-        Assert.Equal(2, report.CountHarmonyPatches(HarmonyPatchKind.Prefix));
-        Assert.Equal(1, report.CountHarmonyPatches(HarmonyPatchKind.Postfix));
+        Assert.Equal(6, report.HarmonyPatches.Count);
+        Assert.Equal(3, report.CountHarmonyPatches(HarmonyPatchKind.Prefix));
+        Assert.Equal(2, report.CountHarmonyPatches(HarmonyPatchKind.Postfix));
         Assert.Equal(1, report.CountHarmonyPatches(HarmonyPatchKind.Finalizer));
-        Assert.All(report.HarmonyPatches, patch =>
+        Assert.All(report.HarmonyPatches.Where(patch => patch.PatchType != "GateWarnFixture.WarnConventionPatch"), patch =>
         {
             Assert.True(patch.IsStatic);
             Assert.True(patch.HasRoleAttribute);
             Assert.False(patch.IsGeneric);
         });
+        var conventionPatches = report.HarmonyPatches.Where(patch => patch.PatchType == "GateWarnFixture.WarnConventionPatch").ToList();
+        Assert.Equal(2, conventionPatches.Count);
+        Assert.All(conventionPatches, patch => Assert.False(patch.HasRoleAttribute));
+        Assert.Contains(conventionPatches, patch => patch.Kind == HarmonyPatchKind.Prefix && patch.PatchMethod == "Prefix");
+        Assert.Contains(conventionPatches, patch => patch.Kind == HarmonyPatchKind.Postfix && patch.PatchMethod == "Postfix" && patch.ReturnType == "System.Int32");
 
-        var boolPrefix = report.HarmonyPatches.Single(patch => patch.PatchMethod == "Prefix");
+        var boolPrefix = report.HarmonyPatches.Single(patch => patch.PatchType == "GateWarnFixture.WarnPatch" && patch.PatchMethod == "Prefix");
         Assert.Equal("System.Boolean", boolPrefix.ReturnType);
         Assert.Equal("GateWarnFixture.GameStub", boolPrefix.TargetType);
         Assert.Equal("Update", boolPrefix.TargetMethod);
@@ -96,7 +101,7 @@ public sealed class GateTests
         Assert.Contains("API_PROXY_INTERFACE_NOT_PUBLIC", codes);
         Assert.Contains("DYNAMIC_DLR_UNSUPPORTED", codes);
         Assert.Contains("HARMONY_INSTANCE_PATCH_UNSUPPORTED", codes);
-        Assert.Contains("HARMONY_NON_ATTRIBUTE_PATCH", codes);
+        Assert.DoesNotContain("HARMONY_NON_ATTRIBUTE_PATCH", codes);
         Assert.Contains("HARMONY_PATCH_ARGUMENT_UNSUPPORTED", codes);
         Assert.Contains("HARMONY_PATCH_RETURN_TYPE_UNSUPPORTED", codes);
         Assert.Contains("HARMONY_REVERSE_PATCH_UNSUPPORTED", codes);

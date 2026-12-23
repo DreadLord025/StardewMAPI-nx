@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <IsPackable>false</IsPackable>
+    <Optimize>true</Optimize>
+    <!-- Distinct owner ID used by the [HarmonyBefore]/[HarmonyAfter] ordering fixtures. -->
+    <AssemblyName>AFixtureM1Mod</AssemblyName>
+    <RootNamespace>FixtureM1Mod2</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Lib.Harmony.Ref" Version="2.3.3" />
+    <ProjectReference Include="..\FixtureM1Target\FixtureM1Target.csproj" />
+  </ItemGroup>
+
+</Project>

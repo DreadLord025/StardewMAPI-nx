@@ -80,20 +80,15 @@ public sealed class PatchApplierTests
             "FixtureMod.TotalGetterPostfixPatch",
             "FixtureMod.NegateFinalizerPatch",
             "FixtureMod.NegateStatePrefixPatch",
-            "FixtureMod.StateHighPriorityPrefix",
-            "FixtureMod.StateLowPriorityPrefix",
-            "FixtureMod.StateReadPrefix",
-            "FixtureMod.StatePostfix",
-            "FixtureMod.StateSkipPrefix",
-            "FixtureMod.StateSkipPostfix",
-            "FixtureMod.StateMismatchPrefix",
+            "FixtureMod.StateSharedPatch",
+            "FixtureMod.StateSkipPatch",
+            "FixtureMod.StateConflictingPatch",
             "FixtureMod.RefArgPrefix",
             "FixtureMod.RefParamPrefix",
             "FixtureMod.MultipleAttributePostfix",
             "FixtureMod.FinalizerSwallowPatch",
             "FixtureMod.FinalizerReplacePatch",
             "FixtureMod.FinalizerVoidPatch",
-            "FixtureMod.FinalizerStatePrefix",
             "FixtureMod.FinalizerStatePatch",
             "FixtureMod.FinalizerSuccessPostfix",
             "FixtureMod.FinalizerSuccessPatch",
@@ -128,8 +123,8 @@ public sealed class PatchApplierTests
         Assert.That(unsupported["FixtureMod.SubtractTranspilerPatch"], Does.Contain("transpiler").IgnoreCase);
         Assert.That(unsupported["FixtureMod.NegateInstancePrefixPatch"], Does.Contain("instance").IgnoreCase);
         Assert.That(unsupported["FixtureMod.NegateMissingFieldPrefixPatch"], Does.Contain("doesNotExist"));
-        Assert.That(unsupported["FixtureMod.StateMismatchPostfix"], Does.Contain("__state"));
-        Assert.That(unsupported["FixtureMod.StateMismatchPostfix"], Does.Contain("System.String"));
+        Assert.That(unsupported["FixtureMod.StateConflictingPatch"], Does.Contain("__state"));
+        Assert.That(unsupported["FixtureMod.StateConflictingPatch"], Does.Contain("System.String"));
         Assert.That(unsupported["FixtureMod.ExceptionInPrefix"], Does.Contain("__exception"));
         Assert.That(unsupported["FixtureMod.ExceptionInPrefix"], Does.Contain("finalizer").IgnoreCase);
         Assert.That(unsupported["FixtureMod.InvalidFinalizerReturn"], Does.Contain("finalizer return type"));
@@ -140,7 +135,7 @@ public sealed class PatchApplierTests
         var finalizerEntry = report.Applied.Single(e => e.Patch.SourceType == "FixtureMod.FinalizerReplacePatch");
         Assert.That(finalizerEntry.Patch.PatchKind, Is.EqualTo(PatchKind.Finalizer));
         Assert.That(finalizerEntry.Reason, Does.Contain("finalizer").IgnoreCase);
-        Assert.That(report.Applied.Any(e => e.Patch.SourceType == "FixtureMod.StateMismatchPrefix"), Is.True);
+        Assert.That(report.Applied.Any(e => e.Patch.SourceType == "FixtureMod.StateConflictingPatch" && e.Patch.PatchKind == PatchKind.Prefix), Is.True);
     }
 
     [Test]
@@ -162,16 +157,15 @@ public sealed class PatchApplierTests
         Assert.That(addPostfixCalls, Has.Count.EqualTo(2));
         Assert.That(addPrefixCalls[0], Is.LessThan(addPostfixCalls.Min()));
         Assert.That(add.Body.Instructions[addPrefixCalls[0]].OpCode, Is.EqualTo(OpCodes.Call));
-        Assert.That(add.Body.Instructions.Any(i => i.OpCode.Code == Code.Brtrue), Is.True);
-        Assert.That(add.Body.Variables, Has.Count.EqualTo(1));
-
-        // Prefix skip path must return via the result local and a ret (postfix runs on it too).
-        Assert.That(add.Body.Instructions[addPrefixCalls[0] + 1].OpCode.Code, Is.EqualTo(Code.Brtrue));
-        Assert.That(add.Body.Instructions[addPrefixCalls[0] + 2].OpCode, Is.EqualTo(OpCodes.Ldloc));
-        int skipRet = Enumerable.Range(addPrefixCalls[0], add.Body.Instructions.Count - addPrefixCalls[0])
-            .First(i => add.Body.Instructions[i].OpCode.Code == Code.Ret);
-        Assert.That(add.Body.Instructions[skipRet - 1].OpCode, Is.EqualTo(OpCodes.Ldloc));
-        Assert.That(addPostfixCalls.Any(i => i > addPrefixCalls[0] && i < skipRet), Is.True);
+        // Harmony __runOriginal model: the bool prefix result is stored in the run-original local, a
+        // guarded Brfalse skips the original body, and the prefix skip path runs postfixes at the end.
+        Assert.That(add.Body.Instructions.Any(i => i.OpCode.Code == Code.Brfalse), Is.True);
+        Assert.That(add.Body.Instructions.Any(i => i.OpCode.Code == Code.Stloc && i.Operand is VariableDefinition), Is.True);
+        Assert.That(add.Body.Variables, Has.Count.EqualTo(2)); // result + __runOriginal
+        int skipPostfixCall = addPostfixCalls.Max();
+        Assert.That(skipPostfixCall, Is.GreaterThan(addPrefixCalls[0]));
+        Assert.That(addPostfixCalls.Count, Is.EqualTo(2)); // original ret block + skip block
+        Assert.That(add.Body.Instructions[^1].OpCode.Code, Is.EqualTo(Code.Ret));
 
         // Multiply: static target, postfix with ref __result and positional args __0/__1.
         var multiply = GetMethod(module, "FixtureTarget.Calculator", "Multiply", 2);
@@ -255,10 +249,10 @@ public sealed class PatchApplierTests
 
         // Probe.StateTarget: __state prefixes run in priority order before the state-consuming postfix.
         var stateTarget = GetMethod(module, "FixtureTarget.Probe", "StateTarget", 1);
-        var stateHigh = CallIndices(stateTarget, "FixtureMod.StateHighPriorityPrefix", "Prefix");
-        var stateLow = CallIndices(stateTarget, "FixtureMod.StateLowPriorityPrefix", "Prefix");
-        var stateRead = CallIndices(stateTarget, "FixtureMod.StateReadPrefix", "Prefix");
-        var statePostfix = CallIndices(stateTarget, "FixtureMod.StatePostfix", "Postfix");
+        var stateHigh = CallIndices(stateTarget, "FixtureMod.StateSharedPatch", "Prefix");
+        var stateLow = CallIndices(stateTarget, "FixtureMod.StateSharedPatch", "Prefix2");
+        var stateRead = CallIndices(stateTarget, "FixtureMod.StateSharedPatch", "ReadPrefix");
+        var statePostfix = CallIndices(stateTarget, "FixtureMod.StateSharedPatch", "Postfix");
         Assert.That(stateHigh, Has.Count.EqualTo(1));
         Assert.That(stateLow, Has.Count.EqualTo(1));
         Assert.That(stateRead, Has.Count.EqualTo(1));
@@ -271,8 +265,8 @@ public sealed class PatchApplierTests
 
         // Probe.StateSkipTarget: bool prefix skip path still runs the postfix with __state.
         var stateSkip = GetMethod(module, "FixtureTarget.Probe", "StateSkipTarget", 1);
-        Assert.That(CallIndices(stateSkip, "FixtureMod.StateSkipPrefix", "Prefix"), Has.Count.EqualTo(1));
-        Assert.That(CallIndices(stateSkip, "FixtureMod.StateSkipPostfix", "Postfix"), Has.Count.EqualTo(2));
+        Assert.That(CallIndices(stateSkip, "FixtureMod.StateSkipPatch", "Prefix"), Has.Count.EqualTo(1));
+        Assert.That(CallIndices(stateSkip, "FixtureMod.StateSkipPatch", "Postfix"), Has.Count.EqualTo(2));
 
         // Probe.RefArgTarget: ref patch parameter bound to a by-value target argument uses ldarga.
         var refArg = GetMethod(module, "FixtureTarget.Probe", "RefArgTarget", 1);
@@ -366,7 +360,7 @@ public sealed class PatchApplierTests
             // value prefix reads the latest state, postfix adds it to the result.
             var stateTarget = probeType.GetMethod("StateTarget", [typeof(int)])!;
             Assert.That(stateTarget.Invoke(probe, [5]), Is.EqualTo(56));
-            var readPrefixType = modAssembly.GetType("FixtureMod.StateReadPrefix", throwOnError: true)!;
+            var readPrefixType = modAssembly.GetType("FixtureMod.StateSharedPatch", throwOnError: true)!;
             Assert.That(readPrefixType.GetProperty("Observed")!.GetValue(null), Is.EqualTo(6));
 
             var stateSkip = probeType.GetMethod("StateSkipTarget", [typeof(int)])!;

@@ -43,11 +43,18 @@ internal sealed class ResolvedPatch
 internal enum InjectionParameterKind
 {
     Instance,
+    InstanceAddress,
+    InstanceNull,
+    InstanceStructByValue,
+    InstanceStructBoxed,
     Result,
     Field,
     Argument,
     State,
     Exception,
+    Args,
+    RunOriginal,
+    OriginalMethod,
 }
 
 /// <summary>How one patch-method parameter is supplied at the injection site.</summary>
@@ -72,10 +79,10 @@ internal sealed class PatchInjectionPlan
 
     public required bool UsesResult { get; init; }
 
-    /// <summary>True when the patch declares a <c>__state</c> parameter.</summary>
+    /// <summary>True when a <c>__state</c> parameter is bound (one state local per patch declaring type).</summary>
     public bool UsesState { get; init; }
 
-    /// <summary>True when the patch declares an <c>__exception</c> parameter (finalizers only).</summary>
+    /// <summary>True when an <c>__exception</c> parameter is declared (finalizers only).</summary>
     public bool UsesException { get; init; }
 
     /// <summary>True when a finalizer returns <see cref="System.Exception"/> instead of <c>void</c>.</summary>
@@ -83,6 +90,24 @@ internal sealed class PatchInjectionPlan
 
     /// <summary>True when a finalizer declares <c>ref Exception __exception</c>.</summary>
     public bool FinalizerHasByRefException { get; init; }
+
+    /// <summary>True for a non-void postfix whose first parameter receives the current <c>__result</c> and whose return value replaces it.</summary>
+    public bool PassThroughResult { get; init; }
+
+    /// <summary>True when the patch declares an <c>__args</c> (<c>object[]</c>) parameter.</summary>
+    public bool UsesArgs { get; init; }
+
+    /// <summary>True when the patch declares a <c>__runOriginal</c> (bool) parameter.</summary>
+    public bool UsesRunOriginal { get; init; }
+
+    /// <summary>True when the patch declares an <c>__originalMethod</c> parameter.</summary>
+    public bool UsesOriginalMethod { get; init; }
+
+    /// <summary>
+    /// Mirrors Harmony's <c>PrefixAffectsOriginal</c>: a bool-returning prefix or one with byref/out or
+    /// reference-type arguments is skipped when an earlier prefix already set <c>__runOriginal</c> false.
+    /// </summary>
+    public bool PrefixAffectsOriginal { get; init; }
 
     /// <summary>Type of the <c>__state</c> parameter as declared by the patch (may be a byref type).</summary>
     public TypeReference? StateParameterType { get; init; }
@@ -96,11 +121,11 @@ internal sealed class PatchInjectionPlan
     public required List<ParameterBinding> Bindings { get; init; }
 }
 
-/// <summary>A patch rejected because its <c>__state</c> type is incompatible with the target method's state type.</summary>
+/// <summary>A patch rejected because its <c>__state</c> type conflicts with another <c>__state</c> in the same patch class.</summary>
 internal sealed record StateRejection(PatchInjectionPlan Plan, string Reason);
 
-/// <summary>Result of resolving a single <c>__state</c> local type for one target method.</summary>
-internal sealed record StateResolution(TypeReference? StateType, IReadOnlyList<StateRejection> Rejections)
+/// <summary>Result of resolving one <c>__state</c> local type per patch declaring type for a target method.</summary>
+internal sealed record StateResolution(IReadOnlyDictionary<string, TypeReference> StateTypesByClass, IReadOnlyList<StateRejection> Rejections)
 {
-    public static StateResolution None { get; } = new(null, []);
+    public static StateResolution None { get; } = new(new Dictionary<string, TypeReference>(StringComparer.Ordinal), []);
 }

@@ -10,6 +10,43 @@ internal static class TypeCompat
     public static bool IsSameType(TypeReference a, TypeReference b) =>
         string.Equals(Normalize(a.FullName), Normalize(b.FullName), StringComparison.Ordinal);
 
+    public static bool IsValueType(TypeReference type)
+    {
+        if (type is ByReferenceType or PointerType or FunctionPointerType or GenericParameter or ArrayType)
+        {
+            return false;
+        }
+
+        if (type is TypeDefinition definition)
+        {
+            return definition.IsValueType;
+        }
+
+        switch (type.FullName)
+        {
+            case "System.Boolean":
+            case "System.Char":
+            case "System.SByte":
+            case "System.Byte":
+            case "System.Int16":
+            case "System.UInt16":
+            case "System.Int32":
+            case "System.UInt32":
+            case "System.Int64":
+            case "System.UInt64":
+            case "System.Single":
+            case "System.Double":
+            case "System.IntPtr":
+            case "System.UIntPtr":
+                return true;
+            case "System.String":
+            case "System.Object":
+                return false;
+            default:
+                return Resolve(type)?.IsValueType ?? false;
+        }
+    }
+
     public static TypeDefinition? Resolve(TypeReference type)
     {
         try

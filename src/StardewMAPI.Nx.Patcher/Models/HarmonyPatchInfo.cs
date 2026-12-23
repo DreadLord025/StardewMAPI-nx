@@ -26,6 +26,16 @@ public sealed class HarmonyPatchInfo
     /// <summary>Effective Harmony priority (defaults to <c>Priority.Normal</c> = 400).</summary>
     public int Priority { get; set; } = 400;
 
+    /// <summary>Harmony owner IDs this patch must run before (<c>[HarmonyBefore]</c>).</summary>
+    public List<string> Before { get; set; } = [];
+
+    /// <summary>Harmony owner IDs this patch must run after (<c>[HarmonyAfter]</c>).</summary>
+    public List<string> After { get; set; } = [];
+
+    /// <summary>True when the patch role came from a <c>[HarmonyPrefix/Postfix/Transpiler/Finalizer]</c> attribute;
+    /// false when it was inferred from the conventional method name (<c>Prefix</c>/<c>Postfix</c>/...).</summary>
+    public bool HasRoleAttribute { get; set; } = true;
+
     /// <summary>Harmony patch category from <c>[HarmonyPatchCategory]</c>, if any.</summary>
     public string? Category { get; set; }
 

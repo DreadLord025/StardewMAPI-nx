@@ -50,15 +50,40 @@ internal static class MethodInjector
         bool usesResult = false;
         bool usesState = false;
         bool usesException = false;
+        bool usesArgs = false;
+        bool usesRunOriginal = false;
+        bool usesOriginalMethod = false;
         TypeReference? stateParameterType = null;
         TypeReference? stateElementType = null;
         bool stateIsByReference = false;
         bool returnsBool = resolved.Info.PatchKind == PatchKind.Prefix &&
                            patchMethod.ReturnType.FullName == "System.Boolean";
         bool isFinalizer = resolved.Info.PatchKind == PatchKind.Finalizer;
+        bool passThrough = resolved.Info.PatchKind == PatchKind.Postfix && !IsVoid(patchMethod.ReturnType);
 
-        foreach (var parameter in patchMethod.Parameters)
+        if (passThrough)
         {
+            if (isVoid)
+            {
+                unsupported = true;
+                reason = $"pass-through postfix return type '{patchMethod.ReturnType.FullName}' cannot be used on void target method '{FormatMethod(targetMethod)}'";
+                return false;
+            }
+
+            if (!TypeCompat.IsSameType(targetMethod.ReturnType, patchMethod.ReturnType))
+            {
+                unsupported = true;
+                reason = $"pass-through postfix return type '{patchMethod.ReturnType.FullName}' does not match target method return type '{targetMethod.ReturnType.FullName}'";
+                return false;
+            }
+        }
+
+        // Harmony ignores the first parameter of a pass-through postfix: it receives the current result.
+        int firstParameterIndex = passThrough ? 1 : 0;
+
+        for (int parameterIndex = firstParameterIndex; parameterIndex < patchMethod.Parameters.Count; parameterIndex++)
+        {
+            var parameter = patchMethod.Parameters[parameterIndex];
             var parameterType = parameter.ParameterType;
             var name = parameter.Name ?? "";
 
@@ -66,9 +91,74 @@ internal static class MethodInjector
             {
                 if (targetMethod.IsStatic)
                 {
+                    if (TypeCompat.IsValueType(parameterType))
+                    {
+                        unsupported = true;
+                        reason = $"__instance of value type '{parameterType.FullName}' cannot be injected into static target method '{FormatMethod(targetMethod)}' (Harmony passes null)";
+                        return false;
+                    }
+
+                    bindings.Add(new ParameterBinding
+                    {
+                        PatchParameter = parameter,
+                        Kind = InjectionParameterKind.InstanceNull,
+                    });
+                    continue;
+                }
+
+                if (targetType.IsValueType)
+                {
+                    if (parameterType is ByReferenceType structByRef &&
+                        TypeCompat.IsSameType(structByRef.ElementType, targetType))
+                    {
+                        bindings.Add(new ParameterBinding
+                        {
+                            PatchParameter = parameter,
+                            Kind = InjectionParameterKind.Instance,
+                        });
+                        continue;
+                    }
+
+                    if (parameterType is not ByReferenceType && TypeCompat.IsSameType(parameterType, targetType))
+                    {
+                        bindings.Add(new ParameterBinding
+                        {
+                            PatchParameter = parameter,
+                            Kind = InjectionParameterKind.InstanceStructByValue,
+                        });
+                        continue;
+                    }
+
+                    if (parameterType is not ByReferenceType && parameterType.FullName == "System.Object")
+                    {
+                        bindings.Add(new ParameterBinding
+                        {
+                            PatchParameter = parameter,
+                            Kind = InjectionParameterKind.InstanceStructBoxed,
+                        });
+                        continue;
+                    }
+
                     unsupported = true;
-                    reason = $"__instance is not available for static target method '{FormatMethod(targetMethod)}'";
+                    reason = $"patch parameter '__instance' of type '{parameterType.FullName}' is not compatible with value-type target '{targetType.FullName}' (use '{targetType.FullName}' by value, 'ref {targetType.FullName}' or object)";
                     return false;
+                }
+
+                if (parameterType is ByReferenceType byRef)
+                {
+                    if (TypeCompat.IsValueType(byRef.ElementType) || !TypeCompat.IsAssignable(targetType, byRef.ElementType))
+                    {
+                        unsupported = true;
+                        reason = $"patch parameter '__instance' of type '{parameterType.FullName}' is not compatible with target type '{targetType.FullName}'";
+                        return false;
+                    }
+
+                    bindings.Add(new ParameterBinding
+                    {
+                        PatchParameter = parameter,
+                        Kind = InjectionParameterKind.InstanceAddress,
+                    });
+                    continue;
                 }
 
                 if (!TypeCompat.IsInstanceCompatible(targetType, parameterType))
@@ -82,6 +172,60 @@ internal static class MethodInjector
                 {
                     PatchParameter = parameter,
                     Kind = InjectionParameterKind.Instance,
+                });
+                continue;
+            }
+
+            if (name == "__args")
+            {
+                if (parameterType.FullName != "System.Object[]")
+                {
+                    unsupported = true;
+                    reason = $"patch parameter '__args' of type '{parameterType.FullName}' is not supported (expected System.Object[])";
+                    return false;
+                }
+
+                usesArgs = true;
+                bindings.Add(new ParameterBinding
+                {
+                    PatchParameter = parameter,
+                    Kind = InjectionParameterKind.Args,
+                });
+                continue;
+            }
+
+            if (name == "__runOriginal")
+            {
+                if (parameterType.FullName != "System.Boolean" || parameterType is ByReferenceType)
+                {
+                    unsupported = true;
+                    reason = $"patch parameter '__runOriginal' of type '{parameterType.FullName}' is not supported (expected System.Boolean by value)";
+                    return false;
+                }
+
+                usesRunOriginal = true;
+                bindings.Add(new ParameterBinding
+                {
+                    PatchParameter = parameter,
+                    Kind = InjectionParameterKind.RunOriginal,
+                });
+                continue;
+            }
+
+            if (name == "__originalMethod")
+            {
+                if (parameterType.FullName is not ("System.Reflection.MethodBase" or "System.Reflection.MemberInfo" or "System.Object"))
+                {
+                    unsupported = true;
+                    reason = $"patch parameter '__originalMethod' of type '{parameterType.FullName}' is not supported (expected System.Reflection.MethodBase)";
+                    return false;
+                }
+
+                usesOriginalMethod = true;
+                bindings.Add(new ParameterBinding
+                {
+                    PatchParameter = parameter,
+                    Kind = InjectionParameterKind.OriginalMethod,
                 });
                 continue;
             }
@@ -175,7 +319,24 @@ internal static class MethodInjector
             if (name.StartsWith("___", StringComparison.Ordinal) && name.Length > 3)
             {
                 var fieldName = name[3..];
-                var field = FindField(targetType, fieldName);
+                FieldDefinition? field;
+                if (IsAllDigits(fieldName))
+                {
+                    if (!int.TryParse(fieldName, NumberStyles.None, CultureInfo.InvariantCulture, out int fieldIndex) ||
+                        fieldIndex < 0 || fieldIndex >= targetType.Fields.Count)
+                    {
+                        unsupported = true;
+                        reason = $"no field found at index {fieldName} in target type '{targetType.FullName}'";
+                        return false;
+                    }
+
+                    field = targetType.Fields[fieldIndex];
+                }
+                else
+                {
+                    field = FindField(targetType, fieldName);
+                }
+
                 if (field is null)
                 {
                     unsupported = true;
@@ -200,7 +361,7 @@ internal static class MethodInjector
                 if (!TypeCompat.IsFieldCompatible(field.FieldType, parameterType, field.IsInitOnly))
                 {
                     unsupported = true;
-                    reason = $"patch parameter '{name}' of type '{parameterType.FullName}' is not compatible with field '{fieldName}' of type '{field.FieldType.FullName}'";
+                    reason = $"patch parameter '{name}' of type '{parameterType.FullName}' is not compatible with field '{field.Name}' of type '{field.FieldType.FullName}'";
                     return false;
                 }
 
@@ -242,11 +403,11 @@ internal static class MethodInjector
             if (name.StartsWith("__", StringComparison.Ordinal))
             {
                 unsupported = true;
-                reason = $"unsupported Harmony argument '{name}' (supported: __instance, __result, __state, __exception (finalizers), ___field, __0.. positionals, original parameters by name)";
+                reason = $"unsupported Harmony argument '{name}' (supported: __instance, __result, __state, __args, __runOriginal, __originalMethod, __exception (finalizers), ___field/___N, __0.. positionals, original parameters by name)";
                 return false;
             }
 
-            int namedIndex = FindParameterByName(targetMethod, name);
+            int namedIndex = ResolveArgumentIndex(patchMethod, parameter, targetMethod);
             if (namedIndex < 0)
             {
                 unsupported = true;
@@ -289,6 +450,11 @@ internal static class MethodInjector
             FinalizerReturnsException = isFinalizer && patchMethod.ReturnType.FullName == "System.Exception",
             FinalizerHasByRefException = usesException &&
                 bindings.Any(b => b.Kind == InjectionParameterKind.Exception && b.PatchParameter.ParameterType is ByReferenceType),
+            PassThroughResult = passThrough,
+            UsesArgs = usesArgs,
+            UsesRunOriginal = usesRunOriginal,
+            UsesOriginalMethod = usesOriginalMethod,
+            PrefixAffectsOriginal = resolved.Info.PatchKind == PatchKind.Prefix && ComputePrefixAffectsOriginal(patchMethod),
             StateParameterType = stateParameterType,
             StateElementType = stateElementType,
             StateIsByReference = stateIsByReference,
@@ -298,47 +464,87 @@ internal static class MethodInjector
     }
 
     /// <summary>
-    /// Resolves the single <c>__state</c> local type for a target method's sorted
-    /// patch plans and reports plans whose <c>__state</c> type is incompatible.
-    /// The first prefix declaring <c>__state</c> defines the type (Harmony shares one
-    /// state value per target; the last prefix that runs wins), falling back to the
-    /// first postfix/finalizer declaring it when there is no state-writing prefix.
+    /// Mirrors Harmony's <c>MethodPatcher.PrefixAffectsOriginal</c>: a bool-returning prefix, or one with
+    /// an out/byref parameter or a non-value-type parameter (other than <c>__instance</c>,
+    /// <c>__originalMethod</c> and <c>__state</c>), is guarded by <c>__runOriginal</c>.
     /// </summary>
-    public static StateResolution ResolveState(IReadOnlyList<PatchInjectionPlan> sortedPlans)
+    private static bool ComputePrefixAffectsOriginal(MethodDefinition patchMethod)
     {
-        ArgumentNullException.ThrowIfNull(sortedPlans);
-        var statePlans = sortedPlans.Where(p => p.UsesState).ToList();
-        if (statePlans.Count == 0)
+        if (patchMethod.ReturnType.FullName == "System.Boolean")
         {
-            return StateResolution.None;
+            return true;
         }
 
-        var canonicalPlan = statePlans.FirstOrDefault(p => p.Resolved.Info.PatchKind == PatchKind.Prefix) ?? statePlans[0];
-        var canonicalType = canonicalPlan.StateElementType!;
+        foreach (var parameter in patchMethod.Parameters)
+        {
+            switch (parameter.Name)
+            {
+                case "__instance":
+                case "__originalMethod":
+                case "__state":
+                    continue;
+            }
+
+            if (parameter.IsOut || parameter.ParameterType is ByReferenceType)
+            {
+                return true;
+            }
+
+            if (!TypeCompat.IsValueType(parameter.ParameterType))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Resolves one <c>__state</c> local per patch declaring type (Harmony
+    /// <c>MethodPatcher.cs:164-172</c>): the first state parameter of each patch class in
+    /// prefixes→postfixes→finalizers order defines that class's state local type; other patches of the
+    /// same class must agree. Different patch classes may declare unrelated state types.
+    /// </summary>
+    public static StateResolution ResolveState(
+        IReadOnlyList<PatchInjectionPlan> prefixPlans,
+        IReadOnlyList<PatchInjectionPlan> postfixPlans,
+        IReadOnlyList<PatchInjectionPlan> finalizerPlans)
+    {
+        ArgumentNullException.ThrowIfNull(prefixPlans);
+        ArgumentNullException.ThrowIfNull(postfixPlans);
+        ArgumentNullException.ThrowIfNull(finalizerPlans);
+
+        var stateTypes = new Dictionary<string, TypeReference>(StringComparer.Ordinal);
+        var canonicalPlans = new Dictionary<string, PatchInjectionPlan>(StringComparer.Ordinal);
         var rejections = new List<StateRejection>();
 
-        foreach (var plan in statePlans)
+        foreach (var plan in prefixPlans.Concat(postfixPlans).Concat(finalizerPlans))
         {
-            if (ReferenceEquals(plan, canonicalPlan))
+            if (!plan.UsesState)
             {
                 continue;
             }
 
+            string key = plan.Resolved.Info.SourceType;
             var elementType = plan.StateElementType!;
-            bool compatible = plan.StateIsByReference
-                ? TypeCompat.IsSameType(elementType, canonicalType)
-                : TypeCompat.IsAssignable(canonicalType, elementType);
-
-            if (!compatible)
+            if (!stateTypes.TryGetValue(key, out var canonicalType))
             {
+                stateTypes[key] = elementType;
+                canonicalPlans[key] = plan;
+                continue;
+            }
+
+            if (!TypeCompat.IsSameType(elementType, canonicalType))
+            {
+                var canonicalPlan = canonicalPlans[key];
                 var declared = plan.StateParameterType?.FullName ?? elementType.FullName;
                 rejections.Add(new StateRejection(
                     plan,
-                    $"__state type '{declared}' is not compatible with the target method's __state type '{canonicalType.FullName}' (declared by '{canonicalPlan.Resolved.Info.SourceType}::{canonicalPlan.Resolved.Info.SourceMethod}')"));
+                    $"__state type '{declared}' is not compatible with the __state type '{canonicalType.FullName}' of patch class '{key}' (declared by '{canonicalPlan.Resolved.Info.SourceType}::{canonicalPlan.Resolved.Info.SourceMethod}')"));
             }
         }
 
-        return new StateResolution(canonicalType, rejections);
+        return new StateResolution(stateTypes, rejections);
     }
 
     /// <summary>
@@ -352,16 +558,271 @@ internal static class MethodInjector
         IReadOnlyList<PatchInjectionPlan> prefixPlans,
         IReadOnlyList<PatchInjectionPlan> postfixPlans,
         IReadOnlyList<PatchInjectionPlan> finalizerPlans,
-        TypeReference? stateType)
+        StateResolution stateResolution)
     {
         if (method.Body.HasExceptionHandlers)
         {
-            return EmitForExceptionHandlers(method, targetModule, prefixPlans, postfixPlans, finalizerPlans, stateType);
+            return EmitForExceptionHandlers(method, targetModule, prefixPlans, postfixPlans, finalizerPlans, stateResolution);
         }
 
         return finalizerPlans.Count > 0
-            ? EmitWithFinalizers(method, targetModule, prefixPlans, postfixPlans, finalizerPlans, stateType)
-            : EmitWithoutFinalizers(method, targetModule, prefixPlans, postfixPlans, stateType);
+            ? EmitWithFinalizers(method, targetModule, prefixPlans, postfixPlans, finalizerPlans, stateResolution)
+            : EmitWithoutFinalizers(method, targetModule, prefixPlans, postfixPlans, stateResolution);
+    }
+
+    /// <summary>Per-target-method locals and types shared by all patch invocations in one emission.</summary>
+    private sealed class EmitContext
+    {
+        public required MethodDefinition Method { get; init; }
+
+        public required ModuleDefinition Module { get; init; }
+
+        public VariableDefinition? ResultLocal { get; set; }
+
+        public Dictionary<string, VariableDefinition> StateLocals { get; } = new(StringComparer.Ordinal);
+
+        public VariableDefinition? ArgsLocal { get; set; }
+
+        public VariableDefinition? RunOriginalLocal { get; set; }
+
+        public VariableDefinition? ExceptionLocal { get; set; }
+
+        public MethodReference? GetMethodFromHandle { get; set; }
+
+        public bool IsVoid => IsVoid(Method.ReturnType);
+    }
+
+    private static EmitContext CreateContext(
+        MethodDefinition method,
+        ModuleDefinition targetModule,
+        IReadOnlyList<PatchInjectionPlan> allPlans,
+        StateResolution stateResolution,
+        bool needsResultLocal,
+        bool needsException,
+        IReadOnlyList<PatchInjectionPlan> prefixPlans)
+    {
+        var body = method.Body;
+        var context = new EmitContext { Method = method, Module = targetModule };
+        bool isVoid = IsVoid(method.ReturnType);
+
+        if (needsResultLocal && !isVoid)
+        {
+            context.ResultLocal = new VariableDefinition(targetModule.ImportReference(method.ReturnType));
+            body.Variables.Add(context.ResultLocal);
+        }
+
+        foreach (var plan in allPlans)
+        {
+            if (!plan.UsesState)
+            {
+                continue;
+            }
+
+            string key = plan.Resolved.Info.SourceType;
+            if (context.StateLocals.ContainsKey(key) ||
+                !stateResolution.StateTypesByClass.TryGetValue(key, out var stateType))
+            {
+                continue;
+            }
+
+            var local = new VariableDefinition(targetModule.ImportReference(stateType));
+            body.Variables.Add(local);
+            context.StateLocals[key] = local;
+        }
+
+        if (allPlans.Any(p => p.UsesArgs))
+        {
+            context.ArgsLocal = new VariableDefinition(new ArrayType(targetModule.TypeSystem.Object));
+            body.Variables.Add(context.ArgsLocal);
+        }
+
+        if (prefixPlans.Any(p => p.PrefixReturnsBool || p.PrefixAffectsOriginal) ||
+            allPlans.Any(p => p.UsesRunOriginal))
+        {
+            context.RunOriginalLocal = new VariableDefinition(targetModule.TypeSystem.Boolean);
+            body.Variables.Add(context.RunOriginalLocal);
+        }
+
+        if (needsException)
+        {
+            var exceptionType = new TypeReference("System", "Exception", targetModule, targetModule.TypeSystem.CoreLibrary);
+            context.ExceptionLocal = new VariableDefinition(exceptionType);
+            body.Variables.Add(context.ExceptionLocal);
+        }
+
+        return context;
+    }
+
+    private static void InsertInitBlock(MethodBody body, EmitContext context)
+    {
+        var block = BuildInitBlock(context);
+        if (block.Count == 0)
+        {
+            return;
+        }
+
+        if (body.Instructions.Count == 0)
+        {
+            foreach (var instruction in block)
+            {
+                body.Instructions.Add(instruction);
+            }
+
+            return;
+        }
+
+        InsertBefore(body, body.Instructions[0], block);
+    }
+
+    private static List<Instruction> BuildInitBlock(EmitContext context)
+    {
+        var block = new List<Instruction>();
+        var module = context.Module;
+
+        if (context.ResultLocal is not null)
+        {
+            EmitInitDefault(block, context.ResultLocal, module);
+        }
+
+        foreach (var local in context.StateLocals.Values)
+        {
+            EmitInitDefault(block, local, module);
+        }
+
+        if (context.RunOriginalLocal is not null)
+        {
+            block.Add(Instruction.Create(OpCodes.Ldc_I4_1));
+            block.Add(Instruction.Create(OpCodes.Stloc, context.RunOriginalLocal));
+        }
+
+        if (context.ArgsLocal is not null)
+        {
+            EmitPrepareArgs(block, context);
+        }
+
+        return block;
+    }
+
+    private static void EmitInitDefault(ICollection<Instruction> block, VariableDefinition local, ModuleDefinition module)
+    {
+        var type = local.VariableType;
+        if (TypeCompat.IsValueType(type))
+        {
+            block.Add(Instruction.Create(OpCodes.Ldloca, local));
+            block.Add(Instruction.Create(OpCodes.Initobj, module.ImportReference(type)));
+        }
+        else
+        {
+            block.Add(Instruction.Create(OpCodes.Ldnull));
+            block.Add(Instruction.Create(OpCodes.Stloc, local));
+        }
+    }
+
+    private static void EmitPrepareArgs(ICollection<Instruction> block, EmitContext context)
+    {
+        var method = context.Method;
+        var module = context.Module;
+
+        foreach (var parameter in method.Parameters)
+        {
+            bool isOut = (parameter.Attributes & (ParameterAttributes.Out | ParameterAttributes.Retval)) != 0;
+            if (!isOut)
+            {
+                continue;
+            }
+
+            if (parameter.ParameterType is ByReferenceType byRef)
+            {
+                block.Add(Instruction.Create(OpCodes.Ldarg, parameter));
+                if (TypeCompat.IsValueType(byRef.ElementType))
+                {
+                    block.Add(Instruction.Create(OpCodes.Initobj, module.ImportReference(byRef.ElementType)));
+                }
+                else
+                {
+                    block.Add(Instruction.Create(OpCodes.Ldnull));
+                    block.Add(Instruction.Create(OpCodes.Stind_Ref));
+                }
+            }
+        }
+
+        block.Add(Instruction.Create(OpCodes.Ldc_I4, method.Parameters.Count));
+        block.Add(Instruction.Create(OpCodes.Newarr, module.TypeSystem.Object));
+        for (int i = 0; i < method.Parameters.Count; i++)
+        {
+            var parameter = method.Parameters[i];
+            var parameterType = parameter.ParameterType;
+            block.Add(Instruction.Create(OpCodes.Dup));
+            block.Add(Instruction.Create(OpCodes.Ldc_I4, i));
+            block.Add(Instruction.Create(OpCodes.Ldarg, parameter));
+            var valueType = parameterType;
+            if (parameterType is ByReferenceType byRef)
+            {
+                valueType = byRef.ElementType;
+                if (TypeCompat.IsValueType(valueType))
+                {
+                    block.Add(Instruction.Create(OpCodes.Ldobj, module.ImportReference(valueType)));
+                }
+                else
+                {
+                    block.Add(Instruction.Create(OpCodes.Ldind_Ref));
+                }
+            }
+
+            if (TypeCompat.IsValueType(valueType))
+            {
+                block.Add(Instruction.Create(OpCodes.Box, module.ImportReference(valueType)));
+            }
+
+            block.Add(Instruction.Create(OpCodes.Stelem_Ref));
+        }
+
+        block.Add(Instruction.Create(OpCodes.Stloc, context.ArgsLocal!));
+    }
+
+    private static void EmitRestoreArgs(ICollection<Instruction> block, EmitContext context)
+    {
+        var method = context.Method;
+        var module = context.Module;
+        for (int i = 0; i < method.Parameters.Count; i++)
+        {
+            var parameter = method.Parameters[i];
+            var parameterType = parameter.ParameterType;
+            if (parameterType is ByReferenceType byRef)
+            {
+                var element = byRef.ElementType;
+                block.Add(Instruction.Create(OpCodes.Ldarg, parameter));
+                block.Add(Instruction.Create(OpCodes.Ldloc, context.ArgsLocal!));
+                block.Add(Instruction.Create(OpCodes.Ldc_I4, i));
+                block.Add(Instruction.Create(OpCodes.Ldelem_Ref));
+                if (TypeCompat.IsValueType(element))
+                {
+                    block.Add(Instruction.Create(OpCodes.Unbox_Any, module.ImportReference(element)));
+                    block.Add(Instruction.Create(OpCodes.Stobj, module.ImportReference(element)));
+                }
+                else
+                {
+                    block.Add(Instruction.Create(OpCodes.Castclass, module.ImportReference(element)));
+                    block.Add(Instruction.Create(OpCodes.Stind_Ref));
+                }
+            }
+            else
+            {
+                block.Add(Instruction.Create(OpCodes.Ldloc, context.ArgsLocal!));
+                block.Add(Instruction.Create(OpCodes.Ldc_I4, i));
+                block.Add(Instruction.Create(OpCodes.Ldelem_Ref));
+                if (TypeCompat.IsValueType(parameterType))
+                {
+                    block.Add(Instruction.Create(OpCodes.Unbox_Any, module.ImportReference(parameterType)));
+                }
+                else
+                {
+                    block.Add(Instruction.Create(OpCodes.Castclass, module.ImportReference(parameterType)));
+                }
+
+                block.Add(Instruction.Create(OpCodes.Starg, parameter));
+            }
+        }
     }
 
     /// <summary>
@@ -440,7 +901,7 @@ internal static class MethodInjector
         IReadOnlyList<PatchInjectionPlan> prefixPlans,
         IReadOnlyList<PatchInjectionPlan> postfixPlans,
         IReadOnlyList<PatchInjectionPlan> finalizerPlans,
-        TypeReference? stateType)
+        StateResolution stateResolution)
     {
         MethodBody body = method.Body;
         body.InitLocals = true;
@@ -448,24 +909,10 @@ internal static class MethodInjector
         bool isVoid = IsVoid(method.ReturnType);
         bool hasFinalizers = finalizerPlans.Count > 0;
         bool rewritesReturns = postfixPlans.Count > 0 || hasFinalizers;
-        bool needsResultLocal = !isVoid && (prefixPlans.Any(p => p.PrefixReturnsBool || p.UsesResult) || postfixPlans.Count > 0 || hasFinalizers);
-
-        VariableDefinition? resultLocal = null;
-        if (needsResultLocal)
-        {
-            resultLocal = new VariableDefinition(targetModule.ImportReference(method.ReturnType));
-            body.Variables.Add(resultLocal);
-        }
-
-        VariableDefinition? stateLocal = CreateStateLocal(body, targetModule, prefixPlans.Concat(postfixPlans).Concat(finalizerPlans), stateType);
-
+        bool needsResultLocal = !isVoid && (prefixPlans.Count > 0 || postfixPlans.Count > 0 || hasFinalizers);
+        var allPlans = prefixPlans.Concat(postfixPlans).Concat(finalizerPlans).ToList();
+        var context = CreateContext(method, targetModule, allPlans, stateResolution, needsResultLocal, needsException: hasFinalizers, prefixPlans);
         var exceptionType = new TypeReference("System", "Exception", targetModule, targetModule.TypeSystem.CoreLibrary);
-        VariableDefinition? exceptionLocal = null;
-        if (hasFinalizers)
-        {
-            exceptionLocal = new VariableDefinition(exceptionType);
-            body.Variables.Add(exceptionLocal);
-        }
 
         // The single join point after the original body: rets leave here; with finalizers it is the start
         // of the finalizer code (after the outer catch), otherwise the nop in front of the postfix epilogue.
@@ -479,6 +926,8 @@ internal static class MethodInjector
             handler.TryEnd ??= afterTry;
         }
 
+        Instruction originalFirst = body.Instructions[0];
+
         // 1. Rewrite every original ret in place: mutate the ret object into the first instruction of its
         //    replacement and insert the rest right after it, so EH boundaries and branch operands that
         //    reference the old ret keep pointing at the same source position.
@@ -491,7 +940,7 @@ internal static class MethodInjector
                 var block = new List<Instruction>();
                 if (!isVoid)
                 {
-                    block.Add(Instruction.Create(OpCodes.Stloc, resultLocal!));
+                    block.Add(Instruction.Create(OpCodes.Stloc, context.ResultLocal!));
                 }
 
                 returnPoints++;
@@ -500,7 +949,7 @@ internal static class MethodInjector
                 // wrapper sees the result); without finalizers they run once in the shared epilogue.
                 if (hasFinalizers && postfixPlans.Count > 0)
                 {
-                    AppendPostfixCalls(block, postfixPlans, method, targetModule, resultLocal, stateLocal, null);
+                    EmitPostfixCalls(block, postfixPlans, context);
                 }
 
                 block.Add(Instruction.Create(OpCodes.Leave, afterTry));
@@ -526,87 +975,96 @@ internal static class MethodInjector
         }
 
         // 2. Prefix blocks at method entry (before every original try start), in reverse so execution
-        //    order matches the sorted plan order. When returns are rewritten, the bool-prefix skip path
-        //    runs postfixes and leaves for the shared join point (matching non-EH and Harmony semantics).
-        Instruction originalFirst = body.Instructions[0];
+        //    order matches the sorted plan order. A prefix whose PrefixAffectsOriginal is true is guarded
+        //    by __runOriginal; bool prefixes store their return value there. After all prefixes the
+        //    original body is skipped when __runOriginal is false (Harmony's MethodPatcher).
         for (int i = prefixPlans.Count - 1; i >= 0; i--)
         {
-            PatchInjectionPlan plan = prefixPlans[i];
-            Instruction next = body.Instructions[0];
-            List<Instruction> block;
+            InsertBefore(body, body.Instructions[0], BuildPrefixBlock(prefixPlans[i], context));
+        }
+
+        Instruction? skipBlockStart = null;
+        List<Instruction>? skipBlock = null;
+        bool guardNeeded = prefixPlans.Any(p => p.PrefixAffectsOriginal);
+        if (guardNeeded)
+        {
             if (hasFinalizers)
             {
-                // Skip path runs postfixes and leaves for the finalizer wrapper.
-                block = BuildPrefixBlockForFinalizer(plan, next, postfixPlans, resultLocal, stateLocal, targetModule, method, afterTry);
-                if (plan.PrefixReturnsBool && postfixPlans.Count > 0)
-                {
-                    returnPoints++;
-                }
+                skipBlock = [];
+                EmitPostfixCalls(skipBlock, postfixPlans, context);
+                skipBlock.Add(Instruction.Create(OpCodes.Leave, afterTry));
+                skipBlockStart = skipBlock[0];
             }
             else if (postfixPlans.Count > 0)
             {
-                // Skip path leaves for the shared epilogue, which runs postfixes once and returns.
-                block = BuildPrefixBlockForEpilogue(plan, next, resultLocal, stateLocal, targetModule, method, afterTry);
+                skipBlockStart = afterTry;
             }
             else
             {
-                block = BuildPrefixBlock(plan, next, resultLocal, stateLocal, null, targetModule, method);
+                var returnBlock = new List<Instruction>();
+                if (!isVoid)
+                {
+                    returnBlock.Add(Instruction.Create(OpCodes.Ldloc, context.ResultLocal!));
+                }
+
+                returnBlock.Add(Instruction.Create(OpCodes.Ret));
+                skipBlock = returnBlock;
+                skipBlockStart = returnBlock[0];
             }
 
-            InsertBefore(body, next, block);
+            InsertBefore(
+                body,
+                originalFirst,
+                [
+                    Instruction.Create(OpCodes.Ldloc, context.RunOriginalLocal!),
+                    Instruction.Create(OpCodes.Brfalse, skipBlockStart),
+                ]);
         }
-
-        Instruction firstPrefix = body.Instructions[0];
-        if (prefixPlans.Count > 0)
-        {
-            RedirectBranchesToFirstSafely(body, originalFirst, firstPrefix);
-        }
-
-        Instruction outerTryStart = hasFinalizers ? Instruction.Create(OpCodes.Nop) : firstPrefix;
 
         // 3. Epilogue / finalizer wrapper.
         bool lastCanFallThrough = body.Instructions.Count > 0 && CanFallThrough(body.Instructions[^1]);
         if (hasFinalizers)
         {
-            Instruction handlerStart = Instruction.Create(OpCodes.Stloc, exceptionLocal!);
-            Instruction handlerLeave = Instruction.Create(OpCodes.Leave, afterTry);
+            Instruction handlerStart = Instruction.Create(OpCodes.Stloc, context.ExceptionLocal!);
             if (lastCanFallThrough)
             {
                 body.Instructions.Add(Instruction.Create(OpCodes.Leave, afterTry));
             }
 
+            if (skipBlock is not null)
+            {
+                foreach (var instruction in skipBlock)
+                {
+                    body.Instructions.Add(instruction);
+                }
+            }
+
             body.Instructions.Add(handlerStart);
-            body.Instructions.Add(handlerLeave);
+            body.Instructions.Add(Instruction.Create(OpCodes.Leave, afterTry));
             body.Instructions.Add(afterTry);
 
             foreach (PatchInjectionPlan plan in finalizerPlans)
             {
-                foreach (ParameterBinding binding in plan.Bindings)
-                {
-                    EmitLoad(body.Instructions, binding, method, targetModule, resultLocal, stateLocal, exceptionLocal);
-                }
-
-                MethodReference patchReference = targetModule.ImportReference(plan.Resolved.ScannedPatch.Method);
-                body.Instructions.Add(Instruction.Create(OpCodes.Call, patchReference));
+                EmitPatchInvocation(body.Instructions, plan, context);
 
                 if (plan.FinalizerReturnsException)
                 {
-                    body.Instructions.Add(Instruction.Create(OpCodes.Stloc, exceptionLocal!));
+                    body.Instructions.Add(Instruction.Create(OpCodes.Stloc, context.ExceptionLocal!));
                 }
                 else if (!plan.FinalizerHasByRefException)
                 {
                     // void finalizer without ref __exception swallows any exception.
                     body.Instructions.Add(Instruction.Create(OpCodes.Ldnull));
-                    body.Instructions.Add(Instruction.Create(OpCodes.Stloc, exceptionLocal!));
+                    body.Instructions.Add(Instruction.Create(OpCodes.Stloc, context.ExceptionLocal!));
                 }
             }
 
             var returnLabel = isVoid
                 ? Instruction.Create(OpCodes.Ret)
-                : Instruction.Create(OpCodes.Ldloc, resultLocal!);
-            body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, exceptionLocal!));
+                : Instruction.Create(OpCodes.Ldloc, context.ResultLocal!);
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, context.ExceptionLocal!));
             body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, returnLabel));
-            body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, exceptionLocal!));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, context.ExceptionLocal!));
             body.Instructions.Add(Instruction.Create(OpCodes.Throw));
             body.Instructions.Add(returnLabel);
             if (!isVoid)
@@ -614,8 +1072,11 @@ internal static class MethodInjector
                 body.Instructions.Add(Instruction.Create(OpCodes.Ret));
             }
 
-            // Always start the outer try at a fresh nop: prefixes (when present) sit inside it and original
-            // try anchors keep pointing at their original instructions.
+            InsertInitBlock(body, context);
+
+            // Always start the outer try at a fresh nop: init/prefixes (when present) sit inside it and
+            // original try anchors keep pointing at their original instructions.
+            Instruction outerTryStart = Instruction.Create(OpCodes.Nop);
             body.Instructions.Insert(0, outerTryStart);
 
             body.ExceptionHandlers.Add(new ExceptionHandler(ExceptionHandlerType.Catch)
@@ -635,69 +1096,30 @@ internal static class MethodInjector
             }
 
             body.Instructions.Add(afterTry);
-            AppendPostfixCalls(body.Instructions, postfixPlans, method, targetModule, resultLocal, stateLocal, null);
+            EmitPostfixCalls(body.Instructions, postfixPlans, context);
             if (!isVoid)
             {
-                body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, resultLocal!));
+                body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, context.ResultLocal!));
             }
 
             body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+            InsertInitBlock(body, context);
         }
+        else
+        {
+            InsertInitBlock(body, context);
+            if (skipBlock is not null)
+            {
+                foreach (var instruction in skipBlock)
+                {
+                    body.Instructions.Add(instruction);
+                }
+            }
+        }
+
+        RedirectBranchesToFirstSafely(body, originalFirst, body.Instructions[0]);
 
         return returnPoints;
-    }
-
-    /// <summary>
-    /// Prefix block for the EH-aware epilogue path (no finalizers): a false bool prefix leaves for the
-    /// shared epilogue without running postfixes, because the epilogue runs them exactly once for both
-    /// the normal and the skipped path.
-    /// </summary>
-    private static List<Instruction> BuildPrefixBlockForEpilogue(
-        PatchInjectionPlan plan,
-        Instruction nextInstruction,
-        VariableDefinition? resultLocal,
-        VariableDefinition? stateLocal,
-        ModuleDefinition targetModule,
-        MethodDefinition targetMethod,
-        Instruction afterTry)
-    {
-        var block = new List<Instruction>();
-        foreach (var binding in plan.Bindings)
-        {
-            EmitLoad(block, binding, targetMethod, targetModule, resultLocal, stateLocal, null);
-        }
-
-        var patchReference = targetModule.ImportReference(plan.Resolved.ScannedPatch.Method);
-        block.Add(Instruction.Create(OpCodes.Call, patchReference));
-
-        if (plan.PrefixReturnsBool)
-        {
-            block.Add(Instruction.Create(OpCodes.Brtrue, nextInstruction));
-            block.Add(Instruction.Create(OpCodes.Leave, afterTry));
-        }
-
-        return block;
-    }
-
-    private static void AppendPostfixCalls(
-        ICollection<Instruction> block,
-        IReadOnlyList<PatchInjectionPlan> postfixPlans,
-        MethodDefinition method,
-        ModuleDefinition targetModule,
-        VariableDefinition? resultLocal,
-        VariableDefinition? stateLocal,
-        VariableDefinition? exceptionLocal)
-    {
-        foreach (PatchInjectionPlan plan in postfixPlans)
-        {
-            foreach (ParameterBinding binding in plan.Bindings)
-            {
-                EmitLoad(block, binding, method, targetModule, resultLocal, stateLocal, exceptionLocal);
-            }
-
-            MethodReference patchReference = targetModule.ImportReference(plan.Resolved.ScannedPatch.Method);
-            block.Add(Instruction.Create(OpCodes.Call, patchReference));
-        }
     }
 
     private static bool CanFallThrough(Instruction instruction) => instruction.OpCode.Code is not (
@@ -705,7 +1127,7 @@ internal static class MethodInjector
         Code.Endfinally or Code.Endfilter or Code.Jmp);
 
     /// <summary>
-    /// Redirects branch/switch operands that target the old first instruction to the first prefix
+    /// Redirects branch/switch operands that target the old first instruction to the new entry
     /// instruction, except branches that stay inside an original protected region (a <c>br</c> from inside
     /// a try to the try start must keep targeting the try start; only <c>leave</c> may leave a region).
     /// </summary>
@@ -736,8 +1158,8 @@ internal static class MethodInjector
 
         foreach (Instruction instruction in body.Instructions)
         {
-            // Prefix blocks were inserted before the old first instruction and keep branching to it
-            // (jump to the original body); only branches in the original code are redirected.
+            // Prefix/init blocks were inserted before the old first instruction and keep branching to the
+            // original body; only branches in the original code are redirected.
             if (!indexOf.TryGetValue(instruction, out int instructionIndex) || instructionIndex < firstOriginalIndex)
             {
                 continue;
@@ -769,33 +1191,44 @@ internal static class MethodInjector
         ModuleDefinition targetModule,
         IReadOnlyList<PatchInjectionPlan> prefixPlans,
         IReadOnlyList<PatchInjectionPlan> postfixPlans,
-        TypeReference? stateType)
+        StateResolution stateResolution)
     {
         var body = method.Body;
         body.InitLocals = true;
 
         bool isVoid = IsVoid(method.ReturnType);
-        bool needsResultLocal = !isVoid &&
-            (prefixPlans.Any(p => p.PrefixReturnsBool || p.UsesResult) || postfixPlans.Count > 0);
+        bool needsResultLocal = !isVoid && (prefixPlans.Count > 0 || postfixPlans.Count > 0);
+        var allPlans = prefixPlans.Concat(postfixPlans).ToList();
+        var context = CreateContext(method, targetModule, allPlans, stateResolution, needsResultLocal, needsException: false, prefixPlans);
 
-        VariableDefinition? resultLocal = null;
-        if (needsResultLocal)
-        {
-            resultLocal = new VariableDefinition(targetModule.ImportReference(method.ReturnType));
-            body.Variables.Add(resultLocal);
-        }
-
-        var stateLocal = CreateStateLocal(body, targetModule, prefixPlans.Concat(postfixPlans), stateType);
+        Instruction originalStart = body.Instructions[0];
 
         // Prefix blocks are prepended in reverse order so that the final execution
-        // order matches the sorted plan order. Each block's "run original" branch
-        // targets the start of the next block (or the original first instruction).
+        // order matches the sorted plan order.
         for (int i = prefixPlans.Count - 1; i >= 0; i--)
         {
-            var plan = prefixPlans[i];
-            var next = body.Instructions[0];
-            var block = BuildPrefixBlock(plan, next, resultLocal, stateLocal, null, targetModule, method);
-            InsertBefore(body, next, block);
+            InsertBefore(body, body.Instructions[0], BuildPrefixBlock(prefixPlans[i], context));
+        }
+
+        bool guardNeeded = prefixPlans.Any(p => p.PrefixAffectsOriginal);
+        List<Instruction>? skipBlock = null;
+        if (guardNeeded)
+        {
+            skipBlock = [];
+            EmitPostfixCalls(skipBlock, postfixPlans, context);
+            if (!isVoid)
+            {
+                skipBlock.Add(Instruction.Create(OpCodes.Ldloc, context.ResultLocal!));
+            }
+
+            skipBlock.Add(Instruction.Create(OpCodes.Ret));
+            InsertBefore(
+                body,
+                originalStart,
+                [
+                    Instruction.Create(OpCodes.Ldloc, context.RunOriginalLocal!),
+                    Instruction.Create(OpCodes.Brfalse, skipBlock[0]),
+                ]);
         }
 
         int returnPoints = 0;
@@ -805,18 +1238,27 @@ internal static class MethodInjector
             foreach (var ret in returnInstructions)
             {
                 returnPoints++;
-                var block = BuildPostfixBlock(postfixPlans, resultLocal, stateLocal, targetModule, method, leaveTarget: null);
+                var block = BuildPostfixBlock(postfixPlans, context, leaveTarget: null);
                 var first = block[0];
                 RedirectBranchTargets(body, ret, first);
                 InsertBefore(body, ret, block);
             }
         }
 
+        if (skipBlock is not null)
+        {
+            foreach (var instruction in skipBlock)
+            {
+                body.Instructions.Add(instruction);
+            }
+        }
+
+        InsertInitBlock(body, context);
         return returnPoints;
     }
 
     /// <summary>
-    /// Finalizer emission: wraps prefixes, the original body and postfixes in a
+    /// Finalizer emission: wraps init, prefixes, the original body and postfixes in a
     /// try/catch, then runs finalizers with the caught exception (or null on the
     /// normal path). A finalizer returning <c>Exception</c> replaces the exception
     /// (null swallows); a <c>void</c> finalizer swallows; <c>ref Exception __exception</c>
@@ -828,23 +1270,14 @@ internal static class MethodInjector
         IReadOnlyList<PatchInjectionPlan> prefixPlans,
         IReadOnlyList<PatchInjectionPlan> postfixPlans,
         IReadOnlyList<PatchInjectionPlan> finalizerPlans,
-        TypeReference? stateType)
+        StateResolution stateResolution)
     {
         var body = method.Body;
         body.InitLocals = true;
 
         bool isVoid = IsVoid(method.ReturnType);
-        var exceptionType = new TypeReference("System", "Exception", targetModule, targetModule.TypeSystem.CoreLibrary);
-        var exceptionLocal = new VariableDefinition(exceptionType);
-        VariableDefinition? resultLocal = null;
-        if (!isVoid)
-        {
-            resultLocal = new VariableDefinition(targetModule.ImportReference(method.ReturnType));
-            body.Variables.Add(resultLocal);
-        }
-
-        body.Variables.Add(exceptionLocal);
-        var stateLocal = CreateStateLocal(body, targetModule, prefixPlans.Concat(postfixPlans).Concat(finalizerPlans), stateType);
+        var allPlans = prefixPlans.Concat(postfixPlans).Concat(finalizerPlans).ToList();
+        var context = CreateContext(method, targetModule, allPlans, stateResolution, needsResultLocal: !isVoid, needsException: true, prefixPlans);
         var afterTry = Instruction.Create(OpCodes.Nop);
 
         // Rewrite every original ret: run postfixes (if any) with the result local,
@@ -856,7 +1289,7 @@ internal static class MethodInjector
             if (postfixPlans.Count > 0)
             {
                 returnPoints++;
-                var block = BuildPostfixBlock(postfixPlans, resultLocal, stateLocal, targetModule, method, leaveTarget: afterTry);
+                var block = BuildPostfixBlock(postfixPlans, context, leaveTarget: afterTry);
                 var first = block[0];
                 RedirectBranchTargets(body, ret, first);
                 InsertBefore(body, ret, block);
@@ -864,7 +1297,7 @@ internal static class MethodInjector
             else if (!isVoid)
             {
                 // leave empties the evaluation stack, so capture the original return value in the result local.
-                var store = Instruction.Create(OpCodes.Stloc, resultLocal!);
+                var store = Instruction.Create(OpCodes.Stloc, context.ResultLocal!);
                 RedirectBranchTargets(body, ret, store);
                 InsertBefore(body, ret, [store]);
             }
@@ -873,58 +1306,72 @@ internal static class MethodInjector
             ret.Operand = afterTry;
         }
 
+        Instruction bodyEntry = body.Instructions[0];
+
         // Prefix blocks are prepended in reverse order (same execution order as the
-        // non-finalizer path). The bool-prefix skip path runs postfixes and leaves.
+        // non-finalizer path).
         for (int i = prefixPlans.Count - 1; i >= 0; i--)
         {
-            var plan = prefixPlans[i];
-            var next = body.Instructions[0];
-            var block = BuildPrefixBlockForFinalizer(plan, next, postfixPlans, resultLocal, stateLocal, targetModule, method, afterTry);
-            if (plan.PrefixReturnsBool && postfixPlans.Count > 0)
-            {
-                returnPoints++;
-            }
+            InsertBefore(body, body.Instructions[0], BuildPrefixBlock(prefixPlans[i], context));
+        }
 
-            InsertBefore(body, next, block);
+        bool guardNeeded = prefixPlans.Any(p => p.PrefixAffectsOriginal);
+        List<Instruction>? skipBlock = null;
+        if (guardNeeded)
+        {
+            skipBlock = [];
+            EmitPostfixCalls(skipBlock, postfixPlans, context);
+            skipBlock.Add(Instruction.Create(OpCodes.Leave, afterTry));
+            InsertBefore(
+                body,
+                bodyEntry,
+                [
+                    Instruction.Create(OpCodes.Ldloc, context.RunOriginalLocal!),
+                    Instruction.Create(OpCodes.Brfalse, skipBlock[0]),
+                ]);
+        }
+
+        // Init block (result/state defaults, __args array, __runOriginal) runs before all prefixes.
+        InsertInitBlock(body, context);
+
+        if (skipBlock is not null)
+        {
+            foreach (var instruction in skipBlock)
+            {
+                body.Instructions.Add(instruction);
+            }
         }
 
         // Catch handler for exceptions thrown by prefixes, the original body or postfixes.
-        var handlerStart = Instruction.Create(OpCodes.Stloc, exceptionLocal);
-        var handlerLeave = Instruction.Create(OpCodes.Leave, afterTry);
+        var handlerStart = Instruction.Create(OpCodes.Stloc, context.ExceptionLocal!);
         body.Instructions.Add(handlerStart);
-        body.Instructions.Add(handlerLeave);
+        body.Instructions.Add(Instruction.Create(OpCodes.Leave, afterTry));
         body.Instructions.Add(afterTry);
 
         // Finalizers run on both the normal path (exceptionLocal == null) and the
         // exception path (exceptionLocal == caught exception), chained in sorted order.
         foreach (var plan in finalizerPlans)
         {
-            foreach (var binding in plan.Bindings)
-            {
-                EmitLoad(body.Instructions, binding, targetMethod: method, targetModule, resultLocal, stateLocal, exceptionLocal);
-            }
-
-            var patchReference = targetModule.ImportReference(plan.Resolved.ScannedPatch.Method);
-            body.Instructions.Add(Instruction.Create(OpCodes.Call, patchReference));
+            EmitPatchInvocation(body.Instructions, plan, context);
 
             if (plan.FinalizerReturnsException)
             {
-                body.Instructions.Add(Instruction.Create(OpCodes.Stloc, exceptionLocal));
+                body.Instructions.Add(Instruction.Create(OpCodes.Stloc, context.ExceptionLocal!));
             }
             else if (!plan.FinalizerHasByRefException)
             {
                 // void finalizer without ref __exception swallows any exception.
                 body.Instructions.Add(Instruction.Create(OpCodes.Ldnull));
-                body.Instructions.Add(Instruction.Create(OpCodes.Stloc, exceptionLocal));
+                body.Instructions.Add(Instruction.Create(OpCodes.Stloc, context.ExceptionLocal!));
             }
         }
 
         var returnLabel = isVoid
             ? Instruction.Create(OpCodes.Ret)
-            : Instruction.Create(OpCodes.Ldloc, resultLocal!);
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, exceptionLocal));
+            : Instruction.Create(OpCodes.Ldloc, context.ResultLocal!);
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, context.ExceptionLocal!));
         body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, returnLabel));
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, exceptionLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, context.ExceptionLocal!));
         body.Instructions.Add(Instruction.Create(OpCodes.Throw));
         body.Instructions.Add(returnLabel);
         if (!isVoid)
@@ -938,97 +1385,33 @@ internal static class MethodInjector
             TryEnd = handlerStart,
             HandlerStart = handlerStart,
             HandlerEnd = afterTry,
-            CatchType = exceptionType,
+            CatchType = context.ExceptionLocal!.VariableType,
         });
 
         return returnPoints;
     }
 
-    private static VariableDefinition? CreateStateLocal(
-        Mono.Cecil.Cil.MethodBody body,
-        ModuleDefinition targetModule,
-        IEnumerable<PatchInjectionPlan> plans,
-        TypeReference? stateType)
-    {
-        if (stateType is null || !plans.Any(p => p.UsesState))
-        {
-            return null;
-        }
-
-        var stateLocal = new VariableDefinition(targetModule.ImportReference(stateType));
-        body.Variables.Add(stateLocal);
-        return stateLocal;
-    }
-
-    private static List<Instruction> BuildPrefixBlock(
-        PatchInjectionPlan plan,
-        Instruction nextInstruction,
-        VariableDefinition? resultLocal,
-        VariableDefinition? stateLocal,
-        VariableDefinition? exceptionLocal,
-        ModuleDefinition targetModule,
-        MethodDefinition targetMethod)
+    private static List<Instruction> BuildPrefixBlock(PatchInjectionPlan plan, EmitContext context)
     {
         var block = new List<Instruction>();
-        foreach (var binding in plan.Bindings)
+        Instruction? skipLabel = null;
+        if (plan.PrefixAffectsOriginal)
         {
-            EmitLoad(block, binding, targetMethod, targetModule, resultLocal, stateLocal, exceptionLocal);
+            skipLabel = Instruction.Create(OpCodes.Nop);
+            block.Add(Instruction.Create(OpCodes.Ldloc, context.RunOriginalLocal!));
+            block.Add(Instruction.Create(OpCodes.Brfalse, skipLabel));
         }
 
-        var patchReference = targetModule.ImportReference(plan.Resolved.ScannedPatch.Method);
-        block.Add(Instruction.Create(OpCodes.Call, patchReference));
+        EmitPatchInvocation(block, plan, context);
 
         if (plan.PrefixReturnsBool)
         {
-            block.Add(Instruction.Create(OpCodes.Brtrue, nextInstruction));
-            if (!IsVoid(targetMethod.ReturnType))
-            {
-                block.Add(Instruction.Create(OpCodes.Ldloc, resultLocal!));
-            }
-
-            block.Add(Instruction.Create(OpCodes.Ret));
+            block.Add(Instruction.Create(OpCodes.Stloc, context.RunOriginalLocal!));
         }
 
-        return block;
-    }
-
-    private static List<Instruction> BuildPrefixBlockForFinalizer(
-        PatchInjectionPlan plan,
-        Instruction nextInstruction,
-        IReadOnlyList<PatchInjectionPlan> postfixPlans,
-        VariableDefinition? resultLocal,
-        VariableDefinition? stateLocal,
-        ModuleDefinition targetModule,
-        MethodDefinition targetMethod,
-        Instruction afterTry)
-    {
-        var block = new List<Instruction>();
-        foreach (var binding in plan.Bindings)
+        if (skipLabel is not null)
         {
-            EmitLoad(block, binding, targetMethod, targetModule, resultLocal, stateLocal, null);
-        }
-
-        var patchReference = targetModule.ImportReference(plan.Resolved.ScannedPatch.Method);
-        block.Add(Instruction.Create(OpCodes.Call, patchReference));
-
-        if (plan.PrefixReturnsBool)
-        {
-            block.Add(Instruction.Create(OpCodes.Brtrue, nextInstruction));
-
-            // Skip path: the result local already holds whatever the prefix set via
-            // ref __result, so run postfixes against it and leave the try region.
-            foreach (var postfix in postfixPlans)
-            {
-                foreach (var binding in postfix.Bindings)
-                {
-                    EmitLoad(block, binding, targetMethod, targetModule, resultLocal, stateLocal, null);
-                }
-
-                var postfixReference = targetModule.ImportReference(postfix.Resolved.ScannedPatch.Method);
-                block.Add(Instruction.Create(OpCodes.Call, postfixReference));
-            }
-
-            block.Add(Instruction.Create(OpCodes.Leave, afterTry));
+            block.Add(skipLabel);
         }
 
         return block;
@@ -1036,29 +1419,17 @@ internal static class MethodInjector
 
     private static List<Instruction> BuildPostfixBlock(
         IReadOnlyList<PatchInjectionPlan> postfixPlans,
-        VariableDefinition? resultLocal,
-        VariableDefinition? stateLocal,
-        ModuleDefinition targetModule,
-        MethodDefinition targetMethod,
+        EmitContext context,
         Instruction? leaveTarget)
     {
         var block = new List<Instruction>();
-        bool isVoid = IsVoid(targetMethod.ReturnType);
+        bool isVoid = IsVoid(context.Method.ReturnType);
         if (!isVoid)
         {
-            block.Add(Instruction.Create(OpCodes.Stloc, resultLocal!));
+            block.Add(Instruction.Create(OpCodes.Stloc, context.ResultLocal!));
         }
 
-        foreach (var plan in postfixPlans)
-        {
-            foreach (var binding in plan.Bindings)
-            {
-                EmitLoad(block, binding, targetMethod, targetModule, resultLocal, stateLocal, null);
-            }
-
-            var patchReference = targetModule.ImportReference(plan.Resolved.ScannedPatch.Method);
-            block.Add(Instruction.Create(OpCodes.Call, patchReference));
-        }
+        EmitPostfixCalls(block, postfixPlans, context);
 
         if (leaveTarget is not null)
         {
@@ -1066,40 +1437,102 @@ internal static class MethodInjector
         }
         else if (!isVoid)
         {
-            block.Add(Instruction.Create(OpCodes.Ldloc, resultLocal!));
+            block.Add(Instruction.Create(OpCodes.Ldloc, context.ResultLocal!));
         }
 
         return block;
     }
 
+    private static void EmitPostfixCalls(
+        ICollection<Instruction> block,
+        IReadOnlyList<PatchInjectionPlan> postfixPlans,
+        EmitContext context)
+    {
+        foreach (PatchInjectionPlan plan in postfixPlans)
+        {
+            if (plan.PassThroughResult)
+            {
+                if (context.ResultLocal is null)
+                {
+                    throw new InvalidOperationException("Result local was not allocated for a pass-through postfix.");
+                }
+
+                block.Add(Instruction.Create(OpCodes.Ldloc, context.ResultLocal));
+                EmitPatchInvocation(block, plan, context);
+                block.Add(Instruction.Create(OpCodes.Stloc, context.ResultLocal));
+            }
+            else
+            {
+                EmitPatchInvocation(block, plan, context);
+            }
+        }
+    }
+
+    private static void EmitPatchInvocation(
+        ICollection<Instruction> block,
+        PatchInjectionPlan plan,
+        EmitContext context)
+    {
+        foreach (ParameterBinding binding in plan.Bindings)
+        {
+            EmitLoad(block, binding, plan, context);
+        }
+
+        MethodReference patchReference = context.Module.ImportReference(plan.Resolved.ScannedPatch.Method);
+        block.Add(Instruction.Create(OpCodes.Call, patchReference));
+
+        if (plan.UsesArgs)
+        {
+            EmitRestoreArgs(block, context);
+        }
+    }
+
     private static void EmitLoad(
         ICollection<Instruction> block,
         ParameterBinding binding,
-        MethodDefinition targetMethod,
-        ModuleDefinition targetModule,
-        VariableDefinition? resultLocal,
-        VariableDefinition? stateLocal,
-        VariableDefinition? exceptionLocal)
+        PatchInjectionPlan plan,
+        EmitContext context)
     {
+        var targetMethod = context.Method;
+        var targetModule = context.Module;
         switch (binding.Kind)
         {
             case InjectionParameterKind.Instance:
                 block.Add(Instruction.Create(OpCodes.Ldarg_0));
                 break;
 
+            case InjectionParameterKind.InstanceAddress:
+                block.Add(Instruction.Create(OpCodes.Ldarga, targetMethod.Body.ThisParameter));
+                break;
+
+            case InjectionParameterKind.InstanceNull:
+                block.Add(Instruction.Create(OpCodes.Ldnull));
+                break;
+
+            case InjectionParameterKind.InstanceStructByValue:
+                block.Add(Instruction.Create(OpCodes.Ldarg_0));
+                block.Add(Instruction.Create(OpCodes.Ldobj, targetModule.ImportReference(targetMethod.DeclaringType)));
+                break;
+
+            case InjectionParameterKind.InstanceStructBoxed:
+                block.Add(Instruction.Create(OpCodes.Ldarg_0));
+                block.Add(Instruction.Create(OpCodes.Ldobj, targetModule.ImportReference(targetMethod.DeclaringType)));
+                block.Add(Instruction.Create(OpCodes.Box, targetModule.ImportReference(targetMethod.DeclaringType)));
+                break;
+
             case InjectionParameterKind.Result:
-                if (resultLocal is null)
+                if (context.ResultLocal is null)
                 {
                     throw new InvalidOperationException("Result local was not allocated for __result injection.");
                 }
 
                 block.Add(binding.PatchParameter.ParameterType is ByReferenceType
-                    ? Instruction.Create(OpCodes.Ldloca, resultLocal)
-                    : Instruction.Create(OpCodes.Ldloc, resultLocal));
+                    ? Instruction.Create(OpCodes.Ldloca, context.ResultLocal)
+                    : Instruction.Create(OpCodes.Ldloc, context.ResultLocal));
                 break;
 
             case InjectionParameterKind.State:
-                if (stateLocal is null)
+                if (!context.StateLocals.TryGetValue(plan.Resolved.Info.SourceType, out var stateLocal))
                 {
                     throw new InvalidOperationException("State local was not allocated for __state injection.");
                 }
@@ -1110,14 +1543,28 @@ internal static class MethodInjector
                 break;
 
             case InjectionParameterKind.Exception:
-                if (exceptionLocal is null)
+                if (context.ExceptionLocal is null)
                 {
                     throw new InvalidOperationException("Exception local was not allocated for __exception injection.");
                 }
 
                 block.Add(binding.PatchParameter.ParameterType is ByReferenceType
-                    ? Instruction.Create(OpCodes.Ldloca, exceptionLocal)
-                    : Instruction.Create(OpCodes.Ldloc, exceptionLocal));
+                    ? Instruction.Create(OpCodes.Ldloca, context.ExceptionLocal)
+                    : Instruction.Create(OpCodes.Ldloc, context.ExceptionLocal));
+                break;
+
+            case InjectionParameterKind.Args:
+                block.Add(Instruction.Create(OpCodes.Ldloc, context.ArgsLocal!));
+                break;
+
+            case InjectionParameterKind.RunOriginal:
+                block.Add(Instruction.Create(OpCodes.Ldloc, context.RunOriginalLocal!));
+                break;
+
+            case InjectionParameterKind.OriginalMethod:
+                block.Add(Instruction.Create(OpCodes.Ldtoken, targetModule.ImportReference(targetMethod)));
+                context.GetMethodFromHandle ??= CreateGetMethodFromHandleReference(targetModule);
+                block.Add(Instruction.Create(OpCodes.Call, context.GetMethodFromHandle));
                 break;
 
             case InjectionParameterKind.Field:
@@ -1165,6 +1612,20 @@ internal static class MethodInjector
             default:
                 throw new InvalidOperationException($"Unknown injection binding kind '{binding.Kind}'.");
         }
+    }
+
+    private static MethodReference CreateGetMethodFromHandleReference(ModuleDefinition module)
+    {
+        var coreLibrary = module.TypeSystem.CoreLibrary;
+        var methodBase = new TypeReference("System.Reflection", "MethodBase", module, coreLibrary);
+        var handle = new TypeReference("System", "RuntimeMethodHandle", module, coreLibrary) { IsValueType = true };
+        var reference = new MethodReference("GetMethodFromHandle", methodBase, methodBase)
+        {
+            HasThis = false,
+            ExplicitThis = false,
+        };
+        reference.Parameters.Add(new ParameterDefinition(handle));
+        return reference;
     }
 
     private static void InsertBefore(Mono.Cecil.Cil.MethodBody body, Instruction target, List<Instruction> block)
@@ -1228,6 +1689,122 @@ internal static class MethodInjector
         return null;
     }
 
+    /// <summary>
+    /// Resolves a non-special patch parameter to a target parameter index, following Harmony's
+    /// <c>PatchArgumentExtensions.GetArgumentIndex</c>: a <c>[HarmonyArgument]</c> on the parameter
+    /// first, then a <c>[HarmonyArgument(..., newName)]</c> on the patch method, then on the patch type,
+    /// then the parameter name itself.
+    /// </summary>
+    private static int ResolveArgumentIndex(MethodDefinition patchMethod, ParameterDefinition parameter, MethodDefinition targetMethod)
+    {
+        foreach (var attribute in parameter.CustomAttributes)
+        {
+            if (attribute.AttributeType.FullName == HarmonyArgumentAttributeName &&
+                TryReadHarmonyArgument(attribute, out var originalName, out var index))
+            {
+                if (originalName is not null)
+                {
+                    int byName = FindParameterByName(targetMethod, originalName);
+                    if (byName >= 0)
+                    {
+                        return byName;
+                    }
+                }
+
+                if (index >= 0)
+                {
+                    return index < targetMethod.Parameters.Count ? index : -1;
+                }
+            }
+        }
+
+        var parameterName = parameter.Name ?? "";
+        foreach (var attribute in patchMethod.CustomAttributes)
+        {
+            if (attribute.AttributeType.FullName == HarmonyArgumentAttributeName &&
+                TryReadHarmonyArgument(attribute, out var originalName, out var index, out var newName) &&
+                string.Equals(newName, parameterName, StringComparison.Ordinal))
+            {
+                return ResolveHarmonyArgumentTarget(targetMethod, originalName, index);
+            }
+        }
+
+        var declaringType = patchMethod.DeclaringType;
+        if (declaringType is not null)
+        {
+            foreach (var attribute in declaringType.CustomAttributes)
+            {
+                if (attribute.AttributeType.FullName == HarmonyArgumentAttributeName &&
+                    TryReadHarmonyArgument(attribute, out var originalName, out var index, out var newName) &&
+                    string.Equals(newName, parameterName, StringComparison.Ordinal))
+                {
+                    return ResolveHarmonyArgumentTarget(targetMethod, originalName, index);
+                }
+            }
+        }
+
+        return FindParameterByName(targetMethod, parameterName);
+    }
+
+    private const string HarmonyArgumentAttributeName = "HarmonyLib.HarmonyArgument";
+
+    private static int ResolveHarmonyArgumentTarget(MethodDefinition targetMethod, string? originalName, int index)
+    {
+        if (!string.IsNullOrEmpty(originalName))
+        {
+            int byName = FindParameterByName(targetMethod, originalName);
+            if (byName >= 0)
+            {
+                return byName;
+            }
+        }
+
+        return index >= 0 && index < targetMethod.Parameters.Count ? index : -1;
+    }
+
+    private static bool TryReadHarmonyArgument(
+        CustomAttribute attribute,
+        out string? originalName,
+        out int index) => TryReadHarmonyArgument(attribute, out originalName, out index, out _);
+
+    private static bool TryReadHarmonyArgument(
+        CustomAttribute attribute,
+        out string? originalName,
+        out int index,
+        out string? newName)
+    {
+        originalName = null;
+        newName = null;
+        index = -1;
+        var constructor = attribute.Constructor;
+        var args = attribute.ConstructorArguments;
+        if (constructor is null || args.Count == 0)
+        {
+            return false;
+        }
+
+        var parameterTypes = constructor.Parameters.Select(p => p.ParameterType.FullName).ToList();
+        if (parameterTypes[0] == "System.String")
+        {
+            originalName = args[0].Value as string;
+        }
+        else if (TryGetInt(args[0].Value, out int parsedIndex))
+        {
+            index = parsedIndex;
+        }
+        else
+        {
+            return false;
+        }
+
+        if (args.Count > 1 && parameterTypes.Count > 1 && parameterTypes[1] == "System.String")
+        {
+            newName = args[1].Value as string;
+        }
+
+        return true;
+    }
+
     private static int FindParameterByName(MethodDefinition method, string name)
     {
         for (int i = 0; i < method.Parameters.Count; i++)
@@ -1257,15 +1834,60 @@ internal static class MethodInjector
             return false;
         }
 
-        for (int i = 2; i < name.Length; i++)
+        if (!IsAllDigits(name.AsSpan(2)))
         {
-            if (!char.IsAsciiDigit(name[i]))
+            return false;
+        }
+
+        return int.TryParse(name.AsSpan(2), NumberStyles.None, CultureInfo.InvariantCulture, out index);
+    }
+
+    private static bool IsAllDigits(string text) => IsAllDigits(text.AsSpan());
+
+    private static bool IsAllDigits(ReadOnlySpan<char> text)
+    {
+        if (text.Length == 0)
+        {
+            return false;
+        }
+
+        foreach (char c in text)
+        {
+            if (!char.IsAsciiDigit(c))
             {
                 return false;
             }
         }
 
-        return int.TryParse(name.AsSpan(2), NumberStyles.None, CultureInfo.InvariantCulture, out index);
+        return true;
+    }
+
+    private static bool TryGetInt(object? value, out int result)
+    {
+        switch (value)
+        {
+            case int i:
+                result = i;
+                return true;
+            case byte b:
+                result = b;
+                return true;
+            case sbyte sb:
+                result = sb;
+                return true;
+            case short s:
+                result = s;
+                return true;
+            case ushort us:
+                result = us;
+                return true;
+            case long l when l is >= int.MinValue and <= int.MaxValue:
+                result = (int)l;
+                return true;
+            default:
+                result = 0;
+                return false;
+        }
     }
 
     private static (TypeReference? ElementType, bool IsByReference, string Reason) ValidateStateParameterType(TypeReference parameterType)

@@ -25,12 +25,45 @@ Related documents: [`harmony-stub-facade.md`](harmony-stub-facade.md),
 ## Implementation status (M1/M2 slice landed 2026-12-22, branch `work/transpiler-m1`)
 
 Status: **partial implementation of the design below**: the offline transpiler host worker, the
-Patcher-side client/importer/integration behind an opt-in `--transpilers` flag, and the EH-aware
-injector slice are implemented and tested on the host. Facade transpiler surface (M3), dynamic-Harmony
-site resolution (M4), Analyzer gates / bake wiring / real-mod validation (M5) and the remaining M1
-semantics fixes are **not** implemented yet. Branch `work/transpiler-m1` is based on `14f5e9e`
-(commits `32f449b`, `00a5144`, `896fccb`, `66243df`, plus the docs commit); nothing was pushed or
-merged into `main`.
+Patcher-side client/importer/integration behind an opt-in `--transpilers` flag, the EH-aware
+injector slice and (branch `work/harmony-m1`, 2026-12-23) the M1 Harmony semantics are implemented
+and tested on the host. Facade transpiler surface (M3), dynamic-Harmony site resolution (M4),
+Analyzer gates / bake wiring / real-mod validation (M5) are **not** implemented yet. Branch
+`work/transpiler-m1` is based on `14f5e9e` (commits `32f449b`, `00a5144`, `896fccb`, `66243df`, plus
+the docs commit); nothing was pushed or merged into `main`.
+
+### M1 Harmony semantics landed (branch `work/harmony-m1`) 
+
+Status: **M1 semantics list implemented** in the Patcher/applier (and Analyzer rules kept consistent),
+with synthetic fixtures + reflection execution; M2/M3/M4/M5 remain as listed below.
+
+| Area | Files | Behaviour (Harmony 2.3.3 reference) |
+|---|---|---|
+| Conventional method names | `Scanning/HarmonyScanner.cs`, `Models/HarmonyPatchInfo.cs`, `Planning/HarmonyPlanBuilder.cs` | In a class with class-level Harmony attributes (`[HarmonyPatch]`), methods named exactly `Prefix`/`Postfix`/`Transpiler`/`Finalizer` are scanned as patches with the class-level target/priority/category and `hasRoleAttribute=false`/`discovery: "convention"`. Role selection follows `AttributePatch.GetPatchType` (fixed order Prefix, Postfix, Transpiler, Finalizer; name or role attribute wins in that order). `[HarmonyPatch(string)]` is always a method name (`HarmonyPatch(string methodName)`); only the two-string ctor sets a type name; priority merges as Harmony `HarmonyMethod.Merge` (max of class/method). |
+| Pass-through postfix return | `Patching/MethodInjector.cs`, `Planning/HarmonyPatchRules.cs` | Non-void postfix whose return type equals its first parameter type: first parameter receives the current `__result`, the return value replaces it (`MethodPatcher.AddPostfixes`, `EmitCallParameter(allowFirsParamPassthrough: true)`). Void postfixes run before pass-through postfixes regardless of priority, each group in sorted order; pass-through is rejected on void targets or when the return type differs from the target's. |
+| `__runOriginal` and prefix model | `Patching/MethodInjector.cs` | One bool local initialized true; bool prefix results are stored there; prefixes whose `PrefixAffectsOriginal` is true (bool return or `out`/byref/non-value-type parameter except `__instance`/`__originalMethod`/`__state`) are guarded and skipped once false; non-affecting prefixes still run; after all prefixes the original body is skipped when false; postfixes/finalizers still run and read `__runOriginal` (`MethodPatcher.AddPrefixes`/`CreateReplacement`). Result/state locals are default-initialized so the skip path returns a well-defined value. |
+| `__args` | `Patching/MethodInjector.cs` | `object[]` local created at entry (boxed value types, deref byrefs, `out` params default-initialized), passed to patches declaring `object[] __args`; after each such patch call all target arguments are written back from the array into by-value/`ref`/`out` slots (`PrepareArgumentArray`/`RestoreArgumentArray`). |
+| `__originalMethod`, `___N`, `[HarmonyArgument]`, `__instance` variants | `Patching/MethodInjector.cs`, `Patching/TypeCompat.cs` | `__originalMethod`: `ldtoken` + `MethodBase.GetMethodFromHandle`. `___N`: declared field at index N of the target's declaring type. `[HarmonyArgument]` on parameter/method/class (`GetArgumentIndex`): parameter attribute, then method `NewName`, then class `NewName`, then name. `__instance` on static targets emits `ldnull` (value-type `__instance` rejected); by-value struct `__instance` (`ldarg.0; ldobj T`), `object` boxes, struct `ref T` and class `ref T` (`ldarga 0`) supported; `object&` struct copy-back unsupported. |
+| Per-class `__state` | `Patching/MethodInjector.cs`, `Patching/PatchApplier.cs` | One state local per patch declaring type (`MethodPatcher.cs:137-147`), shared by that class's prefix/postfix/finalizer; first `__state` declaration of the class (prefixes→postfixes→finalizers) defines the element type, other declarations in the same class must match exactly or that patch is `unsupported`; different classes are independent. |
+| `[HarmonyBefore]`/`[HarmonyAfter]` + dependency graph sorter | `Scanning/HarmonyScanner.cs`, `Patching/HarmonyPatchSorter.cs`, `Patching/PatchApplier.cs`, `Planning/HarmonyPlanBuilder.cs`, `Patching/PatchApplicationReport.cs`, `Cli/Program.cs` | Attributes scanned on class/method (method overrides class; last wins), exported to plan `before`/`after`. Per-kind ordering ports `PatchSorter`: priority descending then `before`/`after` owner dependency graph with cycle culling; deterministic registration tie-break = source assembly/type/method. Owner = manifest UniqueID (`--mods-dir` / `PatchApplyOptions.ModsDirectory` / manifests next to mod assemblies) else assembly simple name. `apply --mods-dir` now also feeds the applier ordering. |
+| Analyzer consistency | `Internal/HarmonyScanner.cs`, `Models/HarmonyPatchInfo.cs`, `Internal/ModScanSession.cs`, `Reporting/ModReportWriter.cs` | Convention-named methods are recognised in classes with class-level Harmony attributes; `HARMONY_NON_ATTRIBUTE_PATCH` is no longer emitted; pass-through postfix returns are accepted (`HARMONY_PATCH_RETURN_TYPE_UNSUPPORTED` no longer emitted for them); `__args`/`__runOriginal`/`__originalMethod` are in the supported argument set; report wording `patch(es)` instead of `attribute patch(es)`. |
+
+Tests/evidence (host, 2026-12-23): new fixtures `FixtureM1Target`/`FixtureM1Mod`/`FixtureM1Mod2`
+(`AFixtureM1Mod.dll`) + `M1SemanticsTests` (scan/apply classifications and plan fields, IL shape,
+reflection execution of every M1 semantic), existing FixtureMod state fixtures restructured to
+same-class per-class state (`StateSharedPatch`/`StateSkipPatch`/`StateConflictingPatch`/
+`FinalizerStatePatch`), `TypeNameOnlyPrefixPatch` updated to the Harmony single-string method-name
+semantics; Analyzer GateWarn/GateFail fixtures + tests updated. `dotnet build StardewMAPI-nx.sln -c
+Release` 0 warnings/0 errors; Patcher tests 55/55; Analyzer tests 54/54 (full-suite result below).
+
+Real pack (`Stardew Valley 2.0 by Bohan` Mods, 67 code assemblies): `stardewmapi-nx analyze`
+**14 Green / 14 Amber / 39 Red / 0 Unknown** (was 13/11/43/0 after P0), errors 85 (was 340):
+`HARMONY_NON_ATTRIBUTE_PATCH` 254→0, `HARMONY_PATCH_RETURN_TYPE_UNSUPPORTED` 1→0, remaining
+`HARMONY_TRANSPILER_UNSUPPORTED` 41, `DYNAMIC_HARMONY_CALL` 32, `DYNAMIC_CODE` 6,
+`UNSUPPORTED_PROCESS_START` 3, `HARMONY_FACADE_MEMBER_UNSUPPORTED` 1, `UNSUPPORTED_WIN32` 1,
+`DYNAMIC_DLR_UNSUPPORTED` 1. Patcher CLI `plan` on pack mods: BinningSkill 5 patches (5
+convention, 1 transpiler unsupported), EastScarp 8 (2 convention, 0 unsupported), Sword & Sorcery
+121 (121 convention, 10 transpilers unsupported).
 
 ### What landed
 
@@ -92,16 +125,18 @@ change — the worktree used LF sources like main.)
 
 ### Not implemented yet (vs design milestones) and limitations
 
-- **M0 remaining**: `[HarmonyBefore]`/`[HarmonyAfter]` are still not scanned and there is no
-  Harmony dependency-graph sorter (order = priority desc, source assembly/type/method, kind); plan
-  export from report / manifest owner mapping / `/`→`+` normalization were already in the branch base.
-- **M1 semantics remaining**: per-class `__state`, `__instance` on static targets → `null`, by-value
-  struct `__instance`, conventional method names, `[HarmonyPatch(string)]` single-string fix,
-  pass-through postfix return, `__args`/`__runOriginal`/`__originalMethod`/`___N`/
-  `[HarmonyArgument]`/`argumentVariations`. EH handler tables of good order are preserved and a new
-  outer finalizer handler is appended; pre-existing out-of-order handler tables are not re-sorted.
-  The EH-aware injector is covered by synthetic fixtures + reflection execution on .NET; Mono AOT
-  acceptance (nested/filter handler tables on device/NeXium) is not yet measured.
+- **M0 remaining**: no Harmony dependency-graph issues remain (the `[HarmonyBefore]`/`[HarmonyAfter]`
+  scan and `PatchSorter` port landed on `work/harmony-m1`); plan export from report / manifest owner
+  mapping / `/`→`+` normalization were already in the branch base.
+- **M1 semantics remaining**: the M1 list from the previous slice (`__state` per class, `__instance`
+  on static targets → `null`, by-value struct `__instance`, conventional method names,
+  `[HarmonyPatch(string)]`, pass-through postfix return, `__args`/`__runOriginal`/`__originalMethod`/
+  `___N`/`[HarmonyArgument]`) landed on `work/harmony-m1`. Not covered: `object&` struct
+  `__instance` box copy-back, `__resultRef`/byref target returns, `__result` typed `object` boxing
+  for value-type targets, `argumentVariations`; EH handler tables of good order are preserved and a
+  new outer finalizer handler is appended; pre-existing out-of-order handler tables are not
+  re-sorted. The EH-aware injector is covered by synthetic fixtures + reflection execution on .NET;
+  Mono AOT acceptance (nested/filter handler tables on device/NeXium) is not yet measured.
 - **M2 remaining**: `stage_bake.sh` / `scripts/README.md` wiring (build or locate
   `StardewMAPI.Nx.TranspilerHost.dll` + `0Harmony.dll`, pass `--transpilers`, bake the report-derived
   plan — `--plan-out` already exists); `IlVerifier` is run on transpiler imports but not on the

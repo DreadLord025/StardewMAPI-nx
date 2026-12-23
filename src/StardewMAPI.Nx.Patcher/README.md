@@ -1,7 +1,7 @@
 # StardewMAPI.Nx.Patcher (prototype v2)
 
 Offline Harmony patch scanner/patcher prototype for the no-JIT Switch target.
-It scans mod assemblies with Mono.Cecil, finds attribute patches and dynamic
+It scans mod assemblies with Mono.Cecil, finds attribute and convention-named patches and dynamic
 `Harmony` calls, applies a supported subset of static prefix/postfix/finalizer
 patches to target assemblies before Mono AOT, exports a Harmony patch plan in
 the SMAPI no-JIT `HarmonyPlanRegistry` JSON contract, and writes a JSON report.
@@ -94,13 +94,22 @@ custom attribute blobs.
 
 Supported static prefix/postfix/finalizer patch methods only:
 
-- **Prefix**: returns `void` (always runs original) or `bool` (`false` skips the
-  original and remaining lower-priority prefixes; the skip path returns the
-  result local, default/whatever `ref __result` set).
-- **Postfix**: returns `void`. Injected before **every** `ret` in the target
-  method (multiple return points handled). Postfixes run on all return paths,
-  including the prefix-skip return path (matches Harmony 2.3 behaviour checked
-  against a live Harmony 2.3.3 probe).
+- **Prefix**: returns `void` (always runs original) or `bool`. Mirrors Harmony's
+  `__runOriginal` model: a bool prefix result is stored in a run-original local
+  (initialized `true`); prefixes whose `PrefixAffectsOriginal` is true (bool
+  return, `out`/byref parameter, or a non-value-type parameter other than
+  `__instance`/`__originalMethod`/`__state`) are skipped once it is `false`,
+  while non-affecting prefixes still run; after all prefixes the original body
+  is skipped when it is `false`. Postfixes/finalizers still run on the skip path
+  and see `__runOriginal == false`; the skip path returns the result local
+  (default or whatever `ref __result` set).
+- **Postfix**: returns `void`, or a pass-through value whose return type equals
+  its first parameter type (Harmony `AddPostfixes`: that first parameter receives
+  the current `__result`, the return value replaces it). Injected before
+  **every** `ret` in the target method (multiple return points handled) and once
+  on the prefix-skip path. Void postfixes run before pass-through postfixes
+  regardless of priority, preserving each group's sorted order (Harmony
+  `AddPostfixes(false)` then `AddPostfixes(true)`).
 - **Finalizer**: static method returning `System.Exception` (null suppresses the
   exception, non-null replaces/rethrows it) or `void` (swallows). The target
   body (prefixes, original, postfixes) is wrapped in a `try`/`catch
@@ -113,35 +122,63 @@ Supported static prefix/postfix/finalizer patch methods only:
   `__exception` (by value as `Exception`/`object`, or `ref Exception`),
   `__state`, `__result`, `__instance`, original target parameters, `__N`
   positionals and `___field`.
-- **`__state`**: a single `__state` local is created per patched target method.
-  A prefix may declare `__state` by value (reads the current state) or
-  `ref`/`out` (writes it); postfixes and finalizers may declare `__state` by
-  value or `ref`. Multiple prefixes run in priority order and the last one that
-  runs wins; a bool prefix that returns `false` still passes its state to the
-  postfix (and finalizer). The state type is taken from the first prefix
-  declaring `__state` (or the first consumer when no prefix does); by-ref
-  parameters must match it exactly and by-value parameters must be assignable
-  from it, otherwise that patch is reported `unsupported` with a reason. A
-  state local is zero-initialized when no prefix writes it.
+- **`__state`**: one `__state` local is created **per patch declaring type**
+  (Harmony `MethodPatcher`: `privateVars[fix.DeclaringType]`), shared by that
+  class's prefix/postfix/finalizer methods; different patch classes get
+  independent state locals. A prefix may declare `__state` by value (reads the
+  current state) or `ref`/`out` (writes it); postfixes and finalizers may
+  declare `__state` by value or `ref`. Within one patch class the first state
+  declaration (prefixes, then postfixes, then finalizers) defines the local type
+  and other state parameters in the same class must match it exactly, otherwise
+  that patch is reported `unsupported` with a reason. The local is
+  default-initialized before prefixes run.
 - Patch parameters may be any subset of:
-  - `__instance` (instance target; for value-type targets pass `ref T`),
+  - `__instance` (instance target; on a `static` target Harmony passes `null`;
+    for value-type targets pass `ref T`, `T` by value, or `object`; class
+    targets also accept `ref T`),
   - `__result` (non-void target; by value or `ref`),
   - `__state` (prefix/postfix/finalizer as above),
   - `__exception` (finalizers only; by value or `ref Exception`),
+  - `__args` (`object[]` snapshot created at method entry, boxed arguments;
+    after every patch call that declares `__args`, elements are written back
+    into by-value and byref/out argument slots),
+  - `__runOriginal` (bool; reads the current run-original flag),
+  - `__originalMethod` (`MethodBase`/`MemberInfo`/`object`; `ldtoken` +
+    `MethodBase.GetMethodFromHandle`),
   - original target parameters by name (case-sensitive, then case-insensitive),
-    by value or `ref`/`out` (a `ref`/`out` patch parameter bound to a by-value
-    target argument receives the address of the argument slot; a byref target
-    argument and a `ref` patch parameter share the caller's reference),
+    including `[HarmonyArgument]` renames on the parameter, patch method or
+    patch class (`GetArgumentIndex`: parameter attribute, method attribute
+    `NewName`, type attribute `NewName`, then name), by value or `ref`/`out` (a
+    `ref`/`out` patch parameter bound to a by-value target argument receives the
+    address of the argument slot; a byref target argument and a `ref` patch
+    parameter share the caller's reference),
   - `__0`, `__1`, ... positional target parameters (by value or `ref`/`out`),
   - `___fieldName` (instance or static field, including private fields; by value
-    or `ref`; walks the target's base-type chain),
+    or `ref`; walks the target's base-type chain) and `___N` (the N-th declared
+    field of the target's declaring type, Harmony `DeclaredField(type, index)`),
+- Patch discovery: a class-level Harmony attribute (`[HarmonyPatch]`, ...) plus
+  either a role attribute (`[HarmonyPrefix]`/`[HarmonyPostfix]`/
+  `[HarmonyTranspiler]`/`[HarmonyFinalizer]`) or Harmony's conventional method
+  name (`Prefix`/`Postfix`/`Transpiler`/`Finalizer`, exact case). Role selection
+  follows Harmony `AttributePatch.GetPatchType`: fixed order Prefix, Postfix,
+  Transpiler, Finalizer, first role whose name equals the method name or whose
+  role attribute is present. `[HarmonyPatch(string)]` is always a method name;
+  only `[HarmonyPatch(string typeName, string methodName)]` sets a type name.
+  Plan entries record `discovery: "attribute"` or `"convention"`.
 - Patch method return value / parameters are validated against target types
   before any IL is modified. Patch kinds declared on the same method and
-  multiple `[HarmonyPatch]` attributes are merged.
-- Multiple patches for the same target method are applied in deterministic
-  order: priority descending, then source assembly/type/method. Prefix blocks
-  preserve that order; postfixes are chained in that order at each return path;
-  finalizers are chained in that order in the wrapping epilogue.
+  multiple `[HarmonyPatch]` attributes are merged; priority follows Harmony
+  (`HarmonyMethod.Merge`: max of class and method priorities when both are set).
+- Ordering: per patch kind and target, patches are ordered by Harmony's
+  `PatchSorter` model: priority descending (registration tie-break is
+  deterministic: source assembly/type/method), then the `[HarmonyBefore]`/
+  `[HarmonyAfter]` owner dependency graph (cycles are culled from the least
+  important waiting patch). Owner IDs are the manifest UniqueID mapped with
+  `--mods-dir` / `PatchApplyOptions.ModsDirectory`, or manifests found next to
+  the mod assemblies, falling back to the assembly simple name. Plan entries
+  carry `before`/`after`. Prefix blocks preserve that order; postfixes are
+  chained in that order (void group before pass-through group); finalizers are
+  chained in that order in the wrapping epilogue.
 - Target resolution: target assembly by `TargetAssembly` name, or search all
   target assemblies for the type; target type by normalized full name; target
   method by name / `MethodType` (`Normal`, `Getter`, `Setter`, `Constructor`,
@@ -194,10 +231,15 @@ Skipped/Unsupported (reported with reason, never applied):
   parameter binding, dynamic-method operand, malformed blocks, undefined/duplicate label,
   unresolvable operand, IL verification failure).
 - Instance patch methods, generic patch methods/types, unsupported prefix/
-  postfix/finalizer return types (`unsupported`).
-- Unsupported Harmony arguments (`__args`, `__originalMethod`, `__returnRef`,
-  unknown `__*`, `__exception` outside finalizers), missing injected fields,
-  incompatible parameter types, incompatible `__state` types (`unsupported`).
+  postfix/finalizer return types (`unsupported`: prefix not void/bool, postfix
+  not void and without a first parameter equal to the return type, finalizer not
+  void/`System.Exception`; pass-through postfix on a void target or with a
+  return type different from the target's return type).
+- Unsupported Harmony arguments (`__resultRef`, unknown `__*`, `__exception`
+  outside finalizers, `__instance` of value type on a static target, `object&`
+  struct `__instance`), missing injected fields/indices, incompatible parameter
+  types, incompatible `__state` types within one patch class (`unsupported`).
+  Target byref/pointer returns remain unsupported.
 - Target method/type/assembly not found, ambiguous overloads, target with no IL
   body (`skipped`).
 - Generic target methods/types, unsupported target return types (`unsupported`).
@@ -235,15 +277,23 @@ Skipped/Unsupported (reported with reason, never applied):
   (real Harmony throws `ArgumentException: Patch method … must be static`); the
   offline patcher only emits calls to static patch methods. Instance targets
   patched by static methods (with `__instance`) are supported.
-- `__state` is one shared local per target method (first prefix/first consumer
-  defines its type; incompatible patches from the same group are rejected), not
-  a separate state per prefix. `__args`, `__originalMethod`, `__returnRef`,
-  runtime `__runOriginal` mutation, and reverse patches are not supported.
+- `__state` follows Harmony's per-patch-class model (same class shares one
+  local; different classes are independent), so cross-class state sharing that
+  relies on the old shared-local Patcher behavior no longer works (Harmony
+  itself does not share state across classes). `__resultRef`/byref returns,
+  `__result` typed `object` boxing for value-type targets, reverse patches,
+  `[HarmonyTargetMethod(s)]`/`[HarmonyPatchAll]`/`[HarmonyPrepare]`/
+  `[HarmonyCleanup]`, `argumentVariations` and generic targets remain
+  unsupported/ignored.
 - A finalizer throwing an exception is not wrapped separately; its exception
   propagates instead of being caught/filtered by the remaining finalizers.
-- Patch edit order/semantics are a simplified model: higher numeric priority
-  first, postfixes always chained in that order at each return; `[HarmonyBefore]`
-  / `[HarmonyAfter]` are not scanned (`before`/`after` plan arrays are empty).
+- Ordering follows Harmony's `PatchSorter` (priority + `[HarmonyBefore]`/
+  `[HarmonyAfter]` owner graph), but the registration tie-break is deterministic
+  (source assembly/type/method) instead of runtime `PatchAll` call order, and
+  before/after owner IDs resolve from manifest UniqueIDs / assembly simple names
+  rather than the runtime `new Harmony(id)` literal when no manifest maps the
+  assembly. Equal-priority patches can therefore order differently than a
+  specific runtime load order.
 - Scan-only plan export cannot know resolved target signatures, applied status
   or per-patch plan validation results; use `HarmonyPlanBuilder.FromReport` with
   an `apply` report for `Applied` entries and resolved targets. `modId`/`owner`
@@ -252,13 +302,16 @@ Skipped/Unsupported (reported with reason, never applied):
   does not widen visibility or emit `InternalsVisibleTo`, so runtime access
   checks may fail if the runtime enforces them (Mono AOT policy must be handled
   by the pipeline, e.g. making patch members public in the baked mod copy).
-- Inheritance targets across assemblies, generic targets, byref/pointer returns,
-  byref value-type `__instance` subtleties are not covered.
+- Inheritance targets across assemblies, generic targets, byref/pointer returns
+  and `object&` struct `__instance` copy-back are not covered.
 - Strong-named target assemblies are rewritten without re-signing; PDBs are not
   rewritten/copied (stale PDBs next to patched targets may not match).
 - Only target assemblies with at least one applied patch are written to the
   output directory; untouched targets are not copied.
-- Scanner: single-string `[HarmonyPatch("...")]` is interpreted as a `TypeName`
-  when it looks like a type name (contains `.`, `+`, `,`, or `` ` ``), otherwise
-  as a method name (Harmony 2.3 semantics). `argumentVariations` are ignored
-  with a warning. `OriginalInstructions` is the patch method's emitted IL.
+- Scanner: single-string `[HarmonyPatch("...")]` is always a method name
+  (Harmony `HarmonyPatch(string methodName)`); only the two-string
+  `(string typeName, string methodName[, MethodType])` form sets a type name.
+  `argumentVariations` are ignored with a warning. `OriginalInstructions` is
+  the patch method's emitted IL. `[HarmonyPrepare]`/`[HarmonyCleanup]`/
+  `[HarmonyTargetMethod(s)]`/`[HarmonyPatchAll]` and reverse patches are not
+  scanned.

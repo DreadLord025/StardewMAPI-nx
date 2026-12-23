@@ -36,13 +36,18 @@ public sealed class HarmonyScanner
     public const string HarmonyPriorityAttribute = "HarmonyLib.HarmonyPriority";
     public const int DefaultPriority = 400;
 
-    private static readonly Dictionary<string, PatchKind> KindAttributes = new(StringComparer.Ordinal)
-    {
-        ["HarmonyLib.HarmonyPrefix"] = PatchKind.Prefix,
-        ["HarmonyLib.HarmonyPostfix"] = PatchKind.Postfix,
-        ["HarmonyLib.HarmonyTranspiler"] = PatchKind.Transpiler,
-        ["HarmonyLib.HarmonyFinalizer"] = PatchKind.Finalizer,
-    };
+    public const string HarmonyBeforeAttribute = "HarmonyLib.HarmonyBefore";
+    public const string HarmonyAfterAttribute = "HarmonyLib.HarmonyAfter";
+
+    // HarmonyLib.AttributePatch.GetPatchType checks roles in this fixed order and returns the first role
+    // whose name equals the method name or whose "HarmonyLib.Harmony<Role>" attribute is present.
+    private static readonly (string Name, PatchKind Kind, string Attribute)[] ConventionRoles =
+    [
+        ("Prefix", PatchKind.Prefix, "HarmonyLib.HarmonyPrefix"),
+        ("Postfix", PatchKind.Postfix, "HarmonyLib.HarmonyPostfix"),
+        ("Transpiler", PatchKind.Transpiler, "HarmonyLib.HarmonyTranspiler"),
+        ("Finalizer", PatchKind.Finalizer, "HarmonyLib.HarmonyFinalizer"),
+    ];
 
     private static readonly HashSet<string> DynamicApiNames = new(StringComparer.Ordinal)
     {
@@ -141,15 +146,22 @@ public sealed class HarmonyScanner
         var typeAttributes = type.CustomAttributes;
         var typePatchSpecs = ParsePatchAttributes(typeAttributes, result.Warnings, type);
         var typeHasPatchAttribute = typeAttributes.Any(a => a.AttributeType.FullName == HarmonyPatchAttribute);
+        // Harmony's PatchClassProcessor only inspects a class when it carries class-level Harmony
+        // attributes (HarmonyAttribute subclasses; [HarmonyPatch] in practice).
+        var typeHasHarmonyAttribute = typeAttributes.Any(a =>
+            a.AttributeType.FullName == HarmonyPatchAttribute ||
+            a.AttributeType.FullName.StartsWith("HarmonyLib.Harmony", StringComparison.Ordinal));
         var typeCategory = ReadCategory(typeAttributes);
         var typePriority = ReadPriority(typeAttributes);
+        var typeBefore = ReadNameArray(typeAttributes, HarmonyBeforeAttribute);
+        var typeAfter = ReadNameArray(typeAttributes, HarmonyAfterAttribute);
         var foundPatchMethod = false;
 
         foreach (var method in type.Methods)
         {
             ScanDynamicCalls(type, method, assemblyName, assemblyPath, scan);
 
-            var kinds = GetPatchKinds(method);
+            var (kinds, hasRoleAttribute) = GetPatchKinds(method, typeHasHarmonyAttribute);
             if (kinds.Count == 0)
             {
                 continue;
@@ -159,7 +171,9 @@ public sealed class HarmonyScanner
             var methodPatchSpecs = ParsePatchAttributes(method.CustomAttributes, result.Warnings, type);
             var merged = MergeSpecs(typePatchSpecs, methodPatchSpecs, result.Warnings, type);
             var category = ReadCategory(method.CustomAttributes) ?? typeCategory;
-            var priority = ReadPriority(method.CustomAttributes) ?? typePriority ?? DefaultPriority;
+            var priority = MergePriority(typePriority, ReadPriority(method.CustomAttributes));
+            var before = ReadNameArray(method.CustomAttributes, HarmonyBeforeAttribute) ?? typeBefore;
+            var after = ReadNameArray(method.CustomAttributes, HarmonyAfterAttribute) ?? typeAfter;
 
             foreach (var kind in kinds)
             {
@@ -172,6 +186,9 @@ public sealed class HarmonyScanner
                     priority,
                     category,
                     merged);
+                info.HasRoleAttribute = hasRoleAttribute;
+                info.Before = [.. before ?? []];
+                info.After = [.. after ?? []];
 
                 if (info.TargetTypeName is null)
                 {
@@ -192,7 +209,7 @@ public sealed class HarmonyScanner
         if (typeHasPatchAttribute && !foundPatchMethod)
         {
             result.Warnings.Add(
-                $"Type {type.FullName} has [HarmonyPatch] metadata but no HarmonyPrefix/Postfix/Transpiler/Finalizer method.");
+                $"Type {type.FullName} has [HarmonyPatch] metadata but no HarmonyPrefix/Postfix/Transpiler/Finalizer method (attribute or conventional name).");
         }
 
         foreach (var nested in type.NestedTypes)
@@ -296,18 +313,22 @@ public sealed class HarmonyScanner
         _ => "dynamic Harmony API call is not applied offline",
     };
 
-    private static List<PatchKind> GetPatchKinds(MethodDefinition method)
+    private static (List<PatchKind> Kinds, bool HasRoleAttribute) GetPatchKinds(MethodDefinition method, bool typeHasHarmonyAttribute)
     {
-        var kinds = new List<PatchKind>();
-        foreach (var attribute in method.CustomAttributes)
+        foreach (var (name, kind, attributeName) in ConventionRoles)
         {
-            if (KindAttributes.TryGetValue(attribute.AttributeType.FullName, out var kind))
+            bool hasAttribute = method.CustomAttributes.Any(a => a.AttributeType.FullName == attributeName);
+            bool nameMatches = string.Equals(method.Name, name, StringComparison.Ordinal);
+
+            // Mirrors HarmonyLib.AttributePatch.GetPatchType: fixed role order; a conventional method
+            // name only counts inside a class that carries class-level Harmony attributes.
+            if ((nameMatches && typeHasHarmonyAttribute) || hasAttribute)
             {
-                kinds.Add(kind);
+                return ([kind], hasAttribute);
             }
         }
 
-        return kinds;
+        return (new List<PatchKind>(), true);
     }
 
     private sealed class PatchSpec
@@ -393,11 +414,8 @@ public sealed class HarmonyScanner
             }
             else if (first == "System.String")
             {
-                // (string typeName, string methodName[, MethodType]) vs
-                // (string methodName[, Type[] | MethodType]). Harmony 2.3's
-                // single-string constructor stores a method name, but older
-                // Harmony-style mods sometimes pass a type name; a dotted /
-                // comma-qualified string in type position is treated as a type.
+                // HarmonyPatch(string methodName) always sets the target method name; the only
+                // string/string form is HarmonyPatch(string typeName, string methodName[, MethodType]).
                 if (parameterTypes.Count > 1 && parameterTypes[1] == "System.String")
                 {
                     spec.TypeName = args[0].Value as string;
@@ -414,15 +432,7 @@ public sealed class HarmonyScanner
                     return spec;
                 }
 
-                var text = args[0].Value as string;
-                if (text is not null && LooksLikeTypeName(text))
-                {
-                    spec.TypeName = text;
-                }
-                else
-                {
-                    spec.MethodName = text;
-                }
+                spec.MethodName = args[0].Value as string;
 
                 if (args.Count > 1 && parameterTypes.Count > 1)
                 {
@@ -433,6 +443,10 @@ public sealed class HarmonyScanner
                     else if (parameterTypes[1] == "HarmonyLib.MethodType" && TryGetInt(args[1].Value, out var singleStringMethodType))
                     {
                         spec.MethodType = singleStringMethodType;
+                    }
+                    else if (parameterTypes[1] == "HarmonyLib.ArgumentType[]")
+                    {
+                        spec.HasArgumentVariations = true;
                     }
                 }
 
@@ -635,12 +649,6 @@ public sealed class HarmonyScanner
         return (typePart, assemblyPart.Length == 0 ? null : assemblyPart);
     }
 
-    private static bool LooksLikeTypeName(string value) =>
-        value.Contains('.', StringComparison.Ordinal) ||
-        value.Contains('+', StringComparison.Ordinal) ||
-        value.Contains(',', StringComparison.Ordinal) ||
-        value.Contains('`', StringComparison.Ordinal);
-
     private static string? ReadCategory(IEnumerable<CustomAttribute> attributes)
     {
         foreach (var attribute in attributes)
@@ -657,17 +665,63 @@ public sealed class HarmonyScanner
 
     private static int? ReadPriority(IEnumerable<CustomAttribute> attributes)
     {
+        int? result = null;
         foreach (var attribute in attributes)
         {
             if (attribute.AttributeType.FullName == HarmonyPriorityAttribute &&
                 attribute.ConstructorArguments.Count > 0 &&
                 TryGetInt(attribute.ConstructorArguments[0].Value, out var value))
             {
-                return value;
+                // HarmonyMethod.Merge(List) keeps the last non-null attribute value.
+                result = value;
             }
         }
 
-        return null;
+        return result;
+    }
+
+    /// <summary>
+    /// HarmonyMethodExtensions.Merge applies the method-level priority over the class-level one, but
+    /// HarmonyMethod.Merge takes the larger of two present priorities (and the present one when only one is set).
+    /// </summary>
+    private static int MergePriority(int? typePriority, int? methodPriority)
+    {
+        if (typePriority is { } type && methodPriority is { } method)
+        {
+            return Math.Max(type, method);
+        }
+
+        return methodPriority ?? typePriority ?? DefaultPriority;
+    }
+
+    /// <summary>Reads [HarmonyBefore]/[HarmonyAfter] owner IDs; returns null when no such attribute is present.</summary>
+    private static List<string>? ReadNameArray(IEnumerable<CustomAttribute> attributes, string attributeName)
+    {
+        List<string>? result = null;
+        foreach (var attribute in attributes)
+        {
+            if (attribute.AttributeType.FullName != attributeName || attribute.ConstructorArguments.Count == 0)
+            {
+                continue;
+            }
+
+            var names = new List<string>();
+            if (attribute.ConstructorArguments[0].Value is CustomAttributeArgument[] items)
+            {
+                foreach (var item in items)
+                {
+                    if (item.Value is string text && text.Length > 0)
+                    {
+                        names.Add(text);
+                    }
+                }
+            }
+
+            // Last attribute wins (HarmonyMethod.Merge(List) overwrites with each non-null value).
+            result = names;
+        }
+
+        return result;
     }
 
     private static List<string>? ReadTypeArray(CustomAttributeArgument argument)
