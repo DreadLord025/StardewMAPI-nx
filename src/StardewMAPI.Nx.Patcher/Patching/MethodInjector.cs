@@ -560,14 +560,44 @@ internal static class MethodInjector
         IReadOnlyList<PatchInjectionPlan> finalizerPlans,
         StateResolution stateResolution)
     {
-        if (method.Body.HasExceptionHandlers)
-        {
-            return EmitForExceptionHandlers(method, targetModule, prefixPlans, postfixPlans, finalizerPlans, stateResolution);
-        }
+        int returnPoints = method.Body.HasExceptionHandlers
+            ? EmitForExceptionHandlers(method, targetModule, prefixPlans, postfixPlans, finalizerPlans, stateResolution)
+            : finalizerPlans.Count > 0
+                ? EmitWithFinalizers(method, targetModule, prefixPlans, postfixPlans, finalizerPlans, stateResolution)
+                : EmitWithoutFinalizers(method, targetModule, prefixPlans, postfixPlans, stateResolution);
+        // Injected instructions shift branch targets: a short branch that fitted before can overflow its
+        // sbyte delta (Cecil then writes a wrapped offset and the reader yields a null operand -> invalid IL).
+        WidenShortBranches(method);
+        return returnPoints;
+    }
 
-        return finalizerPlans.Count > 0
-            ? EmitWithFinalizers(method, targetModule, prefixPlans, postfixPlans, finalizerPlans, stateResolution)
-            : EmitWithoutFinalizers(method, targetModule, prefixPlans, postfixPlans, stateResolution);
+    private static void WidenShortBranches(MethodDefinition method)
+    {
+        foreach (Instruction instruction in method.Body.Instructions)
+        {
+            OpCode? wide = instruction.OpCode.Code switch
+            {
+                Code.Br_S => OpCodes.Br,
+                Code.Brfalse_S => OpCodes.Brfalse,
+                Code.Brtrue_S => OpCodes.Brtrue,
+                Code.Beq_S => OpCodes.Beq,
+                Code.Bge_S => OpCodes.Bge,
+                Code.Bgt_S => OpCodes.Bgt,
+                Code.Ble_S => OpCodes.Ble,
+                Code.Blt_S => OpCodes.Blt,
+                Code.Bne_Un_S => OpCodes.Bne_Un,
+                Code.Bge_Un_S => OpCodes.Bge_Un,
+                Code.Bgt_Un_S => OpCodes.Bgt_Un,
+                Code.Ble_Un_S => OpCodes.Ble_Un,
+                Code.Blt_Un_S => OpCodes.Blt_Un,
+                Code.Leave_S => OpCodes.Leave,
+                _ => null,
+            };
+            if (wide is { } opCode)
+            {
+                instruction.OpCode = opCode;
+            }
+        }
     }
 
     /// <summary>Per-target-method locals and types shared by all patch invocations in one emission.</summary>
