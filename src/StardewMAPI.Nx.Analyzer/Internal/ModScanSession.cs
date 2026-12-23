@@ -1213,16 +1213,6 @@ internal sealed class ModScanSession
                 ? "(unknown target)"
                 : $"{patch.TargetType}.{patch.TargetMethod ?? "?"}";
 
-            if (!patch.HasRoleAttribute)
-            {
-                AddIssue(
-                    IssueSeverity.Error,
-                    "HARMONY_NON_ATTRIBUTE_PATCH",
-                    $"Harmony patch method '{site}' is recognized only by its conventional name '{patch.PatchMethod}' ({patch.Kind}) in a [HarmonyPatch] class; the offline Patcher scans only attributed patch methods.",
-                    "Add [HarmonyPrefix]/[HarmonyPostfix]/[HarmonyFinalizer] to the patch method.",
-                    AnalysisGates.Harmony);
-            }
-
             if (patch.Kind == HarmonyPatchKind.Transpiler)
             {
                 AddIssue(
@@ -1265,7 +1255,7 @@ internal sealed class ModScanSession
                     AnalysisGates.Harmony);
             }
 
-            if (patch.ReturnType is not null && !IsSupportedPatchReturnType(patch.Kind, patch.ReturnType))
+            if (patch.ReturnType is not null && !IsSupportedPatchReturnType(patch))
             {
                 AddIssue(
                     IssueSeverity.Error,
@@ -1284,7 +1274,7 @@ internal sealed class ModScanSession
                 AddIssue(
                     IssueSeverity.Error,
                     "HARMONY_PATCH_ARGUMENT_UNSUPPORTED",
-                    $"Harmony {patch.Kind} patch '{site}' -> '{target}' uses unsupported special argument(s): {string.Join(", ", unsupportedArguments)}. The offline Patcher supports __instance, __result, __state, __exception (finalizers), __0..__N and ___field.",
+                    $"Harmony {patch.Kind} patch '{site}' -> '{target}' uses unsupported special argument(s): {string.Join(", ", unsupportedArguments)}. The offline Patcher supports __instance, __result, __state, __exception (finalizers), __args, __runOriginal, __originalMethod, __0..__N and ___field/___N.",
                     "Use only supported Harmony arguments or compute the value inside the patch.",
                     AnalysisGates.Harmony);
             }
@@ -1311,18 +1301,28 @@ internal sealed class ModScanSession
         }
     }
 
-    private static bool IsSupportedPatchReturnType(HarmonyPatchKind kind, string returnType) => kind switch
+    private static bool IsSupportedPatchReturnType(HarmonyPatchInfo patch)
     {
-        HarmonyPatchKind.Prefix => returnType is "System.Void" or "System.Boolean",
-        HarmonyPatchKind.Postfix => returnType.Equals("System.Void", StringComparison.Ordinal),
-        HarmonyPatchKind.Finalizer => returnType is "System.Void" or "System.Exception",
-        _ => true,
-    };
+        switch (patch.Kind)
+        {
+            case HarmonyPatchKind.Prefix:
+                return patch.ReturnType is "System.Void" or "System.Boolean";
+            case HarmonyPatchKind.Postfix:
+                return patch.ReturnType == "System.Void" ||
+                       (patch.ReturnType is not null &&
+                        patch.ParameterTypes.Count > 0 &&
+                        string.Equals(patch.ParameterTypes[0], patch.ReturnType, StringComparison.Ordinal));
+            case HarmonyPatchKind.Finalizer:
+                return patch.ReturnType is "System.Void" or "System.Exception";
+            default:
+                return true;
+        }
+    }
 
     private static string SupportedPatchReturnRecommendation(HarmonyPatchKind kind) => kind switch
     {
         HarmonyPatchKind.Prefix => "Return void (always run the original) or bool (false skips the original).",
-        HarmonyPatchKind.Postfix => "Return void.",
+        HarmonyPatchKind.Postfix => "Return void, or return the value of a first parameter whose type equals the return type (pass-through postfix).",
         HarmonyPatchKind.Finalizer => "Return void (swallow) or System.Exception (null suppresses, non-null replaces).",
         _ => "Use a supported patch return type.",
     };
@@ -1344,6 +1344,9 @@ internal sealed class ModScanSession
             case "__instance":
             case "__result":
             case "__state":
+            case "__args":
+            case "__runOriginal":
+            case "__originalMethod":
                 return false;
             case "__exception":
                 return kind != HarmonyPatchKind.Finalizer;

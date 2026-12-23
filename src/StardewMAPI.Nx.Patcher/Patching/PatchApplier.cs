@@ -59,6 +59,7 @@ public sealed class PatchApplier
         private readonly Dictionary<string, string> _writtenOutputs = new(StringComparer.OrdinalIgnoreCase);
         private readonly HarmonyScanner _scanner = new();
         private readonly TranspilerHostClient? _transpilerHost;
+        private readonly ModOwnerResolver _ownerResolver;
 
         public ApplyRun(PatchApplyOptions options, string outputDirectory, PatchApplicationReport report)
         {
@@ -68,6 +69,36 @@ public sealed class PatchApplier
             _transpilerHost = options.EnableTranspilers
                 ? new TranspilerHostClient(options.TranspilerHostPath, options.TranspilerTimeoutSeconds)
                 : null;
+            _ownerResolver = BuildOwnerResolver(options);
+        }
+
+        private static ModOwnerResolver BuildOwnerResolver(PatchApplyOptions options)
+        {
+            if (!string.IsNullOrWhiteSpace(options.ModsDirectory) && Directory.Exists(options.ModsDirectory))
+            {
+                return ModOwnerResolver.FromModsDirectory(options.ModsDirectory!);
+            }
+
+            var manifestPaths = new List<string>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var modPath in options.ModAssemblyPaths)
+            {
+                var directory = Path.GetDirectoryName(Path.GetFullPath(modPath));
+                for (int depth = 0; depth < 3 && !string.IsNullOrEmpty(directory); depth++)
+                {
+                    var manifest = Path.Combine(directory!, "manifest.json");
+                    if (File.Exists(manifest) && seen.Add(Path.GetFullPath(manifest)))
+                    {
+                        manifestPaths.Add(manifest);
+                    }
+
+                    directory = Path.GetDirectoryName(directory);
+                }
+            }
+
+            return manifestPaths.Count == 0
+                ? ModOwnerResolver.Empty
+                : ModOwnerResolver.FromManifestFiles(manifestPaths);
         }
 
         public PatchApplicationReport Execute()
@@ -338,25 +369,8 @@ public sealed class PatchApplier
                 return false;
             }
 
-            var returnType = method.ReturnType.FullName;
-            if (info.PatchKind == PatchKind.Prefix)
+            if (!HarmonyPatchRules.IsSupportedReturnType(info, out reason))
             {
-                if (returnType != "System.Void" && returnType != "System.Boolean")
-                {
-                    reason = $"prefix return type '{returnType}' is not supported (expected void or bool)";
-                    return false;
-                }
-            }
-            else if (info.PatchKind == PatchKind.Postfix && returnType != "System.Void")
-            {
-                reason = $"postfix return type '{returnType}' is not supported (expected void)";
-                return false;
-            }
-            else if (info.PatchKind == PatchKind.Finalizer &&
-                     returnType != "System.Void" &&
-                     returnType != "System.Exception")
-            {
-                reason = $"finalizer return type '{returnType}' is not supported (expected void or System.Exception)";
                 return false;
             }
 
@@ -840,14 +854,15 @@ public sealed class PatchApplier
                 return;
             }
 
-            plans.Sort(ComparePlans);
-
             // Transpilers run first: the offline host executes the chain on the on-disk target method and the
             // resulting IL replaces the in-memory body; prefix/postfix/finalizer injection then runs on the
             // rewritten body (and on the EH-aware path when the body has exception handlers after import).
-            var transpilerPlans = plans.Where(p => p.Resolved.Info.PatchKind == PatchKind.Transpiler).ToList();
-            var injectionPlans = plans.Where(p => p.Resolved.Info.PatchKind != PatchKind.Transpiler).ToList();
+            var transpilerPlans = SortKind(plans, PatchKind.Transpiler);
+            var prefixPlans = SortKind(plans, PatchKind.Prefix);
+            var postfixPlans = SortKind(plans, PatchKind.Postfix);
+            var finalizerPlans = SortKind(plans, PatchKind.Finalizer);
             var appliedTranspilers = new List<(ResolvedPatch Resolved, TranspilerRunInfo Run)>();
+            var sortedPlans = plans;
 
             if (transpilerPlans.Count > 0)
             {
@@ -872,9 +887,15 @@ public sealed class PatchApplier
                 }
             }
 
-            if (injectionPlans.Count > 0)
+            if (prefixPlans.Count > 0 || postfixPlans.Count > 0 || finalizerPlans.Count > 0)
             {
-                ApplyInjectionPlans(method, context, injectionPlans, appliedTranspilers);
+                ApplyInjectionPlans(
+                    method,
+                    context,
+                    prefixPlans,
+                    postfixPlans,
+                    finalizerPlans,
+                    appliedTranspilers);
             }
 
             foreach (var (resolved, run) in appliedTranspilers)
@@ -889,14 +910,26 @@ public sealed class PatchApplier
             }
         }
 
+        private List<(ResolvedPatch Resolved, PatchInjectionPlan Plan)> SortKind(
+            List<(ResolvedPatch Resolved, PatchInjectionPlan Plan)> plans,
+            PatchKind kind)
+        {
+            var filtered = plans.Where(p => p.Resolved.Info.PatchKind == kind).ToList();
+            return HarmonyPatchSorter.Sort(filtered, resolved => _ownerResolver.Resolve(resolved.Info.SourceAssembly));
+        }
+
         private void ApplyInjectionPlans(
             MethodDefinition method,
             TargetContext context,
-            List<(ResolvedPatch Resolved, PatchInjectionPlan Plan)> injectionPlans,
+            List<(ResolvedPatch Resolved, PatchInjectionPlan Plan)> prefixEntries,
+            List<(ResolvedPatch Resolved, PatchInjectionPlan Plan)> postfixEntries,
+            List<(ResolvedPatch Resolved, PatchInjectionPlan Plan)> finalizerEntries,
             List<(ResolvedPatch Resolved, TranspilerRunInfo Run)> appliedTranspilers)
         {
-            var sortedPlans = injectionPlans.Select(p => p.Plan).ToList();
-            var stateResolution = MethodInjector.ResolveState(sortedPlans);
+            var stateResolution = MethodInjector.ResolveState(
+                prefixEntries.Select(p => p.Plan).ToList(),
+                postfixEntries.Select(p => p.Plan).ToList(),
+                finalizerEntries.Select(p => p.Plan).ToList());
             var rejected = stateResolution.Rejections
                 .Select(r => r.Plan)
                 .ToHashSet();
@@ -909,33 +942,35 @@ public sealed class PatchApplier
                 _report.Unsupported.Add(rejectedEntry);
             }
 
-            var activePlans = sortedPlans.Where(p => !rejected.Contains(p)).ToList();
-            if (activePlans.Count > 0 && !MethodInjector.ValidateTargetForInjection(method, activePlans, out string validationReason))
+            var activePrefixes = prefixEntries.Where(p => !rejected.Contains(p.Plan)).ToList();
+            var activePostfixes = postfixEntries.Where(p => !rejected.Contains(p.Plan)).ToList();
+            var activeFinalizers = finalizerEntries.Where(p => !rejected.Contains(p.Plan)).ToList();
+            var activeEntries = activePrefixes.Concat(activePostfixes).Concat(activeFinalizers).ToList();
+
+            if (activeEntries.Count > 0 &&
+                !MethodInjector.ValidateTargetForInjection(method, activeEntries.Select(p => p.Plan).ToList(), out string validationReason))
             {
-                foreach (var plan in activePlans)
+                foreach (var item in activeEntries)
                 {
-                    var entry = plan.Resolved.Entry;
+                    var entry = item.Resolved.Entry;
                     entry.Reason = validationReason;
                     entry.OutputAssemblyPath = null;
                     _report.Unsupported.Add(entry);
                 }
 
-                activePlans = [];
+                return;
             }
 
-            if (activePlans.Count == 0)
+            if (activeEntries.Count == 0)
             {
                 return;
             }
 
-            var prefixPlans = activePlans
-                .Where(p => p.Resolved.Info.PatchKind == PatchKind.Prefix)
-                .ToList();
-            var postfixPlans = activePlans
-                .Where(p => p.Resolved.Info.PatchKind == PatchKind.Postfix)
-                .ToList();
-            var finalizerPlans = activePlans
-                .Where(p => p.Resolved.Info.PatchKind == PatchKind.Finalizer)
+            // Harmony runs void postfixes before pass-through postfixes (AddPostfixes(false) then (true)),
+            // preserving each group's priority/before-after order.
+            var orderedPostfixes = activePostfixes
+                .Where(p => !p.Plan.PassThroughResult)
+                .Concat(activePostfixes.Where(p => p.Plan.PassThroughResult))
                 .ToList();
 
             int returnPoints;
@@ -944,10 +979,10 @@ public sealed class PatchApplier
                 returnPoints = MethodInjector.Emit(
                     method,
                     context.Module!,
-                    prefixPlans,
-                    postfixPlans,
-                    finalizerPlans,
-                    stateResolution.StateType);
+                    activePrefixes.Select(p => p.Plan).ToList(),
+                    orderedPostfixes.Select(p => p.Plan).ToList(),
+                    activeFinalizers.Select(p => p.Plan).ToList(),
+                    stateResolution);
             }
             catch (Exception ex)
             {
@@ -955,14 +990,9 @@ public sealed class PatchApplier
                 context.FailureReason = ex.Message;
                 _report.Errors.Add($"Failed to inject patches into '{MethodInjector.FormatMethod(method)}' in '{context.SourcePath}': {ex.Message}");
                 appliedTranspilers.Clear();
-                foreach (var item in injectionPlans)
+                foreach (var item in activeEntries)
                 {
                     var entry = item.Resolved.Entry;
-                    if (rejected.Contains(item.Plan))
-                    {
-                        continue;
-                    }
-
                     entry.Reason = $"application failed; target assembly was not written: {ex.Message}";
                     entry.OutputAssemblyPath = null;
                     _report.Skipped.Add(entry);
@@ -971,9 +1001,8 @@ public sealed class PatchApplier
                 return;
             }
 
-            foreach (var plan in activePlans)
+            foreach (var (resolved, plan) in activeEntries)
             {
-                var resolved = plan.Resolved;
                 var entry = resolved.Entry;
                 entry.OutputAssemblyPath = context.OutputPath;
                 entry.Reason = resolved.Info.PatchKind switch
@@ -1129,37 +1158,6 @@ public sealed class PatchApplier
                 $"{step.Transpiler} ({step.Before}->{step.After}{(step.ReturnedNull ? ", returned null" : "")})"));
             return $"transpiler chain applied by {run.Host} on .NET {run.Runtime}: {steps}; " +
                    $"{run.InstructionsAfter} instruction(s), {run.ExceptionHandlers} exception handler(s), {run.NewLocals} new local(s)";
-        }
-
-        private static int ComparePlans(
-            (ResolvedPatch Resolved, PatchInjectionPlan Plan) left,
-            (ResolvedPatch Resolved, PatchInjectionPlan Plan) right)
-        {
-            int comparison = right.Resolved.Info.Priority.CompareTo(left.Resolved.Info.Priority);
-            if (comparison != 0)
-            {
-                return comparison;
-            }
-
-            comparison = string.CompareOrdinal(left.Resolved.Info.SourceAssembly, right.Resolved.Info.SourceAssembly);
-            if (comparison != 0)
-            {
-                return comparison;
-            }
-
-            comparison = string.CompareOrdinal(left.Resolved.Info.SourceType, right.Resolved.Info.SourceType);
-            if (comparison != 0)
-            {
-                return comparison;
-            }
-
-            comparison = string.CompareOrdinal(left.Resolved.Info.SourceMethod, right.Resolved.Info.SourceMethod);
-            if (comparison != 0)
-            {
-                return comparison;
-            }
-
-            return left.Resolved.Info.PatchKind.CompareTo(right.Resolved.Info.PatchKind);
         }
 
         private void WriteOutputs()

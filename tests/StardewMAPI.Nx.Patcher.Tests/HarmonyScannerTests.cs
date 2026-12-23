@@ -30,12 +30,12 @@ public sealed class HarmonyScannerTests
     [Test]
     public void Scan_RecordsStateExceptionFinalizerAndMultipleAttributeMetadata()
     {
-        var state = Patch("StateHighPriorityPrefix", "Prefix");
+        var state = Patch("StateSharedPatch", "Prefix");
         Assert.That(state.ArgumentNames, Is.EqualTo(new[] { "__state" }));
         Assert.That(state.PatchParameterTypes, Is.EqualTo(new[] { "System.Int32&" }));
         Assert.That(state.Priority, Is.EqualTo(600));
 
-        var stateRead = Patch("StateReadPrefix", "Prefix");
+        var stateRead = Patch("StateSharedPatch", "ReadPrefix");
         Assert.That(stateRead.ArgumentNames, Is.EqualTo(new[] { "__state" }));
         Assert.That(stateRead.PatchParameterTypes, Is.EqualTo(new[] { "System.Int32" }));
 
@@ -133,9 +133,11 @@ public sealed class HarmonyScannerTests
         Assert.That(reset.TargetAssemblyQualifiedName, Is.Null);
         Assert.That(reset.TargetMethodName, Is.EqualTo("Reset"));
 
+        // Single-string [HarmonyPatch("Subtract")] is a method name (HarmonyPatch(string methodName)),
+        // merged with the class-level declaring type.
         var typeNameOnly = Patch("TypeNameOnlyPrefixPatch", "Subtract");
         Assert.That(typeNameOnly.TargetTypeName, Is.EqualTo("FixtureTarget.Calculator"));
-        Assert.That(typeNameOnly.TargetMethodName, Is.Null);
+        Assert.That(typeNameOnly.TargetMethodName, Is.EqualTo("Subtract"));
 
         var missingAssembly = Patch("MissingAssemblyPrefixPatch", "Prefix");
         Assert.That(missingAssembly.TargetTypeName, Is.EqualTo("Some.Ghost.Type"));

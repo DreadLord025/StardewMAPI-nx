@@ -119,7 +119,7 @@ public sealed class HarmonyPlanTests
             Assert.That(skipped.Status, Is.EqualTo(HarmonyPlanPatchStatus.Skipped));
             Assert.That(skipped.Reason, Does.Contain("NoSuchMethod"));
 
-            var unsupported = plan.Entries.Single(e => e.PatchMethod == "FixtureMod.StateMismatchPostfix:Postfix");
+            var unsupported = plan.Entries.Single(e => e.PatchMethod == "FixtureMod.StateConflictingPatch:Postfix");
             Assert.That(unsupported.Status, Is.EqualTo(HarmonyPlanPatchStatus.Unsupported));
             Assert.That(unsupported.Reason, Does.Contain("__state"));
 

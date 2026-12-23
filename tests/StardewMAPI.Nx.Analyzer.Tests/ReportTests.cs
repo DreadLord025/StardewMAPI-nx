@@ -106,7 +106,7 @@ public sealed class ReportTests
         Assert.Contains("### CleanModFixture - PASS", markdown, StringComparison.Ordinal);
         Assert.Contains("### GateWarnFixture - WARN", markdown, StringComparison.Ordinal);
         Assert.Contains("### GateFailFixture - FAIL", markdown, StringComparison.Ordinal);
-        Assert.Contains("**Harmony patches:** 4 attribute patch(es) (prefix 2, postfix 1, finalizer 1, transpiler 0, reverse 0); 0 dynamic call(s)", markdown, StringComparison.Ordinal);
+        Assert.Contains("**Harmony patches:** 6 patch(es) (prefix 3, postfix 2, finalizer 1, transpiler 0, reverse 0); 0 dynamic call(s)", markdown, StringComparison.Ordinal);
         Assert.Contains("**API proxy requests (1):**", markdown, StringComparison.Ordinal);
         Assert.Contains("`GateWarnFixture.IGateLocalApi`", markdown, StringComparison.Ordinal);
         Assert.Contains("`Some.TargetMod`", markdown, StringComparison.Ordinal);
@@ -130,7 +130,7 @@ public sealed class ReportTests
         Assert.Contains("Overall verdict: FAIL", text, StringComparison.Ordinal);
         Assert.Contains("MODS", text, StringComparison.Ordinal);
         Assert.Contains("API proxy requests (1):", text, StringComparison.Ordinal);
-        Assert.Contains("Harmony: 4 attribute patch(es)", text, StringComparison.Ordinal);
+        Assert.Contains("Harmony: 6 patch(es)", text, StringComparison.Ordinal);
         Assert.Contains("Findings (", text, StringComparison.Ordinal);
         Assert.Contains("Recommendation:", text, StringComparison.Ordinal);
         Assert.Contains("BAKE DECISIONS", text, StringComparison.Ordinal);
@@ -154,7 +154,7 @@ public sealed class ReportTests
         Assert.Equal("Warn", warnJson.GetProperty("Verdict").GetString());
         Assert.Equal("BakeableWithWarnings", warnJson.GetProperty("BakeDecision").GetString());
         Assert.Equal(1, warnJson.GetProperty("ApiProxyRequests").GetArrayLength());
-        Assert.Equal(4, warnJson.GetProperty("HarmonyPatches").GetArrayLength());
+        Assert.Equal(6, warnJson.GetProperty("HarmonyPatches").GetArrayLength());
         Assert.Contains(warnJson.GetProperty("Gates").EnumerateArray(), gate =>
             gate.GetProperty("Gate").GetString() == "dynamic-code"
             && gate.GetProperty("Verdict").GetString() == "Warn");

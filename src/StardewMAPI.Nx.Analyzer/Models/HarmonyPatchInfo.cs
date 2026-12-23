@@ -19,6 +19,9 @@ public sealed record HarmonyPatchInfo
     /// <summary>Parameter names of the patch method (used to validate special Harmony arguments).</summary>
     public IReadOnlyList<string> ParameterNames { get; init; } = [];
 
+    /// <summary>Full parameter type names of the patch method in declaration order (pass-through postfix check).</summary>
+    public IReadOnlyList<string> ParameterTypes { get; init; } = [];
+
     /// <summary>Whether the patch method is generic or declared on a generic type (unsupported offline).</summary>
     public bool IsGeneric { get; init; }
 

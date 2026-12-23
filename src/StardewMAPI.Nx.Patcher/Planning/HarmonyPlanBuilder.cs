@@ -97,20 +97,22 @@ public static class HarmonyPlanBuilder
 
     private static (HarmonyPlanPatchStatus Status, string? Reason) ClassifyScanOnly(HarmonyPatchInfo info)
     {
-        return info switch
+        if (info.PatchKind == PatchKind.Transpiler)
         {
-            { PatchKind: PatchKind.Transpiler } =>
-                (HarmonyPlanPatchStatus.Unsupported, "transpiler patches are not supported by the offline patcher"),
-            { PatchMethodIsStatic: false } =>
-                (HarmonyPlanPatchStatus.Unsupported, "instance patch methods are not supported (patch method must be static)"),
-            { PatchKind: PatchKind.Prefix, PatchReturnType: not ("System.Void" or "System.Boolean") } =>
-                (HarmonyPlanPatchStatus.Unsupported, $"prefix return type '{info.PatchReturnType}' is not supported (expected void or bool)"),
-            { PatchKind: PatchKind.Postfix, PatchReturnType: not "System.Void" } =>
-                (HarmonyPlanPatchStatus.Unsupported, $"postfix return type '{info.PatchReturnType}' is not supported (expected void)"),
-            { PatchKind: PatchKind.Finalizer, PatchReturnType: not ("System.Void" or "System.Exception") } =>
-                (HarmonyPlanPatchStatus.Unsupported, $"finalizer return type '{info.PatchReturnType}' is not supported (expected void or System.Exception)"),
-            _ => (HarmonyPlanPatchStatus.Skipped, "not applied: plan built from scan results only; build the plan from a patch application report to record applied patches"),
-        };
+            return (HarmonyPlanPatchStatus.Unsupported, "transpiler patches are not supported by the offline patcher");
+        }
+
+        if (!info.PatchMethodIsStatic)
+        {
+            return (HarmonyPlanPatchStatus.Unsupported, "instance patch methods are not supported (patch method must be static)");
+        }
+
+        if (!HarmonyPatchRules.IsSupportedReturnType(info, out string returnReason))
+        {
+            return (HarmonyPlanPatchStatus.Unsupported, returnReason);
+        }
+
+        return (HarmonyPlanPatchStatus.Skipped, "not applied: plan built from scan results only; build the plan from a patch application report to record applied patches");
     }
 
     private static HarmonyPatchPlanEntry BuildEntry(
@@ -130,8 +132,10 @@ public static class HarmonyPlanBuilder
             Kind = MapKind(info.PatchKind),
             PatchMethod = HarmonyTypeNames.NormalizePatchMethod($"{info.SourceType}:{info.SourceMethod}"),
             Priority = info.Priority,
+            Before = [.. info.Before],
+            After = [.. info.After],
             Category = info.Category,
-            Discovery = "attribute",
+            Discovery = info.HasRoleAttribute ? "attribute" : "convention",
             Status = status,
             Reason = string.IsNullOrWhiteSpace(reason) ? null : reason,
             TargetType = info.TargetTypeName is null ? null : HarmonyTypeNames.NormalizeTypeName(info.TargetTypeName),

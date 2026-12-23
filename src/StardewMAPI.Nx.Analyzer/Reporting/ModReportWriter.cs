@@ -495,7 +495,7 @@ public static class ModReportWriter
     private static string FormatHarmonyCounts(ModAnalysisReport mod)
     {
         var patches = mod.HarmonyPatches;
-        var counts = $"{patches.Count} attribute patch(es) (prefix {mod.CountHarmonyPatches(HarmonyPatchKind.Prefix)}, postfix {mod.CountHarmonyPatches(HarmonyPatchKind.Postfix)}, finalizer {mod.CountHarmonyPatches(HarmonyPatchKind.Finalizer)}, transpiler {mod.CountHarmonyPatches(HarmonyPatchKind.Transpiler)}, reverse {mod.CountHarmonyPatches(HarmonyPatchKind.ReversePatch)}); {mod.DynamicHarmonyCalls.Count} dynamic call(s)";
+        var counts = $"{patches.Count} patch(es) (prefix {mod.CountHarmonyPatches(HarmonyPatchKind.Prefix)}, postfix {mod.CountHarmonyPatches(HarmonyPatchKind.Postfix)}, finalizer {mod.CountHarmonyPatches(HarmonyPatchKind.Finalizer)}, transpiler {mod.CountHarmonyPatches(HarmonyPatchKind.Transpiler)}, reverse {mod.CountHarmonyPatches(HarmonyPatchKind.ReversePatch)}); {mod.DynamicHarmonyCalls.Count} dynamic call(s)";
         return counts;
     }
 

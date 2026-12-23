@@ -3,46 +3,35 @@ using HarmonyLib;
 
 namespace FixtureMod;
 
-// Supported __state: high-priority prefix writes 100, lower-priority ref prefix overwrites
-// with value + 1 (last prefix wins), a value __state prefix reads it, postfix receives it.
+// Supported __state: Harmony keeps one state local per patch declaring type. All state methods for
+// Probe.StateTarget live in this class: high-priority prefix writes 100, lower-priority ref prefix
+// overwrites with value + 1, a value-state prefix reads it, postfix receives it.
 [HarmonyPatch(typeof(Probe), nameof(Probe.StateTarget))]
-public static class StateHighPriorityPrefix
+public static class StateSharedPatch
 {
+    public static int Observed { get; set; }
+
     [HarmonyPriority(600)]
     [HarmonyPrefix]
     public static void Prefix(out int __state)
     {
         __state = 100;
     }
-}
 
-[HarmonyPatch(typeof(Probe), nameof(Probe.StateTarget))]
-public static class StateLowPriorityPrefix
-{
     [HarmonyPriority(300)]
     [HarmonyPrefix]
-    public static void Prefix(int value, ref int __state)
+    public static void Prefix2(int value, ref int __state)
     {
         __state = value + 1;
     }
-}
 
-[HarmonyPatch(typeof(Probe), nameof(Probe.StateTarget))]
-public static class StateReadPrefix
-{
     [HarmonyPriority(200)]
     [HarmonyPrefix]
-    public static void Prefix(int __state)
+    public static void ReadPrefix(int __state)
     {
         Observed = __state;
     }
 
-    public static int Observed { get; set; }
-}
-
-[HarmonyPatch(typeof(Probe), nameof(Probe.StateTarget))]
-public static class StatePostfix
-{
     [HarmonyPostfix]
     public static void Postfix(ref int __result, int __state)
     {
@@ -50,9 +39,10 @@ public static class StatePostfix
     }
 }
 
-// Supported __state: bool prefix returns false after setting state; postfix still runs with it.
+// Supported __state: bool prefix returns false after setting state; its postfix (same class, so the
+// same per-class state local) still runs with it.
 [HarmonyPatch(typeof(Probe), nameof(Probe.StateSkipTarget))]
-public static class StateSkipPrefix
+public static class StateSkipPatch
 {
     [HarmonyPrefix]
     public static bool Prefix(int value, out int __state)
@@ -60,11 +50,7 @@ public static class StateSkipPrefix
         __state = value + 100;
         return false;
     }
-}
 
-[HarmonyPatch(typeof(Probe), nameof(Probe.StateSkipTarget))]
-public static class StateSkipPostfix
-{
     [HarmonyPostfix]
     public static void Postfix(ref int __result, int __state)
     {
@@ -72,20 +58,17 @@ public static class StateSkipPostfix
     }
 }
 
-// Unsupported: postfix __state type (string) is incompatible with the prefix __state type (int).
+// Unsupported: two __state declarations in the same patch class with incompatible types (Harmony
+// shares one state local per declaring type, so the second postfix is rejected offline).
 [HarmonyPatch(typeof(Probe), nameof(Probe.MismatchTarget))]
-public static class StateMismatchPrefix
+public static class StateConflictingPatch
 {
     [HarmonyPrefix]
     public static void Prefix(out int __state)
     {
         __state = 1;
     }
-}
 
-[HarmonyPatch(typeof(Probe), nameof(Probe.MismatchTarget))]
-public static class StateMismatchPostfix
-{
     [HarmonyPostfix]
     public static void Postfix(ref int __result, string __state)
     {
@@ -178,20 +161,16 @@ public static class FinalizerVoidPatch
     }
 }
 
-// Supported: finalizer receives __state written by a prefix.
+// Supported: finalizer receives __state written by a prefix of the same patch class.
 [HarmonyPatch(typeof(Probe), nameof(Probe.FinalizerStateTarget))]
-public static class FinalizerStatePrefix
+public static class FinalizerStatePatch
 {
     [HarmonyPrefix]
     public static void Prefix(int value, out int __state)
     {
         __state = value * 3;
     }
-}
 
-[HarmonyPatch(typeof(Probe), nameof(Probe.FinalizerStateTarget))]
-public static class FinalizerStatePatch
-{
     [HarmonyFinalizer]
     public static Exception? Finalizer(Exception? __exception, int __state) =>
         new InvalidOperationException($"state={__state};{__exception?.Message}");

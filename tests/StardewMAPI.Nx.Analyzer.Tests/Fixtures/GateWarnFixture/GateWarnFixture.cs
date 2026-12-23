@@ -81,3 +81,19 @@ internal static class WarnFinalizerPatch
         return null;
     }
 }
+
+[HarmonyPatch(typeof(GameStub), nameof(GameStub.Other))]
+internal static class WarnConventionPatch
+{
+    // Convention-named patch methods without role attributes (supported by Harmony and the offline Patcher).
+    private static void Prefix(int value)
+    {
+        _ = value;
+    }
+
+    // Pass-through postfix: non-void return equal to the first parameter type.
+    private static int Postfix(int __result)
+    {
+        return __result + 1;
+    }
+}

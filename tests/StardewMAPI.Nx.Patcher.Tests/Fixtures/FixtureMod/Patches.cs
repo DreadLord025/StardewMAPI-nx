@@ -80,10 +80,12 @@ internal static class ResetPrefixPatch
     }
 }
 
-// Supported: single-string TypeName annotation, target method resolved from the patch method name.
-[HarmonyPatch("FixtureTarget.Calculator")]
+// Supported: single-string [HarmonyPatch(string)] is a method name in Harmony; merged with the
+// class-level declaring type it targets Calculator.Subtract.
+[HarmonyPatch(typeof(Calculator))]
 public static class TypeNameOnlyPrefixPatch
 {
+    [HarmonyPatch("Subtract")]
     [HarmonyPrefix]
     public static void Subtract(int a)
     {

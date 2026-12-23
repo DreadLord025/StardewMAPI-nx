@@ -22,6 +22,13 @@ public sealed class PatchApplyOptions
 
     /// <summary>Per-target transpiler worker timeout in seconds (default 30).</summary>
     public int TranspilerTimeoutSeconds { get; init; } = 30;
+
+    /// <summary>
+    /// Optional mods root used to map mod assemblies to manifest UniqueIDs (Harmony owner IDs) for
+    /// <c>[HarmonyBefore]</c>/<c>[HarmonyAfter]</c> ordering. When omitted, manifests found next to the
+    /// mod assemblies are used.
+    /// </summary>
+    public string? ModsDirectory { get; init; }
 }
 
 /// <summary>One transpiler chain step recorded on an applied transpiler entry.</summary>
