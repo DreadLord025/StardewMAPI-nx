@@ -815,7 +815,7 @@ if [[ -d "$PREPARE_DIR/mods" ]]; then
             continue
         fi
         mod_dlls+=("$_mod_dll")
-    done < <(find "$PREPARE_DIR/mods" -type f -name '*.dll' -print0 2>/dev/null | sort -z)
+    done < <(python3 "$STARDEWMAPI_NX_COMMON_DIR/mod_scan.py" "$PREPARE_DIR/mods")
 fi
 
 PATCHED_MANAGED="$OUTPUT_DIR/game/managed"
@@ -1222,7 +1222,7 @@ if [[ -d "$PREPARE_DIR/mods" ]]; then
             _ns_name="mod${_native_stubs_scan_mod_dlls}_${_ns_name}"
         fi
         cp -a "$_ns_dll" "$NATIVE_STUBS_SCAN_DIR/$_ns_name"
-    done < <(find "$PREPARE_DIR/mods" -type f -name '*.dll' -print0 2>/dev/null | sort -z)
+    done < <(python3 "$STARDEWMAPI_NX_COMMON_DIR/mod_scan.py" "$PREPARE_DIR/mods")
 fi
 log "Native stubs scan set: $(find "$NATIVE_STUBS_SCAN_DIR" -maxdepth 1 -type f -name '*.dll' | wc -l | tr -d ' ') DLL(s) (patched game managed + $_native_stubs_scan_mod_dlls mod DLL(s))"
 log "Running native stubs generator over the final patched managed set (policy: $native_stubs_policy_source)..."

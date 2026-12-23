@@ -1085,7 +1085,7 @@ PY
 # Discover mods (manifests + DLLs). Emits unit-separated records on stdout and
 # optionally writes a JSON discovery record (path passed as $2).
 run_mod_discovery() {
-    python3 - "$MODS_DIR" "${1:-}" <<'PY'
+    python3 - "$MODS_DIR" "${1:-}" "$STARDEWMAPI_NX_COMMON_DIR" <<'PY'
 import hashlib
 import json
 import os
@@ -1093,6 +1093,10 @@ import sys
 
 mods_dir = sys.argv[1]
 json_out = sys.argv[2] if len(sys.argv) > 2 else ""
+common_dir = sys.argv[3] if len(sys.argv) > 3 else ""
+if common_dir:
+    sys.path.insert(0, common_dir)
+from mod_scan import discover_mod_manifests  # noqa: E402
 
 
 def sanitize(value):
@@ -1201,11 +1205,11 @@ def strip_json_noise(text):
     return "".join(res)
 
 manifest_entries = []
-for root, dirs, files in os.walk(mods_dir):
-    dirs.sort()
-    for name in files:
-        if name.lower() == "manifest.json":
-            manifest_entries.append(os.path.join(root, name))
+# SMAPI-parity discovery (mod_scan.discover_mod_manifests): stop descending at mod folders so a
+# stray nested mod inside another mod's folder (e.g. a DLL under a ContentPatcher pack) is not
+# treated as a separate mod, matching SMAPI and the C# ModDiscovery used by the baking CLI.
+for _mod_dir, _manifest_path in discover_mod_manifests(mods_dir):
+    manifest_entries.append(_manifest_path)
 manifest_entries.sort(key=lambda p: sanitize(p).replace("\\", "/").lower())
 
 mods = []
