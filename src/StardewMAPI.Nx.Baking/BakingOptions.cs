@@ -84,6 +84,17 @@ public sealed record BakingOptions
     /// <summary>Whether <see cref="BakedCatalogBuilder.BuildAsync"/> invokes <c>dotnet build</c> on the emitted project.</summary>
     public bool Compile { get; init; }
 
+    /// <summary>
+    /// Rewrite mod entry DLLs whose entry type is internal (for example <c>internal class ModEntry : Mod</c>,
+    /// the shape used by ContentPatcher, SpaceCore, GenericModConfigMenu, ...) to make the entry type public
+    /// before the catalog is emitted. The generated catalog names the entry type directly
+    /// (<c>typeof(global::Ns.ModEntry)</c>), which C# cannot compile for a non-public type (CS0122); the runtime
+    /// <c>Activator.CreateInstance(Type)</c> itself only needs a public parameterless constructor. The DLL is
+    /// rewritten in place (IL unchanged; visibility widened; strong-name signature, if any, is not re-signed).
+    /// Defaults to <c>false</c> (non-public entry types are reported as <c>ENTRY_TYPE_NOT_PUBLIC</c>).
+    /// </summary>
+    public bool PublicizeEntryTypes { get; init; }
+
     /// <summary>The build configuration passed to <c>dotnet build</c> when <see cref="Compile"/> is set.</summary>
     public string Configuration { get; init; } = "Release";
 }

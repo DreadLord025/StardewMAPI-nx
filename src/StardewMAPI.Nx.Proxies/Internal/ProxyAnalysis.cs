@@ -218,6 +218,23 @@ internal sealed class ProxyAnalysis
         }
 
         // 6. Build plan entries (one per distinct resolved interface type).
+        // Every interface definition (public or not) per loaded assembly, keyed by metadata full name: the emitted
+        // project references all mod assemblies, so a proxy's `global::Ns.IFoo` is ambiguous (CS0433) whenever
+        // another referenced assembly declares the same type full name, even if nobody requested that copy
+        // (e.g. ItemExtensions.IApi embedded in FarmTypeManager next to ItemExtensions.dll).
+        var interfaceOwners = new Dictionary<string, SortedSet<string>>(StringComparer.Ordinal);
+        foreach ((string _, AssemblyDefinition loadedAssembly, string loadedName, string? _) in loaded)
+        {
+            foreach (TypeDefinition typeDef in EnumerateTypes(loadedAssembly.MainModule))
+            {
+                if (!typeDef.IsInterface)
+                    continue;
+                if (!interfaceOwners.TryGetValue(typeDef.FullName, out SortedSet<string>? owners))
+                    interfaceOwners[typeDef.FullName] = owners = new SortedSet<string>(StringComparer.Ordinal);
+                owners.Add(loadedName);
+            }
+        }
+
         var candidates = new List<(InterfaceResolution Resolution, RawRequest Request)>();
         var seenKeys = new HashSet<string>(StringComparer.Ordinal);
         foreach (RawRequest raw in this._rawRequests)
@@ -247,11 +264,24 @@ internal sealed class ProxyAnalysis
             TypeReference closedInterface = resolution.ClosedInterface!;
             string displayName = CSharpTypeRenderer.RenderDisplayOpen(closedInterface);
 
+            if (interfaceOwners.TryGetValue(definition.FullName, out SortedSet<string>? allOwners) && allOwners.Count > 1)
+            {
+                AddWarning(
+                    "DUPLICATE_INTERFACE_NAME",
+                    $"The interface '{displayName}' is declared in multiple assemblies ({string.Join(", ", allOwners)}); no proxy was generated for it. Consumers that request their own embedded copy will get null from GetApi<T>.",
+                    interfaceName: displayName);
+                continue;
+            }
+
             if (duplicateGroups.TryGetValue(displayName, out string[]? conflictingAssemblies))
             {
-                AddError(
+                // Real mod packs embed copies of popular API interfaces (IContentPatcherAPI, IGenericModConfigMenuApi,
+                // ...) in several mod assemblies; each copy is a distinct runtime Type, so one generated proxy cannot
+                // satisfy them all and the same C# type name cannot be referenced from a single file. Skip the proxy
+                // with a warning instead of failing the whole bake.
+                AddWarning(
                     "DUPLICATE_INTERFACE_NAME",
-                    $"The interface name '{displayName}' is declared in multiple assemblies ({string.Join(", ", conflictingAssemblies)}); one generated file can't reference all copies. Generate separate proxy sets per consumer or unify the interface assembly.",
+                    $"The interface name '{displayName}' is declared in multiple assemblies ({string.Join(", ", conflictingAssemblies)}); no proxy was generated for it. Consumers that request their own embedded copy will get null from GetApi<T>.",
                     interfaceName: displayName);
                 continue;
             }
@@ -595,6 +625,11 @@ internal sealed class ProxyAnalysis
                     continue;
 
                 var generic = (GenericInstanceMethod)reference;
+                // GetApi<T>() inside a generic method/type (T is a generic parameter named TApi/TInterface/T, e.g.
+                // `helper.GetApi<TApi>()` wrappers) has no statically known interface: skip it instead of reporting
+                // INTERFACE_NOT_RESOLVED for the placeholder name.
+                if (ContainsGenericParameter(generic.GenericArguments[0]))
+                    continue;
                 rawRequests.Add(new RawRequest
                 {
                     ConsumerAssembly = assemblyName,
@@ -606,6 +641,16 @@ internal sealed class ProxyAnalysis
             }
         }
     }
+
+    private static bool ContainsGenericParameter(TypeReference type) => type switch
+    {
+        GenericParameter => true,
+        GenericInstanceType generic => ContainsGenericParameter(generic.ElementType) || generic.GenericArguments.Any(ContainsGenericParameter),
+        ArrayType array => ContainsGenericParameter(array.ElementType),
+        ByReferenceType byRef => ContainsGenericParameter(byRef.ElementType),
+        PointerType pointer => ContainsGenericParameter(pointer.ElementType),
+        _ => false,
+    };
 
     private static bool IsGetApiReference(MethodReference reference)
     {

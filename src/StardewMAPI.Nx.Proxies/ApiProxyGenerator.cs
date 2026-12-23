@@ -15,7 +15,10 @@ public static class ApiProxyGenerator
 
         IReadOnlyList<ProxyDiagnostic> diagnostics = scan.Report.Diagnostics;
         bool success = !diagnostics.Any(diagnostic => diagnostic.Severity == ProxySeverity.Error);
-        string? source = success ? ProxySourceWriter.Write(scan.Plan) : null;
+        // ProxySourceWriter templates are C# raw string literals, so on a Windows checkout with core.autocrlf=true
+        // they contain CRLF and the generated source would too. Normalize to LF so the output is byte-identical
+        // across platforms (the determinism test asserts no "\r\n").
+        string? source = success ? ProxySourceWriter.Write(scan.Plan).Replace("\r\n", "\n") : null;
 
         return new ApiProxyGenerationResult
         {

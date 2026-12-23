@@ -1027,6 +1027,74 @@ FRAMEWORK_DLL_NAMES = {
 framework_skips = []
 
 
+def strip_json_noise(text):
+    # SMAPI reads manifests with Newtonsoft.Json, which tolerates // and /* */ comments and trailing commas.
+    # Python's json module is strict, so strip those (outside strings) before parsing: 55/137 manifests in a
+    # real large pack use comments and/or trailing commas (ModManifestBuilder writes a /* ... */ header).
+    out = []
+    i = 0
+    n = len(text)
+    in_str = False
+    while i < n:
+        ch = text[i]
+        if in_str:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                out.append(text[i + 1])
+                i += 2
+                continue
+            if ch == '"':
+                in_str = False
+            i += 1
+            continue
+        if ch == '"':
+            in_str = True
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "/":
+            j = text.find("\n", i)
+            i = n if j < 0 else j
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "*":
+            j = text.find("*/", i + 2)
+            i = n if j < 0 else j + 2
+            continue
+        out.append(ch)
+        i += 1
+    cleaned = "".join(out)
+    res = []
+    i = 0
+    n = len(cleaned)
+    in_str = False
+    while i < n:
+        ch = cleaned[i]
+        if in_str:
+            res.append(ch)
+            if ch == "\\" and i + 1 < n:
+                res.append(cleaned[i + 1])
+                i += 2
+                continue
+            if ch == '"':
+                in_str = False
+            i += 1
+            continue
+        if ch == '"':
+            in_str = True
+            res.append(ch)
+            i += 1
+            continue
+        if ch == ",":
+            j = i + 1
+            while j < n and cleaned[j] in " \t\r\n":
+                j += 1
+            if j < n and cleaned[j] in "}]":
+                i += 1
+                continue
+        res.append(ch)
+        i += 1
+    return "".join(res)
+
 manifest_entries = []
 for root, dirs, files in os.walk(mods_dir):
     dirs.sort()
@@ -1058,21 +1126,29 @@ for manifest_path in manifest_entries:
     data = None
     try:
         with open(manifest_path, "r", encoding="utf-8-sig") as handle:
-            data = json.load(handle)
+            raw_text = handle.read()
+        try:
+            data = json.loads(raw_text)
+        except ValueError:
+            data = json.loads(strip_json_noise(raw_text))
         if not isinstance(data, dict):
             raise ValueError("manifest root is not an object")
     except Exception as exc:  # noqa: BLE001
         record["error"] = "manifest parse error: %s" % sanitize(exc)
         data = None
     if data is not None:
-        record["uniqueId"] = sanitize(data.get("UniqueID") or "")
-        record["name"] = sanitize(data.get("Name") or "")
-        record["version"] = sanitize(data.get("Version") or "")
-        record["author"] = sanitize(data.get("Author") or "")
-        content_pack_for = data.get("ContentPackFor")
+        # SMAPI matches manifest keys case-insensitively: SMAPI's own Console Commands / Save Backup manifests
+        # write "UniqueId" (not "UniqueID"); a case-sensitive lookup drops their uniqueId/entryDll/kind.
+        fields = {str(key).lower(): value for key, value in data.items()}
+        record["uniqueId"] = sanitize(fields.get("uniqueid") or "")
+        record["name"] = sanitize(fields.get("name") or "")
+        record["version"] = sanitize(fields.get("version") or "")
+        record["author"] = sanitize(fields.get("author") or "")
+        content_pack_for = fields.get("contentpackfor")
         if isinstance(content_pack_for, dict):
-            record["contentPackFor"] = sanitize(content_pack_for.get("UniqueID") or "")
-        entry = data.get("EntryDll")
+            cp_fields = {str(key).lower(): value for key, value in content_pack_for.items()}
+            record["contentPackFor"] = sanitize(cp_fields.get("uniqueid") or "")
+        entry = fields.get("entrydll")
         if isinstance(entry, str):
             record["entryDll"] = sanitize(entry.strip())
         record["isContentPack"] = bool(record["contentPackFor"]) and not record["entryDll"]
@@ -1569,7 +1645,7 @@ if (( DRY_RUN )); then
     else
         log "dry-run: would copy $GAME_DIR to $OUTPUT_DIR/patched-game (passthrough, no applicable patches)"
     fi
-    _bake_cmd=("$DOTNET_BIN" "$RESOLVED_BAKING_CLI" generate --mods "$MODS_DIR" --output "$OUTPUT_DIR/catalog" --smapi-dll "$SMAPI_DLL" --game-dir "$GAME_DIR" --patch-plan "$OUTPUT_DIR/patch-plan.json" --json "$OUTPUT_DIR/baking-result.json")
+    _bake_cmd=("$DOTNET_BIN" "$RESOLVED_BAKING_CLI" generate --mods "$MODS_DIR" --output "$OUTPUT_DIR/catalog" --smapi-dll "$SMAPI_DLL" --game-dir "$GAME_DIR" --patch-plan "$OUTPUT_DIR/patch-plan.json" --json "$OUTPUT_DIR/baking-result.json" --publicize-entry-types)
     if [[ -n "$MONOGAME_DLL" ]]; then
         _bake_cmd+=(--monogame-dll "$MONOGAME_DLL")
     fi
@@ -1832,6 +1908,7 @@ bake_cmd=(
     --game-dir "$AOT_GAME_DIR"
     --patch-plan "$OUTPUT_DIR/patch-plan.json"
     --json "$BAKING_RESULT"
+    --publicize-entry-types
 )
 if [[ -n "$MONOGAME_DLL" ]]; then
     bake_cmd+=(--monogame-dll "$MONOGAME_DLL")

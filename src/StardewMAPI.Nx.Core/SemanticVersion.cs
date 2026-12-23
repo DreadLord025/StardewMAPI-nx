@@ -123,16 +123,23 @@ public readonly struct SemanticVersion : IComparable<SemanticVersion>, IComparab
             }
         }
 
+        // SMAPI's SemanticVersionReader accepts "<major>.<minor>" (patch is optional) and a non-standard fourth
+        // numeric part; match that so real-world manifests like Version "7.3" or MinimumApiVersion "4.1" parse.
         var parts = text.Split('.');
-        if (parts.Length is < 3 or > 4)
+        if (parts.Length is < 2 or > 4)
         {
-            error = "Version must contain 3 numeric parts (or 4 for non-standard versions).";
+            error = "Version must contain 2 numeric parts (major.minor), optionally a patch part (or 4 parts for non-standard versions).";
             return false;
         }
 
         if (!TryParseCorePart(parts[0], out var major, out error) ||
-            !TryParseCorePart(parts[1], out var minor, out error) ||
-            !TryParseCorePart(parts[2], out var patch, out error))
+            !TryParseCorePart(parts[1], out var minor, out error))
+        {
+            return false;
+        }
+
+        var patch = 0;
+        if (parts.Length >= 3 && !TryParseCorePart(parts[2], out patch, out error))
         {
             return false;
         }

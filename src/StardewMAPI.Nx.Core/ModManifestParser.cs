@@ -109,12 +109,8 @@ public static class ModManifestParser
             name = null;
         }
 
-        var author = dto.Author?.Trim();
-        if (string.IsNullOrWhiteSpace(author))
-        {
-            errors.Add("The 'Author' field is required.");
-            author = null;
-        }
+        // SMAPI's ManifestValidator does not require Author (several widely used mods omit it); keep it optional.
+        var author = dto.Author?.Trim() ?? string.Empty;
 
         var uniqueId = dto.UniqueID?.Trim();
         ValidateUniqueId(uniqueId, "UniqueID", errors);

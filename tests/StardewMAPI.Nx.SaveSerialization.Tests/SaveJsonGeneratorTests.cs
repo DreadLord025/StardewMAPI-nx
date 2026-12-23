@@ -117,6 +117,104 @@ public sealed class SaveJsonGeneratorTests : IDisposable
         return path;
     }
 
+    /// <summary>Mod assembly with a Game.Item subclass that can only be built via a parameterised ctor (DresserFakeChest shape).</summary>
+    private string CreateNonConstructibleMod(string fileName = "ModBad.dll")
+    {
+        string path = PathOf(fileName);
+        using var asm = AssemblyDefinition.CreateAssembly(new AssemblyNameDefinition("ModBad", new Version(1, 0, 0, 0)), fileName, ModuleKind.Dll);
+        var module = asm.MainModule;
+        var gameItem = ExtRef(module, "Game", "Item", "Game");
+        var type = new TypeDefinition("ModBad", "NeedsArg", TypeAttributes.Public | TypeAttributes.Class | TypeAttributes.BeforeFieldInit, module.TypeSystem.Object) { BaseType = gameItem };
+        var ctor = new MethodDefinition(".ctor", MethodAttributes.Public | MethodAttributes.HideBySig | MethodAttributes.SpecialName | MethodAttributes.RTSpecialName, module.TypeSystem.Void);
+        ctor.Parameters.Add(new ParameterDefinition("arg", ParameterAttributes.None, module.TypeSystem.Int32));
+        ctor.Body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+        type.Methods.Add(ctor);
+        module.Types.Add(type);
+        AddIntField(type, "Extra");
+        Save(asm, path);
+        return path;
+    }
+
+    /// <summary>Mod assembly with a Game.Item subclass exposing a member typed from an assembly outside the scan set (SMAPI shape).</summary>
+    private string CreateModWithUnresolvedMember(string fileName = "ModExt.dll")
+    {
+        string path = PathOf(fileName);
+        using var asm = AssemblyDefinition.CreateAssembly(new AssemblyNameDefinition("ModExt", new Version(1, 0, 0, 0)), fileName, ModuleKind.Dll);
+        var module = asm.MainModule;
+        var gameItem = ExtRef(module, "Game", "Item", "Game");
+        var type = AddClass(module, "ModExt", "ExtItem", gameItem);
+        type.Fields.Add(new FieldDefinition("Mode", FieldAttributes.Public, ExtRef(module, "StardewModdingAPI", "PatchMapMode", "StardewModdingAPI")));
+        AddIntField(type, "Keep");
+        Save(asm, path);
+        return path;
+    }
+
+    /// <summary>Mod assembly with a Game.Item subclass exposing a List of a non-constructible class (Parrot shape), and the class itself out of the save graph.</summary>
+    private string CreateModWithListOfNonConstructibleMember(string fileName = "ModList.dll")
+    {
+        string path = PathOf(fileName);
+        using var asm = AssemblyDefinition.CreateAssembly(new AssemblyNameDefinition("ModList", new Version(1, 0, 0, 0)), fileName, ModuleKind.Dll);
+        var module = asm.MainModule;
+        var gameItem = ExtRef(module, "Game", "Item", "Game");
+        var type = AddClass(module, "ModList", "ListHolder", gameItem);
+        var bad = new TypeDefinition("ModList", "Hidden", TypeAttributes.NotPublic | TypeAttributes.Class | TypeAttributes.BeforeFieldInit, module.TypeSystem.Object) { BaseType = module.TypeSystem.Object };
+        var ctor = new MethodDefinition(".ctor", MethodAttributes.Private | MethodAttributes.HideBySig | MethodAttributes.SpecialName | MethodAttributes.RTSpecialName, module.TypeSystem.Void);
+        ctor.Body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+        bad.Methods.Add(ctor);
+        module.Types.Add(bad);
+        var listOfBad = new GenericInstanceType(ExtRef(module, "System.Collections.Generic", "List`1", "System.Collections"));
+        listOfBad.GenericArguments.Add(bad);
+        type.Fields.Add(new FieldDefinition("Items", FieldAttributes.Public, listOfBad));
+        AddIntField(type, "Keep");
+        Save(asm, path);
+        return path;
+    }
+
+    /// <summary>Mod assembly with an internal Game.Item subclass and an internal field type (CS0122 shape: generated code cannot name them).</summary>
+    private string CreateNonPublicMod(string fileName = "ModInternal.dll")
+    {
+        string path = PathOf(fileName);
+        using var asm = AssemblyDefinition.CreateAssembly(new AssemblyNameDefinition("ModInternal", new Version(1, 0, 0, 0)), fileName, ModuleKind.Dll);
+        var module = asm.MainModule;
+        var gameItem = ExtRef(module, "Game", "Item", "Game");
+        var hidden = AddClass(module, "ModInternal", "HiddenItem", gameItem, isPublic: false);
+        AddIntField(hidden, "Secret");
+        Save(asm, path);
+        return path;
+    }
+
+    private string CreateModWithNonPublicMemberType(string fileName = "ModPrivateField.dll")
+    {
+        string path = PathOf(fileName);
+        using var asm = AssemblyDefinition.CreateAssembly(new AssemblyNameDefinition("ModPrivateField", new Version(1, 0, 0, 0)), fileName, ModuleKind.Dll);
+        var module = asm.MainModule;
+        var gameItem = ExtRef(module, "Game", "Item", "Game");
+        var hidden = AddClass(module, "ModPrivateField", "Hidden", isPublic: false);
+        AddIntField(hidden, "Secret");
+        var type = AddClass(module, "ModPrivateField", "Holder", gameItem);
+        type.Fields.Add(new FieldDefinition("Hidden", FieldAttributes.Public, hidden));
+        AddIntField(type, "Keep");
+        Save(asm, path);
+        return path;
+    }
+
+    /// <summary>Mod assembly with a Game.Item subclass exposing a framework generic struct member (KeyValuePair shape, CodeSmell: was emitted as an enum).</summary>
+    private string CreateModWithKeyValuePairMember(string fileName = "ModKvp.dll")
+    {
+        string path = PathOf(fileName);
+        using var asm = AssemblyDefinition.CreateAssembly(new AssemblyNameDefinition("ModKvp", new Version(1, 0, 0, 0)), fileName, ModuleKind.Dll);
+        var module = asm.MainModule;
+        var gameItem = ExtRef(module, "Game", "Item", "Game");
+        var type = AddClass(module, "ModKvp", "KvpHolder", gameItem);
+        var kvp = new GenericInstanceType(ExtRef(module, "System.Collections.Generic", "KeyValuePair`2", "System.Collections"));
+        kvp.GenericArguments.Add(module.TypeSystem.String);
+        kvp.GenericArguments.Add(module.TypeSystem.Int32);
+        type.Fields.Add(new FieldDefinition("Next", FieldAttributes.Public, kvp));
+        AddIntField(type, "Keep");
+        Save(asm, path);
+        return path;
+    }
+
     private string CreateCompilerAttributeAssembly(string fileName, string assemblyName, string embeddedTypeName = "EmbeddedAttribute")
     {
         string path = PathOf(fileName);
@@ -210,6 +308,77 @@ public sealed class SaveJsonGeneratorTests : IDisposable
         string source = ReadSource(result);
         Assert.Contains("global::ModX.ItemX", source);
         Assert.Contains("global::ModY.ItemY", source);
+    }
+
+    [Fact]
+    public void NonConstructibleDerivedModType_IsSkippedWithWarning_NotFatal()
+    {
+        string modA = CreateMod("ModA.dll", "ModA", "ModA", "MyItemA");
+        string modBad = CreateNonConstructibleMod();
+        SaveSerializationGenerationResult result = Generate(modA, modBad);
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        // SaveGame + Item + ModA.MyItemA; the mod type without a public parameterless ctor is skipped, not emitted.
+        Assert.Equal(3, result.TypeCount);
+        Assert.Contains(result.Warnings, w => w.Contains("Skipping non-constructible derived type 'ModBad.NeedsArg'", StringComparison.Ordinal));
+        Assert.DoesNotContain("global::ModBad.NeedsArg", ReadSource(result));
+    }
+
+    [Fact]
+    public void UnresolvedMemberType_IsSkippedWithWarning_MemberOfKnownTypeStillEmitted()
+    {
+        string modExt = CreateModWithUnresolvedMember();
+        SaveSerializationGenerationResult result = Generate(modExt);
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        // SaveGame + Item + ModExt.ExtItem; the SMAPI-typed member is skipped, the rest of the mod type is kept.
+        Assert.Equal(3, result.TypeCount);
+        Assert.Contains(result.Warnings, w => w.Contains("Skipping member 'ModExt.ExtItem.Mode' (type 'StardewModdingAPI.PatchMapMode'): Type 'StardewModdingAPI.PatchMapMode' is not defined", StringComparison.Ordinal));
+        string source = ReadSource(result);
+        Assert.Contains("global::ModExt.ExtItem", source);
+        Assert.Contains("\"Keep\"", source);
+        Assert.DoesNotContain("\"Mode\"", source);
+    }
+
+    [Fact]
+    public void CollectionOfNonConstructibleType_IsSkippedWithWarning_NotFatal()
+    {
+        string modList = CreateModWithListOfNonConstructibleMember();
+        SaveSerializationGenerationResult result = Generate(modList);
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        Assert.Equal(3, result.TypeCount); // SaveGame + Item + ModList.ListHolder (the non-constructible class is never emitted)
+        Assert.Contains(result.Warnings, w => w.Contains("Skipping member 'ModList.ListHolder.Items' (type 'System.Collections.Generic.List`1<ModList.Hidden>')", StringComparison.Ordinal));
+        string source = ReadSource(result);
+        Assert.DoesNotContain("global::ModList.Hidden", source);
+        Assert.Contains("\"Keep\"", source);
+    }
+
+    [Fact]
+    public void NonPublicDerivedAndMemberTypes_AreSkippedWithWarnings_NotFatal()
+    {
+        string internalMod = CreateNonPublicMod();
+        string privateFieldMod = CreateModWithNonPublicMemberType();
+        SaveSerializationGenerationResult result = Generate(internalMod, privateFieldMod);
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        // SaveGame + Item + ModPrivateField.Holder; both non-public types are skipped.
+        Assert.Equal(3, result.TypeCount);
+        Assert.Contains(result.Warnings, w => w.Contains("Skipping non-public derived type 'ModInternal.HiddenItem'", StringComparison.Ordinal));
+        Assert.Contains(result.Warnings, w => w.Contains("Skipping member 'ModPrivateField.Holder.Hidden' (type 'ModPrivateField.Hidden'): Type 'ModPrivateField.Hidden' is not public", StringComparison.Ordinal));
+        string source = ReadSource(result);
+        Assert.DoesNotContain("ModInternal.HiddenItem", source);
+        Assert.DoesNotContain("ModPrivateField.Hidden", source);
+        Assert.Contains("\"Keep\"", source);
+    }
+
+    [Fact]
+    public void FrameworkGenericValueTypeMember_IsSkippedWithWarning_NotEmittedAsEnum()
+    {
+        string modKvp = CreateModWithKeyValuePairMember();
+        SaveSerializationGenerationResult result = Generate(modKvp);
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        Assert.Equal(3, result.TypeCount);
+        Assert.Contains(result.Warnings, w => w.Contains("Skipping member 'ModKvp.KvpHolder.Next' (type 'System.Collections.Generic.KeyValuePair`2<System.String,System.Int32>')", StringComparison.Ordinal));
+        string source = ReadSource(result);
+        Assert.DoesNotContain("ReadEnum_System_Collections_Generic_KeyValuePair", source);
+        Assert.DoesNotContain("\"Next\"", source);
     }
 
     [Fact]
