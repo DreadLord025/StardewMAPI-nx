@@ -475,7 +475,7 @@ for _f in "$AOT_DIR/romfs/System.Private.CoreLib.dll" \
     fi
 done
 if [[ -n "$_build_info_corelib" ]] && command -v strings >/dev/null 2>&1; then
-    BUILD_INFO_DOTNET_VERSION="$(strings -a "$_build_info_corelib" 2>/dev/null | awk 'prev == "42.42.42.42424" && !found && /^[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$/ { print; found = 1 } { prev = $0 }' || true)"
+    BUILD_INFO_DOTNET_VERSION="$(strings -a "$_build_info_corelib" 2>/dev/null | awk 'prev == "42.42.42.42424" && !found && /^[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?(-[A-Za-z0-9._+-]+)?$/ { print; found = 1 } { prev = $0 }' || true)"
 fi
 
 # MonoGame compat DLL (staged RomFS, else patch stage, else the compat build).
