@@ -82,7 +82,10 @@ extracted from the PC game (`Assets/chicken.ico`, also the window/exe icon via
     the built-in manifest check (`mods scan (manifest check): …`). Clearing the Mods folder
     logs nothing. The scan is **not** run at startup, so the log stays empty.
 - **Build options**: ContentReaders generation (`--no-content-readers` when unchecked),
-  `--fresh`, Docker Auto/Force/Disable (`--docker`/`--no-docker`), optional content root
+  `--fresh`, **Transcode XNB LZX → LZ4** (`--lz4-xnb`, **off by default**, persisted; forwarded
+  to `stage_package.sh` / `stage_nsp.sh` to rewrite LZX XNB payloads as raw LZ4 — faster asset
+  decoding on the Switch, larger NSP; enabled only when the CLI advertises `--lz4-xnb`),
+  Docker Auto/Force/Disable (`--docker`/`--no-docker`), optional content root
   (`--content-root`, enabled only when the CLI advertises it; NSP builds already default to
   `romfs:/Content`).
 - **NSP metadata (NSP output only)**: `prod.keys` path (contents are checked for the required
@@ -99,8 +102,8 @@ extracted from the PC game (`Assets/chicken.ico`, also the window/exe icon via
 - **Preflight (Doctor)** — read-only, no heavy operations: repo root + stage scripts (a bad
   repo override warns and names the auto-detected repo), .NET 11 runtime, CLI DLL + capability
   detection via `build --help` (NSP, keys, title/icon, content-root, json-saves, aot-mode,
-  full/minimal mod AOT), NSP support, NSP title-ID validity (`nsp-title`), content-root
-  support, `--json-saves` support when checked, AOT mode support + LLVM notes when `Optimized`
+  lz4-xnb, full/minimal mod AOT), NSP support, NSP title-ID validity (`nsp-title`), content-root
+  support, `--json-saves` support when checked, `--lz4-xnb` support when checked, AOT mode support + LLVM notes when `Optimized`
   is selected, mod AOT inputs (`mod-aot`: always OK — Full or Minimal; without a Mods folder it
   notes that no flag is passed), Docker + toolchain image (`docker image inspect` only; the fix
   hint points at `scripts/docker/build_release_sdk_image.sh` for the default image), built

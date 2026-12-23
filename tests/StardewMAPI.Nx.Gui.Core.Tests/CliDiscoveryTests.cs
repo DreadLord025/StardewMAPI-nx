@@ -21,6 +21,7 @@ public sealed class CliDiscoveryTests
         Assert.True(caps.SupportsMinimalModAot);
         Assert.False(caps.SupportsJsonSaves);
         Assert.False(caps.SupportsAotMode);
+        Assert.False(caps.SupportsLz4Xnb);
     }
 
     [Fact]
@@ -38,6 +39,7 @@ public sealed class CliDiscoveryTests
         Assert.True(caps.SupportsMinimalModAot);
         Assert.True(caps.SupportsJsonSaves);
         Assert.True(caps.SupportsAotMode);
+        Assert.True(caps.SupportsLz4Xnb);
         Assert.False(caps.SupportsTitleName);
     }
 
@@ -214,5 +216,19 @@ public sealed class CliDiscoveryTests
         var withJson = CliCapabilities.ParseBuildHelp("--json-saves   Generate SaveSerialization.dll and enable the json-saves pass");
         Assert.True(withJson.SupportsJsonSaves);
         Assert.False(withJson.SupportsNsp);
+    }
+
+    [Fact]
+    public void ParseBuildHelp_DetectsLz4XnbFlag_AsWholeToken()
+    {
+        var withLz4 = CliCapabilities.ParseBuildHelp("""
+              --lz4-xnb                    Opt-in: transcode XNB payloads LZX -> raw LZ4 at package/NSP time
+              --lz4-xnb-categories <list>  With --lz4-xnb: comma-separated top-level Content folders (default: all)
+            """);
+        Assert.True(withLz4.SupportsLz4Xnb);
+        Assert.False(withLz4.SupportsNsp);
+
+        var categoriesOnly = CliCapabilities.ParseBuildHelp("--lz4-xnb-categories <list>  Content folders for the transcode");
+        Assert.False(categoriesOnly.SupportsLz4Xnb);
     }
 }

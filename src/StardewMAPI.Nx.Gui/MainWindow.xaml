@@ -173,6 +173,10 @@
                                       Content="Fresh prepare: re-run stage_prepare.sh with --clean"
                                       ToolTip="Ignore an existing prepare.json and re-run the prepare stage from scratch (--fresh)."/>
                             <TextBlock Style="{StaticResource Hint}" Text="Ignore an existing prepare.json and re-run the prepare stage from scratch (--fresh)."/>
+                            <CheckBox x:Name="Lz4XnbCheck" Checked="Options_CheckChanged" Unchecked="Options_CheckChanged" AutomationProperties.AutomationId="Lz4XnbCheck" AutomationProperties.Name="Transcode XNB LZX to LZ4"
+                                      Content="Transcode XNB LZX → LZ4 (--lz4-xnb)"
+                                      ToolTip="Offline-transcode LZX-compressed XNB content to raw LZ4 at package/NSP time (stage_package.sh / stage_nsp.sh). Faster asset decoding on the Switch, larger NSP. Off by default."/>
+                            <TextBlock Style="{StaticResource Hint}" Text="Opt-in: rewrites LZX XNB payloads as raw LZ4 during package/NSP staging (faster asset decoding, larger NSP). Off by default."/>
 
                             <TextBlock Style="{StaticResource FieldLabel}" Text="Docker (aot / link / nsp stages)"/>
                             <ComboBox x:Name="DockerBox" SelectionChanged="Options_Changed" AutomationProperties.AutomationId="DockerBox" AutomationProperties.Name="Docker mode"

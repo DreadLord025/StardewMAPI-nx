@@ -40,6 +40,9 @@ public sealed record PreflightRequest
 
     public bool JsonSaves { get; init; } = true;
 
+    /// <summary>Opt-in XNB LZX -> raw LZ4 transcode (<c>--lz4-xnb</c>); default off.</summary>
+    public bool Lz4Xnb { get; init; }
+
     public ModAotMode ModAot { get; init; } = ModAotMode.Full;
 
     public string TitleId { get; init; } = GuiSettings.DefaultTitleId;
@@ -67,6 +70,7 @@ public sealed record PreflightRequest
             Docker = settings.Docker,
             GenerateContentReaders = settings.GenerateContentReaders,
             JsonSaves = settings.JsonSaves,
+            Lz4Xnb = settings.Lz4Xnb,
             ModAot = settings.ModAot,
             TitleId = settings.TitleId.Trim(),
             ContentRoot = settings.ContentRoot.Trim(),
@@ -148,6 +152,7 @@ public static class PreflightChecker
         checks.Add(CheckNspTitle(isNsp, request.TitleId));
         checks.Add(CheckContentRoot(cliAvailable, capabilities, request.ContentRoot));
         checks.Add(CheckJsonSaves(cliAvailable, capabilities, request.JsonSaves));
+        checks.Add(CheckLz4Xnb(cliAvailable, capabilities, request.Lz4Xnb));
         checks.Add(CheckAotMode(cliAvailable, capabilities, request.AotMode, request.Docker, request.DockerImage));
         checks.Add(CheckModAot(request.ModAot, modsRequested));
 
@@ -272,6 +277,7 @@ public static class PreflightChecker
             $"--keys: {(capabilities.SupportsKeys ? "yes" : "no")}, " +
             $"--content-root: {(capabilities.SupportsContentRoot ? "yes" : "no")}, " +
             $"--json-saves: {(capabilities.SupportsJsonSaves ? "yes" : "no")}, " +
+            $"--lz4-xnb: {(capabilities.SupportsLz4Xnb ? "yes" : "no")}, " +
             $"--aot-mode: {(capabilities.SupportsAotMode ? "yes" : "no")}, " +
             $"--full-aot-inputs: {(capabilities.SupportsFullModAot ? "yes" : "no")}, " +
             $"--minimal-aot-inputs: {(capabilities.SupportsMinimalModAot ? "yes" : "no")}.";
@@ -413,6 +419,30 @@ public static class PreflightChecker
 
         return new PreflightCheck("json-saves", title, CheckStatus.Ok,
             "Supported by the CLI; SaveSerialization.dll is generated before the patch stage and the main save is written as SJ01 typed JSON (legacy XML saves still load).");
+    }
+
+    private static PreflightCheck CheckLz4Xnb(bool cliAvailable, CliCapabilities capabilities, bool lz4Xnb)
+    {
+        const string title = "XNB LZX → LZ4 transcode (--lz4-xnb)";
+        if (!lz4Xnb)
+        {
+            return new PreflightCheck("lz4-xnb", title, CheckStatus.Skipped, "Off (default); XNB content keeps its original LZX compression.");
+        }
+
+        if (!cliAvailable)
+        {
+            return new PreflightCheck("lz4-xnb", title, CheckStatus.Skipped, "CLI not available; --lz4-xnb support was not checked.");
+        }
+
+        if (!capabilities.SupportsLz4Xnb)
+        {
+            return new PreflightCheck("lz4-xnb", title, CheckStatus.Fail,
+                "XNB LZ4 transcode is enabled, but the installed CLI's 'build --help' does not list --lz4-xnb.",
+                "Rebuild/update the CLI (src\\StardewMAPI.Nx.Cli), or uncheck 'Transcode XNB LZX → LZ4'.");
+        }
+
+        return new PreflightCheck("lz4-xnb", title, CheckStatus.Ok,
+            "Supported by the CLI; stage_package.sh / stage_nsp.sh transcode LZX XNB payloads to raw LZ4 (faster asset decoding on the Switch, larger NSP).");
     }
 
     private static PreflightCheck CheckAotMode(bool cliAvailable, CliCapabilities capabilities, AotMode aotMode, DockerMode docker, string dockerImage)
