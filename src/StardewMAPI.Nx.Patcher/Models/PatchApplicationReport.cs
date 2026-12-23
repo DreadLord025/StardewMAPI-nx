@@ -110,6 +110,8 @@ public sealed class PatchApplicationReport
 
     public List<string> TargetAssembliesWritten { get; set; } = [];
 
+    public List<string> Warnings { get; set; } = [];
+
     public List<string> Errors { get; set; } = [];
 
     public int AppliedCount => Applied.Count;

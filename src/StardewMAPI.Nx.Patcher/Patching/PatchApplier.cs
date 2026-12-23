@@ -1220,6 +1220,16 @@ public sealed class PatchApplier
                 TryDelete(temporaryPath);
                 context.Failed = true;
                 context.FailureReason = ex.Message;
+                // ponytail: native/mixed-mode targets (e.g. the desktop game's System.Private.Xml.dll)
+                // cannot be rewritten by Cecil and are replaced by the runtime BCL on Switch anyway;
+                // skip with a warning instead of aborting the whole patch stage.
+                if (ex.Message.Contains("mixed-mode", StringComparison.OrdinalIgnoreCase))
+                {
+                    _report.Warnings.Add($"Skipped patched target '{destination}': mixed-mode/native assembly is not writable and is provided by the runtime: {ex.Message}");
+                    ReclassifyAppliedAsSkipped(context, $"target assembly is mixed-mode/native (not writable; provided by the runtime); output not written: {ex.Message}");
+                    return;
+                }
+
                 _report.Errors.Add($"Failed to write patched target assembly '{destination}': {ex.Message}");
                 ReclassifyAppliedAsSkipped(context, $"output write failed; assembly was not written: {ex.Message}");
             }
