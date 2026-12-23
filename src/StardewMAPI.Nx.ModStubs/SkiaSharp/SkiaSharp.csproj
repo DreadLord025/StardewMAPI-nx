@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <AssemblyName>SkiaSharp</AssemblyName>
+    <RootNamespace>SkiaSharp</RootNamespace>
+    <Version>2.80.0</Version>
+    <AssemblyVersion>2.80.0.0</AssemblyVersion>
+    <FileVersion>2.80.0.0</FileVersion>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <EnableDefaultCompileItems>true</EnableDefaultCompileItems>
+    <Deterministic>true</Deterministic>
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
+  </PropertyGroup>
+
+  <!-- Compile the managed PNG decoder from ModContent directly into this stub (single source of truth,
+       no runtime dependency on StardewMAPI.Nx.ModContent.dll, no transitive MonoGame reference). -->
+  <ItemGroup>
+    <Compile Include="..\..\StardewMAPI.Nx.ModContent\PngDecoder.cs" Link="PngDecoder.cs" />
+  </ItemGroup>
+</Project>

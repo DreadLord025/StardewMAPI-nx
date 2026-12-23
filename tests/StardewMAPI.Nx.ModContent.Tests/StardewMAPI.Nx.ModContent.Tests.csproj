@@ -25,6 +25,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\StardewMAPI.Nx.ModContent\StardewMAPI.Nx.ModContent.csproj" />
+    <ProjectReference Include="..\..\src\StardewMAPI.Nx.ModStubs\SkiaSharp\SkiaSharp.csproj" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(MonoGameDll)' != ''">

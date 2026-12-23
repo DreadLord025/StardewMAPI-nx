@@ -2526,7 +2526,7 @@ if [[ -d "$AOT_GAME_DIR" ]]; then
 fi
 
 aot_add_file() {
-    local src="$1" role="$2" source_kind="$3"
+    local src="$1" role="$2" source_kind="$3" allow_game_override="${4:-0}"
     local name lower sha_src sha_dst bytes
     name="$(basename "$src")"
     lower="$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]')"
@@ -2541,9 +2541,16 @@ aot_add_file() {
         return 0
     fi
     if [[ -n "${GAME_DLL_NAMES[$lower]:-}" || -n "${GAME_DLL_NAMES[$name]:-}" ]]; then
-        log "AOT input skipped ($role): $name is provided by the game managed set ($AOT_GAME_DIR)"
-        AOT_SKIPPED_LINES+=("$name"$'\x1f'"gameDuplicate"$'\x1f'"$src")
-        return 0
+        if [[ "$allow_game_override" == "1" ]]; then
+            # Mod dependency stubs intentionally replace a desktop framework DLL from the game
+            # managed set (for example desktop SkiaSharp.dll, which stage_aot excludes from mod
+            # builds in favour of the managed SkiaSharp stub).
+            log "AOT input mod-stub replaces game managed set assembly: $name ($AOT_GAME_DIR)"
+        else
+            log "AOT input skipped ($role): $name is provided by the game managed set ($AOT_GAME_DIR)"
+            AOT_SKIPPED_LINES+=("$name"$'\x1f'"gameDuplicate"$'\x1f'"$src")
+            return 0
+        fi
     fi
     cp -f "$src" "$AOT_INPUTS_DIR/$name"
     sha_src="$(sha256 "$src")"
@@ -2608,13 +2615,18 @@ fi
 # Mod dependency stubs: API-compatible stand-ins for third-party libraries that
 # some mods reference but that are absent from the pack (for example Pintail
 # 2.6.1.0, referenced by BetterCrafting's base class field type but only used by
-# its optional dynamic-proxy feature). Without the assembly Mono AOT cannot set
-# up the mod entry type hierarchy and silently skips the baked catalog ctor,
-# which then fails at runtime in no-JIT mode. Keep the stub in aot-inputs so
-# the assembly identity resolves and the catalog stays fully AOT compiled.
-for _stub in "$STARDEWMAPI_NX_REPO_ROOT"/src/StardewMAPI.Nx.ModStubs/*/bin/Release/net8.0/*.dll; do
+# its optional dynamic-proxy feature; SkiaSharp 2.80.0.0, referenced by StardewUI's
+# AssetPreloader for PNG decode and backed by the managed PNG decoder). Without
+# the assembly Mono AOT cannot set up the mod entry type hierarchy and silently
+# skips the baked catalog ctor, which then fails at runtime in no-JIT mode. Keep
+# the stubs in aot-inputs so the assembly identities resolve (a stub may replace
+# a desktop framework DLL from the game managed set) and the catalog stays fully
+# AOT compiled. Each stub project's main assembly is named after its folder.
+for _stub_dir in "$STARDEWMAPI_NX_REPO_ROOT"/src/StardewMAPI.Nx.ModStubs/*/; do
+    _stub_name="$(basename "$_stub_dir")"
+    _stub="$_stub_dir/bin/Release/net8.0/$_stub_name.dll"
     [[ -f "$_stub" ]] || continue
-    aot_add_file "$_stub" "mod-stub" "mod-stub"
+    aot_add_file "$_stub" "mod-stub" "mod-stub" 1
 done
 
 if (( ${#MOD_DLL_PATHS[@]} > 0 )); then

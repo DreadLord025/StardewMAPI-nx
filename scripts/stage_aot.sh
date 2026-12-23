@@ -1634,7 +1634,7 @@ fi
 for _name in "${SKIP_DEFAULT[@]}"; do
     case "$_name" in
         SkiaSharp.dll)
-            warn "excluding SkiaSharp.dll by default: this mod build stages the managed PNG decoder helper (StardewMAPI.Nx.ModContent.dll), so SMAPI's LoadRawImageData is patched and the game's takeMapScreenshot is a no-op; no reachable code uses SkiaSharp and dropping it saves ~2.4 MB .text (CALL26 headroom / 256 MiB NRO loader cap). Pass it explicitly via --assemblies/AOT_ASSEMBLIES to include it" ;;
+            warn "excluding desktop SkiaSharp.dll by default: this mod build stages the managed PNG decoder helper (StardewMAPI.Nx.ModContent.dll) and the managed SkiaSharp compatibility stub (aot-inputs/SkiaSharp.dll), so SMAPI's LoadRawImageData is patched, StardewUI resolves against the stub and the game's takeMapScreenshot is a no-op; dropping the desktop SkiaSharp wrapper saves ~2.4 MB .text (CALL26 headroom / 256 MiB NRO loader cap). Pass it explicitly via --assemblies/AOT_ASSEMBLIES to include it" ;;
         *)
             warn "excluding $_name by default: it references MonoGame.Framework.Content.Pipeline (Content Pipeline build-time assembly, not shipped with the game); pass it explicitly via --assemblies/AOT_ASSEMBLIES to override" ;;
     esac
