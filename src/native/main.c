@@ -20,6 +20,7 @@
 #include "core.h"
 #include "build_info.h"
 #include "switch_saves.h"
+#include "overlay.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -103,6 +104,83 @@ static void launcher_ensure_sdmc_log_dirs(void)
 #define LAUNCHER_CONTENT_DIR_SD LAUNCHER_SD_ROOT "/Content"
 #define LAUNCHER_CONTENT_HASHES_SD LAUNCHER_CONTENT_DIR_SD "/ContentHashes.json"
 
+#define LAUNCHER_SMAPI_INTERNAL_ROMFS "romfs:/smapi-internal"
+#define LAUNCHER_MODS_ROMFS "romfs:/Mods"
+#define LAUNCHER_SMAPI_INTERNAL_SD LAUNCHER_SD_ROOT "/smapi-internal"
+#define LAUNCHER_MODS_SD LAUNCHER_SD_ROOT "/Mods"
+#define LAUNCHER_MIRROR_PATH_MAX 512
+#define LAUNCHER_MIRROR_MAX_DEPTH 16
+#define LAUNCHER_MODS_MIRROR_ID LAUNCHER_MODS_SD "/.stardewmapi-mirror-id"
+#define LAUNCHER_TICKS_PER_MS 19200ULL
+
+/*
+ * Progress state for mirroring romfs:/Mods to the SD card. The first run copies
+ * the whole mod data tree (tens of thousands of small files on a large mod
+ * pack), so the overlay shows file/byte progress and the launcher log records
+ * it periodically. Subsequent runs skip the mirror when the RomFS tree
+ * signature matches the marker written after a complete copy.
+ */
+static bool g_mp_tracking = false;
+static unsigned g_mp_total_files = 0;
+static unsigned long long g_mp_total_bytes = 0;
+static unsigned g_mp_files_done = 0;
+static unsigned long long g_mp_bytes_done = 0;
+static unsigned long long g_mp_start_ms = 0;
+static unsigned long long g_mp_last_paint_ms = 0;
+static unsigned long long g_mp_last_log_ms = 0;
+static char g_mp_first_error[LAUNCHER_MIRROR_PATH_MAX + 96] = "";
+
+static unsigned long long launcher_now_ms(void)
+{
+    return (unsigned long long)svcGetSystemTick() / LAUNCHER_TICKS_PER_MS;
+}
+
+static void launcher_mp_log(bool force)
+{
+    if (!g_mp_tracking)
+        return;
+    unsigned long long now = launcher_now_ms();
+    if (!force && now - g_mp_last_log_ms < 3000)
+        return;
+    g_mp_last_log_ms = now;
+    io_debugf("stardewmapi-nx: romfs Mods mirror progress: %u/%u files, %llu/%llu bytes, elapsed=%llums",
+        g_mp_files_done, g_mp_total_files, g_mp_bytes_done, g_mp_total_bytes, now - g_mp_start_ms);
+}
+
+static void launcher_mp_paint(bool force)
+{
+    if (!g_mp_tracking || !overlay_active())
+        return;
+    unsigned long long now = launcher_now_ms();
+    if (!force && now - g_mp_last_paint_ms < 120)
+        return;
+    g_mp_last_paint_ms = now;
+
+    unsigned long long pct = g_mp_total_files > 0
+        ? ((unsigned long long)g_mp_files_done * 100ULL) / (unsigned long long)g_mp_total_files
+        : 100ULL;
+    if (pct > 100ULL)
+        pct = 100ULL;
+
+    unsigned long long mb_done = g_mp_bytes_done / (1024ULL * 1024ULL);
+    unsigned long long mb_done_t = (g_mp_bytes_done * 10ULL / (1024ULL * 1024ULL)) % 10ULL;
+    unsigned long long mb_total = g_mp_total_bytes / (1024ULL * 1024ULL);
+    unsigned long long mb_total_t = (g_mp_total_bytes * 10ULL / (1024ULL * 1024ULL)) % 10ULL;
+    unsigned long long elapsed_s = (now - g_mp_start_ms) / 1000ULL;
+
+    char detail[192];
+    (void)snprintf(detail, sizeof(detail),
+        "%u / %u files   %llu.%llu / %llu.%llu MiB   %02llu:%02llu",
+        g_mp_files_done, g_mp_total_files,
+        mb_done, mb_done_t, mb_total, mb_total_t,
+        elapsed_s / 60ULL, elapsed_s % 60ULL);
+
+    const char *note = g_mp_first_error[0] != '\0'
+        ? g_mp_first_error
+        : "First run only: mod data is copied from the NSP once; later launches skip this step.";
+    overlay_progress("StardewMAPI-nx", "Copying mod data to the SD card...", (unsigned)pct, detail, note);
+}
+
 /* Return 1 when both files exist, have the same size and identical bytes. */
 static int launcher_files_equal(const char *a_path, const char *b_path)
 {
@@ -149,10 +227,10 @@ static int launcher_files_equal(const char *a_path, const char *b_path)
     return equal;
 }
 
-/* Copy src_path to dst_path (newlib stdio, 16 KiB chunks); return 0 on success. */
+/* Copy src_path to dst_path (newlib stdio, 128 KiB chunks); return 0 on success. */
 static int launcher_copy_file(const char *src_path, const char *dst_path)
 {
-    unsigned char buf[16384];
+    static unsigned char buf[131072]; /* larger chunk: fewer fsdev write round-trips over MTP/SD */
     FILE *in = fopen(src_path, "rb");
     if (in == NULL)
         return -1;
@@ -171,6 +249,12 @@ static int launcher_copy_file(const char *src_path, const char *dst_path)
         {
             ok = 0;
             break;
+        }
+        if (g_mp_tracking && n > 0)
+        {
+            g_mp_bytes_done += (unsigned long long)n;
+            launcher_mp_paint(false);
+            launcher_mp_log(false);
         }
         if (n < sizeof(buf))
         {
@@ -226,12 +310,6 @@ static void launcher_mirror_romfs_content_manifest(void)
  *   - SD files that are not present in the RomFS (user mods, extra assets)
  *     are never touched, and nothing on SD is deleted.
  */
-#define LAUNCHER_SMAPI_INTERNAL_ROMFS "romfs:/smapi-internal"
-#define LAUNCHER_MODS_ROMFS "romfs:/Mods"
-#define LAUNCHER_SMAPI_INTERNAL_SD LAUNCHER_SD_ROOT "/smapi-internal"
-#define LAUNCHER_MODS_SD LAUNCHER_SD_ROOT "/Mods"
-#define LAUNCHER_MIRROR_PATH_MAX 512
-#define LAUNCHER_MIRROR_MAX_DEPTH 16
 
 typedef struct
 {
@@ -321,14 +399,27 @@ static int launcher_is_user_config_name(const char *name)
 
 static void launcher_mirror_file(const char *src, const char *dst, const char *name, launcher_mirror_counts *counts)
 {
+    struct stat st;
+    unsigned long long size = stat(src, &st) == 0 && st.st_size > 0 ? (unsigned long long)st.st_size : 0ULL;
+
     if (launcher_files_equal(src, dst))
     {
         counts->unchanged++;
+        if (g_mp_tracking)
+        {
+            g_mp_bytes_done += size;
+            launcher_mp_paint(false);
+        }
         return;
     }
     if (launcher_is_user_config_name(name) && access(dst, F_OK) == 0)
     {
         counts->user_kept++;
+        if (g_mp_tracking)
+        {
+            g_mp_bytes_done += size;
+            launcher_mp_paint(false);
+        }
         return;
     }
     if (launcher_copy_file(src, dst) == 0)
@@ -337,7 +428,16 @@ static void launcher_mirror_file(const char *src, const char *dst, const char *n
     }
     else
     {
+        int err = errno;
         counts->failed++;
+        if (g_mp_first_error[0] == '\0')
+        {
+            (void)snprintf(g_mp_first_error, sizeof(g_mp_first_error), "Copy failed: %s (errno %d)", name, err);
+        }
+        if (counts->failed <= 16)
+        {
+            io_debugf("stardewmapi-nx: romfs mirror copy failed: %s -> %s (errno=%d)", src, dst, err);
+        }
     }
 }
 
@@ -383,6 +483,12 @@ static void launcher_mirror_tree(const char *src_dir, const char *dst_dir, launc
         else if (launcher_is_file(src_path))
         {
             launcher_mirror_file(src_path, dst_path, entry->d_name, counts);
+            if (g_mp_tracking)
+            {
+                g_mp_files_done++;
+                launcher_mp_paint(false);
+                launcher_mp_log(false);
+            }
         }
     }
     closedir(dir);
@@ -400,10 +506,192 @@ static void launcher_mirror_romfs_tree(const char *label, const char *romfs_dir,
               label, counts.copied, counts.unchanged, counts.user_kept, counts.failed);
 }
 
+typedef struct
+{
+    unsigned files;
+    unsigned long long bytes;
+    unsigned long long sig;
+} launcher_tree_stats;
+
+static unsigned long long launcher_fnv1a_update(unsigned long long h, const void *data, size_t len)
+{
+    const unsigned char *p = (const unsigned char *)data;
+    for (size_t i = 0; i < len; i++)
+    {
+        h ^= (unsigned long long)p[i];
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+/* Count files/bytes in src_dir and build an order-independent tree signature (path + size XOR). */
+static void launcher_tree_scan(const char *src_dir, const char *rel_dir, launcher_tree_stats *stats, unsigned depth)
+{
+    if (depth > LAUNCHER_MIRROR_MAX_DEPTH)
+        return;
+    DIR *dir = opendir(src_dir);
+    if (dir == NULL)
+        return;
+    struct dirent *entry;
+    while ((entry = readdir(dir)) != NULL)
+    {
+        if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0)
+            continue;
+        if (strchr(entry->d_name, '/') != NULL || strchr(entry->d_name, '\\') != NULL)
+            continue;
+        char src_path[LAUNCHER_MIRROR_PATH_MAX];
+        char rel_path[LAUNCHER_MIRROR_PATH_MAX];
+        if (!launcher_join_path(src_path, sizeof(src_path), src_dir, entry->d_name))
+            continue;
+        int n;
+        if (rel_dir != NULL && rel_dir[0] != '\0')
+            n = snprintf(rel_path, sizeof(rel_path), "%s/%s", rel_dir, entry->d_name);
+        else
+            n = snprintf(rel_path, sizeof(rel_path), "%s", entry->d_name);
+        if (n < 0 || n >= (int)sizeof(rel_path))
+            continue;
+        if (launcher_is_dir(src_path))
+        {
+            launcher_tree_scan(src_path, rel_path, stats, depth + 1);
+        }
+        else if (launcher_is_file(src_path))
+        {
+            struct stat st;
+            unsigned long long size = stat(src_path, &st) == 0 && st.st_size > 0 ? (unsigned long long)st.st_size : 0ULL;
+            unsigned long long h = 1469598103934665603ULL;
+            h = launcher_fnv1a_update(h, rel_path, strlen(rel_path));
+            h = launcher_fnv1a_update(h, &size, sizeof(size));
+            stats->sig ^= h;
+            stats->files++;
+            stats->bytes += size;
+        }
+    }
+    closedir(dir);
+}
+
+static bool launcher_read_mirror_id(char *out, size_t cap)
+{
+    FILE *f = fopen(LAUNCHER_MODS_MIRROR_ID, "r");
+    if (f == NULL)
+        return false;
+    if (fgets(out, (int)cap, f) == NULL)
+    {
+        (void)fclose(f);
+        return false;
+    }
+    (void)fclose(f);
+    size_t len = strlen(out);
+    while (len > 0 && (out[len - 1] == '\n' || out[len - 1] == '\r'))
+        out[--len] = '\0';
+    return len > 0;
+}
+
+static void launcher_write_mirror_id(unsigned long long sig)
+{
+    FILE *f = fopen(LAUNCHER_MODS_MIRROR_ID, "w");
+    if (f == NULL)
+        return;
+    (void)fprintf(f, "v1 %016llx\n", sig);
+    (void)fclose(f);
+}
+
+static void launcher_wait_after_mirror_error(const char *message)
+{
+    overlay_error("Mod data copy to SD failed", message,
+        "Press A to continue anyway, + to exit (details in the launcher log)");
+    PadState pad;
+    padConfigureInput(1, HidNpadStyleSet_NpadStandard);
+    padInitializeDefault(&pad);
+    for (;;)
+    {
+        if (!appletMainLoop())
+            break;
+        padUpdate(&pad);
+        u64 down = padGetButtonsDown(&pad);
+        if (down & HidNpadButton_Plus)
+        {
+            overlay_end();
+            application_force_exit();
+            svcExitProcess();
+        }
+        if (down & HidNpadButton_A)
+            break;
+        svcSleepThread(16000000ULL);
+    }
+}
+
 static void launcher_mirror_romfs_mod_data(void)
 {
     launcher_mirror_romfs_tree("smapi-internal", LAUNCHER_SMAPI_INTERNAL_ROMFS, LAUNCHER_SMAPI_INTERNAL_SD);
-    launcher_mirror_romfs_tree("Mods", LAUNCHER_MODS_ROMFS, LAUNCHER_MODS_SD);
+
+    if (!launcher_is_dir(LAUNCHER_MODS_ROMFS))
+        return;
+
+    launcher_tree_stats stats = {0, 0, 0};
+    launcher_tree_scan(LAUNCHER_MODS_ROMFS, "", &stats, 0);
+
+    char marker[64];
+    char expected[64];
+    (void)snprintf(expected, sizeof(expected), "v1 %016llx", stats.sig);
+    if (launcher_is_dir(LAUNCHER_MODS_SD) && launcher_read_mirror_id(marker, sizeof(marker))
+        && strcmp(marker, expected) == 0)
+    {
+        io_debugf("stardewmapi-nx: NSP romfs Mods detected, SD mirror up to date (%u files, %llu bytes, id %016llx)",
+            stats.files, stats.bytes, stats.sig);
+        return;
+    }
+
+    bool show_overlay = stats.files > 200 || stats.bytes > (8ULL * 1024ULL * 1024ULL);
+    g_mp_tracking = true;
+    g_mp_total_files = stats.files;
+    g_mp_total_bytes = stats.bytes;
+    g_mp_files_done = 0;
+    g_mp_bytes_done = 0;
+    g_mp_first_error[0] = '\0';
+    g_mp_start_ms = launcher_now_ms();
+    g_mp_last_paint_ms = 0;
+    g_mp_last_log_ms = 0;
+
+    io_debugf("stardewmapi-nx: NSP romfs Mods detected, mirroring to SD (%u files, %llu bytes, id %016llx)",
+        stats.files, stats.bytes, stats.sig);
+    if (show_overlay)
+    {
+        overlay_begin("StardewMAPI-nx");
+        launcher_mp_paint(true);
+        launcher_mp_log(true);
+    }
+
+    launcher_mkdir_p(LAUNCHER_MODS_SD);
+    launcher_mirror_counts counts = {0, 0, 0, 0};
+    launcher_mirror_tree(LAUNCHER_MODS_ROMFS, LAUNCHER_MODS_SD, &counts, 0);
+
+    g_mp_files_done = stats.files;
+    if (g_mp_bytes_done < stats.bytes)
+        g_mp_bytes_done = stats.bytes;
+    if (show_overlay)
+    {
+        launcher_mp_paint(true);
+        launcher_mp_log(true);
+    }
+
+    io_debugf("stardewmapi-nx: NSP romfs Mods detected, mirrored to SD (%u copied, %u up to date, %u user config kept, %u failed)",
+        counts.copied, counts.unchanged, counts.user_kept, counts.failed);
+
+    g_mp_tracking = false;
+    if (counts.failed == 0)
+    {
+        launcher_write_mirror_id(stats.sig);
+    }
+    else
+    {
+        char msg[640];
+        (void)snprintf(msg, sizeof(msg), "%u of %u files could not be copied to the SD card.\n%s",
+            counts.failed, stats.files,
+            g_mp_first_error[0] != '\0' ? g_mp_first_error : "See the launcher log for details.");
+        io_debugf("stardewmapi-nx: romfs Mods mirror incomplete: %s", msg);
+        launcher_wait_after_mirror_error(msg);
+    }
+    overlay_end();
 }
 
 /*
@@ -539,6 +827,7 @@ int main(int argc, char *argv[])
      * per-run launcher log via io_debugf(); never fatal.
      */
     switch_saves_import();
+    overlay_end();
 
     /*
      * Make the trimmed RomFS DLLs resolvable after the cwd moves to the SD
