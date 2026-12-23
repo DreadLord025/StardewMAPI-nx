@@ -1129,7 +1129,7 @@ import uuid
 
 
 def parse(path):
-    info = {"managed": False, "mvid": "", "methodDefs": 0, "methodsWithBody": 0, "error": ""}
+    info = {"managed": False, "mvid": "", "methodDefs": 0, "methodsWithBody": 0, "assemblyName": "", "error": ""}
     try:
         with open(path, "rb") as handle:
             data = handle.read()
@@ -1276,6 +1276,37 @@ def parse(path):
             5: tidx(6),
             6: 4 + 2 + 2 + str_w + blob_w + tidx(8),
         }
+        def tdref():
+            return cidx(2, [2, 1, 0x1B])
+
+        all_row_sizes = dict(row_sizes)
+        all_row_sizes.update({
+            7: tidx(8),
+            8: 2 + 2 + str_w,
+            9: tidx(2) + tdref(),
+            0x0A: cidx(3, [2, 1, 0x1A, 6, 0x1B]) + str_w + blob_w,
+            0x0B: 2 + cidx(2, [4, 8, 0x17]) + blob_w,
+            0x0C: cidx(5, [6, 4, 1, 2, 8, 9, 0x0A, 0, 0x0E, 0x17, 0x14, 0x11, 0x1A, 0x1B, 0x20, 0x23, 0x26, 0x27, 0x28, 0x2A, 0x2C, 0x2B]) + cidx(3, [6, 0x0A]) + blob_w,
+            0x0D: cidx(1, [4, 8]) + blob_w,
+            0x0E: 2 + cidx(2, [2, 6, 0x20]) + blob_w,
+            0x0F: 2 + 4 + tidx(2),
+            0x10: 4 + tidx(4),
+            0x11: blob_w,
+            0x12: tidx(2) + tidx(0x14),
+            0x13: tidx(0x14),
+            0x14: 2 + str_w + tdref(),
+            0x15: tidx(2) + tidx(0x17),
+            0x16: tidx(0x17),
+            0x17: 2 + str_w + blob_w,
+            0x18: 2 + tidx(6) + cidx(1, [0x14, 0x17]),
+            0x19: tidx(2) + cidx(1, [6, 0x0A]) * 2,
+            0x1A: str_w,
+            0x1B: blob_w,
+            0x1C: 2 + cidx(1, [4, 6]) + str_w + tidx(0x1A),
+            0x1D: 4 + tidx(4),
+            0x1E: 8,
+            0x1F: 4,
+        })
         cur = pos
         for tid in range(6):
             if rows[tid]:
@@ -1291,6 +1322,19 @@ def parse(path):
             if u32(cur + index * row_size) != 0:
                 bodies += 1
         info["methodsWithBody"] = bodies
+        if rows[0x20] >= 1:
+            cur += method_rows * row_size
+            for tid in range(7, 0x20):
+                if rows[tid]:
+                    cur += rows[tid] * all_row_sizes[tid]
+            if cur + 16 + blob_w + str_w <= size:
+                name_idx = u32(cur + 16 + blob_w) if str_w == 4 else u16(cur + 16 + blob_w)
+                strings = streams.get("#Strings")
+                if strings is not None and name_idx < strings[1]:
+                    start = strings[0] + name_idx
+                    end = data.find(b"\0", start, min(size, strings[0] + strings[1]))
+                    if end >= 0:
+                        info["assemblyName"] = data[start:end].decode("utf-8", "replace")
         return info
     except Exception as exc:  # noqa: BLE001
         info["error"] = "parse:" + type(exc).__name__
@@ -1304,12 +1348,13 @@ for name in sorted(entry for entry in os.listdir(directory) if entry.lower().end
         continue
     result = parse(path)
     error = result["error"].replace("\t", " ").replace("\n", " ").replace("\x1f", " ")
-    print("%s\x1f%d\x1f%s\x1f%d\x1f%d\x1f%s" % (
+    print("%s\x1f%d\x1f%s\x1f%d\x1f%d\x1f%s\x1f%s" % (
         name,
         1 if result["managed"] else 0,
         result["mvid"],
         result["methodDefs"],
         result["methodsWithBody"],
+        result["assemblyName"].replace("\x1f", " "),
         error,
     ))
 PY
@@ -1338,7 +1383,7 @@ fi
 declare -a ALL_DLLS=()
 declare -A SRC_MANAGED=() SRC_MVID=() SRC_MDEFS=() SRC_MBODY=() SRC_PEERR=()
 _scan_out="$(python_pe_scan "$SOURCE_DIR")"
-while IFS=$'\x1f' read -r _name _managed _mvid _mdefs _mbody _perr; do
+while IFS=$'\x1f' read -r _name _managed _mvid _mdefs _mbody _asm _perr; do
     [[ -n "$_name" ]] || continue
     ALL_DLLS+=("$_name")
     SRC_MANAGED["$_name"]="$_managed"
@@ -1505,7 +1550,7 @@ declare -a EXTRA_SELECTED=() SKIP_EXTRA_NONMANAGED=() SKIP_EXTRA_DUPLICATE=()
 declare -A EXTRA_SOURCE_DIR=()
 for _extra_dir in "${EXTRA_DIRS_RESOLVED[@]}"; do
     _extra_scan_out="$(python_pe_scan "$_extra_dir")"
-    while IFS=$'\x1f' read -r _name _managed _mvid _mdefs _mbody _perr; do
+    while IFS=$'\x1f' read -r _name _managed _mvid _mdefs _mbody _asm _perr; do
         [[ -n "$_name" ]] || continue
         if [[ "$_managed" != "1" ]]; then
             SKIP_EXTRA_NONMANAGED+=("$_name")
@@ -1918,15 +1963,16 @@ fi
 log "ILLink produced ${#aot_dlls[@]} DLL(s) in ${ILLINK_MS} ms (warnings: ${illink_warnings}${illink_warn_summary:+, $illink_warn_summary}; errors: ${illink_errors})"
 
 # --- Inspect trimmed DLLs and order CoreLib first ---------------------------
-declare -A TRIM_MANAGED=() TRIM_MVID=() TRIM_MDEFS=() TRIM_MBODY=() TRIM_PEERR=() TRIM_SHA=() TRIM_BYTES=()
+declare -A TRIM_MANAGED=() TRIM_MVID=() TRIM_MDEFS=() TRIM_MBODY=() TRIM_PEERR=() TRIM_ASM=() TRIM_SHA=() TRIM_BYTES=()
 _scan_out="$(python_pe_scan "$TRIMMED_DIR")"
-while IFS=$'\x1f' read -r _name _managed _mvid _mdefs _mbody _perr; do
+while IFS=$'\x1f' read -r _name _managed _mvid _mdefs _mbody _asm _perr; do
     [[ -n "$_name" ]] || continue
     TRIM_MANAGED["$_name"]="$_managed"
     TRIM_MVID["$_name"]="$_mvid"
     TRIM_MDEFS["$_name"]="$_mdefs"
     TRIM_MBODY["$_name"]="$_mbody"
     TRIM_PEERR["$_name"]="$_perr"
+    TRIM_ASM["$_name"]="$_asm"
     TRIM_SHA["$_name"]="$(sha256 "$TRIMMED_DIR/$_name")"
     TRIM_BYTES["$_name"]="$(file_size "$TRIMMED_DIR/$_name")"
 done <<< "$_scan_out"
@@ -1960,12 +2006,28 @@ if (( ${#EXTRA_MODULES[@]} > 0 )); then
     ORDERED_MODULES+=("${EXTRA_MODULES[@]}")
 fi
 
+# Modules whose file name differs from their assembly identity (e.g. a mod shipping
+# StardewHighPriority.dll whose metadata says StardewPriority): mono-aot-cross resolves
+# referenced assemblies as <AssemblyName>.dll from the --path directories, so provide an
+# alias under the real assembly name (outside TRIMMED_DIR, never compiled as its own module).
+AOT_ALIAS_DIR="$AOT_DIR/aliases"
+rm -rf "$AOT_ALIAS_DIR"
+for _name in "${ORDERED_MODULES[@]}"; do
+    _asm="${TRIM_ASM[$_name]:-}"
+    _stem="${_name:0:${#_name}-4}"
+    if [[ -n "$_asm" && "${_asm,,}" != "${_stem,,}" ]]; then
+        mkdir -p "$AOT_ALIAS_DIR"
+        ln -sf "$TRIMMED_DIR/$_name" "$AOT_ALIAS_DIR/$_asm.dll"
+        log "AOT assembly-name alias: $_asm.dll -> trimmed/$_name (file name differs from assembly identity)"
+    fi
+done
+
 # --- Raw (pre-trim) metadata for framework/CoreLib DLLs ---------------------
 declare -A SDK_MVID=() SDK_MDEFS=() SDK_MBODY=()
 _load_sdk_pe_info() {
-    local _dir="$1" _out _n _m _mvid _md _mb _err
+    local _dir="$1" _out _n _m _mvid _md _mb _asm _err
     _out="$(python_pe_scan "$_dir")"
-    while IFS=$'\x1f' read -r _n _m _mvid _md _mb _err; do
+    while IFS=$'\x1f' read -r _n _m _mvid _md _mb _asm _err; do
         [[ -n "$_n" ]] || continue
         SDK_MVID["$_n"]="$_mvid"
         SDK_MDEFS["$_n"]="$_md"
@@ -1981,7 +2043,11 @@ INDEX_TSV="$AOT_DIR/aot-modules.tsv"
 RICH_TSV="$AOT_DIR/aot-inputs.tsv"
 : > "$INDEX_TSV"
 : > "$RICH_TSV"
-PATH_FLAGS=(--path="$TRIMMED_DIR" --path="$MONO_DLL_DIR" --path="$RUNTIME_DLL_DIR")
+if [[ -d "$AOT_ALIAS_DIR" ]]; then
+    PATH_FLAGS=(--path="$TRIMMED_DIR" --path="$AOT_ALIAS_DIR" --path="$MONO_DLL_DIR" --path="$RUNTIME_DLL_DIR")
+else
+    PATH_FLAGS=(--path="$TRIMMED_DIR" --path="$MONO_DLL_DIR" --path="$RUNTIME_DLL_DIR")
+fi
 SIZE_BIN="${AOT_TOOL_PREFIX}size"
 have_size=0
 if command -v "$SIZE_BIN" >/dev/null 2>&1; then
@@ -2453,7 +2519,7 @@ if (( AOT_DEDUP_ENABLED )); then
     DEDUP_GENERATED_BYTES="$(file_size "$_dedup_dll_abs")"
     DEDUP_GENERATED_SHA="$(sha256 "$_dedup_dll_abs")"
     _scan_out="$(python_pe_scan "$DEDUP_GEN_DIR")"
-    IFS=$'\x1f' read -r _c_name _c_managed _c_mvid _c_mdefs _c_mbody _c_perr <<< "$_scan_out"
+    IFS=$'\x1f' read -r _c_name _c_managed _c_mvid _c_mdefs _c_mbody _c_asm _c_perr <<< "$_scan_out"
     if [[ "$_c_name" != "$DEDUP_CONTAINER_NAME" || "$_c_managed" != "1" || -n "$_c_perr" || "${_c_mbody:-1}" != "0" ]]; then
         error "generated dedup container is not an empty managed assembly: $_dedup_dll_abs (name='${_c_name:-}', managed='${_c_managed:-}', methodsWithBody='${_c_mbody:-}', error='${_c_perr:-}')"
         exit 1
@@ -2693,6 +2759,15 @@ fi
 
 # --- RomFS: trimmed DLLs (metadata) + ICU, validated against the AOT inputs --
 cp -a "$TRIMMED_DIR"/. "$ROMFS_DIR/"
+# Also expose assembly-identity aliases so runtime metadata lookup by assembly name works.
+for _name in "${ORDERED_MODULES[@]}"; do
+    _asm="${TRIM_ASM[$_name]:-}"
+    _stem="${_name:0:${#_name}-4}"
+    if [[ -n "$_asm" && "${_asm,,}" != "${_stem,,}" ]]; then
+        cp -p "$TRIMMED_DIR/$_name" "$ROMFS_DIR/$_asm.dll"
+        log "RomFS assembly-name alias: $_asm.dll (copy of trimmed/$_name)"
+    fi
+done
 ICU_STAGED=0
 if [[ -f "$ICU_DATA" ]]; then
     cp "$ICU_DATA" "$ROMFS_DIR/icudt77l.dat"
@@ -2704,7 +2779,7 @@ fi
 
 declare -A ROMFS_MVID=()
 _scan_out="$(python_pe_scan "$ROMFS_DIR")"
-while IFS=$'\x1f' read -r _name _managed _mvid _mdefs _mbody _perr; do
+while IFS=$'\x1f' read -r _name _managed _mvid _mdefs _mbody _asm _perr; do
     [[ -n "$_name" ]] || continue
     ROMFS_MVID["$_name"]="$_mvid"
 done <<< "$_scan_out"
