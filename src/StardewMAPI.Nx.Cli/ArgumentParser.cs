@@ -58,6 +58,9 @@ internal sealed record CommandOptions
 
     public bool BuildHarmony { get; init; }
 
+    /// <summary>Offline [HarmonyTranspiler] execution forwarded to stage_patch.sh/stage_bake.sh: "on" (--transpilers), "off" (--no-transpilers) or null (auto: enabled when the TranspilerHost worker DLL and the .NET 8 runtime are available).</summary>
+    public string? Transpilers { get; init; }
+
     public string? Version { get; init; }
 
     public bool Fresh { get; init; }
@@ -303,6 +306,8 @@ internal static class ArgumentParser
             ["full-aot-inputs"] = "full-aot-inputs",
             ["minimal-aot-inputs"] = "minimal-aot-inputs",
             ["build-harmony"] = "build-harmony",
+            ["transpilers"] = "transpilers",
+            ["no-transpilers"] = "no-transpilers",
             ["fresh"] = "fresh",
             ["nsp"] = "nsp",
             ["no-content-root"] = "no-content-root",
@@ -974,6 +979,7 @@ internal static class ArgumentParser
             FullAotInputs = fullAotInputs,
             MinimalAotInputs = minimalAotInputs,
             BuildHarmony = raw.Flags.Contains("build-harmony"),
+            Transpilers = raw.Flags.Contains("no-transpilers") ? "off" : raw.Flags.Contains("transpilers") ? "on" : null,
             Version = version,
             Fresh = raw.Flags.Contains("fresh"),
             AotMode = normalizedAotMode,

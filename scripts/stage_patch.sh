@@ -98,9 +98,13 @@
 #      staged under <prepare>/mods):
 #        apply --mod <mod.dll...> --target-dir <patch>/game/managed \
 #              --output-dir <patch>/patcher-output \
-#              --report <patch>/patch-application-report.json
+#              --report <patch>/patch-application-report.json \
+#              [--transpilers --transpiler-host <TranspilerHost.dll> --probe-dir <smapi-dir>]
 #      With no mod DLLs the mod patcher is not invoked (mode
 #      passthrough-no-mods) and the game-patched managed set is used as-is.
+#      [HarmonyTranspiler] patches run offline in StardewMAPI.Nx.TranspilerHost
+#      (real Lib.Harmony 2.3.3 on .NET 8) by default when that worker DLL and
+#      the .NET 8 runtime are available; --no-transpilers disables it.
 #      Any <prepare>/overlay/managed files are merged last.
 #
 #   4. stardewmapi-nx-native-stubs (P/Invoke scanner + C stub generator):
@@ -246,6 +250,23 @@ Options:
                         (default: $STARDEWMAPI_NX_NATIVESTUBS_POLICY, else
                         when --monogame-dll is swapped a generated policy with
                         "mgruntime" in realLibraries)
+  --transpilers         Execute [HarmonyTranspiler] methods at build time in the
+                        offline StardewMAPI.Nx.TranspilerHost worker (real
+                        Lib.Harmony 2.3.3 on the .NET 8 runtime) and import the
+                        resulting IL. Default: enabled automatically when the
+                        host DLL and the .NET 8 runtime are available (see
+                        STARDEWMAPI_NX_TRANSPILERS); fails when the host is
+                        missing.
+  --no-transpilers      Leave transpiler patches unsupported (pre-M2 behavior);
+                        recorded as transpilers.mode=disabled in patch.json.
+  --transpiler-host PATH
+                        Built StardewMAPI.Nx.TranspilerHost.dll (default:
+                        $STARDEWMAPI_NX_TRANSPILER_HOST, then
+                        src/StardewMAPI.Nx.TranspilerHost/bin/Release/net8.0/...)
+  --smapi-dir PATH      SMAPI build directory probed by the transpiler host for
+                        mod dependencies such as StardewModdingAPI.dll (default:
+                        $STARDEWMAPI_NX_SMAPI_DIR, then external/Switch-Smapi/.../
+                        SMAPI/bin/Release)
   --dotnet PATH         dotnet executable (default: $DOTNET or "dotnet")
   --dry-run             Resolve inputs and print planned commands without running
   --clean               Remove the patch stage directory before running
@@ -265,6 +286,13 @@ Environment:
                                   SaveSerialization.dll
   STARDEWMAPI_NX_NATIVESTUBS_POLICY
                                   Optional native-stubs policy JSON file
+  STARDEWMAPI_NX_TRANSPILERS      auto (default) | 1/on/true | 0/off/false:
+                                  execute [HarmonyTranspiler] patches offline;
+                                  auto enables when the host DLL and the .NET 8
+                                  runtime are available
+  STARDEWMAPI_NX_TRANSPILER_HOST  Path to StardewMAPI.Nx.TranspilerHost.dll
+  STARDEWMAPI_NX_SMAPI_DIR        SMAPI build directory probed by the transpiler
+                                  host for mod dependencies (StardewModdingAPI.dll)
   DOTNET                          dotnet executable to use (.NET 11 runtime for
                                   the CLIs; .NET 11 SDK to build them)
 
@@ -299,6 +327,9 @@ SAVE_TIMING=0
 FPS_PROFILE=0
 SWITCH_OSK=0
 NATIVESTUBS_POLICY=""
+TRANSPILERS_FLAG=""
+TRANSPILER_HOST_ARG=""
+SMAPI_DIR_ARG=""
 DOTNET_BIN="${DOTNET:-dotnet}"
 DRY_RUN=0
 CLEAN=0
@@ -374,6 +405,20 @@ while [[ $# -gt 0 ]]; do
             NATIVESTUBS_POLICY="$2"; shift 2 ;;
         --nativestubs-policy=*)
             NATIVESTUBS_POLICY="${1#*=}"; shift ;;
+        --transpilers)
+            TRANSPILERS_FLAG="on"; shift ;;
+        --no-transpilers)
+            TRANSPILERS_FLAG="off"; shift ;;
+        --transpiler-host)
+            [[ $# -ge 2 ]] || die "--transpiler-host requires a path"
+            TRANSPILER_HOST_ARG="$2"; shift 2 ;;
+        --transpiler-host=*)
+            TRANSPILER_HOST_ARG="${1#*=}"; shift ;;
+        --smapi-dir)
+            [[ $# -ge 2 ]] || die "--smapi-dir requires a path"
+            SMAPI_DIR_ARG="$2"; shift 2 ;;
+        --smapi-dir=*)
+            SMAPI_DIR_ARG="${1#*=}"; shift ;;
         --dotnet)
             [[ $# -ge 2 ]] || die "--dotnet requires a path"
             DOTNET_BIN="$2"; shift 2 ;;
@@ -686,6 +731,76 @@ else
     require "$DOTNET_BIN" "Install the .NET 11 SDK or pass --dotnet PATH / set DOTNET."
 fi
 
+# --- Offline transpiler host ([HarmonyTranspiler] execution) ----------------
+# Enabled when the worker DLL (net8.0 + real Lib.Harmony 2.3.3) and the .NET 8
+# runtime are available; --no-transpilers / STARDEWMAPI_NX_TRANSPILERS=0 opts out.
+find_transpiler_host_dll() {
+    local explicit="$1"
+    local candidates=()
+    if [[ -n "$explicit" ]]; then
+        candidates=("$explicit")
+    elif [[ -n "${STARDEWMAPI_NX_TRANSPILER_HOST:-}" ]]; then
+        candidates=("$STARDEWMAPI_NX_TRANSPILER_HOST")
+    else
+        local project_dir="$STARDEWMAPI_NX_REPO_ROOT/src/StardewMAPI.Nx.TranspilerHost"
+        candidates=(
+            "$project_dir/bin/Release/net8.0/StardewMAPI.Nx.TranspilerHost.dll"
+            "$project_dir/bin/Release/net8.0/publish/StardewMAPI.Nx.TranspilerHost.dll"
+            "$(toolchain_dir_for "$WORKDIR")/transpiler-host/StardewMAPI.Nx.TranspilerHost.dll"
+            "$project_dir/bin/Debug/net8.0/StardewMAPI.Nx.TranspilerHost.dll"
+        )
+    fi
+    local candidate
+    for candidate in "${candidates[@]}"; do
+        if [[ -f "$candidate" ]]; then
+            abspath "$candidate"
+            return 0
+        fi
+    done
+    return 1
+}
+
+TRANSPILERS_SETTING="${TRANSPILERS_FLAG:-${STARDEWMAPI_NX_TRANSPILERS:-auto}}"
+case "$TRANSPILERS_SETTING" in
+    auto|"") TRANSPILERS_SETTING="auto" ;;
+    1|on|true|yes) TRANSPILERS_SETTING="on" ;;
+    0|off|false|no) TRANSPILERS_SETTING="off" ;;
+    *) die "STARDEWMAPI_NX_TRANSPILERS must be auto, 1/on/true or 0/off/false: $TRANSPILERS_SETTING" ;;
+esac
+TRANSPILERS_ENABLED=0
+TRANSPILERS_MODE="disabled"
+TRANSPILER_HOST=""
+TRANSPILER_PROBE_DIR=""
+TRANSPILER_DISABLED_REASON=""
+if [[ "$TRANSPILERS_SETTING" != "off" ]]; then
+    if ! TRANSPILER_HOST="$(find_transpiler_host_dll "$TRANSPILER_HOST_ARG")"; then
+        TRANSPILER_HOST=""
+        TRANSPILER_DISABLED_REASON="StardewMAPI.Nx.TranspilerHost.dll not found (build src/StardewMAPI.Nx.TranspilerHost -c Release)"
+    elif ! "$DOTNET_BIN" --list-runtimes 2>/dev/null | grep -qE '^Microsoft\.NETCore\.App 8\.'; then
+        TRANSPILER_DISABLED_REASON=".NET 8 runtime not installed (Lib.Harmony 2.3.3 requires Microsoft.NETCore.App 8.x)"
+    else
+        TRANSPILERS_ENABLED=1
+        TRANSPILERS_MODE="enabled"
+    fi
+    if (( ! TRANSPILERS_ENABLED )); then
+        if [[ "$TRANSPILERS_SETTING" == "on" ]]; then
+            die "offline transpilers requested but unavailable: $TRANSPILER_DISABLED_REASON (pass --transpiler-host PATH / STARDEWMAPI_NX_TRANSPILER_HOST, or --no-transpilers)"
+        fi
+        warn "Offline transpilers disabled: $TRANSPILER_DISABLED_REASON; transpiler patches stay unsupported."
+    fi
+fi
+if (( TRANSPILERS_ENABLED )); then
+    _smapi_probe="${SMAPI_DIR_ARG:-${STARDEWMAPI_NX_SMAPI_DIR:-$STARDEWMAPI_NX_REPO_ROOT/external/Switch-Smapi/upstream/SMAPI/src/SMAPI/bin/Release}}"
+    if [[ -d "$_smapi_probe" ]]; then
+        TRANSPILER_PROBE_DIR="$(abspath "$_smapi_probe")"
+    else
+        warn "SMAPI directory not found for the transpiler probe: $_smapi_probe (transpilers referencing StardewModdingAPI types may fail)"
+    fi
+    log "Offline transpilers: enabled (host: $TRANSPILER_HOST${TRANSPILER_PROBE_DIR:+, probe: $TRANSPILER_PROBE_DIR})"
+else
+    log "Offline transpilers: disabled${TRANSPILER_DISABLED_REASON:+ ($TRANSPILER_DISABLED_REASON)}"
+fi
+
 # Collect mod assemblies. The Patcher scans every mod DLL under the staged mods
 # tree; non-managed content packs simply contribute none. Mods sometimes bundle
 # copies of framework DLLs (SMAPI, 0Harmony, Newtonsoft.Json, SkiaSharp, ...)
@@ -770,7 +885,16 @@ if (( ${#mod_dlls[@]} > 0 )); then
         --target-dir "$PATCHED_MANAGED"
         --output-dir "$PATCHER_RAW"
         --report "$REPORT_PATH"
+        --mods-dir "$PREPARE_DIR/mods"
+        --plan-out "$OUTPUT_DIR/patch-plan.json"
+        --full-plan-out "$OUTPUT_DIR/patch-plan-full.json"
     )
+    if (( TRANSPILERS_ENABLED )); then
+        patcher_cmd+=(--transpilers --transpiler-host "$TRANSPILER_HOST")
+        if [[ -n "$TRANSPILER_PROBE_DIR" ]]; then
+            patcher_cmd+=(--probe-dir "$TRANSPILER_PROBE_DIR")
+        fi
+    fi
     patch_mode="patcher-cli"
     log "Mod assemblies to patch: ${#mod_dlls[@]}"
 else
@@ -881,6 +1005,7 @@ fi
 # Remove prior stage outputs so stale DLLs cannot leak into later stages.
 rm -rf "$PATCHED_MANAGED" "$GAMEPATCHER_RAW" "$GAMEPATCHER_REPORT" "$GAMEPATCHER_LOG" \
     "$PATCHER_RAW" "$REPORT_PATH" "$PATCH_LOG" \
+    "$OUTPUT_DIR/patch-plan.json" "$OUTPUT_DIR/patch-plan-full.json" \
     "$NATIVE_STUBS_DIR" "$NATIVE_STUBS_LOG" "$NATIVE_STUBS_SCAN_DIR" \
     "$GENERATED_NATIVE_STUBS_POLICY" \
     "$OUTPUT_DIR/patch.log" "$SUMMARY_PATH"
@@ -1002,6 +1127,19 @@ if [[ "$patch_mode" == "patcher-cli" ]]; then
         else
             log "Mod patcher emitted no modified target assemblies (no patches applied)"
         fi
+    fi
+fi
+
+# Best-effort [HarmonyTranspiler] outcome counts from the patcher report.
+transpiler_applied=""
+transpiler_skipped=""
+transpiler_unsupported=""
+if [[ -f "$REPORT_PATH" ]]; then
+    transpiler_applied="$(grep -o '"transpilerAppliedCount": *[0-9][0-9]*' "$REPORT_PATH" 2>/dev/null | head -n 1 | grep -o '[0-9][0-9]*$' || true)"
+    transpiler_skipped="$(grep -o '"transpilerSkippedCount": *[0-9][0-9]*' "$REPORT_PATH" 2>/dev/null | head -n 1 | grep -o '[0-9][0-9]*$' || true)"
+    transpiler_unsupported="$(grep -o '"transpilerUnsupportedCount": *[0-9][0-9]*' "$REPORT_PATH" 2>/dev/null | head -n 1 | grep -o '[0-9][0-9]*$' || true)"
+    if [[ -n "$transpiler_applied" ]]; then
+        log "Transpiler patches: applied=$transpiler_applied skipped=${transpiler_skipped:-0} unsupported=${transpiler_unsupported:-0}"
     fi
 fi
 
@@ -1166,6 +1304,40 @@ log "Writing $SUMMARY_PATH"
     else
         printf '  "patcherLog": null,\n'
     fi
+    if [[ -f "$OUTPUT_DIR/patch-plan-full.json" ]]; then
+        printf '  "patcherPlan": "patch-plan.json",\n'
+        printf '  "patcherPlanFull": "patch-plan-full.json",\n'
+    else
+        printf '  "patcherPlan": null,\n'
+        printf '  "patcherPlanFull": null,\n'
+    fi
+    printf '  "transpilers": {\n'
+    printf '    "mode": "%s",\n' "$TRANSPILERS_MODE"
+    if [[ -n "$TRANSPILER_HOST" ]]; then
+        printf '    "hostDll": "%s",\n' "$(json_escape "$TRANSPILER_HOST")"
+    else
+        printf '    "hostDll": null,\n'
+    fi
+    if [[ -n "$TRANSPILER_PROBE_DIR" ]]; then
+        printf '    "probeDir": "%s",\n' "$(json_escape "$TRANSPILER_PROBE_DIR")"
+    else
+        printf '    "probeDir": null,\n'
+    fi
+    if [[ -n "$transpiler_applied" ]]; then
+        printf '    "appliedCount": %s,\n' "$transpiler_applied"
+        printf '    "skippedCount": %s,\n' "${transpiler_skipped:-0}"
+        printf '    "unsupportedCount": %s,\n' "${transpiler_unsupported:-0}"
+    else
+        printf '    "appliedCount": null,\n'
+        printf '    "skippedCount": null,\n'
+        printf '    "unsupportedCount": null,\n'
+    fi
+    if [[ -n "$TRANSPILER_DISABLED_REASON" ]]; then
+        printf '    "disabledReason": "%s"\n' "$(json_escape "$TRANSPILER_DISABLED_REASON")"
+    else
+        printf '    "disabledReason": null\n'
+    fi
+    printf '  },\n'
     printf '  "monogame": {\n'
     printf '    "mode": "%s",\n' "$monogame_mode"
     if [[ -n "$monogame_source" ]]; then

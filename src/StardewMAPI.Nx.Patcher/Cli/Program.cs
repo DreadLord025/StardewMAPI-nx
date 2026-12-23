@@ -225,6 +225,7 @@ public static class Program
         bool transpilers = false;
         string? transpilerHostPath = null;
         int? transpilerTimeoutSeconds = null;
+        var transpilerProbeDirectories = new List<string>();
 
         for (int i = 0; i < args.Length; i++)
         {
@@ -351,9 +352,27 @@ public static class Program
             {
                 transpilerHostPath = arg["--transpiler-host=".Length..];
             }
-            else if (arg == "--transpiler-timeout")
+            else if (arg == "--probe-dir")
             {
-                if (!TryReadOptionValue(args, ref i, arg, out string? value) ||
+                if (!TryReadOptionValue(args, ref i, arg, out string? value))
+                {
+                    return ExitUsage;
+                }
+
+                transpilerProbeDirectories.Add(value!);
+            }
+            else if (arg.StartsWith("--probe-dir=", StringComparison.Ordinal))
+            {
+                string value = arg["--probe-dir=".Length..];
+                if (value.Length == 0)
+                {
+                    return UsageError("--probe-dir requires a non-empty directory.");
+                }
+
+                transpilerProbeDirectories.Add(value);
+            }
+            else if (arg == "--transpiler-timeout")
+            {                if (!TryReadOptionValue(args, ref i, arg, out string? value) ||
                     !int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out int parsedTimeout) ||
                     parsedTimeout <= 0)
                 {
@@ -423,6 +442,7 @@ public static class Program
             EnableTranspilers = transpilers,
             TranspilerHostPath = transpilerHostPath,
             TranspilerTimeoutSeconds = transpilerTimeoutSeconds ?? 30,
+            TranspilerProbeDirectories = transpilerProbeDirectories,
             ModsDirectory = modsDir,
         });
 
@@ -430,6 +450,7 @@ public static class Program
         PatcherJson.WriteFile(reportTarget, report);
 
         Console.WriteLine($"Applied: {report.AppliedCount}, Skipped: {report.SkippedCount}, Unsupported: {report.UnsupportedCount}, Dynamic calls: {report.DynamicCalls.Count}");
+        Console.WriteLine($"Transpilers: {(report.TranspilersEnabled ? "enabled" : "disabled")} (applied: {report.TranspilerAppliedCount}, skipped: {report.TranspilerSkippedCount}, unsupported: {report.TranspilerUnsupportedCount})");
         Console.WriteLine($"Target assemblies written: {report.TargetAssembliesWritten.Count}");
         Console.WriteLine($"Report: {Path.GetFullPath(reportTarget)}");
 
@@ -526,7 +547,7 @@ public static class Program
         writer.WriteLine();
         writer.WriteLine("  StardewMAPI.Nx.Patcher.Cli apply --mod <dll...> --target-dir <dir> --output-dir <dir> [--report <out.json>]");
         writer.WriteLine("      [--mods-dir <dir>] [--plan-out <out.json>] [--full-plan-out <out.json>]");
-        writer.WriteLine("      [--transpilers] [--transpiler-host <dll>] [--transpiler-timeout <seconds>]");
+        writer.WriteLine("      [--transpilers] [--transpiler-host <dll>] [--transpiler-timeout <seconds>] [--probe-dir <dir>]...");
         writer.WriteLine("      Apply supported static prefix/postfix/finalizer patches to target assemblies and write patched copies");
         writer.WriteLine("      plus a JSON report (defaults to <output-dir>/patch-application-report.json). --plan-out /");
         writer.WriteLine("      --full-plan-out write the apply-derived plan (applied/skipped/unsupported statuses, resolved");
@@ -536,6 +557,7 @@ public static class Program
         writer.WriteLine("      [HarmonyTranspiler] methods at build time in the out-of-process StardewMAPI.Nx.TranspilerHost");
         writer.WriteLine("      worker (real Lib.Harmony 2.3.3, requires the .NET 8 runtime; default off). --transpiler-host");
         writer.WriteLine("      overrides the worker DLL path (default: next to the Patcher or STARDEWMAPI_NX_TRANSPILER_HOST).");
+        writer.WriteLine("      --probe-dir adds a directory the host probes for mod dependencies (e.g. the SMAPI build");
         writer.WriteLine();
         writer.WriteLine("Exit codes: 0 success, 1 errors/IO failure, 2 usage error.");
     }

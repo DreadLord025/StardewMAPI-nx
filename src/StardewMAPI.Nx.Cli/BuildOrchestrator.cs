@@ -439,6 +439,11 @@ internal static class BuildOrchestrator
             patchArgs.AddRange(["--monogame-dll", monogameDll]);
         }
 
+        if (options.Transpilers is not null)
+        {
+            patchArgs.Add(options.Transpilers == "on" ? "--transpilers" : "--no-transpilers");
+        }
+
         if (contentReadersPath is not null)
         {
             patchArgs.AddRange(["--content-readers", contentReadersPath]);
@@ -499,6 +504,11 @@ internal static class BuildOrchestrator
         if (options.BuildHarmony)
         {
             bakeArgs.Add("--build-harmony");
+        }
+
+        if (options.Transpilers is not null)
+        {
+            bakeArgs.Add(options.Transpilers == "on" ? "--transpilers" : "--no-transpilers");
         }
 
         if (bakeUsed && !options.FullAotInputs)

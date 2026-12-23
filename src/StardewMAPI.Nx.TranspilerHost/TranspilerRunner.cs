@@ -34,6 +34,8 @@ internal sealed class TranspilerJobLoadContext : AssemblyLoadContext
     private readonly Assembly _harmonyAssembly;
     private readonly Dictionary<string, Assembly> _resolved = new(StringComparer.OrdinalIgnoreCase);
 
+    public IReadOnlyList<string> ProbeDirectories => _probeDirectories;
+
     public TranspilerJobLoadContext(string name, IEnumerable<string> probeDirectories, Assembly harmonyAssembly)
         : base(name, isCollectible: false)
     {
@@ -165,9 +167,10 @@ internal static class TranspilerInvoker
         catch (TargetInvocationException ex)
         {
             Exception inner = ex.InnerException ?? ex;
+            string chain = DescribeExceptionChain(inner);
             throw new TranspilerHostException(
                 "invoke",
-                $"transpiler '{transpiler.DisplayName}' threw {inner.GetType().Name}: {inner.Message}",
+                $"transpiler '{transpiler.DisplayName}' threw {inner.GetType().Name}: {inner.Message}{(chain.Length == 0 ? "" : $" ({chain})")}",
                 transpiler.DisplayName,
                 inner);
         }
@@ -224,6 +227,20 @@ internal static class TranspilerInvoker
         }
 
         return (result, false);
+    }
+
+    /// <summary>Innermost exception messages (for example a <c>TypeInitializationException</c> cause).</summary>
+    private static string DescribeExceptionChain(Exception exception)
+    {
+        var parts = new List<string>();
+        Exception? current = exception.InnerException;
+        while (current is not null && parts.Count < 4)
+        {
+            parts.Add($"{current.GetType().Name}: {current.Message}");
+            current = current.InnerException;
+        }
+
+        return string.Join(" -> ", parts);
     }
 }
 
@@ -297,7 +314,7 @@ internal static class TranspilerRunner
                     modAssemblies[assemblyPath] = modAssembly;
                 }
 
-                transpilers.Add(new ResolvedTranspiler(item, ResolveTranspiler(modAssembly, item)));
+                transpilers.Add(new ResolvedTranspiler(item, ResolveTranspiler(context, modAssembly, item)));
             }
 
             ILGenerator generator;
@@ -397,16 +414,38 @@ internal static class TranspilerRunner
         return method;
     }
 
-    private static MethodInfo ResolveTranspiler(Assembly assembly, TranspilerJobItem item)
+    private static MethodInfo ResolveTranspiler(TranspilerJobLoadContext context, Assembly assembly, TranspilerJobItem item)
     {
         string display = $"{item.Type}:{item.Method}";
         string typeName = (item.Type ?? "").Replace('/', '+');
         Type? type = assembly.GetType(typeName, throwOnError: false);
         if (type is null)
         {
+            // The type may live in a companion assembly next to the scanned mod DLL (or beside a
+            // referenced one); try those before failing, and report the real reflection error.
+            type = FindTypeInProbeAssemblies(context, assembly, typeName);
+        }
+
+        if (type is null)
+        {
+            string reason;
+            try
+            {
+                assembly.GetType(typeName, throwOnError: true);
+                reason = "was not found";
+            }
+            catch (TypeLoadException ex)
+            {
+                reason = $"could not be loaded: {ex.Message}";
+            }
+            catch (Exception ex) when (ex is FileNotFoundException or FileLoadException or BadImageFormatException or IOException)
+            {
+                reason = $"could not be loaded (missing dependency?): {ex.GetType().Name}: {ex.Message}";
+            }
+
             throw new TranspilerHostException(
                 "resolve-transpiler",
-                $"transpiler type '{item.Type}' was not found in assembly '{assembly.GetName().Name}'",
+                $"transpiler type '{item.Type}' {reason} in assembly '{assembly.GetName().Name}'",
                 display);
         }
 
@@ -457,6 +496,47 @@ internal static class TranspilerRunner
         }
 
         return method;
+    }
+
+    private static Type? FindTypeInProbeAssemblies(TranspilerJobLoadContext context, Assembly declaringAssembly, string typeName)
+    {
+        string? declaringPath = declaringAssembly.Location;
+        foreach (string directory in context.ProbeDirectories)
+        {
+            IEnumerable<string> files;
+            try
+            {
+                files = Directory.EnumerateFiles(directory, "*.dll", SearchOption.TopDirectoryOnly).OrderBy(static p => p, StringComparer.OrdinalIgnoreCase);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                continue;
+            }
+
+            foreach (string file in files)
+            {
+                if (!string.IsNullOrEmpty(declaringPath) && string.Equals(Path.GetFullPath(file), Path.GetFullPath(declaringPath), StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    Assembly candidate = context.LoadFromAssemblyPath(Path.GetFullPath(file));
+                    Type? found = candidate.GetType(typeName, throwOnError: false);
+                    if (found is not null)
+                    {
+                        return found;
+                    }
+                }
+                catch (Exception ex) when (ex is BadImageFormatException or FileLoadException or FileNotFoundException or TypeLoadException or IOException)
+                {
+                    // Not a managed assembly, already loaded, or missing a dependency: keep searching.
+                }
+            }
+        }
+
+        return null;
     }
 
     private static bool ParametersMatch(MethodBase method, IReadOnlyList<string> expected)

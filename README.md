@@ -37,7 +37,7 @@ The original save path is reflection-based XML, which is slow without a JIT. The
 
 ### Faster loading and frame times
 
-Assets are prefetched and decompressed in the background while the title screen is up, decoded payloads are cached and reused, and the heaviest load steps are spread over the console's idle cores. Common content files can be recompressed offline to a faster format. On the frame side, the sprite batch and rendering runtime hot paths were tuned (cached descriptors and buffers, batched uploads, fewer per-draw allocations), with an optional built-in FPS counter and frame profiler for measuring the result.
+Assets are prefetched and decompressed in the background while the title screen is up, decoded payloads are cached and reused, and the heaviest load steps are spread over the console's idle cores. Common content files can be recompressed offline to LZ4 (off by default): it trades a roughly 20% larger content package for much faster decoding, cutting XNB decode time by about 18% and first load by about 8%, while reload and gameplay stay within noise. On the frame side, the sprite batch and rendering runtime hot paths were tuned (cached descriptors and buffers, batched uploads, fewer per-draw allocations), with an optional built-in FPS counter and frame profiler for measuring the result.
 
 ### Switch integration
 

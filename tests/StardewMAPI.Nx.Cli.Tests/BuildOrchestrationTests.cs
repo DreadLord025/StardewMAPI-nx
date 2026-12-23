@@ -1602,6 +1602,38 @@ public sealed class BuildOrchestrationTests
         return [.. args];
     }
 
+    [Fact]
+    public async Task Build_TranspilerFlags_ForwardedToPatchAndBake()
+    {
+        using (var h = CreateHarness(withMods: true))
+        {
+            var result = await CliRunner.RunAsync(BuildArgs(h, "--transpilers"));
+            Assert.Equal(0, result.ExitCode);
+            Assert.Contains("--transpilers", h.Scripts.Find("patch")!.Arguments);
+            Assert.Contains("--transpilers", h.Scripts.Find("bake")!.Arguments);
+            Assert.DoesNotContain("--no-transpilers", h.Scripts.Find("bake")!.Arguments);
+        }
+
+        using (var h = CreateHarness(withMods: true))
+        {
+            var result = await CliRunner.RunAsync(BuildArgs(h, "--no-transpilers"));
+            Assert.Equal(0, result.ExitCode);
+            Assert.Contains("--no-transpilers", h.Scripts.Find("patch")!.Arguments);
+            Assert.Contains("--no-transpilers", h.Scripts.Find("bake")!.Arguments);
+            Assert.DoesNotContain("--transpilers", h.Scripts.Find("patch")!.Arguments);
+        }
+
+        using (var h = CreateHarness(withMods: true))
+        {
+            var result = await CliRunner.RunAsync(BuildArgs(h));
+            Assert.Equal(0, result.ExitCode);
+            Assert.DoesNotContain("--transpilers", h.Scripts.Find("patch")!.Arguments);
+            Assert.DoesNotContain("--no-transpilers", h.Scripts.Find("patch")!.Arguments);
+            Assert.DoesNotContain("--transpilers", h.Scripts.Find("bake")!.Arguments);
+            Assert.DoesNotContain("--no-transpilers", h.Scripts.Find("bake")!.Arguments);
+        }
+    }
+
     private static JsonDocument ReadManifest(Harness h) =>
         JsonDocument.Parse(File.ReadAllText(Path.Combine(h.OutputDir, "build-manifest.json")));
 

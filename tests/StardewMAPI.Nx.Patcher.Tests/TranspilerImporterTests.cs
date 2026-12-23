@@ -273,6 +273,32 @@ public sealed class TranspilerImporterTests
     }
 
     [Test]
+    public void Resolver_ResolvesCompilerGeneratedNestedTypeWithAngleBrackets()
+    {
+        using var target = LoadTarget("AddBonus");
+        var resolver = target.Resolver;
+
+        // Roslyn closure/lambda cache types are named 'Outer/<>c' or 'Outer/<>c__DisplayClassN_M'; the
+        // angle brackets are part of the name, not generic arguments.
+        Assert.That(resolver.TryResolveType("FixtureModTranspiler.ChainFirstPatch/<>c", "FixtureModTranspiler", out TypeReference? closureType, out string error), Is.True, error);
+        Assert.That(closureType!.FullName, Is.EqualTo("FixtureModTranspiler.ChainFirstPatch/<>c"));
+
+        var newObj = new TranspilerOperand
+        {
+            Kind = "method",
+            Type = "FixtureModTranspiler.ChainFirstPatch/<>c",
+            Assembly = "FixtureModTranspiler",
+            Name = ".ctor",
+            ReturnType = "System.Void",
+            Parameters = [],
+            Module = "FixtureModTranspiler",
+        };
+        Assert.That(resolver.TryResolveMethod(newObj, out MethodReference? constructor, out error), Is.True, error);
+        Assert.That(constructor!.Name, Is.EqualTo(".ctor"));
+        Assert.That(constructor.DeclaringType.FullName, Is.EqualTo("FixtureModTranspiler.ChainFirstPatch/<>c"));
+    }
+
+    [Test]
     public void Resolver_ResolvesTypesMethodsFieldsAndGenerics()
     {
         using var target = LoadTarget("AddBonus");

@@ -38,6 +38,7 @@ public sealed class PatchApplier
             OutputDirectory = outputDirectory,
             ModAssemblies = options.ModAssemblyPaths.Select(p => Path.GetFullPath(p)).ToList(),
             TargetDirectories = options.TargetDirectories.Select(p => Path.GetFullPath(p)).ToList(),
+            TranspilersEnabled = options.EnableTranspilers,
         };
 
         using var run = new ApplyRun(options, outputDirectory, report);
@@ -1060,6 +1061,11 @@ public sealed class PatchApplier
             foreach (string modPath in _options.ModAssemblyPaths)
             {
                 AddDirectory(Path.GetDirectoryName(Path.GetFullPath(modPath)));
+            }
+
+            foreach (string probeDirectory in _options.TranspilerProbeDirectories)
+            {
+                AddDirectory(probeDirectory);
             }
 
             var job = new TranspilerJob

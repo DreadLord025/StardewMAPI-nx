@@ -24,6 +24,13 @@ public sealed class PatchApplyOptions
     public int TranspilerTimeoutSeconds { get; init; } = 30;
 
     /// <summary>
+    /// Extra directories probed by the transpiler host when it resolves mod dependencies of a
+    /// transpiler (for example the SMAPI build directory containing <c>StardewModdingAPI.dll</c>).
+    /// Target and mod assembly directories are always probed.
+    /// </summary>
+    public IReadOnlyList<string> TranspilerProbeDirectories { get; init; } = [];
+
+    /// <summary>
     /// Optional mods root used to map mod assemblies to manifest UniqueIDs (Harmony owner IDs) for
     /// <c>[HarmonyBefore]</c>/<c>[HarmonyAfter]</c> ordering. When omitted, manifests found next to the
     /// mod assemblies are used.
@@ -119,4 +126,13 @@ public sealed class PatchApplicationReport
     public int SkippedCount => Skipped.Count;
 
     public int UnsupportedCount => Unsupported.Count;
+
+    /// <summary>Whether the offline transpiler host was enabled for this run.</summary>
+    public bool TranspilersEnabled { get; set; }
+
+    public int TranspilerAppliedCount => Applied.Count(e => e.Patch.PatchKind == PatchKind.Transpiler);
+
+    public int TranspilerSkippedCount => Skipped.Count(e => e.Patch.PatchKind == PatchKind.Transpiler);
+
+    public int TranspilerUnsupportedCount => Unsupported.Count(e => e.Patch.PatchKind == PatchKind.Transpiler);
 }

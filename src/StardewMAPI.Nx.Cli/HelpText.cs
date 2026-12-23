@@ -41,6 +41,10 @@ internal static class HelpText
           --save-serialization <dll>   Explicit SaveSerialization.dll for --json-saves (disables generation)
           --smapi-dll <path>           No-JIT StardewModdingAPI.dll for stage_bake.sh (or --smapi-dir <dir>)
           --no-bake                    Skip stage_bake.sh even when mods are present
+          --transpilers                Forward --transpilers to stage_patch.sh/stage_bake.sh: run [HarmonyTranspiler] patches offline
+                                       in the TranspilerHost worker (requires the worker DLL and the .NET 8 runtime)
+          --no-transpilers             Forward --no-transpilers: keep transpiler patches unsupported (pre-M2 behavior).
+                                       Default: auto (enabled when the worker DLL and .NET 8 runtime are available)
           --lz4-xnb                    Opt-in: transcode XNB payloads LZX -> raw LZ4 at package/NSP time (faster asset decoding
                                        on the Switch, larger NSP; default off; forwarded to stage_package.sh/stage_nsp.sh)
           --lz4-xnb-categories <list>  With --lz4-xnb: comma-separated top-level Content folders to transcode (default: all)
@@ -409,6 +413,8 @@ internal static class HelpText
           --smapi-dll <path>            No-JIT StardewModdingAPI.dll for stage_bake.sh
           --smapi-dir <dir>             Directory with the no-JIT StardewModdingAPI.dll (default: repo external/Switch-Smapi build)
           --build-harmony               Forward --build-harmony to stage_bake.sh
+          --transpilers                 Forward --transpilers to stage_patch.sh/stage_bake.sh (offline [HarmonyTranspiler] execution)
+          --no-transpilers              Forward --no-transpilers to stage_patch.sh/stage_bake.sh (default: auto)
           --no-bake                     Skip stage_bake.sh and the AOT extra assemblies even when mods are present
           --full-aot-inputs             Bake: include all optional SMAPI dependencies in aot-inputs
           --minimal-aot-inputs          Bake: only the minimal runtime set in aot-inputs (default; mutually exclusive with --full-aot-inputs)
