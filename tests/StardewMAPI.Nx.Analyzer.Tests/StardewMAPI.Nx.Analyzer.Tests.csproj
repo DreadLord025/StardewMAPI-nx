@@ -34,6 +34,7 @@
     <ProjectReference Include="Fixtures\PngModFixture\PngModFixture.csproj" />
     <ProjectReference Include="Fixtures\EmitMetadataFixture\EmitMetadataFixture.csproj" />
     <ProjectReference Include="Fixtures\GenericApiFixture\GenericApiFixture.csproj" />
+    <ProjectReference Include="Fixtures\DynamicHarmonyFixture\DynamicHarmonyFixture.csproj" />
   </ItemGroup>
 
 </Project>

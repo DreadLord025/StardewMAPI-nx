@@ -190,7 +190,14 @@ public static class ModReportWriter
             {
                 builder.Append("    - `").Append(call.DeclaringType).Append('.').Append(call.MethodName)
                     .Append("` in `").Append(call.CallerType).Append('.').Append(call.CallerMethod)
-                    .Append("` at IL_").Append(call.IlOffset.ToString("X4", CultureInfo.InvariantCulture)).Append('\n');
+                    .Append("` at IL_").Append(call.IlOffset.ToString("X4", CultureInfo.InvariantCulture))
+                    .Append(call.Resolved ? (call.Supported ? " [resolved]" : " [resolved, partially unsupported]") : " [unresolved]");
+                if (!string.IsNullOrEmpty(call.Resolution))
+                {
+                    builder.Append(" - ").Append(call.Resolution);
+                }
+
+                builder.Append('\n');
             }
         }
 
@@ -287,7 +294,14 @@ public static class ModReportWriter
                 {
                     builder.Append("    dynamic ").Append(call.DeclaringType).Append('.').Append(call.MethodName)
                         .Append(" in ").Append(call.CallerType).Append('.').Append(call.CallerMethod)
-                        .Append(" at IL_").Append(call.IlOffset.ToString("X4", CultureInfo.InvariantCulture)).Append('\n');
+                        .Append(" at IL_").Append(call.IlOffset.ToString("X4", CultureInfo.InvariantCulture))
+                        .Append(call.Resolved ? (call.Supported ? " [resolved]" : " [resolved, partially unsupported]") : " [unresolved]");
+                    if (!string.IsNullOrEmpty(call.Resolution))
+                    {
+                        builder.Append(" - ").Append(call.Resolution);
+                    }
+
+                    builder.Append('\n');
                 }
 
                 if (mod.ApiProxyRequests.Count == 0)

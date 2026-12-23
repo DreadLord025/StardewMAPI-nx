@@ -29,7 +29,21 @@ public sealed class HarmonyDynamicCallInfo
     /// <summary>Best-effort hint about the target (nearest preceding ldstr/ldtoken).</summary>
     public string? TargetHint { get; set; }
 
+    /// <summary>True when the call was statically resolved into one or more plan entries.</summary>
+    public bool Resolved { get; set; }
+
+    /// <summary>True only when the call was resolved and every resolved entry is applicable offline (no transpiler,
+    /// static non-generic patch methods with supported return types).</summary>
     public bool Supported { get; set; }
+
+    /// <summary>Harmony owner ID when it is statically known (<c>new Harmony("id")</c>).</summary>
+    public string? OwnerId { get; set; }
+
+    /// <summary>Resolved target signature when the call was statically resolved.</summary>
+    public string? ResolvedTarget { get; set; }
+
+    /// <summary>Number of concrete patch entries produced by a resolved call.</summary>
+    public int ResolvedPatchCount { get; set; }
 
     public string Reason { get; set; } = "";
 }

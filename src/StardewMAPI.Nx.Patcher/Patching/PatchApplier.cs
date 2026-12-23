@@ -618,7 +618,7 @@ public sealed class PatchApplier
                         return false;
                     }
 
-                    nameCandidates = FindNormalMethods(type, requestedName);
+                    nameCandidates = FindNormalMethods(type, requestedName, info.TargetDeclaredOnly);
                     if (nameCandidates.Count == 0)
                     {
                         reason = $"target method '{type.FullName}::{requestedName}' was not found";
@@ -634,7 +634,7 @@ public sealed class PatchApplier
                         return false;
                     }
 
-                    nameCandidates = FindPropertyAccessors(type, info.TargetMethodName, getter: true);
+                    nameCandidates = FindPropertyAccessors(type, info.TargetMethodName, getter: true, info.TargetDeclaredOnly);
                     if (nameCandidates.Count == 0)
                     {
                         reason = $"target property getter '{type.FullName}::{info.TargetMethodName}' was not found";
@@ -650,7 +650,7 @@ public sealed class PatchApplier
                         return false;
                     }
 
-                    nameCandidates = FindPropertyAccessors(type, info.TargetMethodName, getter: false);
+                    nameCandidates = FindPropertyAccessors(type, info.TargetMethodName, getter: false, info.TargetDeclaredOnly);
                     if (nameCandidates.Count == 0)
                     {
                         reason = $"target property setter '{type.FullName}::{info.TargetMethodName}' was not found";
@@ -686,7 +686,7 @@ public sealed class PatchApplier
             }
 
             var filtered = nameCandidates;
-            if (info.TargetParameterTypes.Count > 0)
+            if (info.TargetParameterTypesSpecified || info.TargetParameterTypes.Count > 0)
             {
                 filtered = nameCandidates
                     .Where(m => ParametersMatch(m, info.TargetParameterTypes))
@@ -735,7 +735,7 @@ public sealed class PatchApplier
             return true;
         }
 
-        private static List<MethodDefinition> FindNormalMethods(TypeDefinition type, string name)
+        private static List<MethodDefinition> FindNormalMethods(TypeDefinition type, string name, bool declaredOnly = false)
         {
             var found = new List<MethodDefinition>();
             TypeDefinition? current = type;
@@ -750,7 +750,7 @@ public sealed class PatchApplier
                     }
                 }
 
-                if (found.Count > 0)
+                if (found.Count > 0 || declaredOnly)
                 {
                     break;
                 }
@@ -774,7 +774,7 @@ public sealed class PatchApplier
             return found;
         }
 
-        private static List<MethodDefinition> FindPropertyAccessors(TypeDefinition type, string propertyName, bool getter)
+        private static List<MethodDefinition> FindPropertyAccessors(TypeDefinition type, string propertyName, bool getter, bool declaredOnly = false)
         {
             var found = new List<MethodDefinition>();
             TypeDefinition? current = type;
@@ -795,7 +795,7 @@ public sealed class PatchApplier
                     }
                 }
 
-                if (found.Count > 0)
+                if (found.Count > 0 || declaredOnly)
                 {
                     break;
                 }

@@ -52,11 +52,13 @@ public sealed class HarmonyScanner
     private static readonly HashSet<string> DynamicApiNames = new(StringComparer.Ordinal)
     {
         "Patch",
+        "ReversePatch",
         "PatchAll",
         "PatchAllUncategorized",
         "PatchCategory",
         "Unpatch",
         "UnpatchAll",
+        "UnpatchSelf",
         "UnpatchCategory",
     };
 
@@ -121,6 +123,7 @@ public sealed class HarmonyScanner
             AssemblyName = assemblyName,
         };
         var scan = new AssemblyScanInternal { Result = result };
+        var evaluation = HarmonySiteEvaluator.Evaluate(assembly, assemblyPath);
 
         foreach (var type in module.Types)
         {
@@ -129,7 +132,26 @@ public sealed class HarmonyScanner
                 continue;
             }
 
-            ScanType(type, assembly, assemblyName, assemblyPath, scan);
+            ScanType(type, assembly, assemblyName, assemblyPath, scan, evaluation);
+        }
+
+        // Dynamic Harmony.Patch/ReversePatch/PatchProcessor sites resolved to concrete patch methods are added
+        // exactly like attribute patches (with discovery: "dynamic") so the plan builder and applier treat them
+        // identically.
+        foreach (var resolved in evaluation.ResolvedPatches
+                     .OrderBy(patch => patch.Info.SourceType, StringComparer.Ordinal)
+                     .ThenBy(patch => patch.Info.SourceMethod, StringComparer.Ordinal)
+                     .ThenBy(patch => patch.Info.PatchKind)
+                     .ThenBy(patch => patch.Info.TargetTypeName, StringComparer.Ordinal)
+                     .ThenBy(patch => patch.Info.TargetMethodName, StringComparer.Ordinal))
+        {
+            result.Patches.Add(resolved.Info);
+            scan.Patches.Add(new ScannedPatch
+            {
+                Info = resolved.Info,
+                Method = resolved.Method,
+                Assembly = assembly,
+            });
         }
 
         return scan;
@@ -140,7 +162,8 @@ public sealed class HarmonyScanner
         AssemblyDefinition assembly,
         string assemblyName,
         string? assemblyPath,
-        AssemblyScanInternal scan)
+        AssemblyScanInternal scan,
+        HarmonyScanEvaluation evaluation)
     {
         var result = scan.Result;
         var typeAttributes = type.CustomAttributes;
@@ -159,7 +182,7 @@ public sealed class HarmonyScanner
 
         foreach (var method in type.Methods)
         {
-            ScanDynamicCalls(type, method, assemblyName, assemblyPath, scan);
+            ScanDynamicCalls(type, method, assemblyName, assemblyPath, scan, evaluation);
 
             var (kinds, hasRoleAttribute) = GetPatchKinds(method, typeHasHarmonyAttribute);
             if (kinds.Count == 0)
@@ -214,7 +237,7 @@ public sealed class HarmonyScanner
 
         foreach (var nested in type.NestedTypes)
         {
-            ScanType(nested, assembly, assemblyName, assemblyPath, scan);
+            ScanType(nested, assembly, assemblyName, assemblyPath, scan, evaluation);
         }
     }
 
@@ -223,7 +246,8 @@ public sealed class HarmonyScanner
         MethodDefinition method,
         string assemblyName,
         string? assemblyPath,
-        AssemblyScanInternal scan)
+        AssemblyScanInternal scan,
+        HarmonyScanEvaluation evaluation)
     {
         if (!method.HasBody)
         {
@@ -246,27 +270,51 @@ public sealed class HarmonyScanner
                 _ => null,
             };
 
-            if (called is null ||
-                called.DeclaringType?.FullName != "HarmonyLib.Harmony" ||
-                !DynamicApiNames.Contains(called.Name))
+            if (called is null)
             {
                 continue;
             }
 
-            scan.Result.DynamicCalls.Add(new HarmonyDynamicCallInfo
+            string declaringType = called.DeclaringType?.FullName ?? "";
+            string api;
+            if (declaringType == "HarmonyLib.Harmony" && DynamicApiNames.Contains(called.Name))
+            {
+                api = called.Name;
+            }
+            else if (declaringType == "HarmonyLib.PatchProcessor" && called.Name == "Patch")
+            {
+                api = "PatchProcessor.Patch";
+            }
+            else
+            {
+                continue;
+            }
+
+            EvaluatedSite? evaluated = null;
+            if (evaluation.SitesByMethod.TryGetValue(method, out var byOffset))
+            {
+                byOffset.TryGetValue(instruction.Offset, out evaluated);
+            }
+
+            var info = new HarmonyDynamicCallInfo
             {
                 SourceAssembly = assemblyName,
                 SourceAssemblyPath = assemblyPath,
                 SourceType = type.FullName,
                 SourceMethod = method.Name,
-                Api = called.Name,
+                Api = api,
                 MethodSignature = called.FullName,
                 Offset = instruction.Offset,
                 Instruction = IlFormatting.FormatInstruction(instruction),
                 TargetHint = FindTargetHint(instructions, i),
-                Supported = false,
-                Reason = DescribeDynamicApi(called.Name),
-            });
+                Supported = evaluated?.Supported ?? false,
+                Resolved = evaluated?.Resolved ?? false,
+                OwnerId = evaluated?.OwnerId,
+                ResolvedTarget = evaluated?.Target,
+                ResolvedPatchCount = evaluated?.Patches.Count ?? 0,
+                Reason = evaluated?.Reason ?? DescribeDynamicApi(api),
+            };
+            scan.Result.DynamicCalls.Add(info);
         }
     }
 
@@ -305,7 +353,11 @@ public sealed class HarmonyScanner
     private static string DescribeDynamicApi(string api) => api switch
     {
         "Patch" =>
-            "dynamic Harmony.Patch calls are not applied offline by the prototype; convert them to [HarmonyPatch] attributes or handle manually",
+            "dynamic Harmony.Patch call could not be statically resolved to target/method constants; it is not applied offline",
+        "ReversePatch" =>
+            "Harmony.ReversePatch is not supported offline (no reverse-patch IL copy)",
+        "PatchProcessor.Patch" =>
+            "dynamic PatchProcessor.Patch call could not be statically resolved to target/method constants; it is not applied offline",
         "PatchAll" or "PatchAllUncategorized" or "PatchCategory" =>
             "Harmony.PatchAll is not executed in the no-JIT build; attribute patches in this assembly are collected by the scanner and can be applied offline",
         _ when api.StartsWith("Unpatch", StringComparison.Ordinal) =>
@@ -571,6 +623,7 @@ public sealed class HarmonyScanner
             TargetMethodName = spec.MethodName,
             TargetMethodType = FormatMethodType(spec.MethodType ?? 0),
             TargetParameterTypes = spec.ArgumentTypes is null ? [] : [.. spec.ArgumentTypes],
+            TargetParameterTypesSpecified = spec.ArgumentTypes is not null,
             OriginalInstructions = method.HasBody ? IlFormatting.DumpInstructions(method.Body) : [],
         };
 
@@ -649,7 +702,7 @@ public sealed class HarmonyScanner
         return (typePart, assemblyPart.Length == 0 ? null : assemblyPart);
     }
 
-    private static string? ReadCategory(IEnumerable<CustomAttribute> attributes)
+    internal static string? ReadCategory(IEnumerable<CustomAttribute> attributes)
     {
         foreach (var attribute in attributes)
         {
@@ -663,7 +716,7 @@ public sealed class HarmonyScanner
         return null;
     }
 
-    private static int? ReadPriority(IEnumerable<CustomAttribute> attributes)
+    internal static int? ReadPriority(IEnumerable<CustomAttribute> attributes)
     {
         int? result = null;
         foreach (var attribute in attributes)
@@ -695,7 +748,7 @@ public sealed class HarmonyScanner
     }
 
     /// <summary>Reads [HarmonyBefore]/[HarmonyAfter] owner IDs; returns null when no such attribute is present.</summary>
-    private static List<string>? ReadNameArray(IEnumerable<CustomAttribute> attributes, string attributeName)
+    internal static List<string>? ReadNameArray(IEnumerable<CustomAttribute> attributes, string attributeName)
     {
         List<string>? result = null;
         foreach (var attribute in attributes)

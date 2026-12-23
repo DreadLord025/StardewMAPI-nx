@@ -65,11 +65,18 @@ public class HarmonyMethod
     public HarmonyMethod(Type methodType)
     {
     }
+
+    public HarmonyMethod(Type methodType, string methodName, Type[]? argumentTypes = null)
+    {
+    }
 }
 
 public static class AccessTools
 {
     public static object? FieldRefAccess(string fieldName) => null;
+
+    public static MethodInfo? Method(Type type, string name, Type[]? parameters = null, Type[]? generics = null) =>
+        type.GetMethod(name, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance);
 }
 
 public class Harmony
