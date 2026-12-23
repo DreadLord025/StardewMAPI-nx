@@ -33,8 +33,15 @@ static void ov_clear(PrintConsole *con)
             con->renderer->drawChar(con, x, y, ' ');
 }
 
+static int ov_usable_width(PrintConsole *con)
+{
+    int w = con->consoleWidth - 2; /* keep a 1-column margin on both sides */
+    return w > 8 ? w : con->consoleWidth;
+}
+
 static void ov_line(PrintConsole *con, int x, int y, const char *text)
 {
+    int limit = ov_usable_width(con);
     if (text == NULL || y < 0 || y >= con->consoleHeight)
         return;
     while (*text != '\0')
@@ -43,12 +50,12 @@ static void ov_line(PrintConsole *con, int x, int y, const char *text)
         if (c == '\n')
         {
             y++;
-            x = 0;
+            x = 1;
             if (y >= con->consoleHeight)
                 return;
             continue;
         }
-        if (x >= con->consoleWidth)
+        if (x >= limit)
             break;
         if (x >= 0)
             con->renderer->drawChar(con, x, y, (int)c);
@@ -58,11 +65,53 @@ static void ov_line(PrintConsole *con, int x, int y, const char *text)
 
 static void ov_centered(PrintConsole *con, int y, const char *text)
 {
+    int limit = ov_usable_width(con);
     int len = (int)strlen(text);
-    int x = (con->consoleWidth - len) / 2;
-    if (x < 0)
-        x = 0;
+    int x = 1 + (limit - len) / 2;
+    if (x < 1)
+        x = 1;
     ov_line(con, x, y, text);
+}
+
+/* Centre text across up to max_lines rows, word-wrapping at the usable width. */
+static void ov_wrapped(PrintConsole *con, int y, int max_lines, const char *text)
+{
+    if (text == NULL || max_lines <= 0)
+        return;
+    int limit = ov_usable_width(con);
+    char line[128];
+    const char *p = text;
+    int lines = 0;
+    while (*p != '\0' && lines < max_lines)
+    {
+        while (*p == '\n' || *p == '\r')
+            p++;
+        if (*p == '\0')
+            break;
+        int n = 0;
+        int last_space = -1;
+        while (*p != '\0' && *p != '\n' && *p != '\r' && n < limit - 1 && n < (int)sizeof(line) - 1)
+        {
+            line[n] = *p;
+            if (*p == ' ')
+                last_space = n;
+            n++;
+            p++;
+        }
+        if (*p != '\0' && *p != '\n' && *p != '\r' && n >= limit - 1 && last_space > 0)
+        {
+            /* Backtrack to the last space so words are not split. */
+            p -= (n - last_space);
+            n = last_space;
+        }
+        while (n > 0 && line[n - 1] == ' ')
+            n--;
+        line[n] = '\0';
+        ov_centered(con, y + lines, line);
+        lines++;
+        while (*p == ' ')
+            p++;
+    }
 }
 
 static void ov_flush(PrintConsole *con)
@@ -119,37 +168,40 @@ void overlay_progress(const char *title, const char *status, unsigned percent, c
     if (percent > 100)
         percent = 100;
 
+    int limit = ov_usable_width(con);
     ov_clear(con);
     if (title != NULL)
         ov_centered(con, 2, title);
     if (status != NULL)
         ov_centered(con, 5, status);
 
-    /* ASCII progress bar across most of the 80-column console. */
+    /* ASCII progress bar with a percent label, kept inside the usable width. */
     char bar[96];
-    int width = con->consoleWidth - 12;
+    int width = limit - 8;
     if (width < 10)
         width = 10;
-    if (width > (int)sizeof(bar) - 16)
-        width = (int)sizeof(bar) - 16;
+    if (width > (int)sizeof(bar) - 6)
+        width = (int)sizeof(bar) - 6;
     int filled = (int)((percent * (unsigned)width) / 100u);
     int pos = 0;
     bar[pos++] = '[';
     for (int i = 0; i < width; i++)
         bar[pos++] = i < filled ? '#' : '-';
+    bar[pos++] = ']';
     bar[pos] = '\0';
-    int x = (con->consoleWidth - width - 2) / 2;
-    if (x < 0)
-        x = 0;
-    ov_line(con, x, 8, bar);
     char pct[16];
     snprintf(pct, sizeof(pct), "%3u%%", percent);
+    int total_len = width + 2 + 1 + 4;
+    int x = 1 + (limit - total_len) / 2;
+    if (x < 1)
+        x = 1;
+    ov_line(con, x, 8, bar);
     ov_line(con, x + width + 3, 8, pct);
 
     if (detail != NULL)
-        ov_centered(con, 11, detail);
+        ov_wrapped(con, 11, 2, detail);
     if (note != NULL)
-        ov_centered(con, 13, note);
+        ov_wrapped(con, 14, 3, note);
     ov_flush(con);
 }
 
@@ -167,23 +219,9 @@ void overlay_error(const char *title, const char *message, const char *hint)
     if (title != NULL)
         ov_centered(con, 6, title);
     if (message != NULL)
-    {
-        int y = 9;
-        const char *p = message;
-        char line[96];
-        while (*p != '\0' && y < 18)
-        {
-            int n = 0;
-            while (*p != '\0' && *p != '\n' && n < (int)sizeof(line) - 1)
-                line[n++] = *p++;
-            if (*p == '\n')
-                p++;
-            line[n] = '\0';
-            ov_centered(con, y++, line);
-        }
-    }
+        ov_wrapped(con, 9, 8, message);
     if (hint != NULL)
-        ov_centered(con, 21, hint);
+        ov_wrapped(con, 21, 2, hint);
     ov_flush(con);
 }
 

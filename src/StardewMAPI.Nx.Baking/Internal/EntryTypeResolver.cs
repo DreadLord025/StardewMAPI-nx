@@ -53,7 +53,7 @@ internal static class EntryTypeResolver
     /// whose entry type is already public, or which fail resolution for another reason, are left untouched and
     /// resolved as usual.
     /// </summary>
-    public static EntryTypeResolution PublicizeIfNeeded(string dllPath, string? explicitEntryType, string? smapiAssemblyPath, string modId, IReadOnlyList<string>? extraSearchDirs = null)
+    public static EntryTypeResolution PublicizeIfNeeded(string dllPath, string? explicitEntryType, string? smapiAssemblyPath, string modId, IReadOnlyList<string>? extraSearchDirs = null, IReadOnlyList<(string TypeName, string MethodName)>? publicPatchMethods = null)
     {
         string fullPath = Path.GetFullPath(dllPath);
         AssemblyDefinition assembly;
@@ -71,20 +71,69 @@ internal static class EntryTypeResolver
         {
             string assemblyName = assembly.Name.Name;
             TypeDefinition? found = FindEntryType(assembly, explicitEntryType, assemblyName, modId, fullPath, out EntryTypeResolution? failure);
-            if (failure is not null || found is null || IsEffectivelyPublic(found))
+            if (failure is not null || found is null)
                 return failure ?? Validate(found!, assemblyName, modId, fullPath);
 
             // Only a public parameterless constructor is required at runtime; Validate() reports other shapes.
             if (found.HasGenericParameters || ToCSharpFullName(found) is null || !HasPublicDefaultConstructor(found))
                 return Validate(found, assemblyName, modId, fullPath);
 
-            for (TypeDefinition? type = found; type is not null; type = type.DeclaringType)
+            bool changed = false;
+            if (!IsEffectivelyPublic(found))
             {
-                if (type.DeclaringType is null)
-                    type.Attributes = (type.Attributes & ~TypeAttributes.VisibilityMask) | TypeAttributes.Public;
-                else if (!type.IsNestedPublic)
-                    type.Attributes = (type.Attributes & ~TypeAttributes.VisibilityMask) | TypeAttributes.NestedPublic;
+                for (TypeDefinition? type = found; type is not null; type = type.DeclaringType)
+                {
+                    if (type.DeclaringType is null)
+                        type.Attributes = (type.Attributes & ~TypeAttributes.VisibilityMask) | TypeAttributes.Public;
+                    else if (!type.IsNestedPublic)
+                        type.Attributes = (type.Attributes & ~TypeAttributes.VisibilityMask) | TypeAttributes.NestedPublic;
+                }
+                changed = true;
             }
+
+            // Injected Harmony patch calls (e.g. SpaceCore's SaveGamePatcher.Before_GetSerializer
+            // called from the generated SaveSerializer) must also be public across assemblies.
+            if (publicPatchMethods is not null && publicPatchMethods.Count > 0)
+            {
+                foreach ((string typeName, string methodName) in publicPatchMethods)
+                {
+                    string normalized = NormalizeTypeName(typeName);
+                    foreach (TypeDefinition type in EnumerateTypes(assembly.MainModule))
+                    {
+                        if (!string.Equals(NormalizeTypeName(type.FullName), normalized, StringComparison.Ordinal))
+                            continue;
+                        for (TypeDefinition? outer = type; outer is not null; outer = outer.DeclaringType)
+                        {
+                            if (outer.DeclaringType is null)
+                            {
+                                if ((outer.Attributes & TypeAttributes.VisibilityMask) != TypeAttributes.Public)
+                                {
+                                    outer.Attributes = (outer.Attributes & ~TypeAttributes.VisibilityMask) | TypeAttributes.Public;
+                                    changed = true;
+                                }
+                            }
+                            else if (!outer.IsNestedPublic)
+                            {
+                                outer.Attributes = (outer.Attributes & ~TypeAttributes.VisibilityMask) | TypeAttributes.NestedPublic;
+                                changed = true;
+                            }
+                        }
+                        foreach (MethodDefinition method in type.Methods)
+                        {
+                            if (!string.Equals(method.Name, methodName, StringComparison.Ordinal))
+                                continue;
+                            if ((method.Attributes & MethodAttributes.MemberAccessMask) != MethodAttributes.Public)
+                            {
+                                method.Attributes = (method.Attributes & ~MethodAttributes.MemberAccessMask) | MethodAttributes.Public;
+                                changed = true;
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (!changed)
+                return Validate(found, assemblyName, modId, fullPath);
 
             try
             {
@@ -385,6 +434,8 @@ internal static class EntryTypeResolver
         parts.AddRange(typeNames);
         return string.Join(".", parts);
     }
+
+    private static string NormalizeTypeName(string name) => name.Trim().Replace('/', '.').Replace('+', '.');
 
     private static BakingDiagnostic Error(string code, string message, string modId) => new()
     {

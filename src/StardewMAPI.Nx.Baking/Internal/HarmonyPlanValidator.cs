@@ -1,4 +1,4 @@
-using System.Text;
+﻿using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 
@@ -59,6 +59,62 @@ internal static class HarmonyPlanValidator
         }
 
         return Validate(json, diagnostics);
+    }
+
+
+    /// <summary>
+    /// Collect patch methods that were actually applied (status "applied") from a patch plan,
+    /// grouped by mod id. Baking uses them to publicize non-public patch methods before AOT so
+    /// injected cross-assembly calls (for example SpaceCore's SaveGamePatcher before the JSON
+    /// SaveSerializer) do not fail with MethodAccessException at runtime.
+    /// </summary>
+    public static Dictionary<string, List<(string TypeName, string MethodName)>> CollectAppliedPatchMethods(string? path, List<BakingDiagnostic> diagnostics)
+    {
+        var result = new Dictionary<string, List<(string TypeName, string MethodName)>>(StringComparer.OrdinalIgnoreCase);
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+            return result;
+        try
+        {
+            using JsonDocument document = JsonDocument.Parse(File.ReadAllText(path), DocumentOptions);
+            if (document.RootElement.ValueKind != JsonValueKind.Array)
+                return result;
+            foreach (JsonElement entry in document.RootElement.EnumerateArray())
+            {
+                if (entry.ValueKind != JsonValueKind.Object)
+                    continue;
+                if (!TryGetPropertyIgnoreCase(entry, "status", out JsonElement status) || status.ValueKind != JsonValueKind.String ||
+                    !string.Equals(status.GetString(), "applied", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                if (!TryGetPropertyIgnoreCase(entry, "modId", out JsonElement modIdEl) || modIdEl.ValueKind != JsonValueKind.String)
+                    continue;
+                if (!TryGetPropertyIgnoreCase(entry, "patchMethod", out JsonElement methodEl) || methodEl.ValueKind != JsonValueKind.String)
+                    continue;
+                string? modId = modIdEl.GetString();
+                string? patchMethod = methodEl.GetString();
+                if (string.IsNullOrWhiteSpace(modId) || string.IsNullOrWhiteSpace(patchMethod))
+                    continue;
+                int sep = patchMethod.LastIndexOf(':');
+                if (sep <= 0 || sep + 1 >= patchMethod.Length)
+                    continue;
+                string typeName = patchMethod.Substring(0, sep).TrimEnd(':');
+                string methodName = patchMethod.Substring(sep + 1).Trim();
+                if (typeName.Length == 0 || methodName.Length == 0)
+                    continue;
+                if (!result.TryGetValue(modId, out List<(string TypeName, string MethodName)>? list))
+                    result[modId] = list = new List<(string, string)>();
+                list.Add((typeName, methodName));
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            diagnostics.Add(new BakingDiagnostic
+            {
+                Severity = BakingSeverity.Warning,
+                Code = "PATCH_PLAN_READ_FAILED",
+                Message = $"Could not read patch plan '{path}' for patch-method publicization: {ex.Message}",
+            });
+        }
+        return result;
     }
 
     public static HarmonyPlanValidationResult Validate(string json, List<BakingDiagnostic> diagnostics)
@@ -320,3 +376,4 @@ internal static class HarmonyPlanValidator
         Message = message,
     };
 }
+

@@ -94,7 +94,9 @@ public static class BakedModCatalogGenerator
 
         // 3. Validate each spec, resolve entry types with Cecil and hash the entry DLLs.
         string[] hostDirectories = AssignHostDirectories(specs, hostModsPath, diagnostics);
-        List<BakedResolvedMod> resolvedMods = ResolveMods(specs, hostDirectories, smapiPath, options.PublicizeEntryTypes, BuildEntrySearchDirs(specs, options, additionalReferences), diagnostics, cancellationToken);
+        Dictionary<string, List<(string TypeName, string MethodName)>> appliedPatchMethods =
+            HarmonyPlanValidator.CollectAppliedPatchMethods(options.PatchPlanPath, diagnostics);
+        List<BakedResolvedMod> resolvedMods = ResolveMods(specs, hostDirectories, smapiPath, options.PublicizeEntryTypes, BuildEntrySearchDirs(specs, options, additionalReferences), appliedPatchMethods, diagnostics, cancellationToken);
         if (HasErrors(diagnostics))
             return Failed(diagnostics);
 
@@ -242,6 +244,7 @@ public static class BakedModCatalogGenerator
         string? smapiAssemblyPath,
         bool publicizeEntryTypes,
         IReadOnlyList<string> entrySearchDirs,
+        Dictionary<string, List<(string TypeName, string MethodName)>> appliedPatchMethods,
         List<BakingDiagnostic> diagnostics,
         CancellationToken cancellationToken)
     {
@@ -390,8 +393,11 @@ public static class BakedModCatalogGenerator
                 continue;
             }
 
+            List<(string TypeName, string MethodName)>? modPatchMethods = null;
+            if (appliedPatchMethods.Count > 0 && uniqueId.Length > 0)
+                appliedPatchMethods.TryGetValue(uniqueId, out modPatchMethods);
             EntryTypeResolution entryResolution = publicizeEntryTypes
-                ? EntryTypeResolver.PublicizeIfNeeded(fullEntryDllPath, explicitEntryType, smapiAssemblyPath, modId ?? uniqueId, entrySearchDirs)
+                ? EntryTypeResolver.PublicizeIfNeeded(fullEntryDllPath, explicitEntryType, smapiAssemblyPath, modId ?? uniqueId, entrySearchDirs, modPatchMethods)
                 : EntryTypeResolver.Resolve(fullEntryDllPath, explicitEntryType, smapiAssemblyPath, modId ?? uniqueId, entrySearchDirs);
             if (!entryResolution.Success)
             {

@@ -271,20 +271,25 @@ void sd_names_install(void)
     if (g_installed)
         return;
 
-    int dev = FindDevice("sdmc");
-    if (dev < 0)
-        dev = FindDevice("sdmc:");
-    if (dev < 0 || dev >= STD_MAX)
+    int dev = -1;
+    const devoptab_t *cur = NULL;
+    /* Do not rely on FindDevice(): on hardware it resolved to the wrong (romfs)
+     * entry; scan the newlib device table directly for the sdmc devoptab. */
+    for (int i = 0; i < STD_MAX; i++)
     {
-        io_debugf("stardewmapi-nx: sd name translation unavailable (sdmc devoptab not found, dev=%d)", dev);
-        return;
+        const devoptab_t *t = devoptab_list[i];
+        if (t == NULL || t->name == NULL)
+            continue;
+        if (strcmp(t->name, "sdmc") == 0 || strcmp(t->name, "sdmc:") == 0)
+        {
+            dev = i;
+            cur = t;
+            break;
+        }
     }
-
-    const devoptab_t *cur = devoptab_list[dev];
-    if (cur == NULL || cur->name == NULL ||
-        (strcmp(cur->name, "sdmc") != 0 && strcmp(cur->name, "sdmc:") != 0))
+    if (dev < 0 || cur == NULL)
     {
-        io_debugf("stardewmapi-nx: sd name translation unavailable (unexpected devoptab %s)", cur && cur->name ? cur->name : "(null)");
+        io_debugf("stardewmapi-nx: sd name translation unavailable (sdmc devoptab not found in devoptab_list)");
         return;
     }
 
