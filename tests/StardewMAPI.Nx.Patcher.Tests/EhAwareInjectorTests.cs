@@ -164,11 +164,13 @@ public sealed class EhAwareInjectorTests
             Assert.That(Invoke("FilterTarget", 0), Is.EqualTo(-8));
             Assert.That(Invoke("FilterTarget", 3), Is.EqualTo(4));
 
-            // bool prefix + postfix + void (swallowing) finalizer on one try/finally target.
+            // bool prefix + postfix + void finalizer on one try/finally target. A plain void finalizer
+            // runs cleanup but does not swallow the original exception (Harmony semantics).
             var comboFinalizerType = modAssembly.GetType("FixtureEhMod.ComboFinalizer", throwOnError: true)!;
             Assert.That(Invoke("ComboTarget", 5), Is.EqualTo(11)); // 10 + 1
             Assert.That(Invoke("ComboTarget", 100), Is.EqualTo(8)); // prefix skip: 7 + postfix 1 (inside the wrapper try)
-            Assert.That(Invoke("ComboTarget", -1), Is.EqualTo(0)); // original throws -> void finalizer swallows -> default result
+            var unswallowed = Assert.Throws<TargetInvocationException>(() => Invoke("ComboTarget", -1));
+            Assert.That(unswallowed!.InnerException, Is.InstanceOf<InvalidOperationException>());
             Assert.That(comboFinalizerType.GetProperty("FinalizerCalls")!.GetValue(null), Is.EqualTo(3));
         }
         finally

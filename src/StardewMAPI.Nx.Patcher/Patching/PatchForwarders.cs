@@ -89,6 +89,114 @@ internal static class PatchForwarders
         return forwarder;
     }
 
+    /// <summary>Redirect direct IL calls in a patched target assembly to non-public members of mod
+    /// assemblies through public forwarders. Patch-method calls are already routed by
+    /// <see cref="GetCallTarget"/>; this also covers calls emitted by previous transpilers (which may
+    /// reference private/internal helper methods of the mod assembly) and any other cross-assembly
+    /// references introduced by injection.</summary>
+    public static void RedirectNonPublicModCalls(ModuleDefinition targetModule, IReadOnlyList<AssemblyDefinition> modAssemblies)
+    {
+        if (modAssemblies.Count == 0)
+            return;
+
+        var byName = new Dictionary<string, AssemblyDefinition>(StringComparer.OrdinalIgnoreCase);
+        foreach (AssemblyDefinition assembly in modAssemblies)
+        {
+            string name = assembly.Name.Name;
+            if (!byName.ContainsKey(name))
+                byName[name] = assembly;
+        }
+
+        foreach (TypeDefinition type in EnumerateTypes(targetModule.Types))
+        {
+            foreach (MethodDefinition method in type.Methods)
+            {
+                if (!method.HasBody)
+                    continue;
+
+                foreach (Instruction instruction in method.Body.Instructions)
+                {
+                    if (instruction.OpCode.Code is not (Code.Call or Code.Callvirt or Code.Ldftn))
+                        continue;
+
+                    MethodReference? reference = instruction.Operand as MethodReference;
+                    if (reference is null)
+                        continue;
+
+                    string? assemblyName = GetScopeAssemblyName(reference.DeclaringType);
+                    if (assemblyName is null || !byName.TryGetValue(assemblyName, out AssemblyDefinition? modAssembly))
+                        continue;
+
+                    MethodDefinition? definition = FindMethodDefinition(modAssembly, reference);
+                    if (definition is null || definition.IsConstructor || definition.HasGenericParameters)
+                        continue;
+                    if (definition.IsPublic && IsEffectivelyPublic(definition.DeclaringType))
+                        continue;
+
+                    MethodDefinition forwarder = EnsureForwarder(definition);
+                    instruction.Operand = targetModule.ImportReference(forwarder);
+                }
+            }
+        }
+    }
+
+    private static string? GetScopeAssemblyName(TypeReference? type)
+    {
+        while (type is not null)
+        {
+            if (type.Scope is AssemblyNameReference assemblyName)
+                return assemblyName.Name;
+            if (type.Scope is ModuleDefinition module)
+                return module.Assembly?.Name.Name;
+            if (type is not TypeSpecification specification)
+                break;
+            type = specification.ElementType;
+        }
+
+        return null;
+    }
+
+    private static MethodDefinition? FindMethodDefinition(AssemblyDefinition assembly, MethodReference reference)
+    {
+        string declaringFullName = reference.DeclaringType.FullName.Replace('+', '/');
+        TypeDefinition? type = EnumerateTypes(assembly.MainModule.Types)
+            .FirstOrDefault(t => string.Equals(t.FullName.Replace('+', '/'), declaringFullName, StringComparison.Ordinal));
+        if (type is null)
+            return null;
+
+        foreach (MethodDefinition candidate in type.Methods)
+        {
+            if (!string.Equals(candidate.Name, reference.Name, StringComparison.Ordinal))
+                continue;
+            if (candidate.Parameters.Count != reference.Parameters.Count)
+                continue;
+            bool match = true;
+            for (int i = 0; i < candidate.Parameters.Count; i++)
+            {
+                if (!string.Equals(candidate.Parameters[i].ParameterType.FullName, reference.Parameters[i].ParameterType.FullName, StringComparison.Ordinal))
+                {
+                    match = false;
+                    break;
+                }
+            }
+
+            if (match)
+                return candidate;
+        }
+
+        return null;
+    }
+
+    private static IEnumerable<TypeDefinition> EnumerateTypes(IEnumerable<TypeDefinition> types)
+    {
+        foreach (TypeDefinition type in types)
+        {
+            yield return type;
+            foreach (TypeDefinition nested in EnumerateTypes(type.NestedTypes))
+                yield return nested;
+        }
+    }
+
     private static bool IsEffectivelyPublic(TypeDefinition type)
     {
         TypeDefinition? current = type;

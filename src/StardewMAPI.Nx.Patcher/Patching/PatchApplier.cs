@@ -1185,6 +1185,12 @@ public sealed class PatchApplier
 
         private void WriteOutputs()
         {
+            foreach (var context in _targetContexts.Values)
+            {
+                if (context.Dirty && context.Module is not null)
+                    PatchForwarders.RedirectNonPublicModCalls(context.Module, _modAssemblies);
+            }
+
             WriteModForwarders();
 
             foreach (var context in _targetContexts.Values.OrderBy(c => c.SourcePath, StringComparer.OrdinalIgnoreCase))

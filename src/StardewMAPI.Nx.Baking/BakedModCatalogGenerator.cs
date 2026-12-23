@@ -93,7 +93,7 @@ public static class BakedModCatalogGenerator
         cancellationToken.ThrowIfCancellationRequested();
 
         // 3. Validate each spec, resolve entry types with Cecil and hash the entry DLLs.
-        string[] hostDirectories = AssignHostDirectories(specs, hostModsPath, diagnostics);
+        string[] hostDirectories = AssignHostDirectories(specs, hostModsPath, options.ModRoots, diagnostics);
         List<BakedResolvedMod> resolvedMods = ResolveMods(specs, hostDirectories, smapiPath, options.PublicizeEntryTypes, BuildEntrySearchDirs(specs, options, additionalReferences), new Dictionary<string, List<(string TypeName, string MethodName)>>(), diagnostics, cancellationToken);
         if (HasErrors(diagnostics))
             return Failed(diagnostics);
@@ -234,6 +234,48 @@ public static class BakedModCatalogGenerator
         }
 
         return dirs;
+    }
+
+    private static string GetRelativeModPath(string? modDirectory, IReadOnlyList<string> modRoots)
+    {
+        if (string.IsNullOrWhiteSpace(modDirectory) || modRoots.Count == 0)
+            return string.Empty;
+        string full;
+        try
+        {
+            full = Path.GetFullPath(modDirectory).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return string.Empty;
+        }
+
+        StringComparison comparison = Path.DirectorySeparatorChar == '\\' ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        string? best = null;
+        foreach (string root in modRoots)
+        {
+            if (string.IsNullOrWhiteSpace(root))
+                continue;
+            string rootFull;
+            try
+            {
+                rootFull = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+            {
+                continue;
+            }
+
+            if (!full.StartsWith(rootFull + Path.DirectorySeparatorChar, comparison))
+                continue;
+            string candidate = full.Substring(rootFull.Length + 1).Replace('\\', '/').Trim('/');
+            if (candidate.Length == 0)
+                continue;
+            if (best is null || candidate.Length < best.Length)
+                best = candidate;
+        }
+
+        return best ?? string.Empty;
     }
 
     private static List<BakedResolvedMod> ResolveMods(
@@ -434,7 +476,7 @@ public static class BakedModCatalogGenerator
         return resolved;
     }
 
-    private static string[] AssignHostDirectories(IReadOnlyList<BakedModSpec> specs, string hostModsPath, List<BakingDiagnostic> diagnostics)
+    private static string[] AssignHostDirectories(IReadOnlyList<BakedModSpec> specs, string hostModsPath, IReadOnlyList<string> modRoots, List<BakingDiagnostic> diagnostics)
     {
         var initial = new string[specs.Count];
         for (int i = 0; i < specs.Count; i++)
@@ -451,6 +493,16 @@ public static class BakedModCatalogGenerator
                 }
 
                 initial[i] = explicitPath;
+                continue;
+            }
+
+            // The launcher mirrors the romfs Mods tree verbatim to the SD card, so a mod nested under
+            // grouping folders lives at <hostModsPath>/<relative path from mod root>, not at its leaf
+            // name. Keep the relative path so DirectoryPath resolves to the real SD folder.
+            string relativePath = GetRelativeModPath(spec.Directory, modRoots);
+            if (relativePath.Length > 0)
+            {
+                initial[i] = hostModsPath + "/" + relativePath;
                 continue;
             }
 

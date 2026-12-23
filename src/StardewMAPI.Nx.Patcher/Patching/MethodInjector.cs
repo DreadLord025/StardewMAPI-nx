@@ -1081,12 +1081,10 @@ internal static class MethodInjector
                 {
                     body.Instructions.Add(Instruction.Create(OpCodes.Stloc, context.ExceptionLocal!));
                 }
-                else if (!plan.FinalizerHasByRefException)
-                {
-                    // void finalizer without ref __exception swallows any exception.
-                    body.Instructions.Add(Instruction.Create(OpCodes.Ldnull));
-                    body.Instructions.Add(Instruction.Create(OpCodes.Stloc, context.ExceptionLocal!));
-                }
+                // A void finalizer without ref __exception runs cleanup and leaves the original
+                // exception in place (Harmony semantics); only returning null from an
+                // Exception-returning finalizer or setting ref __exception = null/other swallows or
+                // replaces it.
             }
 
             var returnLabel = isVoid
