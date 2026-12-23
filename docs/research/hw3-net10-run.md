@@ -58,3 +58,5 @@ LZ4 block with a new bounded single-pass `Lz4BlockDecoder` (also used by `XnbPre
 `Lz4DecoderStream`; compat DLL rebuilt (`11675ff2…`, 785,920 B). CLI `--lz4-xnb` /
 `--lz4-xnb-categories` and a GUI checkbox were added (default off). Test NSP `StardewMAPI-nx-1.00-lz4.nsp`
 (855,385,304 B, sha256 `9e1ccb4b…`) is on the SD next to the working `1.00` build for validation.
+**Verified on hardware 2026-12-23**: the fixed build boots, loads and saves normally with stable
+60 fps; measurements and trade-off are in `docs/research/lz4-xnb-transcode.md`.

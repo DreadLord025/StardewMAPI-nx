@@ -270,3 +270,49 @@ New-Item -ItemType Junction -Path external\Switch-Smapi -Target <main>\external\
 dotnet build StardewMAPI-nx.sln -c Release
 dotnet test  StardewMAPI-nx.sln -c Release --no-build   # 15 projects, all green (see logs/dotnet-test2.log)
 ```
+
+## 10. Full pipeline build of the 137-mod pack (2026-12-23, main after P0/M1/M4/transpiler-stage wiring)
+
+Built `StardewMAPI-nx-1.00-bigpack.nsp` with the current pipeline (all 137 mods: 68 code +
+69 content packs), `--json-saves --save-timing --switch-osk --fps-profile`, glyph overlay,
+Full AOT inputs, `--extra-library-trim --llvm --aot-dedup`:
+
+| Stage | Result |
+|---|---|
+| prepare | 137 manifests, 72 mod DLLs, 3,561 content files; 613 MB pack |
+| patch | Applied 758, Skipped 39, Unsupported 126, Dynamic calls 474; 2 target assemblies patched; NativeStubs scan over patched game + 72 mod DLLs (313 DLLs) generates stubs incl. `psapi!EmptyWorkingSet` for StardewStabilizer |
+| bake | 137 mods, 105 API proxies (219 requests), `BakedMods.dll` 1,728,000 B (`5bf3d2d2…`), aot-inputs 84 files / 19,084,648 B, 0 errors |
+| AOT | 172 trimmed DLLs; 171 LLVM modules (+ `aot-instances` dedup) and 2 standard-backend fallbacks (`0Harmony`, `BetterCrafting` LLVM ERROR); 268,459/269,395 methods, `.text` 102,530,884 B (main 26,119,504 + LLVM 76,411,380); ILLink 35.3 s (722 warnings); AOT 1,806,970 ms |
+| link | NRO 214,990,908 B (`704e8ab7…`); ELF `.text` 114,865,168 B; CALL26 colocated: 293,695 entries, max displacement 19,486,240 B (~18.6 MiB), 0 veneers, headroom 114,731,488 B (~109 MiB) ok |
+| NSP | `StardewMAPI-nx-1.00-bigpack.nsp` 1,378,885,336 B (`24bd9091…`), Content 3,561 f / 607,470,439 B, RomFS 19,722 f / 1,301,120,959 B (mod data 15,967 f / 627,254,495 B), validation passed (2,094 s incl. hacbrewpack 874 s) |
+
+Pipeline fixes discovered while building the pack to completion:
+
+- **patcher short-branch overflow** (`0190906`): postfix injection before `ret` shifted a
+  short branch past `sbyte` range in `Farmer::ShowSitting` (124→129 B); Cecil wrote a
+  wrapped displacement, producing a null-operand branch that crashed ILLink
+  (`UnreachableBlocksOptimizer` NRE). `MethodInjector.Emit` now widens all short branches
+  after injection (`Br_S`→`Br`, …, `Leave_S`→`Leave`); test `ShortBranchWideningTests`.
+- **LLVM per-module fallback** (`a71f2a8`): `BetterCrafting` LLVM IR had blocks without
+  terminators (`%NOTINITED_BB4`) in 4 try/catch prefix/postfix methods → `opt` abort;
+  the module is retried with the standard Mono AOT backend (see
+  `docs/research/mono-llvm-aot.md` §11).
+- **assembly-name alias** (`bd80559`): mod `StardewHighPriority.dll` has assembly identity
+  `StardewPriority`; `stage_aot.sh` now extracts assembly simple names and exposes
+  aliases in `aot/aliases` (`--path` for mono-aot-cross) and `romfs/`.
+- **0Harmony facade API surface** (submodule `4700d98`): added `CodeInstruction`,
+  `CodeInstructionExtensions`, `CodeMatch`, `CodeMatcher`, `Transpilers`,
+  `GeneralExtensions`, `AccessTools.FieldRef`/`FieldRefAccess` so transpiler-referencing
+  mods resolve IL tokens under AOT.
+- **NativeStubs over mod DLLs** (`ec7c44e`, `f20af20`): the scan set is the patched game
+  managed set plus all mod DLLs (with `*.deps.json` copied so .NET runtime assemblies stay
+  skipped); without it `StardewStabilizer`'s `psapi!EmptyWorkingSet` was undefined at link.
+- **transpiler pipeline** (`df903b2`, merge of `work/transpiler-pipeline`): offline
+  transpiler host auto-enabled with `--probe-dir <smapi>` and `--transpilers`; 73
+  transpilers apply across 18 mods on the pack; `stage_bake` reuses the stage_patch plan
+  instead of re-applying patches twice. This build predates that merge (applied 758, no
+  transpilers); the next rebuild should apply 831 patches (73 transpilers).
+
+The built NSP is on the SD card (`switch/StardewMAPI-nx/StardewMAPI-nx-1.00-bigpack.nsp`)
+for hardware testing; runtime behaviour of the full pack (many mods are still Red/partially
+supported by the analyzer) is untested.

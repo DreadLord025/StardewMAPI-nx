@@ -358,3 +358,34 @@ docker run --rm ... /bin/bash /repo/scripts/stage_link.sh --workdir /workdir --v
 docker run --rm ... /bin/bash /repo/scripts/stage_nsp.sh --workdir /workdir --out-dir /nsp-out --version 1.00-cp \
   --keys /keys/prod.keys --user-content /nsp-input/user-content-0
 ```
+
+## Hardware verification (Switch V2, 2026-12-23)
+
+NSP `StardewMAPI-nx-1.00-cp.nsp` (709,199,064 B, sha256 `5fe36731…`) was installed and
+run on hardware: logs `build-final/hw-logs5/launcher/launcher-20261223-125031.log` and
+`build-final/hw-logs5/smapi/SMAPI-latest.txt`. User created a new save (the large vanilla
+farm was intentionally not loaded with CP), played for several in-game days, saved,
+returned to title and loaded; no crash, stable 60 fps (`fps-profile` avg ≈16.65 ms).
+
+SMAPI log evidence:
+
+- `Using baked mod catalog (2 entries).`
+- `Content Patcher 2.9.0 by Pathoschild` loaded; `Ilucie's Legendary Fish Family 2.0.1`
+  loaded as a content pack (`for Content Patcher`); `Found mod-provided API
+  (ContentPatcher.Framework.ContentPatcherAPI).`
+- CP edited `Data/Objects`, `Data/Locations`, `Data/Fish`, `Data/SpecialOrders` (logged
+  when the game requests them; `FishPondData`/`AquariumFish` remain lazy). Asset
+  invalidation/propagation lines (`Invalidated 1 asset names (Data/Objects)`, etc.)
+  confirm the `AssetRequested` → CP → `EditData` pipeline runs under AOT.
+- `SaveGame.Save() completed without exceptions.`; `Context: loaded save 'fpf_457699834',
+  starting spring 1 Y1, locale set to ru-RU`; no JIT/ExecutionEngine/CP exceptions in the
+  launcher log.
+- After `Disconnected: ClosedGame` there is `SMAPI: exception during shutdown:
+  NullReferenceException` — this is pre-existing and identical in the LZ4 build without
+  CP (`launcher-20261223-124247.log`); the process then exits cleanly (`managed Main
+  returned`, `Terminating application`). It happens only after the game window has
+  already closed.
+
+What remains untested on hardware: the remaining CP content (fish pond / aquarium data
+edits when those UIs are first opened), a large saved farm with CP, and scaling to a
+full ContentPatcher pack set (56 CP packs in the 137-mod pack).
