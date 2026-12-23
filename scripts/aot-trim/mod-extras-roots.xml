@@ -73,4 +73,12 @@
   <!-- Mod-content .tmx loading uses xTile's XmlSerializer (TMXFormat.Load -> TMXData/TMXLayer),
        which ILLink removes when TMXTile is only reachability-trimmed as a library. Keep all. -->
   <assembly fullname="TMXTile" preserve="all" />
+  <!-- no-JIT 0Harmony facade bridge: SMAPI's HarmonyRuntimeIntegration configures the diagnostic sink
+       and HasAnyPatches via reflection on these types; trimming the setters silently swallows every
+       "runtime Harmony patch was not applied" diagnostic. -->
+  <assembly fullname="0Harmony">
+    <type fullname="HarmonyLib.HarmonyRuntimeBridge" preserve="all" />
+    <type fullname="HarmonyLib.HarmonyRuntimePatchOutcome" preserve="all" />
+    <type fullname="HarmonyLib.Harmony" preserve="all" />
+  </assembly>
 </linker>
