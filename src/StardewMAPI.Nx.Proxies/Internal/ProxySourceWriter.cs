@@ -30,6 +30,10 @@ internal static class ProxySourceWriter
         builder.Append("// The scanned requests and the proxy plan are recorded in ").Append(ProxyFiles.ReportFileName).Append(" next to this file.\n");
         builder.Append("#nullable enable\n");
         builder.Append('\n');
+        foreach (ApiAssemblyAliasPlan assemblyAlias in plan.AssemblyAliases)
+            builder.Append("extern alias ").Append(assemblyAlias.Alias).Append(";\n");
+        if (plan.AssemblyAliases.Count > 0)
+            builder.Append('\n');
         builder.Append("namespace ").Append(ns).Append(";\n");
         builder.Append('\n');
 
@@ -234,6 +238,73 @@ internal static class ProxySourceWriter
 
                     return allExact ? 2 : 1;
                 }
+
+                /// <summary>Adapt a provider value to the consumer's interface copy, or return <c>null</c> with a diagnostic.</summary>
+                // ponytail: adapters are created per call (no per-result cache) and only return/out/ref values are
+                // adapted; consumer-to-provider interface arguments are forwarded as-is until a pack needs them adapted.
+                internal static T? ConvertInterface<T>(object? value, string sourceModId, string targetModId, string interfaceName, string memberName)
+                    where T : class
+                {
+                    if (value is null)
+                        return null;
+                    if (value is T direct)
+                        return direct;
+                    if (global::StardewModdingAPI.Hosting.BakedApiProxyRegistry.TryCreate<T>(value, sourceModId, targetModId, out T? wrapped) && wrapped is not null)
+                        return wrapped;
+
+                    GeneratedApiProxyDiagnostics.Report($"Generated API proxy for '{interfaceName}': member '{memberName}' returned an instance of '{value.GetType().FullName}' which doesn't implement '{typeof(T).FullName}' and no adapter proxy is registered for that interface; returning null.");
+                    return null;
+                }
+
+                /// <summary>Adapt each element of an array or enumerable to the consumer's interface copy.</summary>
+                internal static T[]? ConvertArray<T>(object? value, string sourceModId, string targetModId, string interfaceName, string memberName)
+                    where T : class
+                {
+                    if (value is null)
+                        return null;
+                    if (value is T[] direct)
+                        return direct;
+                    if (value is global::System.Collections.IEnumerable enumerable)
+                    {
+                        var list = new global::System.Collections.Generic.List<T>();
+                        foreach (object? item in enumerable)
+                        {
+                            T? converted = ConvertInterface<T>(item, sourceModId, targetModId, interfaceName, memberName);
+                            if (converted is not null)
+                                list.Add(converted!);
+                        }
+
+                        return list.ToArray();
+                    }
+
+                    T? single = ConvertInterface<T>(value, sourceModId, targetModId, interfaceName, memberName);
+                    return single is null ? null : new T[] { single! };
+                }
+
+                /// <summary>Adapt each element of an enumerable to the consumer's interface copy as a list.</summary>
+                internal static global::System.Collections.Generic.List<T>? ConvertList<T>(object? value, string sourceModId, string targetModId, string interfaceName, string memberName)
+                    where T : class
+                {
+                    if (value is null)
+                        return null;
+                    var list = new global::System.Collections.Generic.List<T>();
+                    if (value is global::System.Collections.IEnumerable enumerable)
+                    {
+                        foreach (object? item in enumerable)
+                        {
+                            T? converted = ConvertInterface<T>(item, sourceModId, targetModId, interfaceName, memberName);
+                            if (converted is not null)
+                                list.Add(converted!);
+                        }
+
+                        return list;
+                    }
+
+                    T? single = ConvertInterface<T>(value, sourceModId, targetModId, interfaceName, memberName);
+                    if (single is not null)
+                        list.Add(single!);
+                    return list;
+                }
             }
             """).Append('\n');
     }
@@ -359,13 +430,16 @@ internal static class ProxySourceWriter
         if (member.ReturnType == "void")
         {
             AppendInvoke(builder, "        ", runtime, member.Name, arguments, hasCopyBack, genericTypes, interfaceNameLiteral, resultVariable: null);
-            AppendCopyBack(builder, "        ", member.Parameters, hasCopyBack);
+            AppendCopyBack(builder, "        ", runtime, member.Parameters, hasCopyBack, interfaceNameLiteral, member.Name);
         }
         else
         {
             AppendInvoke(builder, "        ", runtime, member.Name, arguments, hasCopyBack, genericTypes, interfaceNameLiteral, resultVariable: "__proxyResult");
-            AppendCopyBack(builder, "        ", member.Parameters, hasCopyBack);
-            builder.Append("        return __proxyResult is null ? default(").Append(member.ReturnType).Append(") : (").Append(member.ReturnType).Append(")__proxyResult;\n");
+            AppendCopyBack(builder, "        ", runtime, member.Parameters, hasCopyBack, interfaceNameLiteral, member.Name);
+            if (member.Conversion != ApiValueConversion.None && member.AdapterType is not null)
+                builder.Append("        return ").Append(BuildConversionExpression(runtime, "__proxyResult", member.Conversion, member.AdapterType, interfaceNameLiteral, member.Name)).Append(";\n");
+            else
+                builder.Append("        return __proxyResult is null ? default(").Append(member.ReturnType).Append(") : (").Append(member.ReturnType).Append(")__proxyResult;\n");
         }
 
         builder.Append("    }\n");
@@ -395,7 +469,10 @@ internal static class ProxySourceWriter
                 arguments.Add((CSharpTypeRenderer.EscapeIdentifier(parameter.Name, "arg"), parameter.Type));
 
             AppendInvoke(builder, "            ", runtime, "get_" + rawName, arguments, hasCopyBack: false, genericTypeNames: null, interfaceNameLiteral, resultVariable: "__proxyResult");
-            builder.Append("            return __proxyResult is null ? default(").Append(returnType).Append(") : (").Append(returnType).Append(")__proxyResult;\n");
+            if (member.Conversion != ApiValueConversion.None && member.AdapterType is not null)
+                builder.Append("            return ").Append(BuildConversionExpression(runtime, "__proxyResult", member.Conversion, member.AdapterType, interfaceNameLiteral, rawName)).Append(";\n");
+            else
+                builder.Append("            return __proxyResult is null ? default(").Append(returnType).Append(") : (").Append(returnType).Append(")__proxyResult;\n");
             builder.Append("        }\n");
         }
 
@@ -491,7 +568,20 @@ internal static class ProxySourceWriter
             .Append(interfaceNameLiteral).Append(");\n");
     }
 
-    private static void AppendCopyBack(StringBuilder builder, string indent, IReadOnlyList<ApiParameterPlan> parameters, bool hasCopyBack)
+    private static string BuildConversionExpression(string runtime, string valueExpression, ApiValueConversion conversion, string adapterType, string interfaceNameLiteral, string memberName)
+    {
+        string method = conversion switch
+        {
+            ApiValueConversion.Interface => "ConvertInterface",
+            ApiValueConversion.Array => "ConvertArray",
+            ApiValueConversion.List => "ConvertList",
+            _ => "ConvertInterface",
+        };
+        return runtime + "." + method + "<" + adapterType + ">(" + valueExpression + ", this._sourceModId, this._targetModId, "
+            + interfaceNameLiteral + ", " + CSharpTypeRenderer.Quote(memberName) + ")";
+    }
+
+    private static void AppendCopyBack(StringBuilder builder, string indent, string runtime, IReadOnlyList<ApiParameterPlan> parameters, bool hasCopyBack, string interfaceNameLiteral, string memberName)
     {
         if (!hasCopyBack)
             return;
@@ -503,6 +593,12 @@ internal static class ProxySourceWriter
                 continue;
 
             string name = CSharpTypeRenderer.EscapeIdentifier(parameter.Name, "arg");
+            if (parameter.Conversion != ApiValueConversion.None && parameter.AdapterType is not null)
+            {
+                builder.Append(indent).Append(name).Append(" = ").Append(BuildConversionExpression(runtime, "__proxyArgs[" + i + "]", parameter.Conversion, parameter.AdapterType, interfaceNameLiteral, memberName)).Append(";\n");
+                continue;
+            }
+
             builder.Append(indent).Append(name).Append(" = __proxyArgs[").Append(i).Append("] is null ? default(").Append(parameter.Type)
                 .Append(") : (").Append(parameter.Type).Append(")__proxyArgs[").Append(i).Append("];\n");
         }

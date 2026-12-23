@@ -34,7 +34,7 @@ public sealed class GeneratorTests
         Assert.Contains("public void RegisterInterfaceProxies()", source, StringComparison.Ordinal);
         Assert.Contains("global::StardewModdingAPI.Hosting.BakedApiProxyRegistry.Register(", source, StringComparison.Ordinal);
         Assert.Contains("typeof(global::FixtureConsumerMod.IComplexApi),", source, StringComparison.Ordinal);
-        Assert.Contains("static (instance, sourceModId, targetModId) => new global::StardewMAPI.Nx.Baked.GeneratedApiProxy_FixtureConsumerMod_IComplexApi(instance, sourceModId, targetModId));", source, StringComparison.Ordinal);
+        Assert.Contains("static (instance, sourceModId, targetModId) => new global::StardewMAPI.Nx.Baked.GeneratedApiProxy_ConsumerMod_FixtureConsumerMod_IComplexApi(instance, sourceModId, targetModId));", source, StringComparison.Ordinal);
         Assert.Contains("#nullable disable\n", source, StringComparison.Ordinal);
         Assert.Equal(5, CountOccurrences(source, "BakedApiProxyRegistry.Register("));
     }
@@ -44,8 +44,8 @@ public sealed class GeneratorTests
     {
         string source = ProxyTestData.GenerateConsumer().Source!;
 
-        Assert.Contains("public sealed class GeneratedApiProxy_FixtureConsumerMod_IComplexApi : global::FixtureConsumerMod.IComplexApi", source, StringComparison.Ordinal);
-        Assert.Contains("public GeneratedApiProxy_FixtureConsumerMod_IComplexApi(object instance, string sourceModId, string targetModId)", source, StringComparison.Ordinal);
+        Assert.Contains("public sealed class GeneratedApiProxy_ConsumerMod_FixtureConsumerMod_IComplexApi : global::FixtureConsumerMod.IComplexApi", source, StringComparison.Ordinal);
+        Assert.Contains("public GeneratedApiProxy_ConsumerMod_FixtureConsumerMod_IComplexApi(object instance, string sourceModId, string targetModId)", source, StringComparison.Ordinal);
 
         // Methods (including out/ref/in, optional, generic).
         Assert.Contains("int global::FixtureConsumerMod.IComplexApi.Add(int a, int b)", source, StringComparison.Ordinal);
@@ -74,7 +74,8 @@ public sealed class GeneratorTests
         // Optional defaults are not emitted on explicit interface implementations (CS1066); they come from the interface.
         Assert.DoesNotContain("titleScreenOnly = default", source, StringComparison.Ordinal);
         // Constraints are inherited and must not be repeated on explicit interface implementations (CS0460).
-        Assert.DoesNotContain(" where T", source, StringComparison.Ordinal);
+        Assert.DoesNotContain("Echo<T>(T value) where", source, StringComparison.Ordinal);
+        Assert.DoesNotContain("Map<TInput, TResult>(TInput input, global::System.Func<TInput, TResult> mapper) where", source, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -91,7 +92,7 @@ public sealed class GeneratorTests
     {
         string source = ProxyTestData.GenerateConsumer().Source!;
 
-        Assert.Contains("public sealed class GeneratedApiProxy_FixtureConsumerMod_IGenericApi_string : global::FixtureConsumerMod.IGenericApi<string>", source, StringComparison.Ordinal);
+        Assert.Contains("public sealed class GeneratedApiProxy_ConsumerMod_FixtureConsumerMod_IGenericApi_string : global::FixtureConsumerMod.IGenericApi<string>", source, StringComparison.Ordinal);
         Assert.Contains("string global::FixtureConsumerMod.IGenericApi<string>.Echo(string value)", source, StringComparison.Ordinal);
         Assert.Contains("string global::FixtureConsumerMod.IGenericApi<string>.Value", source, StringComparison.Ordinal);
         Assert.Contains("TOut global::FixtureConsumerMod.IGenericApi<string>.Convert<TOut>(string value)", source, StringComparison.Ordinal);
@@ -217,8 +218,8 @@ public sealed class GeneratorTests
         string source = result.Source!;
         Assert.Contains("namespace Custom.Generated.Proxies;", source, StringComparison.Ordinal);
         Assert.Contains("public sealed class MyProxyRegistry : global::StardewModdingAPI.Hosting.IBakedProxyProvider", source, StringComparison.Ordinal);
-        Assert.Contains("new global::Custom.Generated.Proxies.GeneratedApiProxy_FixtureConsumerMod_IComplexApi(instance, sourceModId, targetModId)", source, StringComparison.Ordinal);
-        Assert.Equal("Custom.Generated.Proxies.GeneratedApiProxy_FixtureConsumerMod_IComplexApi", result.Plan.Interfaces.Single(entry => entry.InterfaceFullName == "FixtureConsumerMod.IComplexApi").ProxyFullName);
+        Assert.Contains("new global::Custom.Generated.Proxies.GeneratedApiProxy_ConsumerMod_FixtureConsumerMod_IComplexApi(instance, sourceModId, targetModId)", source, StringComparison.Ordinal);
+        Assert.Equal("Custom.Generated.Proxies.GeneratedApiProxy_ConsumerMod_FixtureConsumerMod_IComplexApi", result.Plan.Interfaces.Single(entry => entry.InterfaceFullName == "FixtureConsumerMod.IComplexApi").ProxyFullName);
     }
 
     [Fact]
@@ -235,9 +236,9 @@ public sealed class GeneratorTests
         Assert.True(result.Success, string.Join("\n", result.Diagnostics));
         string source = result.Source!;
         Assert.Contains("namespace Custom.@event.Ns;", source, StringComparison.Ordinal);
-        Assert.Contains("new global::Custom.@event.Ns.GeneratedApiProxy_FixtureConsumerMod_IComplexApi(instance, sourceModId, targetModId)", source, StringComparison.Ordinal);
+        Assert.Contains("new global::Custom.@event.Ns.GeneratedApiProxy_ConsumerMod_FixtureConsumerMod_IComplexApi(instance, sourceModId, targetModId)", source, StringComparison.Ordinal);
         Assert.Equal("Custom.@event.Ns", result.Plan.Namespace);
-        Assert.Equal("Custom.@event.Ns.GeneratedApiProxy_FixtureConsumerMod_IComplexApi", result.Plan.Interfaces.Single(entry => entry.InterfaceFullName == "FixtureConsumerMod.IComplexApi").ProxyFullName);
+        Assert.Equal("Custom.@event.Ns.GeneratedApiProxy_ConsumerMod_FixtureConsumerMod_IComplexApi", result.Plan.Interfaces.Single(entry => entry.InterfaceFullName == "FixtureConsumerMod.IComplexApi").ProxyFullName);
     }
 
     private static int CountOccurrences(string text, string value)

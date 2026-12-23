@@ -27,6 +27,16 @@ internal sealed class InterfaceResolution
     public bool Usable { get; init; }
 }
 
+/// <summary>A nested interface type that needs a generated adapter proxy so provider values can be wrapped.</summary>
+internal sealed class AdapterRequest
+{
+    public required TypeDefinition Definition { get; init; }
+    public required TypeReference ClosedInterface { get; init; }
+    public required IReadOnlyList<TypeReference> ClosedArguments { get; init; }
+    public required string DeclaringAssembly { get; init; }
+    public required string Key { get; init; }
+}
+
 /// <summary>Result of the whole scan/plan analysis.</summary>
 internal sealed class ProxyAnalysis
 {
@@ -36,6 +46,12 @@ internal sealed class ProxyAnalysis
     private readonly List<ApiProxyPlanEntry> _planEntries = [];
     private readonly List<RawRequest> _rawRequests = [];
     private readonly List<ApiRequestInfo> _requests = [];
+    private readonly Dictionary<string, string> _assemblyAliases = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _adapterEligibleAssemblies = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, AdapterRequest> _adapterRequests = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _plannedKeys = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _usedClassNames = new(StringComparer.Ordinal);
+    private CSharpTypeContext _typeContext = CSharpTypeContext.Empty;
 
     /// <summary>The rendered namespace for generated code.</summary>
     public string Namespace { get; private set; } = "StardewMAPI.Nx.Baked";
@@ -218,23 +234,11 @@ internal sealed class ProxyAnalysis
             });
         }
 
-        // 6. Build plan entries (one per distinct resolved interface type).
-        // Every interface definition (public or not) per loaded assembly, keyed by metadata full name: the emitted
-        // project references all mod assemblies, so a proxy's `global::Ns.IFoo` is ambiguous (CS0433) whenever
-        // another referenced assembly declares the same type full name, even if nobody requested that copy
-        // (e.g. ItemExtensions.IApi embedded in FarmTypeManager next to ItemExtensions.dll).
-        var interfaceOwners = new Dictionary<string, SortedSet<string>>(StringComparer.Ordinal);
-        foreach ((string _, AssemblyDefinition loadedAssembly, string loadedName, string? _) in loaded)
-        {
-            foreach (TypeDefinition typeDef in EnumerateTypes(loadedAssembly.MainModule))
-            {
-                if (!typeDef.IsInterface)
-                    continue;
-                if (!interfaceOwners.TryGetValue(typeDef.FullName, out SortedSet<string>? owners))
-                    interfaceOwners[typeDef.FullName] = owners = new SortedSet<string>(StringComparer.Ordinal);
-                owners.Add(loadedName);
-            }
-        }
+        // 6. Build plan entries (one per distinct resolved interface copy).
+        // A duplicate type full name across referenced assemblies is a C# CS0433 ambiguity, so each declaring
+        // assembly that owns one is referenced through its own extern alias; a proxy that references only its
+        // declaring assembly's copy is unambiguous and each copy gets its own runtime Type-keyed proxy.
+        this.BuildAssemblyAliases(loaded);
 
         var candidates = new List<(InterfaceResolution Resolution, RawRequest Request)>();
         var seenKeys = new HashSet<string>(StringComparer.Ordinal);
@@ -249,13 +253,6 @@ internal sealed class ProxyAnalysis
             candidates.Add((resolution, raw));
         }
 
-        // Two different interface definitions with the same C# full name can't both be referenced from one generated file.
-        var duplicateGroups = candidates
-            .GroupBy(candidate => CSharpTypeRenderer.RenderDisplayOpen(candidate.Resolution.ClosedInterface!), StringComparer.Ordinal)
-            .Where(group => group.Select(item => item.Resolution.DeclaringAssembly).Distinct(StringComparer.Ordinal).Count() > 1)
-            .ToDictionary(group => group.Key, group => group.Select(item => item.Resolution.DeclaringAssembly!).Distinct(StringComparer.Ordinal).OrderBy(name => name, StringComparer.Ordinal).ToArray(), StringComparer.Ordinal);
-
-        var usedClassNames = new HashSet<string>(StringComparer.Ordinal);
         foreach ((InterfaceResolution resolution, RawRequest _) in candidates
             .OrderBy(candidate => CSharpTypeRenderer.RenderDisplayOpen(candidate.Resolution.ClosedInterface!), StringComparer.Ordinal)
             .ThenBy(candidate => candidate.Resolution.DeclaringAssembly ?? string.Empty, StringComparer.Ordinal))
@@ -264,53 +261,22 @@ internal sealed class ProxyAnalysis
             TypeDefinition definition = resolution.Definition!;
             TypeReference closedInterface = resolution.ClosedInterface!;
             string displayName = CSharpTypeRenderer.RenderDisplayOpen(closedInterface);
+            string declaringAssembly = resolution.DeclaringAssembly ?? definition.Module.Assembly.Name.Name;
+            string? alias = this._assemblyAliases.TryGetValue(declaringAssembly, out string? declaredAlias) ? declaredAlias : null;
 
-            if (interfaceOwners.TryGetValue(definition.FullName, out SortedSet<string>? allOwners) && allOwners.Count > 1)
-            {
-                AddWarning(
-                    "DUPLICATE_INTERFACE_NAME",
-                    $"The interface '{displayName}' is declared in multiple assemblies ({string.Join(", ", allOwners)}); no proxy was generated for it. Consumers that request their own embedded copy will get null from GetApi<T>.",
-                    interfaceName: displayName);
-                continue;
-            }
-
-            if (duplicateGroups.TryGetValue(displayName, out string[]? conflictingAssemblies))
-            {
-                // Real mod packs embed copies of popular API interfaces (IContentPatcherAPI, IGenericModConfigMenuApi,
-                // ...) in several mod assemblies; each copy is a distinct runtime Type, so one generated proxy cannot
-                // satisfy them all and the same C# type name cannot be referenced from a single file. Skip the proxy
-                // with a warning instead of failing the whole bake.
-                AddWarning(
-                    "DUPLICATE_INTERFACE_NAME",
-                    $"The interface name '{displayName}' is declared in multiple assemblies ({string.Join(", ", conflictingAssemblies)}); no proxy was generated for it. Consumers that request their own embedded copy will get null from GetApi<T>.",
-                    interfaceName: displayName);
-                continue;
-            }
-
-            // A proxy explicitly implements its base interfaces too, so a duplicated base interface name (e.g.
-            // GenericModConfigMenu.IGenericModConfigMenuApi embedded in several mods) is CS0433 as well.
-            List<(string Name, SortedSet<string> Owners)> duplicateBases = FindDuplicateBaseInterfaces(definition, interfaceOwners);
-            if (duplicateBases.Count > 0)
-            {
-                string bases = string.Join("; ", duplicateBases.Select(b => $"{b.Name} in {string.Join(", ", b.Owners)}"));
-                AddWarning(
-                    "DUPLICATE_INTERFACE_NAME",
-                    $"The interface '{displayName}' derives from duplicate base interface(s) ({bases}); no proxy was generated for it. Consumers that request their own embedded copy will get null from GetApi<T>.",
-                    interfaceName: displayName);
-                continue;
-            }
-
-            string? interfaceExpression = CSharpTypeRenderer.RenderType(closedInterface, CSharpTypeContext.Empty, global: true);
+            string? interfaceExpression = CSharpTypeRenderer.RenderType(closedInterface, this._typeContext, global: true);
             if (interfaceExpression is null)
             {
                 AddError("UNSUPPORTED_INTERFACE_SHAPE", $"The interface '{displayName}' couldn't be rendered as a C# type expression.", interfaceName: displayName);
                 continue;
             }
 
-            string proxyClassName = MakeUniqueClassName(displayName, usedClassNames);
-            var collector = new InterfaceCollector(this, displayName);
+            string proxyClassName = MakeUniqueClassName(declaringAssembly, displayName, this._usedClassNames);
+            var collector = new InterfaceCollector(this, displayName, this._typeContext);
             bool ok = collector.Collect(closedInterface, definition, resolution.ClosedArguments, cancellationToken);
             if (!ok)
+                continue;
+            if (!this._plannedKeys.Add(resolution.Key))
                 continue;
 
             // Aggregate the requesters of this resolved interface key.
@@ -331,7 +297,8 @@ internal sealed class ProxyAnalysis
                 InterfaceFullName = displayName,
                 MetadataName = closedInterface.FullName ?? displayName,
                 InterfaceType = interfaceExpression,
-                DeclaringAssembly = resolution.DeclaringAssembly ?? definition.Module.Assembly.Name.Name,
+                DeclaringAssembly = declaringAssembly,
+                DeclaringAssemblyAlias = alias,
                 ProxyNamespace = this.Namespace,
                 ProxyClassName = proxyClassName,
                 ProxyFullName = this.Namespace + "." + proxyClassName,
@@ -340,6 +307,263 @@ internal sealed class ProxyAnalysis
                 Members = collector.Members,
                 SkippedMembers = collector.SkippedMembers,
             });
+        }
+
+        // Nested interface types returned or out/ref by proxied members may be the consumer's own copy; generate
+        // adapter proxies for them too (recursively, as their members may nest further).
+        this.CollectAdapterEntries(cancellationToken);
+    }
+
+    private void BuildAssemblyAliases(List<(string Path, AssemblyDefinition Assembly, string AssemblyName, string? ModUniqueId)> loaded)
+    {
+        var typeOwners = new Dictionary<string, SortedSet<string>>(StringComparer.Ordinal);
+        foreach ((string _, AssemblyDefinition assembly, string assemblyName, string? _) in loaded)
+        {
+            this._adapterEligibleAssemblies.Add(assemblyName);
+            foreach (TypeDefinition type in EnumerateTypes(assembly.MainModule))
+            {
+                if (!IsEffectivelyPublic(type))
+                    continue;
+                if (!typeOwners.TryGetValue(type.FullName, out SortedSet<string>? owners))
+                    typeOwners[type.FullName] = owners = new SortedSet<string>(StringComparer.Ordinal);
+                owners.Add(assemblyName);
+            }
+        }
+
+        var duplicatedAssemblies = new SortedSet<string>(StringComparer.Ordinal);
+        foreach (SortedSet<string> owners in typeOwners.Values)
+        {
+            if (owners.Count <= 1)
+                continue;
+            foreach (string owner in owners)
+                duplicatedAssemblies.Add(owner);
+        }
+
+        var usedAliases = new HashSet<string>(StringComparer.Ordinal);
+        foreach (string assembly in duplicatedAssemblies)
+            this._assemblyAliases[assembly] = MakeAliasName(assembly, usedAliases);
+
+        this._typeContext = new CSharpTypeContext { AssemblyAliases = this._assemblyAliases };
+    }
+
+    private static string MakeAliasName(string assemblyName, HashSet<string> usedAliases)
+    {
+        var builder = new StringBuilder("modasm_");
+        foreach (char ch in assemblyName)
+            builder.Append(char.IsAsciiLetterOrDigit(ch) || ch == '_' ? ch : '_');
+        string baseName = builder.ToString();
+        string candidate = baseName;
+        int suffix = 2;
+        while (!usedAliases.Add(candidate))
+        {
+            candidate = baseName + "_" + suffix;
+            suffix++;
+        }
+
+        return candidate;
+    }
+
+    private void CollectAdapterEntries(CancellationToken cancellationToken)
+    {
+        if (this._adapterRequests.Count == 0)
+            return;
+
+        var processed = new HashSet<string>(StringComparer.Ordinal);
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            AdapterRequest? next = null;
+            string? nextKey = null;
+            foreach (KeyValuePair<string, AdapterRequest> pair in this._adapterRequests.OrderBy(item => item.Key, StringComparer.Ordinal))
+            {
+                if (this._plannedKeys.Contains(pair.Key) || processed.Contains(pair.Key))
+                    continue;
+                processed.Add(pair.Key);
+                next = pair.Value;
+                nextKey = pair.Key;
+                break;
+            }
+
+            if (next is null || nextKey is null)
+                break;
+
+            string displayName = CSharpTypeRenderer.RenderDisplayOpen(next.ClosedInterface);
+            string? interfaceExpression = CSharpTypeRenderer.RenderType(next.ClosedInterface, this._typeContext, global: true);
+            if (interfaceExpression is null)
+            {
+                AddError("UNSUPPORTED_INTERFACE_SHAPE", $"The nested interface '{displayName}' couldn't be rendered as a C# type expression.", interfaceName: displayName);
+                continue;
+            }
+
+            string proxyClassName = MakeUniqueClassName(next.DeclaringAssembly, displayName, this._usedClassNames);
+            var collector = new InterfaceCollector(this, displayName, this._typeContext);
+            if (!collector.Collect(next.ClosedInterface, next.Definition, next.ClosedArguments, cancellationToken))
+                continue;
+            if (!this._plannedKeys.Add(nextKey))
+                continue;
+
+            string? alias = this._assemblyAliases.TryGetValue(next.DeclaringAssembly, out string? declaredAlias) ? declaredAlias : null;
+            this._planEntries.Add(new ApiProxyPlanEntry
+            {
+                InterfaceFullName = displayName,
+                MetadataName = next.ClosedInterface.FullName ?? displayName,
+                InterfaceType = interfaceExpression,
+                DeclaringAssembly = next.DeclaringAssembly,
+                DeclaringAssemblyAlias = alias,
+                IsAdapter = true,
+                ProxyNamespace = this.Namespace,
+                ProxyClassName = proxyClassName,
+                ProxyFullName = this.Namespace + "." + proxyClassName,
+                Members = collector.Members,
+                SkippedMembers = collector.SkippedMembers,
+            });
+        }
+    }
+
+    private bool TryGetAdapterConversion(TypeReference rawType, CSharpTypeContext context, out ApiValueConversion conversion, out string? adapterType)
+    {
+        conversion = ApiValueConversion.None;
+        adapterType = null;
+
+        TypeReference type = InterfaceCollector.ApplySubstitution(UnwrapTypeModifiers(rawType), context);
+        if (type is GenericParameter)
+            return false;
+
+        if (type is ArrayType array)
+        {
+            if (this.TryGetInterfaceAdapterExpression(array.ElementType, context, out string? elementExpression))
+            {
+                conversion = ApiValueConversion.Array;
+                adapterType = elementExpression;
+                return true;
+            }
+
+            return false;
+        }
+
+        if (type is GenericInstanceType generic)
+        {
+            if (IsAdaptableCollection(generic.ElementType.FullName) && generic.GenericArguments.Count == 1)
+            {
+                if (this.TryGetInterfaceAdapterExpression(generic.GenericArguments[0], context, out string? elementExpression))
+                {
+                    conversion = ApiValueConversion.List;
+                    adapterType = elementExpression;
+                    return true;
+                }
+
+                return false;
+            }
+
+            if (this.TryGetInterfaceAdapterExpression(type, context, out string? interfaceExpression))
+            {
+                conversion = ApiValueConversion.Interface;
+                adapterType = interfaceExpression;
+                return true;
+            }
+
+            return false;
+        }
+
+        if (type is ByReferenceType or PointerType or FunctionPointerType)
+            return false;
+
+        if (this.TryGetInterfaceAdapterExpression(type, context, out string? expression))
+        {
+            conversion = ApiValueConversion.Interface;
+            adapterType = expression;
+            return true;
+        }
+
+        return false;
+    }
+
+    private bool TryGetInterfaceAdapterExpression(TypeReference rawType, CSharpTypeContext context, out string? expression)
+    {
+        expression = null;
+        TypeReference type = InterfaceCollector.ApplySubstitution(UnwrapTypeModifiers(rawType), context);
+        TypeReference elementType = type;
+        IReadOnlyList<TypeReference> arguments = [];
+        if (type is GenericInstanceType generic)
+        {
+            elementType = generic.ElementType;
+            arguments = generic.GenericArguments.ToArray();
+        }
+
+        TypeDefinition? definition = TryResolve(elementType);
+        if (definition is null || !definition.IsInterface || !IsEffectivelyPublic(definition))
+            return false;
+
+        string declaringAssembly = definition.Module.Assembly.Name.Name;
+        if (!this.IsAdapterEligible(declaringAssembly, definition))
+            return false;
+
+        string? rendered = CSharpTypeRenderer.RenderType(type, context, global: true);
+        if (rendered is null)
+            return false;
+
+        string key = declaringAssembly + "|" + (type.FullName ?? rendered);
+        if (!this._plannedKeys.Contains(key) && !this._adapterRequests.ContainsKey(key))
+        {
+            this._adapterRequests[key] = new AdapterRequest
+            {
+                Definition = definition,
+                ClosedInterface = type,
+                ClosedArguments = arguments,
+                DeclaringAssembly = declaringAssembly,
+                Key = key,
+            };
+        }
+
+        expression = rendered;
+        return true;
+    }
+
+    private bool IsAdapterEligible(string declaringAssembly, TypeDefinition definition)
+    {
+        if (!this._adapterEligibleAssemblies.Contains(declaringAssembly))
+            return false;
+        if (IsSystemNamespace(definition))
+            return false;
+        if (declaringAssembly is "StardewModdingAPI" or "Stardew Valley" or "StardewValley.GameData" or "MonoGame.Framework" or "xTile" or "BmFont")
+            return false;
+        if (declaringAssembly.StartsWith("StardewModdingAPI.", StringComparison.Ordinal)
+            || declaringAssembly.StartsWith("SMAPI.", StringComparison.Ordinal)
+            || declaringAssembly.StartsWith("System.", StringComparison.Ordinal)
+            || declaringAssembly.StartsWith("Microsoft.", StringComparison.Ordinal))
+            return false;
+        return true;
+    }
+
+    private static bool IsAdaptableCollection(string? fullName)
+        => fullName is "System.Collections.Generic.List`1"
+            or "System.Collections.Generic.IList`1"
+            or "System.Collections.Generic.ICollection`1"
+            or "System.Collections.Generic.IEnumerable`1"
+            or "System.Collections.Generic.IReadOnlyCollection`1"
+            or "System.Collections.Generic.IReadOnlyList`1";
+
+    private static TypeReference UnwrapTypeModifiers(TypeReference type)
+    {
+        while (true)
+        {
+            switch (type)
+            {
+                case RequiredModifierType required:
+                    type = required.ElementType;
+                    continue;
+                case OptionalModifierType optional:
+                    type = optional.ElementType;
+                    continue;
+                case PinnedType pinned:
+                    type = pinned.ElementType;
+                    continue;
+                case SentinelType sentinel:
+                    type = sentinel.ElementType;
+                    continue;
+            }
+
+            return type;
         }
     }
 
@@ -367,15 +591,51 @@ internal sealed class ProxyAnalysis
             Diagnostics = this._diagnostics.ToArray(),
         };
 
+        ApiProxyPlanEntry[] entries = this._planEntries
+            .OrderBy(entry => entry.InterfaceFullName, StringComparer.Ordinal)
+            .ThenBy(entry => entry.DeclaringAssembly, StringComparer.Ordinal)
+            .ToArray();
+
+        // Only emit extern aliases that the generated source actually references: an extern alias with no matching
+        // aliased reference is CS0430, and aliased references without any use would need not be aliased at all.
+        var planTypeText = new StringBuilder();
+        foreach (ApiProxyPlanEntry entry in entries)
+        {
+            planTypeText.Append(entry.InterfaceType).Append('\n');
+            foreach (ApiMemberPlan member in entry.Members)
+            {
+                planTypeText.Append(member.DeclaringInterface).Append('\n').Append(member.ReturnType).Append('\n');
+                if (member.AdapterType is not null)
+                    planTypeText.Append(member.AdapterType).Append('\n');
+                foreach (ApiParameterPlan parameter in member.Parameters)
+                {
+                    planTypeText.Append(parameter.Type).Append('\n');
+                    if (parameter.AdapterType is not null)
+                        planTypeText.Append(parameter.AdapterType).Append('\n');
+                }
+
+                foreach (ApiTypeParameterPlan typeParameter in member.TypeParameters)
+                {
+                    foreach (string constraint in typeParameter.Constraints)
+                        planTypeText.Append(constraint).Append('\n');
+                }
+            }
+        }
+
+        string usedTypeText = planTypeText.ToString();
+        ApiAssemblyAliasPlan[] usedAliases = this._assemblyAliases
+            .Where(pair => usedTypeText.Contains(pair.Value + "::", StringComparison.Ordinal))
+            .OrderBy(pair => pair.Key, StringComparer.Ordinal)
+            .Select(pair => new ApiAssemblyAliasPlan { Assembly = pair.Key, Alias = pair.Value })
+            .ToArray();
+
         var plan = new ApiProxyPlan
         {
             Schema = ApiProxyPlan.CurrentSchema,
             Namespace = this.Namespace,
             RegistryClassName = this.RegistryClassName,
-            Interfaces = this._planEntries
-                .OrderBy(entry => entry.InterfaceFullName, StringComparer.Ordinal)
-                .ThenBy(entry => entry.DeclaringAssembly, StringComparer.Ordinal)
-                .ToArray(),
+            AssemblyAliases = usedAliases,
+            Interfaces = entries,
         };
 
         return new ApiScanResult { Report = report, Plan = plan };
@@ -485,24 +745,33 @@ internal sealed class ProxyAnalysis
         };
     }
 
-    private static string MakeUniqueClassName(string displayName, HashSet<string> usedClassNames)
+    private static string MakeUniqueClassName(string declaringAssembly, string displayName, HashSet<string> usedClassNames)
     {
-        var builder = new StringBuilder(displayName.Length);
-        foreach (char ch in displayName)
+        static string Sanitize(string value)
         {
-            if (char.IsAsciiLetterOrDigit(ch) || ch == '_')
-                builder.Append(ch);
-            else if (builder.Length > 0 && builder[^1] != '_')
-                builder.Append('_');
+            var builder = new StringBuilder(value.Length);
+            foreach (char ch in value)
+            {
+                if (char.IsAsciiLetterOrDigit(ch) || ch == '_')
+                    builder.Append(ch);
+                else if (builder.Length > 0 && builder[^1] != '_')
+                    builder.Append('_');
+            }
+
+            string sanitized = builder.ToString().Trim('_');
+            if (sanitized.Length == 0)
+                sanitized = "Interface";
+            if (char.IsAsciiDigit(sanitized[0]))
+                sanitized = "_" + sanitized;
+            return sanitized;
         }
 
-        string sanitized = builder.ToString().Trim('_');
-        if (sanitized.Length == 0)
-            sanitized = "Interface";
-        if (char.IsAsciiDigit(sanitized[0]))
-            sanitized = "_" + sanitized;
-
-        string baseName = "GeneratedApiProxy_" + sanitized;
+        // The declaring assembly prefix is only added when the display name doesn't already start with it, so
+        // duplicate interface copies from different assemblies always get distinct proxy class names.
+        string sanitizedDisplay = Sanitize(displayName);
+        string baseName = displayName.StartsWith(declaringAssembly + ".", StringComparison.Ordinal)
+            ? "GeneratedApiProxy_" + sanitizedDisplay
+            : "GeneratedApiProxy_" + Sanitize(declaringAssembly) + "_" + sanitizedDisplay;
         string candidate = baseName;
         int suffix = 2;
         while (!usedClassNames.Add(candidate))
@@ -601,31 +870,6 @@ internal sealed class ProxyAnalysis
         {
             return null;
         }
-    }
-
-    private static List<(string Name, SortedSet<string> Owners)> FindDuplicateBaseInterfaces(
-        TypeDefinition definition,
-        Dictionary<string, SortedSet<string>> interfaceOwners)
-    {
-        var conflicts = new List<(string Name, SortedSet<string> Owners)>();
-        var visited = new HashSet<string>(StringComparer.Ordinal) { definition.FullName };
-        var queue = new Queue<TypeReference>();
-        foreach (InterfaceImplementation implementation in definition.Interfaces)
-            queue.Enqueue(implementation.InterfaceType);
-
-        while (queue.Count > 0)
-        {
-            TypeReference interfaceRef = queue.Dequeue();
-            TypeDefinition? resolved = TryResolve(interfaceRef);
-            if (resolved is null || !visited.Add(resolved.FullName))
-                continue;
-            if (interfaceOwners.TryGetValue(resolved.FullName, out SortedSet<string>? owners) && owners.Count > 1)
-                conflicts.Add((CSharpTypeRenderer.RenderDisplayOpen(interfaceRef), owners));
-            foreach (InterfaceImplementation implementation in resolved.Interfaces)
-                queue.Enqueue(implementation.InterfaceType);
-        }
-
-        return conflicts;
     }
 
     private static string GetNamespace(TypeReference type)
@@ -873,7 +1117,9 @@ internal sealed class ProxyAnalysis
             if (!File.Exists(manifestPath))
                 return null;
 
-            using JsonDocument document = JsonDocument.Parse(File.ReadAllText(manifestPath));
+            using JsonDocument document = JsonDocument.Parse(
+                File.ReadAllText(manifestPath),
+                new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
             JsonElement root = document.RootElement;
             if (root.ValueKind != JsonValueKind.Object)
                 return null;
@@ -910,13 +1156,15 @@ internal sealed class ProxyAnalysis
     {
         private readonly ProxyAnalysis _owner;
         private readonly string _interfaceDisplayName;
+        private readonly CSharpTypeContext _baseContext;
         private readonly HashSet<string> _visited = new(StringComparer.Ordinal);
         private readonly List<ApiMemberPlan> _members = [];
 
-        public InterfaceCollector(ProxyAnalysis owner, string interfaceDisplayName)
+        public InterfaceCollector(ProxyAnalysis owner, string interfaceDisplayName, CSharpTypeContext baseContext)
         {
             this._owner = owner;
             this._interfaceDisplayName = interfaceDisplayName;
+            this._baseContext = baseContext;
         }
 
         public IReadOnlyList<ApiMemberPlan> Members => this._members.OrderBy(member => member.DeclaringInterface, StringComparer.Ordinal)
@@ -943,8 +1191,8 @@ internal sealed class ProxyAnalysis
             if (!this._visited.Add(visitKey))
                 return true;
 
-            var context = new CSharpTypeContext { TypeArguments = closedArguments };
-            string? interfaceExpression = CSharpTypeRenderer.RenderType(closedInterface, CSharpTypeContext.Empty, global: true);
+            var context = new CSharpTypeContext { TypeArguments = closedArguments, AssemblyAliases = this._baseContext.AssemblyAliases };
+            string? interfaceExpression = CSharpTypeRenderer.RenderType(closedInterface, new CSharpTypeContext { AssemblyAliases = this._baseContext.AssemblyAliases }, global: true);
             if (interfaceExpression is null)
             {
                 this._owner.ReportUnsupportedMember(this._interfaceDisplayName, $"The interface '{visitKey}' couldn't be rendered as a C# type expression.", isError: true);
@@ -1196,6 +1444,11 @@ internal sealed class ProxyAnalysis
                     isError: false);
             }
 
+            ApiValueConversion returnConversion = ApiValueConversion.None;
+            string? returnAdapterType = null;
+            if (!returnsByRef && returnType.MetadataType != MetadataType.Void)
+                this._owner.TryGetAdapterConversion(returnType, context, out returnConversion, out returnAdapterType);
+
             plan = new ApiMemberPlan
             {
                 Kind = ApiMemberKind.Method,
@@ -1205,6 +1458,8 @@ internal sealed class ProxyAnalysis
                 Parameters = parameters,
                 TypeParameters = typeParameters,
                 ReturnsByRef = returnsByRef,
+                Conversion = returnConversion,
+                AdapterType = returnAdapterType,
                 Signature = signature.ToString(),
             };
             return true;
@@ -1285,6 +1540,11 @@ internal sealed class ProxyAnalysis
                 signature.Append("set; ");
             signature.Append('}');
 
+            ApiValueConversion propertyConversion = ApiValueConversion.None;
+            string? propertyAdapterType = null;
+            if (hasGetter)
+                this._owner.TryGetAdapterConversion(propertyType, context, out propertyConversion, out propertyAdapterType);
+
             plan = new ApiMemberPlan
             {
                 Kind = ApiMemberKind.Property,
@@ -1295,6 +1555,8 @@ internal sealed class ProxyAnalysis
                 HasGetter = hasGetter,
                 HasSetter = hasSetter,
                 IsIndexer = isIndexer,
+                Conversion = propertyConversion,
+                AdapterType = propertyAdapterType,
                 Signature = signature.ToString(),
             };
             return true;
@@ -1391,6 +1653,11 @@ internal sealed class ProxyAnalysis
                     return false;
                 }
 
+                ApiValueConversion parameterConversion = ApiValueConversion.None;
+                string? parameterAdapterType = null;
+                if (modifier is ApiParameterModifier.Ref or ApiParameterModifier.Out)
+                    this._owner.TryGetAdapterConversion(parameterType, context, out parameterConversion, out parameterAdapterType);
+
                 string parameterName = string.IsNullOrWhiteSpace(parameter.Name) ? "arg" + i : parameter.Name;
                 parameterName = MakeUniqueParameterName(parameterName, parameters);
                 parameters.Add(new ApiParameterPlan
@@ -1399,6 +1666,8 @@ internal sealed class ProxyAnalysis
                     Type = renderedType,
                     Modifier = modifier,
                     IsOptional = parameter.IsOptional,
+                    Conversion = parameterConversion,
+                    AdapterType = parameterAdapterType,
                 });
 
                 signature.Append(modifierText).Append(DisplayType(parameterType, context)).Append(' ').Append(CSharpTypeRenderer.EscapeIdentifier(parameterName, "arg" + i));
@@ -1466,7 +1735,7 @@ internal sealed class ProxyAnalysis
             return false;
         }
 
-        private static TypeReference ApplySubstitution(TypeReference type, CSharpTypeContext context)
+        internal static TypeReference ApplySubstitution(TypeReference type, CSharpTypeContext context)
         {
             switch (type)
             {

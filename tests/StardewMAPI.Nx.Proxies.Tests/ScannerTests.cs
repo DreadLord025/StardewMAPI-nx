@@ -112,7 +112,7 @@ public sealed class ScannerTests
         Assert.Equal("ConsumerMod", complex.DeclaringAssembly);
         Assert.Equal("StardewMAPI.Nx.Baked", complex.ProxyNamespace);
         Assert.Equal(ProxyTestData.ComplexProxyClassName, complex.ProxyClassName);
-        Assert.Equal("StardewMAPI.Nx.Baked.GeneratedApiProxy_FixtureConsumerMod_IComplexApi", complex.ProxyFullName);
+        Assert.Equal("StardewMAPI.Nx.Baked.GeneratedApiProxy_ConsumerMod_FixtureConsumerMod_IComplexApi", complex.ProxyFullName);
         Assert.Equal(["ConsumerMod"], complex.RequestedBy);
         Assert.Equal(["fixture.complex"], complex.RequestedUniqueIds);
         Assert.Equal("global::FixtureConsumerMod.IComplexApi", complex.InterfaceType);
@@ -363,7 +363,7 @@ public sealed class ScannerTests
     }
 
     [Fact]
-    public void Scan_InterfaceWithDuplicateBaseInterfaceName_SkipsProxyWithWarning()
+    public void Scan_InterfaceWithDuplicateBaseInterfaceName_GeneratesAliasedProxyForEachCopy()
     {
         string dir = Path.Combine(Path.GetTempPath(), "proxies-dupbase-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
@@ -427,10 +427,23 @@ public sealed class ScannerTests
                 new ApiScanOptions { SearchDirectories = [dir, ProxyTestData.TestBinDirectory] });
 
             Assert.True(result.Report.Success, string.Join("\n", result.Report.Diagnostics));
-            Assert.Empty(result.Plan.Interfaces);
-            ProxyDiagnostic warning = Assert.Single(result.Report.Diagnostics, item => item.Code == "DUPLICATE_INTERFACE_NAME");
-            Assert.Equal(ProxySeverity.Warning, warning.Severity);
-            Assert.Equal("DupBase.IDerived", warning.Interface);
+            Assert.Empty(result.Report.Diagnostics);
+            Assert.Equal(
+                [("DupBaseA", "modasm_DupBaseA")],
+                result.Plan.AssemblyAliases.Select(alias => (alias.Assembly, alias.Alias)).ToArray());
+            ApiProxyPlanEntry entry = Assert.Single(result.Plan.Interfaces);
+            Assert.Equal("DupBase.IDerived", entry.InterfaceFullName);
+            Assert.Equal("DupBaseA", entry.DeclaringAssembly);
+            Assert.Equal("modasm_DupBaseA", entry.DeclaringAssemblyAlias);
+            Assert.Equal("modasm_DupBaseA::DupBase.IDerived", entry.InterfaceType);
+            Assert.Contains(entry.Members, member => member.DeclaringInterface == "modasm_DupBaseA::DupBase.IDerived");
+            Assert.Contains(entry.Members, member => member.DeclaringInterface == "modasm_DupBaseA::DupBase.IBase");
+            Assert.Equal(["Ping", "Pong"], entry.Members.Select(member => member.Name).OrderBy(name => name, StringComparer.Ordinal).ToArray());
+
+            ApiProxyGenerationResult generation = ApiProxyGenerator.Generate(result);
+            Assert.True(generation.Success, string.Join("\n", generation.Diagnostics));
+            Assert.Contains("extern alias modasm_DupBaseA;", generation.Source, StringComparison.Ordinal);
+            Assert.Contains("typeof(modasm_DupBaseA::DupBase.IDerived)", generation.Source, StringComparison.Ordinal);
         }
         finally
         {

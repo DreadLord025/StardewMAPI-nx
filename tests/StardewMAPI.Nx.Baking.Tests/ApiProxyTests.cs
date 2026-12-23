@@ -50,7 +50,7 @@ public sealed class ApiProxyTests : IDisposable
         string proxySource = File.ReadAllText(result.ApiProxySourcePath!);
         Assert.Contains("namespace StardewMAPI.Nx.Baked;", proxySource);
         Assert.Contains("public sealed class GeneratedApiProxyRegistry : global::StardewModdingAPI.Hosting.IBakedProxyProvider", proxySource);
-        Assert.Contains("public sealed class GeneratedApiProxy_FixtureConsumerMod_IGenericModConfigMenuApi", proxySource);
+        Assert.Contains("GeneratedApiProxy_FixtureModConsumer_FixtureConsumerMod_IGenericModConfigMenuApi", proxySource);
         Assert.Contains("global::FixtureConsumerMod.IGenericModConfigMenuApi", proxySource);
 
         string catalogSource = File.ReadAllText(result.CatalogSourcePath!);
@@ -82,7 +82,7 @@ public sealed class ApiProxyTests : IDisposable
         BakedCatalogApiProxyRecord proxy = Assert.Single(proxies.Interfaces);
         Assert.Equal("FixtureConsumerMod.IGenericModConfigMenuApi", proxy.Interface);
         Assert.Equal("global::FixtureConsumerMod.IGenericModConfigMenuApi", proxy.InterfaceType);
-        Assert.Equal("StardewMAPI.Nx.Baked.GeneratedApiProxy_FixtureConsumerMod_IGenericModConfigMenuApi", proxy.ProxyType);
+        Assert.Equal("StardewMAPI.Nx.Baked.GeneratedApiProxy_FixtureModConsumer_FixtureConsumerMod_IGenericModConfigMenuApi", proxy.ProxyType);
         Assert.Equal("FixtureModConsumer", proxy.DeclaringAssembly);
         Assert.Equal(["FixtureModConsumer"], proxy.RequestedBy);
         Assert.Equal(["spacechase0.GenericModConfigMenu"], proxy.RequestedUniqueIds);
@@ -505,6 +505,94 @@ public sealed class ApiProxyTests : IDisposable
         {
             BakedApiProxyRegistry.Clear();
         }
+    }
+
+    [Fact]
+    public async Task BuildAsync_DuplicateInterfaceNames_GeneratesAliasedProxiesAndCompiles()
+    {
+        using var temp = new TempDirectory("proxy-duplicate");
+        string modsRoot = temp.CreateDirectory("mods");
+        foreach ((string uniqueId, string dll) in new[] { ("a.dup", "FixtureModDuplicateA.dll"), ("b.dup", "FixtureModDuplicateB.dll") })
+        {
+            string directory = temp.CreateDirectory($"mods/{uniqueId}");
+            temp.CreateFile($"mods/{uniqueId}/manifest.json", BakingTestData.SourceManifest(uniqueId, entryDll: dll));
+            File.Copy(BakingTestData.FixtureAssemblyPath(dll), Path.Combine(directory, dll), overwrite: true);
+        }
+
+        string output = temp.PathOf("out");
+        BakingResult result = await BakedCatalogBuilder.BuildAsync(new BakingOptions
+        {
+            ModRoots = [modsRoot],
+            OutputDirectory = output,
+            SmapiAssemblyPath = BakingTestData.StubSmapiPath,
+            Compile = true,
+            Configuration = "Release",
+            TargetFramework = "net8.0",
+            ProjectName = "BakedModsDuplicateProxyCompile",
+        });
+
+        Assert.True(
+            result.Success,
+            string.Join("\n", result.Diagnostics) + "\n--- compile output ---\n" + (result.Compile?.Output ?? "<none>"));
+        Assert.NotNull(result.Compile);
+        Assert.True(result.Compile!.Success, result.Compile.Output);
+        Assert.DoesNotContain(result.Diagnostics, diagnostic => diagnostic.Code == "API_PROXY_DUPLICATE_INTERFACE_NAME");
+
+        BakedCatalogApiProxySummary proxies = Assert.IsType<BakedCatalogApiProxySummary>(result.Manifest!.ApiProxies);
+        Assert.Equal(2, proxies.Interfaces.Count);
+        BakedCatalogApiProxyRecord proxyA = Assert.Single(proxies.Interfaces, record => record.DeclaringAssembly == "FixtureModDuplicateA");
+        BakedCatalogApiProxyRecord proxyB = Assert.Single(proxies.Interfaces, record => record.DeclaringAssembly == "FixtureModDuplicateB");
+        Assert.Equal("Duplicate.Ns.IApi", proxyA.Interface);
+        Assert.Equal("Duplicate.Ns.IApi", proxyB.Interface);
+        Assert.Equal("modasm_FixtureModDuplicateA::Duplicate.Ns.IApi", proxyA.InterfaceType);
+        Assert.Equal("modasm_FixtureModDuplicateB::Duplicate.Ns.IApi", proxyB.InterfaceType);
+        Assert.NotEqual(proxyA.ProxyType, proxyB.ProxyType);
+
+        string proxySource = File.ReadAllText(result.ApiProxySourcePath!);
+        Assert.Contains("extern alias modasm_FixtureModDuplicateA;", proxySource);
+        Assert.Contains("extern alias modasm_FixtureModDuplicateB;", proxySource);
+        Assert.Contains("typeof(modasm_FixtureModDuplicateA::Duplicate.Ns.IApi)", proxySource);
+        Assert.Contains("typeof(modasm_FixtureModDuplicateB::Duplicate.Ns.IApi)", proxySource);
+
+        string projectXml = File.ReadAllText(result.ProjectPath!);
+        Assert.Contains("<Aliases>global,modasm_FixtureModDuplicateA</Aliases>", projectXml);
+        Assert.Contains("<Aliases>global,modasm_FixtureModDuplicateB</Aliases>", projectXml);
+    }
+
+    [Fact]
+    public void Generate_CommentedManifest_ResolvesModUniqueId()
+    {
+        using var temp = new TempDirectory("proxy-commented-manifest");
+        string modsRoot = BakingTestData.CreateSingleModRoot(temp, "fixture.commented", "FixtureModConsumer.dll");
+        string manifestPath = Path.Combine(modsRoot, "fixture.commented", "manifest.json");
+        File.WriteAllText(
+            manifestPath,
+            """
+            /* leading block comment */
+            {
+              // line comment
+              "Name": "Commented",
+              "Author": "Baking Tests",
+              "Version": "1.0.0",
+              "Description": "Commented manifest",
+              "UniqueID": "fixture.commented",
+              "EntryDll": "FixtureModConsumer.dll",
+              "Dependencies": [],
+            }
+            """);
+
+        BakedCatalogGenerationResult result = BakedModCatalogGenerator.Generate(new BakingOptions
+        {
+            ModRoots = [modsRoot],
+            OutputDirectory = temp.PathOf("out"),
+            SmapiAssemblyPath = BakingTestData.StubSmapiPath,
+        });
+
+        Assert.True(result.Success, string.Join("\n", result.Diagnostics));
+        ApiScannedAssembly assembly = Assert.Single(result.ApiProxyGeneration!.Report.Assemblies, item => item.AssemblyName == "FixtureModConsumer");
+        Assert.Equal("fixture.commented", assembly.ModUniqueId);
+        ApiRequestInfo request = Assert.Single(result.ApiProxyGeneration.Report.Requests);
+        Assert.Equal("fixture.commented", request.ConsumerModUniqueId);
     }
 
     private static string CopyStubSmapiToIsolatedDirectory(TempDirectory temp)

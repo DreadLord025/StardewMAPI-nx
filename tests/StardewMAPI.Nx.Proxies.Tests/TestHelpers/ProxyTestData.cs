@@ -17,11 +17,17 @@ internal static class ProxyTestData
 
     public static string GenericHelperModPath => Path.Combine(TestBinDirectory, "GenericHelperMod.dll");
 
+    public static string DuplicateConsumerAPath => Path.Combine(TestBinDirectory, "DuplicateConsumerA.dll");
+
+    public static string DuplicateConsumerBPath => Path.Combine(TestBinDirectory, "DuplicateConsumerB.dll");
+
+    public static string NestedConsumerPath => Path.Combine(TestBinDirectory, "NestedConsumer.dll");
+
     /// <summary>The generated proxy class names expected for the fixture interfaces.</summary>
-    public const string ComplexProxyClassName = "GeneratedApiProxy_FixtureConsumerMod_IComplexApi";
-    public const string GmcmProxyClassName = "GeneratedApiProxy_FixtureConsumerMod_IGenericModConfigMenuApi";
-    public const string GenericStringProxyClassName = "GeneratedApiProxy_FixtureConsumerMod_IGenericApi_string";
-    public const string DefaultMemberProxyClassName = "GeneratedApiProxy_FixtureConsumerMod_IDefaultMemberApi";
+    public const string ComplexProxyClassName = "GeneratedApiProxy_ConsumerMod_FixtureConsumerMod_IComplexApi";
+    public const string GmcmProxyClassName = "GeneratedApiProxy_ConsumerMod_FixtureConsumerMod_IGenericModConfigMenuApi";
+    public const string GenericStringProxyClassName = "GeneratedApiProxy_ConsumerMod_FixtureConsumerMod_IGenericApi_string";
+    public const string DefaultMemberProxyClassName = "GeneratedApiProxy_ConsumerMod_FixtureConsumerMod_IDefaultMemberApi";
     public const string SharedContractProxyClassName = "GeneratedApiProxy_FixtureContracts_ISharedContractApi";
 
     public static ApiScanResult ScanConsumer(ApiScanOptions? options = null)
@@ -32,6 +38,16 @@ internal static class ProxyTestData
 
     public static ApiProxyGenerationResult GenerateConsumer(ApiScanOptions? options = null)
         => ApiProxyGenerator.Generate(ScanConsumer(options));
+
+    public static ApiScanResult ScanDuplicateConsumers()
+        => ApiProxyScanner.Scan(
+            [DuplicateConsumerAPath, DuplicateConsumerBPath],
+            new ApiScanOptions { SearchDirectories = [TestBinDirectory] });
+
+    public static ApiScanResult ScanNestedConsumer()
+        => ApiProxyScanner.Scan(
+            [NestedConsumerPath],
+            new ApiScanOptions { SearchDirectories = [TestBinDirectory] });
 
     public static IReadOnlyList<string> ConsumerCompileReferences()
         => [StubSmapiPath, ConsumerModPath, FixtureContractsPath];

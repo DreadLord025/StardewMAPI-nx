@@ -37,7 +37,7 @@ public sealed class JsonTests
         ApiProxyPlan plan = ProxyTestData.ScanConsumer().Plan;
         string json = ProxiesJson.SerializePlan(plan);
 
-        Assert.Contains("\"schema\": \"stardewmapi-nx.api-proxies-plan/1\"", json, StringComparison.Ordinal);
+        Assert.Contains("\"schema\": \"stardewmapi-nx.api-proxies-plan/2\"", json, StringComparison.Ordinal);
         Assert.Contains("\"kind\": \"Method\"", json, StringComparison.Ordinal);
         Assert.Contains("\"kind\": \"Property\"", json, StringComparison.Ordinal);
         Assert.Contains("\"kind\": \"Event\"", json, StringComparison.Ordinal);
