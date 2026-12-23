@@ -15,6 +15,8 @@ internal static class ProxyTestData
 
     public static string FixtureContractsPath => Path.Combine(TestBinDirectory, "FixtureContracts.dll");
 
+    public static string GenericHelperModPath => Path.Combine(TestBinDirectory, "GenericHelperMod.dll");
+
     /// <summary>The generated proxy class names expected for the fixture interfaces.</summary>
     public const string ComplexProxyClassName = "GeneratedApiProxy_FixtureConsumerMod_IComplexApi";
     public const string GmcmProxyClassName = "GeneratedApiProxy_FixtureConsumerMod_IGenericModConfigMenuApi";

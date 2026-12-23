@@ -131,11 +131,37 @@ public class SemanticVersionTests
     }
 
     [Theory]
+    [InlineData("4.1", 4, 1)]
+    [InlineData("7.3", 7, 3)]
+    [InlineData("1.19", 1, 19)]
+    public void TwoPartVersion_IsParsedWithZeroPatchForSmapiCompatibility(string text, int major, int minor)
+    {
+        Assert.True(SemanticVersion.TryParse(text, out var version, out var warning));
+
+        Assert.Null(warning);
+        Assert.Equal(major, version.Major);
+        Assert.Equal(minor, version.Minor);
+        Assert.Equal(0, version.Patch);
+        Assert.Equal(SemanticVersion.Parse($"{text}.0"), version);
+        Assert.Equal($"{text}.0", version.ToString());
+    }
+
+    [Fact]
+    public void TwoPartVersion_WithPrerelease_IsAccepted()
+    {
+        var version = SemanticVersion.Parse("1.2-beta");
+
+        Assert.Equal(1, version.Major);
+        Assert.Equal(2, version.Minor);
+        Assert.Equal(0, version.Patch);
+        Assert.Equal("beta", version.Prerelease);
+    }
+
+    [Theory]
     [InlineData(null)]
     [InlineData("")]
     [InlineData("   ")]
     [InlineData("1")]
-    [InlineData("1.2")]
     [InlineData("1.2.3.4.5")]
     [InlineData("1.2.x")]
     [InlineData("-1.2.3")]

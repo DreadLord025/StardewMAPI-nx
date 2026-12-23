@@ -92,10 +92,124 @@ public class ModManifestParserTests
         Assert.False(result.Success);
         Assert.Null(result.Manifest);
         Assert.Contains(result.Errors, error => error.Contains("'Name'"));
-        Assert.Contains(result.Errors, error => error.Contains("'Author'"));
+        Assert.DoesNotContain(result.Errors, error => error.Contains("'Author'"));
         Assert.Contains(result.Errors, error => error.Contains("'Version'"));
         Assert.Contains(result.Errors, error => error.Contains("'UniqueID'"));
         Assert.Contains(result.Errors, error => error.Contains("'EntryDll'"));
+    }
+
+    [Fact]
+    public void Parse_TwoPartVersionAndDependencyMinimumVersion_MatchesBiggerBackpackShape()
+    {
+        const string json = """
+            {
+              "Name": "Bigger Backpack",
+              "Author": "spacechase0",
+              "Version": "7.3",
+              "UniqueID": "spacechase0.BiggerBackpack",
+              "EntryDll": "BiggerBackpack.dll",
+              "Dependencies": [
+                { "UniqueID": "bcmpinc.StardewHack", "MinimumVersion": "7.1" }
+              ]
+            }
+            """;
+
+        var result = ModManifestParser.Parse(json);
+
+        Assert.True(result.Success);
+        Assert.Empty(result.Errors);
+        Assert.Empty(result.Warnings);
+        var manifest = Assert.IsType<ModManifest>(result.Manifest);
+        Assert.Equal("7.3", manifest.Version);
+        Assert.Equal(SemanticVersion.Parse("7.3.0"), manifest.ParsedVersion);
+        Assert.Equal(SemanticVersion.Parse("7.1.0"), manifest.Dependencies[0].ParsedMinimumVersion);
+    }
+
+    [Fact]
+    public void Parse_TwoPartMinimumApiVersion_MatchesSpaceCoreShape()
+    {
+        const string json = """
+            {
+              "UniqueID": "spacechase0.SpaceCore",
+              "Name": "SpaceCore",
+              "Author": "kittycatcasey",
+              "Version": "1.28.4",
+              "MinimumApiVersion": "4.1",
+              "MinimumGameVersion": "1.6.14",
+              "EntryDll": "SpaceCore.dll"
+            }
+            """;
+
+        var result = ModManifestParser.Parse(json);
+
+        Assert.True(result.Success);
+        Assert.Empty(result.Warnings);
+        var manifest = Assert.IsType<ModManifest>(result.Manifest);
+        Assert.Equal("4.1", manifest.MinimumApiVersion);
+        Assert.Equal(SemanticVersion.Parse("4.1.0"), manifest.ParsedMinimumApiVersion);
+        Assert.Equal(SemanticVersion.Parse("1.6.14"), manifest.ParsedMinimumGameVersion);
+    }
+
+    [Fact]
+    public void Parse_MissingAuthor_MatchesVisitMountVapiusShape()
+    {
+        const string json = """
+            {
+              "UniqueID": "lumisteria.visitmountvapius.code",
+              "Name": "VisitMountVapius",
+              "Version": "1.3.4",
+              "MinimumApiVersion": "4.0.0",
+              "MinimumGameVersion": "1.6.4",
+              "EntryDll": "VisitMountVapius.dll"
+            }
+            """;
+
+        var result = ModManifestParser.Parse(json);
+
+        Assert.True(result.Success);
+        Assert.Empty(result.Errors);
+        Assert.Empty(result.Warnings);
+        var manifest = Assert.IsType<ModManifest>(result.Manifest);
+        Assert.Equal(string.Empty, manifest.Author);
+        Assert.Equal(ModKind.SourceMod, manifest.Kind);
+    }
+
+    [Fact]
+    public void Parse_TwoPartContentPackVersions_MatchPackShapes()
+    {
+        const string packJson = """
+            {
+              "Name": "Aquatic Sea Fish",
+              "Author": "Example",
+              "Version": "1.1",
+              "UniqueID": "example.AquaticSeaFish",
+              "ContentPackFor": { "UniqueID": "Pathoschild.ContentPatcher" }
+            }
+            """;
+        var packResult = ModManifestParser.Parse(packJson);
+        Assert.True(packResult.Success);
+        Assert.Empty(packResult.Warnings);
+        var pack = Assert.IsType<ModManifest>(packResult.Manifest);
+        Assert.Equal(ModKind.ContentPack, pack.Kind);
+        Assert.Equal(SemanticVersion.Parse("1.1.0"), pack.ParsedVersion);
+
+        const string ftmJson = """
+            {
+              "Name": "Frontier Farm Forage Locations",
+              "Author": "FlashShifter",
+              "Version": "1.15.11",
+              "UniqueID": "FlashShifter.FrontierFarmFTM",
+              "ContentPackFor": {
+                "UniqueID": "Esca.FarmTypeManager",
+                "MinimumVersion": "1.19"
+              }
+            }
+            """;
+        var ftmResult = ModManifestParser.Parse(ftmJson);
+        Assert.True(ftmResult.Success);
+        Assert.Empty(ftmResult.Warnings);
+        var ftm = Assert.IsType<ModManifest>(ftmResult.Manifest);
+        Assert.Equal(SemanticVersion.Parse("1.19.0"), ftm.ContentPackFor!.ParsedMinimumVersion);
     }
 
     [Fact]

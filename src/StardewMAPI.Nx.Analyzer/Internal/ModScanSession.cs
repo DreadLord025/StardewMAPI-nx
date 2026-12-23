@@ -17,6 +17,7 @@ internal sealed class ModScanSession
     private readonly AnalyzerOptions _options;
     private readonly ModManifestInfo? _manifest;
     private readonly bool? _manifestEntryDllMatches;
+    private readonly IReadOnlySet<string>? _modSetAssemblyNames;
     private readonly CancellationToken _cancellationToken;
     private readonly List<AnalysisIssue> _issues;
     private readonly List<ModTypeInfo> _modTypes = [];
@@ -32,6 +33,8 @@ internal sealed class ModScanSession
     private readonly List<string> _modContentUnsupportedImageLoads = [];
     private readonly HashSet<string> _unsupportedHarmonyFacadeMembers = new(StringComparer.Ordinal);
 
+    private GetApiGenericResolver? _genericGetApiResolver;
+
     private string? _targetFrameworkAttribute;
     private string? _targetPlatformAttribute;
     private ModFolderInfo? _folderInfo;
@@ -43,6 +46,7 @@ internal sealed class ModScanSession
     private string? _entryMethod;
 
     private bool _usesReflectionEmit;
+    private bool _referencesReflectionEmitTypes;
     private bool _usesDynamicMethod;
     private bool _usesTypeBuilder;
     private bool _usesAssemblyBuilder;
@@ -74,6 +78,7 @@ internal sealed class ModScanSession
         AnalyzerOptions options,
         ModManifestInfo? manifest,
         bool? manifestEntryDllMatches,
+        IReadOnlySet<string>? modSetAssemblyNames,
         List<AnalysisIssue> issues,
         CancellationToken cancellationToken)
     {
@@ -83,6 +88,7 @@ internal sealed class ModScanSession
         _options = options;
         _manifest = manifest;
         _manifestEntryDllMatches = manifestEntryDllMatches;
+        _modSetAssemblyNames = modSetAssemblyNames;
         _issues = issues;
         _cancellationToken = cancellationToken;
     }
@@ -130,6 +136,7 @@ internal sealed class ModScanSession
                 .ThenBy(request => request.CallerMethod ?? string.Empty, StringComparer.Ordinal)
                 .ThenBy(request => request.IlOffset)],
             UsesReflectionEmit = _usesReflectionEmit,
+            UsesReflectionEmitTypeReferences = _referencesReflectionEmitTypes,
             UsesDynamicMethod = _usesDynamicMethod,
             UsesTypeBuilder = _usesTypeBuilder,
             UsesAssemblyBuilder = _usesAssemblyBuilder,
@@ -237,7 +244,11 @@ internal sealed class ModScanSession
 
             if (ApiNameScanner.IsReflectionEmitAssemblyName(name))
             {
-                _usesReflectionEmit = true;
+                _referencesReflectionEmitTypes = true;
+                if (ApiNameScanner.IsRuntimeReflectionEmitAssemblyName(name))
+                {
+                    _usesReflectionEmit = true;
+                }
             }
 
             if (name.Equals("Microsoft.CSharp", StringComparison.OrdinalIgnoreCase))
@@ -376,10 +387,24 @@ internal sealed class ModScanSession
             BaseType = type.BaseType is null ? string.Empty : CecilHelpers.GetTypeFullName(type.BaseType),
             IsPublic = CecilHelpers.IsEffectivelyPublic(type),
             IsAbstract = type.IsAbstract,
+            IsGeneric = IsGenericTypeDefinition(type),
             HasEntryMethod = entryMethod is not null,
             HasStaticConstructor = hasStaticConstructor,
             EntryMethodSignature = entryMethod?.FullName,
         });
+    }
+
+    private static bool IsGenericTypeDefinition(TypeDefinition type)
+    {
+        for (var current = type; current is not null; current = current.DeclaringType)
+        {
+            if (current.HasGenericParameters)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private MethodDefinition? FindEntryMethod(TypeDefinition type)
@@ -532,6 +557,33 @@ internal sealed class ModScanSession
         int offset)
     {
         var interfaceType = generic.GenericArguments[0];
+        var targetUniqueId = TryReadPrecedingString(instructions, callIndex);
+
+        if (interfaceType is GenericParameter)
+        {
+            _genericGetApiResolver ??= new GetApiGenericResolver(_module);
+            var candidates = _genericGetApiResolver.Resolve(interfaceType, _cancellationToken);
+            if (candidates.Count > 0)
+            {
+                foreach (var candidate in candidates)
+                {
+                    RecordGetApiRequestForInterface(candidate, targetUniqueId, type, method, offset);
+                }
+
+                return;
+            }
+        }
+
+        RecordGetApiRequestForInterface(interfaceType, targetUniqueId, type, method, offset);
+    }
+
+    private void RecordGetApiRequestForInterface(
+        TypeReference interfaceType,
+        string? targetUniqueId,
+        TypeDefinition type,
+        MethodDefinition method,
+        int offset)
+    {
         var definition = CecilHelpers.TryResolve(interfaceType);
         var resolved = definition is not null;
         var isInterface = !resolved || definition!.IsInterface;
@@ -554,7 +606,7 @@ internal sealed class ModScanSession
         _apiProxyRequests.Add(new ApiProxyRequest
         {
             Interface = interfaceType.FullName,
-            TargetUniqueId = TryReadPrecedingString(instructions, callIndex),
+            TargetUniqueId = targetUniqueId,
             CallerType = type.FullName,
             CallerMethod = method.Name,
             IlOffset = offset,
@@ -703,6 +755,12 @@ internal sealed class ModScanSession
             AnalyzeTypeName(declaringFullName, callerType, callerMethod, $"{declaringFullName}.{method.Name}");
         }
 
+        if (ApiNameScanner.IsRuntimeReflectionEmitCall(method))
+        {
+            _usesReflectionEmit = true;
+            _referencesReflectionEmitTypes = true;
+        }
+
         if (ApiNameScanner.ContainsContentPatcherMarker(method.Name))
         {
             _usesContentPatcher = true;
@@ -848,23 +906,30 @@ internal sealed class ModScanSession
         {
             _usesDynamicMethod = true;
             _usesReflectionEmit = true;
+            _referencesReflectionEmitTypes = true;
         }
 
         if (ApiNameScanner.IsTypeBuilderTypeName(fullName))
         {
             _usesTypeBuilder = true;
             _usesReflectionEmit = true;
+            _referencesReflectionEmitTypes = true;
         }
 
         if (ApiNameScanner.IsAssemblyBuilderTypeName(fullName))
         {
             _usesAssemblyBuilder = true;
             _usesReflectionEmit = true;
+            _referencesReflectionEmitTypes = true;
         }
 
         if (ApiNameScanner.IsReflectionEmitTypeName(fullName))
         {
-            _usesReflectionEmit = true;
+            _referencesReflectionEmitTypes = true;
+            if (ApiNameScanner.IsRuntimeReflectionEmitTypeName(fullName))
+            {
+                _usesReflectionEmit = true;
+            }
         }
 
         var match = ApiNameScanner.MatchType(fullName);
@@ -940,16 +1005,19 @@ internal sealed class ModScanSession
 
     private void FinalizeIssues()
     {
-        var publicConcreteModTypes = _modTypes
-            .Where(type => type.IsPublic && !type.IsAbstract)
+        // SMAPI selects mod entry types with DefinedTypes.Where(type => typeof(Mod).IsAssignableFrom(type) && !type.IsAbstract)
+        // (Framework/SCore.cs::TryLoadModEntry): visibility is irrelevant, open generic types are not
+        // instantiable, and an abstract Mod subclass is not an entry type.
+        var concreteModTypes = _modTypes
+            .Where(type => !type.IsAbstract && !type.IsGeneric)
             .ToList();
 
         _isSmapiMod = _modTypes.Count > 0;
         _hasEntryMethod = _modTypes.Any(type => type.HasEntryMethod);
         _modKind = _modTypes.Count > 0 ? ModKind.SmapiCodeMod : ModKind.NonModAssembly;
 
-        var entryCandidate = publicConcreteModTypes.FirstOrDefault(type => type.HasEntryMethod)
-            ?? publicConcreteModTypes.FirstOrDefault()
+        var entryCandidate = concreteModTypes.FirstOrDefault(type => type.HasEntryMethod)
+            ?? concreteModTypes.FirstOrDefault()
             ?? _modTypes.FirstOrDefault(type => type.HasEntryMethod)
             ?? _modTypes.FirstOrDefault();
         _entryType = entryCandidate?.FullName;
@@ -964,7 +1032,7 @@ internal sealed class ModScanSession
                     IssueSeverity.Error,
                     "NO_MOD_TYPE",
                     "Assembly references SMAPI but defines no subclass of StardewModdingAPI.Mod or SwitchSMAPI.Framework.Mod; it cannot be loaded as a mod entry DLL.",
-                    "Reference SMAPI and define a public class deriving from StardewModdingAPI.Mod with an Entry method (or provide manifest ContentPackFor for a content pack).",
+                    "Reference SMAPI and define a concrete class deriving from StardewModdingAPI.Mod with an Entry method (or provide manifest ContentPackFor for a content pack).",
                     AnalysisGates.ModEntry);
             }
             else
@@ -979,23 +1047,23 @@ internal sealed class ModScanSession
         }
         else
         {
-            if (publicConcreteModTypes.Count == 0)
+            if (concreteModTypes.Count == 0)
             {
                 AddIssue(
                     IssueSeverity.Error,
-                    "NO_PUBLIC_MOD_TYPE",
-                    "Assembly defines Mod subclass(es) but no public non-abstract Mod class; SMAPI requires exactly one public Mod entry class.",
-                    "Make the Mod entry class public and non-abstract.",
+                    "NO_MOD_TYPE",
+                    "Assembly defines Mod subclass(es) but no concrete (non-abstract, non-generic) Mod class; SMAPI requires exactly one concrete Mod entry class (visibility is ignored).",
+                    "Make the Mod entry class non-abstract and non-generic.",
                     AnalysisGates.ModEntry);
             }
-            else if (publicConcreteModTypes.Count > 1)
+            else if (concreteModTypes.Count > 1)
             {
-                var names = string.Join(", ", publicConcreteModTypes.Select(type => type.FullName));
+                var names = string.Join(", ", concreteModTypes.Select(type => type.FullName));
                 AddIssue(
                     IssueSeverity.Error,
                     "MULTIPLE_MOD_TYPES",
-                    $"Assembly defines {publicConcreteModTypes.Count} public Mod subclasses ({names}); SMAPI requires exactly one Mod entry class.",
-                    "Keep exactly one public concrete Mod subclass.",
+                    $"Assembly defines {concreteModTypes.Count} concrete Mod subclasses ({names}); SMAPI requires exactly one Mod entry class (visibility is ignored).",
+                    "Keep exactly one concrete Mod subclass.",
                     AnalysisGates.ModEntry);
             }
 
@@ -1330,6 +1398,15 @@ internal sealed class ModScanSession
                 "Remove Reflection.Emit/DynamicMethod/TypeBuilder/AssemblyBuilder usage; move code generation offline into the build pipeline.",
                 AnalysisGates.DynamicCode);
         }
+        else if (_referencesReflectionEmitTypes)
+        {
+            AddIssue(
+                IssueSeverity.Warning,
+                "DYNAMIC_CODE_ILGENERATION_ONLY",
+                "References System.Reflection.Emit.ILGeneration/Primitives metadata types (OpCode/ILGenerator/Label) but no runtime IL generation (DynamicMethod/TypeBuilder/AssemblyBuilder/ILGenerator.Emit) was found; this is typical of Harmony transpiler bodies and only needs the M3 0Harmony stub surface (CodeInstruction/CodeMatcher/Transpilers) to link in the AOT build.",
+                "No runtime emit rewrite is needed; ensure the transpiler mod links against the extended 0Harmony facade (M3) before baking.",
+                AnalysisGates.DynamicCode);
+        }
 
         if (_usesDynamicRuntime)
         {
@@ -1544,7 +1621,8 @@ internal sealed class ModScanSession
                 continue; // reported as an unsupported API
             }
 
-            if (localAssemblies.Contains(name))
+            if (localAssemblies.Contains(name)
+                || (_modSetAssemblyNames is not null && _modSetAssemblyNames.Contains(name)))
             {
                 continue;
             }
@@ -1553,8 +1631,8 @@ internal sealed class ModScanSession
             AddIssue(
                 IssueSeverity.Warning,
                 "MISSING_ASSEMBLY_DEPENDENCY",
-                $"Referenced assembly '{name}' ({version}) was not found next to the mod or in the known game/SMAPI/BCL runtime set.",
-                "Ship the dependency DLL in the mod folder (stage_bake collects it as a dependency AOT input) or remove the reference; confirm the assembly exists in the game/SMAPI set.",
+                $"Referenced assembly '{name}' ({version}) was not found next to the mod, in the mod set, or in the known game/SMAPI/BCL runtime set.",
+                "Ship the dependency DLL in the mod folder, include the dependency mod in the mod set (stage_bake collects it as a dependency AOT input), or remove the reference; confirm the assembly exists in the game/SMAPI set.",
                 AnalysisGates.Dependencies);
         }
     }

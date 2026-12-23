@@ -21,6 +21,10 @@ public sealed record ModAnalysisReport
     public IReadOnlyList<ApiProxyRequest> ApiProxyRequests { get; init; } = [];
 
     public bool UsesReflectionEmit { get; init; }
+
+    /// <summary>True when any System.Reflection.Emit.* type/assembly is referenced, including ILGeneration-only transpiler metadata types.</summary>
+    public bool UsesReflectionEmitTypeReferences { get; init; }
+
     public bool UsesDynamicMethod { get; init; }
     public bool UsesTypeBuilder { get; init; }
     public bool UsesAssemblyBuilder { get; init; }
