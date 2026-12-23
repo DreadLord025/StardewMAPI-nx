@@ -712,6 +712,7 @@ REPORT_PATH="$OUTPUT_DIR/patch-application-report.json"
 PATCH_LOG="$OUTPUT_DIR/patcher.log"
 NATIVE_STUBS_DIR="$OUTPUT_DIR/native-stubs"
 NATIVE_STUBS_LOG="$OUTPUT_DIR/native-stubs.log"
+NATIVE_STUBS_SCAN_DIR="$OUTPUT_DIR/native-stubs-scan"
 SUMMARY_PATH="$OUTPUT_DIR/patch.json"
 
 gamepatcher_cmd=(
@@ -780,7 +781,7 @@ fi
 
 nativestubs_cmd=(
     "$DOTNET_BIN" "$RESOLVED_NATIVESTUBS" generate
-    --game-dir "$PATCHED_MANAGED"
+    --game-dir "$NATIVE_STUBS_SCAN_DIR"
     --output-dir "$NATIVE_STUBS_DIR"
 )
 # The mgruntime MonoGame.Framework.dll P/Invokes library "mgruntime" (172
@@ -880,7 +881,7 @@ fi
 # Remove prior stage outputs so stale DLLs cannot leak into later stages.
 rm -rf "$PATCHED_MANAGED" "$GAMEPATCHER_RAW" "$GAMEPATCHER_REPORT" "$GAMEPATCHER_LOG" \
     "$PATCHER_RAW" "$REPORT_PATH" "$PATCH_LOG" \
-    "$NATIVE_STUBS_DIR" "$NATIVE_STUBS_LOG" \
+    "$NATIVE_STUBS_DIR" "$NATIVE_STUBS_LOG" "$NATIVE_STUBS_SCAN_DIR" \
     "$GENERATED_NATIVE_STUBS_POLICY" \
     "$OUTPUT_DIR/patch.log" "$SUMMARY_PATH"
 mkdir -p "$OUTPUT_DIR"
@@ -1060,6 +1061,25 @@ if [[ "$native_stubs_policy_source" == "generated-mgruntime" ]]; then
 }
 JSON
 fi
+# NativeStubs scans a directory; mod assemblies are not part of the patched game
+# set, so stage a flat copy of game + mod DLLs for the P/Invoke scan. Mods may
+# declare Windows-only P/Invokes (e.g. StardewStabilizer -> psapi.dll
+# EmptyWorkingSet) that the generated zero-return stubs must cover at link time.
+rm -rf "$NATIVE_STUBS_SCAN_DIR"
+mkdir -p "$NATIVE_STUBS_SCAN_DIR"
+cp -a "$PATCHED_MANAGED"/*.dll "$NATIVE_STUBS_SCAN_DIR/"
+_native_stubs_scan_mod_dlls=0
+if [[ -d "$PREPARE_DIR/mods" ]]; then
+    while IFS= read -r -d '' _ns_dll; do
+        _native_stubs_scan_mod_dlls=$(( _native_stubs_scan_mod_dlls + 1 ))
+        _ns_name="$(basename "$_ns_dll")"
+        if [[ -e "$NATIVE_STUBS_SCAN_DIR/$_ns_name" ]]; then
+            _ns_name="mod${_native_stubs_scan_mod_dlls}_${_ns_name}"
+        fi
+        cp -a "$_ns_dll" "$NATIVE_STUBS_SCAN_DIR/$_ns_name"
+    done < <(find "$PREPARE_DIR/mods" -type f -name '*.dll' -print0 2>/dev/null | sort -z)
+fi
+log "Native stubs scan set: $(find "$NATIVE_STUBS_SCAN_DIR" -maxdepth 1 -type f -name '*.dll' | wc -l | tr -d ' ') DLL(s) (patched game managed + $_native_stubs_scan_mod_dlls mod DLL(s))"
 log "Running native stubs generator over the final patched managed set (policy: $native_stubs_policy_source)..."
 set +e
 DOTNET_NOLOGO=1 DOTNET_CLI_TELEMETRY_OPTOUT=1 "${nativestubs_cmd[@]}" 2>&1 | tee "$NATIVE_STUBS_LOG"
