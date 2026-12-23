@@ -252,6 +252,30 @@ public sealed class PreflightTests
     }
 
     [Fact]
+    public void Lz4Xnb_Requested_FailsWithoutCliSupport_AndPassesWithIt()
+    {
+        using var temp = new TemporaryDirectory();
+        var baseline = FakeRepo.Create(temp, FakeRepo.BaselineHelp);
+
+        var unsupported = PreflightChecker.Check(baseline.Request(OutputKind.SdPackage) with { Lz4Xnb = true }, baseline.Probe);
+        var failed = Find(unsupported, "lz4-xnb");
+        Assert.Equal(CheckStatus.Fail, failed.Status);
+        Assert.Contains("--lz4-xnb", failed.Detail);
+        Assert.Contains("Transcode XNB", failed.Fix);
+
+        var supported = FakeRepo.Create(temp, FakeRepo.NspHelp);
+        var ok = PreflightChecker.Check(supported.Request(OutputKind.SdPackage) with { Lz4Xnb = true }, supported.Probe);
+        var lz4 = Find(ok, "lz4-xnb");
+        Assert.Equal(CheckStatus.Ok, lz4.Status);
+        Assert.Contains("stage_package.sh", lz4.Detail);
+        Assert.True(ok.Capabilities.SupportsLz4Xnb);
+
+        var off = PreflightChecker.Check(supported.Request(OutputKind.SdPackage), supported.Probe);
+        Assert.Equal(CheckStatus.Skipped, Find(off, "lz4-xnb").Status);
+        Assert.True(off.Capabilities.SupportsLz4Xnb);
+    }
+
+    [Fact]
     public void AotMode_Optimized_FailsWithoutCliSupport_AndPassesWithIt()
     {
         using var temp = new TemporaryDirectory();
@@ -628,6 +652,7 @@ public sealed class PreflightTests
         settings.GameDir = " C:\\game ";
         settings.OutputKind = OutputKind.SdPackage;
         settings.JsonSaves = true;
+        settings.Lz4Xnb = true;
         settings.AotMode = AotMode.Optimized;
         settings.ModAot = ModAotMode.Minimal;
         settings.TitleId = " 0100535444570000 ";
@@ -639,6 +664,7 @@ public sealed class PreflightTests
         Assert.Equal("C:\\game", request.GameDir);
         Assert.Equal(OutputKind.SdPackage, request.OutputKind);
         Assert.True(request.JsonSaves);
+        Assert.True(request.Lz4Xnb);
         Assert.Equal(AotMode.Optimized, request.AotMode);
         Assert.Equal(ModAotMode.Minimal, request.ModAot);
         Assert.Equal("0100535444570000", request.TitleId);

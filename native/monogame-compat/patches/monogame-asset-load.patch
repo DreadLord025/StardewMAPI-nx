@@ -1,8 +1,8 @@
 diff --git a/MonoGame.Framework/Content/ContentManager.cs b/MonoGame.Framework/Content/ContentManager.cs
-index 1a283c0..f4de929 100644
+index 1a283c0..257483a 100644
 --- a/MonoGame.Framework/Content/ContentManager.cs
 +++ b/MonoGame.Framework/Content/ContentManager.cs
-@@ -521,7 +521,15 @@ namespace Microsoft.Xna.Framework.Content
+@@ -521,14 +521,27 @@ namespace Microsoft.Xna.Framework.Content
                  // Decompress the xnb
                  int decompressedSize = xnbReader.ReadInt32();
  
@@ -19,12 +19,251 @@ index 1a283c0..f4de929 100644
                  {
                      int compressedSize = xnbLength - 14;
                      decompressedStream = new LzxDecoderStream(stream, decompressedSize, compressedSize);
+                 }
+                 else if (compressedLz4)
+                 {
+-                    decompressedStream = new Lz4DecoderStream(stream);
++                    // StardewMAPI-nx: decode the raw LZ4 block ourselves instead of through MonoGame's
++                    // Lz4DecoderStream (its goto state machine mis-decoded on the Switch under Mono LLVM AOT:
++                    // the first asset came back as an empty payload). The whole compressed block is read and
++                    // decoded in one bounded pass; failures throw an informative ContentLoadException here
++                    // instead of letting ReadAsset return null.
++                    decompressedStream = DecodeLz4XnbPayload(originalAssetName, stream, xnbLength, decompressedSize);
+                 }
+             }
+             else
+@@ -542,6 +555,51 @@ namespace Microsoft.Xna.Framework.Content
+             return reader;
+         }
+ 
++        /// <summary>
++        /// StardewMAPI-nx: reads a raw-LZ4 XNB payload (xnbLength - 14 bytes from the current stream position) and
++        /// decodes it with <see cref="Lz4BlockDecoder"/> into a read-only MemoryStream. Throws an informative
++        /// <see cref="ContentLoadException"/> (asset name, sizes, leading bytes) on any truncation, decode error
++        /// or length mismatch. This replaces MonoGame's <c>Lz4DecoderStream</c>, which produced an empty payload
++        /// on the Switch (Mono LLVM AOT) while decoding correctly on the host.
++        /// </summary>
++        private Stream DecodeLz4XnbPayload(string originalAssetName, Stream stream, int xnbLength, int decompressedSize)
++        {
++            const int headerSize = 14;
++            int compressedSize = xnbLength - headerSize;
++            if (xnbLength < headerSize || compressedSize > Lz4BlockDecoder.MaxPayloadBytes)
++            {
++                throw new ContentLoadException("LZ4 XNB '" + originalAssetName + "': invalid declared XNB length " + xnbLength + " (decompressed size " + decompressedSize + ").");
++            }
++
++            if (decompressedSize <= 0 || decompressedSize > Lz4BlockDecoder.MaxPayloadBytes)
++            {
++                throw new ContentLoadException("LZ4 XNB '" + originalAssetName + "': invalid declared decompressed size " + decompressedSize + " (compressed " + compressedSize + " bytes).");
++            }
++
++            byte[] compressed = new byte[compressedSize];
++            int read = 0;
++            while (read < compressedSize)
++            {
++                int n = stream.Read(compressed, read, compressedSize - read);
++                if (n <= 0)
++                    break;
++                read += n;
++            }
++
++            if (read != compressedSize)
++            {
++                throw new ContentLoadException("LZ4 XNB '" + originalAssetName + "': truncated payload, expected " + compressedSize + " compressed bytes but read " + read + " (decompressed size " + decompressedSize + ", first compressed bytes " + Lz4BlockDecoder.DescribeFirstBytes(compressed, 8) + ").");
++            }
++
++            byte[] payload = new byte[decompressedSize];
++            if (!Lz4BlockDecoder.TryDecompress(compressed, 0, compressedSize, payload, out int written, out string error) || written != decompressedSize)
++            {
++                throw new ContentLoadException("LZ4 XNB '" + originalAssetName + "': " + (error ?? "decoded length mismatch") + " (compressed " + compressedSize + " bytes, declared decompressed " + decompressedSize + ", decoded " + written + ", first compressed bytes " + Lz4BlockDecoder.DescribeFirstBytes(compressed, 8) + ", first decoded bytes " + Lz4BlockDecoder.DescribeFirstBytes(payload, 8) + ").");
++            }
++
++            return new MemoryStream(payload, 0, payload.Length, writable: false);
++        }
++
+         internal bool ImageFileExists(string assetName)
+         {
+             foreach (string extension in supportedTexture2DExtensions)
+diff --git a/MonoGame.Framework/Content/Lz4BlockDecoder.cs b/MonoGame.Framework/Content/Lz4BlockDecoder.cs
+new file mode 100644
+index 0000000..d34f12b
+--- /dev/null
++++ b/MonoGame.Framework/Content/Lz4BlockDecoder.cs
+@@ -0,0 +1,168 @@
++// StardewMAPI-nx: bounded raw-LZ4 block decoder for XNB payloads.
++//
++// MonoGame's Lz4DecoderStream is a 6-phase goto state machine that yields and resumes across Read() calls.
++// On the Switch (Mono LLVM AOT) the XNB LZ4 path built on it decoded the first asset payload to nothing
++// (ContentManager.ReadAsset got a null result, reader index 0), while the same decoder is byte-exact on the
++// host. Instead of resuming a state machine, ContentManager and XnbPrefetch read the whole compressed block
++// and decode it in one pass with this simple, fully bounded decoder (same algorithm as the build-time
++// StardewMAPI.Nx.Xnb.XnbPayloadDecompressor, proven byte-exact on every transcoded asset).
++//
++// Format: raw LZ4 block as written by XnbLz4Transcoder / MonoGame's content pipeline: sequence of
++// [token][literal length extension...][literals][2-byte LE match offset][match length extension...], with
++// overlapping matches copied byte by byte (max offset 65535). Every read and write is bounds-checked against
++// the compressed input length and the declared decompressed size; nothing is allocated beyond those two.
++
++using System;
++
++namespace Microsoft.Xna.Framework.Content
++{
++    /// <summary>Single-pass, bounds-checked raw LZ4 block decoder (StardewMAPI-nx).</summary>
++    internal static class Lz4BlockDecoder
++    {
++        /// <summary>Largest XNB payload accepted by the managed content path (64 MiB).</summary>
++        internal const int MaxPayloadBytes = 64 * 1024 * 1024;
++
++        /// <summary>
++        /// Decodes <paramref name="length"/> raw-LZ4 bytes at <paramref name="inputOffset"/> into
++        /// <paramref name="output"/>. Returns <see langword="true"/> only when the block consumes the whole input
++        /// and fills the whole output; otherwise <paramref name="error"/> describes the first problem found.
++        /// </summary>
++        internal static bool TryDecompress(byte[] input, int inputOffset, int length, byte[] output, out int written, out string error)
++        {
++            written = 0;
++            error = null;
++            if (input == null || output == null)
++            {
++                error = "null input or output buffer";
++                return false;
++            }
++
++            if (inputOffset < 0 || length < 0 || inputOffset > input.Length - length)
++            {
++                error = "compressed block extends past the end of the buffer (offset " + inputOffset + ", length " + length + ", buffer " + input.Length + ")";
++                return false;
++            }
++
++            int inPos = inputOffset;
++            int inEnd = inputOffset + length;
++            int outPos = 0;
++            int outEnd = output.Length;
++
++            while (inPos < inEnd)
++            {
++                int token = input[inPos++];
++
++                int literalLength = token >> 4;
++                if (literalLength == 15)
++                {
++                    int b;
++                    do
++                    {
++                        if (inPos >= inEnd)
++                        {
++                            error = "truncated LZ4 literal length at input offset " + (inPos - inputOffset);
++                            return false;
++                        }
++
++                        b = input[inPos++];
++                        literalLength += b;
++                    }
++                    while (b == 255);
++                }
++
++                if (literalLength > inEnd - inPos)
++                {
++                    error = "LZ4 literal run of " + literalLength + " bytes at input offset " + (inPos - inputOffset) + " extends past the compressed block";
++                    return false;
++                }
++
++                if (literalLength > outEnd - outPos)
++                {
++                    error = "LZ4 literal run of " + literalLength + " bytes at output position " + outPos + " overflows the declared decompressed size " + outEnd;
++                    return false;
++                }
++
++                if (literalLength > 0)
++                {
++                    Buffer.BlockCopy(input, inPos, output, outPos, literalLength);
++                    inPos += literalLength;
++                    outPos += literalLength;
++                }
++
++                if (inPos >= inEnd)
++                    break; // last sequence: literals only
++
++                if (inEnd - inPos < 2)
++                {
++                    error = "truncated LZ4 match offset at input offset " + (inPos - inputOffset);
++                    return false;
++                }
++
++                int matchOffset = input[inPos] | (input[inPos + 1] << 8);
++                inPos += 2;
++                if (matchOffset == 0 || matchOffset > outPos)
++                {
++                    error = "invalid LZ4 match offset " + matchOffset + " at output position " + outPos;
++                    return false;
++                }
++
++                int matchLength = token & 0x0F;
++                if (matchLength == 15)
++                {
++                    int b;
++                    do
++                    {
++                        if (inPos >= inEnd)
++                        {
++                            error = "truncated LZ4 match length at input offset " + (inPos - inputOffset);
++                            return false;
++                        }
++
++                        b = input[inPos++];
++                        matchLength += b;
++                    }
++                    while (b == 255);
++                }
++
++                matchLength += 4;
++                if (matchLength > outEnd - outPos)
++                {
++                    error = "LZ4 match run of " + matchLength + " bytes at output position " + outPos + " overflows the declared decompressed size " + outEnd;
++                    return false;
++                }
++
++                int srcPos = outPos - matchOffset;
++                for (int k = 0; k < matchLength; k++)
++                    output[outPos++] = output[srcPos++];
++            }
++
++            written = outPos;
++            if (outPos != outEnd)
++            {
++                error = "LZ4 block decompressed " + outPos + " bytes but the header declares " + outEnd;
++                return false;
++            }
++
++            return true;
++        }
++
++        /// <summary>Formats up to <paramref name="count"/> leading bytes as lowercase hex for diagnostics.</summary>
++        internal static string DescribeFirstBytes(byte[] data, int count)
++        {
++            if (data == null || data.Length == 0)
++                return "(empty)";
++            if (count > data.Length)
++                count = data.Length;
++            var chars = new char[count * 3];
++            const string hex = "0123456789abcdef";
++            for (int i = 0; i < count; i++)
++            {
++                chars[i * 3] = hex[data[i] >> 4];
++                chars[i * 3 + 1] = hex[data[i] & 0x0F];
++                chars[i * 3 + 2] = i + 1 < count ? ' ' : '\0';
++            }
++
++            return new string(chars, 0, count == 0 ? 0 : count * 3 - 1);
++        }
++    }
++}
 diff --git a/MonoGame.Framework/Content/XnbPrefetch.cs b/MonoGame.Framework/Content/XnbPrefetch.cs
 new file mode 100644
-index 0000000..3806693
+index 0000000..0f8d1af
 --- /dev/null
 +++ b/MonoGame.Framework/Content/XnbPrefetch.cs
-@@ -0,0 +1,1038 @@
+@@ -0,0 +1,1029 @@
 +// StardewMAPI-nx: background XNB decompression prefetch and bounded decompressed-payload cache.
 +//
 +// The content pipeline spends a large part of the save-load phases inside MonoGame's LzxDecoderStream
@@ -746,21 +985,12 @@ index 0000000..3806693
 +
 +        private static byte[] DecompressLz4Payload(byte[] fileBytes, int payloadOffset, int compressedSize, int decompressedSize)
 +        {
-+            using (var input = new MemoryStream(fileBytes, payloadOffset, compressedSize, writable: false))
-+            using (var lz4 = new Lz4DecoderStream(input))
-+            {
-+                byte[] output = new byte[decompressedSize];
-+                int read = 0;
-+                while (read < decompressedSize)
-+                {
-+                    int n = lz4.Read(output, read, decompressedSize - read);
-+                    if (n <= 0)
-+                        return null;
-+                    read += n;
-+                }
-+
-+                return output;
-+            }
++            // StardewMAPI-nx: simple bounded single-pass decoder shared with ContentManager.DecodeLz4XnbPayload
++            // (MonoGame's Lz4DecoderStream state machine mis-decoded on the Switch under Mono LLVM AOT).
++            byte[] output = new byte[decompressedSize];
++            if (!Lz4BlockDecoder.TryDecompress(fileBytes, payloadOffset, compressedSize, output, out int written, out _) || written != decompressedSize)
++                return null;
++            return output;
 +        }
 +
 +        private static int ReadInt32LittleEndian(byte[] data, int offset)

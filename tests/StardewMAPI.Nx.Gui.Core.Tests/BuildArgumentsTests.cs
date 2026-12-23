@@ -52,6 +52,8 @@ public sealed class BuildArgumentsTests
 
         public bool JsonSaves { get; set; }
 
+        public bool Lz4Xnb { get; set; }
+
         public bool Fresh { get; set; }
 
         public DockerMode Docker { get; set; } = DockerMode.Auto;
@@ -79,6 +81,7 @@ public sealed class BuildArgumentsTests
             AotMode = AotMode,
             GenerateContentReaders = GenerateContentReaders,
             JsonSaves = JsonSaves,
+            Lz4Xnb = Lz4Xnb,
             Fresh = Fresh,
             Docker = Docker,
             DockerImage = DockerImage,
@@ -342,6 +345,7 @@ public sealed class BuildArgumentsTests
             AotMode = AotMode.Optimized,
             GenerateContentReaders = false,
             JsonSaves = true,
+            Lz4Xnb = true,
             Fresh = true,
             Docker = DockerMode.Disable,
             DockerImage = "img:1",
@@ -367,6 +371,7 @@ public sealed class BuildArgumentsTests
         Assert.Equal(AotMode.Optimized, request.AotMode);
         Assert.False(request.GenerateContentReaders);
         Assert.True(request.JsonSaves);
+        Assert.True(request.Lz4Xnb);
         Assert.True(request.Fresh);
         Assert.Equal(DockerMode.Disable, request.Docker);
         Assert.Equal("img:1", request.DockerImage);
@@ -464,6 +469,37 @@ public sealed class BuildArgumentsTests
     }
 
     [Fact]
+    public void Lz4Xnb_DefaultOff_IsForwardedOnlyWhenRequestedAndAdvertised()
+    {
+        var off = BuildArguments.Build(Request(b => b.OutputKind = OutputKind.SdPackage), FullNspCapabilities with { SupportsLz4Xnb = true });
+        Assert.True(off.IsValid, string.Join("; ", off.Errors));
+        Assert.DoesNotContain("--lz4-xnb", off.Arguments);
+
+        var offNsp = BuildArguments.Build(Request(), FullNspCapabilities with { SupportsLz4Xnb = true });
+        Assert.True(offNsp.IsValid, string.Join("; ", offNsp.Errors));
+        Assert.DoesNotContain("--lz4-xnb", offNsp.Arguments);
+
+        var unsupported = BuildArguments.Build(Request(b => b.Lz4Xnb = true), FullNspCapabilities);
+        Assert.False(unsupported.IsValid);
+        Assert.Contains(unsupported.Errors, error => error.Contains("--lz4-xnb", StringComparison.Ordinal));
+        Assert.DoesNotContain("--lz4-xnb", unsupported.Arguments);
+
+        var supported = BuildArguments.Build(Request(b =>
+        {
+            b.OutputKind = OutputKind.SdPackage;
+            b.Lz4Xnb = true;
+        }), FullNspCapabilities with { SupportsLz4Xnb = true });
+        Assert.True(supported.IsValid, string.Join("; ", supported.Errors));
+        Assert.Contains("--lz4-xnb", supported.Arguments);
+        Assert.DoesNotContain("--lz4-xnb-categories", supported.Arguments);
+
+        var supportedNsp = BuildArguments.Build(Request(b => b.Lz4Xnb = true), FullNspCapabilities with { SupportsLz4Xnb = true });
+        Assert.True(supportedNsp.IsValid, string.Join("; ", supportedNsp.Errors));
+        Assert.Contains("--lz4-xnb", supportedNsp.Arguments);
+        Assert.Contains("--nsp", supportedNsp.Arguments);
+    }
+
+    [Fact]
     public void AllControls_SupportedCli_MapsEveryOptionToCliArguments()
     {
         var caps = new CliCapabilities(
@@ -476,7 +512,8 @@ public sealed class BuildArgumentsTests
             SupportsFullModAot: true,
             SupportsMinimalModAot: true,
             SupportsJsonSaves: true,
-            SupportsAotMode: true);
+            SupportsAotMode: true,
+            SupportsLz4Xnb: true);
         var result = BuildArguments.Build(Request(b =>
         {
             b.GameDir = @"C:\game";
@@ -493,6 +530,7 @@ public sealed class BuildArgumentsTests
             b.AotMode = AotMode.Optimized;
             b.GenerateContentReaders = false;
             b.JsonSaves = true;
+            b.Lz4Xnb = true;
             b.Fresh = true;
             b.Docker = DockerMode.Force;
             b.DockerImage = "custom-image:1";
@@ -513,6 +551,7 @@ public sealed class BuildArgumentsTests
         Assert.Contains("--no-content-readers", args);
         Assert.Equal("optimized", ArgAfter(args, "--aot-mode"));
         Assert.Contains("--json-saves", args);
+        Assert.Contains("--lz4-xnb", args);
         Assert.Contains("--full-aot-inputs", args);
         Assert.DoesNotContain("--minimal-aot-inputs", args);
         Assert.Contains("--fresh", args);
@@ -546,6 +585,7 @@ public sealed class BuildArgumentsTests
             SupportsContentRoot: true,
             SupportsJsonSaves: true,
             SupportsAotMode: true,
+            SupportsLz4Xnb: true,
             SupportsFullModAot: true);
         var result = BuildArguments.Build(Request(b =>
         {
@@ -556,6 +596,7 @@ public sealed class BuildArgumentsTests
             b.KeysFile = string.Empty;
             b.AotMode = AotMode.Optimized;
             b.JsonSaves = true;
+            b.Lz4Xnb = true;
             b.Docker = DockerMode.Disable;
             b.DockerImage = string.Empty;
         }), caps);
@@ -575,6 +616,7 @@ public sealed class BuildArgumentsTests
         Assert.Contains("--no-docker", args);
         Assert.Equal("optimized", ArgAfter(args, "--aot-mode"));
         Assert.Contains("--json-saves", args);
+        Assert.Contains("--lz4-xnb", args);
     }
 
     private static string? ArgAfter(IReadOnlyList<string> arguments, string name)

@@ -23,6 +23,7 @@ public sealed class SettingsTests
         Assert.Equal(AppTheme.System, settings.Theme);
         Assert.True(settings.GenerateContentReaders);
         Assert.True(settings.JsonSaves);
+        Assert.False(settings.Lz4Xnb);
         Assert.False(settings.Fresh);
         Assert.Equal(GuiSettings.DefaultDockerImage, settings.DockerImage);
         Assert.EndsWith(Path.Combine("StardewMAPI-nx", "work"), settings.WorkDir, StringComparison.OrdinalIgnoreCase);
@@ -55,6 +56,7 @@ public sealed class SettingsTests
             AotMode = AotMode.Optimized,
             GenerateContentReaders = false,
             JsonSaves = false,
+            Lz4Xnb = true,
             Fresh = true,
             Theme = AppTheme.Dark,
             Docker = DockerMode.Disable,
@@ -89,6 +91,7 @@ public sealed class SettingsTests
         Assert.Equal(AotMode.Optimized, loaded.AotMode);
         Assert.False(loaded.GenerateContentReaders);
         Assert.False(loaded.JsonSaves);
+        Assert.True(loaded.Lz4Xnb);
         Assert.True(loaded.Fresh);
         Assert.Equal(AppTheme.Dark, loaded.Theme);
         Assert.Equal(DockerMode.Disable, loaded.Docker);
@@ -176,6 +179,7 @@ public sealed class SettingsTests
         Assert.Equal("1.00", loaded.Version);
         Assert.Equal(AppTheme.System, loaded.Theme);
         Assert.True(loaded.JsonSaves);
+        Assert.False(loaded.Lz4Xnb);
         Assert.Equal(ModAotMode.Full, loaded.ModAot);
         var resaved = temp.Combine("resaved.json");
         SettingsStore.Save(resaved, loaded);
@@ -265,6 +269,25 @@ public sealed class SettingsTests
         Assert.Null(error);
         Assert.Equal(AotMode.Fast, loaded.AotMode);
         Assert.True(loaded.JsonSaves);
+        Assert.False(loaded.Lz4Xnb);
         Assert.Equal(AppTheme.System, loaded.Theme);
+    }
+
+    [Fact]
+    public void Lz4Xnb_IsPersistedAndDefaultsOff()
+    {
+        using var temp = new TemporaryDirectory();
+        var path = temp.Combine("gui-settings.json");
+        var saved = GuiSettings.CreateDefault();
+        saved.Lz4Xnb = true;
+        SettingsStore.Save(path, saved);
+
+        Assert.True(SettingsStore.TryLoad(path, out var loaded, out var error));
+        Assert.Null(error);
+        Assert.True(loaded.Lz4Xnb);
+
+        File.WriteAllText(path, """{ "gameDir": "C:\\Game" }""");
+        Assert.True(SettingsStore.TryLoad(path, out var legacy, out _));
+        Assert.False(legacy.Lz4Xnb);
     }
 }

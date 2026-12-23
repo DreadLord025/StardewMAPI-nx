@@ -102,6 +102,9 @@ public sealed class GuiSettings
 
     public bool JsonSaves { get; set; } = true;
 
+    /// <summary>Opt-in XNB LZX -> raw LZ4 transcode (<c>--lz4-xnb</c>); default off, persisted; absent in older settings files = false.</summary>
+    public bool Lz4Xnb { get; set; }
+
     public bool Fresh { get; set; }
 
     public AppTheme Theme { get; set; } = AppTheme.System;

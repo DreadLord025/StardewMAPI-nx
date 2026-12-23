@@ -844,6 +844,12 @@ internal sealed record BuildPlanDto
 
     public string AotMode { get; init; } = "fast";
 
+    /// <summary>Opt-in build-time XNB LZX/LZ4 -> raw LZ4 transcode (default false).</summary>
+    public bool Lz4Xnb { get; init; }
+
+    /// <summary>Optional comma-separated Content folder list for <see cref="Lz4Xnb"/> (null = all).</summary>
+    public string? Lz4XnbCategories { get; init; }
+
     public string Renderer { get; init; } = "vulkan";
 
     public string? GamePath { get; init; }
@@ -1135,6 +1141,11 @@ internal sealed record BuildManifestDto
     public string? ContentRoot { get; init; }
 
     public string AotMode { get; init; } = "fast";
+
+    /// <summary>True when the build transcoded XNB payloads to raw LZ4 (--lz4-xnb).</summary>
+    public bool Lz4Xnb { get; init; }
+
+    public string? Lz4XnbCategories { get; init; }
 
     public string[] Warnings { get; init; } = [];
 

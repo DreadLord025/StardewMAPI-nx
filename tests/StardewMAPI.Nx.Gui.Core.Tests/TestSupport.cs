@@ -176,6 +176,8 @@ internal sealed class FakeRepo
           --content-root <value>        Content root
           --json-saves                  Generate SaveSerialization.dll and enable the json-saves pass
           --aot-mode <fast|optimized>   AOT profile: fast = standard Mono AOT; optimized = LLVM AOT + dedup
+          --lz4-xnb                     Opt-in XNB LZX -> LZ4 transcode (default off)
+          --lz4-xnb-categories <list>   Content folders for --lz4-xnb (default all)
         """;
 
     public static readonly (string Project, string Dll)[] ToolDlls =

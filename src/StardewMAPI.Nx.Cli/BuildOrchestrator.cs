@@ -137,6 +137,10 @@ internal sealed class BuildExecutionPlan
 
     public string AotMode { get; init; } = "fast";
 
+    public bool Lz4Xnb { get; init; }
+
+    public string? Lz4XnbCategories { get; init; }
+
     public string? PatchContentRootMode { get; set; }
 
     public List<BuildError> Errors { get; } = [];
@@ -557,6 +561,16 @@ internal static class BuildOrchestrator
             packageArgs.AddRange(["--user-content", Path.GetFullPath(userContentDir)]);
         }
 
+        // Opt-in offline XNB LZX->LZ4 transcode of the staged Content (default off; stage_package.sh --lz4-xnb).
+        if (options.Lz4Xnb)
+        {
+            packageArgs.Add("--lz4-xnb");
+            if (!string.IsNullOrWhiteSpace(options.Lz4XnbCategories))
+            {
+                packageArgs.AddRange(["--lz4-xnb-categories", options.Lz4XnbCategories.Trim()]);
+            }
+        }
+
         if (inputsDir is not null && validate && !Directory.Exists(inputsDir))
         {
             AddError("INPUTS_DIR_NOT_FOUND", $"Link inputs directory not found: {inputsDir}", 1);
@@ -712,6 +726,8 @@ internal static class BuildOrchestrator
             NspNoContent = nspBuild?.NoContent ?? false,
             ContentRoot = contentRoot,
             AotMode = options.AotMode,
+            Lz4Xnb = options.Lz4Xnb,
+            Lz4XnbCategories = string.IsNullOrWhiteSpace(options.Lz4XnbCategories) ? null : options.Lz4XnbCategories.Trim(),
         };
         result.Stages.AddRange(stages);
         result.Errors.AddRange(planErrors);
@@ -1600,6 +1616,8 @@ internal static class BuildOrchestrator
             DockerImage = state.Stages.Any(static stage => stage.UseDocker && stage.SkipReason is null) ? state.DockerImage : null,
             ContentRoot = state.ContentRoot,
             AotMode = state.AotMode,
+            Lz4Xnb = state.Lz4Xnb,
+            Lz4XnbCategories = state.Lz4XnbCategories,
             Warnings = [.. warnings],
             Errors = [],
             ContentReaders = contentReaders,

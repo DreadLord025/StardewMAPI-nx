@@ -211,6 +211,7 @@ public partial class MainWindow : Window
             ContentReadersCheck.IsChecked = settings.GenerateContentReaders;
             JsonSavesCheck.IsChecked = settings.JsonSaves;
             FreshCheck.IsChecked = settings.Fresh;
+            Lz4XnbCheck.IsChecked = settings.Lz4Xnb;
         }
         finally
         {
@@ -250,6 +251,7 @@ public partial class MainWindow : Window
         _settings.GenerateContentReaders = ContentReadersCheck.IsChecked == true;
         _settings.JsonSaves = JsonSavesCheck.IsChecked == true;
         _settings.Fresh = FreshCheck.IsChecked == true;
+        _settings.Lz4Xnb = Lz4XnbCheck.IsChecked == true;
         return _settings;
     }
 
@@ -644,6 +646,11 @@ public partial class MainWindow : Window
         if (JsonSavesCheck.IsChecked == true && _capabilitiesKnown && !_capabilities.SupportsJsonSaves)
         {
             notices.Add("The installed CLI does not support --json-saves; update/rebuild the CLI or uncheck 'Fast JSON saves'.");
+        }
+
+        if (Lz4XnbCheck.IsChecked == true && _capabilitiesKnown && !_capabilities.SupportsLz4Xnb)
+        {
+            notices.Add("The installed CLI does not support --lz4-xnb; update/rebuild the CLI or uncheck 'Transcode XNB LZX → LZ4'.");
         }
 
         CapabilityNotice.Text = string.Join("\n", notices);

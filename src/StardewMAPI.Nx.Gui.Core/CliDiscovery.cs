@@ -22,7 +22,8 @@ public sealed record CliCapabilities(
     bool SupportsFullModAot = false,
     bool SupportsMinimalModAot = false,
     bool SupportsJsonSaves = false,
-    bool SupportsAotMode = false)
+    bool SupportsAotMode = false,
+    bool SupportsLz4Xnb = false)
 {
     public static CliCapabilities None { get; } = new();
 
@@ -45,7 +46,8 @@ public sealed record CliCapabilities(
             SupportsFullModAot: HasFlag(text, "--full-aot-inputs"),
             SupportsMinimalModAot: HasFlag(text, "--minimal-aot-inputs"),
             SupportsJsonSaves: HasFlag(text, "--json-saves"),
-            SupportsAotMode: HasFlag(text, "--aot-mode"));
+            SupportsAotMode: HasFlag(text, "--aot-mode"),
+            SupportsLz4Xnb: HasFlag(text, "--lz4-xnb"));
     }
 
     public static bool HasFlag(string text, string flag)

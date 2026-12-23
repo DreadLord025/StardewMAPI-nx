@@ -41,6 +41,9 @@ internal static class HelpText
           --save-serialization <dll>   Explicit SaveSerialization.dll for --json-saves (disables generation)
           --smapi-dll <path>           No-JIT StardewModdingAPI.dll for stage_bake.sh (or --smapi-dir <dir>)
           --no-bake                    Skip stage_bake.sh even when mods are present
+          --lz4-xnb                    Opt-in: transcode XNB payloads LZX -> raw LZ4 at package/NSP time (faster asset decoding
+                                       on the Switch, larger NSP; default off; forwarded to stage_package.sh/stage_nsp.sh)
+          --lz4-xnb-categories <list>  With --lz4-xnb: comma-separated top-level Content folders to transcode (default: all)
           --full-aot-inputs            Bake: include all optional SMAPI dependencies in aot-inputs (default: minimal)
           --minimal-aot-inputs         Bake: only the minimal runtime set in aot-inputs (default)
           --fresh                      Re-run stage_prepare.sh with --clean
@@ -62,6 +65,9 @@ internal static class HelpText
           --hacbrewpack <path>         Explicit hacbrewpack binary for stage_nsp.sh
           --hactool <path>             Explicit hactool binary for stage_nsp.sh NCA verification
           --no-mod-data                Do not embed smapi-internal/ and mod data in the NSP RomFS
+          --lz4-xnb                    Opt-in: transcode XNB payloads LZX -> raw LZ4 at package/NSP time (faster asset decoding
+                                       on the Switch, larger NSP; default off; forwarded to stage_package.sh and stage_nsp.sh)
+          --lz4-xnb-categories <list>  With --lz4-xnb: comma-separated top-level Content folders to transcode (default: all)
           --docker / --no-docker       Force or disable Docker wrapping of aot/link/nsp (default: auto on non-Linux hosts)
           --docker-image <image>       Toolchain image for Docker-wrapped aot/link/nsp (default: stardewmapi-nx-toolchain:20260219-rel3-sdk-net10)
           --scripts-dir <dir>          Override the canonical scripts directory (default: <repo>/scripts)
@@ -327,6 +333,8 @@ internal static class HelpText
           --aot-mode <fast|optimized>   AOT profile: fast (default) = standard Mono AOT; optimized = LLVM AOT + dedup (stage_aot.sh --llvm --aot-dedup)
           --content-root [ROOT]         stage_patch.sh content root (default ROOT: romfs:/Content; implied by --nsp)
           --no-content-root             Disable the stage_patch.sh content-root pass even with --nsp
+          --lz4-xnb                     Forward --lz4-xnb to the planned package stage (opt-in, default off)
+          --lz4-xnb-categories <list>   Comma-separated Content folders for --lz4-xnb (default: all)
           --renderer <vulkan|gl>        Renderer backend (default: vulkan)
           --switch-smapi-root <dir>     Override external/Switch-Smapi location
           --switch-smapi-bin <dir>      Directory with prebuilt Switch-SMAPI assemblies
@@ -424,6 +432,9 @@ internal static class HelpText
           --hacbrewpack <path>          Explicit hacbrewpack binary for stage_nsp.sh
           --hactool <path>              Explicit hactool binary for stage_nsp.sh NCA verification
           --no-mod-data                 Do not embed smapi-internal/ and mod data in the NSP RomFS
+          --lz4-xnb                     Opt-in: transcode XNB payloads LZX -> raw LZ4 before packing (faster asset decoding on the
+                                        Switch, larger NSP; default off; forwarded as stage_nsp.sh --lz4-xnb)
+          --lz4-xnb-categories <list>   With --lz4-xnb: comma-separated top-level Content folders to transcode (default: all)
           --inputs-dir <dir>            Link inputs directory mounted as /inputs (mgruntime, turbo, vulkan-headers, stubs)
           --docker / --no-docker        Force or disable Docker wrapping of the aot/link/nsp stages (default: auto on non-Linux hosts)
           --docker-image <image>        Toolchain image for Docker-wrapped stages

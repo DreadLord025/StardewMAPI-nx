@@ -266,7 +266,9 @@ internal static class BuildPlanBuilder
                 overlayDir,
                 options.AllowMissingOverlay,
                 patcherDll,
-                contentRoot),
+                contentRoot,
+                options.Lz4Xnb,
+                string.IsNullOrWhiteSpace(options.Lz4XnbCategories) ? null : options.Lz4XnbCategories.Trim()),
             contributionDtos,
             AddWarning);
 
@@ -307,6 +309,8 @@ internal static class BuildPlanBuilder
             PatcherDll = patcherDll,
             ContentRoot = contentRoot,
             AotMode = options.AotMode,
+            Lz4Xnb = options.Lz4Xnb,
+            Lz4XnbCategories = string.IsNullOrWhiteSpace(options.Lz4XnbCategories) ? null : options.Lz4XnbCategories.Trim(),
             Renderer = ArgumentParser.ToRendererName(options.Renderer),
             GamePath = paths.Game?.ResolvedPath ?? options.GamePath,
             ModsRoots = [.. paths.ModsRoots],

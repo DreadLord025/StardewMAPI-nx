@@ -35,6 +35,9 @@ public sealed record BuildRequest
 
     public bool JsonSaves { get; init; } = true;
 
+    /// <summary>Opt-in XNB LZX -> raw LZ4 transcode (<c>--lz4-xnb</c>); default off.</summary>
+    public bool Lz4Xnb { get; init; }
+
     public bool Fresh { get; init; }
 
     public DockerMode Docker { get; init; } = DockerMode.Auto;
@@ -65,6 +68,7 @@ public sealed record BuildRequest
             AotMode = settings.AotMode,
             GenerateContentReaders = settings.GenerateContentReaders,
             JsonSaves = settings.JsonSaves,
+            Lz4Xnb = settings.Lz4Xnb,
             Fresh = settings.Fresh,
             Docker = settings.Docker,
             DockerImage = settings.DockerImage.Trim(),
@@ -223,6 +227,18 @@ public static class BuildArguments
             else
             {
                 errors.Add("Fast JSON saves (--json-saves) are not supported by the current CLI. Update/rebuild the CLI or uncheck 'Fast JSON saves'.");
+            }
+        }
+
+        if (request.Lz4Xnb)
+        {
+            if (capabilities.SupportsLz4Xnb)
+            {
+                args.Add("--lz4-xnb");
+            }
+            else
+            {
+                errors.Add("XNB LZ4 transcode (--lz4-xnb) is not supported by the current CLI. Update/rebuild the CLI or uncheck 'Transcode XNB LZX → LZ4'.");
             }
         }
 
