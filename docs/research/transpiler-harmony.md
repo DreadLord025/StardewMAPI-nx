@@ -27,10 +27,37 @@ Related documents: [`harmony-stub-facade.md`](harmony-stub-facade.md),
 Status: **partial implementation of the design below**: the offline transpiler host worker, the
 Patcher-side client/importer/integration behind an opt-in `--transpilers` flag, the EH-aware
 injector slice and (branch `work/harmony-m1`, 2026-12-23) the M1 Harmony semantics are implemented
-and tested on the host. Facade transpiler surface (M3), dynamic-Harmony site resolution (M4),
+and tested on the host. Branch `work/dynamic-harmony-m4` (2026-12-23) adds a static site evaluator
+for dynamic `Harmony.Patch` / `PatchProcessor.Patch` call sites (M4 slice, see below). Facade
+transpiler surface (M3), the rest of M4 (attribute reachability/categories,
+`[HarmonyTargetMethod(s)]`/`[HarmonyPrepare]`/`[HarmonyPatchAll]`, `MethodType.Enumerator`/`Async`),
 Analyzer gates / bake wiring / real-mod validation (M5) are **not** implemented yet. Branch
 `work/transpiler-m1` is based on `14f5e9e` (commits `32f449b`, `00a5144`, `896fccb`, `66243df`, plus
 the docs commit); nothing was pushed or merged into `main`.
+
+### M4 dynamic Harmony site evaluator (branch `work/dynamic-harmony-m4`, 2026-12-23)
+
+Status: **static/offline evaluator for dynamic `<Harmony.Patch>` / simple `PatchProcessor` chains
+implemented** in the Patcher and reused by the Analyzer for dynamic-call reporting parity, with
+synthetic fixtures + reflection execution. Not covered: reachability/categories/conditional
+registration, `[HarmonyTargetMethod(s)]`/`[HarmonyPrepare]`/`[HarmonyPatchAll]`, `Harmony.ReversePatch`
+application, `PatchClassProcessor` (`[HarmonyPatch]` classes are still collected unconditionally as
+before), `MethodType.Enumerator`/`Async`, and dynamic transpiler execution is still routed through the
+existing `--transpilers` host path only when the host is enabled.
+
+| Area | Files | Behaviour |
+|---|---|---|
+| Static site evaluator | `Scanning/HarmonySiteEvaluator.cs` (new) | Small abstract interpreter over the mod method body (basic-block CFG with branch/loop joins; values that differ across branches degrade to unknown). Models `AccessTools.Method`/`DeclaredMethod`/`PropertyGetter`/`PropertySetter`/`DeclaredProperty*`/`Constructor`/`DeclaredConstructor`/`TypeByName`, `System.Type.GetMethod`/`GetTypeFromHandle`/`GetType`/`get_Assembly`, `Assembly.GetType`, `MethodBase.GetMethodFromHandle`, `ldtoken`/`ldftn`, `new HarmonyMethod(Type, name, Type[])`, `new HarmonyMethod(MethodInfo|Delegate[, priority, before, after, debug])`, default ctor + `stfld` on `priority`/`before`/`after`/`category`/`method`/`declaringType`/`methodName`, `new Harmony("id")`, `Harmony.CreateProcessor(target).AddPrefix/AddPostfix/AddTranspiler/AddFinalizer(...).Patch()`, local variables, static readonly fields initialized in the cctor (including generic helper-returned `MethodInfo`), one-time instance fields of the exact `this` type initialized in a constructor (`this.GetType()` is only resolved when the type is sealed/internal with no derived types), and same-module helper methods with constant/generic-substituted arguments (bounded recursion depth). |
+| Site classification + scanner integration | `Scanning/HarmonySiteEvaluator.cs`, `Scanning/HarmonyScanner.cs`, `Models/HarmonyPatchInfo.cs`, `Models/HarmonyDynamicCallInfo.cs` | Each `Harmony.Patch` site resolves `target, prefix, postfix, transpiler, finalizer` and produces concrete `HarmonyPatchInfo` entries with `discovery: "dynamic"`, the patch method's own `[HarmonyPriority]`/`[HarmonyBefore]`/`[HarmonyAfter]`/`[HarmonyPatchCategory]` attributes when no explicit `HarmonyMethod` fields override them, and the literal Harmony owner ID when known. `HarmonyDynamicCallInfo` carries `Resolved`/`Supported`/`OwnerId`/`ResolvedTarget`/`ResolvedPatchCount`/`Reason`; `HarmonyScanner` also detects `ReversePatch`/`UnpatchSelf` and `PatchProcessor.Patch`. Resolved sites are added to `AssemblyScanResult.Patches` like attribute patches; unresolved sites keep a specific reason (loop over `GetTypes()`, runtime string, branch merge, unknown field, `this.GetType()` on a public non-sealed type, missing/ambiguous patch method, `ReversePatch`, extraction call). |
+| Plan/applier | `Patching/PatchApplier.cs`, `Planning/HarmonyPlanBuilder.cs` | Dynamic entries flow through the same validation/injection path as attribute patches: prefix/postfix/finalizer apply; a resolved transpiler entry stays `unsupported` unless `--transpilers` (never marked applied). `HarmonyPatchInfo` carries `TargetParameterTypesSpecified`/`TargetDeclaredOnly` so explicit empty parameter arrays and `AccessTools.DeclaredMethod` are honoured. Plan `Discovery` is `dynamic`; `Owner` uses the literal `new Harmony("id")` when present, else the mod ID; resolved sites are removed from the plan's unsupported `dynamicCalls` list (unresolved sites stay there with reasons). |
+| Analyzer parity | `Internal/ModScanSession.cs`, `Models/DynamicHarmonyCall.cs`, `Reporting/ModReportWriter.cs`, `StardewMAPI.Nx.Analyzer.csproj` | The Analyzer references the Patcher library and calls `HarmonySiteEvaluator.EvaluateCallSites` for the assembly; each `DynamicHarmonyCall` gets `Resolved`/`Supported`/`Resolution`. Fully resolved sites are informational only; unresolved sites keep the previous `DYNAMIC_HARMONY_CALL` classification; resolved sites that contain an unsupported kind (for example a dynamic transpiler) stay an Error with the evaluator's "resolved statically … but not fully applicable offline" reason. Text reports annotate each dynamic call with `[resolved]` / `[resolved, partially unsupported]` / `[unresolved]` and the reason. |
+
+Tests/evidence (host, 2026-12-23): new fixtures `FixtureM4Mod` (10 dynamic entries covering inline prefix/postfix/finalizer, locals + explicit priority/before/after + `stfld`, static readonly target fields + generic helper, `PatchProcessor` chain, prefix+transpiler, and 4 unresolved patterns) on `FixtureTarget.DynamicTargets` + `M4DynamicHarmonyTests` (scan/plan/apply classifications, plan/report fields, reflection execution of every resolved patch kind, evaluator API classification); new Analyzer fixture `DynamicHarmonyFixture` + `DynamicHarmonyTests` (resolved vs unresolved parity). Real pack (`Stardew Valley 2.0 by Bohan` Mods, 67 assemblies): `stardewmapi-nx analyze` **19 Green / 18 Amber / 30 Red / 0 Unknown** (was 14/14/39; errors 85→74): `DYNAMIC_HARMONY_CALL` errors 32→21 (warnings 5), `HARMONY_TRANSPILER_UNSUPPORTED` 41 unchanged. Patcher `plan` on all pack DLLs: 474 dynamic call sites (426 resolved into 460 dynamic plan entries, 352 sites fully supported, 48 unresolved = 26 `Patch`, 15 `PatchAll`, 5 `Unpatch`, 1 `UnpatchAll`, 1 `ReversePatch`); `apply` with `--mods-dir` on the pack code assemblies against the desktop `Stardew Valley.dll` copy: 758 applied / 40 skipped / 125 unsupported; the apply-derived plan has 460 dynamic entries (364 applied, 15 skipped, 81 unsupported — mostly transpilers plus a few target/patch-argument misses). 28 of the 39 mods with dynamic calls gained resolved entries; 11 of the 31 mods previously flagged `DYNAMIC_HARMONY_CALL` Error lost that error completely (CustomCompanions, CustomTokens, ConvenientInventory, LivestockBazaar, MailFrameworkMod, MappingExtensionsAndExtraProperties, ObjectColorStackSizeFix, PeliQ, showFishInWater, SwordAndSorcerySMAPI, Unlockable Bundles). Remaining dynamic blockers: 20 mods still have a `DYNAMIC_HARMONY_CALL` error — 11 only because the resolved dynamic patch set includes a transpiler (ExtraMachineConfig, ItemExtensions, RidgesideVillage, SVE, PenPals, CustomBush, CompactSearchableShopMenu, UIInfoSuite2Alt, JsonAssets, SunberryVillage, MMAP) and the rest because of unresolved patterns (SpaceCore 13, BETAS 4, BetterCrafting 3, FarmTypeManager 2, EMP/BetterJunimos/StardewHack/StardewUI/VanillaPlusProfessions 1 each, plus the unresolved `ReversePatch` in MMAP). |
+
+```text
+dotnet build StardewMAPI-nx.sln -c Release        # 0 warnings, 0 errors
+dotnet test StardewMAPI-nx.sln -c Release --no-build  # all test assemblies green (Patcher 59, Analyzer 55, ...)
+```
 
 ### M1 Harmony semantics landed (branch `work/harmony-m1`) 
 
@@ -146,10 +173,15 @@ change — the worktree used LF sources like main.)
   `Code`/`ExceptionBlock` surface and no `0Harmony` 2.3.x→2.2.2.0 reference retarget. A baked
   transpiler mod still contains its transpiler method body referencing those types, so **link/AOT of
   transpiler mods fails until M3 lands** even though the transpiler ran at build time.
-- **M4 (not started)**: no static site evaluator for `Harmony.Patch`/`PatchProcessor`/
-  `PatchClassProcessor`/`ReversePatch`, reachability/categories/conditional registration,
-  `[HarmonyTargetMethod(s)]`/`[HarmonyPrepare]`/`[HarmonyArgument]`/`[HarmonyPatchAll]`,
-  `MethodType.Enumerator`/`Async`, or manual `harmony.Patch(..., transpiler:)` routing to the host.
+- **M4 remaining (dynamic site evaluation landed on `work/dynamic-harmony-m4`)**: static site
+  resolution for `Harmony.Patch` and simple `PatchProcessor` chains is implemented (see the M4
+  section above). Not covered: attribute class reachability/categories/conditional registration,
+  `[HarmonyTargetMethod(s)]`/`[HarmonyPrepare]`/`[HarmonyPatchAll]`, `MethodType.Enumerator`/`Async`,
+  `Harmony.ReversePatch`/`PatchClassProcessor` application, and dynamic transpilers beyond routing
+  the resolved entry to the existing `--transpilers` host path. The evaluator rejects loops over
+  runtime types (`GetTypes()`), runtime string arguments, branch-merged values, `this.GetType()` on
+  public non-sealed types, unknown fields/collections and missing/ambiguous patch methods instead
+  of guessing.
 - **M5 (not started)**: Analyzer gates (`HARMONY_TRANSPILER_UNSUPPORTED`, `DYNAMIC_HARMONY_CALL`,
   instance-patch message, new transpiler-host warnings), user docs in scripts/README, real-mod
   validation (no Harmony-using real mod in the repo), AOT/link-budget measurement, hardware run.

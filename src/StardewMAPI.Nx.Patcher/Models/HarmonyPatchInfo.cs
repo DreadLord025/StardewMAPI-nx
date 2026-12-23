@@ -33,8 +33,17 @@ public sealed class HarmonyPatchInfo
     public List<string> After { get; set; } = [];
 
     /// <summary>True when the patch role came from a <c>[HarmonyPrefix/Postfix/Transpiler/Finalizer]</c> attribute;
-    /// false when it was inferred from the conventional method name (<c>Prefix</c>/<c>Postfix</c>/...).</summary>
+    /// false when it was inferred from the conventional method name (<c>Prefix</c>/<c>Postfix</c>/...) or from a
+    /// dynamic <c>Harmony.Patch</c> call.</summary>
     public bool HasRoleAttribute { get; set; } = true;
+
+    /// <summary>Explicit plan discovery kind (<c>dynamic</c> for statically resolved <c>Harmony.Patch</c> entries);
+    /// empty/null falls back to <c>attribute</c>/<c>convention</c> from <see cref="HasRoleAttribute"/>.</summary>
+    public string? Discovery { get; set; }
+
+    /// <summary>Harmony owner ID when it was statically known (for example <c>new Harmony("id")</c> in a dynamic
+    /// call); the plan owner falls back to the mod ID when null.</summary>
+    public string? HarmonyOwnerId { get; set; }
 
     /// <summary>Harmony patch category from <c>[HarmonyPatchCategory]</c>, if any.</summary>
     public string? Category { get; set; }
@@ -54,8 +63,17 @@ public sealed class HarmonyPatchInfo
     /// <summary>Harmony <c>MethodType</c>: Normal, Getter, Setter, Constructor, or StaticConstructor.</summary>
     public string TargetMethodType { get; set; } = "Normal";
 
-    /// <summary>Parameter types supplied to <c>[HarmonyPatch(..., argumentTypes)]</c>, if any.</summary>
+    /// <summary>Parameter types supplied to <c>[HarmonyPatch(..., argumentTypes)]</c> or
+    /// <c>AccessTools.Method(type, name, argumentTypes, ...)</c>, if any.</summary>
     public List<string> TargetParameterTypes { get; set; } = [];
+
+    /// <summary>True when <see cref="TargetParameterTypes"/> was explicitly supplied (an explicitly empty array
+    /// means "parameterless", unlike an omitted array which matches any overload).</summary>
+    public bool TargetParameterTypesSpecified { get; set; }
+
+    /// <summary>True when the target was resolved with <c>AccessTools.DeclaredMethod</c>/<c>DeclaredPropertyGetter</c>
+    /// etc. and must be looked up on the declaring type only (no base-type walk).</summary>
+    public bool TargetDeclaredOnly { get; set; }
 
     /// <summary>Parameter names of the patch method, in declaration order.</summary>
     public List<string> ParameterNames { get; set; } = [];

@@ -105,6 +105,7 @@ internal sealed class ModScanSession
         ScanFolderContent();
 
         _harmonyPatches.AddRange(HarmonyScanner.Scan(_module, _cancellationToken));
+        ApplyDynamicHarmonyResolution();
         FinalizeIssues();
 
         var sortedIssues = IssueOrdering.Sort(_issues);
@@ -1474,6 +1475,52 @@ internal sealed class ModScanSession
         }
     }
 
+    /// <summary>
+    /// Reuses the Patcher's static site evaluator so Analyzer<i>DYNAMIC_HARMONY_CALL</i> classification matches what
+    /// the offline Patcher can actually resolve/apply. Calls that resolve to fully applicable static patch entries
+    /// are marked supported; unresolved or partially-applicable calls keep a diagnostic reason.
+    /// </summary>
+    private void ApplyDynamicHarmonyResolution()
+    {
+        if (_dynamicHarmonyCalls.Count == 0)
+        {
+            return;
+        }
+
+        try
+        {
+            var evaluations = StardewMAPI.Nx.Patcher.HarmonySiteEvaluator.EvaluateCallSites(_assembly);
+            var bySite = new Dictionary<(string CallerType, string CallerMethod, int Offset, string Api), StardewMAPI.Nx.Patcher.HarmonyDynamicCallEvaluation>();
+            foreach (var evaluation in evaluations)
+            {
+                bySite[(evaluation.CallerType, evaluation.CallerMethod, evaluation.IlOffset, evaluation.Api)] = evaluation;
+            }
+
+            for (int i = 0; i < _dynamicHarmonyCalls.Count; i++)
+            {
+                var call = _dynamicHarmonyCalls[i];
+                string api = call.DeclaringType == "HarmonyLib.PatchProcessor" && call.MethodName == "Patch"
+                    ? "PatchProcessor.Patch"
+                    : call.MethodName;
+                if (!bySite.TryGetValue((call.CallerType, call.CallerMethod, call.IlOffset, api), out var evaluation))
+                {
+                    continue;
+                }
+
+                _dynamicHarmonyCalls[i] = call with
+                {
+                    Resolved = evaluation.Resolved,
+                    Supported = evaluation.Supported,
+                    Resolution = evaluation.Reason,
+                };
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // Analysis must stay robust: an evaluator failure leaves calls classified as unresolved/dynamic.
+        }
+    }
+
     private void EvaluateDynamicHarmonyCalls()
     {
         var hasAttributePatches = _harmonyPatches.Count > 0;
@@ -1481,12 +1528,39 @@ internal sealed class ModScanSession
                      .GroupBy(call => $"{call.DeclaringType}.{call.MethodName}", StringComparer.Ordinal)
                      .OrderBy(group => group.Key, StringComparer.Ordinal))
         {
-            var first = group
+            var unresolved = group
+                .Where(call => !call.Supported)
                 .OrderBy(call => call.CallerType, StringComparer.Ordinal)
                 .ThenBy(call => call.CallerMethod, StringComparer.Ordinal)
                 .ThenBy(call => call.IlOffset)
-                .First();
-            var (severity, consequence, recommendation) = ClassifyDynamicHarmonyCall(first.MethodName, hasAttributePatches);
+                .ToList();
+            if (unresolved.Count == 0)
+            {
+                if (_options.IncludeInformationalIssues)
+                {
+                    var firstResolved = group
+                        .OrderBy(call => call.CallerType, StringComparer.Ordinal)
+                        .ThenBy(call => call.CallerMethod, StringComparer.Ordinal)
+                        .ThenBy(call => call.IlOffset)
+                        .First();
+                    AddIssue(
+                        IssueSeverity.Info,
+                        "DYNAMIC_HARMONY_CALL",
+                        $"Dynamic Harmony call '{group.Key}' ({group.Count()} site(s), first in '{firstResolved.CallerType}.{firstResolved.CallerMethod}' at IL_{firstResolved.IlOffset:X4}) was statically resolved to concrete offline patch entries by the Patcher; {firstResolved.Resolution}",
+                        "No change needed: the resolved patch entries are applied offline like [HarmonyPatch] attribute patches.",
+                        AnalysisGates.Harmony);
+                }
+
+                continue;
+            }
+
+            var first = unresolved[0];
+            var (severity, consequence, recommendation) = first.Resolved
+                ? (
+                    IssueSeverity.Error,
+                    "the call was statically resolved to offline patch entries, but the resolved patch set is not fully applicable offline: " + (first.Resolution ?? "one or more entries are unsupported"),
+                    "Convert the unsupported patch kinds (for example transpilers) to supported static patches or remove the transpiler argument.")
+                : ClassifyDynamicHarmonyCall(first.MethodName, hasAttributePatches);
             if (severity == IssueSeverity.Info && !_options.IncludeInformationalIssues)
             {
                 continue;
@@ -1495,7 +1569,7 @@ internal sealed class ModScanSession
             AddIssue(
                 severity,
                 "DYNAMIC_HARMONY_CALL",
-                $"Dynamic Harmony call '{group.Key}' detected {group.Count()} time(s) (first in '{first.CallerType}.{first.CallerMethod}' at IL_{first.IlOffset:X4}); {consequence}",
+                $"Dynamic Harmony call '{group.Key}' detected {unresolved.Count} unresolved time(s) (first in '{first.CallerType}.{first.CallerMethod}' at IL_{first.IlOffset:X4}); {consequence}",
                 recommendation,
                 AnalysisGates.Harmony);
         }

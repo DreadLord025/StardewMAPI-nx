@@ -39,6 +39,13 @@ public static class HarmonyPlanBuilder
 
             foreach (var call in assembly.DynamicCalls)
             {
+                if (call.Resolved)
+                {
+                    // Resolved dynamic calls are materialized as normal entries above; only unresolved sites are
+                    // reported as unsupported dynamic calls in the plan.
+                    continue;
+                }
+
                 dynamicCalls.Add(ToDynamicCall(call, modIdResolver));
             }
         }
@@ -83,6 +90,7 @@ public static class HarmonyPlanBuilder
         }
 
         var dynamicCalls = report.DynamicCalls
+            .Where(call => !call.Resolved)
             .Select(call => ToDynamicCall(call, modIdResolver))
             .ToList();
 
@@ -123,10 +131,11 @@ public static class HarmonyPlanBuilder
         Func<string, string>? modIdResolver)
     {
         var modId = ResolveModId(info.SourceAssembly, modIdResolver);
+        var owner = string.IsNullOrWhiteSpace(info.HarmonyOwnerId) ? modId : info.HarmonyOwnerId;
         return new HarmonyPatchPlanEntry
         {
             ModId = modId,
-            Owner = modId,
+            Owner = owner,
             Target = HarmonyTypeNames.NormalizeTarget(resolvedTarget ?? FormatScanTarget(info)),
             TargetAssembly = info.TargetAssembly,
             Kind = MapKind(info.PatchKind),
@@ -135,7 +144,7 @@ public static class HarmonyPlanBuilder
             Before = [.. info.Before],
             After = [.. info.After],
             Category = info.Category,
-            Discovery = info.HasRoleAttribute ? "attribute" : "convention",
+            Discovery = !string.IsNullOrEmpty(info.Discovery) ? info.Discovery : info.HasRoleAttribute ? "attribute" : "convention",
             Status = status,
             Reason = string.IsNullOrWhiteSpace(reason) ? null : reason,
             TargetType = info.TargetTypeName is null ? null : HarmonyTypeNames.NormalizeTypeName(info.TargetTypeName),

@@ -37,6 +37,7 @@
     <ProjectReference Include="Fixtures\FixtureM1Target\FixtureM1Target.csproj" />
     <ProjectReference Include="Fixtures\FixtureM1Mod\FixtureM1Mod.csproj" />
     <ProjectReference Include="Fixtures\FixtureM1Mod2\FixtureM1Mod2.csproj" />
+    <ProjectReference Include="Fixtures\FixtureM4Mod\FixtureM4Mod.csproj" />
   </ItemGroup>
 
   <ItemGroup>
