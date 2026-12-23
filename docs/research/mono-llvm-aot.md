@@ -659,3 +659,54 @@ Full-game validation run (when the final-builds work settles):
 save/load + fps comparison against the standard NRO (archive the per-module `logs/*.log` `JIT/Generation/Assembly+Link`
 times and `aot-llvm.tsv` for the report). If build time needs trimming, a selective `--llvm-modules` list
 (top `.text` consumers) can be added on top of the current all-module `--llvm` switch.
+
+## 11. Per-module LLVM fallback (hybrid AOT, implemented 2026-12-23)
+
+`stage_aot.sh --llvm` compiles every module with the LLVM backend, but a single module can
+fail inside Mono's LLVM IR generator/optimizer. The failure is in the compiler, not in the
+module's IL:
+
+- Example: `BetterCrafting.dll` in the 137-mod pack. `mono-aot-cross --llvm` emits LLVM IR
+  where basic blocks have no terminator (`label %NOTINITED_BB4`); `opt -f
+  -disable-tail-calls -passes=default<O2>,place-safepoints -spp-all-backedges` then aborts:
+  `Basic Block in function 'BetterCrafting_..._ActivateKitchen_Prefix_...' does not have
+  terminator! label %NOTINITED_BB4` followed by `LLVM ERROR: Broken module found,
+  compilation aborted!`.
+- The four affected methods all contain a try/catch (`ActivateKitchen_Prefix`,
+  `Torch_Patches::checkForAction_Prefix`, `Utility_Patches::TrashItem__Postfix`,
+  `Workbench_Patches::checkForAction_Prefix`). A Cecil dump shows valid IL (normal `leave`
+  out of try/catch to the shared `ret`), and the patcher does not modify mod assemblies, so
+  this is a Mono LLVM backend codegen bug rather than invalid metadata.
+- The standard Mono AOT backend compiles the same trimmed DLL cleanly (5167/5190 methods;
+  23 skipped only because the optional `Pintail` dependency is absent from the pack).
+
+Handling (the same mechanism already used for `0Harmony.dll`, whose metadata name starts
+with a digit and whose LLVM-generated method symbols GNU as rejects):
+
+1. `stage_aot.sh` tries LLVM as usual for each module.
+2. If `mono-aot-cross --llvm` fails and the log contains `LLVM ERROR:` (or the known
+   GNU-as digit-symbol error), only that module is retried with the standard
+   `$MONO_AOT_CROSS` backend, main object only (no `-llvm.o` sidecar), and recorded in
+   `aot-llvm-fallback.tsv` / `aot-manifest.json.llvm.fallbackModules` with the reason (the
+   first `LLVM ERROR:` line, truncated to 160 chars).
+3. `stage_link.sh` accepts the mixed object set: fallback modules must have no LLVM
+   sidecar and only their main object is linked; every other module keeps LLVM + dedup. The
+   dedup pool pass still compiles all trimmed modules with LLVM (dedup instances live in
+   the `aot-instances` container).
+4. The fallback is logged as `WARN: LLVM AOT failed for <module> (...); retrying with the
+   standard Mono AOT backend` and `LLVM fallback: ...`, and the stage summary lists the
+   fallback modules separately (`LLVM fallback (standard Mono AOT backend): ...`).
+
+Properties and cost: the fallback module is still fully AOT-compiled (no JIT, no
+interpreter); only its code quality is lower than LLVM (standard Mono AOT codegen instead
+of LLVM -O2). It keeps the build deterministic and unblocks modules without rebuilding the
+mono-nx SDK. Fixing the IR generator itself would require changing and rebuilding the Mono
+LLVM backend in `dotnet_runtime`; the per-module fallback is the pragmatic fix unless a
+specific module proves hot enough to justify a runtime change.
+
+Measured on the 137-mod pack (2026-12-23, `--llvm --aot-dedup --extra-library-trim`,
+LLVM 19.1.0): 172 trimmed DLLs; 171 compiled with LLVM (plus the `aot-instances` dedup
+container) and 2 with the standard backend (`0Harmony` digit-name fallback and
+`BetterCrafting` LLVM ERROR fallback: 5167/5190 methods, object 4,297,032 B, .text
+1,886,144 B); totals 268,459/269,395 methods, `.text` 102,530,884 B (main 26,119,504 B +
+LLVM 76,411,380 B), AOT time 1,806,970 ms including ILLink 35,283 ms.

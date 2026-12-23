@@ -21,7 +21,7 @@ StardewMAPI-nx is an independent research and homebrew project for personal use.
 
 ### Mods without a JIT: baking and ahead-of-time compilation
 
-A Switch homebrew application has no JIT and no interpreter, so the game and its mods must be compiled ahead of time. The builder analyzes each mod statically, applies supported Harmony patches and API proxies at build time, bakes the mod set together with a no-JIT SMAPI into the image, and compiles everything for the console's CPU. Mods then run at native speed — the trade-off is that changing the mod set means rebuilding.
+A Switch homebrew application has no JIT and no interpreter, so the game and its mods must be compiled ahead of time. The builder analyzes each mod statically, applies supported Harmony patches and API proxies at build time, bakes the mod set together with a no-JIT SMAPI into the image, and compiles everything for the console's CPU. Modules are compiled with LLVM for the best native code; if Mono's LLVM backend cannot compile a particular module, that module automatically falls back to the standard Mono AOT backend — it is still fully ahead-of-time, with no JIT. Mods then run at native speed — the trade-off is that changing the mod set means rebuilding.
 
 ### Graphics: Vulkan through Mesa NVK
 
