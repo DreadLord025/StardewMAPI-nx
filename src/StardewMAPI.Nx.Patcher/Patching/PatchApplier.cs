@@ -352,6 +352,20 @@ public sealed class PatchApplier
             var info = patch.Info;
             var method = patch.Method;
 
+            // SaveSerializer.GetSerializer is called from Game1's static constructor (via
+            // SerializableDictionary) before SMAPI loads any mods. Offline pre-application would
+            // run the mod prefix before the mod exists/initialises its state (SpaceCore's
+            // SaveGamePatcher.SerializerManager is still null), crashing startup. Leave this
+            // patch to runtime (the no-JIT facade rejects dynamic patches; the vanilla serializer
+            // is used for early static initialisation and JSON saves use SaveJsonCodec).
+            if (string.Equals(info.TargetTypeName, "StardewValley.SaveSerialization.SaveSerializer", StringComparison.Ordinal)
+                && string.Equals(info.TargetMethodName, "GetSerializer", StringComparison.Ordinal))
+            {
+                reason = "target SaveSerializer.GetSerializer runs during Game1 static initialization before mods are loaded; offline pre-application would execute the patch with uninitialized mod state (e.g. SpaceCore.SaveGamePatcher.SerializerManager is null)";
+                unsupported = false;
+                return false;
+            }
+
             switch (info.PatchKind)
             {
                 case PatchKind.Transpiler:
