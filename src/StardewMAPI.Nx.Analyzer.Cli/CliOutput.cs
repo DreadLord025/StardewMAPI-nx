@@ -61,7 +61,7 @@ internal static class CliOutput
 
     private static string[] BuildRow(ModAnalysisReport report)
     {
-        var publicModCount = report.ModTypes.Count(type => type.IsPublic && !type.IsAbstract);
+        var concreteModCount = report.ModTypes.Count(type => !type.IsAbstract && !type.IsGeneric);
         var errors = report.Issues.Count(issue => issue.Severity == IssueSeverity.Error);
         var warnings = report.Issues.Count(issue => issue.Severity == IssueSeverity.Warning);
         var infos = report.Issues.Count(issue => issue.Severity == IssueSeverity.Info);
@@ -70,7 +70,7 @@ internal static class CliOutput
         [
             report.CompatibilityLevel.ToString(),
             report.AssemblyName ?? Path.GetFileName(report.AssemblyPath),
-            publicModCount.ToString(CultureInfo.InvariantCulture),
+            concreteModCount.ToString(CultureInfo.InvariantCulture),
             report.HasEntryMethod ? "yes" : "no",
             string.Create(CultureInfo.InvariantCulture, $"{report.HarmonyPatches.Count}/{report.DynamicHarmonyCalls.Count}"),
             string.Create(CultureInfo.InvariantCulture, $"{errors}/{warnings}/{infos}"),

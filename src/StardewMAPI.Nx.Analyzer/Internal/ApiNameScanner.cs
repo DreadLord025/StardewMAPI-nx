@@ -110,9 +110,32 @@ internal static class ApiNameScanner
         name.Equals("System.Reflection.Emit", StringComparison.OrdinalIgnoreCase)
         || name.StartsWith("System.Reflection.Emit.", StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>An assembly that hosts runtime IL/code generation (not the ILGeneration/Primitives metadata types only).</summary>
+    public static bool IsRuntimeReflectionEmitAssemblyName(string name) =>
+        name.Equals("System.Reflection.Emit", StringComparison.OrdinalIgnoreCase)
+        || name.Equals("System.Reflection.Emit.Lightweight", StringComparison.OrdinalIgnoreCase);
+
     public static bool IsReflectionEmitTypeName(string fullName) =>
         fullName.StartsWith("System.Reflection.Emit.", StringComparison.Ordinal)
         || fullName.Equals("System.Reflection.DynamicMethod", StringComparison.Ordinal);
+
+    /// <summary>
+    /// Types from System.Reflection.Emit.ILGeneration/Primitives that transpilers reference for
+    /// opcode/label metadata (OpCode, OpCodes, ILGenerator, Label, LocalBuilder) without emitting code.
+    /// </summary>
+    public static bool IsReflectionEmitMetadataTypeName(string fullName) =>
+        fullName is "System.Reflection.Emit.OpCode"
+            or "System.Reflection.Emit.OpCodes"
+            or "System.Reflection.Emit.OperandType"
+            or "System.Reflection.Emit.ILGenerator"
+            or "System.Reflection.Emit.Label"
+            or "System.Reflection.Emit.LocalBuilder";
+
+    /// <summary>A Reflection.Emit type that can only exist for runtime code generation (DynamicMethod, TypeBuilder, MethodBuilder, ...).</summary>
+    public static bool IsRuntimeReflectionEmitTypeName(string fullName) =>
+        IsDynamicMethodTypeName(fullName)
+        || (fullName.StartsWith("System.Reflection.Emit.", StringComparison.Ordinal)
+            && !IsReflectionEmitMetadataTypeName(fullName));
 
     public static bool IsDynamicMethodTypeName(string fullName) =>
         fullName is "System.Reflection.Emit.DynamicMethod" or "System.Reflection.DynamicMethod";
@@ -123,6 +146,22 @@ internal static class ApiNameScanner
     public static bool IsAssemblyBuilderTypeName(string fullName) =>
         fullName.Equals("System.Reflection.Emit.AssemblyBuilder", StringComparison.Ordinal)
         || fullName.StartsWith("System.Reflection.Emit.AssemblyBuilder.", StringComparison.Ordinal);
+
+    public static bool IsRuntimeReflectionEmitCall(MethodReference method)
+    {
+        if (method.DeclaringType is null)
+        {
+            return false;
+        }
+
+        var declaringType = CecilHelpers.GetTypeFullName(method.DeclaringType);
+        if (!declaringType.Equals("System.Reflection.Emit.ILGenerator", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        return method.Name is "Emit" or "EmitCall" or "EmitCalli" or "EmitWriteLine";
+    }
 
     private static readonly HashSet<string> UnsupportedHarmonyAccessToolsMembers = new(StringComparer.Ordinal)
     {

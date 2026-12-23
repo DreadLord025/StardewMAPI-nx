@@ -32,6 +32,8 @@
     <ProjectReference Include="Fixtures\GateWarnFixture\GateWarnFixture.csproj" />
     <ProjectReference Include="Fixtures\GateFailFixture\GateFailFixture.csproj" />
     <ProjectReference Include="Fixtures\PngModFixture\PngModFixture.csproj" />
+    <ProjectReference Include="Fixtures\EmitMetadataFixture\EmitMetadataFixture.csproj" />
+    <ProjectReference Include="Fixtures\GenericApiFixture\GenericApiFixture.csproj" />
   </ItemGroup>
 
 </Project>

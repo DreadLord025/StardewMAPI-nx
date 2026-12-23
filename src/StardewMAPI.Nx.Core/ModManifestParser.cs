@@ -109,12 +109,7 @@ public static class ModManifestParser
             name = null;
         }
 
-        var author = dto.Author?.Trim();
-        if (string.IsNullOrWhiteSpace(author))
-        {
-            errors.Add("The 'Author' field is required.");
-            author = null;
-        }
+        var author = dto.Author?.Trim() ?? string.Empty; // SMAPI only requires Name, Version and UniqueID.
 
         var uniqueId = dto.UniqueID?.Trim();
         ValidateUniqueId(uniqueId, "UniqueID", errors);
@@ -229,7 +224,7 @@ public static class ModManifestParser
         var manifest = new ModManifest
         {
             Name = name!,
-            Author = author!,
+            Author = author,
             Version = version,
             ParsedVersion = parsedVersion,
             Description = string.IsNullOrWhiteSpace(dto.Description) ? null : dto.Description.Trim(),

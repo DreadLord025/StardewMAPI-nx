@@ -84,6 +84,28 @@ public sealed class ScannerTests
     }
 
     [Fact]
+    public void Scan_GenericHelperMod_ExpandsGenericParameterToClosedInterface()
+    {
+        ApiScanResult result = ApiProxyScanner.Scan(
+            [ProxyTestData.GenericHelperModPath],
+            new ApiScanOptions { SearchDirectories = [ProxyTestData.TestBinDirectory] });
+
+        Assert.True(result.Report.Success, string.Join("\n", result.Report.Diagnostics));
+        Assert.Empty(result.Report.Diagnostics);
+        ApiRequestInfo request = Assert.Single(result.Report.Requests);
+        Assert.Equal("FixtureContracts.ISharedContractApi", request.InterfaceFullName);
+        Assert.Equal("fixture.shared", request.RequestedUniqueId);
+        Assert.True(request.InterfaceResolved);
+        Assert.Equal("FixtureContracts", request.InterfaceAssembly);
+        Assert.Equal("FixtureGenericHelperMod.BaseIntegration`1::GetValidatedApi", request.CallSite);
+
+        ApiProxyPlanEntry entry = Assert.Single(result.Plan.Interfaces);
+        Assert.Equal("FixtureContracts.ISharedContractApi", entry.InterfaceFullName);
+        Assert.Equal(["GenericHelperMod"], entry.RequestedBy);
+        Assert.Equal(["fixture.shared"], entry.RequestedUniqueIds);
+    }
+
+    [Fact]
     public void Scan_ProviderMod_FindsGetApiProviderAndInterface()
     {
         ApiScanResult result = ApiProxyScanner.Scan(

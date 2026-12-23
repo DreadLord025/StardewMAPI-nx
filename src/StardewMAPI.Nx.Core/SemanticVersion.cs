@@ -4,7 +4,8 @@ namespace StardewMAPI.Nx.Core;
 
 /// <summary>
 /// A SemVer 2.0 version. Three numeric parts plus optional prerelease and build metadata are standard;
-/// a fourth numeric part is tolerated with a warning for SMAPI compatibility.
+/// a two-part major.minor version (patch 0) is accepted for SMAPI compatibility, and a fourth numeric
+/// part is tolerated with a warning for SMAPI compatibility.
 /// </summary>
 public readonly struct SemanticVersion : IComparable<SemanticVersion>, IComparable, IEquatable<SemanticVersion>
 {
@@ -124,15 +125,20 @@ public readonly struct SemanticVersion : IComparable<SemanticVersion>, IComparab
         }
 
         var parts = text.Split('.');
-        if (parts.Length is < 3 or > 4)
+        if (parts.Length is < 2 or > 4)
         {
-            error = "Version must contain 3 numeric parts (or 4 for non-standard versions).";
+            error = "Version must contain 2 to 4 numeric parts (SMAPI accepts major.minor with patch 0).";
             return false;
         }
 
         if (!TryParseCorePart(parts[0], out var major, out error) ||
-            !TryParseCorePart(parts[1], out var minor, out error) ||
-            !TryParseCorePart(parts[2], out var patch, out error))
+            !TryParseCorePart(parts[1], out var minor, out error))
+        {
+            return false;
+        }
+
+        var patch = 0;
+        if (parts.Length >= 3 && !TryParseCorePart(parts[2], out patch, out error))
         {
             return false;
         }

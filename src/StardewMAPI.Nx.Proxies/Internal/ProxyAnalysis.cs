@@ -169,6 +169,7 @@ internal sealed class ProxyAnalysis
             int requestStart = this._rawRequests.Count;
             int providerStart = this._providers.Count;
             bool hasModEntry = false;
+            var genericResolver = new GenericGetApiResolver(assembly.MainModule);
 
             foreach (TypeDefinition type in EnumerateTypes(assembly.MainModule))
             {
@@ -177,7 +178,7 @@ internal sealed class ProxyAnalysis
                 if (IsConcreteModEntry(type))
                     hasModEntry = true;
 
-                ScanRequests(assemblyName, modUniqueId, type, this._rawRequests, cancellationToken);
+                ScanRequests(assemblyName, modUniqueId, type, genericResolver, this._rawRequests, cancellationToken);
                 ScanProviders(assemblyName, modUniqueId, type, this._providers, cancellationToken);
             }
 
@@ -519,7 +520,7 @@ internal sealed class ProxyAnalysis
     }
 
     private static bool IsConcreteModEntry(TypeDefinition type)
-        => type.IsClass && !type.IsAbstract && !type.IsInterface && DerivesFromMod(type);
+        => type.IsClass && !type.IsAbstract && !type.IsInterface && !type.HasGenericParameters && DerivesFromMod(type);
 
     private static bool DerivesFromMod(TypeDefinition type)
     {
@@ -575,7 +576,7 @@ internal sealed class ProxyAnalysis
             || ns.StartsWith("Microsoft.", StringComparison.Ordinal);
     }
 
-    private static void ScanRequests(string assemblyName, string? modUniqueId, TypeDefinition type, List<RawRequest> rawRequests, CancellationToken cancellationToken)
+    private static void ScanRequests(string assemblyName, string? modUniqueId, TypeDefinition type, GenericGetApiResolver genericResolver, List<RawRequest> rawRequests, CancellationToken cancellationToken)
     {
         foreach (MethodDefinition method in type.Methods)
         {
@@ -595,13 +596,37 @@ internal sealed class ProxyAnalysis
                     continue;
 
                 var generic = (GenericInstanceMethod)reference;
+                TypeReference interfaceType = generic.GenericArguments[0];
+                string? requestedUniqueId = TryGetPrecedingString(instructions, i);
+                string? callSite = type.FullName + "::" + method.Name;
+                if (interfaceType is GenericParameter)
+                {
+                    IReadOnlyList<TypeReference> candidates = genericResolver.Resolve(interfaceType, cancellationToken);
+                    if (candidates.Count > 0)
+                    {
+                        foreach (TypeReference candidate in candidates)
+                        {
+                            rawRequests.Add(new RawRequest
+                            {
+                                ConsumerAssembly = assemblyName,
+                                ConsumerModUniqueId = modUniqueId,
+                                InterfaceType = candidate,
+                                RequestedUniqueId = requestedUniqueId,
+                                CallSite = callSite,
+                            });
+                        }
+
+                        continue;
+                    }
+                }
+
                 rawRequests.Add(new RawRequest
                 {
                     ConsumerAssembly = assemblyName,
                     ConsumerModUniqueId = modUniqueId,
-                    InterfaceType = generic.GenericArguments[0],
-                    RequestedUniqueId = TryGetPrecedingString(instructions, i),
-                    CallSite = type.FullName + "::" + method.Name,
+                    InterfaceType = interfaceType,
+                    RequestedUniqueId = requestedUniqueId,
+                    CallSite = callSite,
                 });
             }
         }

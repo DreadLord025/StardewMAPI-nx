@@ -28,6 +28,7 @@
     <ProjectReference Include="Fixtures\ProviderMod\ProviderMod.csproj" />
     <ProjectReference Include="Fixtures\ProviderModPerMod\ProviderModPerMod.csproj" />
     <ProjectReference Include="Fixtures\UnsupportedShapeMod\UnsupportedShapeMod.csproj" />
+    <ProjectReference Include="Fixtures\GenericHelperMod\GenericHelperMod.csproj" />
   </ItemGroup>
 
   <!-- Fixture projects live under Fixtures\; they are built through the

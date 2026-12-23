@@ -1,10 +1,70 @@
 # Analyzer compatibility gates + user report
 
-**Date:** 2026-12-21 (updated: managed PNG mod-content gate + cross-platform manifest `EntryDll` paths)
+**Date:** 2026-12-21 (updated: managed PNG mod-content gate + cross-platform manifest `EntryDll` paths; 2026-12-23: big-pack P0 parser/analyzer/proxy compatibility fixes)
 **Scope:** `src/StardewMAPI.Nx.Analyzer/` (library), `src/StardewMAPI.Nx.Analyzer.Cli/` (CLI),
-`tests/StardewMAPI.Nx.Analyzer.Tests/` (tests, fixtures), and this report. No other project,
+`src/StardewMAPI.Nx.Core/` manifest parser, `src/StardewMAPI.Nx.Proxies/` generic `GetApi<T>`
+expansion, `tests/StardewMAPI.Nx.{Analyzer,Core,Proxies}.Tests/` and this report. No other project,
 docs, scripts, or game/mod files were modified. Mod files stay out of the repository; the real
 example below was run against a temporary copy.
+
+## 0. Big-pack P0 compatibility follow-up (2026-12-23)
+
+Driven by `docs/research/bigpack-analysis.md` (137-mod pack, 68 code mods + 69 content packs). All five
+P0 items are implemented with unit tests; no runtime behaviour changed.
+
+- **Manifest parser (F1).** `SemanticVersion` now accepts SMAPI's optional patch part (`4.1`, `7.3`,
+  `1.19` -> major.minor.0, no warning) for `Version`, `MinimumApiVersion`, `MinimumGameVersion`,
+  `ContentPackFor.MinimumVersion` and `Dependencies[].MinimumVersion`; `Author` is optional
+  (`ModManifest.Author` becomes `""`), matching `SMAPI.Toolkit/Framework/ManifestValidator.cs`
+  (only Name, Version and UniqueID are required). 2-part versions are rejected only if major.minor
+  itself is missing/invalid; 4-part versions keep their warning. Real pack `mods validate`: 62
+  skipped/62 errors -> 0 skipped/0 errors (136 discovered = 67 code mods + 69 content packs).
+- **`0Harmony` resolution (F2).** `ModAssemblyResolver` falls back to an in-memory metadata-only
+  `0Harmony` stub (`HarmonyStubFactory`: Harmony enums + attribute classes/constructors) when a mod
+  references `0Harmony`/`HarmonyLib`/`Lib.Harmony`/`Harmony` without shipping it, so Cecil can
+  decode `[HarmonyPatch]` attribute blobs and custom Harmony attributes. The real `0Harmony.dll` is
+  still probed first (mod folder/search dirs/mod-set index). 5 `ANALYSIS_FAILED` assemblies now get
+  full verdicts (patch total 159 -> 392, dynamic calls 311 -> 470).
+- **Mod entry rule (F3).** `ModTypes`/entry selection now follows SMAPI
+  `Framework/SCore.cs::TryLoadModEntry` (`DefinedTypes.Where(typeof(Mod).IsAssignableFrom && !IsAbstract)`):
+  any concrete non-abstract, non-generic `Mod` subclass counts regardless of visibility (internal
+  entry classes are valid); `ModTypeInfo.IsGeneric` records generic types and nested-in-generic
+  types. `NO_PUBLIC_MOD_TYPE` is retired; zero concrete Mod subclasses emit `NO_MOD_TYPE`, and
+  multiple concrete Mod subclasses (including internal ones) emit `MULTIPLE_MOD_TYPES`.
+- **`DYNAMIC_CODE` split (F4).** `DYNAMIC_CODE` (Error) is now emitted only for real runtime
+  reflection-emit usage: `DynamicMethod`, `TypeBuilder`, `AssemblyBuilder`, other
+  `System.Reflection.Emit` builder types (MethodBuilder/ModuleBuilder/...), the
+  `System.Reflection.Emit`/`Lightweight` assemblies, or `ILGenerator.Emit*` calls. Reference-only
+  use of `OpCode`/`OpCodes`/`OperandType`/`ILGenerator`/`Label`/`LocalBuilder`
+  (`ILGeneration`/`Primitives`) emits new Warning `DYNAMIC_CODE_ILGENERATION_ONLY` (needs the M3
+  0Harmony stub surface to link, but does not require rewrite of runtime emit). `UsesReflectionEmit`
+  is narrowed to real emit; `UsesReflectionEmitTypeReferences` records any Reflection.Emit* reference.
+  Real pack: 28 `DYNAMIC_CODE` -> 6 Errors + 22 Warnings.
+- **Cross-mod API proxy resolution (F5).** `ModAssemblyResolver` probes the mod folder, explicit
+  `AnalyzerOptions.SearchDirectories`, and an auto-discovered mod-set DLL index
+  (`ModSetAssemblyIndex`: nearest mod folder -> highest sibling/mod-set root -> deterministic
+  DLL-name map, cached per `ModAnalyzer` instance); `MISSING_ASSEMBLY_DEPENDENCY` treats mod-set
+  assemblies as available. Generic `GetApi<T>` calls whose `T` is a generic parameter (e.g.
+  `BaseIntegration<TApi>.GetValidatedApi`, `SpaceShared.ModExtensions.GetApi<TInterface>`) are
+  expanded by `GetApiGenericResolver` through closed generic instantiations of the owning
+  type/method in the same module (transitive generic parameters followed) into concrete requests.
+  The same expansion is implemented in `StardewMAPI.Nx.Proxies` (`GenericGetApiResolver`) so
+  `ApiProxyScanner` generates proxies for generic-helper call sites too. Real pack: 19
+  `API_PROXY_INTERFACE_UNRESOLVED` / 15 mods -> 0; `API_PROXY_INTERFACE_NOT_PUBLIC` 0.
+- **Measured pack result** (`analyze --mods <pack> --json`): 55 assemblies 11G/2A/38R/4U,
+  159 patches / 311 dynamic / 18 emit / 238 errors -> **67 assemblies 13G/11A/43R/0U**, 392
+  patch methods, 470 dynamic calls, 6 real-emit assemblies, 340 errors / 98 warnings (from the
+  merged 67-assembly baseline 11G/2A/54R, 402 errors / 90 warnings). Remaining errors are the
+  plan's P1/P2/P3 blockers: `HARMONY_NON_ATTRIBUTE_PATCH` 254, `HARMONY_TRANSPILER_UNSUPPORTED` 41,
+  `DYNAMIC_HARMONY_CALL` 32, real `DYNAMIC_CODE` 6, `UNSUPPORTED_PROCESS_START` 3,
+  `HARMONY_PATCH_RETURN_TYPE_UNSUPPORTED` 1, `HARMONY_FACADE_MEMBER_UNSUPPORTED` 1,
+  `DYNAMIC_DLR_UNSUPPORTED` 1, `UNSUPPORTED_WIN32` 1. Amber (11): BiggerBackpack, BirbCore,
+  ContentPatcher, CrossModCompatibilityTokens, ExperienceBars, FastAnimations, GenericModConfigMenu,
+  HappyBirthday, LookupAnything, StardustCore, TractorMod. Green (13): prior 11 plus
+  ExpandedPreconditionsUtility and LocationPreload. Note 3 mods expected Red in the analysis
+  projection (BiggerBackpack, BirbCore, CrossModCompatibilityTokens) are Amber because F3/F4/F5 clear
+  their error codes; BiggerBackpack still depends on StardewHack's runtime emit and BirbCore's
+  runtime-generated patches remain real runtime risks (see §6).
 
 ## 1. What changed vs. the original analyzer
 
@@ -99,9 +159,9 @@ Unchanged core behaviour, now with gate + recommendation fields:
 |---|---|---|
 | `INVALID_PATH`, `FILE_NOT_FOUND`, `ANALYSIS_FAILED` | Error (`input`) | bad/missing/corrupt DLL or manifest |
 | `IL_SCAN_INCOMPLETE`, `MOD_FOLDER_UNREADABLE` | Warning | best-effort scan failure |
-| `NO_MOD_TYPE` | Error (`mod-entry`) | references SMAPI but no `Mod` subclass |
+| `NO_MOD_TYPE` | Error (`mod-entry`) | references SMAPI but no `Mod` subclass, or only abstract/generic `Mod` subclasses (no concrete entry class) |
 | `NOT_SMAPI_MOD` | Warning | non-SMAPI assembly (verdict stays `Unknown`) |
-| `NO_PUBLIC_MOD_TYPE`, `MULTIPLE_MOD_TYPES` | Error | SMAPI requires exactly one public concrete `Mod` |
+| `MULTIPLE_MOD_TYPES` | Error | SMAPI requires exactly one concrete (non-abstract, non-generic) `Mod` subclass in `DefinedTypes`; visibility is ignored (internal entry classes are valid) |
 | `NO_ENTRY_METHOD` | Warning | no `public void Entry(IModHelper)` |
 | `MANIFEST_INVALID`, `MANIFEST_UNREADABLE`, `ENTRY_DLL_MISMATCH`, `MANIFEST_NO_ENTRY_DLL` | Warning in `Analyze(dll)`; Error for invalid/unreadable in `AnalyzeManifest` | manifest issues |
 | `ENTRY_DLL_NOT_FOUND`, `ENTRY_DLL_OUTSIDE_MOD`, `ENTRY_DLL_INVALID_PATH` | Error (`mod-entry`) | manifest `EntryDll` cannot be used |
@@ -128,7 +188,7 @@ folder), and delegates code mods to `Analyze(entryDll)`.
 
 | Code | Severity | Rule |
 |---|---|---|
-| `MISSING_ASSEMBLY_DEPENDENCY` | Warning | referenced assembly is not in the mod folder (recursive `*.dll` check) and not in the known BCL/SMAPI/game runtime allowlist (`System*`, `mscorlib`, `netstandard`, `StardewModdingAPI*`, `SwitchSMAPI*`, `SMAPI.Toolkit*`, `Stardew Valley`, `StardewValley.GameData*`, `MonoGame.Framework*`, `xTile`, `BmFont`, `TMXTile`, `Newtonsoft.Json`, `0Harmony`, `Pathoschild.*`) |
+| `MISSING_ASSEMBLY_DEPENDENCY` | Warning | referenced assembly is not in the mod folder (recursive `*.dll` check), not in the auto-discovered mod-set DLL index (sibling mods under the same mod-set root), and not in the known BCL/SMAPI/game runtime allowlist (`System*`, `mscorlib`, `netstandard`, `StardewModdingAPI*`, `SwitchSMAPI*`, `SMAPI.Toolkit*`, `Stardew Valley`, `StardewValley.GameData*`, `MonoGame.Framework*`, `xTile`, `BmFont`, `TMXTile`, `Newtonsoft.Json`, `0Harmony`, `Pathoschild.*`) |
 | `HARMONY_REFERENCE_VERSION` | Warning | references `0Harmony` with version > `2.2.2.0` (e.g. Lib.Harmony 2.3.3). The stub facade is 2.2.2.0 and strict binding needs a reference rewrite/redirect, which the baker does not automate yet (`harmony-stub-facade.md` §6/§9) |
 | `USES_CONTENT_PATCHER` / `USES_SPACECORE` / `USES_PYTK` | Warning (`content`) | assembly/type/string markers; runtime content patching / framework not in the offline build |
 | `MANIFEST_UNSUPPORTED_DEPENDENCY` | Info (`content`) | manifest dependency names Content Patcher / SpaceCore / PyTK (kept Info so existing clean-manifest test semantics stay `Green`) |
@@ -141,7 +201,8 @@ duplicates; unsupported API assemblies (WinForms/Registry/DirectX/Steamworks/...
 
 | Code | Severity | Rule |
 |---|---|---|
-| `DYNAMIC_CODE` | Error | `Reflection.Emit` assembly/type references, `DynamicMethod`, `TypeBuilder`, `AssemblyBuilder` |
+| `DYNAMIC_CODE` | Error | real runtime Reflection.Emit: `DynamicMethod`, `TypeBuilder`, `AssemblyBuilder`, other `System.Reflection.Emit` builder types (MethodBuilder/ModuleBuilder/ConstructorBuilder/...), `System.Reflection.Emit`/`System.Reflection.Emit.Lightweight` assembly references, or `ILGenerator.Emit*` calls |
+| `DYNAMIC_CODE_ILGENERATION_ONLY` | Warning | references only `System.Reflection.Emit.ILGeneration`/`Primitives` metadata types (`OpCode`, `OpCodes`, `OperandType`, `ILGenerator`, `Label`, `LocalBuilder`) with no real emit; typical of Harmony transpiler bodies. Not an Error (does not turn the verdict Red), but the mod still needs the M3 `0Harmony` stub surface (`CodeInstruction`/`CodeMatcher`/`Transpilers`) to link in the AOT build |
 | `DYNAMIC_DLR_UNSUPPORTED` | Error | `Microsoft.CSharp` reference / `Microsoft.CSharp.*` type: C# `dynamic` runtime binder is not linked in the trimmed build |
 | `DYNAMIC_DLR_TYPE` | Warning | `System.Dynamic.*` / `System.Runtime.CompilerServices.CallSite*` without `Microsoft.CSharp` (suppressed when `DYNAMIC_DLR_UNSUPPORTED` is already reported) |
 | `UNSUPPORTED_MONOMOD` | Error | reference to `MonoMod`/`MonoMod.*` (runtime detours need JIT/emit) |
@@ -199,12 +260,20 @@ Mirrors the request-site portion of `StardewMAPI.Nx.Proxies` (`ProxyAnalysis.Sca
   parameter, declared in namespace `StardewModdingAPI` / `StardewModdingAPI.*`.
 - Target UniqueID: preceding `ldstr`, `const` field, or `static readonly` field assigned a `ldstr` in
   the declaring type's `.cctor` (same lookback as Proxies; dynamic IDs are `null`).
-- Interface resolution uses an isolated resolver that probes **only the mod directory** (not the
-  process working directory or host probing paths), so results are deterministic in-process.
+- Interface resolution uses an isolated resolver that probes only the mod directory first, then
+  explicit `AnalyzerOptions.SearchDirectories`, then the auto-discovered mod-set DLL index (sibling
+  mod folders under the same mod-set root); it never probes the process working directory or host
+  probing paths, so results are deterministic in-process. Unresolved Harmony references fall back to
+  the in-memory `0Harmony` metadata stub (`HarmonyStubFactory`).
+- If `GetApi<T>` has a generic parameter as `T` (a generic integration helper such as
+  `BaseIntegration<TApi>.GetValidatedApi` or `SpaceShared.ModExtensions.GetApi<TInterface>`),
+  `GetApiGenericResolver` finds the closed generic instantiations of the owning type/method in the
+  same module (following nested generic parameters) and records one request per concrete interface;
+  if no concrete instantiation is found the generic request remains unresolved.
 
 | Code | Severity | Rule |
 |---|---|---|
-| `API_PROXY_INTERFACE_UNRESOLVED` | Error (`api-proxy`) | interface definition not found in the mod folder (Proxies: `INTERFACE_NOT_RESOLVED`) |
+| `API_PROXY_INTERFACE_UNRESOLVED` | Error (`api-proxy`) | interface definition not found in the mod folder, `SearchDirectories`, or the mod-set DLL index (Proxies: `INTERFACE_NOT_RESOLVED`); generic-helper `GetApi<TApi>` calls with no concrete instantiation remain unresolved |
 | `API_PROXY_NOT_AN_INTERFACE` | Error | requested type is not an interface (Proxies: `NOT_AN_INTERFACE`) |
 | `API_PROXY_INTERFACE_NOT_PUBLIC` | Error | interface is not effectively public (Proxies: `INTERFACE_NOT_PUBLIC`; SMAPI `GetApi<T>` also requires public) |
 | `API_PROXY_REQUEST` | Info | valid request; proxy can be generated; handled automatically by Proxies/Baking (`--api-proxies`) |
@@ -453,9 +522,18 @@ dotnet test tests\StardewMAPI.Nx.Cli.Tests -c Release --nologo
   static-link binding behavior is unverified and the baker has no automatic reference rewrite;
   mods compiled against `Lib.Harmony 2.3.3` may need a manual recompile against the 2.2.2.0 facade
   or a baker redirect before they load.
-- **API proxy gate is request-level.** Resolution probes only the mod folder (no game/SMAPI
-  reference directories); member-shape failures (`UNSUPPORTED_INTERFACE_SHAPE`, ref returns,
+- **API proxy gate is request-level.** Resolution probes the mod folder, explicit
+  `AnalyzerOptions.SearchDirectories` and the auto-discovered mod-set DLL index (no game/SMAPI
+  reference directories here); member-shape failures (`UNSUPPORTED_INTERFACE_SHAPE`, ref returns,
   generic arity, static abstract members, rendering) are left to `StardewMAPI.Nx.Proxies`/Baking.
+  `StardewMAPI.Nx.Proxies` (`ApiProxyScanner`) implements the same generic-helper expansion
+  (`GenericGetApiResolver`), and Baking already searches every input mod directory.
+- **Mod-set indexing heuristic.** `ModSetAssemblyIndex` walks up from the analyzed assembly's mod
+  folder while ancestors contain other sibling mod branches (`manifest.json` within depth 2), then
+  indexes all `*.dll` by file name under that root. Duplicate DLL names resolve deterministically to
+  the first sorted path; assemblies outside any sibling-mod tree are only resolved from their own
+  folder/`SearchDirectories`. Harmony references without a real `0Harmony.dll` use the metadata-only
+  stub, so Harmony facade member validation still relies on name-based checks.
 - **Runtime assembly allowlist is heuristic.** Any game-directory assembly not in the known list
   yields `MISSING_ASSEMBLY_DEPENDENCY` (Warning) even if present in the real game folder; local
   dependency probing is recursive under the mod folder only. Native P/Invokes into non-Windows,

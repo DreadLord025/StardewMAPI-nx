@@ -10,6 +10,10 @@ namespace StardewMAPI.Nx.Analyzer;
 /// </summary>
 public sealed class ModAnalyzer
 {
+    private readonly object _modSetIndexGate = new();
+    private readonly Dictionary<string, IReadOnlyDictionary<string, string>?> _modSetIndexCache =
+        new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+
     /// <summary>Analyze one mod assembly.</summary>
     /// <param name="assemblyPath">Path to the managed DLL to inspect.</param>
     /// <param name="options">Optional analysis options; defaults are used when null.</param>
@@ -75,7 +79,11 @@ public sealed class ModAnalyzer
             cancellationToken.ThrowIfCancellationRequested();
 
             var directory = options.ResolveDependencies ? Path.GetDirectoryName(fullPath) : null;
-            using var resolver = new ModAssemblyResolver(directory);
+            var modSetAssemblies = options.ResolveDependencies ? GetModSetAssemblyIndex(fullPath) : null;
+            var modSetAssemblyNames = modSetAssemblies is null
+                ? null
+                : new HashSet<string>(modSetAssemblies.Keys, StringComparer.OrdinalIgnoreCase);
+            using var resolver = new ModAssemblyResolver(directory, options.SearchDirectories, modSetAssemblies);
 
             var readerParameters = new ReaderParameters
             {
@@ -94,6 +102,7 @@ public sealed class ModAnalyzer
                 options,
                 manifest,
                 manifestEntryDllMatches,
+                modSetAssemblyNames,
                 issues,
                 cancellationToken);
             return session.Scan();
@@ -293,6 +302,26 @@ public sealed class ModAnalyzer
             "If this is a code mod, set EntryDll; if it is a content pack, set ContentPackFor. Asset-only folders are not loaded by SMAPI.",
             AnalysisGates.Content));
         return CreateReport(fullPath, folderName, manifest, null, ModKind.AssetOnly, CompatibilityLevel.Amber, issues, folderInfo);
+    }
+
+    private IReadOnlyDictionary<string, string>? GetModSetAssemblyIndex(string assemblyPath)
+    {
+        var index = ModSetAssemblyIndex.TryBuild(assemblyPath, out var rootKey);
+        if (rootKey is null)
+        {
+            return index;
+        }
+
+        lock (_modSetIndexGate)
+        {
+            if (_modSetIndexCache.TryGetValue(rootKey, out var cached))
+            {
+                return cached;
+            }
+
+            _modSetIndexCache[rootKey] = index;
+            return index;
+        }
     }
 
     private static ModAnalysisReport CreateFailureReport(
