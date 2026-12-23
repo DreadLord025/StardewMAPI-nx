@@ -115,6 +115,63 @@ public sealed class EntryTypeResolutionTests
         Assert.Equal("FixtureModZulu.ModEntry", result.Manifest!.Mods[0].EntryType);
     }
 
+    [Theory]
+    [InlineData(false, "ENTRY_TYPE_NOT_PUBLIC")]
+    [InlineData(true, null)]
+    public void Generate_InternalEntryType_FailsWithoutPublicize_AndSucceedsWithPublicize(bool publicize, string? expectedErrorCode)
+    {
+        using var temp = new TempDirectory("publicize-entry");
+        string directory = temp.CreateDirectory("Mod");
+        string dll = Path.Combine(directory, "FixtureModZulu.dll");
+        File.Copy(BakingTestData.FixtureAssemblyPath("FixtureModZulu.dll"), dll, overwrite: true);
+
+        // Real-world shape (ContentPatcher/SpaceCore/GMCM): `internal class ModEntry : Mod`.
+        using (var assembly = Mono.Cecil.AssemblyDefinition.ReadAssembly(dll, new Mono.Cecil.ReaderParameters { InMemory = true }))
+        {
+            var entry = assembly.MainModule.GetType("FixtureModZulu.ModEntry");
+            Assert.NotNull(entry);
+            entry!.Attributes = (entry.Attributes & ~Mono.Cecil.TypeAttributes.VisibilityMask) | Mono.Cecil.TypeAttributes.NotPublic;
+            assembly.Write(dll + ".tmp");
+        }
+
+        File.Move(dll + ".tmp", dll, overwrite: true);
+
+        BakedCatalogGenerationResult result = BakedModCatalogGenerator.Generate(new BakingOptions
+        {
+            Mods =
+            [
+                new BakedModSpec
+                {
+                    UniqueID = "z.core",
+                    Name = "Zulu Core",
+                    Author = "Baking Tests",
+                    Version = "1.0.0",
+                    Directory = directory,
+                    EntryDll = "FixtureModZulu.dll",
+                },
+            ],
+            SmapiAssemblyPath = BakingTestData.StubSmapiPath,
+            PublicizeEntryTypes = publicize,
+        });
+
+        if (expectedErrorCode is not null)
+        {
+            Assert.False(result.Success);
+            Assert.Contains(result.Diagnostics, diagnostic => diagnostic.Code == expectedErrorCode && diagnostic.ModId == "z.core");
+            return;
+        }
+
+        Assert.True(result.Success, string.Join("\n", result.Diagnostics));
+        Assert.Equal("FixtureModZulu.ModEntry", result.Manifest!.Mods[0].EntryType);
+
+        // The rewritten DLL must keep its identity and IL and expose the entry type publicly.
+        using var rewritten = Mono.Cecil.AssemblyDefinition.ReadAssembly(dll);
+        var type = rewritten.MainModule.GetType("FixtureModZulu.ModEntry");
+        Assert.NotNull(type);
+        Assert.True(type!.IsPublic);
+        Assert.Equal("FixtureModZulu", rewritten.Name.Name);
+    }
+
     [Fact]
     public void Generate_CorruptEntryDll_FailsWithInvalidDllDiagnostic()
     {

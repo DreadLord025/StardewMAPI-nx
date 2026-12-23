@@ -63,6 +63,7 @@ public static class Program
         bool compile = false;
         bool enableApiProxies = true;
         bool enableBootstrap = true;
+        bool publicizeEntryTypes = false;
 
         for (int i = 1; i < args.Length; i++)
         {
@@ -88,6 +89,12 @@ public static class Program
             if (arg == "--no-api-proxies")
             {
                 enableApiProxies = false;
+                continue;
+            }
+
+            if (arg == "--publicize-entry-types")
+            {
+                publicizeEntryTypes = true;
                 continue;
             }
 
@@ -231,6 +238,7 @@ public static class Program
             Compile = compile,
             EnableApiProxies = enableApiProxies,
             EnableBootstrap = enableBootstrap,
+            PublicizeEntryTypes = publicizeEntryTypes,
             GameDirectory = gameDirectory,
             MonoGameAssemblyPath = monoGameDll,
             ProxySearchDirectories = proxySearchDirectories,
@@ -450,6 +458,7 @@ public static class Program
         writer.WriteLine("  --configuration <name>   Build configuration for --compile (default: Release).");
         writer.WriteLine("  --api-proxies            Scan mods and SMAPI for GetApi<T> calls and generate interface proxies (default).");
         writer.WriteLine("  --no-api-proxies         Disable GetApi<T> interface proxy generation.");
+        writer.WriteLine("  --publicize-entry-types  Make internal mod entry types public in place before emitting the catalog (needed for mods like ContentPatcher/SpaceCore that declare an internal Mod subclass).");
         writer.WriteLine("  --bootstrap              Emit the executable bootstrap entry point (BakedModBootstrap.g.cs + embedded StardewMAPI.Nx.Host sources) and build the project as Exe (default).");
         writer.WriteLine("  --no-bootstrap           Emit the catalog-only Library project without the bootstrap entry point.");
         writer.WriteLine("  --bootstrap-class <name> Class name of the generated bootstrap entry point (default: BakedModBootstrap).");

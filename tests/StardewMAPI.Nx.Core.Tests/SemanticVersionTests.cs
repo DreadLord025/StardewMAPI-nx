@@ -21,6 +21,23 @@ public class SemanticVersionTests
         Assert.Equal(text, version.ToString());
     }
 
+    [Theory]
+    [InlineData("7.3", 7, 3, 0)]
+    [InlineData("4.1", 4, 1, 0)]
+    [InlineData("1.2.3", 1, 2, 3)]
+    public void Parse_SmapiTwoPartVersion_AcceptsMissingPatch(string text, int major, int minor, int patch)
+    {
+        // SMAPI's SemanticVersionReader accepts major.minor (patch optional); real manifests use e.g. "7.3" / "4.1".
+        Assert.True(SemanticVersion.TryParse(text, out var version, out var warning));
+
+        Assert.Null(warning);
+        Assert.Equal(major, version.Major);
+        Assert.Equal(minor, version.Minor);
+        Assert.Equal(patch, version.Patch);
+        Assert.Equal(0, version.Revision);
+        Assert.Equal(SemanticVersion.Parse($"{major}.{minor}.{patch}"), version);
+    }
+
     [Fact]
     public void Parse_PrereleaseAndBuildMetadata()
     {

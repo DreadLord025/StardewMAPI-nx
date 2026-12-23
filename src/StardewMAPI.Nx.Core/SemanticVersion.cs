@@ -124,6 +124,8 @@ public readonly struct SemanticVersion : IComparable<SemanticVersion>, IComparab
             }
         }
 
+        // SMAPI's SemanticVersionReader accepts "<major>.<minor>" (patch is optional) and a non-standard fourth
+        // numeric part; match that so real-world manifests like Version "7.3" or MinimumApiVersion "4.1" parse.
         var parts = text.Split('.');
         if (parts.Length is < 2 or > 4)
         {

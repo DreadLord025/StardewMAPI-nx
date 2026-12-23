@@ -39,6 +39,50 @@ public sealed class ScannerTests
     }
 
     [Fact]
+    public void Scan_GetApiWithGenericParameterArgument_IsSkippedWithoutDiagnostic()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "proxies-generic-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        string path = Path.Combine(dir, "GenericApiCaller.dll");
+        try
+        {
+            using (var asm = Mono.Cecil.AssemblyDefinition.CreateAssembly(new Mono.Cecil.AssemblyNameDefinition("GenericApiCaller", new Version(1, 0, 0, 0)), "GenericApiCaller", Mono.Cecil.ModuleKind.Dll))
+            {
+                var module = asm.MainModule;
+                var helperRef = new Mono.Cecil.TypeReference("StardewModdingAPI", "IModHelper", module, new Mono.Cecil.AssemblyNameReference("StardewModdingAPI", new Version(4, 0, 0, 0)));
+                var getApiRef = new Mono.Cecil.MethodReference("GetApi", module.TypeSystem.Object, helperRef) { HasThis = true };
+                getApiRef.GenericParameters.Add(new Mono.Cecil.GenericParameter("T", getApiRef));
+                getApiRef.Parameters.Add(new Mono.Cecil.ParameterDefinition("uniqueID", Mono.Cecil.ParameterAttributes.None, module.TypeSystem.String));
+                var type = new Mono.Cecil.TypeDefinition("GenericCaller", "Entry", Mono.Cecil.TypeAttributes.Public | Mono.Cecil.TypeAttributes.Class, module.TypeSystem.Object);
+                var method = new Mono.Cecil.MethodDefinition("Entry", Mono.Cecil.MethodAttributes.Public | Mono.Cecil.MethodAttributes.Static, module.TypeSystem.Void);
+                var tApi = new Mono.Cecil.GenericParameter("TApi", method);
+                method.GenericParameters.Add(tApi);
+                method.Parameters.Add(new Mono.Cecil.ParameterDefinition("helper", Mono.Cecil.ParameterAttributes.None, helperRef));
+                var genericCall = new Mono.Cecil.GenericInstanceMethod(getApiRef);
+                genericCall.GenericArguments.Add(tApi);
+                var il = method.Body.GetILProcessor();
+                il.Emit(Mono.Cecil.Cil.OpCodes.Ldnull);
+                il.Emit(Mono.Cecil.Cil.OpCodes.Callvirt, genericCall);
+                il.Emit(Mono.Cecil.Cil.OpCodes.Pop);
+                il.Emit(Mono.Cecil.Cil.OpCodes.Ret);
+                type.Methods.Add(method);
+                module.Types.Add(type);
+                asm.Write(path);
+            }
+
+            ApiScanResult result = ApiProxyScanner.Scan([path], new ApiScanOptions(), CancellationToken.None);
+
+            Assert.True(result.Report.Success, string.Join("\n", result.Report.Diagnostics));
+            Assert.Empty(result.Report.Requests);
+            Assert.Empty(result.Report.Diagnostics);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { /* best effort */ }
+        }
+    }
+
+    [Fact]
     public void Scan_ConsumerMod_ReportsAssemblyAndSortedPlan()
     {
         ApiScanResult result = ProxyTestData.ScanConsumer();

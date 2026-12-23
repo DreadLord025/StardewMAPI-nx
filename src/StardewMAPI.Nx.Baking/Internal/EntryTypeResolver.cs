@@ -26,30 +26,13 @@ internal static class EntryTypeResolver
     /// <param name="explicitEntryType">An explicit entry type full name; when supplied, it is validated instead of scanning for candidates.</param>
     /// <param name="smapiAssemblyPath">The SMAPI assembly path used as an additional resolution directory for base types, if known.</param>
     /// <param name="modId">The mod unique ID used for diagnostics.</param>
-    public static EntryTypeResolution Resolve(string dllPath, string? explicitEntryType, string? smapiAssemblyPath, string modId)
+    /// <param name="extraSearchDirs">Additional assembly search directories (game directory, other mod folders).</param>
+    public static EntryTypeResolution Resolve(string dllPath, string? explicitEntryType, string? smapiAssemblyPath, string modId, IReadOnlyList<string>? extraSearchDirs = null)
     {
         AssemblyDefinition assembly;
         try
         {
-            var resolver = new DefaultAssemblyResolver();
-            string? directory = Path.GetDirectoryName(Path.GetFullPath(dllPath));
-            if (!string.IsNullOrEmpty(directory))
-                resolver.AddSearchDirectory(directory);
-            if (!string.IsNullOrWhiteSpace(smapiAssemblyPath))
-            {
-                string? smapiDirectory = Path.GetDirectoryName(Path.GetFullPath(smapiAssemblyPath));
-                if (!string.IsNullOrEmpty(smapiDirectory))
-                    resolver.AddSearchDirectory(smapiDirectory);
-            }
-
-            assembly = AssemblyDefinition.ReadAssembly(
-                dllPath,
-                new ReaderParameters
-                {
-                    AssemblyResolver = resolver,
-                    ReadSymbols = false,
-                    InMemory = true,
-                });
+            assembly = ReadAssembly(dllPath, smapiAssemblyPath, extraSearchDirs);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or BadImageFormatException or ArgumentException or NotSupportedException)
         {
@@ -59,59 +42,189 @@ internal static class EntryTypeResolver
         using (assembly)
         {
             string assemblyName = assembly.Name.Name;
-            TypeDefinition[] types = EnumerateTypes(assembly.MainModule)
-                .OrderBy(type => type.FullName, StringComparer.Ordinal)
-                .ToArray();
-
-            if (!string.IsNullOrWhiteSpace(explicitEntryType))
-            {
-                string? normalized = CSharpText.RenderFullName(explicitEntryType);
-                string dotName = explicitEntryType.Trim();
-                if (dotName.StartsWith("global::", StringComparison.Ordinal))
-                    dotName = dotName["global::".Length..];
-                dotName = dotName.Replace('+', '.').Replace('/', '.');
-
-                TypeDefinition? match = types.FirstOrDefault(type =>
-                {
-                    string? csharpName = ToCSharpFullName(type);
-                    return (csharpName is not null && normalized is not null && string.Equals(csharpName, normalized, StringComparison.Ordinal))
-                        || string.Equals(type.FullName.Replace('/', '.'), dotName, StringComparison.Ordinal);
-                });
-
-                if (match is null)
-                {
-                    return new EntryTypeResolution(
-                        null,
-                        assemblyName,
-                        Error("ENTRY_TYPE_NOT_FOUND", $"Entry type '{explicitEntryType}' was not found in '{Path.GetFileName(dllPath)}'.", modId));
-                }
-
-                return Validate(match, assemblyName, modId, dllPath);
-            }
-
-            TypeDefinition[] candidates = types
-                .Where(type => type.IsClass && !type.IsAbstract && !type.IsInterface && DerivesFromMod(type))
-                .ToArray();
-
-            if (candidates.Length == 0)
-            {
-                return new EntryTypeResolution(
-                    null,
-                    assemblyName,
-                    Error("ENTRY_TYPE_NOT_FOUND", $"No concrete 'StardewModdingAPI.Mod' subclass was found in '{Path.GetFileName(dllPath)}'.", modId));
-            }
-
-            if (candidates.Length > 1)
-            {
-                string names = string.Join(", ", candidates.Select(type => type.FullName.Replace('/', '.')));
-                return new EntryTypeResolution(
-                    null,
-                    assemblyName,
-                    Error("ENTRY_TYPE_AMBIGUOUS", $"Multiple 'StardewModdingAPI.Mod' subclasses were found in '{Path.GetFileName(dllPath)}': {names}.", modId));
-            }
-
-            return Validate(candidates[0], assemblyName, modId, dllPath);
+            TypeDefinition? found = FindEntryType(assembly, explicitEntryType, assemblyName, modId, dllPath, out EntryTypeResolution? failure);
+            return failure ?? Validate(found!, assemblyName, modId, dllPath);
         }
+    }
+
+    /// <summary>
+    /// Make the entry type (and its declaring type chain) public when it is not already, rewriting
+    /// <paramref name="dllPath"/> in place (IL unchanged). Returns the normal resolution afterwards. Assemblies
+    /// whose entry type is already public, or which fail resolution for another reason, are left untouched and
+    /// resolved as usual.
+    /// </summary>
+    public static EntryTypeResolution PublicizeIfNeeded(string dllPath, string? explicitEntryType, string? smapiAssemblyPath, string modId, IReadOnlyList<string>? extraSearchDirs = null)
+    {
+        string fullPath = Path.GetFullPath(dllPath);
+        AssemblyDefinition assembly;
+        try
+        {
+            assembly = ReadAssembly(fullPath, smapiAssemblyPath, extraSearchDirs);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or BadImageFormatException or ArgumentException or NotSupportedException)
+        {
+            return Resolve(fullPath, explicitEntryType, smapiAssemblyPath, modId, extraSearchDirs);
+        }
+
+        string tempPath = fullPath + ".publicize.tmp";
+        using (assembly)
+        {
+            string assemblyName = assembly.Name.Name;
+            TypeDefinition? found = FindEntryType(assembly, explicitEntryType, assemblyName, modId, fullPath, out EntryTypeResolution? failure);
+            if (failure is not null || found is null || IsEffectivelyPublic(found))
+                return failure ?? Validate(found!, assemblyName, modId, fullPath);
+
+            // Only a public parameterless constructor is required at runtime; Validate() reports other shapes.
+            if (found.HasGenericParameters || ToCSharpFullName(found) is null || !HasPublicDefaultConstructor(found))
+                return Validate(found, assemblyName, modId, fullPath);
+
+            for (TypeDefinition? type = found; type is not null; type = type.DeclaringType)
+            {
+                if (type.DeclaringType is null)
+                    type.Attributes = (type.Attributes & ~TypeAttributes.VisibilityMask) | TypeAttributes.Public;
+                else if (!type.IsNestedPublic)
+                    type.Attributes = (type.Attributes & ~TypeAttributes.VisibilityMask) | TypeAttributes.NestedPublic;
+            }
+
+            try
+            {
+                assembly.Write(tempPath);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException)
+            {
+                try { File.Delete(tempPath); } catch { /* best effort */ }
+                return new EntryTypeResolution(
+                    null,
+                    assemblyName,
+                    Error("ENTRY_TYPE_PUBLICIZE_FAILED", $"Could not rewrite '{Path.GetFileName(fullPath)}' to publicize entry type '{found.FullName}': {ex.Message}", modId));
+            }
+        }
+
+        try
+        {
+            File.Move(tempPath, fullPath, overwrite: true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            try { File.Delete(tempPath); } catch { /* best effort */ }
+            return new EntryTypeResolution(
+                null,
+                null,
+                Error("ENTRY_TYPE_PUBLICIZE_FAILED", $"Could not replace '{fullPath}' with the publicized copy: {ex.Message}", modId));
+        }
+
+        return Resolve(fullPath, explicitEntryType, smapiAssemblyPath, modId, extraSearchDirs);
+    }
+
+    private static AssemblyDefinition ReadAssembly(string dllPath, string? smapiAssemblyPath, IReadOnlyList<string>? extraSearchDirs)
+    {
+        var resolver = new DefaultAssemblyResolver();
+        string? directory = Path.GetDirectoryName(Path.GetFullPath(dllPath));
+        if (!string.IsNullOrEmpty(directory))
+            resolver.AddSearchDirectory(directory);
+        if (!string.IsNullOrWhiteSpace(smapiAssemblyPath))
+        {
+            string? smapiDirectory = Path.GetDirectoryName(Path.GetFullPath(smapiAssemblyPath));
+            if (!string.IsNullOrEmpty(smapiDirectory))
+                resolver.AddSearchDirectory(smapiDirectory);
+        }
+
+        // Mod base classes may live in another mod (BiggerBackpack -> StardewHack.HackWithConfig) and signatures
+        // reference game assemblies (MonoGame.Framework, StardewValley.GameData): Cecil needs those to rewrite/write.
+        if (extraSearchDirs is not null)
+        {
+            foreach (string extra in extraSearchDirs)
+            {
+                if (!string.IsNullOrWhiteSpace(extra) && Directory.Exists(extra))
+                    resolver.AddSearchDirectory(extra);
+            }
+        }
+
+        return AssemblyDefinition.ReadAssembly(
+            dllPath,
+            new ReaderParameters
+            {
+                AssemblyResolver = resolver,
+                ReadSymbols = false,
+                InMemory = true,
+            });
+    }
+
+    private static TypeDefinition? FindEntryType(
+        AssemblyDefinition assembly,
+        string? explicitEntryType,
+        string assemblyName,
+        string modId,
+        string dllPath,
+        out EntryTypeResolution? failure)
+    {
+        failure = null;
+        TypeDefinition[] types = EnumerateTypes(assembly.MainModule)
+            .OrderBy(type => type.FullName, StringComparer.Ordinal)
+            .ToArray();
+
+        if (!string.IsNullOrWhiteSpace(explicitEntryType))
+        {
+            string? normalized = CSharpText.RenderFullName(explicitEntryType);
+            string dotName = explicitEntryType.Trim();
+            if (dotName.StartsWith("global::", StringComparison.Ordinal))
+                dotName = dotName["global::".Length..];
+            dotName = dotName.Replace('+', '.').Replace('/', '.');
+
+            TypeDefinition? match = types.FirstOrDefault(type =>
+            {
+                string? csharpName = ToCSharpFullName(type);
+                return (csharpName is not null && normalized is not null && string.Equals(csharpName, normalized, StringComparison.Ordinal))
+                    || string.Equals(type.FullName.Replace('/', '.'), dotName, StringComparison.Ordinal);
+            });
+
+            if (match is null)
+            {
+                failure = new EntryTypeResolution(
+                    null,
+                    assemblyName,
+                    Error("ENTRY_TYPE_NOT_FOUND", $"Entry type '{explicitEntryType}' was not found in '{Path.GetFileName(dllPath)}'.", modId));
+                return null;
+            }
+
+            return match;
+        }
+
+        TypeDefinition[] candidates = types
+            .Where(type => type.IsClass && !type.IsAbstract && !type.IsInterface && DerivesFromMod(type))
+            .ToArray();
+
+        if (candidates.Length == 0)
+        {
+            failure = new EntryTypeResolution(
+                null,
+                assemblyName,
+                Error("ENTRY_TYPE_NOT_FOUND", $"No concrete 'StardewModdingAPI.Mod' subclass was found in '{Path.GetFileName(dllPath)}'.", modId));
+            return null;
+        }
+
+        if (candidates.Length > 1)
+        {
+            string names = string.Join(", ", candidates.Select(type => type.FullName.Replace('/', '.')));
+            failure = new EntryTypeResolution(
+                null,
+                assemblyName,
+                Error("ENTRY_TYPE_AMBIGUOUS", $"Multiple 'StardewModdingAPI.Mod' subclasses were found in '{Path.GetFileName(dllPath)}': {names}.", modId));
+            return null;
+        }
+
+        return candidates[0];
+    }
+
+    private static bool HasPublicDefaultConstructor(TypeDefinition type)
+    {
+        foreach (MethodDefinition method in type.Methods)
+        {
+            if (method.IsConstructor && !method.IsStatic && method.IsPublic && method.Parameters.Count == 0)
+                return true;
+        }
+
+        return false;
     }
 
     private static EntryTypeResolution Validate(TypeDefinition type, string assemblyName, string modId, string dllPath)
@@ -131,7 +244,10 @@ internal static class EntryTypeResolver
             return new EntryTypeResolution(
                 null,
                 assemblyName,
-                Error("ENTRY_TYPE_NOT_PUBLIC", $"Entry type '{displayName}' in '{Path.GetFileName(dllPath)}' must be public so Activator.CreateInstance can create it.", modId));
+                Error(
+                    "ENTRY_TYPE_NOT_PUBLIC",
+                    $"Entry type '{displayName}' in '{Path.GetFileName(dllPath)}' is not public, so the generated catalog cannot reference it (CS0122). Re-run with --publicize-entry-types to make the entry type public in place (IL unchanged).",
+                    modId));
         }
 
         bool hasPublicDefaultConstructor = false;

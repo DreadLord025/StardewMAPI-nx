@@ -96,6 +96,32 @@ public class ModManifestParserTests
         Assert.Contains(result.Errors, error => error.Contains("'Version'"));
         Assert.Contains(result.Errors, error => error.Contains("'UniqueID'"));
         Assert.Contains(result.Errors, error => error.Contains("'EntryDll'"));
+        // SMAPI does not require Author (several real mods omit it).
+        Assert.DoesNotContain(result.Errors, error => error.Contains("'Author'"));
+    }
+
+    [Fact]
+    public void Parse_MissingAuthorAndTwoPartVersion_SucceedsLikeSmapi()
+    {
+        // Real-world manifest shape (VisitMountVapius / SpaceCore): no Author, MinimumApiVersion "4.1", Version "1.3".
+        const string json = """
+            {
+              "UniqueID": "lumisteria.visitmountvapius.code",
+              "Name": "VisitMountVapius",
+              "Version": "1.3",
+              "MinimumApiVersion": "4.1",
+              "EntryDll": "VisitMountVapius.dll"
+            }
+            """;
+
+        var result = ModManifestParser.Parse(json);
+
+        Assert.True(result.Success);
+        Assert.Empty(result.Errors);
+        var manifest = Assert.IsType<ModManifest>(result.Manifest);
+        Assert.Equal(string.Empty, manifest.Author);
+        Assert.Equal(SemanticVersion.Parse("1.3.0"), manifest.ParsedVersion);
+        Assert.Equal(SemanticVersion.Parse("4.1.0"), manifest.ParsedMinimumApiVersion);
     }
 
     [Fact]

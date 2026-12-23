@@ -94,7 +94,7 @@ public static class BakedModCatalogGenerator
 
         // 3. Validate each spec, resolve entry types with Cecil and hash the entry DLLs.
         string[] hostDirectories = AssignHostDirectories(specs, hostModsPath, diagnostics);
-        List<BakedResolvedMod> resolvedMods = ResolveMods(specs, hostDirectories, smapiPath, diagnostics, cancellationToken);
+        List<BakedResolvedMod> resolvedMods = ResolveMods(specs, hostDirectories, smapiPath, options.PublicizeEntryTypes, BuildEntrySearchDirs(specs, options, additionalReferences), diagnostics, cancellationToken);
         if (HasErrors(diagnostics))
             return Failed(diagnostics);
 
@@ -197,10 +197,51 @@ public static class BakedModCatalogGenerator
         };
     }
 
+    /// <summary>
+    /// Assembly search directories for entry-type resolution and publicizing: the game directory, MonoGame and
+    /// reference directories, and every mod folder (some mods derive their entry class from a base class in a
+    /// different mod assembly, e.g. BiggerBackpack : StardewHack.HackWithConfig).
+    /// </summary>
+    private static List<string> BuildEntrySearchDirs(IReadOnlyList<BakedModSpec> specs, BakingOptions options, IReadOnlyList<string> additionalReferences)
+    {
+        var dirs = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        void Add(string? directory)
+        {
+            if (string.IsNullOrWhiteSpace(directory)) return;
+            try
+            {
+                string full = Path.GetFullPath(directory);
+                if (Directory.Exists(full) && seen.Add(full)) dirs.Add(full);
+            }
+            catch (Exception ex) when (ex is ArgumentException or IOException or NotSupportedException or UnauthorizedAccessException) { }
+        }
+
+        Add(options.GameDirectory);
+        if (options.MonoGameAssemblyPath is not null) Add(Path.GetDirectoryName(options.MonoGameAssemblyPath));
+        foreach (string reference in additionalReferences) Add(Path.GetDirectoryName(reference));
+        foreach (BakedModSpec spec in specs)
+        {
+            Add(spec.Directory);
+            if (spec.EntryDllPath is not null) Add(Path.GetDirectoryName(spec.EntryDllPath));
+            if (spec.Directory is null || !Directory.Exists(spec.Directory)) continue;
+            try
+            {
+                foreach (string dll in Directory.EnumerateFiles(spec.Directory, "*.dll", SearchOption.AllDirectories))
+                    Add(Path.GetDirectoryName(dll));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        }
+
+        return dirs;
+    }
+
     private static List<BakedResolvedMod> ResolveMods(
         IReadOnlyList<BakedModSpec> specs,
         IReadOnlyList<string> hostDirectories,
         string? smapiAssemblyPath,
+        bool publicizeEntryTypes,
+        IReadOnlyList<string> entrySearchDirs,
         List<BakingDiagnostic> diagnostics,
         CancellationToken cancellationToken)
     {
@@ -227,9 +268,8 @@ public static class BakedModCatalogGenerator
             if (name.Length == 0)
                 diagnostics.Add(Error("MOD_INVALID", $"Mod '{uniqueId}' has no Name.", modId));
 
+            // SMAPI does not require Author (several real mods omit it, e.g. VisitMountVapius); allow an empty author.
             string author = spec.Author?.Trim() ?? string.Empty;
-            if (author.Length == 0)
-                diagnostics.Add(Error("MOD_INVALID", $"Mod '{uniqueId}' has no Author.", modId));
 
             string? version = ValidateVersion(spec.Version, $"Mod '{uniqueId}' Version", modId, required: true, diagnostics);
             string? minimumApiVersion = ValidateVersion(spec.MinimumApiVersion, $"Mod '{uniqueId}' MinimumApiVersion", modId, required: false, diagnostics);
@@ -350,7 +390,9 @@ public static class BakedModCatalogGenerator
                 continue;
             }
 
-            EntryTypeResolution entryResolution = EntryTypeResolver.Resolve(fullEntryDllPath, explicitEntryType, smapiAssemblyPath, modId ?? uniqueId);
+            EntryTypeResolution entryResolution = publicizeEntryTypes
+                ? EntryTypeResolver.PublicizeIfNeeded(fullEntryDllPath, explicitEntryType, smapiAssemblyPath, modId ?? uniqueId, entrySearchDirs)
+                : EntryTypeResolver.Resolve(fullEntryDllPath, explicitEntryType, smapiAssemblyPath, modId ?? uniqueId, entrySearchDirs);
             if (!entryResolution.Success)
             {
                 diagnostics.Add(entryResolution.Error!);

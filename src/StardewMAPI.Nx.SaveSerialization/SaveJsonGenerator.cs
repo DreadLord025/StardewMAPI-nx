@@ -1,4 +1,4 @@
-﻿using System.Globalization;
+using System.Globalization;
 using System.Text;
 using Mono.Cecil;
 
@@ -79,8 +79,9 @@ public static class SaveJsonGenerator
             foreach (string rdir in options.ReferenceDirectories) if (!string.IsNullOrWhiteSpace(rdir)) scanner.ExtraDirs.Add(rdir);
             TypeReference root = scanner.FindType(options.RootTypeName) ?? throw new InvalidOperationException($"Root type '{options.RootTypeName}' was not found.");
             var emitter = new Emitter(scanner, options, warningSet);
-            warnings = warningSet.ToList();
             string source = emitter.Emit(root);
+            // Collected after Emit: member/derived-type warnings are produced while scanning models.
+            warnings = warningSet.OrderBy(w => w, StringComparer.Ordinal).ToList();
             Directory.CreateDirectory(outputDir);
             string runtimeDir = Path.Combine(outputDir, RuntimeFolderName);
             Directory.CreateDirectory(runtimeDir);
@@ -439,6 +440,18 @@ internal sealed class Scanner
         return false;
     }
 
+    /// <summary>True when generated code (a separate assembly) can name the type: public, and every declaring type is public.</summary>
+    public static bool IsAccessibleType(TypeDefinition def)
+    {
+        for (TypeDefinition? t = def; t is not null; t = t.DeclaringType)
+        {
+            bool ok = t.DeclaringType is null ? t.IsPublic : t.IsNestedPublic;
+            if (!ok) return false;
+        }
+
+        return true;
+    }
+
     public bool HasPublicParameterlessCtor(TypeReference tr)
     {
         TypeDefinition? def = ResolveDef(tr);
@@ -687,10 +700,17 @@ internal sealed class Scanner
 
         if (def is null)
         {
-            if (tr.IsValueType && full.StartsWith("System.", StringComparison.Ordinal))
+            if (tr.IsValueType && full.StartsWith("System.", StringComparison.Ordinal) && tr is not GenericInstanceType)
             {
                 // Framework enum (e.g. System.DayOfWeek): its definition is not loaded; handle like any other enum.
                 return new KindInfo { Kind = JsonKind.Enum, CsType = cs, Type = tr, IsValueType = true };
+            }
+
+            if (tr is GenericInstanceType && full.StartsWith("System.", StringComparison.Ordinal))
+            {
+                // Framework generic value types (KeyValuePair<K,V>, ValueTuple<...>, ...) are not enums; their
+                // definition is not loaded, so they cannot be emitted. Reject instead of misclassifying as Enum.
+                throw new InvalidOperationException($"Framework generic value type '{full}' is not supported by the generated reader (referenced by '{CurrentContext}').");
             }
 
             if (full.StartsWith("System.", StringComparison.Ordinal) && full is "System.Random" or "System.Version")
@@ -709,13 +729,29 @@ internal sealed class Scanner
             throw new InvalidOperationException($"Type '{full}' is not defined in the game/mod assemblies and cannot be generated (referenced by '{CurrentContext}').");
         }
 
+        // Generated readers live in another assembly and cannot name a non-public type (CS0122), and XmlSerializer
+        // does not serialize non-public types either. Reject during classification so references are skipped.
+        if (def is not null && !IsAccessibleType(def))
+        {
+            throw new InvalidOperationException($"Type '{full}' is not public and cannot be referenced by the generated reader (referenced by '{CurrentContext}').");
+        }
+
+        // A concrete class without a public parameterless ctor cannot be built by a reader (XmlSerializer rejects
+        // it too). Reject it during classification so every reference (member, collection element, generic argument)
+        // is skipped by the caller instead of aborting generation. Abstract bases are fine ($type dispatch); value
+        // types always have a default value.
+        if (def is not null && !def.IsValueType && !def.IsAbstract && !def.IsInterface && !HasPublicParameterlessCtor(tr) && !full.StartsWith("System.", StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException($"Type '{full}' has no public parameterless constructor and cannot be deserialized (referenced by '{CurrentContext}').");
+        }
+
         var model = new TypeModel
         {
             Key = TypeKeyOf(tr),
             CsType = cs,
             Type = tr,
             FullName = full,
-            IsValueType = def.IsValueType,
+            IsValueType = def!.IsValueType,
             IsAbstract = def.IsAbstract,
             Origin = CurrentContext,
         };
@@ -1017,24 +1053,26 @@ internal sealed class Emitter
             MemberModel m = map[name];
             _scanner.CurrentContext = model.FullName + "." + m.Name;
 
-            KindInfo shallow = _scanner.Classify(m.Type, enqueue: false);
+            KindInfo shallow;
+            try
+            {
+                shallow = _scanner.Classify(m.Type, enqueue: false);
+            }
+            catch (InvalidOperationException ex)
+            {
+                // Mod types may expose members that cannot be round-tripped: a type from an assembly outside the
+                // scan set (e.g. SMAPI's StardewModdingAPI.dll: Unlockable.EditMapMode : StardewModdingAPI.PatchMapMode)
+                // or a non-constructible class (e.g. private game class Parrot inside a mod List<Parrot>). XmlSerializer
+                // would reject the type as well; skip the member instead of failing the whole generation.
+                _warnings.Add($"Skipping member '{model.FullName}.{m.Name}' (type '{Scanner.FullNameOf(m.Type)}'): {ex.Message}");
+                continue;
+            }
+
             bool fillableInPlace = shallow.Kind is JsonKind.Collection or JsonKind.Dictionary or JsonKind.ScalarWrapper;
             if (!m.CanSet && !fillableInPlace)
             {
                 _warnings.Add($"Skipping read-only scalar member '{model.FullName}.{m.Name}' (type '{Scanner.FullNameOf(m.Type)}').");
                 continue;
-            }
-
-            if (shallow.Kind == JsonKind.Struct)
-            {
-                TypeDefinition? memberDef = _scanner.ResolveDef(m.Type);
-                if (memberDef is not null && !memberDef.IsValueType && !memberDef.IsAbstract && !_scanner.HasPublicParameterlessCtor(m.Type))
-                {
-                    // Mirror XmlSerializer: members of types that cannot be constructed (e.g. xTile.Layers.Layer on
-                    // VolcanoDungeon, which XML never serializes) are not part of the save format.
-                    _warnings.Add($"Skipping member '{model.FullName}.{m.Name}' of non-constructible type '{Scanner.FullNameOf(m.Type)}'.");
-                    continue;
-                }
             }
 
             try
@@ -1043,7 +1081,8 @@ internal sealed class Emitter
             }
             catch (InvalidOperationException ex)
             {
-                throw new InvalidOperationException($"Member '{model.FullName}.{m.Name}' (type '{Scanner.FullNameOf(m.Type)}'): {ex.Message}");
+                _warnings.Add($"Skipping member '{model.FullName}.{m.Name}' (type '{Scanner.FullNameOf(m.Type)}'): {ex.Message}");
+                continue;
             }
 
             bool canFillInPlace = m.Kind.Kind is JsonKind.Collection or JsonKind.Dictionary or JsonKind.ScalarWrapper;
@@ -1071,8 +1110,29 @@ internal sealed class Emitter
             {
                 // Only concrete struct-like derived types (skip ones classified as collections/wrappers/dictionaries).
                 var dref = (TypeReference)d;
-                KindInfo dk = _scanner.Classify(dref);
-                if (dk.Kind == JsonKind.Struct) model.DerivedFullNames.Add(Scanner.FullNameOf(dref));
+                if (!Scanner.IsAccessibleType(d))
+                {
+                    _warnings.Add($"Skipping non-public derived type '{d.FullName}' (derived from '{model.FullName}'): generated code cannot reference it.");
+                    continue;
+                }
+
+                if (!d.IsValueType && !_scanner.HasPublicParameterlessCtor(dref))
+                {
+                    // Mod types like `class DresserFakeChest : Chest { public DresserFakeChest(StorageFurniture) }` cannot be
+                    // constructed by a reader (XmlSerializer rejects them too). Skip instead of failing the whole build.
+                    _warnings.Add($"Skipping non-constructible derived type '{d.FullName}' (derived from '{model.FullName}'): no public parameterless constructor.");
+                    continue;
+                }
+
+                try
+                {
+                    KindInfo dk = _scanner.Classify(dref);
+                    if (dk.Kind == JsonKind.Struct) model.DerivedFullNames.Add(Scanner.FullNameOf(dref));
+                }
+                catch (InvalidOperationException ex)
+                {
+                    _warnings.Add($"Skipping derived type '{d.FullName}' (derived from '{model.FullName}'): {ex.Message}");
+                }
             }
         }
     }
