@@ -206,6 +206,19 @@ internal sealed class TranspilerHostClient
             candidates.Add(Path.Combine(assemblyDirectory, TranspilerProtocol.HostAssemblyFileName));
         }
 
+        // Repo-relative fallback (dotnet build output next to the Patcher CLI): walk up from the
+        // binary directory looking for src/StardewMAPI.Nx.TranspilerHost/bin/<config>/net8.0/.
+        string? directory = AppContext.BaseDirectory;
+        for (int depth = 0; depth < 8 && !string.IsNullOrEmpty(directory); depth++)
+        {
+            foreach (string configuration in new[] { "Release", "Debug" })
+            {
+                candidates.Add(Path.Combine(directory, "src", "StardewMAPI.Nx.TranspilerHost", "bin", configuration, "net8.0", TranspilerProtocol.HostAssemblyFileName));
+            }
+
+            directory = Path.GetDirectoryName(directory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+        }
+
         foreach (string candidate in candidates)
         {
             if (File.Exists(candidate))

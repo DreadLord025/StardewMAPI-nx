@@ -317,12 +317,16 @@ public sealed class TranspilerTests
                 "--report", reportJson,
                 "--full-plan-out", fullPlanJson,
                 "--transpilers",
+                "--probe-dir", workspace,
             ]);
             Assert.That(exit, Is.EqualTo(0));
 
             var report = PatcherJson.Deserialize<PatchApplicationReport>(File.ReadAllText(reportJson));
             Assert.That(report, Is.Not.Null);
             Assert.That(report!.Errors, Is.Empty);
+            Assert.That(report.TranspilersEnabled, Is.True);
+            Assert.That(report.TranspilerAppliedCount, Is.GreaterThan(0));
+            Assert.That(report.TranspilerUnsupportedCount, Is.GreaterThan(0));
             Assert.That(report.Applied.Any(e => e.Patch.SourceType == "FixtureModTranspiler.LinearReplacePatch"), Is.True);
             Assert.That(report.Unsupported.Any(e => e.Patch.SourceType == "FixtureModTranspiler.ThrowingTranspilerPatch"), Is.True);
 
@@ -395,6 +399,8 @@ public sealed class TranspilerTests
         Assert.That(Program.Main(["apply", "--mod", "a.dll", "--target-dir", "t", "--output-dir", "o", "--transpiler-timeout"]), Is.EqualTo(2));
         Assert.That(Program.Main(["apply", "--mod", "a.dll", "--target-dir", "t", "--output-dir", "o", "--transpiler-host"]), Is.EqualTo(2));
         Assert.That(Program.Main(["apply", "--mod", "a.dll", "--target-dir", "t", "--output-dir", "o", "--transpiler-host="]), Is.EqualTo(2));
+        Assert.That(Program.Main(["apply", "--mod", "a.dll", "--target-dir", "t", "--output-dir", "o", "--probe-dir"]), Is.EqualTo(2));
+        Assert.That(Program.Main(["apply", "--mod", "a.dll", "--target-dir", "t", "--output-dir", "o", "--probe-dir="]), Is.EqualTo(2));
     }
 
     private static MethodDefinition GetMethod(ModuleDefinition module, string methodName, int parameterCount)

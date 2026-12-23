@@ -31,9 +31,118 @@ and tested on the host. Branch `work/dynamic-harmony-m4` (2026-12-23) adds a sta
 for dynamic `Harmony.Patch` / `PatchProcessor.Patch` call sites (M4 slice, see below). Facade
 transpiler surface (M3), the rest of M4 (attribute reachability/categories,
 `[HarmonyTargetMethod(s)]`/`[HarmonyPrepare]`/`[HarmonyPatchAll]`, `MethodType.Enumerator`/`Async`),
-Analyzer gates / bake wiring / real-mod validation (M5) are **not** implemented yet. Branch
+Analyzer gates / bake wiring / real-mod validation (M5) are **not** implemented yet (the bake wiring
+and real-pack validation landed separately in the `work/transpiler-pipeline` section below; Analyzer
+gates remain open). Branch
 `work/transpiler-m1` is based on `14f5e9e` (commits `32f449b`, `00a5144`, `896fccb`, `66243df`, plus
 the docs commit); nothing was pushed or merged into `main`.
+
+### M2/M3 pipeline enablement landed (branch `work/transpiler-pipeline`, 2026-12-23, base `a71f2a8`)
+
+Status: **offline transpiler execution is wired through the stage pipeline and validated on the 137-mod
+pack and on a 3-mod stage_patch→stage_bake subset**. M2 host/importer/Cecil-back-conversion works on
+real mod transpilers; M3 facade surface is present in the submodule (`4700d98`: `CodeInstruction`,
+`CodeInstructionExtensions`, `CodeMatch`, `CodeMatcher`, `Transpilers`, `GeneralExtensions`,
+`AccessTools.FieldRef`), but no AOT/link run with transpiler mods was done in this branch (the
+`stage_aot` build of the big pack is a separate job). Analyzer gates (M5) are still static: the
+`HARMONY_TRANSPILER_UNSUPPORTED` rule does not yet look at the offline-host outcome.
+
+What changed:
+
+| Area | Files | Change |
+|---|---|---|
+| Cecil importer (real IL) | `src/StardewMAPI.Nx.Patcher/Patching/CecilTypeResolver.cs` | Type names containing `<`/`>` that are not generic instantiations (Roslyn closure types `StardewValley.X/<>c`, `Outer/<>c__DisplayClassN_M`) are resolved by literal name before generic-argument parsing. Fixed 9 `malformed generic type name` import failures on the pack (BETAS, CustomBush). |
+| Host dependency probing | `Patching/PatchApplier.cs`, `Models/PatchApplicationReport.cs`, `Cli/Program.cs` | New `PatchApplyOptions.TranspilerProbeDirectories` / `apply --probe-dir <dir>` (repeatable) passed to the worker's `probeDirectories`. Scripts pass the SMAPI build directory so mod transpilers referencing `StardewModdingAPI` types load (fixed 31 pack transpilers throwing `FileNotFoundException: StardewModdingAPI` or failing type load). |
+| Host worker | `src/StardewMAPI.Nx.TranspilerHost/TranspilerRunner.cs` | Transpiler type lookup falls back to companion/probe assemblies; a type that cannot load now reports the real reflection error (e.g. missing dependency); `TargetInvocationException` messages append the inner-exception chain (so `TypeInitializationException` shows its cause). |
+| Host discovery | `Patching/TranspilerHostClient.cs` | Worker lookup also walks up from the Patcher binary directory to `src/StardewMAPI.Nx.TranspilerHost/bin/{Release,Debug}/net8.0/` (in addition to explicit path / `STARDEWMAPI_NX_TRANSPILER_HOST` / next to the Patcher). |
+| Report/CLI output | `Models/PatchApplicationReport.cs`, `Cli/Program.cs` | `transpilersEnabled`, `transpilerAppliedCount`, `transpilerSkippedCount`, `transpilerUnsupportedCount` in `patch-application-report.json`; `apply` prints a `Transpilers: enabled (applied: N, skipped: N, unsupported: N)` line. |
+| `stage_patch.sh` | `scripts/stage_patch.sh` | `--transpilers` / `--no-transpilers` / `--transpiler-host PATH` / `--smapi-dir PATH`, env `STARDEWMAPI_NX_TRANSPILERS` (`auto` default: enabled when the worker DLL and the .NET 8 runtime exist) and `STARDEWMAPI_NX_TRANSPILER_HOST`. Patcher apply now also gets `--mods-dir <prepare>/mods --plan-out <patch>/patch-plan.json --full-plan-out <patch>/patch-plan-full.json` and, when enabled, `--transpilers --transpiler-host <dll> --probe-dir <smapi-dir>`. `patch.json.transpilers` records `mode`, `hostDll`, `probeDir`, `appliedCount`, `skippedCount`, `unsupportedCount`, `disabledReason`; `patcherPlan`/`patcherPlanFull` name the plan files. |
+| `stage_bake.sh` | `scripts/stage_bake.sh` | `--transpilers` / `--no-transpilers` / `--transpiler-host PATH` with the same auto default; plan stats count transpiler entries (`PLAN_TRANSPILERS_APPLIED`, applied transpilers included in `supported`), apply runs when supported patches or (transpilers enabled) transpiler entries exist, and `apply` gets `--transpilers --transpiler-host <dll> --probe-dir <smapi-dir>`. **Patch-stage reuse:** when `stage_patch.sh` already applied the mod patches to `<patch>/game/managed` and the transpiler mode matches, `stage_bake.sh` copies the patch-stage `patch-plan.json`/`patch-plan-full.json`/`patch-application-report.json` instead of re-running Patcher plan/apply over the already-patched game (`patcherPlan.source: "patch-stage"`, `patchApplication.mode: "reused-patch-stage"`, `reusedFromPatchStage: true`, `transpilersApplied`). This also stops the previous double application of every prefix/postfix/finalizer (the bake output used to call each prefix twice) and keeps applied transpilers `applied` in the baked plan. `bake.json.patcherPlan` gains `transpilersAppliedCount`, `transpilersMode`, `transpilerHost`, `transpilerDisabledReason`. |
+| CLI | `src/StardewMAPI.Nx.Cli/{ArgumentParser,BuildOrchestrator,HelpText}.cs` | `stardewmapi-nx build --transpilers` / `--no-transpilers` forwarded to both `stage_patch.sh` and `stage_bake.sh`; default (neither flag) leaves the auto behaviour to the scripts. GUI needs no change (it inherits the auto default). |
+
+Real pack evidence (host, 2026-12-23). Inputs: scratch copies of `build-final/bigpack/work/build/prepare/mods`
+(72 mod DLLs, 137 manifests) and `.../patch/game/managed` (game-patched managed set), SMAPI probe dir =
+main repo `external/Switch-Smapi/upstream/SMAPI/src/SMAPI/bin/Release`; Patcher CLI
+`apply --mod <72 dlls> --target-dir <managed> --output-dir <scratch> --report <json> --mods-dir <mods> --probe-dir <smapi> --plan-out/--full-plan-out`.
+Logs: `build-final/logs/trans_apply_out3.log`, plans/reports in `build-final/transpiler/`.
+
+| Plan entries (`patch-plan-full.json`) | Before (no `--transpilers`; big pack bake plan) | After (`--transpilers`, probe dir) |
+|---|---|---|
+| total entries | 923 | 923 |
+| applied | 758 (prefix 279, postfix 468, finalizer 11, transpiler 0) | **831** (prefix 279, postfix 468, finalizer 11, **transpiler 73**) |
+| skipped | 39 (transpiler 0) | 47 (transpiler 8: targets absent in this game DLL — Polyamory/HugsAndKisses/CJB/TractorMod etc.) |
+| unsupported | 126 (transpiler 118, prefix 2, postfix 6) | **45** (transpiler **37**, prefix 2, postfix 6) |
+| dynamic calls | 474 | 474 |
+
+73 transpiler entries applied across 18 mods: BETAS 11, MMAP 9, RidgesideVillage 7, SpaceCore 6,
+SVE 5, Sword & Sorcery 5, ExtraMachineConfig 5, CustomBush 4, CompactSearchableShopMenu 4,
+BetterCrafting 3, ConvenientInventory 3, DynamicShader 3, ItemExtensions 2, SunberryVillage 2,
+BinningSkill 1, JsonAssets 1, FixBohan 1, VisitMountVapius 1. Applied entries carry
+`transpilerRun` diagnostics (`hostPath`, `harmonyVersion 2.3.3.0`, `runtime 8.0.31`, per-step
+instruction counts, `instructionsBefore/After`, `exceptionHandlers`, `newLocals`, `durationMs`).
+Patched targets written: `Stardew Valley.dll` (and `MonoGame.Framework.dll` unchanged copy).
+
+Remaining 37 unsupported transpiler entries (target body left untouched, other patch kinds on the
+same target still applied = degraded mode; each has the worker stage + exception in `reason`):
+
+| Cause | Count | Mods / patches | Classification |
+|---|---|---|---|
+| `NullReferenceException` inside the transpiler | 23 | UIInfoSuite2Alt 3, SpaceCore 4, Sword & Sorcery 4, MiscMapActionsProperties 4, BETAS 3 (CropHarvested/ExperienceGained/ForagePicked), ItemExtensions 3, EscasModdingPlugins 1, ConvenientInventory 1 | Transpilers read mod static state (`ModEntry.MonitorObject`, SpaceCore `Log.Trace`, etc.) that only exists after the mod entry point ran; the offline worker invokes the transpiler method statically without running mod initialization. |
+| `CodeMatcher` pattern not found (`InvalidOperationException`) / `ArgumentOutOfRangeException` | 10 | CompactSearchableShopMenu 5, ExtraMachineConfig 1 (TooltipPatcher, invoked as a chained transpiler on ConvenientInventory's target), MiscMapActionsProperties 1, PenPals 1, Sword & Sorcery 1, ConvenientInventory 1 | Transpilers match IL of an older game build (e.g. CompactSearchableShopMenu matches `ldarg.0; ldfld tabButtons; callvirt get_Count; ldc.i4.0; ble.s` while 1.6.15.24356 emits `ble`); real Harmony would throw the same exception, and these mods catch/disable the feature. |
+| `IlVerifier` rejects transpiled IL | 2 | JsonAssets `HoeDirtPatcher:Transpile_DayUpdate`, SpaceCore `HoeDirtPatcher:Transpile_DayUpdate` | Transpiler replaces `HoeDirt::destroyCrop(bool)` (1 arg) with its own instance `DestroyCrop(Vector2,bool,GameLocation)` (3 args) — a stale signature that would produce invalid IL under real Harmony too; the importer rolls back. |
+| `TypeInitializationException` (`StardewModdingAPI.Constants` → `Game1` cctor) | 1 | BETAS `ForgeUsed:Transpiler` | The transpiler reads `Constants.Platform`; on the big-pack patched game `Game1` cctor runs `SaveSerializer.GetSerializer`, which calls `SpaceCore.Patches.SaveGamePatcher.Before_GetSerializer` (private in the raw mod DLL, publicized only at bake) → `MethodAccessException`. Artifact of running against the patched big-pack game + raw mods; a clean game or publicized mods would get past the cctor. |
+| Harmony `MethodType.Enumerator` | 1 | BETAS `RelationshipChanged:newDayAfterFade_Transpiler` | Not implemented offline (`[HarmonyPatch(..., MethodType.Enumerator)]` state-machine `MoveNext` target). |
+
+Stage script evidence (mini subset: BETAS, CustomBush, SpaceCore — `build-final/transpiler/mini/`,
+logs `build-final/logs/trans_patch_mini3.log`, `trans_bake_mini2.log`, `trans_bake_mini3.log`):
+`stage_patch.sh --transpilers --smapi-dir <SMAPI>` → `Applied: 170, Skipped: 11, Unsupported: 6`,
+`Transpilers: enabled (applied: 26, skipped: 6, unsupported: 5)`, `patch.json.transpilers.mode =
+"enabled"`, `appliedCount 26`; `stage_bake.sh --transpilers` reused the patch-stage results
+(`patchApplication.mode "reused-patch-stage"`, `patcherPlan.transpilersAppliedCount 26`,
+`patch-plan-full.json`: 26 transpiler `applied`), compiled `BakedMods.dll` and wrote `bake.json`
+(rc=0). Dry-run checks: `--no-transpilers` disables (`Offline transpilers: disabled`), auto mode
+disables with a warning when `STARDEWMAPI_NX_TRANSPILER_HOST` points nowhere, explicit `--transpilers`
+with a missing host exits non-zero. Earlier mini run before patch-stage reuse showed the bake step
+re-applying on the already-patched game (26 → 1 transpiler applied), which is why the reuse path was
+added. Full-pack stage runs were not repeated here (machine busy with `stage_aot`); the direct
+Patcher CLI run above is the full-pack evidence and the mini run covers the script wiring.
+
+Tests: `Resolver_ResolvesCompilerGeneratedNestedTypeWithAngleBrackets` (importer type resolver),
+`Cli_Apply_WithTranspilers_WritesReportAndAppliedPlan` (now also asserts `transpilersEnabled`,
+`transpilerAppliedCount`, `transpilerUnsupportedCount` and passes `--probe-dir`),
+`Cli_Apply_TranspilerOptionValidation` (`--probe-dir` validation), `Build_TranspilerFlags_ForwardedToPatchAndBake`
+(CLI forwarding). `dotnet build StardewMAPI-nx.sln -c Release`: 0 warnings, 0 errors; `dotnet test
+StardewMAPI-nx.sln -c Release --no-build`: 15/15 assemblies green (1545 tests, incl. Patcher 61, CLI 133).
+
+Remaining gaps / risks (M2/M3/M5):
+
+- **Mod initialization is not run offline**: 23/37 failures are transpilers that read mod static
+  state set in the mod entry point or `Apply(harmony, monitor)` (loggers, cached instances). Running
+  mod entry points in the worker (fake SMAPI host) is the only general fix; until then those targets
+  keep the other patch kinds but lose transpiler behavior. Prefer not to paper over with null-logger
+  shims (mod-specific).
+- **Analyzer parity**: `stardewmapi-nx analyze` still reports `HARMONY_TRANSPILER_UNSUPPORTED`
+  (41 on the pack) because the rule is static; it should become Amber/Info ("transpiler executed
+  offline; see apply report") and the apply report's `unsupported` reasons should be the gate.
+  `DYNAMIC_HARMONY_CALL` errors that only exist because a resolved dynamic patch carries a
+  transpiler would clear the same way.
+- **M3 AOT/link**: the submodule facade has the transpiler surface (`4700d98`), but no
+  `stage_aot`/`stage_link` run has yet compiled the transpiler method bodies of these 18 mods (the
+  transpiler bodies are ordinary mod code and now resolve facade types; `IlGenerator`/`OpCode`
+  references need the ILLink trim/substitution policy check). `.text` growth for 18 mods is not yet
+  measured.
+- **MethodType.Enumerator/Async** targets remain unsupported (BETAS 1).
+- **Host runtime prerequisites**: worker is net8.0 + Lib.Harmony 2.3.3; the .NET 8 runtime must be
+  installed for offline transpilers (scripts auto-disable with a warning when absent; Patcher apply
+  reports transpilers unsupported with the host error).
+- **SMAPI/Game static state on the patched big pack**: transpilers touching `StardewModdingAPI.Constants`
+  trigger the game's static cctor, which on this patched game calls publicization-dependent mod hooks
+  (see the `ForgeUsed` row); running Patcher apply against a publicized mod set or a clean game DLL
+  would avoid it, or the worker could map `Constants` to a stub. Not changed here.
+- **Patch-stage reuse for `stage_bake.sh`** assumes `stage_patch.sh` (new version) wrote
+  `patch-plan.json`/`patch-plan-full.json`; directories produced by older patch stages fall back to
+  the previous re-plan/re-apply path (double application of prefixes remains for those). If the
+  transpiler mode differs between the stages, bake warns and falls back.
 
 ### M4 dynamic Harmony site evaluator (branch `work/dynamic-harmony-m4`, 2026-12-23)
 

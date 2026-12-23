@@ -88,15 +88,16 @@ internal sealed class CecilTypeResolver
             }
         }
 
-        int genericStart = text.IndexOf('<');
-        if (genericStart >= 0)
+        // Try the literal name first: compiler-generated nested types contain '<'/'>' in their name
+        // (for example 'Outer/<>c__DisplayClass1_0') and are not generic instantiations.
+        if (TryResolveCoreType(text, assemblyHint, out type, out definition, out error))
         {
-            if (!text.EndsWith(">", StringComparison.Ordinal))
-            {
-                error = $"malformed generic type name '{friendlyName}'";
-                return false;
-            }
+            return true;
+        }
 
+        int genericStart = text.IndexOf('<');
+        if (genericStart >= 0 && text.EndsWith(">", StringComparison.Ordinal))
+        {
             string definitionName = text[..genericStart];
             if (!TryResolveCoreType(definitionName, assemblyHint, out TypeReference? definitionReference, out TypeDefinition? elementDefinition, out error))
             {
@@ -133,7 +134,7 @@ internal sealed class CecilTypeResolver
             return true;
         }
 
-        return TryResolveCoreType(text, assemblyHint, out type, out definition, out error);
+        return false;
     }
 
     public bool TryResolveMethod(TranspilerOperand operand, out MethodReference? method, out string error)

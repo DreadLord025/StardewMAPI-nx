@@ -153,6 +153,20 @@ Options:
                           $STARDEWMAPI_NX_HARMONY_DLL, then <smapi-dir>/0Harmony.dll,
                           then external/Switch-Smapi/upstream/SMAPI/src/0Harmony/bin/Release/0Harmony.dll)
   --build-harmony         Build the 0Harmony facade with dotnet before baking
+  --transpilers           Re-plan/re-apply the patch plan with offline
+                          [HarmonyTranspiler] execution enabled (Patcher apply
+                          --transpilers --transpiler-host <dll>, worker
+                          StardewMAPI.Nx.TranspilerHost on .NET 8 + real
+                          Lib.Harmony 2.3.3); applied transpilers are marked
+                          applied in the apply-derived patch-plan.json.
+                          Default: enabled automatically when the host DLL and
+                          the .NET 8 runtime are available (see
+                          STARDEWMAPI_NX_TRANSPILERS); fails when requested but
+                          unavailable.
+  --no-transpilers        Leave transpiler patches unsupported (pre-M2 plan).
+  --transpiler-host PATH  Built StardewMAPI.Nx.TranspilerHost.dll (default:
+                          $STARDEWMAPI_NX_TRANSPILER_HOST, then
+                          src/StardewMAPI.Nx.TranspilerHost/bin/Release/net8.0/...)
   --smapi-internal-dir PATH
                           Directory holding SMAPI's internal files to stage into
                           <output-dir>/smapi-internal (config.json, optional
@@ -194,7 +208,9 @@ Environment:
   STARDEWMAPI_NX_SMAPI_DLL, STARDEWMAPI_NX_SMAPI_DIR,
   STARDEWMAPI_NX_HARMONY_DLL, STARDEWMAPI_NX_SMAPI_INTERNAL_DIR,
   STARDEWMAPI_NX_BAKE_MONOGAME_DLL,
-  STARDEWMAPI_NX_MONOGAME_DLL, DOTNET
+  STARDEWMAPI_NX_MONOGAME_DLL,
+  STARDEWMAPI_NX_TRANSPILERS (auto | 1/on | 0/off),
+  STARDEWMAPI_NX_TRANSPILER_HOST, DOTNET
 
 The baked catalog assembly (BakedMods.dll) is an executable bootstrap
 (BakedModBootstrap.Main -> StardewMAPI.Nx.Host.SwitchHostBootstrap.Run ->
@@ -239,6 +255,8 @@ BAKING_CLI=""
 PATCHER_CLI=""
 GAMEPATCHER_CLI=""
 HARMONY_DLL_ARG=""
+TRANSPILERS_FLAG=""
+TRANSPILER_HOST_ARG=""
 MOD_CONTENT_IMAGES_ARG="${STARDEWMAPI_NX_MOD_CONTENT_IMAGES:-}"
 SMAPI_INTERNAL_DIR_ARG="${STARDEWMAPI_NX_SMAPI_INTERNAL_DIR:-}"
 DOTNET_BIN="${DOTNET:-dotnet}"
@@ -347,6 +365,15 @@ while [[ $# -gt 0 ]]; do
             SMAPI_INTERNAL_DIR_ARG="${1#*=}"; shift ;;
         --build-harmony)
             BUILD_HARMONY=1; shift ;;
+        --transpilers)
+            TRANSPILERS_FLAG="on"; shift ;;
+        --no-transpilers)
+            TRANSPILERS_FLAG="off"; shift ;;
+        --transpiler-host)
+            [[ $# -ge 2 ]] || die "--transpiler-host requires a path"
+            TRANSPILER_HOST_ARG="$2"; shift 2 ;;
+        --transpiler-host=*)
+            TRANSPILER_HOST_ARG="${1#*=}"; shift ;;
         --no-compile)
             NO_COMPILE=1; shift ;;
         --minimal-aot-inputs)
@@ -478,6 +505,73 @@ if [[ ! -f "$SMAPI_DLL" ]]; then
     log "  dotnet build external/Switch-Smapi/upstream/SMAPI/src/SMAPI/SMAPI.csproj -c Release -p:GamePath=\"<Stardew Valley>\" -p:CopyToGameFolder=false -p:SMAPI_NO_JIT=true -t:Rebuild"
     log "Or pass --smapi-dll PATH / --smapi-dir PATH (or set STARDEWMAPI_NX_SMAPI_DLL / STARDEWMAPI_NX_SMAPI_DIR)."
     missing_prereq "no-JIT StardewModdingAPI.dll not found: $SMAPI_DLL"
+fi
+
+# --- Offline transpiler host ([HarmonyTranspiler] execution) ----------------
+# Enabled when the worker DLL (net8.0 + real Lib.Harmony 2.3.3) and the .NET 8
+# runtime are available; --no-transpilers / STARDEWMAPI_NX_TRANSPILERS=0 opts out.
+find_transpiler_host_dll() {
+    local explicit="$1"
+    local candidates=()
+    if [[ -n "$explicit" ]]; then
+        candidates=("$explicit")
+    elif [[ -n "${STARDEWMAPI_NX_TRANSPILER_HOST:-}" ]]; then
+        candidates=("$STARDEWMAPI_NX_TRANSPILER_HOST")
+    else
+        local project_dir="$STARDEWMAPI_NX_REPO_ROOT/src/StardewMAPI.Nx.TranspilerHost"
+        candidates=(
+            "$project_dir/bin/Release/net8.0/StardewMAPI.Nx.TranspilerHost.dll"
+            "$project_dir/bin/Release/net8.0/publish/StardewMAPI.Nx.TranspilerHost.dll"
+            "$(toolchain_dir_for "$WORKDIR")/transpiler-host/StardewMAPI.Nx.TranspilerHost.dll"
+            "$project_dir/bin/Debug/net8.0/StardewMAPI.Nx.TranspilerHost.dll"
+        )
+    fi
+    local candidate
+    for candidate in "${candidates[@]}"; do
+        if [[ -f "$candidate" ]]; then
+            abspath "$candidate"
+            return 0
+        fi
+    done
+    return 1
+}
+
+TRANSPILERS_SETTING="${TRANSPILERS_FLAG:-${STARDEWMAPI_NX_TRANSPILERS:-auto}}"
+case "$TRANSPILERS_SETTING" in
+    auto|"") TRANSPILERS_SETTING="auto" ;;
+    1|on|true|yes) TRANSPILERS_SETTING="on" ;;
+    0|off|false|no) TRANSPILERS_SETTING="off" ;;
+    *) die "STARDEWMAPI_NX_TRANSPILERS must be auto, 1/on/true or 0/off/false: $TRANSPILERS_SETTING" ;;
+esac
+TRANSPILERS_ENABLED=0
+TRANSPILERS_MODE="disabled"
+TRANSPILER_HOST=""
+TRANSPILER_DISABLED_REASON=""
+if [[ "$TRANSPILERS_SETTING" != "off" ]]; then
+    if ! TRANSPILER_HOST="$(find_transpiler_host_dll "$TRANSPILER_HOST_ARG")"; then
+        TRANSPILER_HOST=""
+        TRANSPILER_DISABLED_REASON="StardewMAPI.Nx.TranspilerHost.dll not found (build src/StardewMAPI.Nx.TranspilerHost -c Release)"
+    elif ! "$DOTNET_BIN" --list-runtimes 2>/dev/null | grep -qE '^Microsoft\.NETCore\.App 8\.'; then
+        TRANSPILER_DISABLED_REASON=".NET 8 runtime not installed (Lib.Harmony 2.3.3 requires Microsoft.NETCore.App 8.x)"
+    else
+        TRANSPILERS_ENABLED=1
+        TRANSPILERS_MODE="enabled"
+    fi
+    if (( ! TRANSPILERS_ENABLED )); then
+        if [[ "$TRANSPILERS_SETTING" == "on" ]]; then
+            missing_prereq "offline transpilers requested but unavailable: $TRANSPILER_DISABLED_REASON (pass --transpiler-host PATH / STARDEWMAPI_NX_TRANSPILER_HOST, or --no-transpilers)"
+        fi
+        warn "Offline transpilers disabled: $TRANSPILER_DISABLED_REASON; transpiler patches stay unsupported."
+    fi
+fi
+TRANSPILER_APPLY_ARGS=()
+if (( TRANSPILERS_ENABLED )); then
+    TRANSPILER_APPLY_ARGS=(--transpilers --transpiler-host "$TRANSPILER_HOST")
+    if [[ -d "$SMAPI_DIR" ]]; then
+        # SMAPI build directory: the host probes it for StardewModdingAPI.dll & co when a transpiler
+        # references SMAPI types.
+        TRANSPILER_APPLY_ARGS+=(--probe-dir "$SMAPI_DIR")
+    fi
 fi
 
 smapi_has_nojit_contract() {
@@ -865,13 +959,20 @@ def norm_status(value):
 counts = {"applied": 0, "skipped": 0, "unsupported": 0}
 supported = 0
 transpilers = 0
+transpilers_applied = 0
 for entry in entries:
     kind = norm_kind(get(entry, "kind"))
     status = norm_status(get(entry, "status"))
     counts[status] = counts.get(status, 0) + 1
     if kind == "transpiler":
         transpilers += 1
+        if status == "applied":
+            # Only an apply-derived plan marks transpilers applied; a scan-only plan keeps them
+            # unsupported, so this never inflates the pre-apply "supported" count.
+            transpilers_applied += 1
     if kind in ("prefix", "postfix", "finalizer") and status != "unsupported":
+        supported += 1
+    if kind == "transpiler" and status == "applied":
         supported += 1
 print("PLAN_ENTRIES=%d" % len(entries))
 print("PLAN_APPLIED=%d" % counts.get("applied", 0))
@@ -879,6 +980,7 @@ print("PLAN_SKIPPED=%d" % counts.get("skipped", 0))
 print("PLAN_UNSUPPORTED=%d" % counts.get("unsupported", 0))
 print("PLAN_SUPPORTED=%d" % supported)
 print("PLAN_TRANSPILERS=%d" % transpilers)
+print("PLAN_TRANSPILERS_APPLIED=%d" % transpilers_applied)
 print("PLAN_DYNAMIC=%d" % (len(dynamic) if isinstance(dynamic, list) else 0))
 PY
 )" "$@"
@@ -890,6 +992,7 @@ PLAN_SKIPPED=0
 PLAN_UNSUPPORTED=0
 PLAN_SUPPORTED=0
 PLAN_TRANSPILERS=0
+PLAN_TRANSPILERS_APPLIED=0
 PLAN_DYNAMIC=0
 PLAN_DERIVED_FROM_APPLY=0
 load_plan_stats() {
@@ -900,6 +1003,7 @@ load_plan_stats() {
     PLAN_UNSUPPORTED=0
     PLAN_SUPPORTED=0
     PLAN_TRANSPILERS=0
+    PLAN_TRANSPILERS_APPLIED=0
     PLAN_DYNAMIC=0
     while IFS='=' read -r _key _val; do
         case "$_key" in
@@ -909,6 +1013,7 @@ load_plan_stats() {
             PLAN_UNSUPPORTED) PLAN_UNSUPPORTED="$_val" ;;
             PLAN_SUPPORTED) PLAN_SUPPORTED="$_val" ;;
             PLAN_TRANSPILERS) PLAN_TRANSPILERS="$_val" ;;
+            PLAN_TRANSPILERS_APPLIED) PLAN_TRANSPILERS_APPLIED="$_val" ;;
             PLAN_DYNAMIC) PLAN_DYNAMIC="$_val" ;;
         esac
     done <<< "$1"
@@ -1538,6 +1643,55 @@ if [[ -n "$PATCH_PLAN" ]]; then
     PLAN_PROVIDED_PATH="$PATCH_PLAN"
 fi
 
+# --- Reuse the patch stage's applied plan (no double application) -----------
+# stage_patch.sh applies the same mod patches to <patch>/game/managed and writes
+# patch-plan.json / patch-plan-full.json (apply-derived, incl. offline
+# transpiler entries marked applied) and patch.json. Re-running Patcher apply
+# over that already-patched game would inject every patch a second time and
+# re-run transpilers on already-transpiled IL. When bake consumes that game
+# directory and the transpiler mode matches, keep the patch stage plan and the
+# already-patched game as-is.
+PATCH_STAGE_REUSED=0
+PATCH_STAGE_REPORT_PATH=""
+if [[ -z "$PATCH_PLAN" && "$GAME_DIR" == "$PATCH_DIR/game/managed" \
+      && -f "$PATCH_DIR/patch.json" && -f "$PATCH_DIR/patch-plan.json" \
+      && -f "$PATCH_DIR/patch-plan-full.json" && -f "$PATCH_DIR/patch-application-report.json" ]]; then
+    _patch_stage_transpilers_mode="$(python3 - "$PATCH_DIR/patch.json" <<'PY'
+import json
+import sys
+try:
+    with open(sys.argv[1], "r", encoding="utf-8-sig") as handle:
+        data = json.load(handle)
+    print(str((data.get("transpilers") or {}).get("mode") or "unknown"))
+except Exception:  # noqa: BLE001
+    print("unknown")
+PY
+)" || _patch_stage_transpilers_mode="unknown"
+    _patch_stage_reuse_ok=0
+    if [[ "$_patch_stage_transpilers_mode" == "enabled" && "$TRANSPILERS_ENABLED" == "1" ]]; then
+        _patch_stage_reuse_ok=1
+    elif [[ "$_patch_stage_transpilers_mode" == "disabled" && "$TRANSPILERS_ENABLED" == "0" ]]; then
+        _patch_stage_reuse_ok=1
+    fi
+    if (( _patch_stage_reuse_ok )); then
+        if ! _stats="$(plan_stats_from_stdin < "$PATCH_DIR/patch-plan-full.json")"; then
+            die "invalid patch-stage patch-plan-full.json: $PATCH_DIR/patch-plan-full.json"
+        fi
+        load_plan_stats "$_stats"
+        PATCH_STAGE_REUSED=1
+        PATCH_STAGE_REPORT_PATH="$PATCH_DIR/patch-application-report.json"
+        PATCH_PLAN="$PATCH_DIR/patch-plan.json"
+        PATCH_PLAN_CONTENT="$(cat "$PATCH_PLAN")"
+        PLAN_SOURCE="patch-stage"
+        PLAN_PROVIDED_PATH="$PATCH_PLAN"
+        PLAN_FULL_REL=""
+        PLAN_DERIVED_FROM_APPLY=1
+        log "Reusing patch-stage apply results from $PATCH_DIR (game dir already contains those patches): entries=$PLAN_ENTRIES applied=$PLAN_APPLIED skipped=$PLAN_SKIPPED unsupported=$PLAN_UNSUPPORTED supported=$PLAN_SUPPORTED transpilers=$PLAN_TRANSPILERS transpilersApplied=$PLAN_TRANSPILERS_APPLIED dynamic=$PLAN_DYNAMIC"
+    elif [[ -n "$_patch_stage_transpilers_mode" && "$_patch_stage_transpilers_mode" != "unknown" ]]; then
+        warn "Patch stage transpiler mode ($_patch_stage_transpilers_mode) differs from this bake's (enabled=$TRANSPILERS_ENABLED); re-planning and re-applying Patcher patches on the patch-stage game directory (which already contains the patch-stage mod patches)."
+    fi
+fi
+
 # Patcher CLI is needed for plan when there is no --patch-plan and mod DLLs
 # exist, and for apply when the resolved/provided plan has supported patches.
 PLAN_WILL_RUN=0
@@ -1545,7 +1699,7 @@ if [[ "$PLAN_SOURCE" == "empty" && "$MOD_DLL_COUNT" -gt 0 ]]; then
     PLAN_WILL_RUN=1
     resolve_patcher_or_exit "plan"
 fi
-if [[ "$PLAN_SOURCE" == "provided" && "$PLAN_SUPPORTED" -gt 0 ]]; then
+if [[ "$PLAN_SOURCE" == "provided" && ( "$PLAN_SUPPORTED" -gt 0 || ( TRANSPILERS_ENABLED == 1 && PLAN_TRANSPILERS -gt 0 ) ) ]]; then
     resolve_patcher_or_exit "apply"
 fi
 
@@ -1614,7 +1768,12 @@ elif [[ -n "$HARMONY_DLL" ]]; then
 else
     log "Harmony facade: not found"
 fi
-log "Patch plan source: $PLAN_SOURCE (entries=$PLAN_ENTRIES applied=$PLAN_APPLIED skipped=$PLAN_SKIPPED unsupported=$PLAN_UNSUPPORTED supportedNonDynamic=$PLAN_SUPPORTED transpilers=$PLAN_TRANSPILERS dynamic=$PLAN_DYNAMIC)"
+if (( TRANSPILERS_ENABLED )); then
+    log "Offline transpilers: enabled (host: $TRANSPILER_HOST, probe dir: $SMAPI_DIR)"
+else
+    log "Offline transpilers: disabled${TRANSPILER_DISABLED_REASON:+ ($TRANSPILER_DISABLED_REASON)}"
+fi
+log "Patch plan source: $PLAN_SOURCE (entries=$PLAN_ENTRIES applied=$PLAN_APPLIED skipped=$PLAN_SKIPPED unsupported=$PLAN_UNSUPPORTED supportedNonDynamic=$PLAN_SUPPORTED transpilers=$PLAN_TRANSPILERS transpilersApplied=$PLAN_TRANSPILERS_APPLIED dynamic=$PLAN_DYNAMIC)"
 log "Version: $VERSION_VALUE"
 
 # --- Dry run ---------------------------------------------------------------
@@ -1623,7 +1782,9 @@ if (( DRY_RUN )); then
         log "dry-run: would build the 0Harmony facade:"
         print_cmd "$DOTNET_BIN" build "$HARMONY_PROJECT" -c Release -v:minimal -nologo
     fi
-    if [[ "$PLAN_SOURCE" == "provided" ]]; then
+    if [[ "$PLAN_SOURCE" == "patch-stage" ]]; then
+        log "dry-run: would reuse the patch-stage plan + apply report ($PATCH_DIR/patch-plan-full.json, $PATCH_STAGE_REPORT_PATH) and the already-patched game dir; Patcher apply would not be re-run"
+    elif [[ "$PLAN_SOURCE" == "provided" ]]; then
         log "dry-run: would copy --patch-plan $PLAN_PROVIDED_PATH to $OUTPUT_DIR/patch-plan.json"
     elif (( PLAN_WILL_RUN )); then
         _plan_cmd=("$DOTNET_BIN" "$RESOLVED_PATCHER" plan "${MOD_DLL_PATHS[@]}" --mods-dir "$MODS_DIR" --json "$OUTPUT_DIR/patch-plan.json" --full-json "$OUTPUT_DIR/patch-plan-full.json")
@@ -1632,14 +1793,14 @@ if (( DRY_RUN )); then
     else
         log "dry-run: no mod DLLs; would write an empty patch plan to $OUTPUT_DIR/patch-plan.json"
     fi
-    if [[ "$PLAN_SOURCE" == "provided" && "$PLAN_SUPPORTED" -gt 0 ]]; then
-        _apply_cmd=("$DOTNET_BIN" "$RESOLVED_PATCHER" apply --mod "${MOD_DLL_PATHS[@]}" --target-dir "$GAME_DIR" --output-dir "$OUTPUT_DIR/patched-game" --report "$OUTPUT_DIR/patch-application-report.json" --mods-dir "$MODS_DIR")
-        log "dry-run: plan has $PLAN_SUPPORTED supported non-dynamic patch(es); would copy $GAME_DIR to $OUTPUT_DIR/patched-game then run:"
+    if [[ "$PLAN_SOURCE" == "provided" && ( "$PLAN_SUPPORTED" -gt 0 || ( TRANSPILERS_ENABLED == 1 && PLAN_TRANSPILERS -gt 0 ) ) ]]; then
+        _apply_cmd=("$DOTNET_BIN" "$RESOLVED_PATCHER" apply --mod "${MOD_DLL_PATHS[@]}" --target-dir "$GAME_DIR" --output-dir "$OUTPUT_DIR/patched-game" --report "$OUTPUT_DIR/patch-application-report.json" --mods-dir "$MODS_DIR" "${TRANSPILER_APPLY_ARGS[@]}")
+        log "dry-run: plan has $PLAN_SUPPORTED supported non-dynamic patch(es) and $PLAN_TRANSPILERS transpiler entr(ies); would copy $GAME_DIR to $OUTPUT_DIR/patched-game then run:"
         print_cmd "${_apply_cmd[@]}"
         log "dry-run: the provided patch plan would be kept as-is (apply outcomes are recorded in patch-application-report.json)"
     elif (( PLAN_WILL_RUN )); then
-        log "dry-run: after the generated plan, if it has >=1 supported non-dynamic patch(es) would copy $GAME_DIR to $OUTPUT_DIR/patched-game and run:"
-        print_cmd "$DOTNET_BIN" "$RESOLVED_PATCHER" apply --mod "${MOD_DLL_PATHS[@]}" --target-dir "$GAME_DIR" --output-dir "$OUTPUT_DIR/patched-game" --report "$OUTPUT_DIR/patch-application-report.json" --mods-dir "$MODS_DIR" --plan-out "$OUTPUT_DIR/patch-plan.json" --full-plan-out "$OUTPUT_DIR/patch-plan-full.json"
+        log "dry-run: after the generated plan, if it has >=1 supported non-dynamic patch(es) or (transpilers enabled) >=1 transpiler entry, would copy $GAME_DIR to $OUTPUT_DIR/patched-game and run:"
+        print_cmd "$DOTNET_BIN" "$RESOLVED_PATCHER" apply --mod "${MOD_DLL_PATHS[@]}" --target-dir "$GAME_DIR" --output-dir "$OUTPUT_DIR/patched-game" --report "$OUTPUT_DIR/patch-application-report.json" --mods-dir "$MODS_DIR" --plan-out "$OUTPUT_DIR/patch-plan.json" --full-plan-out "$OUTPUT_DIR/patch-plan-full.json" "${TRANSPILER_APPLY_ARGS[@]}"
         log "dry-run: the apply-derived plan (applied statuses, manifest UniqueID owners, Outer+Inner type names) would replace the scan-only patch-plan.json before baking"
         log "dry-run: otherwise would copy $GAME_DIR to $OUTPUT_DIR/patched-game (passthrough, no Patcher apply; scan-only plan stays skipped)"
     else
@@ -1738,9 +1899,16 @@ fi
 
 # --- Step b: patch plan ----------------------------------------------------
 PATCHER_PLAN_LOG=""
-if [[ "$PLAN_SOURCE" == "provided" ]]; then
+if [[ "$PLAN_SOURCE" == "provided" || "$PLAN_SOURCE" == "patch-stage" ]]; then
     printf '%s\n' "$PATCH_PLAN_CONTENT" > "$OUTPUT_DIR/patch-plan.json"
-    log "Using provided patch plan: $PLAN_PROVIDED_PATH -> $OUTPUT_DIR/patch-plan.json"
+    if [[ "$PLAN_SOURCE" == "patch-stage" ]]; then
+        cp "$PATCH_DIR/patch-plan-full.json" "$OUTPUT_DIR/patch-plan-full.json"
+        PLAN_FULL_REL="patch-plan-full.json"
+        cp "$PATCH_STAGE_REPORT_PATH" "$OUTPUT_DIR/patch-application-report.json"
+        log "Reusing patch-stage patch plan + apply report: $PATCH_DIR/patch-plan-full.json -> $OUTPUT_DIR/patch-plan-full.json (Patcher apply not re-run)"
+    else
+        log "Using provided patch plan: $PLAN_PROVIDED_PATH -> $OUTPUT_DIR/patch-plan.json"
+    fi
 elif (( PLAN_WILL_RUN )); then
     PATCHER_PLAN_LOG="patcher-plan.log"
     plan_cmd=(
@@ -1779,7 +1947,7 @@ elif (( PLAN_WILL_RUN )); then
     fi
     load_plan_stats "$_stats"
     PLAN_SOURCE="generated"
-    log "Patch plan: entries=$PLAN_ENTRIES applied=$PLAN_APPLIED skipped=$PLAN_SKIPPED unsupported=$PLAN_UNSUPPORTED supportedNonDynamic=$PLAN_SUPPORTED transpilers=$PLAN_TRANSPILERS dynamic=$PLAN_DYNAMIC"
+    log "Patch plan: entries=$PLAN_ENTRIES applied=$PLAN_APPLIED skipped=$PLAN_SKIPPED unsupported=$PLAN_UNSUPPORTED supportedNonDynamic=$PLAN_SUPPORTED transpilers=$PLAN_TRANSPILERS transpilersApplied=$PLAN_TRANSPILERS_APPLIED dynamic=$PLAN_DYNAMIC"
 else
     printf '[]\n' > "$OUTPUT_DIR/patch-plan.json"
     printf '{\n  "entries": [],\n  "dynamicCalls": []\n}\n' > "$OUTPUT_DIR/patch-plan-full.json"
@@ -1808,7 +1976,15 @@ APPLY_WRITTEN_NAMES=()
 mkdir -p "$PATCHED_GAME_DIR"
 cp -a "$GAME_DIR/." "$PATCHED_GAME_DIR/"
 
-if (( PLAN_SUPPORTED > 0 )); then
+if (( PATCH_STAGE_REUSED == 1 )); then
+    APPLY_MODE="reused-patch-stage"
+    APPLY_REASON="patch stage already applied these patches to $GAME_DIR (entries=$PLAN_ENTRIES applied=$PLAN_APPLIED transpilersApplied=$PLAN_TRANSPILERS_APPLIED; offline transpilers: $TRANSPILERS_MODE); Patcher apply not re-run"
+    APPLY_APPLIED="$PLAN_APPLIED"
+    APPLY_SKIPPED="$PLAN_SKIPPED"
+    APPLY_UNSUPPORTED="$PLAN_UNSUPPORTED"
+    APPLY_DYNAMIC="$PLAN_DYNAMIC"
+    log "Patch application reused from patch stage: $APPLY_REASON"
+elif (( PLAN_SUPPORTED > 0 || ( TRANSPILERS_ENABLED == 1 && PLAN_TRANSPILERS > 0 ) )); then
     resolve_patcher_or_exit "apply"
     APPLIER_RAN=1
     _plan_supported_before_apply="$PLAN_SUPPORTED"
@@ -1823,7 +1999,10 @@ if (( PLAN_SUPPORTED > 0 )); then
     if [[ "$PLAN_SOURCE" == "generated" ]]; then
         apply_cmd+=(--plan-out "$OUTPUT_DIR/patch-plan.json" --full-plan-out "$OUTPUT_DIR/patch-plan-full.json")
     fi
-    log "Patch plan has $PLAN_SUPPORTED supported non-dynamic patch(es); running Patcher apply..."
+    if (( ${#TRANSPILER_APPLY_ARGS[@]} > 0 )); then
+        apply_cmd+=("${TRANSPILER_APPLY_ARGS[@]}")
+    fi
+    log "Patch plan has $PLAN_SUPPORTED supported non-dynamic patch(es) and $PLAN_TRANSPILERS transpiler entr(ies) (offline transpilers: $TRANSPILERS_MODE); running Patcher apply..."
     set +e
     DOTNET_NOLOGO=1 DOTNET_CLI_TELEMETRY_OPTOUT=1 "${apply_cmd[@]}" 2>&1 | tee "$OUTPUT_DIR/patcher-apply.log"
     _apply_status="${PIPESTATUS[0]}"
@@ -1884,7 +2063,7 @@ if (( PLAN_SUPPORTED > 0 )); then
         fi
         load_plan_stats "$_stats"
         PLAN_DERIVED_FROM_APPLY=1
-        log "Patch plan re-derived from apply report: entries=$PLAN_ENTRIES applied=$PLAN_APPLIED skipped=$PLAN_SKIPPED unsupported=$PLAN_UNSUPPORTED supportedNonDynamic=$PLAN_SUPPORTED transpilers=$PLAN_TRANSPILERS dynamic=$PLAN_DYNAMIC"
+        log "Patch plan re-derived from apply report: entries=$PLAN_ENTRIES applied=$PLAN_APPLIED skipped=$PLAN_SKIPPED unsupported=$PLAN_UNSUPPORTED supportedNonDynamic=$PLAN_SUPPORTED transpilers=$PLAN_TRANSPILERS transpilersApplied=$PLAN_TRANSPILERS_APPLIED dynamic=$PLAN_DYNAMIC"
     else
         log "Provided patch plan kept as-is (apply outcomes are recorded in patch-application-report.json)"
     fi
@@ -2491,6 +2670,10 @@ export BAKE_PLAN_SKIPPED="$PLAN_SKIPPED"
 export BAKE_PLAN_UNSUPPORTED="$PLAN_UNSUPPORTED"
 export BAKE_PLAN_SUPPORTED="$PLAN_SUPPORTED"
 export BAKE_PLAN_TRANSPILERS="$PLAN_TRANSPILERS"
+export BAKE_PLAN_TRANSPILERS_APPLIED="$PLAN_TRANSPILERS_APPLIED"
+export BAKE_TRANSPILERS_MODE="$TRANSPILERS_MODE"
+export BAKE_TRANSPILER_HOST="$TRANSPILER_HOST"
+export BAKE_TRANSPILER_DISABLED_REASON="$TRANSPILER_DISABLED_REASON"
 export BAKE_PLAN_DYNAMIC="$PLAN_DYNAMIC"
 export BAKE_APPLY_MODE="$APPLY_MODE"
 export BAKE_APPLY_REASON="$APPLY_REASON"
@@ -2723,6 +2906,10 @@ plan = {
     "unsupportedCount": as_int(env("BAKE_PLAN_UNSUPPORTED")),
     "supportedNonDynamicCount": as_int(env("BAKE_PLAN_SUPPORTED")),
     "transpilerCount": as_int(env("BAKE_PLAN_TRANSPILERS")),
+    "transpilersAppliedCount": as_int(env("BAKE_PLAN_TRANSPILERS_APPLIED")),
+    "transpilersMode": env("BAKE_TRANSPILERS_MODE") or "disabled",
+    "transpilerHost": opt(env("BAKE_TRANSPILER_HOST")),
+    "transpilerDisabledReason": opt(env("BAKE_TRANSPILER_DISABLED_REASON")),
     "dynamicCallCount": as_int(env("BAKE_PLAN_DYNAMIC")),
 }
 
@@ -2739,17 +2926,20 @@ patch_application = {
     "command": (
         "StardewMAPI.Nx.Patcher.Cli apply --mod <mod dlls> --target-dir <game-dir> --output-dir <output-dir>/patched-game --report <output-dir>/patch-application-report.json --mods-dir <mods-dir>"
         + (" --plan-out <output-dir>/patch-plan.json --full-plan-out <output-dir>/patch-plan-full.json" if env("BAKE_PLAN_DERIVED_FROM_APPLY") == "1" else "")
+        + (" --transpilers --transpiler-host <transpiler-host> --probe-dir <smapi-dir>" if env("BAKE_TRANSPILERS_MODE") == "enabled" else "")
     ) if env("BAKE_APPLY_RAN") == "1" else None,
     "targetDir": game_dir,
     "outputDir": "patched-game",
     "report": "patch-application-report.json" if os.path.isfile(os.path.join(out_dir, "patch-application-report.json")) else None,
     "log": opt(env("BAKE_APPLY_LOG")),
     "patchedGameDiffers": env("BAKE_PATCHED_GAME_DIFFERS") == "1",
-    "applied": as_int(env("BAKE_APPLY_APPLIED")) if env("BAKE_APPLY_RAN") == "1" else None,
-    "skipped": as_int(env("BAKE_APPLY_SKIPPED")) if env("BAKE_APPLY_RAN") == "1" else None,
-    "unsupported": as_int(env("BAKE_APPLY_UNSUPPORTED")) if env("BAKE_APPLY_RAN") == "1" else None,
-    "dynamicCalls": as_int(env("BAKE_APPLY_DYNAMIC")) if env("BAKE_APPLY_RAN") == "1" else None,
-    "targetAssembliesWritten": written if env("BAKE_APPLY_RAN") == "1" else [],
+    "reusedFromPatchStage": env("BAKE_APPLY_MODE") == "reused-patch-stage",
+    "applied": as_int(env("BAKE_APPLY_APPLIED")) if (env("BAKE_APPLY_RAN") == "1" or env("BAKE_APPLY_MODE") == "reused-patch-stage") else None,
+    "skipped": as_int(env("BAKE_APPLY_SKIPPED")) if (env("BAKE_APPLY_RAN") == "1" or env("BAKE_APPLY_MODE") == "reused-patch-stage") else None,
+    "unsupported": as_int(env("BAKE_APPLY_UNSUPPORTED")) if (env("BAKE_APPLY_RAN") == "1" or env("BAKE_APPLY_MODE") == "reused-patch-stage") else None,
+    "dynamicCalls": as_int(env("BAKE_APPLY_DYNAMIC")) if (env("BAKE_APPLY_RAN") == "1" or env("BAKE_APPLY_MODE") == "reused-patch-stage") else None,
+    "transpilersApplied": as_int(env("BAKE_PLAN_TRANSPILERS_APPLIED")) if env("BAKE_APPLY_MODE") == "reused-patch-stage" else None,
+    "targetAssembliesWritten": written if (env("BAKE_APPLY_RAN") == "1" or env("BAKE_APPLY_MODE") == "reused-patch-stage") else [],
 }
 
 # patched game summary
@@ -3034,7 +3224,8 @@ notes = [
     "Mods are baked by stardewmapi-nx-baking into catalog/ (BakedModCatalog.g.cs, GeneratedApiProxies.g.cs, BakedModBootstrap.g.cs, SwitchHostPaths.cs, SwitchPlatformHost.cs, SwitchHostBootstrap.cs, BakedMods.csproj, baked-catalog.json, BakedMods.dll); BakedMods.dll references the no-JIT StardewModdingAPI 4.5.2 host.",
     "BakedMods.dll is an executable bootstrap (OutputType Exe): its entry point BakedModBootstrap.Main calls StardewMAPI.Nx.Host.SwitchHostBootstrap.Run, which builds the Switch IPlatformHost (sdmc:/switch/StardewMAPI-nx, Content, smapi-internal, home/.local/share/StardewValley, logs, Mods, Saves; WriteToConsole=false, LogSink=console) and calls StardewModdingAPI.Hosting.EmbeddedEntry.Run(host, catalog). Link with DEFAULT_ASSEMBLY=%s so mono_jit_exec runs the bootstrap instead of Stardew Valley.dll's Program.Main." % (env("BAKE_BOOTSTRAP_DEFAULT_ASSEMBLY") or "/BakedMods.dll"),
     "smapi-internal/ holds SMAPI's internal files (config.json, metadata.json, blacklist.json, i18n/*.json) to copy to /switch/StardewMAPI-nx/smapi-internal (sdmc:/switch/StardewMAPI-nx/smapi-internal on the SD card; an NSP embeds them at romfs:/smapi-internal and the launcher mirrors them to SD); without config.json SMAPI uses SConfig.CreateNoJitDefaults(), and without i18n/ SMAPI logs a core-translation warning at startup.",
-    "Patcher plan/apply covers static attribute prefix/postfix/finalizer patches only; dynamic Harmony calls, transpilers and unsupported patch shapes stay recorded in patch-plan.json as skipped/unsupported.",
+    ("Patcher plan/apply covers static attribute prefix/postfix/finalizer patches and offline [HarmonyTranspiler] execution (%s applied of %s transpiler entries; host: %s); dynamic Harmony calls and unsupported patch shapes stay recorded in patch-plan.json as skipped/unsupported." % (env("BAKE_PLAN_TRANSPILERS_APPLIED"), env("BAKE_PLAN_TRANSPILERS"), env("BAKE_TRANSPILER_HOST"))) if env("BAKE_TRANSPILERS_MODE") == "enabled" else
+     ("Patcher plan/apply covers static attribute prefix/postfix/finalizer patches only; transpilers stay unsupported (offline transpilers disabled%s) and dynamic Harmony calls and unsupported patch shapes stay recorded in patch-plan.json as skipped/unsupported." % (": " + env("BAKE_TRANSPILER_DISABLED_REASON") if env("BAKE_TRANSPILER_DISABLED_REASON") else " (--no-transpilers)")),
     ("patch-plan.json was re-derived from patch-application-report.json after Patcher apply: applied entries carry status applied, owner = mod manifest UniqueID and reflection-style type names (Outer+Inner), so the embedded HarmonyPlanRegistry reports AlreadyApplied for them." if env("BAKE_PLAN_DERIVED_FROM_APPLY") == "1" else
      ("patch-plan.json is scan-only (Patcher apply did not run for a generated plan): its entries stay skipped, so the embedded HarmonyPlanRegistry reports Skipped/NotPlanned rather than AlreadyApplied." if env("BAKE_PLAN_SOURCE") == "generated" else
       ("patch-plan.json is the provided --patch-plan copy; Patcher apply outcomes are recorded only in patch-application-report.json." if env("BAKE_PLAN_SOURCE") == "provided" else "patch-plan.json is the empty plan (no mod DLLs discovered)."))),
@@ -3045,6 +3236,8 @@ if save_serialization.get("present"):
     notes.append("SaveSerialization.dll (generated typed-JSON save serializer, --json-saves) is present in the game managed set (%s: %s bytes, sha256 %s); it is a game root assembly for stage_aot.sh (--game-dir), not an aot-inputs entry." % (save_serialization.get("mode"), save_serialization.get("bytes"), save_serialization.get("sha256")))
 if env("BAKE_PATCHED_GAME_DIFFERS") == "1":
     notes.append("Patch application modified game assemblies: aotGameDir is the complete patched copy under patched-game/; pass it to stage_aot.sh as --game-dir/--assemblies-dir.")
+elif env("BAKE_APPLY_MODE") == "reused-patch-stage":
+    notes.append("Patch application was reused from stage_patch.sh: %s; the patch-stage plan/apply report (patch-plan.json, patch-plan-full.json, patch-application-report.json) were copied into the bake output and Patcher apply was not re-run (avoids applying every patch twice), so aotGameDir equals gameDir and patched-game/ is a passthrough copy of the already-patched game managed set." % env("BAKE_APPLY_REASON"))
 else:
     notes.append("Patch application passthrough: aotGameDir equals gameDir; patched-game/ is a complete passthrough copy of the game managed set.")
 if env("BAKE_HARMONY_FOUND") != "1":
