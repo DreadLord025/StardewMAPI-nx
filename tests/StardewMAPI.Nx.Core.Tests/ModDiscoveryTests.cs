@@ -50,8 +50,7 @@ public class ModDiscoveryTests
 
     [Fact]
     public void Discover_RootFolderWithManifest_IsTreatedAsMod()
-    {
-        using var temp = new TempDirectory();
+    {        using var temp = new TempDirectory();
         temp.CreateFile("SingleMod/manifest.json", TestData.SourceManifest("Tests.Single"));
         temp.CreateFile("SingleMod/Mod.dll");
         temp.CreateFile("SingleMod/Nested/manifest.json", TestData.SourceManifest("Tests.Nested"));
@@ -63,6 +62,26 @@ public class ModDiscoveryTests
         Assert.Equal("Tests.Single", candidate.UniqueID);
         Assert.Equal(temp.PathOf("SingleMod"), candidate.Directory);
         Assert.Empty(result.Warnings);
+    }
+
+    [Fact]
+    public void Discover_NestedModInsideModFolder_IsNotDiscovered()
+    {
+        using var temp = new TempDirectory();
+        temp.CreateFile("Mods/Pack/manifest.json", TestData.ContentPackManifest("Tests.Pack"));
+        temp.CreateFile("Mods/Pack/content.json", "{}");
+        temp.CreateFile("Mods/Pack/NestedStray/manifest.json", TestData.SourceManifest("Tests.NestedStray"));
+        temp.CreateFile("Mods/Pack/NestedStray/Stray.dll");
+        temp.CreateFile("Mods/DocsOnly/readme.md", "docs");
+        temp.CreateFile("Mods/DocsOnly/RealMod/manifest.json", TestData.SourceManifest("Tests.RealMod"));
+        temp.CreateFile("Mods/DocsOnly/RealMod/Mod.dll");
+
+        var result = ModDiscovery.Discover(temp.PathOf("Mods"));
+
+        Assert.Empty(result.Errors);
+        Assert.Equal(
+            ["Tests.Pack", "Tests.RealMod"],
+            result.Candidates.Select(candidate => candidate.UniqueID ?? string.Empty).OrderBy(id => id).ToArray());
     }
 
     [Fact]

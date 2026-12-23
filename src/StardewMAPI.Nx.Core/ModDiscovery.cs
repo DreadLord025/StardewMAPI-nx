@@ -11,6 +11,48 @@ public static class ModDiscovery
     private const string ManifestFileName = "manifest.json";
     private const string ContentJsonFileName = "content.json";
 
+    // SMAPI ModScanner.IgnoreFileExtensions / IgnoreFilesystemNames: these files do not make a folder
+    // look like a mod folder for the search-folder heuristic.
+    private static readonly HashSet<string> IgnoredFileExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".doc", ".docx", ".md", ".rtf", ".txt",
+        ".bmp", ".gif", ".ico", ".jpeg", ".jpg", ".png", ".psd", ".tif", ".xcf",
+        ".rar", ".zip", ".7z", ".tar", ".gz", ".backup", ".bak", ".old", ".url", ".lnk",
+    };
+
+    private static bool IsIgnoredFilesystemName(string name)
+    {
+        if (name.StartsWith('.'))
+            return true;
+        return name.Equals("__folder_managed_by_vortex", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("__MACOSX", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("mcs", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("desktop.ini", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("Thumbs.db", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool HasRelevantFiles(string directory)
+    {
+        try
+        {
+            foreach (string file in Directory.EnumerateFiles(directory))
+            {
+                string name = Path.GetFileName(file) ?? string.Empty;
+                if (IsIgnoredFilesystemName(name))
+                    continue;
+                if (IgnoredFileExtensions.Contains(Path.GetExtension(name)))
+                    continue;
+                return true;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Unreadable folder: treat as having no relevant files.
+        }
+
+        return false;
+    }
+
     public static ModDiscoveryResult Discover(string modRoot)
     {
         ArgumentNullException.ThrowIfNull(modRoot);
@@ -107,8 +149,21 @@ public static class ModDiscovery
             return true;
         }
 
+        // SMAPI ModScanner.IsModSearchFolder: a non-root folder is only searched for mod subfolders
+        // when it has relevant subfolders and no relevant top-level files. A folder with files but no
+        // manifest is treated as an invalid mod folder; its subfolders are mod content, never separate
+        // mods (e.g. a stray nested mod folder inside a ContentPatcher pack).
+        string[] subdirectories = GetSubdirectories(directory, warnings)
+            .Where(child => !IsIgnoredFilesystemName(Path.GetFileName(child) ?? string.Empty))
+            .ToArray();
+        if (!isRoot && subdirectories.Length > 0 && HasRelevantFiles(directory))
+        {
+            warnings.Add($"Folder '{directory}' has no {ManifestFileName} file but contains files; its subfolders were not scanned for mods.");
+            return false;
+        }
+
         var foundAny = false;
-        foreach (var child in GetSubdirectories(directory, warnings))
+        foreach (var child in subdirectories)
         {
             if (IsReparsePoint(child))
             {
