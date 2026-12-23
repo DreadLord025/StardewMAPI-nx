@@ -361,4 +361,80 @@ public sealed class ScannerTests
             entry.Members.Select(member => member.Name).OrderBy(name => name, StringComparer.Ordinal).ToArray());
         Assert.Contains(entry.Members, member => member.Name == "Register" && member.Signature.Contains("titleScreenOnly = default", StringComparison.Ordinal));
     }
+
+    [Fact]
+    public void Scan_InterfaceWithDuplicateBaseInterfaceName_SkipsProxyWithWarning()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "proxies-dupbase-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string baseA = Path.Combine(dir, "DupBaseA.dll");
+            string baseB = Path.Combine(dir, "DupBaseB.dll");
+            string consumer = Path.Combine(dir, "DupConsumer.dll");
+
+            using (var asm = Mono.Cecil.AssemblyDefinition.CreateAssembly(
+                       new Mono.Cecil.AssemblyNameDefinition("DupBaseA", new Version(1, 0, 0, 0)), "DupBaseA", Mono.Cecil.ModuleKind.Dll))
+            {
+                var module = asm.MainModule;
+                var iface = new Mono.Cecil.TypeDefinition("DupBase", "IBase", Mono.Cecil.TypeAttributes.Public | Mono.Cecil.TypeAttributes.Interface | Mono.Cecil.TypeAttributes.Abstract, module.TypeSystem.Object);
+                iface.Methods.Add(new Mono.Cecil.MethodDefinition("Ping", Mono.Cecil.MethodAttributes.Public | Mono.Cecil.MethodAttributes.Abstract | Mono.Cecil.MethodAttributes.Virtual | Mono.Cecil.MethodAttributes.NewSlot | Mono.Cecil.MethodAttributes.HideBySig, module.TypeSystem.Void));
+                module.Types.Add(iface);
+
+                var derived = new Mono.Cecil.TypeDefinition("DupBase", "IDerived", Mono.Cecil.TypeAttributes.Public | Mono.Cecil.TypeAttributes.Interface | Mono.Cecil.TypeAttributes.Abstract, module.TypeSystem.Object);
+                derived.Interfaces.Add(new Mono.Cecil.InterfaceImplementation(iface));
+                derived.Methods.Add(new Mono.Cecil.MethodDefinition("Pong", Mono.Cecil.MethodAttributes.Public | Mono.Cecil.MethodAttributes.Abstract | Mono.Cecil.MethodAttributes.Virtual | Mono.Cecil.MethodAttributes.NewSlot | Mono.Cecil.MethodAttributes.HideBySig, module.TypeSystem.Void));
+                module.Types.Add(derived);
+                asm.Write(baseA);
+            }
+
+            using (var asm = Mono.Cecil.AssemblyDefinition.CreateAssembly(
+                       new Mono.Cecil.AssemblyNameDefinition("DupBaseB", new Version(1, 0, 0, 0)), "DupBaseB", Mono.Cecil.ModuleKind.Dll))
+            {
+                var module = asm.MainModule;
+                var iface = new Mono.Cecil.TypeDefinition("DupBase", "IBase", Mono.Cecil.TypeAttributes.Public | Mono.Cecil.TypeAttributes.Interface | Mono.Cecil.TypeAttributes.Abstract, module.TypeSystem.Object);
+                iface.Methods.Add(new Mono.Cecil.MethodDefinition("Ping", Mono.Cecil.MethodAttributes.Public | Mono.Cecil.MethodAttributes.Abstract | Mono.Cecil.MethodAttributes.Virtual | Mono.Cecil.MethodAttributes.NewSlot | Mono.Cecil.MethodAttributes.HideBySig, module.TypeSystem.Void));
+                module.Types.Add(iface);
+                asm.Write(baseB);
+            }
+
+            using (var readA = Mono.Cecil.AssemblyDefinition.ReadAssembly(baseA))
+            using (var asm = Mono.Cecil.AssemblyDefinition.CreateAssembly(new Mono.Cecil.AssemblyNameDefinition("DupConsumer", new Version(1, 0, 0, 0)), "DupConsumer", Mono.Cecil.ModuleKind.Dll))
+            {
+                var module = asm.MainModule;
+                var derivedRef = module.ImportReference(readA.MainModule.GetType("DupBase.IDerived"));
+                var helperRef = new Mono.Cecil.TypeReference("StardewModdingAPI", "IModHelper", module, new Mono.Cecil.AssemblyNameReference("StardewModdingAPI", new Version(4, 0, 0, 0)));
+                var getApiRef = new Mono.Cecil.MethodReference("GetApi", module.TypeSystem.Object, helperRef) { HasThis = true };
+                getApiRef.GenericParameters.Add(new Mono.Cecil.GenericParameter("T", getApiRef));
+                getApiRef.Parameters.Add(new Mono.Cecil.ParameterDefinition("uniqueID", Mono.Cecil.ParameterAttributes.None, module.TypeSystem.String));
+                var getApi = new Mono.Cecil.GenericInstanceMethod(getApiRef);
+                getApi.GenericArguments.Add(derivedRef);
+                var type = new Mono.Cecil.TypeDefinition("DupConsumer", "ModEntry", Mono.Cecil.TypeAttributes.Public | Mono.Cecil.TypeAttributes.Class, module.TypeSystem.Object);
+                var method = new Mono.Cecil.MethodDefinition("Entry", Mono.Cecil.MethodAttributes.Public | Mono.Cecil.MethodAttributes.Static, module.TypeSystem.Void);
+                var il = method.Body.GetILProcessor();
+                il.Emit(Mono.Cecil.Cil.OpCodes.Ldnull);
+                il.Emit(Mono.Cecil.Cil.OpCodes.Ldstr, "dup.derived");
+                il.Emit(Mono.Cecil.Cil.OpCodes.Callvirt, getApi);
+                il.Emit(Mono.Cecil.Cil.OpCodes.Pop);
+                il.Emit(Mono.Cecil.Cil.OpCodes.Ret);
+                type.Methods.Add(method);
+                module.Types.Add(type);
+                asm.Write(consumer);
+            }
+
+            ApiScanResult result = ApiProxyScanner.Scan(
+                [consumer, baseA, baseB],
+                new ApiScanOptions { SearchDirectories = [dir, ProxyTestData.TestBinDirectory] });
+
+            Assert.True(result.Report.Success, string.Join("\n", result.Report.Diagnostics));
+            Assert.Empty(result.Plan.Interfaces);
+            ProxyDiagnostic warning = Assert.Single(result.Report.Diagnostics, item => item.Code == "DUPLICATE_INTERFACE_NAME");
+            Assert.Equal(ProxySeverity.Warning, warning.Severity);
+            Assert.Equal("DupBase.IDerived", warning.Interface);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { /* best effort */ }
+        }
+    }
 }

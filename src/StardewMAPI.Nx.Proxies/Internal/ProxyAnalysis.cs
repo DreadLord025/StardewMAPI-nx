@@ -287,6 +287,19 @@ internal sealed class ProxyAnalysis
                 continue;
             }
 
+            // A proxy explicitly implements its base interfaces too, so a duplicated base interface name (e.g.
+            // GenericModConfigMenu.IGenericModConfigMenuApi embedded in several mods) is CS0433 as well.
+            List<(string Name, SortedSet<string> Owners)> duplicateBases = FindDuplicateBaseInterfaces(definition, interfaceOwners);
+            if (duplicateBases.Count > 0)
+            {
+                string bases = string.Join("; ", duplicateBases.Select(b => $"{b.Name} in {string.Join(", ", b.Owners)}"));
+                AddWarning(
+                    "DUPLICATE_INTERFACE_NAME",
+                    $"The interface '{displayName}' derives from duplicate base interface(s) ({bases}); no proxy was generated for it. Consumers that request their own embedded copy will get null from GetApi<T>.",
+                    interfaceName: displayName);
+                continue;
+            }
+
             string? interfaceExpression = CSharpTypeRenderer.RenderType(closedInterface, CSharpTypeContext.Empty, global: true);
             if (interfaceExpression is null)
             {
@@ -588,6 +601,31 @@ internal sealed class ProxyAnalysis
         {
             return null;
         }
+    }
+
+    private static List<(string Name, SortedSet<string> Owners)> FindDuplicateBaseInterfaces(
+        TypeDefinition definition,
+        Dictionary<string, SortedSet<string>> interfaceOwners)
+    {
+        var conflicts = new List<(string Name, SortedSet<string> Owners)>();
+        var visited = new HashSet<string>(StringComparer.Ordinal) { definition.FullName };
+        var queue = new Queue<TypeReference>();
+        foreach (InterfaceImplementation implementation in definition.Interfaces)
+            queue.Enqueue(implementation.InterfaceType);
+
+        while (queue.Count > 0)
+        {
+            TypeReference interfaceRef = queue.Dequeue();
+            TypeDefinition? resolved = TryResolve(interfaceRef);
+            if (resolved is null || !visited.Add(resolved.FullName))
+                continue;
+            if (interfaceOwners.TryGetValue(resolved.FullName, out SortedSet<string>? owners) && owners.Count > 1)
+                conflicts.Add((CSharpTypeRenderer.RenderDisplayOpen(interfaceRef), owners));
+            foreach (InterfaceImplementation implementation in resolved.Interfaces)
+                queue.Enqueue(implementation.InterfaceType);
+        }
+
+        return conflicts;
     }
 
     private static string GetNamespace(TypeReference type)
