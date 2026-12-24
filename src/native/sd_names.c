@@ -36,6 +36,12 @@ static const char *sd_encode(struct _reent *r, const char *path, char *out, size
     while (*p != 0)
     {
         unsigned char c = *p++;
+        if (c == '\\')
+        {
+            /* Windows-style separators from mod code become POSIX path separators;
+             * '\' is not a legal FAT/Horizon filename character. */
+            c = '/';
+        }
         if (c == '%' || c < 0x20 || c >= 0x7F)
         {
             if (o + 3 >= cap)

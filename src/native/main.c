@@ -22,6 +22,7 @@
 #include "switch_saves.h"
 #include "overlay.h"
 #include "sd_names.h"
+#include "content_case.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -1061,6 +1062,15 @@ int main(int argc, char *argv[])
 
     /* NSP builds: romfs:/Content -> STARDEWMAPI_NX_CONTENT_ROOT + SD manifest mirror. */
     launcher_mirror_romfs_content_manifest();
+
+    /*
+     * Case-insensitive, backslash-tolerant lookup for romfs:/Content: build the
+     * index once from the embedded ContentHashes.json and wrap the romfs devoptab
+     * so asset requests whose name differs only by case (LooseSprites/Map vs
+     * LooseSprites/map.xnb, Tilesheets/Objects_2 vs TileSheets/Objects_2) resolve
+     * on the case-sensitive RomFS like they do on Windows/SD FAT.
+     */
+    content_case_install();
 
     /*
      * NSP builds: mirror romfs:/smapi-internal and romfs:/Mods data to the SD

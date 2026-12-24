@@ -30,6 +30,7 @@
     <ProjectReference Include="Fixtures\FixtureNewtonsoft\FixtureNewtonsoft.csproj" />
     <ProjectReference Include="Fixtures\FixtureContentReaders\FixtureContentReaders.csproj" />
     <ProjectReference Include="Fixtures\FixtureSystemPrivateXml\FixtureSystemPrivateXml.csproj" />
+    <ProjectReference Include="Fixtures\FixtureSystemDiagnosticsProcess\FixtureSystemDiagnosticsProcess.csproj" />
     <ProjectReference Include="Fixtures\FixtureMonoGameStub\FixtureMonoGameStub.csproj" />
     <ProjectReference Include="Fixtures\FixtureSkiaStub\FixtureSkiaStub.csproj" />
     <ProjectReference Include="Fixtures\FixtureModContentImages\FixtureModContentImages.csproj" />
