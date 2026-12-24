@@ -26,8 +26,39 @@
 
 #include <dirent.h>
 #include <errno.h>
+#include <malloc.h>
+#include <pthread.h>
 #include <sys/stat.h>
 #include <unistd.h>
+
+/*
+ * StardewMAPI-nx: lightweight memory monitor logged to the launcher log every
+ * few seconds (libnx/newlib heap via mallinfo + managed SGen heap via
+ * mono_gc_get_used_size) to diagnose heap-partition pressure on hardware.
+ */
+extern unsigned long long mono_gc_get_used_size(void);
+static volatile int g_mem_monitor_mono_ready = 0;
+
+static void *launcher_mem_monitor(void *arg)
+{
+    (void)arg;
+    for (;;)
+    {
+        svcSleepThread(3000000000ULL);
+        struct mallinfo mi = mallinfo();
+        unsigned long long mono = g_mem_monitor_mono_ready ? mono_gc_get_used_size() : 0ULL;
+        io_debugf("mem: newlib used=%zuMB free=%zuMB arena=%zuMB | mono_used=%lluMB",
+            mi.uordblks / (1024u * 1024u), mi.fordblks / (1024u * 1024u), mi.arena / (1024u * 1024u), mono / (1024ULL * 1024ULL));
+    }
+    return NULL;
+}
+
+static void launcher_start_mem_monitor(void)
+{
+    pthread_t thread;
+    if (pthread_create(&thread, NULL, launcher_mem_monitor, NULL) == 0)
+        (void)pthread_detach(thread);
+}
 
 /*
  * mono_aot_modules.h expands to one STATIC_MONO_SYM(mono_aot_module_*_info);
@@ -961,6 +992,11 @@ static void launcher_set_managed_env(void)
         { "XDG_CONFIG_HOME", LAUNCHER_HOME_DIR "/.config" },
         { "XDG_CACHE_HOME", LAUNCHER_HOME_DIR "/.cache" },
         { "TMPDIR", LAUNCHER_HOME_DIR "/.cache" },
+        // StardewMAPI-nx: Mesa's on-disk shader cache compresses entries with
+        // libzstd; on the exhausted 1.5 GiB newlib heap ZSTD_compress crashed
+        // during new-game map loads. The cache is optional and only adds SD
+        // writes + memory pressure, so disable it for the Switch runtime.
+        { "MESA_SHADER_CACHE_DISABLE", "true" },
     };
 
     for (size_t i = 0; i < sizeof(env) / sizeof(env[0]); i++)
@@ -1132,6 +1168,9 @@ int main(int argc, char *argv[])
         fatal_error("Failed to initialize mono domain\n");
         return 1;
     }
+
+    g_mem_monitor_mono_ready = 1;
+    launcher_start_mem_monitor();
 
     char *assembly_name = g_config.default_assembly;
     if (assembly_name == NULL || assembly_name[0] == '\0')

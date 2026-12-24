@@ -59,20 +59,22 @@
  }
 --- a/MonoGame.Framework/Audio/SoundEffect.cs
 +++ b/MonoGame.Framework/Audio/SoundEffect.cs
-@@ -20,7 +20,11 @@
+@@ -20,7 +20,13 @@
          private string _name = string.Empty;
  
          private bool _isDisposed = false;
 -        private readonly TimeSpan _duration;
 +        private TimeSpan _duration;
 +
-+        // StardewMAPI-nx: path of a streamed Vorbis cue (OggStreamSoundEffect).
-+        // Decoded on first playback so mod music cues stay off the heap until used.
++        // StardewMAPI-nx: lazily decoded Vorbis sound effect data (OggStreamSoundEffect path
++        // or SoundEffect.FromStream(vorbis: true) bytes). Decoded on first playback/Duration
++        // access so mod music cues stay off the native heap until they are actually used.
 +        internal string _oggFileName;
++        internal byte[] _oggData;
  
          #endregion
  
-@@ -54,6 +58,29 @@
+@@ -54,6 +60,51 @@
              PlatformLoadAudioStream(stream, out _duration);
          }
  
@@ -83,26 +85,48 @@
 +            if (_systemState != SoundSystemState.Initialized)
 +                throw new NoAudioHardwareException("Audio has failed to initialize. Call SoundEffect.Initialize() before sound operation to get more specific errors.");
 +
-+            PlatformInitializeVorbis(oggData, out _duration);
++            // Defer the Ogg Vorbis decode until first playback (or Duration access) and only
++            // validate the container signature here, keeping large cue PCM buffers off the native
++            // heap while the game starts up.
++            if (oggData == null || oggData.Length < 4
++                || oggData[0] != (byte)'O' || oggData[1] != (byte)'g'
++                || oggData[2] != (byte)'g' || oggData[3] != (byte)'S')
++            {
++                throw new InvalidOperationException("Failed to decode Ogg Vorbis sound data.");
++            }
++
++            _oggData = oggData;
 +        }
 +
 +        /// <summary>
-+        /// Decodes a lazily loaded Ogg Vorbis file (OggStreamSoundEffect) on first use.
++        /// Decodes a lazily loaded Ogg Vorbis file (OggStreamSoundEffect) or buffered Vorbis data
++        /// (SoundEffect.FromStream with vorbis: true) on first use.
 +        /// </summary>
 +        internal unsafe void EnsureOggBuffer()
 +        {
-+            if (Buffer != null || _oggFileName == null)
++            if (Buffer != null)
 +                return;
 +
-+            string path = _oggFileName;
-+            _oggFileName = null;
-+            PlatformInitializeVorbis(File.ReadAllBytes(path), out _duration);
++            if (_oggFileName != null)
++            {
++                string path = _oggFileName;
++                _oggFileName = null;
++                PlatformInitializeVorbis(File.ReadAllBytes(path), out _duration);
++                return;
++            }
++
++            if (_oggData != null)
++            {
++                byte[] data = _oggData;
++                _oggData = null;
++                PlatformInitializeVorbis(data, out _duration);
++            }
 +        }
 +
          // Only used from SoundEffectReader.
          internal SoundEffect(byte[] header, byte[] buffer, int bufferSize, int durationMs, int loopStart, int loopLength)
          {
-@@ -292,7 +319,7 @@
+@@ -292,7 +343,7 @@
              if (stream == null)
                  throw new ArgumentNullException("stream");
  
@@ -111,7 +135,7 @@
          }
  
          /// <summary>
-@@ -302,15 +329,33 @@
+@@ -302,15 +353,33 @@
          /// <param name="stream">A stream containing the wave data.</param>
          /// <param name="vorbis">Whether the stream is an Ogg Vorbis file.</param>
          /// <returns>A new SoundEffect object.</returns>
@@ -148,7 +172,7 @@
  
              return new SoundEffect(stream);
          }
-@@ -439,7 +484,7 @@
+@@ -439,7 +508,7 @@
          #region Public Properties
  
          /// <summary>Gets the duration of the SoundEffect.</summary>
@@ -157,85 +181,6 @@
  
          /// <summary>Gets or sets the asset name of the SoundEffect.</summary>
          public string Name
---- a/MonoGame.Framework/Platform/Native/SoundEffect.Native.cs
-+++ b/MonoGame.Framework/Platform/Native/SoundEffect.Native.cs
-@@ -118,8 +118,28 @@
-         duration = TimeSpan.FromMilliseconds(milliseconds);
-     }
- 
-+    private unsafe void PlatformInitializeVorbis(byte[] oggData, out TimeSpan duration)
-+    {
-+        Buffer = MGA.Buffer_Create(System);
-+        fixed (byte* data = oggData)
-+        {
-+            if (MGA.Buffer_InitializeVorbis(Buffer, data, oggData.Length, 0, 0) == 0)
-+            {
-+                MGA.Buffer_Destroy(Buffer);
-+                Buffer = null;
-+                throw new InvalidOperationException("Failed to decode Ogg Vorbis sound data.");
-+            }
-+        }
-+
-+        var milliseconds = MGA.Buffer_GetDuration(Buffer);
-+        duration = TimeSpan.FromMilliseconds(milliseconds);
-+    }
-+
-     private unsafe void PlatformSetupInstance(SoundEffectInstance instance)
-     {
-+        // StardewMAPI-nx: decode a lazy OggStreamSoundEffect file on first playback.
-+        EnsureOggBuffer();
-+
-         // If the instance came from the pool then it could
-         // already have a valid voice assigned.
- 
---- a/MonoGame.Framework/Platform/Native/Audio.Interop.cs
-+++ b/MonoGame.Framework/Platform/Native/Audio.Interop.cs
-@@ -131,6 +131,15 @@
-     [DllImport(MGP.MonoGameNativeDLL, EntryPoint = "MGA_Buffer_GetDuration", ExactSpelling = true)]
-     public static extern ulong Buffer_GetDuration(MGA_Buffer* buffer);
- 
-+    // StardewMAPI-nx: decode in-memory Ogg Vorbis to PCM (mgruntime minivorbis).
-+    [DllImport(MGP.MonoGameNativeDLL, EntryPoint = "MGA_Buffer_InitializeVorbis", ExactSpelling = true)]
-+    public static extern int Buffer_InitializeVorbis(
-+        MGA_Buffer* buffer,
-+        byte* data,
-+        int length,
-+        int loopStart,
-+        int loopLength);
-+
-     #endregion
- 
-     #region Voice
---- a/MonoGame.Framework/Platform/Native/SwitchDisplay.cs
-+++ b/MonoGame.Framework/Platform/Native/SwitchDisplay.cs
-@@ -175,6 +175,27 @@
- 
-         // Called from GraphicsDeviceManager with the resolution the game asked
-         // for (Stardew's PreferredBackBufferWidth/Height).
-+        // True when the only meaningful presentation difference is a depth/stencil
-+        // format switch between two non-None formats: the Vulkan swapchain always uses
-+        // a D24S8 attachment, so GraphicsDeviceManager.ApplyChanges can skip the reset.
-+        internal static bool IsDepthOnlyPresentationChange(PresentationParameters oldParameters, PresentationParameters newParameters)
-+        {
-+            if (oldParameters == null || newParameters == null)
-+                return false;
-+            if (oldParameters.DepthStencilFormat == newParameters.DepthStencilFormat)
-+                return false;
-+            if (oldParameters.DepthStencilFormat == DepthFormat.None || newParameters.DepthStencilFormat == DepthFormat.None)
-+                return false;
-+
-+            return oldParameters.BackBufferWidth == newParameters.BackBufferWidth
-+                && oldParameters.BackBufferHeight == newParameters.BackBufferHeight
-+                && oldParameters.BackBufferFormat == newParameters.BackBufferFormat
-+                && oldParameters.MultiSampleCount == newParameters.MultiSampleCount
-+                && oldParameters.IsFullScreen == newParameters.IsFullScreen
-+                && oldParameters.PresentationInterval == newParameters.PresentationInterval
-+                && oldParameters.DeviceWindowHandle == newParameters.DeviceWindowHandle;
-+        }
-+
-         internal static void SetRequestedSize(int width, int height)
-         {
-             if (width <= 0 || height <= 0)
 --- a/MonoGame.Framework/GraphicsDeviceManager.cs
 +++ b/MonoGame.Framework/GraphicsDeviceManager.cs
 @@ -69,7 +69,18 @@
@@ -278,3 +223,82 @@
              GraphicsDevice.Reset(gdi.PresentationParameters);
          }
  
+--- a/MonoGame.Framework/Platform/Native/Audio.Interop.cs
++++ b/MonoGame.Framework/Platform/Native/Audio.Interop.cs
+@@ -131,6 +131,15 @@
+     [DllImport(MGP.MonoGameNativeDLL, EntryPoint = "MGA_Buffer_GetDuration", ExactSpelling = true)]
+     public static extern ulong Buffer_GetDuration(MGA_Buffer* buffer);
+ 
++    // StardewMAPI-nx: decode in-memory Ogg Vorbis to PCM (mgruntime minivorbis).
++    [DllImport(MGP.MonoGameNativeDLL, EntryPoint = "MGA_Buffer_InitializeVorbis", ExactSpelling = true)]
++    public static extern int Buffer_InitializeVorbis(
++        MGA_Buffer* buffer,
++        byte* data,
++        int length,
++        int loopStart,
++        int loopLength);
++
+     #endregion
+ 
+     #region Voice
+--- a/MonoGame.Framework/Platform/Native/SoundEffect.Native.cs
++++ b/MonoGame.Framework/Platform/Native/SoundEffect.Native.cs
+@@ -118,8 +118,28 @@
+         duration = TimeSpan.FromMilliseconds(milliseconds);
+     }
+ 
++    private unsafe void PlatformInitializeVorbis(byte[] oggData, out TimeSpan duration)
++    {
++        Buffer = MGA.Buffer_Create(System);
++        fixed (byte* data = oggData)
++        {
++            if (MGA.Buffer_InitializeVorbis(Buffer, data, oggData.Length, 0, 0) == 0)
++            {
++                MGA.Buffer_Destroy(Buffer);
++                Buffer = null;
++                throw new InvalidOperationException("Failed to decode Ogg Vorbis sound data.");
++            }
++        }
++
++        var milliseconds = MGA.Buffer_GetDuration(Buffer);
++        duration = TimeSpan.FromMilliseconds(milliseconds);
++    }
++
+     private unsafe void PlatformSetupInstance(SoundEffectInstance instance)
+     {
++        // StardewMAPI-nx: decode a lazy OggStreamSoundEffect file on first playback.
++        EnsureOggBuffer();
++
+         // If the instance came from the pool then it could
+         // already have a valid voice assigned.
+ 
+--- a/MonoGame.Framework/Platform/Native/SwitchDisplay.cs
++++ b/MonoGame.Framework/Platform/Native/SwitchDisplay.cs
+@@ -175,6 +175,27 @@
+ 
+         // Called from GraphicsDeviceManager with the resolution the game asked
+         // for (Stardew's PreferredBackBufferWidth/Height).
++        // True when the only meaningful presentation difference is a depth/stencil
++        // format switch between two non-None formats: the Vulkan swapchain always uses
++        // a D24S8 attachment, so GraphicsDeviceManager.ApplyChanges can skip the reset.
++        internal static bool IsDepthOnlyPresentationChange(PresentationParameters oldParameters, PresentationParameters newParameters)
++        {
++            if (oldParameters == null || newParameters == null)
++                return false;
++            if (oldParameters.DepthStencilFormat == newParameters.DepthStencilFormat)
++                return false;
++            if (oldParameters.DepthStencilFormat == DepthFormat.None || newParameters.DepthStencilFormat == DepthFormat.None)
++                return false;
++
++            return oldParameters.BackBufferWidth == newParameters.BackBufferWidth
++                && oldParameters.BackBufferHeight == newParameters.BackBufferHeight
++                && oldParameters.BackBufferFormat == newParameters.BackBufferFormat
++                && oldParameters.MultiSampleCount == newParameters.MultiSampleCount
++                && oldParameters.IsFullScreen == newParameters.IsFullScreen
++                && oldParameters.PresentationInterval == newParameters.PresentationInterval
++                && oldParameters.DeviceWindowHandle == newParameters.DeviceWindowHandle;
++        }
++
+         internal static void SetRequestedSize(int width, int height)
+         {
+             if (width <= 0 || height <= 0)

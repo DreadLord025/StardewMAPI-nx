@@ -52,13 +52,19 @@ void __libnx_initheap(void)
 	// allocates all GPU/device memory (VMA blocks, swapchain images) with
 	// memalign() from the newlib heap, and MonoGame's XACT wave-bank import
 	// keeps ~466 MiB of native FAudio copies there too, while the mono heap
-	// holds only managed state. On a full-memory Horizon heap (~3.1 GiB) keep
-	// the 50/50 split (hardware: ~1574 MB libnx + ~1570 MB mono); on a
-	// constrained heap (NeXium's 1.5 GiB OverrideHeap, applet-sized heaps)
-	// give libnx 2/3 (1 GiB libnx / 512 MB mono) so device memory/audio fit.
+	// holds only managed state: always give libnx 2/3.
 	// Verified in NeXium: 50/50 OOMs at the first swapchain recreation,
 	// 2/3 reaches the Stardew title-screen render loop.
-	size_t newlib_size = (size <= 0x80000000ull) ? (size * 2) / 3 : size / 2;
+	// StardewMAPI-nx: hardware memory-monitor runs (2026-12-25) with the 137-mod
+	// pack measured newlib ~960 MB used at the end of LoadContent and managed
+	// SGen ~931 MB at that point with the 2/3 split (2092 MB libnx / 1044 MB
+	// mono); the managed heap then hit its 1044 MB arena limit and the game
+	// exited during the title load. Ogg Vorbis cue PCM (~550 MB of newlib use
+	// in that run) is now decoded lazily on first playback, freeing ~550 MB of
+	// newlib at startup. Split 58/42: ~1819 MB newlib (base ~960 MB + NVK/GPU
+	// growth + lazy cue PCM as cues play) and ~1317 MB mono (< 1568 MB that ran
+	// the full title/new game in the previous 50/50 build, > 1044 MB + headroom).
+	size_t newlib_size = (size * 58) / 100;
 	mono_heap_start = (((intptr_t)addr + newlib_size) + (0x400000 - 1)) & ~(0x400000 - 1);
 	mono_heap_end   = (intptr_t)addr + size;
 

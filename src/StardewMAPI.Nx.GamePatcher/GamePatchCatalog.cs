@@ -107,6 +107,9 @@ public static class GamePatchCatalog
     /// <summary>Caches the per-tile TileSheet-&gt;Texture2D lookup in <c>xTile.Display.XnaDisplayDevice.DrawTile</c> (reads TileSheet/TileIndex once; cache cleared by LoadTileSheet/DisposeTileSheet).</summary>
     public const string XtileDrawCacheId = "xtile-draw-cache";
 
+    /// <summary>Shows an in-game loading status screen by calling <c>StardewMAPI.Nx.ModContent.LoadingScreen.Show</c> at the entry of Game1.LoadContent()/loadForNewGame(bool).</summary>
+    public const string LoadingScreenId = "loading-screen";
+
     /// <summary>Opt-in generic conduit for mod assemblies: rewrites runtime <c>DynamicMethod</c>/<c>ILGenerator</c> and <c>Expression.Compile()</c> to the AOT-safe <c>StardewMAPI.Nx.JitShim</c> interpreter.</summary>
     public const string AotJitShimId = "aot-jit-shim";
 }

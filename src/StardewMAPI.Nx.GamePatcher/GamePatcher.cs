@@ -43,6 +43,7 @@ public static class GamePatcher
         new SaveTimingPass(),
         new FpsProfilePass(),
         new SwitchOskPass(),
+        new LoadingScreenPass(),
         new XtileDrawCachePass(),
         new AotJitShimPass(),
     ];
