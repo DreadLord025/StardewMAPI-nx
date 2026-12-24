@@ -16,6 +16,11 @@ internal sealed class HarmonyAwareAssemblyResolver : DefaultAssemblyResolver
 
     public override AssemblyDefinition Resolve(AssemblyNameReference name, ReaderParameters parameters)
     {
+        // Read resolved dependencies in memory: Cecil's default file-backed reader keeps the dependency
+        // DLL open until the resolver is disposed, which locks mod DLLs (e.g. SpaceCore.dll) on Windows
+        // and prevents writing patch forwarders / replacing them.
+        parameters ??= new ReaderParameters();
+        parameters.InMemory = true;
         try
         {
             return base.Resolve(name, parameters);
@@ -30,7 +35,7 @@ internal sealed class HarmonyAwareAssemblyResolver : DefaultAssemblyResolver
     {
         try
         {
-            return base.Resolve(name);
+            return base.Resolve(name, new ReaderParameters { InMemory = true, AssemblyResolver = this });
         }
         catch (AssemblyResolutionException) when (IsHarmonyAssembly(name))
         {
