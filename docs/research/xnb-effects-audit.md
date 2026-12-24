@@ -480,6 +480,15 @@ patch the game to pass the projection matrix; check before relying on it.
    no need to convert or ship replacements). Do not copy the Switch `Effects/ShadowRemove.xnb` (LZ4)
    to this Vulkan build: it was compiled for the official Switch shader profile, not DesktopVK.
 
+**Implementation (2026-12-24):** the reconstructed `ShadowRemove.fx` lives at
+`native/monogame-compat/effects/ShadowRemove.fx`; `scripts/build_effect_overlay.sh` compiles it with
+`dotnet-mgfxc 3.8.6.1 /Profile:Vulkan` (PS-only, 1,275 B MGFX v11 profile 80) and wraps it into
+`native/monogame-compat/effects/overlay/Effects/ShadowRemoveMG3.8.0.xnb` (1,416 B, reader string
+`…EffectReader, MonoGame.Framework, Version=3.8.3.1, …`; `xnb inspect` reports
+`loadableByDesktopVk3861=True`). `stage_nsp.sh` and `stage_package.sh` merge that repo overlay
+automatically before `--user-content` and refresh the overlaid MD5 in `ContentHashes.json`
+(`scripts/refresh_content_hashes.py`). In-game NVK verification (step 4) is still pending.
+
 ---
 
 ## 7. Next steps / blockers for running Stardew on DesktopVK (beyond effects)

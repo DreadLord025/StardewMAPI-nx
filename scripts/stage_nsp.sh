@@ -578,7 +578,10 @@ for dir in "${USER_CONTENT_DIRS[@]}"; do
     resolved_user_content+=("$dir")
 done
 overlay_dirs=()
-for dir in "$PREPARE_DIR/overlay/content" "$PATCH_DIR/content-overlay" "${resolved_user_content[@]}"; do
+# Reusable repo content overlay (rebuilt Vulkan ShadowRemove effect; see
+# scripts/build_effect_overlay.sh). Merged before --user-content so callers can override it.
+EFFECT_OVERLAY_DIR="$STARDEWMAPI_NX_REPO_ROOT/native/monogame-compat/effects/overlay"
+for dir in "$PREPARE_DIR/overlay/content" "$PATCH_DIR/content-overlay" "$EFFECT_OVERLAY_DIR" "${resolved_user_content[@]}"; do
     if [[ -n "$dir" && -d "$dir" ]]; then
         overlay_dirs+=("$dir")
     fi
@@ -800,6 +803,11 @@ if (( ! NO_CONTENT )); then
         log "Applying Content overlay: $dir"
         cp -a "$dir/." "$NSP_ROOT/romfs/Content/"
     done
+    # Keep ContentHashes.json MD5s in sync with overlaid files (same overlay convention).
+    if (( ${#overlay_dirs[@]} > 0 )) && command -v python3 >/dev/null 2>&1; then
+        python3 "$STARDEWMAPI_NX_REPO_ROOT/scripts/refresh_content_hashes.py" \
+            "$NSP_ROOT/romfs/Content" "${overlay_dirs[@]}"
+    fi
     # Optional offline XNB LZX->LZ4 transcode of the staged RomFS Content (see --lz4-xnb in usage()).
     if (( LZ4_XNB )); then
         xnb_cli="$XNB_CLI"

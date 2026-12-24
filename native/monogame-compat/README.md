@@ -14,8 +14,11 @@ is AOT-compiled instead of being skipped and throwing `ExecutionEngineException`
 
 Full report: [`docs/research/monogame-managed-compat.md`](../../docs/research/monogame-managed-compat.md).
 
-No `libmgruntime.a` rebuild is needed: every added API is implemented on top of the existing 172
-`mgruntime` P/Invoke entry points (the patch adds **no** `[DllImport]`).
+The compatibility and performance patches add no extra `libmgruntime.a` symbols beyond the one
+added by `patches/monogame-vorbis-audio.patch`: `MGA_Buffer_InitializeVorbis`, implemented in
+`native/mgruntime/patches/monogame-vorbis-and-depth-clear.patch` (the already-linked `minivorbis`
+decoder). Rebuild `native/mgruntime` so `libmgruntime.a` exports it; all other added APIs sit on the
+existing `mgruntime` P/Invoke entry points.
 
 ---
 
@@ -28,6 +31,8 @@ No `libmgruntime.a` rebuild is needed: every added API is implemented on top of 
 | `patches/monogame-stardew-hotpath.patch` | **CPU hot-path optimizations** (`docs/research/fps-hotpaths.md`; 6,471 B; applied after the compat patch): (1) `Graphics/SpriteBatcher.cs` + `Platform/Native/GraphicsDevice.Native.cs`: SpriteBatch flushes call a new internal `GraphicsDevice.DrawSpriteBatch(VertexPositionColorTexture[], int)` that binds one shared static 16-bit quad index buffer (built + uploaded once per device) instead of re-uploading the identical `SpriteBatcher._index` array through the dynamic index buffer on every texture flush; (2) `Graphics/Effect/SpriteEffect.cs`: `OnApply()` only calls `EffectParameter.SetValue` when the transform matrix actually changed, so unchanged SpriteBatch Begin/End pairs no longer re-mark the constant buffer dirty. No public API change. |
 | `patches/monogame-asset-load.patch` | **Asset-load prefetch & payload cache** (`docs/research/asset-load-perf.md`; 44.8 KB; applied after the hotpath patch): new `Content/XnbPrefetch.cs` (background XNB decompression worker + bounded decompressed-payload cache + read-only Tbin tilesheet header scan, env switches `STARDEWMAPI_XNB_PREFETCH` / `STARDEWMAPI_XNB_CACHE_MB` / `STARDEWMAPI_XNB_PREFETCH_LOG`) and a hook in `Content/ContentManager.cs::GetContentReaderFromXnb` that reuses a ready/cached payload instead of creating an `LzxDecoderStream`/`Lz4DecoderStream`. Driven by `LoadPrefetch.Start()` in the regenerated `ContentReaders.dll`; no GamePatcher pass, no new `[DllImport]`, no public API break. |
 | `patches/monogame-stardew-hotpath2.patch` | **CPU hot-path optimizations, phase 2** (`docs/research/fps-hotpaths-phase2.md`; 3,804 B, SHA-256 `7f24fd5a8d2ff141aefd8b549bcee232d601407d74cdfe56d2cc92e06d67ca86`; applied after `hotpath`): `Platform/Native/VertexBuffer.Native.cs` + `Platform/Native/IndexBuffer.Native.cs`: `PlatformSetData<T>(…, T[] data, …)` pins the caller array with a `fixed` pointer instead of `GCHandle.Alloc`/`AddrOfPinnedObject`/`Free` on every dynamic buffer upload (one pin-handle allocation + free removed per `SpriteBatch` vertex flush; the same bytes/offset/discard flag reach `MGG.Buffer_SetData`). No public API change. |
+| `patches/monogame-vorbis-audio.patch` | **Ogg Vorbis audio + depth/stencil defaults** (applied after `monogame-asset-load.patch`): adds `MGA_Buffer_InitializeVorbis` P/Invoke (`Audio.Interop.cs`) and `PlatformInitializeVorbis` (`SoundEffect.Native.cs`); `SoundEffect.FromStream(Stream, bool vorbis)` now decodes Ogg Vorbis via the mgruntime `minivorbis` decoder (also routes `OggS` streams on the 1-arg `FromStream`/`FromFile` paths) and `OggStreamSoundEffect(string)` validates the file and decodes lazily on first playback; `GraphicsDeviceManager` defaults to `Depth24Stencil8` and skips a device reset when only the depth/stencil format changes between non-None formats (both map to the swapchain D24S8 attachment). Requires the rebuilt `native/mgruntime` `libmgruntime.a` (`monogame-vorbis-and-depth-clear.patch`). |
+| `effects/` | Reconstructed `ShadowRemove.fx` (pixel-shader-only; semantics of the PC `ShadowRemoveMG3.8.0.xnb`), `wrap-effect-xnb.py` and the committed Vulkan overlay `effects/overlay/Effects/ShadowRemoveMG3.8.0.xnb` (1,416 B XNB, MGFX v11 profile 80, `loadableByDesktopVk3861=True`). Regenerate with `bash scripts/build_effect_overlay.sh` (needs `dotnet-mgfxc 3.8.6.1`). `stage_nsp.sh` / `stage_package.sh` merge `effects/overlay` automatically before `--user-content` and refresh `ContentHashes.json` MD5s. |
 | `patches/mgruntime/monogame-switch.patch` | Vendored snapshot (5,007 B, SHA-256 `4a4df192…db862f`, 2026-12-20) of `native/mgruntime/patches/monogame-switch.patch` (MonoGame Ms-PL, native Switch fixes). Applied for parity with the `mgruntime` staged tree; it touches only `native/monogame/**` and does **not** affect the managed DLL. **Sync note:** `build.sh` prints a NOTE on the host when the live `native/mgruntime/patches/monogame-switch.patch` differs from this snapshot. The SDL2 patches (`sdl2-vulkan.patch`, `sdl2-audio.patch`) apply to the SDL2 tree and are not needed by this managed-only build. |
 | `verify-refs.sh` | Host-only verification: builds `tools/RefCheck` and resolves all MonoGame references of `Stardew Valley.dll`, `StardewValley.GameData.dll`, `xTile.dll`, `BmFont.dll` (plus the prebuilt SMAPI DLL when `external/Switch-Smapi` is populated, or `--extra-ref PATH`...) against `out/MonoGame.Framework.dll` (or `--dll PATH`). |
 | `tools/RefCheck/` | Small Mono.Cecil 0.11.6 console tool (net11.0) that performs the reference resolution + class/valuetype kind check. |
@@ -40,7 +45,8 @@ bash native/monogame-compat/build.sh
 ```
 
 * Output: `native/monogame-compat/out/MonoGame.Framework.dll` —
-  **769,024 B**, SHA-256 **`f59ff4b6ca6708941bb9d16118b1738db456da72b9f5b1c15a67ca48be65eb74`**
+  **786,944 B**, SHA-256 **`31a013d1a76759bcfcf939eb71239d8e3eb58c8dd7e8438aad05e34c2eae041b`**
+  (all patches incl. `monogame-vorbis-audio.patch`; container clean build 2026-12-24, 0 errors, 31 unique warnings),
   (compat + `monogame-stardew-hotpath.patch` + `monogame-stardew-hotpath2.patch`; with `hotpath` only:
   769,024 B `ce915a768538da61ee300b327ee73a5e0206cb8a438b1a94bd7ea2ba9b70fe2c`; compat + `CopyFromTexture`
   only: 768,512 B `bd2c83f84f6ea2fa6bf6214c97731acf62c9c157949f6350ceb22afe77942bbf`),
@@ -121,7 +127,7 @@ MonoGame 3.8.6.1 → Stardew 1.6.15 (3.8.0.1641) compatibility; all paths under 
 | `Graphics/Texture2D.cs`, `Platform/Native/Texture2D.Native.cs` | Public `ActualWidth`/`ActualHeight`, `SetImageSize(int,int)` (3.8.0.1641 semantics: save allocated size, set content size), `CopyFromTexture(Texture2D)` (3.8.0.1641 implementation: `GetData` + size fields + `SetData`), initialized in both constructors; data validation bounds use `ActualWidth/ActualHeight`. |
 | `Graphics/SpriteBatch.cs` | Public static field `TextureTuckAmount` and `_TuckTextureCoordinates` applied at all 10 sprite/glyph texcoord sites (before flips), matching 3.8.0.1641. Stardew sets `0.001f` in `GameRunner..ctor`. |
 | `Audio/SoundEffect.cs`, `Platform/Native/SoundEffect.Native.cs` | Unsealed `SoundEffect` + protected parameterless ctor; added `FromStream(Stream, bool vorbis = false)` overload (`vorbis=true` throws `NotSupportedException` — no Vorbis decoder in the Native backend). |
-| `Audio/OggStreamSoundEffect.cs` **(new)** | Public `OggStreamSoundEffect : SoundEffect` with `(string)` ctor; throws `NotSupportedException` (caught by the game's per-file handler; mod-only `Data/AudioChanges` OGG path, no vanilla `.ogg` assets). |
+| `Audio/OggStreamSoundEffect.cs` **(new)** | Public `OggStreamSoundEffect : SoundEffect` with `(string)` ctor; validates the `.ogg` header and decodes lazily on first playback through `MGA_Buffer_InitializeVorbis` (mgruntime `minivorbis`) into a FAudio PCM buffer. |
 | `Audio/Xact/AudioCategory.cs` | **`struct` → `class`** (3.8.0.1641 was a reference type; 3.8.6.1's struct breaks precompiled field/by-ref callers — the `Expected reference type but got type kind 17` AOT error). Members/volume array kept. |
 | `Audio/Xact/ReverbSettings.cs` | Made `public` (3.8.0.1641 public; returned by `AudioEngine.GetReverbSettings`). |
 | `Audio/Xact/AudioEngine.cs` | Added `GetReverbSettings()` and `GetCategoryIndex(string)`. |
@@ -132,10 +138,13 @@ MonoGame 3.8.6.1 → Stardew 1.6.15 (3.8.0.1641) compatibility; all paths under 
 
 ## Known gaps / notes
 
-* `OggStreamSoundEffect` and `SoundEffect.FromStream(stream, vorbis: true)` are present for AOT
-  and API compatibility but throw `NotSupportedException`: MonoGame 3.8.6.1 Native has no Vorbis
-  decoder (no vanilla `Content` uses `.ogg`; only modded `Data/AudioChanges` with `StreamedVorbis`
-  or `.ogg` file paths would hit it, and the game catches per-file load failures).
+* Ogg Vorbis decoding is implemented on the rebuilt `native/mgruntime` `libmgruntime.a`
+  (`patches/monogame-vorbis-and-depth-clear.patch`: `MGA_Buffer_InitializeVorbis` over the
+  already-linked `minivorbis` decoder, plus the `MGG_GraphicsDevice_Clear` zero-attachment guard).
+  `SoundEffect.FromStream(stream, vorbis: true)` decodes eagerly; `OggStreamSoundEffect(string)`
+  validates the header at construction and decodes the whole file to PCM on first playback
+  (streamed cues keep no memory until played; there is no incremental streaming decoder).
+  `Content/Effects/ShadowRemoveMG3.8.0.xnb` is overlaid by `effects/overlay` (see table above).
 * `Game.Exiting` no longer supports 3.8.6.1's `ExitingEventArgs.Cancel` (the 3.8.0.1641 event is
   `EventHandler<EventArgs>`). `ExitingEventArgs` type itself is still present.
 * `GameWindow` display API models the single Switch display (index 0).

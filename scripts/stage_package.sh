@@ -306,10 +306,28 @@ if [[ -d "$PATCH_DIR/content-overlay" ]]; then
     log "Merging patch/content-overlay/ into switch/StardewMAPI-nx/Content..."
     cp -a "$PATCH_DIR/content-overlay/." "$SD_ROOT/switch/StardewMAPI-nx/Content/"
 fi
+# Reusable repo content overlay (rebuilt Vulkan ShadowRemove effect; see
+# scripts/build_effect_overlay.sh). Merged before --user-content so callers can override it.
+EFFECT_OVERLAY_DIR="$STARDEWMAPI_NX_REPO_ROOT/native/monogame-compat/effects/overlay"
+if [[ -d "$EFFECT_OVERLAY_DIR" ]]; then
+    log "Merging repo effects overlay/ into switch/StardewMAPI-nx/Content..."
+    cp -a "$EFFECT_OVERLAY_DIR/." "$SD_ROOT/switch/StardewMAPI-nx/Content/"
+fi
 for _dir in "${resolved_user_content[@]}"; do
     log "Overlaying user content from $_dir into switch/StardewMAPI-nx/Content..."
     cp -a "$_dir/." "$SD_ROOT/switch/StardewMAPI-nx/Content/"
 done
+# Keep ContentHashes.json MD5s in sync with overlaid files.
+if command -v python3 >/dev/null 2>&1; then
+    _h_overlays=()
+    for _dir in "$PREPARE_DIR/overlay/content" "$PATCH_DIR/content-overlay" "$EFFECT_OVERLAY_DIR" "${resolved_user_content[@]}"; do
+        [[ -n "$_dir" && -d "$_dir" ]] && _h_overlays+=("$_dir")
+    done
+    if (( ${#_h_overlays[@]} > 0 )); then
+        python3 "$STARDEWMAPI_NX_REPO_ROOT/scripts/refresh_content_hashes.py" \
+            "$SD_ROOT/switch/StardewMAPI-nx/Content" "${_h_overlays[@]}"
+    fi
+fi
 
 # 3b. Optional offline XNB LZX->LZ4 transcode of the staged Content (see --lz4-xnb in usage()).
 #     Runs after every Content overlay so overlay XNBs are converted too; the XNB reader table and
