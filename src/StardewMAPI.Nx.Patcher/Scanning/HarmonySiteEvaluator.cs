@@ -114,6 +114,24 @@ public static class HarmonySiteEvaluator
         return new Engine(assembly, assemblyPath).Run();
     }
 
+    /// <summary>Evaluates a [HarmonyPatch] class's static TargetMethod()/TargetMethods() method to concrete targets.</summary>
+    internal static List<TargetSpec> EvaluateAttributeTargets(
+        AssemblyDefinition assembly,
+        string? assemblyPath,
+        MethodDefinition method,
+        out string? reason)
+    {
+        ArgumentNullException.ThrowIfNull(assembly);
+        return new Engine(assembly, assemblyPath).EvaluateTargetsMethod(method, out reason);
+    }
+
+    /// <summary>Evaluates a [HarmonyPatch] class's static Prepare() method when it folds to a constant bool.</summary>
+    internal static bool? EvaluatePrepareResult(AssemblyDefinition assembly, string? assemblyPath, MethodDefinition method)
+    {
+        ArgumentNullException.ThrowIfNull(assembly);
+        return new Engine(assembly, assemblyPath).EvaluatePrepareMethod(method);
+    }
+
     // ------------------------------------------------------------------------------------------------------
     // Abstract values / cells
     // ------------------------------------------------------------------------------------------------------
@@ -244,6 +262,38 @@ public static class HarmonySiteEvaluator
 
             return copy;
         }
+    }
+
+    internal sealed class CollectionCell : CellState
+    {
+        public string ElementType { get; set; } = "";
+
+        public List<EvalValue> Items { get; } = [];
+
+        public bool UnknownContents { get; set; }
+
+        public override CellState Clone()
+        {
+            var copy = new CollectionCell { ElementType = ElementType, UnknownContents = UnknownContents };
+            copy.Items.AddRange(Items);
+            return copy;
+        }
+    }
+
+    internal sealed class EnumeratorCell : CellState
+    {
+        public List<EvalValue> Items { get; set; } = [];
+
+        public int Index { get; set; }
+
+        public bool Unknown { get; set; }
+
+        public override CellState Clone() => new EnumeratorCell
+        {
+            Items = [.. Items],
+            Index = Index,
+            Unknown = Unknown,
+        };
     }
 
     internal sealed class ProcessorCell : CellState
@@ -443,6 +493,20 @@ public static class HarmonySiteEvaluator
                 return true;
             }
 
+            if (a is CollectionCell ca && b is CollectionCell cb)
+            {
+                return string.Equals(ca.ElementType, cb.ElementType, StringComparison.Ordinal) &&
+                       ca.UnknownContents == cb.UnknownContents &&
+                       ca.Items.Count == cb.Items.Count &&
+                       ca.Items.Zip(cb.Items).All(pair => Equals(pair.First, pair.Second));
+            }
+
+            if (a is EnumeratorCell ea && b is EnumeratorCell eb)
+            {
+                return ea.Index == eb.Index && ea.Unknown == eb.Unknown && ea.Items.Count == eb.Items.Count &&
+                       ea.Items.Zip(eb.Items).All(pair => Equals(pair.First, pair.Second));
+            }
+
             if (a is ProcessorCell pa && b is ProcessorCell pb)
             {
                 if (!Equals(pa.Target, pb.Target) || pa.Patches.Count != pb.Patches.Count)
@@ -537,6 +601,8 @@ public static class HarmonySiteEvaluator
         private readonly Dictionary<TypeDefinition, Dictionary<string, EvalValue>> _cctorCache = [];
         private readonly HashSet<TypeDefinition> _cctorInProgress = [];
         private readonly HashSet<MethodDefinition> _activeFolds = [];
+        private readonly Dictionary<string, AssemblyDefinition?> _assemblyCache = new(StringComparer.OrdinalIgnoreCase);
+        private List<AssemblyDefinition>? _resolvableAssemblies;
         private int _nextCellId;
 
         public Engine(AssemblyDefinition assembly, string? assemblyPath)
@@ -594,13 +660,16 @@ public static class HarmonySiteEvaluator
                 var args = new EvalValue[argCount];
                 for (int i = 0; i < args.Length; i++)
                 {
-                    if (method.HasThis && i == 0 && IsExactThisType(method.DeclaringType))
+                    if (method.HasThis && i == 0)
                     {
+                        // ponytail: bind `this` to the declaring type even for public non-sealed classes
+                        // (a cross-assembly subclass overriding GetType()/fields is not modeled). This is what
+                        // resolves `this.GetType()` in BasePatcher-style helpers and `this._typeField` reads.
                         args[i] = new EvalValue.This(new EvalTypeRef(method.DeclaringType.FullName, _assemblyName));
                     }
                     else
                     {
-                        args[i] = new EvalValue.Unknown(method.HasThis && i == 0
+                        args[i] = new EvalValue.Unknown(method.HasThis
                             ? "receiver argument"
                             : $"parameter '{method.Parameters[method.HasThis ? i - 1 : i].Name}'");
                     }
@@ -660,6 +729,8 @@ public static class HarmonySiteEvaluator
             public Dictionary<string, EvalValue> InstanceStores { get; set; } = new(StringComparer.Ordinal);
 
             public EvalState? ExitState { get; set; }
+
+            public List<EvalValue> YieldedValues { get; } = [];
         }
 
         private sealed class ReturnSignal
@@ -1038,7 +1109,15 @@ public static class HarmonySiteEvaluator
                             case Code.Ldsfld:
                                 if (ins.Operand is FieldReference staticLoadField)
                                 {
-                                    Push(state, LoadStaticField(staticLoadField, frame));
+                                    string staticKey = StaticFieldKey(staticLoadField);
+                                    if (state.StaticStores.TryGetValue(staticKey, out var localStaticValue))
+                                    {
+                                        Push(state, localStaticValue);
+                                    }
+                                    else
+                                    {
+                                        Push(state, LoadStaticField(staticLoadField, frame));
+                                    }
                                 }
                                 else
                                 {
@@ -1069,6 +1148,15 @@ public static class HarmonySiteEvaluator
                             {
                                 var value = Pop(state);
                                 var obj = Pop(state);
+                                if (ins.Operand is FieldReference yieldedField &&
+                                    yieldedField.Name is "<>2__current" or "<>1__current")
+                                {
+                                    if (!result.YieldedValues.Any(existing => ValueOps.Equals(existing, value)))
+                                    {
+                                        result.YieldedValues.Add(value);
+                                    }
+                                }
+
                                 WriteInstanceField(state, obj, ins.Operand as FieldReference, value);
                                 if (obj is EvalValue.This && ins.Operand is FieldReference instanceField)
                                 {
@@ -1429,6 +1517,15 @@ public static class HarmonySiteEvaluator
                                 var condition = Pop(state);
                                 bool? truth = EvaluateTruth(condition);
                                 bool branchOnTrue = code is Code.Brtrue or Code.Brtrue_S;
+                                bool lazyCachedDelegate = truth is null &&
+                                    IsLazyStaticInitializationBranch(instructions, indexByInstruction, instructionIndex, ins);
+                                if (lazyCachedDelegate)
+                                {
+                                    // Compiler caching pattern: ldsfld cache; dup; brtrue L; pop; ... newobj; dup; stsfld cache; L:
+                                    // Take the initializer path; it produces the same cached value as the non-null path.
+                                    truth = !branchOnTrue;
+                                }
+
                                 if (ins.Operand is Instruction condTarget &&
                                     indexByInstruction.TryGetValue(condTarget, out int condIndex))
                                 {
@@ -1651,6 +1748,31 @@ public static class HarmonySiteEvaluator
             return new EvalValue.Unknown($"default value of '{fullName}'");
         }
 
+        private static bool IsLazyStaticInitializationBranch(
+            IList<Instruction> instructions,
+            Dictionary<Instruction, int> indexByInstruction,
+            int branchIndex,
+            Instruction branch)
+        {
+            if (branchIndex < 2 || branch.Operand is not Instruction target ||
+                !indexByInstruction.TryGetValue(target, out int targetIndex) || targetIndex <= 0)
+            {
+                return false;
+            }
+
+            if (instructions[branchIndex - 1].OpCode.Code != Code.Dup ||
+                instructions[branchIndex - 2].OpCode.Code != Code.Ldsfld ||
+                instructions[branchIndex - 2].Operand is not FieldReference loadedField)
+            {
+                return false;
+            }
+
+            var store = instructions[targetIndex - 1];
+            return store.OpCode.Code == Code.Stsfld &&
+                   store.Operand is FieldReference storedField &&
+                   string.Equals(storedField.FullName, loadedField.FullName, StringComparison.Ordinal);
+        }
+
         private static bool? EvaluateBranch(Code code, EvalValue left, EvalValue right)
         {
             // Returns null when the comparison is not statically known.
@@ -1705,16 +1827,17 @@ public static class HarmonySiteEvaluator
                 }
             }
 
-            if (left is EvalValue.Null && right is EvalValue.Null)
+            if (left is EvalValue.Null || right is EvalValue.Null)
             {
+                bool bothNull = left is EvalValue.Null && right is EvalValue.Null;
                 switch (code)
                 {
                     case Code.Beq:
                     case Code.Beq_S:
-                        return true;
+                        return bothNull;
                     case Code.Bne_Un:
                     case Code.Bne_Un_S:
-                        return false;
+                        return !bothNull;
                     default:
                         return null;
                 }
@@ -1727,6 +1850,13 @@ public static class HarmonySiteEvaluator
         {
             EvalValue.Int i => i.Value != 0,
             EvalValue.Null => false,
+            EvalValue.Str => true,
+            EvalValue.Target => true,
+            EvalValue.MethodHandle => true,
+            EvalValue.TypeRef => true,
+            EvalValue.TypeHandle => true,
+            EvalValue.This => true,
+            EvalValue.DelegateMethod => true,
             _ => null,
         };
 
@@ -1937,6 +2067,26 @@ public static class HarmonySiteEvaluator
                 return merged;
             }
 
+            if (a is CollectionCell ca && b is CollectionCell cb &&
+                string.Equals(ca.ElementType, cb.ElementType, StringComparison.Ordinal) &&
+                !ca.UnknownContents && !cb.UnknownContents && ca.Items.Count == cb.Items.Count)
+            {
+                var merged = new CollectionCell { ElementType = ca.ElementType };
+                for (int i = 0; i < ca.Items.Count; i++)
+                {
+                    var joined = JoinValues(ca.Items[i], cb.Items[i]);
+                    if (joined is EvalValue.Unknown)
+                    {
+                        merged.UnknownContents = true;
+                        break;
+                    }
+
+                    merged.Items.Add(joined);
+                }
+
+                return merged;
+            }
+
             if (a is ProcessorCell pa && b is ProcessorCell pb)
             {
                 if (ValueOps.Equals(pa.Target, pb.Target) && pa.Patches.Count == pb.Patches.Count)
@@ -1991,6 +2141,209 @@ public static class HarmonySiteEvaluator
                 }
                 default:
                     return new EvalValue.Unknown("unsupported ldtoken operand");
+            }
+        }
+
+        public List<TargetSpec> EvaluateTargetsMethod(MethodDefinition method, out string? reason)
+        {
+            reason = null;
+            var targets = new List<TargetSpec>();
+            if (!method.HasBody)
+            {
+                reason = "method has no IL body";
+                return targets;
+            }
+
+            if (!method.IsStatic)
+            {
+                reason = "TargetMethod/TargetMethods must be static";
+                return targets;
+            }
+
+            if (method.Parameters.Count != 0)
+            {
+                reason = "TargetMethod/TargetMethods with parameters is not statically modelled";
+                return targets;
+            }
+
+            var stateMachineType = GetIteratorStateMachineType(method);
+            if (stateMachineType is not null)
+            {
+                var moveNext = stateMachineType.Methods.FirstOrDefault(m => m.Name == "MoveNext" && m.HasBody);
+                if (moveNext is null)
+                {
+                    reason = $"iterator state machine '{stateMachineType.FullName}' has no MoveNext body";
+                    return targets;
+                }
+
+                var moveNextArgs = moveNext.HasThis
+                    ? new EvalValue[] { new EvalValue.This(new EvalTypeRef(stateMachineType.FullName, _assemblyName)) }
+                    : Array.Empty<EvalValue>();
+                var iteratorFold = FoldMethod(moveNext, moveNextArgs, genericMap: null, collectSites: false, depth: 0, recordedOffsets: null);
+                if (!iteratorFold.Success)
+                {
+                    reason = "iterator MoveNext could not be statically evaluated: " + iteratorFold.Error;
+                    return targets;
+                }
+
+                foreach (var yielded in iteratorFold.YieldedValues)
+                {
+                    if (!ExtractTargetsFromValue(yielded, iteratorFold.ExitState, targets, ref reason, depth: 0))
+                    {
+                        break;
+                    }
+                }
+
+                if (targets.Count == 0 && reason is null)
+                {
+                    reason = "TargetMethods iterator yielded no statically known MethodBase";
+                }
+
+                return targets;
+            }
+
+            var fold = FoldMethod(method, Array.Empty<EvalValue>(), genericMap: null, collectSites: false, depth: 0, recordedOffsets: null);
+            if (!fold.Success)
+            {
+                reason = "TargetMethod could not be statically evaluated: " + fold.Error;
+                return targets;
+            }
+
+            ExtractTargetsFromValue(fold.ReturnValue, fold.ExitState, targets, ref reason, depth: 0);
+            if (targets.Count == 0 && reason is null)
+            {
+                reason = "TargetMethod returned no statically known MethodBase";
+            }
+
+            return targets;
+        }
+
+        public bool? EvaluatePrepareMethod(MethodDefinition method)
+        {
+            if (!method.IsStatic || !method.HasBody || method.Parameters.Count != 0 ||
+                method.ReturnType.FullName != "System.Boolean")
+            {
+                return null;
+            }
+
+            var fold = FoldMethod(method, Array.Empty<EvalValue>(), genericMap: null, collectSites: false, depth: 0, recordedOffsets: null);
+            return fold.Success && fold.ReturnValue is EvalValue.Int value ? value.Value != 0 : null;
+        }
+
+        private TypeDefinition? GetIteratorStateMachineType(MethodDefinition method)
+        {
+            foreach (var attribute in method.CustomAttributes)
+            {
+                if (attribute.AttributeType.FullName != "System.Runtime.CompilerServices.IteratorStateMachineAttribute" ||
+                    attribute.ConstructorArguments.Count == 0)
+                {
+                    continue;
+                }
+
+                if (attribute.ConstructorArguments[0].Value is TypeReference stateMachineRef)
+                {
+                    if (stateMachineRef is TypeDefinition definition)
+                    {
+                        return definition;
+                    }
+
+                    var resolved = FindTypeInModule(_module, stateMachineRef.FullName);
+                    if (resolved is not null)
+                    {
+                        return resolved;
+                    }
+                }
+            }
+
+            // Fallback: C# names the nested iterator type "<MethodName>d__N".
+            string prefix = "<" + method.Name + ">";
+            foreach (var nested in method.DeclaringType.NestedTypes)
+            {
+                if (nested.Name.StartsWith(prefix, StringComparison.Ordinal) && nested.Methods.Any(m => m.Name == "MoveNext"))
+                {
+                    return nested;
+                }
+            }
+
+            return null;
+        }
+
+        private bool ExtractTargetsFromValue(EvalValue? value, EvalState? state, List<TargetSpec> targets, ref string? reason, int depth)
+        {
+            if (depth > 8)
+            {
+                reason = "target collection nesting is too deep";
+                return false;
+            }
+
+            switch (value)
+            {
+                case EvalValue.Target target:
+                    if (!targets.Any(existing => ValueOps.TargetEquals(existing, target.Spec)))
+                    {
+                        targets.Add(target.Spec);
+                    }
+
+                    return true;
+
+                case EvalValue.MethodHandle handle:
+                {
+                    var spec = TargetFromMethodRef(handle.Method);
+                    if (!targets.Any(existing => ValueOps.TargetEquals(existing, spec)))
+                    {
+                        targets.Add(spec);
+                    }
+
+                    return true;
+                }
+
+                case EvalValue.Null:
+                    return true;
+
+                case EvalValue.Cell cellRef when state is not null && state.Cells.TryGetValue(cellRef.Id, out var cell):
+                {
+                    var items = new List<EvalValue>();
+                    if (cell is ArrayCell { UnknownContents: false, Length: not null } array)
+                    {
+                        for (int i = 0; i < array.Length.Value; i++)
+                        {
+                            if (!array.Items.TryGetValue(i, out var item))
+                            {
+                                reason = $"target array element {i} is not statically known";
+                                return false;
+                            }
+
+                            items.Add(item);
+                        }
+                    }
+                    else if (cell is CollectionCell { UnknownContents: false } collection)
+                    {
+                        items.AddRange(collection.Items);
+                    }
+                    else
+                    {
+                        reason = "returned target collection contents are not statically known";
+                        return false;
+                    }
+
+                    foreach (var item in items)
+                    {
+                        if (!ExtractTargetsFromValue(item, state, targets, ref reason, depth + 1))
+                        {
+                            return false;
+                        }
+                    }
+
+                    return true;
+                }
+
+                case EvalValue.Unknown unknown:
+                    reason = unknown.Reason;
+                    return false;
+
+                default:
+                    reason = "return value is not a statically known MethodBase or method collection";
+                    return false;
             }
         }
 
@@ -2219,7 +2572,7 @@ public static class HarmonySiteEvaluator
 
             if (target is EvalValue.This thisValue &&
                 TryResolveField(field, out var fieldDefinition) &&
-                string.Equals(fieldDefinition.DeclaringType.FullName, thisValue.Type.Name, StringComparison.Ordinal) &&
+                IsSameOrDerivedFrom(thisValue.Type.Name, fieldDefinition.DeclaringType.FullName) &&
                 TryGetInstanceFieldValue(fieldDefinition, out var initializedValue))
             {
                 return initializedValue;
@@ -2611,7 +2964,59 @@ public static class HarmonySiteEvaluator
             var callerType = frame.Method!.DeclaringType.FullName;
             var callerMethod = frame.Method.Name;
 
-            if (!TryGetTarget(state, targetValue, out var targetSpec, out string? targetReason))
+            List<TargetSpec> targetSpecs;
+            bool haveTarget = TryGetTarget(state, targetValue, out var targetSpec, out string? targetReason);
+            if (!haveTarget && frame.Method is not null &&
+                TryGetTupleLoopResolutions(frame.Method, offset, out var tupleResolutions) && tupleResolutions.Count > 0)
+            {
+                var tuplePatches = new List<ResolvedDynamicPatch>();
+                string? tupleFailure = null;
+                string? tupleOwner = receiver is EvalValue.Harmony tupleHarmony ? tupleHarmony.Id : null;
+                var tupleTargets = new List<TargetSpec>();
+                foreach (var resolution in tupleResolutions)
+                {
+                    var site = MaterializeSite(frame, state, api, offset, tupleOwner, resolution.Target, resolution.Slots);
+                    if (!site.Resolved)
+                    {
+                        tupleFailure ??= site.Reason;
+                        continue;
+                    }
+
+                    tupleTargets.Add(resolution.Target);
+                    tuplePatches.AddRange(site.Patches);
+                }
+
+                if (tuplePatches.Count > 0)
+                {
+                    string tupleDisplay = string.Join("; ", tupleTargets.Select(FormatTargetDisplay));
+                    return new EvaluatedSite
+                    {
+                        CallerType = callerType,
+                        CallerMethod = callerMethod,
+                        IlOffset = offset,
+                        Api = api,
+                        Resolved = true,
+                        Supported = tuplePatches.All(patch =>
+                            patch.Info.PatchKind != PatchKind.Transpiler && patch.Method.IsStatic && !patch.Method.HasGenericParameters),
+                        Reason = $"resolved statically to {tuplePatches.Count} patch entries over {tupleTargets.Count} tuple-loop target(s) on {tupleDisplay}",
+                        OwnerId = tupleOwner,
+                        Target = tupleDisplay,
+                        Patches = tuplePatches,
+                    };
+                }
+
+                return UnresolvedAt(callerType, callerMethod, api, offset, tupleFailure ?? "tuple loop patch targets could not be resolved");
+            }
+
+            if (haveTarget)
+            {
+                targetSpecs = [targetSpec!];
+            }
+            else if (frame.Method is not null && TryGetLoopTargets(frame.Method, offset, out var loopTargets))
+            {
+                targetSpecs = loopTargets;
+            }
+            else
             {
                 return UnresolvedAt(callerType, callerMethod, api, offset, "target argument could not be statically resolved: " + targetReason);
             }
@@ -2652,7 +3057,48 @@ public static class HarmonySiteEvaluator
             }
 
             string? ownerId = receiver is EvalValue.Harmony harmonyValue ? harmonyValue.Id : null;
-            return MaterializeSite(frame, state, api, offset, ownerId, targetSpec!, resolvedSlots);
+            if (targetSpecs.Count == 1)
+            {
+                return MaterializeSite(frame, state, api, offset, ownerId, targetSpecs[0], resolvedSlots);
+            }
+
+            // Multiple targets (for example an AccessTools.AllTypes()/GetAllSubclassTypes loop): one site
+            // with one patch entry per concrete target type.
+            var combinedPatches = new List<ResolvedDynamicPatch>();
+            string? combineFailure = null;
+            foreach (var candidateTarget in targetSpecs)
+            {
+                var site = MaterializeSite(frame, state, api, offset, ownerId, candidateTarget, resolvedSlots);
+                if (!site.Resolved)
+                {
+                    combineFailure ??= site.Reason;
+                    continue;
+                }
+
+                combinedPatches.AddRange(site.Patches);
+            }
+
+            if (combinedPatches.Count == 0)
+            {
+                return UnresolvedAt(callerType, callerMethod, api, offset, combineFailure ?? "no loop target patches were resolved");
+            }
+
+            bool fullySupported = combinedPatches.All(patch =>
+                patch.Info.PatchKind != PatchKind.Transpiler && patch.Method.IsStatic && !patch.Method.HasGenericParameters);
+            string targetDisplay = string.Join("; ", targetSpecs.Select(FormatTargetDisplay));
+            return new EvaluatedSite
+            {
+                CallerType = callerType,
+                CallerMethod = callerMethod,
+                IlOffset = offset,
+                Api = api,
+                Resolved = true,
+                Supported = fullySupported,
+                Reason = $"resolved statically to {combinedPatches.Count} patch entry(ies) over {targetSpecs.Count} loop target(s) on {targetDisplay}",
+                OwnerId = ownerId,
+                Target = targetDisplay,
+                Patches = combinedPatches,
+            };
         }
 
         private EvaluatedSite ResolveProcessorPatchCall(Frame frame, EvalState state, string api, int offset, ProcessorCell processor)
@@ -2907,7 +3353,18 @@ public static class HarmonySiteEvaluator
             byOffset[site.IlOffset] = site;
             foreach (var patch in site.Patches)
             {
-                _evaluation.ResolvedPatches.Add(patch);
+                var info = patch.Info;
+                bool duplicate = _evaluation.ResolvedPatches.Any(existing =>
+                    ReferenceEquals(existing.Method, patch.Method) &&
+                    existing.Info.PatchKind == info.PatchKind &&
+                    string.Equals(existing.Info.TargetTypeName, info.TargetTypeName, StringComparison.Ordinal) &&
+                    string.Equals(existing.Info.TargetMethodName, info.TargetMethodName, StringComparison.Ordinal) &&
+                    string.Equals(existing.Info.TargetMethodType, info.TargetMethodType, StringComparison.Ordinal) &&
+                    ValueOps.SequenceEquals(existing.Info.TargetParameterTypes, info.TargetParameterTypes));
+                if (!duplicate)
+                {
+                    _evaluation.ResolvedPatches.Add(patch);
+                }
             }
         }
 
@@ -3168,12 +3625,1013 @@ public static class HarmonySiteEvaluator
         // HarmonyMethod construction / conversion
         // --------------------------------------------------------------------------------------------------
 
+        // --------------------------------------------------------------------------------------------------
+        // Type/member resolution helpers (resolved through the assembly resolver, so target assemblies
+        // referenced by the mod - game, SMAPI - can be enumerated for Type.GetMethods/AllTypes filters)
+        // --------------------------------------------------------------------------------------------------
+
+        private AssemblyDefinition? GetAssembly(string? simpleName)
+        {
+            if (string.IsNullOrEmpty(simpleName))
+            {
+                return null;
+            }
+
+            if (string.Equals(simpleName, _assemblyName, StringComparison.OrdinalIgnoreCase))
+            {
+                return _assembly;
+            }
+
+            if (_assemblyCache.TryGetValue(simpleName, out var cached))
+            {
+                return cached;
+            }
+
+            AssemblyDefinition? resolved = null;
+            try
+            {
+                var reference = _module.AssemblyReferences
+                    .FirstOrDefault(r => string.Equals(r.Name, simpleName, StringComparison.OrdinalIgnoreCase));
+                if (reference is not null && _module.AssemblyResolver is not null)
+                {
+                    resolved = _module.AssemblyResolver.Resolve(reference);
+                }
+            }
+            catch (Exception)
+            {
+                resolved = null;
+            }
+
+            _assemblyCache[simpleName] = resolved;
+            return resolved;
+        }
+
+        private List<AssemblyDefinition> GetResolvableAssemblies()
+        {
+            if (_resolvableAssemblies is not null)
+            {
+                return _resolvableAssemblies;
+            }
+
+            var result = new List<AssemblyDefinition> { _assembly };
+            foreach (var reference in _module.AssemblyReferences)
+            {
+                string name = reference.Name;
+                if (name.StartsWith("System", StringComparison.Ordinal) ||
+                    name.StartsWith("Microsoft", StringComparison.Ordinal) ||
+                    name is "netstandard" or "mscorlib")
+                {
+                    continue;
+                }
+
+                var assembly = GetAssembly(name);
+                if (assembly is not null && !result.Contains(assembly))
+                {
+                    result.Add(assembly);
+                }
+            }
+
+            _resolvableAssemblies = result;
+            return result;
+        }
+
+        private TypeDefinition? ResolveTypeDefinition(EvalTypeRef type)
+        {
+            var local = FindType(type.Name);
+            if (local is not null)
+            {
+                return local;
+            }
+
+            if (!string.IsNullOrEmpty(type.Assembly))
+            {
+                var assembly = GetAssembly(type.Assembly);
+                if (assembly is not null)
+                {
+                    return FindTypeInModule(assembly.MainModule, type.Name);
+                }
+
+                return null;
+            }
+
+            foreach (var assembly in GetResolvableAssemblies())
+            {
+                var found = FindTypeInModule(assembly.MainModule, type.Name);
+                if (found is not null)
+                {
+                    return found;
+                }
+            }
+
+            return null;
+        }
+
+        private static TypeDefinition? FindTypeInModule(ModuleDefinition module, string name)
+        {
+            string normalized = name.Replace('+', '/');
+            int comma = normalized.IndexOf(',');
+            if (comma >= 0)
+            {
+                normalized = normalized[..comma].Trim();
+            }
+
+            var direct = module.GetType(normalized);
+            if (direct is not null)
+            {
+                return direct;
+            }
+
+            foreach (var type in EnumerateTypes(module))
+            {
+                if (string.Equals(type.FullName.Replace('+', '/'), normalized, StringComparison.Ordinal))
+                {
+                    return type;
+                }
+            }
+
+            return null;
+        }
+
+        private bool IsAssignableType(EvalTypeRef destination, EvalTypeRef source)
+        {
+            string destinationName = destination.Name.Replace('+', '/');
+            if (string.Equals(source.Name.Replace('+', '/'), destinationName, StringComparison.Ordinal))
+            {
+                return true;
+            }
+
+            var sourceDef = ResolveTypeDefinition(source);
+            var destinationDef = ResolveTypeDefinition(destination);
+            if (destinationDef is null || sourceDef is null)
+            {
+                return false;
+            }
+
+            string? destinationResolvedName = destinationDef.FullName.Replace('+', '/');
+            var pending = new Stack<TypeReference>();
+            pending.Push(sourceDef);
+            var visited = new HashSet<string>(StringComparer.Ordinal);
+            int guard = 0;
+            while (pending.Count > 0 && guard++ < 512)
+            {
+                var current = pending.Pop();
+                var element = current is GenericInstanceType git ? git.ElementType : current;
+                string currentName = (element is TypeDefinition definition ? definition.FullName : element.FullName).Replace('+', '/');
+                if (!visited.Add(currentName))
+                {
+                    continue;
+                }
+
+                if (string.Equals(currentName, destinationName, StringComparison.Ordinal) ||
+                    string.Equals(currentName, destinationResolvedName, StringComparison.Ordinal))
+                {
+                    return true;
+                }
+
+                var currentDef = element as TypeDefinition ?? ResolveTypeDefinition(new EvalTypeRef(element.FullName, GetAssemblyName(element)));
+                if (currentDef is null)
+                {
+                    continue;
+                }
+
+                if (currentDef.BaseType is not null)
+                {
+                    pending.Push(currentDef.BaseType);
+                }
+
+                foreach (var iface in currentDef.Interfaces)
+                {
+                    pending.Push(iface.InterfaceType);
+                }
+            }
+
+            return false;
+        }
+
+        private static bool IsPublicMethod(MethodDefinition method) => method.IsPublic;
+
+        private static int DefaultMethodFlags => 0x1C; // Public | Instance | Static
+
+        private List<MethodDefinition> GetTypeMethods(EvalTypeRef typeRef, int flags, bool hasFlags)
+        {
+            var result = new List<MethodDefinition>();
+            var type = ResolveTypeDefinition(typeRef);
+            if (type is null)
+            {
+                return result;
+            }
+
+            bool declaredOnly = hasFlags && (flags & 0x2) != 0;
+            bool staticFlag = !hasFlags || (flags & 0x8) != 0;
+            bool instanceFlag = !hasFlags || (flags & 0x4) != 0;
+            bool publicFlag = !hasFlags || (flags & 0x10) != 0;
+            bool nonPublicFlag = hasFlags && (flags & 0x20) != 0;
+            TypeDefinition? current = type;
+            int guard = 0;
+            while (current is not null && guard++ < 64)
+            {
+                foreach (var method in current.Methods)
+                {
+                    if (method.IsConstructor)
+                    {
+                        continue;
+                    }
+
+                    if (method.IsStatic ? !staticFlag : !instanceFlag)
+                    {
+                        continue;
+                    }
+
+                    bool isPublic = IsPublicMethod(method);
+                    if (isPublic ? !publicFlag : !nonPublicFlag)
+                    {
+                        continue;
+                    }
+
+                    if (current != type && !isPublic && !hasFlags)
+                    {
+                        continue;
+                    }
+
+                    result.Add(method);
+                }
+
+                if (declaredOnly)
+                {
+                    break;
+                }
+
+                var baseReference = current.BaseType;
+                if (baseReference is null)
+                {
+                    break;
+                }
+
+                current = baseReference is TypeDefinition definition
+                    ? definition
+                    : ResolveTypeDefinition(new EvalTypeRef(baseReference.FullName, GetAssemblyName(baseReference)));
+            }
+
+            return result;
+        }
+
+        private EvalValue MakeMethodCollection(IEnumerable<MethodDefinition> methods, EvalState state)
+        {
+            var cell = new CollectionCell { ElementType = "System.Reflection.MethodInfo" };
+            foreach (var method in methods)
+            {
+                var methodRef = ToMethodRef(method, genericMap: null);
+                if (methodRef is not null)
+                {
+                    cell.Items.Add(new EvalValue.Target(TargetFromMethodRef(methodRef)));
+                }
+            }
+
+            int id = _nextCellId++;
+            state.Cells[id] = cell;
+            return new EvalValue.Cell(id);
+        }
+
+        private EvalValue MakeTypeCollection(IEnumerable<TypeDefinition> types, EvalState state)
+        {
+            var cell = new CollectionCell { ElementType = "System.Type" };
+            foreach (var type in types)
+            {
+                cell.Items.Add(new EvalValue.TypeRef(new EvalTypeRef(type.FullName, GetAssemblyName(type))));
+            }
+
+            int id = _nextCellId++;
+            state.Cells[id] = cell;
+            return new EvalValue.Cell(id);
+        }
+
+        private static bool TryGetCollectionItems(EvalState state, EvalValue value, out List<EvalValue>? items)
+        {
+            items = null;
+            if (value is not EvalValue.Cell cellRef || !state.Cells.TryGetValue(cellRef.Id, out var cell))
+            {
+                return false;
+            }
+
+            switch (cell)
+            {
+                case CollectionCell { UnknownContents: false } collection:
+                    items = [.. collection.Items];
+                    return true;
+                case ArrayCell { UnknownContents: false, Length: not null } array:
+                {
+                    var list = new List<EvalValue>(array.Length.Value);
+                    for (int i = 0; i < array.Length.Value; i++)
+                    {
+                        if (!array.Items.TryGetValue(i, out var item))
+                        {
+                            return false;
+                        }
+
+                        list.Add(item);
+                    }
+
+                    items = list;
+                    return true;
+                }
+                default:
+                    return false;
+            }
+        }
+
+        private MethodDefinition? ResolveMethodRef(MethodRefSpec spec)
+        {
+            var type = FindType(spec.DeclaringType);
+            if (type is null)
+            {
+                type = ResolveTypeDefinition(new EvalTypeRef(spec.DeclaringType, spec.DeclaringAssembly));
+            }
+
+            if (type is null)
+            {
+                return null;
+            }
+
+            foreach (var method in type.Methods)
+            {
+                if (method.Name != spec.MethodName || method.Parameters.Count != spec.ParameterTypes.Count)
+                {
+                    continue;
+                }
+
+                bool match = true;
+                for (int i = 0; i < method.Parameters.Count; i++)
+                {
+                    if (!string.Equals(
+                            TypeCompat.Normalize(method.Parameters[i].ParameterType.FullName),
+                            TypeCompat.Normalize(spec.ParameterTypes[i]),
+                            StringComparison.Ordinal))
+                    {
+                        match = false;
+                        break;
+                    }
+                }
+
+                if (match)
+                {
+                    return method;
+                }
+            }
+
+            return null;
+        }
+
+        private bool TryInvokeDelegate(
+            EvalValue predicate,
+            EvalValue[] arguments,
+            int depth,
+            out EvalValue? result,
+            out string? reason)
+        {
+            result = null;
+            reason = null;
+            if (predicate is not EvalValue.DelegateMethod delegateMethod)
+            {
+                reason = "value is not a statically known delegate";
+                return false;
+            }
+
+            var method = ResolveMethodRef(delegateMethod.Method);
+            if (method is null || !method.HasBody)
+            {
+                reason = $"delegate target '{delegateMethod.Method.DeclaringType}::{delegateMethod.Method.MethodName}' could not be resolved";
+                return false;
+            }
+
+            if (method.Parameters.Count != arguments.Length)
+            {
+                reason = $"delegate target '{method.FullName}' is not a lambda with {arguments.Length} parameter(s)";
+                return false;
+            }
+
+            if (depth > MaxFoldDepth + 2)
+            {
+                reason = "lambda evaluation depth exceeded";
+                return false;
+            }
+
+            int thisOffset = method.HasThis ? 1 : 0;
+            var foldArgs = new EvalValue[arguments.Length + thisOffset];
+            if (method.HasThis)
+            {
+                // Lambdas are often compiled as instance methods on compiler-generated closure types
+                // (<>c / <>c__DisplayClass). Pass an unknown receiver; non-capturing lambdas never read it.
+                foldArgs[0] = new EvalValue.This(new EvalTypeRef(method.DeclaringType.FullName, _assemblyName));
+            }
+
+            for (int i = 0; i < arguments.Length; i++)
+            {
+                foldArgs[i + thisOffset] = arguments[i];
+            }
+
+            var fold = FoldMethod(method, foldArgs, genericMap: null, collectSites: false, depth: depth, recordedOffsets: null);
+            if (!fold.Success || fold.ReturnValue is null)
+            {
+                reason = $"lambda '{method.FullName}' could not be statically evaluated: {fold.Error ?? "no return value"}";
+                return false;
+            }
+
+            result = fold.ReturnValue;
+            return true;
+        }
+
+        private bool TryInvokePredicate(EvalValue predicate, EvalValue argument, int depth, out bool matched, out string? reason)
+        {
+            matched = false;
+            if (!TryInvokeDelegate(predicate, [argument], depth, out var result, out reason))
+            {
+                return false;
+            }
+
+            bool? truth = result is null ? null : EvaluateTruth(result);
+            if (truth is null)
+            {
+                reason = result is EvalValue.Unknown unknown
+                    ? "lambda predicate result is not a known boolean: " + unknown.Reason
+                    : $"lambda predicate returned '{result?.GetType().Name ?? "null"}' instead of a boolean";
+                return false;
+            }
+
+            matched = truth.Value;
+            return true;
+        }
+
+        private EvalValue EvaluateTypeLikeMemberAccess(
+            string declaring,
+            string name,
+            MethodReference element,
+            List<EvalValue> args,
+            EvalValue thisValue,
+            EvalState state,
+            Frame frame)
+        {
+            if (declaring == "StardewModdingAPI.Constants" && name is "get_TargetPlatform" or "get_Platform")
+            {
+                // GamePlatform.Switch = Platform.Switch = 4 (matches the no-JIT SMAPI constants on the Switch host).
+                return new EvalValue.Int(4);
+            }
+
+            if (declaring is ("System.Reflection.MemberInfo" or "System.Reflection.MethodBase" or "System.Reflection.MethodInfo") &&
+                args.Count == 0)
+            {
+                if (name == "get_Name")
+                {
+                    return thisValue switch
+                    {
+                        EvalValue.Target target when target.Spec.MethodName is not null => new EvalValue.Str(target.Spec.MethodName),
+                        EvalValue.MethodHandle handle => new EvalValue.Str(handle.Method.MethodName),
+                        _ => new EvalValue.Unknown($"member name receiver is not a statically known method ({thisValue.GetType().Name})"),
+                    };
+                }
+
+                if (name == "get_DeclaringType")
+                {
+                    return thisValue switch
+                    {
+                        EvalValue.Target target => new EvalValue.TypeRef(target.Spec.Type),
+                        EvalValue.MethodHandle handle => new EvalValue.TypeRef(new EvalTypeRef(handle.Method.DeclaringType, handle.Method.DeclaringAssembly)),
+                        _ => new EvalValue.Unknown("declaring type receiver is not a statically known method"),
+                    };
+                }
+
+                if (name == "GetParameters" && thisValue is EvalValue.Target)
+                {
+                    return new EvalValue.Unknown("MethodInfo.GetParameters is not statically modelled");
+                }
+            }
+
+            if (declaring == "System.Type")
+            {
+                if (name == "GetTypeFromHandle" && args.Count == 1)
+                {
+                    return args[0] is EvalValue.TypeHandle handle
+                        ? new EvalValue.TypeRef(handle.Type)
+                        : new EvalValue.Unknown("typeof(...) operand could not be statically resolved");
+                }
+
+                if (name == "GetType" && args.Count == 1 && args[0] is EvalValue.Str typeString)
+                {
+                    return new EvalValue.TypeRef(ParseTypeName(typeString.Value));
+                }
+
+                if (!TryGetTypeValue(state, thisValue, out var receiverType, out string? receiverReason))
+                {
+                    if (name is "GetMethods" or "GetMethod" or "GetNestedTypes" or "IsAssignableFrom" or "IsSubclassOf" or "get_Name" or "get_FullName" or "get_BaseType")
+                    {
+                        return new EvalValue.Unknown($"Type.{name} declaring type could not be statically resolved: {receiverReason}");
+                    }
+
+                    return null!;
+                }
+
+                if (name == "get_Assembly" && args.Count == 0)
+                {
+                    return new EvalValue.AssemblyRef(receiverType!.Assembly);
+                }
+
+                if (name == "get_Name" && args.Count == 0)
+                {
+                    return new EvalValue.Str(SimpleTypeName(receiverType!.Name));
+                }
+
+                if (name == "get_FullName" && args.Count == 0)
+                {
+                    return new EvalValue.Str(receiverType!.Name.Replace('/', '+'));
+                }
+
+                if (name == "get_BaseType" && args.Count == 0)
+                {
+                    var def = ResolveTypeDefinition(receiverType!);
+                    return def?.BaseType is { } baseType
+                        ? new EvalValue.TypeRef(new EvalTypeRef(baseType.FullName, GetAssemblyName(baseType)))
+                        : new EvalValue.Null();
+                }
+
+                if (name == "IsAssignableFrom" && args.Count == 1)
+                {
+                    if (TryGetTypeValue(state, args[0], out var sourceType, out string? reason))
+                    {
+                        return new EvalValue.Int(IsAssignableType(receiverType!, sourceType!) ? 1 : 0);
+                    }
+
+                    return new EvalValue.Unknown($"Type.IsAssignableFrom argument could not be statically resolved: {reason}");
+                }
+
+                if (name == "IsSubclassOf" && args.Count == 1)
+                {
+                    if (TryGetTypeValue(state, args[0], out var sourceType, out string? reason))
+                    {
+                        bool same = string.Equals(receiverType!.Name.Replace('+', '/'), sourceType!.Name.Replace('+', '/'), StringComparison.Ordinal);
+                        return new EvalValue.Int(!same && IsAssignableType(receiverType!, sourceType!) ? 1 : 0);
+                    }
+
+                    return new EvalValue.Unknown($"Type.IsSubclassOf argument could not be statically resolved: {reason}");
+                }
+
+                if (name == "GetMethods")
+                {
+                    int flags = DefaultMethodFlags;
+                    bool hasFlags = false;
+                    if (args.Count >= 1 && TryGetInt(args[0], out int explicitFlags))
+                    {
+                        flags = explicitFlags;
+                        hasFlags = true;
+                    }
+                    else if (args.Count >= 1 && args[0] is not EvalValue.Null and not EvalValue.Unknown)
+                    {
+                        return new EvalValue.Unknown("Type.GetMethods BindingFlags is not a constant");
+                    }
+
+                    var methods = GetTypeMethods(receiverType!, flags, hasFlags);
+                    return MakeMethodCollection(methods, state);
+                }
+
+                if (name == "GetConstructors")
+                {
+                    int ctorFlags = DefaultMethodFlags;
+                    bool hasCtorFlags = false;
+                    if (args.Count >= 1 && TryGetInt(args[0], out int explicitCtorFlags))
+                    {
+                        ctorFlags = explicitCtorFlags;
+                        hasCtorFlags = true;
+                    }
+
+                    var ctorType = ResolveTypeDefinition(receiverType!);
+                    if (ctorType is null)
+                    {
+                        return new EvalValue.Unknown($"Type.GetConstructors type '{receiverType!.Name}' could not be resolved");
+                    }
+
+                    bool ctorStatic = hasCtorFlags && (ctorFlags & 0x8) != 0;
+                    bool ctorPublic = !hasCtorFlags || (ctorFlags & 0x10) != 0;
+                    bool ctorNonPublic = hasCtorFlags && (ctorFlags & 0x20) != 0;
+                    var ctors = ctorType.Methods
+                        .Where(m => m.IsConstructor && m.IsStatic == ctorStatic && (IsPublicMethod(m) ? ctorPublic : ctorNonPublic))
+                        .ToList();
+                    return MakeMethodCollection(ctors, state);
+                }
+
+                if (name == "GetNestedTypes")
+                {
+                    var def = ResolveTypeDefinition(receiverType!);
+                    if (def is null)
+                    {
+                        return new EvalValue.Unknown($"Type.GetNestedTypes type '{receiverType!.Name}' could not be resolved");
+                    }
+
+                    return MakeTypeCollection(def.NestedTypes, state);
+                }
+
+                if (name == "GetMethod" && args.Count >= 1)
+                {
+                    if (!TryGetString(args[0], out var methodName, out string? nameReason))
+                    {
+                        return new EvalValue.Unknown($"Type.GetMethod name could not be statically resolved: {nameReason}");
+                    }
+
+                    int flags = DefaultMethodFlags;
+                    bool hasFlags = false;
+                    EvalValue? parameterArrayValue = null;
+                    if (element.Parameters.Count == args.Count)
+                    {
+                        for (int i = 0; i < element.Parameters.Count; i++)
+                        {
+                            string parameterTypeName = element.Parameters[i].ParameterType.FullName;
+                            if (parameterTypeName == "System.Type[]")
+                            {
+                                parameterArrayValue = args[i];
+                            }
+                            else if (parameterTypeName == "System.Reflection.BindingFlags" && TryGetInt(args[i], out int parsedFlags))
+                            {
+                                flags = parsedFlags;
+                                hasFlags = true;
+                            }
+                        }
+                    }
+                    else
+                    {
+                        foreach (var arg in args.Skip(1))
+                        {
+                            if (TryGetInt(arg, out int candidateFlags) && candidateFlags is >= 0 and <= 0x3FF)
+                            {
+                                flags = candidateFlags;
+                                hasFlags = true;
+                                break;
+                            }
+                        }
+                    }
+
+                    List<string>? parameterTypes = null;
+                    if (parameterArrayValue is not null)
+                    {
+                        if (!TryGetTypeArray(state, parameterArrayValue, out var typeArray, out bool isNull, out string? arrayReason))
+                        {
+                            return new EvalValue.Unknown($"Type.GetMethod parameter types could not be statically resolved: {arrayReason}");
+                        }
+
+                        if (!isNull)
+                        {
+                            parameterTypes = typeArray!.Select(t => t.Name).ToList();
+                        }
+                    }
+
+                    var candidates = GetTypeMethods(receiverType!, flags, hasFlags)
+                        .Where(m => m.Name == methodName)
+                        .Where(m => parameterTypes is null ||
+                                    (m.Parameters.Count == parameterTypes.Count &&
+                                     m.Parameters.Select(p => TypeCompat.Normalize(p.ParameterType.FullName))
+                                         .SequenceEqual(parameterTypes.Select(TypeCompat.Normalize), StringComparer.Ordinal)))
+                        .ToList();
+
+                    var resolvedDef = ResolveTypeDefinition(receiverType!);
+                    var receiverEvalType = receiverType!;
+                    if (candidates.Count == 0)
+                    {
+                        return new EvalValue.Null();
+                    }
+
+                    if (candidates.Count > 1)
+                    {
+                        // Reflection returns a MethodInfo at runtime; without argumentTypes/flags proving a
+                        // single overload, emit the bare name so the applier reports the ambiguity.
+                        return new EvalValue.Target(new TargetSpec(receiverEvalType, methodName, "Normal", parameterTypes, DeclaredOnly: hasFlags && (flags & 0x2) != 0));
+                    }
+
+                    var chosen = candidates[0];
+                    var methodRef = ToMethodRef(chosen, genericMap: null);
+                    return methodRef is not null
+                        ? new EvalValue.Target(TargetFromMethodRef(methodRef))
+                        : new EvalValue.Target(new TargetSpec(receiverEvalType, methodName, "Normal", parameterTypes, DeclaredOnly: false));
+                }
+
+                if (name == "GetType" && thisValue is EvalValue.This)
+                {
+                    return new EvalValue.TypeRef(thisValue is EvalValue.This t ? t.Type : receiverType!);
+                }
+            }
+
+            if (declaring == "System.Reflection.Assembly" && name == "GetType" && args.Count >= 1)
+            {
+                if (args[0] is EvalValue.Str typeName)
+                {
+                    var parsed = ParseTypeName(typeName.Value);
+                    string? assemblyName = parsed.Assembly ?? (thisValue as EvalValue.AssemblyRef)?.Name;
+                    return new EvalValue.TypeRef(new EvalTypeRef(parsed.Name, assemblyName));
+                }
+
+                return new EvalValue.Unknown("Assembly.GetType argument is not a constant string");
+            }
+
+            if (declaring == "System.Reflection.Assembly" && name == "GetTypes" && args.Count == 0)
+            {
+                string? assemblyName = (thisValue as EvalValue.AssemblyRef)?.Name;
+                var assembly = GetAssembly(assemblyName);
+                if (assembly is null)
+                {
+                    return new EvalValue.Unknown($"Assembly.GetTypes assembly '{assemblyName ?? "?"}' could not be resolved");
+                }
+
+                return MakeTypeCollection(EnumerateTypes(assembly.MainModule), state);
+            }
+
+            if (declaring == "System.String" && args.Count >= 1)
+            {
+                if (thisValue is EvalValue.Str strValue)
+                {
+                    if (args[0] is EvalValue.Str argStr &&
+                        name is "Contains" or "StartsWith" or "EndsWith" or "Equals")
+                    {
+                        bool result = name switch
+                        {
+                            "Contains" => strValue.Value.Contains(argStr.Value, StringComparison.Ordinal),
+                            "StartsWith" => strValue.Value.StartsWith(argStr.Value, StringComparison.Ordinal),
+                            "EndsWith" => strValue.Value.EndsWith(argStr.Value, StringComparison.Ordinal),
+                            _ => string.Equals(strValue.Value, argStr.Value, StringComparison.Ordinal),
+                        };
+                        return new EvalValue.Int(result ? 1 : 0);
+                    }
+                }
+            }
+
+            if (declaring == "System.Linq.Enumerable" && args.Count >= 1)
+            {
+                if (name is "ToList" or "ToArray" && args.Count == 1 && TryGetCollectionItems(state, args[0], out var allItems))
+                {
+                    var copy = new CollectionCell { ElementType = "System.Object" };
+                    copy.Items.AddRange(allItems!);
+                    int id = _nextCellId++;
+                    state.Cells[id] = copy;
+                    return new EvalValue.Cell(id);
+                }
+
+                if (name is "Where" or "FirstOrDefault" or "First" or "Any" or "Count" && args.Count >= 1 &&
+                    TryGetCollectionItems(state, args[0], out var sourceItems))
+                {
+                    var predicate = args.Count >= 2 ? args[1] : null;
+                    if (name == "Count" && args.Count == 1)
+                    {
+                        return sourceItems is null ? new EvalValue.Unknown("collection contents are not statically known") : new EvalValue.Int(sourceItems.Count);
+                    }
+
+                    if (predicate is null)
+                    {
+                        return new EvalValue.Unknown($"Enumerable.{name} has no predicate");
+                    }
+
+                    var filtered = new List<EvalValue>();
+                    foreach (var item in sourceItems!)
+                    {
+                        if (!TryInvokePredicate(predicate, item, frame.Depth + 1, out bool matched, out string? predicateReason))
+                        {
+                            return new EvalValue.Unknown($"Enumerable.{name} predicate could not be evaluated: {predicateReason}");
+                        }
+
+                        if (matched)
+                        {
+                            filtered.Add(item);
+                        }
+                    }
+
+                    if (name == "Where")
+                    {
+                        var result = new CollectionCell { ElementType = "System.Object" };
+                        result.Items.AddRange(filtered);
+                        int id = _nextCellId++;
+                        state.Cells[id] = result;
+                        return new EvalValue.Cell(id);
+                    }
+
+                    if (name is "Any" or "Count")
+                    {
+                        return new EvalValue.Int(filtered.Count > 0 ? 1 : 0);
+                    }
+
+                    return filtered.Count > 0 ? filtered[0] : new EvalValue.Null();
+                }
+
+                if (name == "Select" && args.Count == 2 && TryGetCollectionItems(state, args[0], out var selectItems))
+                {
+                    var selector = args[1];
+                    var result = new CollectionCell { ElementType = "System.Object" };
+                    foreach (var item in selectItems!)
+                    {
+                        if (!TryInvokeDelegate(selector, [item], frame.Depth + 1, out var mapped, out string? selectorReason) || mapped is null)
+                        {
+                            return new EvalValue.Unknown($"Enumerable.Select lambda could not be evaluated: {selectorReason}");
+                        }
+
+                        result.Items.Add(mapped);
+                    }
+
+                    int id = _nextCellId++;
+                    state.Cells[id] = result;
+                    return new EvalValue.Cell(id);
+                }
+            }
+
+            if (declaring.StartsWith("System.Collections.Generic.List`1", StringComparison.Ordinal) ||
+                declaring.StartsWith("System.Collections.Generic.HashSet`1", StringComparison.Ordinal) ||
+                declaring.StartsWith("System.Collections.Generic.IList`1", StringComparison.Ordinal) ||
+                declaring.StartsWith("System.Collections.Generic.ICollection`1", StringComparison.Ordinal) ||
+                declaring.StartsWith("System.Collections.Generic.IEnumerable`1", StringComparison.Ordinal))
+            {
+                var targetCell = ResolveCellValue(state, frame, thisValue);
+                bool isCollection = targetCell is EvalValue.Cell cellRef &&
+                                    state.Cells.TryGetValue(cellRef.Id, out var cellState) &&
+                                    cellState is CollectionCell;
+                if (name == "GetEnumerator" && args.Count == 0 && isCollection)
+                {
+                    var source = (CollectionCell)state.Cells[((EvalValue.Cell)targetCell!).Id];
+                    int id = _nextCellId++;
+                    state.Cells[id] = new EnumeratorCell { Items = [.. source.Items], Unknown = source.UnknownContents };
+                    return new EvalValue.Cell(id);
+                }
+
+                if (name == "Add" && args.Count == 1 && targetCell is EvalValue.Cell addCell &&
+                    state.Cells.TryGetValue(addCell.Id, out var addState) && addState is CollectionCell addCollection &&
+                    !addCollection.UnknownContents)
+                {
+                    addCollection.Items.Add(args[0]);
+                    return new EvalValue.Unknown("void call");
+                }
+
+                if (name == "AddRange" && args.Count == 1 && targetCell is EvalValue.Cell rangeCell &&
+                    state.Cells.TryGetValue(rangeCell.Id, out var rangeState) && rangeState is CollectionCell rangeCollection &&
+                    TryGetCollectionItems(state, args[0], out var rangeItems))
+                {
+                    rangeCollection.Items.AddRange(rangeItems!);
+                    return new EvalValue.Unknown("void call");
+                }
+
+                if (name is "ToList" or "ToArray" && args.Count == 0 && isCollection)
+                {
+                    var source = (CollectionCell)state.Cells[((EvalValue.Cell)targetCell!).Id];
+                    var copy = new CollectionCell { ElementType = source.ElementType, UnknownContents = source.UnknownContents };
+                    copy.Items.AddRange(source.Items);
+                    int id = _nextCellId++;
+                    state.Cells[id] = copy;
+                    return new EvalValue.Cell(id);
+                }
+
+                if (name == "get_Count" && args.Count == 0 && isCollection)
+                {
+                    var source = (CollectionCell)state.Cells[((EvalValue.Cell)targetCell!).Id];
+                    return source.UnknownContents ? new EvalValue.Unknown("collection contents are not statically known") : new EvalValue.Int(source.Items.Count);
+                }
+
+                if (name is "Contains" or "Remove" && args.Count == 1 && isCollection)
+                {
+                    var source = (CollectionCell)state.Cells[((EvalValue.Cell)targetCell!).Id];
+                    if (source.UnknownContents)
+                    {
+                        return new EvalValue.Unknown($"collection.{name} on unknown contents");
+                    }
+
+                    int found = source.Items.FindIndex(item => ValueOps.Equals(item, args[0]));
+                    if (name == "Contains")
+                    {
+                        return new EvalValue.Int(found >= 0 ? 1 : 0);
+                    }
+
+                    if (found >= 0)
+                    {
+                        source.Items.RemoveAt(found);
+                    }
+
+                    return new EvalValue.Unknown("void call");
+                }
+
+                if (name is "Find" or "FindAll" or "FirstOrDefault" or "First" or "Any" or "Where" &&
+                    args.Count == 1 && isCollection)
+                {
+                    var source = (CollectionCell)state.Cells[((EvalValue.Cell)targetCell!).Id];
+                    if (source.UnknownContents)
+                    {
+                        return new EvalValue.Unknown($"collection.{name} contents are not statically known");
+                    }
+
+                    var filtered = new List<EvalValue>();
+                    foreach (var item in source.Items)
+                    {
+                        if (!TryInvokePredicate(args[0], item, frame.Depth + 1, out bool matched, out string? predicateReason))
+                        {
+                            return new EvalValue.Unknown($"collection.{name} predicate could not be evaluated: {predicateReason}");
+                        }
+
+                        if (matched)
+                        {
+                            filtered.Add(item);
+                        }
+                    }
+
+                    if (name == "Where" || name == "FindAll")
+                    {
+                        var resultCell = new CollectionCell { ElementType = source.ElementType };
+                        resultCell.Items.AddRange(filtered);
+                        int id = _nextCellId++;
+                        state.Cells[id] = resultCell;
+                        return new EvalValue.Cell(id);
+                    }
+
+                    if (name == "Any")
+                    {
+                        return new EvalValue.Int(filtered.Count > 0 ? 1 : 0);
+                    }
+
+                    return filtered.Count > 0 ? filtered[0] : new EvalValue.Null();
+                }
+            }
+
+            if (declaring.StartsWith("System.Collections.Generic.IEnumerator`1", StringComparison.Ordinal))
+            {
+                var resolved = ResolveCellValue(state, frame, thisValue);
+                EvalValue? cellValue = null;
+                CellState? cellState = null;
+                if (resolved is EvalValue.Cell enumeratorRef && state.Cells.TryGetValue(enumeratorRef.Id, out var stateValue))
+                {
+                    cellValue = resolved;
+                    cellState = stateValue;
+                }
+
+                if (cellState is EnumeratorCell enumerator)
+                {
+                    if (name == "MoveNext" && args.Count == 0)
+                    {
+                        if (enumerator.Unknown)
+                        {
+                            return new EvalValue.Unknown("enumerator contents are not statically known");
+                        }
+
+                        enumerator.Index++;
+                        return new EvalValue.Int(enumerator.Index < enumerator.Items.Count ? 1 : 0);
+                    }
+
+                    if (name == "get_Current" && args.Count == 0)
+                    {
+                        if (enumerator.Unknown || enumerator.Index < 0 || enumerator.Index >= enumerator.Items.Count)
+                        {
+                            return new EvalValue.Unknown("enumerator current element is not statically known");
+                        }
+
+                        return enumerator.Items[enumerator.Index];
+                    }
+                }
+            }
+
+            return null!;
+        }
+
+        private static EvalValue ResolveCellValue(EvalState state, Frame frame, EvalValue value) => value switch
+        {
+            EvalValue.LocalAddress localAddress when localAddress.Index >= 0 && localAddress.Index < state.Locals.Length => state.Locals[localAddress.Index],
+            EvalValue.ArgAddress argumentAddress when argumentAddress.Slot >= 0 && argumentAddress.Slot < frame.Args.Length => frame.Args[argumentAddress.Slot],
+            _ => value,
+        };
+
+        private static string SimpleTypeName(string fullName)
+        {
+            int nested = Math.Max(fullName.LastIndexOf('/'), fullName.LastIndexOf('+'));
+            int dot = fullName.LastIndexOf('.');
+            int cut = Math.Max(nested, dot);
+            return cut >= 0 && cut + 1 < fullName.Length ? fullName[(cut + 1)..] : fullName;
+        }
+
         private EvalValue EvaluateNewobj(EvalState state, MethodReference ctor, List<EvalValue> args, Frame frame)
         {
             string declaring = ctor.DeclaringType?.FullName ?? "";
             if (declaring.StartsWith("System.Nullable`1", StringComparison.Ordinal) && args.Count == 1)
             {
                 return args[0];
+            }
+
+            if (ctor.DeclaringType is GenericInstanceType collectionInstance &&
+                (declaring.StartsWith("System.Collections.Generic.List`1", StringComparison.Ordinal) ||
+                 declaring.StartsWith("System.Collections.Generic.HashSet`1", StringComparison.Ordinal)))
+            {
+                string elementType = collectionInstance.GenericArguments.Count == 1
+                    ? collectionInstance.GenericArguments[0].FullName
+                    : "System.Object";
+                var collection = new CollectionCell { ElementType = elementType };
+                if (args.Count == 1)
+                {
+                    if (TryGetCollectionItems(state, args[0], out var sourceItems))
+                    {
+                        collection.Items.AddRange(sourceItems!);
+                    }
+                    else
+                    {
+                        collection.UnknownContents = true;
+                    }
+                }
+
+                int collectionId = _nextCellId++;
+                state.Cells[collectionId] = collection;
+                return new EvalValue.Cell(collectionId);
             }
 
             if (declaring == "HarmonyLib.HarmonyMethod")
@@ -3213,7 +4671,9 @@ public static class HarmonySiteEvaluator
 
             string name = type.FullName;
             if (name is "System.Func`1" or "System.Action" || name.StartsWith("System.Func`", StringComparison.Ordinal) ||
-                name.StartsWith("System.Action`", StringComparison.Ordinal))
+                name.StartsWith("System.Action`", StringComparison.Ordinal) ||
+                name.StartsWith("System.Predicate`", StringComparison.Ordinal) ||
+                name.StartsWith("System.Comparison`", StringComparison.Ordinal))
             {
                 return true;
             }
@@ -3450,6 +4910,12 @@ public static class HarmonySiteEvaluator
                 return new EvalValue.TypeRef(thisValueInfo.Type);
             }
 
+            var modelled = EvaluateTypeLikeMemberAccess(declaring, name, element, args, thisValue, state, frame);
+            if (modelled is not null)
+            {
+                return modelled;
+            }
+
             if (declaring == "System.Reflection.Assembly" && name == "GetType" && args.Count >= 1)
             {
                 if (args[0] is EvalValue.Str typeName)
@@ -3564,6 +5030,9 @@ public static class HarmonySiteEvaluator
                     {
                         return new EvalValue.Int(name == "op_Equality" ? 1 : 0);
                     }
+
+                    string detail = string.Join(", ", args.Select(a => a is EvalValue.Unknown u ? u.Reason : a.GetType().Name));
+                    return new EvalValue.Unknown($"String.{name} operands are not constant strings ({detail})");
                 }
             }
 
@@ -3650,6 +5119,11 @@ public static class HarmonySiteEvaluator
 
             // Simple helper methods in the same module: evaluate the helper body with the bound arguments.
             var helper = TryResolveSameModuleMethod(original);
+            if (helper is not null && TryEvaluateSubclassHelper(helper, args, state, out var subclassResult))
+            {
+                return subclassResult;
+            }
+
             if (helper is not null && frame.Depth < MaxFoldDepth && !helper.IsConstructor)
             {
                 var genericMap = BuildGenericMap(original, helper, frame.GenericMap);
@@ -3666,17 +5140,32 @@ public static class HarmonySiteEvaluator
                 }
 
                 var helperCells = CollectReferencedCells(state, helperArgs);
-                var fold = FoldMethod(helper, helperArgs, genericMap, collectSites: false, depth: frame.Depth + 1, recordedOffsets: null, externalCells: helperCells);
+                bool collectHelperSites = frame.CollectSites && ContainsPatchCall(helper);
+                var fold = FoldMethod(
+                    helper,
+                    helperArgs,
+                    genericMap,
+                    collectSites: collectHelperSites,
+                    depth: frame.Depth + 1,
+                    recordedOffsets: collectHelperSites ? [] : null,
+                    externalCells: helperCells);
                 if (fold.Success && fold.ReturnValue is not null)
                 {
                     var returnValue = fold.ReturnValue;
                     if (returnValue is EvalValue.Cell returnedCell &&
                         fold.ExitState is not null &&
-                        fold.ExitState.Cells.TryGetValue(returnedCell.Id, out var returnedState))
+                        fold.ExitState.Cells.TryGetValue(returnedCell.Id, out _))
                     {
-                        int newId = _nextCellId++;
-                        state.Cells[newId] = returnedState.Clone();
-                        return new EvalValue.Cell(newId);
+                        // Cell ids are engine-global; copy the returned cell and every cell it references
+                        // (for example a string[] created for HarmonyMethod.before/after inside the helper)
+                        // into the caller state so later reads can resolve them.
+                        var referenced = CollectReferencedCells(fold.ExitState, [returnedCell]);
+                        foreach (var cell in referenced)
+                        {
+                            state.Cells[cell.Key] = cell.Value.Clone();
+                        }
+
+                        return returnedCell;
                     }
 
                     return returnValue;
@@ -3732,6 +5221,17 @@ public static class HarmonySiteEvaluator
 
         private EvalValue EvaluateAccessToolsCall(string name, List<EvalValue> args, EvalState state)
         {
+            if (name == "AllTypes" && args.Count == 0)
+            {
+                var types = new List<TypeDefinition>();
+                foreach (var assembly in GetResolvableAssemblies())
+                {
+                    types.AddRange(EnumerateTypes(assembly.MainModule));
+                }
+
+                return MakeTypeCollection(types, state);
+            }
+
             if (name == "TypeByName" && args.Count == 1)
             {
                 if (args[0] is EvalValue.Str typeName)
@@ -4148,6 +5648,13 @@ public static class HarmonySiteEvaluator
                         }
 
                         break;
+                    case CollectionCell collectionCell:
+                        foreach (var item in collectionCell.Items)
+                        {
+                            pending.Push(item);
+                        }
+
+                        break;
                     case HarmonyMethodCell harmonyMethod:
                         pending.Push(harmonyMethod.Spec.PriorityValue);
                         pending.Push(harmonyMethod.Spec.BeforeValue);
@@ -4162,80 +5669,32 @@ public static class HarmonySiteEvaluator
             return result;
         }
 
-        private readonly Dictionary<string, bool> _hasDerivedCache = new(StringComparer.Ordinal);
-
-        private bool IsExactThisType(TypeDefinition type)
+        private bool IsSameOrDerivedFrom(string? typeName, string? baseFullName)
         {
-            if (type.IsSealed)
+            if (string.IsNullOrEmpty(typeName) || string.IsNullOrEmpty(baseFullName))
             {
-                return true;
-            }
-
-            if (IsVisibleOutsideAssembly(type))
-            {
-                // A public non-sealed type could be subclassed in another (not scanned) mod assembly, so
-                // this.GetType() would not be provably the static declaring type.
                 return false;
             }
 
-            return !HasDerivedType(type);
-        }
-
-        private static bool IsVisibleOutsideAssembly(TypeDefinition type)
-        {
-            if (type.IsNested)
+            var current = FindType(typeName);
+            int guard = 0;
+            while (current is not null && guard++ < 64)
             {
-                return type.IsNestedPublic && type.DeclaringType is not null && IsVisibleOutsideAssembly(type.DeclaringType);
-            }
-
-            return type.IsPublic;
-        }
-
-        private bool HasDerivedType(TypeDefinition type)
-        {
-            if (_hasDerivedCache.TryGetValue(type.FullName, out bool cached))
-            {
-                return cached;
-            }
-
-            bool result = false;
-            foreach (var candidate in _typesByName.Values)
-            {
-                if (ReferenceEquals(candidate, type) || candidate.BaseType is null)
+                if (string.Equals(current.FullName.Replace('+', '/'), baseFullName.Replace('+', '/'), StringComparison.Ordinal))
                 {
-                    continue;
+                    return true;
                 }
 
-                TypeDefinition? current = candidate;
-                int guard = 0;
-                while (current?.BaseType is not null && guard++ < 64)
-                {
-                    var baseReference = current.BaseType;
-                    TypeDefinition? baseType = baseReference is TypeDefinition definition
-                        ? definition
-                        : FindType(baseReference.FullName);
-                    if (baseType is null)
-                    {
-                        break;
-                    }
-
-                    if (ReferenceEquals(baseType, type) || string.Equals(baseType.FullName, type.FullName, StringComparison.Ordinal))
-                    {
-                        result = true;
-                        break;
-                    }
-
-                    current = baseType;
-                }
-
-                if (result)
+                var baseReference = current.BaseType;
+                if (baseReference is null)
                 {
                     break;
                 }
+
+                current = baseReference is TypeDefinition definition ? definition : FindType(baseReference.FullName);
             }
 
-            _hasDerivedCache[type.FullName] = result;
-            return result;
+            return false;
         }
 
         private TypeDefinition? FindType(string name)
@@ -4258,6 +5717,724 @@ public static class HarmonySiteEvaluator
                 {
                     return candidate.Value;
                 }
+            }
+
+            return null;
+        }
+
+        private readonly Dictionary<MethodDefinition, bool> _containsPatchCallCache = [];
+
+        private bool ContainsPatchCall(MethodDefinition method)
+        {
+            if (_containsPatchCallCache.TryGetValue(method, out bool cached))
+            {
+                return cached;
+            }
+
+            // Guard against recursive helper cycles while computing the transitive answer.
+            _containsPatchCallCache[method] = false;
+            bool result = false;
+            if (method.HasBody)
+            {
+                foreach (var ins in method.Body.Instructions)
+                {
+                    if (ins.OpCode.Code is not (Code.Call or Code.Callvirt) ||
+                        ins.Operand is not MethodReference called)
+                    {
+                        continue;
+                    }
+
+                    var element = called is GenericInstanceMethod gim ? gim.ElementMethod : called;
+                    if (IsPatchApiCall(element, out _))
+                    {
+                        result = true;
+                        break;
+                    }
+
+                    var nested = TryResolveSameModuleMethod(called);
+                    if (nested is not null && !ReferenceEquals(nested, method) && ContainsPatchCall(nested))
+                    {
+                        result = true;
+                        break;
+                    }
+                }
+            }
+
+            _containsPatchCallCache[method] = result;
+            return result;
+        }
+
+        /// <summary>
+        /// Recognizes helpers of the shape <c>static IEnumerable&lt;Type&gt;/Type[] GetAllSubclassTypes(Type)</c>
+        /// that enumerate loaded assemblies and filter with <c>IsSubclassOf</c>/<c>IsAssignableFrom</c>.
+        /// </summary>
+        private bool TryEvaluateSubclassHelper(MethodDefinition helper, List<EvalValue> args, EvalState state, out EvalValue result)
+        {
+            result = null!;
+            if (!helper.IsStatic || helper.HasThis || helper.Parameters.Count != 1 || args.Count != 1)
+            {
+                return false;
+            }
+
+            string returnTypeName = helper.ReturnType.FullName;
+            bool returnsTypes = returnTypeName.Contains("System.Type", StringComparison.Ordinal) ||
+                                returnTypeName.Contains("IEnumerable", StringComparison.Ordinal);
+            if (!returnsTypes || !helper.HasBody)
+            {
+                return false;
+            }
+
+            if (!TryGetTypeValue(state, args[0], out var baseType, out _))
+            {
+                return false;
+            }
+
+            bool filtersSubclasses = false;
+            foreach (var ins in helper.Body.Instructions)
+            {
+                if (ins.OpCode.Code is Code.Call or Code.Callvirt &&
+                    ins.Operand is MethodReference called &&
+                    called.DeclaringType?.FullName == "System.Type" &&
+                    called.Name is "IsSubclassOf" or "IsAssignableFrom")
+                {
+                    filtersSubclasses = true;
+                    break;
+                }
+            }
+
+            if (!filtersSubclasses)
+            {
+                return false;
+            }
+
+            var candidates = new List<TypeDefinition>();
+            foreach (var assembly in GetResolvableAssemblies())
+            {
+                foreach (var type in EnumerateTypes(assembly.MainModule))
+                {
+                    if (type.FullName == "<Module>" ||
+                        string.Equals(type.FullName, baseType!.Name, StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
+
+                    var candidateRef = new EvalTypeRef(type.FullName, GetAssemblyName(type));
+                    if (IsAssignableType(baseType!, candidateRef))
+                    {
+                        candidates.Add(type);
+                    }
+                }
+            }
+
+            result = MakeTypeCollection(candidates, state);
+            return true;
+        }
+
+        private readonly Dictionary<MethodDefinition, Dictionary<int, List<TargetSpec>>> _loopTargetCache = [];
+
+        /// <summary>
+        /// Resolves Harmony.Patch targets computed inside <c>foreach (Type t in AccessTools.AllTypes()/mod.GetAllSubclassTypes(...))</c>
+        /// loops by structural IL analysis: filter base type from <c>IsAssignableFrom</c>/<c>IsSubclassOf</c>,
+        /// method name/parameter types from <c>AccessTools.Method(t, "name", ...)</c>, candidate types from the
+        /// referenced target assemblies.
+        /// </summary>
+        private bool TryGetLoopTargets(MethodDefinition method, int patchOffset, out List<TargetSpec> targets)
+        {
+            if (!_loopTargetCache.TryGetValue(method, out var byOffset))
+            {
+                byOffset = AnalyzeLoopTargets(method);
+                _loopTargetCache[method] = byOffset;
+            }
+
+            return byOffset.TryGetValue(patchOffset, out targets!);
+        }
+
+        private Dictionary<int, List<TargetSpec>> AnalyzeLoopTargets(MethodDefinition method)
+        {
+            var result = new Dictionary<int, List<TargetSpec>>();
+            if (!method.HasBody)
+            {
+                return result;
+            }
+
+            var instructions = method.Body.Instructions;
+            var filters = new List<(EvalTypeRef Type, bool IncludeBase)>();
+            bool sawAllTypes = false;
+            for (int i = 0; i < instructions.Count; i++)
+            {
+                var ins = instructions[i];
+                if (ins.OpCode.Code is not (Code.Call or Code.Callvirt) || ins.Operand is not MethodReference called)
+                {
+                    continue;
+                }
+
+                string declaring = called.DeclaringType?.FullName ?? "";
+                if ((declaring == "HarmonyLib.AccessTools" && called.Name == "AllTypes") ||
+                    (declaring == "System.Type" && called.Name == "GetTypes" && called.Parameters.Count == 0))
+                {
+                    sawAllTypes = true;
+                }
+
+                if (declaring == "System.Type" && called.Name is "IsAssignableFrom" or "IsSubclassOf" &&
+                    TryExtractTypeTokenBefore(instructions, i, out var filterType) && filterType is not null)
+                {
+                    filters.Add((new EvalTypeRef(filterType.FullName, GetAssemblyName(filterType)), called.Name == "IsAssignableFrom"));
+                }
+            }
+
+            // Mod helper like Utility.GetAllSubclassTypes(typeof(Furniture)): a static Type-collection
+            // helper whose body filters with IsSubclassOf/IsAssignableFrom.
+            for (int i = 0; i < instructions.Count; i++)
+            {
+                var ins = instructions[i];
+                if (ins.OpCode.Code is not (Code.Call or Code.Callvirt) || ins.Operand is not MethodReference called)
+                {
+                    continue;
+                }
+
+                var helper = TryResolveSameModuleMethod(called);
+                if (helper is null || !helper.IsStatic || helper.Parameters.Count != 1 || !IsTypeCollectionReturn(helper.ReturnType))
+                {
+                    continue;
+                }
+
+                bool filtersInside = helper.DeclaringType.Methods.Any(candidate =>
+                    candidate.HasBody && candidate.Body.Instructions.Any(bodyIns =>
+                        bodyIns.OpCode.Code is Code.Call or Code.Callvirt &&
+                        bodyIns.Operand is MethodReference bodyCalled &&
+                        bodyCalled.DeclaringType?.FullName == "System.Type" &&
+                        bodyCalled.Name is "IsSubclassOf" or "IsAssignableFrom"));
+                if (!filtersInside && !helper.Name.Contains("Subclass", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                if (!TryExtractTypeTokenBefore(instructions, i, out var helperBase) || helperBase is null)
+                {
+                    continue;
+                }
+
+                filters.Add((new EvalTypeRef(helperBase.FullName, GetAssemblyName(helperBase)), IncludeBase: false));
+            }
+
+            if (filters.Count == 0 && !sawAllTypes)
+            {
+                return result;
+            }
+
+            for (int i = 0; i < instructions.Count; i++)
+            {
+                var ins = instructions[i];
+                if (ins.OpCode.Code is not (Code.Call or Code.Callvirt) || ins.Operand is not MethodReference called)
+                {
+                    continue;
+                }
+
+                if (called.DeclaringType?.FullName != "HarmonyLib.AccessTools" ||
+                    called.Name is not ("Method" or "DeclaredMethod") ||
+                    called.Parameters.Count < 3)
+                {
+                    continue;
+                }
+
+                if (!TryExtractDynamicAccessToolsCall(instructions, i, out string methodName, out var parameterTypes, out bool declaredOnly))
+                {
+                    continue;
+                }
+
+                int patchIndex = -1;
+                for (int j = i + 1; j < instructions.Count; j++)
+                {
+                    if (instructions[j].OpCode.Code is Code.Call or Code.Callvirt &&
+                        instructions[j].Operand is MethodReference patchCalled &&
+                        IsPatchApiCall(patchCalled, out _))
+                    {
+                        patchIndex = j;
+                        break;
+                    }
+                }
+
+                if (patchIndex < 0)
+                {
+                    continue;
+                }
+
+                var targets = ResolveLoopTargets(filters, sawAllTypes, methodName, parameterTypes, declaredOnly);
+                if (targets.Count > 0)
+                {
+                    result[instructions[patchIndex].Offset] = targets;
+                }
+            }
+
+            return result;
+        }
+
+        private readonly Dictionary<MethodDefinition, Dictionary<int, List<(TargetSpec Target, List<(string Kind, HarmonyMethodSpec Spec)> Slots)>>> _tupleLoopCache = [];
+
+        /// <summary>
+        /// Recognizes loops over a literal list of <c>(string methodName, Type targetType, Type patchType)</c>
+        /// tuples that resolve targets with <c>GetMethods(...).Find(m =&gt; m.Name == tuple.Item1)</c> and patch
+        /// Prefix/Postfix methods at runtime (the BetterJunimos registration shape).
+        /// </summary>
+        private bool TryGetTupleLoopResolutions(
+            MethodDefinition method,
+            int patchOffset,
+            out List<(TargetSpec Target, List<(string Kind, HarmonyMethodSpec Spec)> Slots)> resolutions)
+        {
+            if (!_tupleLoopCache.TryGetValue(method, out var byOffset))
+            {
+                byOffset = AnalyzeTupleLoopResolutions(method);
+                _tupleLoopCache[method] = byOffset;
+            }
+
+            return byOffset.TryGetValue(patchOffset, out resolutions!);
+        }
+
+        private Dictionary<int, List<(TargetSpec Target, List<(string Kind, HarmonyMethodSpec Spec)> Slots)>> AnalyzeTupleLoopResolutions(MethodDefinition method)
+        {
+            var result = new Dictionary<int, List<(TargetSpec Target, List<(string Kind, HarmonyMethodSpec Spec)> Slots)>>();
+            if (!method.HasBody)
+            {
+                return result;
+            }
+
+            var instructions = method.Body.Instructions;
+            var localTypes = new Dictionary<int, TypeReference>();
+            for (int i = 0; i < instructions.Count; i++)
+            {
+                if (instructions[i].OpCode.Code is Code.Call or Code.Callvirt &&
+                    instructions[i].Operand is MethodReference called &&
+                    called.DeclaringType?.FullName == "System.Type" && called.Name == "GetTypeFromHandle" &&
+                    i > 0 && instructions[i - 1].OpCode.Code == Code.Ldtoken &&
+                    instructions[i - 1].Operand is TypeReference tokenType &&
+                    i + 1 < instructions.Count && TryGetStlocIndex(instructions[i + 1], out int localIndex))
+                {
+                    localTypes[localIndex] = tokenType;
+                }
+            }
+
+            var tuples = new List<(string MethodName, TypeReference TargetType, TypeReference PatchType)>();
+            for (int i = 0; i < instructions.Count; i++)
+            {
+                if (instructions[i].OpCode.Code is not (Code.Call or Code.Callvirt) ||
+                    instructions[i].Operand is not MethodReference called)
+                {
+                    continue;
+                }
+
+                var element = called is GenericInstanceMethod generic ? generic.ElementMethod : called;
+                if (element.Parameters.Count != 4 ||
+                    !element.Parameters[0].ParameterType.FullName.StartsWith("System.Collections.Generic.IList`1", StringComparison.Ordinal) ||
+                    !element.Parameters[0].ParameterType.FullName.Contains("System.Tuple`3", StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                int ldstrIndex = -1;
+                for (int j = i - 1; j >= Math.Max(0, i - 30); j--)
+                {
+                    if (instructions[j].OpCode.Code == Code.Ldstr && instructions[j].Operand is string)
+                    {
+                        ldstrIndex = j;
+                        break;
+                    }
+                }
+
+                if (ldstrIndex < 0 || instructions[ldstrIndex].Operand is not string methodName)
+                {
+                    continue;
+                }
+
+                var producers = new List<TypeReference>();
+                for (int j = ldstrIndex + 1; j < i; j++)
+                {
+                    var ins = instructions[j];
+                    if (ins.OpCode.Code == Code.Ldtoken && ins.Operand is TypeReference directType &&
+                        j + 1 < i && instructions[j + 1].OpCode.Code is Code.Call or Code.Callvirt &&
+                        instructions[j + 1].Operand is MethodReference handle &&
+                        handle.DeclaringType?.FullName == "System.Type" && handle.Name == "GetTypeFromHandle")
+                    {
+                        producers.Add(directType);
+                        continue;
+                    }
+
+                    if (TryGetLdlocIndex(ins, out int localIndex) && localTypes.TryGetValue(localIndex, out var localType))
+                    {
+                        producers.Add(localType);
+                    }
+                }
+
+                if (producers.Count >= 2)
+                {
+                    tuples.Add((methodName, producers[0], producers[1]));
+                }
+            }
+
+            if (tuples.Count == 0)
+            {
+                return result;
+            }
+
+            var resolutions = new List<(TargetSpec Target, List<(string Kind, HarmonyMethodSpec Spec)> Slots)>();
+            foreach (var (methodName, targetTypeRef, patchTypeRef) in tuples)
+            {
+                var targetTypeDef = ResolveTypeDefinition(new EvalTypeRef(targetTypeRef.FullName, GetAssemblyName(targetTypeRef)));
+                if (targetTypeDef is null)
+                {
+                    continue;
+                }
+
+                var targetTypeEval = new EvalTypeRef(targetTypeDef.FullName, GetAssemblyName(targetTypeDef));
+                var candidates = GetTypeMethods(targetTypeEval, 0x14 /* Instance | Public */, hasFlags: true)
+                    .Where(m => !m.IsConstructor && m.Name == methodName)
+                    .ToList();
+                if (candidates.Count == 0)
+                {
+                    continue;
+                }
+
+                var chosen = candidates[0];
+                var targetSpec = new TargetSpec(
+                    new EvalTypeRef(chosen.DeclaringType.FullName, GetAssemblyName(chosen.DeclaringType)),
+                    chosen.Name,
+                    "Normal",
+                    chosen.Parameters.Select(p => TypeCompat.Normalize(p.ParameterType.FullName)).ToList(),
+                    DeclaredOnly: false);
+
+                var patchTypeDef = FindTypeInModule(_module, patchTypeRef.FullName);
+                if (patchTypeDef is null)
+                {
+                    continue;
+                }
+
+                var slots = new List<(string Kind, HarmonyMethodSpec Spec)>();
+                foreach (string kindName in new[] { "Prefix", "Postfix" })
+                {
+                    var patchMethod = patchTypeDef.Methods.FirstOrDefault(m => m.IsStatic && !m.IsConstructor && m.Name == kindName);
+                    if (patchMethod is null)
+                    {
+                        continue;
+                    }
+
+                    slots.Add((kindName.ToLowerInvariant(), new HarmonyMethodSpec
+                    {
+                        PatchTypeName = patchTypeDef.FullName,
+                        PatchTypeAssembly = _assemblyName,
+                        PatchMethodName = patchMethod.Name,
+                    }));
+                }
+
+                if (slots.Count > 0)
+                {
+                    resolutions.Add((targetSpec, slots));
+                }
+            }
+
+            if (resolutions.Count == 0)
+            {
+                return result;
+            }
+
+            foreach (var ins in instructions)
+            {
+                if (ins.OpCode.Code is Code.Call or Code.Callvirt &&
+                    ins.Operand is MethodReference called &&
+                    IsPatchApiCall(called, out _))
+                {
+                    result[ins.Offset] = resolutions;
+                }
+            }
+
+            return result;
+        }
+
+        private static bool TryGetStlocIndex(Instruction instruction, out int index)
+        {
+            switch (instruction.OpCode.Code)
+            {
+                case Code.Stloc_0: index = 0; return true;
+                case Code.Stloc_1: index = 1; return true;
+                case Code.Stloc_2: index = 2; return true;
+                case Code.Stloc_3: index = 3; return true;
+                case Code.Stloc_S:
+                case Code.Stloc:
+                    index = instruction.Operand is VariableDefinition variable ? variable.Index : -1;
+                    return index >= 0;
+                default:
+                    index = -1;
+                    return false;
+            }
+        }
+
+        private static bool TryGetLdlocIndex(Instruction instruction, out int index)
+        {
+            switch (instruction.OpCode.Code)
+            {
+                case Code.Ldloc_0: index = 0; return true;
+                case Code.Ldloc_1: index = 1; return true;
+                case Code.Ldloc_2: index = 2; return true;
+                case Code.Ldloc_3: index = 3; return true;
+                case Code.Ldloc_S:
+                case Code.Ldloc:
+                    index = instruction.Operand is VariableDefinition variable ? variable.Index : -1;
+                    return index >= 0;
+                default:
+                    index = -1;
+                    return false;
+            }
+        }
+
+        private static bool IsTypeCollectionReturn(TypeReference returnType)
+        {
+            if (returnType is ArrayType array)
+            {
+                return array.ElementType.FullName == "System.Type";
+            }
+
+            if (returnType is GenericInstanceType generic &&
+                generic.ElementType.FullName is "System.Collections.Generic.IEnumerable`1" or
+                    "System.Collections.Generic.List`1" or
+                    "System.Collections.Generic.IList`1" or
+                    "System.Collections.Generic.ICollection`1" or
+                    "System.Collections.Generic.IReadOnlyList`1" or
+                    "System.Collections.Generic.IReadOnlyCollection`1")
+            {
+                return generic.GenericArguments.Count == 1 && generic.GenericArguments[0].FullName == "System.Type";
+            }
+
+            return false;
+        }
+
+        private bool TryExtractTypeTokenBefore(IList<Instruction> instructions, int callIndex, out TypeReference? type)
+        {
+            type = null;
+            int lower = Math.Max(0, callIndex - 8);
+            for (int i = callIndex - 1; i >= lower; i--)
+            {
+                var ins = instructions[i];
+                if (ins.OpCode.Code is Code.Call or Code.Callvirt &&
+                    ins.Operand is MethodReference called &&
+                    called.DeclaringType?.FullName == "System.Type" && called.Name == "GetTypeFromHandle" &&
+                    i - 1 >= 0 && instructions[i - 1].OpCode.Code == Code.Ldtoken &&
+                    instructions[i - 1].Operand is TypeReference tokenType)
+                {
+                    type = tokenType;
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private static bool TryExtractDynamicAccessToolsCall(
+            IList<Instruction> instructions,
+            int callIndex,
+            out string methodName,
+            out List<string>? parameterTypes,
+            out bool declaredOnly)
+        {
+            methodName = "";
+            parameterTypes = null;
+            declaredOnly = false;
+            var call = instructions[callIndex];
+            if (call.Operand is MethodReference called)
+            {
+                declaredOnly = called.Name.StartsWith("Declared", StringComparison.Ordinal);
+            }
+
+            int ldstrIndex = -1;
+            int lower = Math.Max(0, callIndex - 60);
+            for (int i = callIndex - 1; i >= lower; i--)
+            {
+                if (instructions[i].OpCode.Code == Code.Ldstr && instructions[i].Operand is string text)
+                {
+                    ldstrIndex = i;
+                    methodName = text;
+                    break;
+                }
+            }
+
+            if (ldstrIndex < 0 || string.IsNullOrEmpty(methodName))
+            {
+                return false;
+            }
+
+            // The first argument (a Type) must be a loop variable loaded with ldloc/ldarg, not typeof(...).
+            if (ldstrIndex == 0)
+            {
+                return false;
+            }
+
+            var typeLoader = instructions[ldstrIndex - 1].OpCode.Code;
+            bool dynamicType = typeLoader is Code.Ldloc or Code.Ldloc_S or Code.Ldloc_0 or Code.Ldloc_1 or Code.Ldloc_2 or Code.Ldloc_3
+                or Code.Ldarg or Code.Ldarg_S or Code.Ldarg_0 or Code.Ldarg_1 or Code.Ldarg_2 or Code.Ldarg_3;
+            if (!dynamicType)
+            {
+                return false;
+            }
+
+            // AccessTools.Method(type, name, Type[] parameters, Type[] generics): collect any typeof(...)
+            // token passed as a parameter type array element between the name literal and the call.
+            var paramTypes = new List<string>();
+            for (int i = ldstrIndex + 1; i < callIndex; i++)
+            {
+                if (instructions[i].OpCode.Code == Code.Ldtoken && instructions[i].Operand is TypeReference paramType &&
+                    i + 1 < callIndex && instructions[i + 1].OpCode.Code is Code.Call or Code.Callvirt &&
+                    instructions[i + 1].Operand is MethodReference handleCall &&
+                    handleCall.DeclaringType?.FullName == "System.Type" && handleCall.Name == "GetTypeFromHandle")
+                {
+                    paramTypes.Add(paramType.FullName);
+                }
+            }
+
+            parameterTypes = paramTypes;
+            return true;
+        }
+
+        private List<TargetSpec> ResolveLoopTargets(
+            List<(EvalTypeRef Type, bool IncludeBase)> filters,
+            bool sawAllTypes,
+            string methodName,
+            List<string>? parameterTypes,
+            bool declaredOnly)
+        {
+            var candidateTypes = new List<TypeDefinition>();
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            if (filters.Count > 0)
+            {
+                foreach (var filter in filters)
+                {
+                    foreach (var assembly in GetResolvableAssemblies())
+                    {
+                        foreach (var type in EnumerateTypes(assembly.MainModule))
+                        {
+                            if (type.FullName == "<Module>")
+                            {
+                                continue;
+                            }
+
+                            string fullName = type.FullName.Replace('+', '/');
+                            var candidateRef = new EvalTypeRef(type.FullName, GetAssemblyName(type));
+                            bool same = string.Equals(fullName, filter.Type.Name.Replace('+', '/'), StringComparison.Ordinal);
+                            if (same ? !filter.IncludeBase : !IsAssignableType(filter.Type, candidateRef))
+                            {
+                                continue;
+                            }
+
+                            if (seen.Add(fullName))
+                            {
+                                candidateTypes.Add(type);
+                            }
+                        }
+                    }
+                }
+            }
+            else if (sawAllTypes)
+            {
+                foreach (var assembly in GetResolvableAssemblies())
+                {
+                    foreach (var type in EnumerateTypes(assembly.MainModule))
+                    {
+                        if (type.FullName != "<Module>" && seen.Add(type.FullName.Replace('+', '/')))
+                        {
+                            candidateTypes.Add(type);
+                        }
+                    }
+                }
+            }
+
+            var declaringTypes = new List<TypeDefinition>();
+            var seenDeclaring = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var candidate in candidateTypes)
+            {
+                var found = FindLoopMethod(candidate, methodName, parameterTypes, declaredOnly);
+                if (found is not null && seenDeclaring.Add(found.DeclaringType.FullName))
+                {
+                    declaringTypes.Add(found.DeclaringType);
+                }
+            }
+
+            var result = new List<TargetSpec>();
+            foreach (var declaring in declaringTypes)
+            {
+                result.Add(new TargetSpec(
+                    new EvalTypeRef(declaring.FullName, GetAssemblyName(declaring)),
+                    methodName,
+                    "Normal",
+                    parameterTypes is { Count: > 0 } ? parameterTypes : null,
+                    declaredOnly));
+            }
+
+            return result;
+        }
+
+        private MethodDefinition? FindLoopMethod(TypeDefinition type, string methodName, List<string>? parameterTypes, bool declaredOnly)
+        {
+            TypeDefinition? current = type;
+            int guard = 0;
+            while (current is not null && guard++ < 64)
+            {
+                var matches = new List<MethodDefinition>();
+                foreach (var candidate in current.Methods)
+                {
+                    if (candidate.IsConstructor || candidate.Name != methodName)
+                    {
+                        continue;
+                    }
+
+                    if (parameterTypes is not null && parameterTypes.Count > 0)
+                    {
+                        if (candidate.Parameters.Count != parameterTypes.Count)
+                        {
+                            continue;
+                        }
+
+                        bool match = true;
+                        for (int i = 0; i < parameterTypes.Count; i++)
+                        {
+                            if (!string.Equals(
+                                    TypeCompat.Normalize(candidate.Parameters[i].ParameterType.FullName),
+                                    TypeCompat.Normalize(parameterTypes[i]),
+                                    StringComparison.Ordinal))
+                            {
+                                match = false;
+                                break;
+                            }
+                        }
+
+                        if (!match)
+                        {
+                            continue;
+                        }
+                    }
+
+                    matches.Add(candidate);
+                }
+
+                if (matches.Count == 1)
+                {
+                    return matches[0];
+                }
+
+                if (matches.Count > 1)
+                {
+                    return null; // overloaded: AccessTools.Method with null argumentTypes would be ambiguous
+                }
+
+                if (declaredOnly)
+                {
+                    break;
+                }
+
+                var baseReference = current.BaseType;
+                if (baseReference is null)
+                {
+                    break;
+                }
+
+                current = baseReference is TypeDefinition definition
+                    ? definition
+                    : ResolveTypeDefinition(new EvalTypeRef(baseReference.FullName, GetAssemblyName(baseReference)));
             }
 
             return null;

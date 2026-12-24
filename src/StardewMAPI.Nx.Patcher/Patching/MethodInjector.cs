@@ -609,6 +609,9 @@ internal static class MethodInjector
 
         public VariableDefinition? ResultLocal { get; set; }
 
+        /// <summary>Temporary locals for patch parameters whose `ref __result` element type is a base type of the target return type.</summary>
+        public Dictionary<string, VariableDefinition> ResultTempLocals { get; } = new(StringComparer.Ordinal);
+
         public Dictionary<string, VariableDefinition> StateLocals { get; } = new(StringComparer.Ordinal);
 
         public VariableDefinition? ArgsLocal { get; set; }
@@ -639,6 +642,28 @@ internal static class MethodInjector
         {
             context.ResultLocal = new VariableDefinition(targetModule.ImportReference(method.ReturnType));
             body.Variables.Add(context.ResultLocal);
+        }
+
+        foreach (var plan in allPlans)
+        {
+            foreach (var binding in plan.Bindings)
+            {
+                if (binding.Kind != InjectionParameterKind.Result ||
+                    binding.PatchParameter.ParameterType is not ByReferenceType byRef ||
+                    TypeCompat.IsSameType(byRef.ElementType, method.ReturnType) ||
+                    TypeCompat.IsValueType(byRef.ElementType))
+                {
+                    continue;
+                }
+
+                string key = TypeCompat.Normalize(byRef.ElementType.FullName);
+                if (!context.ResultTempLocals.ContainsKey(key))
+                {
+                    var local = new VariableDefinition(targetModule.ImportReference(byRef.ElementType));
+                    body.Variables.Add(local);
+                    context.ResultTempLocals[key] = local;
+                }
+            }
         }
 
         foreach (var plan in allPlans)
@@ -1509,6 +1534,28 @@ internal static class MethodInjector
         MethodReference patchReference = PatchForwarders.GetCallTarget(context.Module, plan.Resolved.ScannedPatch);
         block.Add(Instruction.Create(OpCodes.Call, patchReference));
 
+        // Write back `ref Base __result` parameters through a temporary local of the base/interface type.
+        foreach (ParameterBinding binding in plan.Bindings)
+        {
+            if (binding.Kind != InjectionParameterKind.Result ||
+                binding.PatchParameter.ParameterType is not ByReferenceType byRef ||
+                TypeCompat.IsSameType(byRef.ElementType, context.Method.ReturnType) ||
+                context.ResultLocal is null)
+            {
+                continue;
+            }
+
+            string key = TypeCompat.Normalize(byRef.ElementType.FullName);
+            if (!context.ResultTempLocals.TryGetValue(key, out var temp))
+            {
+                continue;
+            }
+
+            block.Add(Instruction.Create(OpCodes.Ldloc, temp));
+            block.Add(Instruction.Create(OpCodes.Castclass, context.Module.ImportReference(context.Method.ReturnType)));
+            block.Add(Instruction.Create(OpCodes.Stloc, context.ResultLocal));
+        }
+
         if (plan.UsesArgs)
         {
             EmitRestoreArgs(block, context);
@@ -1552,6 +1599,22 @@ internal static class MethodInjector
                 if (context.ResultLocal is null)
                 {
                     throw new InvalidOperationException("Result local was not allocated for __result injection.");
+                }
+
+                if (binding.PatchParameter.ParameterType is ByReferenceType resultByRef &&
+                    !TypeCompat.IsSameType(resultByRef.ElementType, targetMethod.ReturnType))
+                {
+                    string resultKey = TypeCompat.Normalize(resultByRef.ElementType.FullName);
+                    if (!context.ResultTempLocals.TryGetValue(resultKey, out var resultTemp))
+                    {
+                        throw new InvalidOperationException("Result temporary local was not allocated for widened __result injection.");
+                    }
+
+                    block.Add(Instruction.Create(OpCodes.Ldloc, context.ResultLocal));
+                    block.Add(Instruction.Create(OpCodes.Castclass, targetModule.ImportReference(resultByRef.ElementType)));
+                    block.Add(Instruction.Create(OpCodes.Stloc, resultTemp));
+                    block.Add(Instruction.Create(OpCodes.Ldloca, resultTemp));
+                    break;
                 }
 
                 block.Add(binding.PatchParameter.ParameterType is ByReferenceType
@@ -1629,6 +1692,13 @@ internal static class MethodInjector
                 {
                     // ref/out patch parameter bound to a by-value target argument: pass the address of the argument slot.
                     block.Add(Instruction.Create(OpCodes.Ldarga, targetParameter));
+                }
+                else if (binding.PatchParameter.ParameterType is not ByReferenceType &&
+                         targetParameter.ParameterType is ByReferenceType targetByRefArgument)
+                {
+                    // By-value patch parameter bound to a ref/out target parameter: load the dereferenced value.
+                    block.Add(Instruction.Create(OpCodes.Ldarg, targetParameter));
+                    block.Add(Instruction.Create(OpCodes.Ldobj, targetModule.ImportReference(targetByRefArgument.ElementType)));
                 }
                 else
                 {

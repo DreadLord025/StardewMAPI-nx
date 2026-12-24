@@ -126,8 +126,20 @@ internal static class TypeCompat
     {
         if (targetParameterType is ByReferenceType targetByRef)
         {
-            return patchParameterType is ByReferenceType patchByRef &&
-                   IsSameType(targetByRef.ElementType, patchByRef.ElementType);
+            if (patchParameterType is ByReferenceType patchByRef)
+            {
+                return IsSameType(targetByRef.ElementType, patchByRef.ElementType);
+            }
+
+            if (patchParameterType is PointerType or FunctionPointerType)
+            {
+                return false;
+            }
+
+            // Harmony also binds a by-value patch parameter to a ref/out target parameter by reading the
+            // value from the argument slot (for a postfix that is the value produced by the original method).
+            return IsSameType(targetByRef.ElementType, patchParameterType) ||
+                   (!IsValueType(targetByRef.ElementType) && IsAssignable(targetByRef.ElementType, patchParameterType));
         }
 
         if (targetParameterType is PointerType or FunctionPointerType or GenericParameter)
@@ -153,7 +165,14 @@ internal static class TypeCompat
     {
         if (patchParameterType is ByReferenceType byReference)
         {
-            return IsSameType(byReference.ElementType, targetReturnType);
+            if (IsSameType(byReference.ElementType, targetReturnType))
+            {
+                return true;
+            }
+
+            // Harmony accepts `ref Base __result` for a reference-returning target (for example
+            // `ref Item __result` on Ring::Combine or `ref object __result` on a ColoredObject return).
+            return !IsValueType(targetReturnType) && IsAssignable(targetReturnType, byReference.ElementType);
         }
 
         if (patchParameterType is PointerType or FunctionPointerType)
