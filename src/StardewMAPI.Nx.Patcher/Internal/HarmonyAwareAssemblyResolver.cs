@@ -12,18 +12,33 @@ namespace StardewMAPI.Nx.Patcher;
 internal sealed class HarmonyAwareAssemblyResolver : DefaultAssemblyResolver
 {
     private readonly object _gate = new();
+    private readonly Dictionary<string, AssemblyDefinition> _resolvedCache = new(StringComparer.Ordinal);
     private AssemblyDefinition? _harmonyStub;
 
     public override AssemblyDefinition Resolve(AssemblyNameReference name, ReaderParameters parameters)
     {
         // Read resolved dependencies in memory: Cecil's default file-backed reader keeps the dependency
         // DLL open until the resolver is disposed, which locks mod DLLs (e.g. SpaceCore.dll) on Windows
-        // and prevents writing patch forwarders / replacing them.
+        // and prevents writing patch forwarders / replacing them. Cache the resolved assemblies as well;
+        // MetadataResolver calls Resolve for every TypeReference.Resolve() and without a cache each call
+        // re-reads the whole dependency from disk (scanning BetterCrafting took >30 minutes).
+        lock (_gate)
+        {
+            if (_resolvedCache.TryGetValue(name.FullName, out AssemblyDefinition? cached))
+                return cached;
+        }
+
         parameters ??= new ReaderParameters();
         parameters.InMemory = true;
         try
         {
-            return base.Resolve(name, parameters);
+            AssemblyDefinition resolved = base.Resolve(name, parameters);
+            lock (_gate)
+            {
+                _resolvedCache[name.FullName] = resolved;
+            }
+
+            return resolved;
         }
         catch (AssemblyResolutionException) when (IsHarmonyAssembly(name))
         {
@@ -33,9 +48,21 @@ internal sealed class HarmonyAwareAssemblyResolver : DefaultAssemblyResolver
 
     public override AssemblyDefinition Resolve(AssemblyNameReference name)
     {
+        lock (_gate)
+        {
+            if (_resolvedCache.TryGetValue(name.FullName, out AssemblyDefinition? cached))
+                return cached;
+        }
+
         try
         {
-            return base.Resolve(name, new ReaderParameters { InMemory = true, AssemblyResolver = this });
+            AssemblyDefinition resolved = base.Resolve(name, new ReaderParameters { InMemory = true, AssemblyResolver = this });
+            lock (_gate)
+            {
+                _resolvedCache[name.FullName] = resolved;
+            }
+
+            return resolved;
         }
         catch (AssemblyResolutionException) when (IsHarmonyAssembly(name))
         {
