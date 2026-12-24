@@ -522,15 +522,19 @@ public static class CliApplication
 
         if (string.IsNullOrWhiteSpace(input))
         {
-            return UsageError(stderr, "patch-bcl requires --input <System.Private.Xml.dll>.");
+            return UsageError(stderr, "patch-bcl requires --input <System.Private.Xml.dll|System.Diagnostics.Process.dll>.");
         }
 
         if (string.IsNullOrWhiteSpace(output))
         {
-            return UsageError(stderr, "patch-bcl requires --output <System.Private.Xml.dll>.");
+            return UsageError(stderr, "patch-bcl requires --output <System.Private.Xml.dll|System.Diagnostics.Process.dll>.");
         }
 
-        BclPatchReport report = SystemPrivateXmlBclPatch.Apply(input, output);
+        BclPatchReport report = ResolvePatchTarget(input) switch
+        {
+            BclPatchTarget.Process => SystemDiagnosticsProcessBclPatch.Apply(input, output),
+            _ => SystemPrivateXmlBclPatch.Apply(input, output),
+        };
         stdout.WriteLine(Invariant($"Patch-BCL: {report.InputPath}"));
         stdout.WriteLine(Invariant($"Status: {report.Status}, verified={report.Verified}"));
         foreach (BclPatchChange change in report.Changes)
@@ -549,6 +553,20 @@ public static class CliApplication
         }
 
         return report.Succeeded ? ExitSuccess : ExitError;
+    }
+
+    private enum BclPatchTarget
+    {
+        PrivateXml,
+        Process,
+    }
+
+    private static BclPatchTarget ResolvePatchTarget(string input)
+    {
+        string fileName = Path.GetFileName(input);
+        return string.Equals(fileName, "System.Diagnostics.Process.dll", StringComparison.OrdinalIgnoreCase)
+            ? BclPatchTarget.Process
+            : BclPatchTarget.PrivateXml;
     }
 
     private static bool TryReadOptionValue(string[] args, ref int index, string option, TextWriter stderr, out string value)
@@ -756,7 +774,7 @@ public static class CliApplication
         writer.WriteLine("  StardewMAPI.Nx.GamePatcher.Cli list");
         writer.WriteLine("  StardewMAPI.Nx.GamePatcher.Cli scan <gameDir|assembly.dll> [--json <out.json>]");
         writer.WriteLine("  StardewMAPI.Nx.GamePatcher.Cli apply --game-dir <dir|dll> --output-dir <dir> [--pass <id>...] [--zlib-saves|--json-saves] [--save-timing] [--fps-profile] [--switch-osk] [--content-readers <ContentReaders.dll>] [--content-root [<root>]] [--mod-content-images <StardewMAPI.Nx.ModContent.dll>] [--reference-dir <dir>...] [--json <report.json>]");
-        writer.WriteLine("  StardewMAPI.Nx.GamePatcher.Cli patch-bcl --input <System.Private.Xml.dll> --output <System.Private.Xml.dll>");
+        writer.WriteLine("  StardewMAPI.Nx.GamePatcher.Cli patch-bcl --input <System.Private.Xml.dll|System.Diagnostics.Process.dll> --output <dll>");
         writer.WriteLine();
         writer.WriteLine("Commands:");
         writer.WriteLine("  list    List the available game patch passes and the target assembly of each pass.");
@@ -810,9 +828,14 @@ public static class CliApplication
         writer.WriteLine("          constants whose types live in assemblies not next to the input (e.g. MonoGame.Framework.dll when");
         writer.WriteLine("          patching StardewModdingAPI.dll outside the game directory).");
         writer.WriteLine("  patch-bcl");
-        writer.WriteLine("          Patches an IL-only System.Private.Xml.dll (mono-nx SDK net9.0-libnx copy) so the .NET 9 reflection XML");
-        writer.WriteLine("          serializer resolves inherited ShouldSerialize methods and collection Add methods unambiguously (Stardew");
-        writer.WriteLine("          1.6 saves under reflection-only XmlSerializer). The input file is never modified.");
+        writer.WriteLine("          Patches an IL-only mono-nx SDK BCL assembly, selected by the input file name:");
+        writer.WriteLine("          - System.Private.Xml.dll: makes the .NET 9/10 reflection XML serializer resolve inherited ShouldSerialize");
+        writer.WriteLine("            methods and collection Add methods unambiguously (Stardew 1.6 saves under reflection-only XmlSerializer);");
+        writer.WriteLine("          - System.Diagnostics.Process.dll: replaces the unsupported-OS placeholder (every member throws");
+        writer.WriteLine("            PlatformNotSupportedException) with an in-process shim: cached GetCurrentProcess(), WorkingSet64/");
+        writer.WriteLine("            PrivateMemorySize64 = GC.GetTotalMemory(false), zero Handle/ProcessorAffinity, Normal PriorityClass,");
+        writer.WriteLine("            no-op Start/Kill/priority/affinity/ProcessStartInfo members. Both patches are idempotent.");
+        writer.WriteLine("          The input file is never modified.");
         writer.WriteLine();
         writer.WriteLine("Exit codes: 0 success (skipped/unsupported passes included), 1 I/O, validation or apply error, 2 usage error.");
     }

@@ -1049,6 +1049,7 @@ fi
 # NetDictionary-derived members). `GamePatcher.Cli patch-bcl` patches the SDK
 # System.Private.Xml.dll before ILLink trims it; see docs/research/xml-save-crash.md.
 BCL_PATCH_TARGET="$RUNTIME_DLL_DIR/System.Private.Xml.dll"
+BCL_PROCESS_PATCH_TARGET="$RUNTIME_DLL_DIR/System.Diagnostics.Process.dll"
 BCL_PATCH_CLI=""
 BCL_PATCH_CLI_SOURCE=""
 BCL_PATCH_CLI_FOUND=0
@@ -1057,6 +1058,10 @@ BCL_PATCH_STATUS=""
 BCL_PATCH_REASON=""
 BCL_PATCH_ORIGINAL_SHA=""
 BCL_PATCH_PATCHED_SHA=""
+BCL_PROCESS_PATCH_STATUS=""
+BCL_PROCESS_PATCH_REASON=""
+BCL_PROCESS_PATCH_ORIGINAL_SHA=""
+BCL_PROCESS_PATCH_PATCHED_SHA=""
 
 if [[ "$BCL_PATCH_MODE" == "disabled" ]]; then
     BCL_PATCH_STATUS="skipped"
@@ -1110,6 +1115,45 @@ else
         BCL_PATCH_ORIGINAL_SHA="$(sha256 "$BCL_PATCH_TARGET")"
         log "BCL patch CLI: $BCL_PATCH_CLI ($BCL_PATCH_CLI_SOURCE, sha256 $BCL_PATCH_CLI_SHA)"
     fi
+fi
+
+# --- BCL patch: SDK System.Diagnostics.Process.dll (unsupported-OS placeholder) ---
+# The SDK System.Diagnostics.Process.dll is the .NET "NotSupported" placeholder: every member throws
+# PlatformNotSupportedException. patch-bcl replaces its stubs with an in-process shim (cached
+# GetCurrentProcess(), WorkingSet64/PrivateMemorySize64 = GC.GetTotalMemory(false), zero Handle/Affinity,
+# Normal PriorityClass, no-op Start/Kill/priority/affinity/ProcessStartInfo members) so mods such as
+# StardewStabilizer and TextureCachePurge work. Same lifecycle as the XML patch: idempotent, installed over the
+# SDK file for ILLink and restored on exit.
+if [[ "$BCL_PATCH_MODE" == "disabled" ]]; then
+    BCL_PROCESS_PATCH_STATUS="skipped"
+    BCL_PROCESS_PATCH_REASON="$BCL_PATCH_REASON"
+    if [[ -f "$BCL_PROCESS_PATCH_TARGET" ]]; then
+        BCL_PROCESS_PATCH_ORIGINAL_SHA="$(sha256 "$BCL_PROCESS_PATCH_TARGET")"
+    fi
+elif [[ "$BCL_PATCH_STATUS" == "skipped" ]]; then
+    BCL_PROCESS_PATCH_STATUS="skipped"
+    BCL_PROCESS_PATCH_REASON="$BCL_PATCH_REASON"
+    if [[ -f "$BCL_PROCESS_PATCH_TARGET" ]]; then
+        BCL_PROCESS_PATCH_ORIGINAL_SHA="$(sha256 "$BCL_PROCESS_PATCH_TARGET")"
+    fi
+    log "BCL process patch: skipped ($BCL_PROCESS_PATCH_REASON)"
+elif (( BCL_PATCH_CLI_FOUND == 0 )); then
+    BCL_PROCESS_PATCH_STATUS="skipped"
+    BCL_PROCESS_PATCH_REASON="GamePatcher CLI not found (auto mode)"
+    if [[ -f "$BCL_PROCESS_PATCH_TARGET" ]]; then
+        BCL_PROCESS_PATCH_ORIGINAL_SHA="$(sha256 "$BCL_PROCESS_PATCH_TARGET")"
+    fi
+elif [[ ! -f "$BCL_PROCESS_PATCH_TARGET" ]]; then
+    if [[ "$BCL_PATCH_MODE" == "required" ]]; then
+        error "BCL patch target not found in the SDK: $BCL_PROCESS_PATCH_TARGET"
+        exit 3
+    fi
+    warn "BCL patch skipped: SDK System.Diagnostics.Process.dll not found: $BCL_PROCESS_PATCH_TARGET (auto mode)"
+    BCL_PROCESS_PATCH_STATUS="skipped"
+    BCL_PROCESS_PATCH_REASON="SDK System.Diagnostics.Process.dll not found: $BCL_PROCESS_PATCH_TARGET (auto mode)"
+else
+    BCL_PROCESS_PATCH_ORIGINAL_SHA="$(sha256 "$BCL_PROCESS_PATCH_TARGET")"
+    log "BCL process patch target: $BCL_PROCESS_PATCH_TARGET (sha256 $BCL_PROCESS_PATCH_ORIGINAL_SHA)"
 fi
 
 # Parse top-level *.dll files in a directory. Emits unit-separated fields
@@ -1746,6 +1790,11 @@ if (( DRY_RUN )); then
     elif [[ -z "$BCL_PATCH_STATUS" ]]; then
         log "dry-run: BCL patch command: $DOTNET_BIN $BCL_PATCH_CLI patch-bcl --input $BCL_PATCH_TARGET --output $AOT_DIR/bcl/System.Private.Xml.dll; then install the patched DLL over $BCL_PATCH_TARGET (original sha256 $BCL_PATCH_ORIGINAL_SHA, restored on exit)"
     fi
+    if [[ "$BCL_PROCESS_PATCH_STATUS" == "skipped" ]]; then
+        log "dry-run: BCL process patch skipped: $BCL_PROCESS_PATCH_REASON"
+    elif [[ -z "$BCL_PROCESS_PATCH_STATUS" ]]; then
+        log "dry-run: BCL process patch command: $DOTNET_BIN $BCL_PATCH_CLI patch-bcl --input $BCL_PROCESS_PATCH_TARGET --output $AOT_DIR/bcl/System.Diagnostics.Process.dll; then install the patched DLL over $BCL_PROCESS_PATCH_TARGET (original sha256 $BCL_PROCESS_PATCH_ORIGINAL_SHA, restored on exit)"
+    fi
     log "dry-run: skipped details would be written to $AOT_LOG_DIR/input-filter.log and aot-manifest.json (skipped non-managed=${#SKIP_NONMANAGED[@]}, runtime=${#SKIP_RUNTIME[@]}, default-excluded=${#SKIP_DEFAULT[@]}, user-excluded=${#SKIP_USER[@]}${EXTRA_DIRS_RESOLVED:+; extra selected=${#EXTRA_SELECTED[@]}, extra non-managed=${#SKIP_EXTRA_NONMANAGED[@]}, extra duplicate=${#SKIP_EXTRA_DUPLICATE[@]}})"
     exit 0
 fi
@@ -1827,7 +1876,11 @@ BCL_PATCH_DIR="$AOT_DIR/bcl"
 BCL_PATCH_OUT="$BCL_PATCH_DIR/System.Private.Xml.dll"
 BCL_PATCH_BACKUP="$BCL_PATCH_DIR/System.Private.Xml.sdk-orig.dll"
 BCL_PATCH_LOG="$AOT_LOG_DIR/bcl-patch.log"
+BCL_PROCESS_PATCH_OUT="$BCL_PATCH_DIR/System.Diagnostics.Process.dll"
+BCL_PROCESS_PATCH_BACKUP="$BCL_PATCH_DIR/System.Diagnostics.Process.sdk-orig.dll"
+BCL_PROCESS_PATCH_LOG="$AOT_LOG_DIR/bcl-process-patch.log"
 BCL_SDK_INSTALLED=0
+BCL_PROCESS_SDK_INSTALLED=0
 _restore_sdk_bcl() {
     if [[ "${BCL_SDK_INSTALLED:-0}" == "1" && -f "$BCL_PATCH_BACKUP" ]]; then
         if cp -p "$BCL_PATCH_BACKUP" "$BCL_PATCH_TARGET" 2>/dev/null; then
@@ -1835,6 +1888,14 @@ _restore_sdk_bcl() {
             log "BCL patch: restored original SDK $BCL_PATCH_TARGET"
         else
             warn "BCL patch: could not restore the original SDK $BCL_PATCH_TARGET from $BCL_PATCH_BACKUP"
+        fi
+    fi
+    if [[ "${BCL_PROCESS_SDK_INSTALLED:-0}" == "1" && -f "$BCL_PROCESS_PATCH_BACKUP" ]]; then
+        if cp -p "$BCL_PROCESS_PATCH_BACKUP" "$BCL_PROCESS_PATCH_TARGET" 2>/dev/null; then
+            BCL_PROCESS_SDK_INSTALLED=0
+            log "BCL process patch: restored original SDK $BCL_PROCESS_PATCH_TARGET"
+        else
+            warn "BCL process patch: could not restore the original SDK $BCL_PROCESS_PATCH_TARGET from $BCL_PROCESS_PATCH_BACKUP"
         fi
     fi
 }
@@ -1894,6 +1955,68 @@ if [[ -z "$BCL_PATCH_STATUS" ]]; then
             ;;
         *)
             error "BCL patch produced an unrecognized report line '${_bcl_status_line:-<missing>}' (log: $BCL_PATCH_LOG)"
+            exit 1
+            ;;
+    esac
+fi
+
+# --- BCL patch: SDK System.Diagnostics.Process.dll (unsupported-OS placeholder) ---
+if [[ -z "$BCL_PROCESS_PATCH_STATUS" ]]; then
+    mkdir -p "$BCL_PATCH_DIR"
+    cp -p "$BCL_PROCESS_PATCH_TARGET" "$BCL_PROCESS_PATCH_BACKUP"
+    _bcl_process_backup_sha="$(sha256 "$BCL_PROCESS_PATCH_BACKUP")"
+    if [[ "$_bcl_process_backup_sha" != "$BCL_PROCESS_PATCH_ORIGINAL_SHA" ]]; then
+        error "BCL process patch: SDK backup SHA-256 ($_bcl_process_backup_sha) differs from recorded original ($BCL_PROCESS_PATCH_ORIGINAL_SHA): $BCL_PROCESS_PATCH_TARGET"
+        exit 1
+    fi
+    log "BCL process patch: running $DOTNET_BIN $BCL_PATCH_CLI patch-bcl --input $BCL_PROCESS_PATCH_TARGET --output $BCL_PROCESS_PATCH_OUT"
+    set +e
+    DOTNET_NOLOGO=1 DOTNET_CLI_TELEMETRY_OPTOUT=1 "$DOTNET_BIN" "$BCL_PATCH_CLI" patch-bcl \
+        --input "$BCL_PROCESS_PATCH_TARGET" --output "$BCL_PROCESS_PATCH_OUT" > "$BCL_PROCESS_PATCH_LOG" 2>&1
+    bcl_process_patch_exit=$?
+    set -e
+    if (( bcl_process_patch_exit != 0 )); then
+        error "BCL process patch failed with exit code $bcl_process_patch_exit (log: $BCL_PROCESS_PATCH_LOG)"
+        tail -n 20 "$BCL_PROCESS_PATCH_LOG" >&2 || true
+        exit 1
+    fi
+    if [[ ! -f "$BCL_PROCESS_PATCH_OUT" ]]; then
+        error "BCL process patch succeeded but did not write $BCL_PROCESS_PATCH_OUT (log: $BCL_PROCESS_PATCH_LOG)"
+        exit 1
+    fi
+    _bcl_process_status_line="$(grep -m1 -E '^Status: (Applied|AlreadyPatched|Failed), verified=(True|False)$' "$BCL_PROCESS_PATCH_LOG" || true)"
+    _bcl_process_patched_sha="$(sha256 "$BCL_PROCESS_PATCH_OUT")"
+    case "$_bcl_process_status_line" in
+        "Status: Applied, verified=True")
+            if [[ "$_bcl_process_patched_sha" == "$BCL_PROCESS_PATCH_ORIGINAL_SHA" ]]; then
+                error "BCL process patch reported Applied but the patched SHA-256 equals the SDK original: $_bcl_process_patched_sha"
+                exit 1
+            fi
+            trap _restore_sdk_bcl EXIT
+            BCL_PROCESS_SDK_INSTALLED=1
+            cp -p "$BCL_PROCESS_PATCH_OUT" "$BCL_PROCESS_PATCH_TARGET"
+            _bcl_process_installed_sha="$(sha256 "$BCL_PROCESS_PATCH_TARGET")"
+            if [[ "$_bcl_process_installed_sha" != "$_bcl_process_patched_sha" ]]; then
+                error "BCL process patch install verification failed: SDK has $_bcl_process_installed_sha, expected $_bcl_process_patched_sha"
+                exit 1
+            fi
+            BCL_PROCESS_PATCH_STATUS="applied"
+            BCL_PROCESS_PATCH_PATCHED_SHA="$_bcl_process_patched_sha"
+            BCL_PROCESS_PATCH_REASON="patched SDK System.Diagnostics.Process.dll before ILLink (cached GetCurrentProcess, memory getters via GC, no-op Start/Kill/priority/affinity/ProcessStartInfo); original restored on exit"
+            log "BCL process patch applied: $BCL_PROCESS_PATCH_TARGET ($BCL_PROCESS_PATCH_ORIGINAL_SHA -> $_bcl_process_patched_sha; backup $BCL_PROCESS_PATCH_BACKUP)"
+            ;;
+        "Status: AlreadyPatched, verified=True")
+            if [[ "$_bcl_process_patched_sha" != "$BCL_PROCESS_PATCH_ORIGINAL_SHA" ]]; then
+                error "BCL process patch reported AlreadyPatched but the output SHA-256 ($_bcl_process_patched_sha) differs from the SDK original ($BCL_PROCESS_PATCH_ORIGINAL_SHA)"
+                exit 1
+            fi
+            BCL_PROCESS_PATCH_STATUS="already-patched"
+            BCL_PROCESS_PATCH_PATCHED_SHA="$_bcl_process_patched_sha"
+            BCL_PROCESS_PATCH_REASON="SDK System.Diagnostics.Process.dll already contains the BCL patch; no change needed"
+            log "BCL process patch already present in $BCL_PROCESS_PATCH_TARGET (sha256 $_bcl_process_patched_sha)"
+            ;;
+        *)
+            error "BCL process patch produced an unrecognized report line '${_bcl_process_status_line:-<missing>}' (log: $BCL_PROCESS_PATCH_LOG)"
             exit 1
             ;;
     esac
@@ -2974,6 +3097,10 @@ export M_BCL_PATCH_ORIGINAL_SHA="$BCL_PATCH_ORIGINAL_SHA"
 export M_BCL_PATCH_PATCHED_SHA="$BCL_PATCH_PATCHED_SHA"
 export M_BCL_PATCH_REASON="$BCL_PATCH_REASON"
 export M_BCL_PATCH_TARGET="$BCL_PATCH_TARGET"
+export M_BCL_PROCESS_PATCH_STATUS="$BCL_PROCESS_PATCH_STATUS"
+export M_BCL_PROCESS_PATCH_ORIGINAL_SHA="$BCL_PROCESS_PATCH_ORIGINAL_SHA"
+export M_BCL_PROCESS_PATCH_PATCHED_SHA="$BCL_PROCESS_PATCH_PATCHED_SHA"
+export M_BCL_PROCESS_PATCH_REASON="$BCL_PROCESS_PATCH_REASON"
 export M_DEVKITPRO="${DEVKITPRO:-}"
 export M_PATH_ILLINK_DLL="$ILLINK_DLL"
 export M_PATH_ILLINK_DESCRIPTORS="$ILLINK_DESCRIPTORS"
@@ -3680,6 +3807,20 @@ if bcl_patch["status"] == "skipped":
 elif bcl_patch["status"] in ("applied", "already-patched"):
     notes.append("BCL patch %s on the SDK System.Private.Xml.dll (%s -> %s); see docs/research/xml-save-crash.md." % (
         bcl_patch["status"], bcl_patch["originalSha256"] or "?", bcl_patch["patchedSha256"] or "?"))
+
+bcl_process_patch = {
+    "status": env("M_BCL_PROCESS_PATCH_STATUS") or "skipped",
+    "target": "System.Diagnostics.Process.dll",
+    "originalSha256": opt(env("M_BCL_PROCESS_PATCH_ORIGINAL_SHA")),
+    "patchedSha256": opt(env("M_BCL_PROCESS_PATCH_PATCHED_SHA")),
+    "reason": env("M_BCL_PROCESS_PATCH_REASON") or None,
+}
+if bcl_process_patch["status"] == "skipped":
+    notes.append("BCL process patch skipped: %s." % (bcl_process_patch["reason"] or "unknown"))
+elif bcl_process_patch["status"] in ("applied", "already-patched"):
+    notes.append("BCL process patch %s on the SDK System.Diagnostics.Process.dll (%s -> %s): Process.GetCurrentProcess returns a cached instance, WorkingSet64/PrivateMemorySize64 return GC.GetTotalMemory(false), Handle/ProcessorAffinity return zero, PriorityClass returns Normal, Start/Kill/priority/affinity/ProcessStartInfo are harmless no-ops instead of PlatformNotSupportedException." % (
+        bcl_process_patch["status"], bcl_process_patch["originalSha256"] or "?", bcl_process_patch["patchedSha256"] or "?"))
+bcl_patch["process"] = bcl_process_patch
 
 manifest = {
     "schema": env("M_SCHEMA"),

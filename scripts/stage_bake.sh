@@ -591,6 +591,29 @@ if ! smapi_has_nojit_contract "$SMAPI_DLL"; then
     missing_prereq "StardewModdingAPI.dll is not a no-JIT build"
 fi
 
+# Patch-stage SMAPI target: stage_patch.sh can apply mod Harmony patches to the
+# no-JIT SMAPI build assemblies and writes the patched copies to
+# <patch>/smapi-patched/. Prefer those copies when staging aot-inputs (baking
+# references can keep the original SMAPI). Missing files fall back to SMAPI_DIR.
+SMAPI_PATCHED_DIR="$PATCH_DIR/smapi-patched"
+SMAPI_PATCHED_SOURCE=""
+if [[ -f "$SMAPI_PATCHED_DIR/StardewModdingAPI.dll" ]]; then
+    if smapi_has_nojit_contract "$SMAPI_PATCHED_DIR/StardewModdingAPI.dll"; then
+        SMAPI_PATCHED_SOURCE="$SMAPI_PATCHED_DIR/StardewModdingAPI.dll"
+        log "Patched SMAPI assembly from patch stage: $SMAPI_PATCHED_SOURCE (sha256 $(sha256 "$SMAPI_PATCHED_SOURCE"))"
+    else
+        warn "Ignoring $SMAPI_PATCHED_DIR/StardewModdingAPI.dll: it does not look like the SMAPI_NO_JIT build"
+    fi
+fi
+smapi_source_path() {
+    local dep="$1"
+    if [[ -f "$SMAPI_PATCHED_DIR/$dep" ]]; then
+        printf '%s\n' "$SMAPI_PATCHED_DIR/$dep"
+    else
+        printf '%s\n' "$SMAPI_DIR/$dep"
+    fi
+}
+
 SMAPI_CORE_DLLS=(StardewModdingAPI.dll SMAPI.Toolkit.dll SMAPI.Toolkit.CoreInterfaces.dll Newtonsoft.Json.dll)
 SMAPI_MISSING_CORE=()
 for _dep in "${SMAPI_CORE_DLLS[@]}"; do
@@ -1525,6 +1548,29 @@ stage_smapi_internal() {
         fi
         out="$dst/$rel"
         cp -f "$src" "$out"
+        if [[ "$rel" == "config.json" ]]; then
+            # Switch file lookups must be case-insensitive like Windows/SD FAT. The SMAPI template ships
+            # "UseCaseInsensitivePaths": null, which resolves false on the Switch platform in the prebuilt
+            # no-JIT SMAPI (the SConfig.CreateNoJitDefaults()/DefaultValues change in Switch-Smapi also
+            # defaults it true, but forcing the staged config covers existing SMAPI builds and user configs).
+            python3 - "$out" <<'PY'
+import re
+import sys
+
+path = sys.argv[1]
+with open(path, "r", encoding="utf-8-sig", errors="surrogateescape") as handle:
+    text = handle.read()
+pattern = re.compile(r'("UseCaseInsensitivePaths"\s*:\s*)(?:true|false|null)')
+if pattern.search(text):
+    text = pattern.sub(lambda match: match.group(1) + "true", text, count=1)
+else:
+    brace = text.find("{")
+    if brace >= 0:
+        text = text[:brace + 1] + '\n    "UseCaseInsensitivePaths": true,' + text[brace + 1:]
+with open(path, "w", encoding="utf-8", newline="\n") as handle:
+    handle.write(text)
+PY
+        fi
         bytes="$(file_size "$out")"
         sha="$(sha256 "$out")"
         SMAPI_INTERNAL_TSV_LINES+=("$rel"$'\x1f'"$bytes"$'\x1f'"$sha"$'\x1f'"$src")
@@ -1759,6 +1805,9 @@ else
 fi
 log "SMAPI dir: $SMAPI_DIR"
 log "SMAPI DLL: $SMAPI_DLL"
+if [[ -n "$SMAPI_PATCHED_SOURCE" ]]; then
+    log "SMAPI patched DLL (staged into aot-inputs): $SMAPI_PATCHED_SOURCE"
+fi
 log "Baking CLI: $RESOLVED_BAKING_CLI"
 if (( PATCH_NEWTONSOFT )); then
     log "Newtonsoft patch: enabled (pass disable-newtonsoft-dynamic-delegates; GamePatcher CLI: ${RESOLVED_GAMEPATCHER:-not found})"
@@ -1992,6 +2041,10 @@ elif (( PLAN_SUPPORTED > 0 || ( TRANSPILERS_ENABLED == 1 && PLAN_TRANSPILERS > 0
     resolve_patcher_or_exit "apply"
     APPLIER_RAN=1
     _plan_supported_before_apply="$PLAN_SUPPORTED"
+    # ponytail: standalone bake apply targets only the game managed set; SMAPI-target patches are
+    # applied in stage_patch.sh (which stages the smapi-target dir and writes smapi-patched/).
+    # Reuse the normal prepare -> patch -> bake flow, or add the same smapi-target staging here if
+    # stage_bake is ever run without a prior stage_patch.
     apply_cmd=(
         "$DOTNET_BIN" "$RESOLVED_PATCHER" apply
         --mod "${MOD_DLL_PATHS[@]}"
@@ -2563,7 +2616,7 @@ if [[ -n "$BAKED_MODS_DLL" ]]; then
     log "BakedMods.dll is the executable bootstrap entry assembly (BakedModBootstrap.Main -> EmbeddedEntry.Run); link with DEFAULT_ASSEMBLY=$BOOTSTRAP_DEFAULT_ASSEMBLY"
 fi
 for _dep in "${SMAPI_CORE_DLLS[@]}"; do
-    aot_add_file "$SMAPI_DIR/$_dep" "smapi" "smapi"
+    aot_add_file "$(smapi_source_path "$_dep")" "smapi" "smapi"
 done
 if (( MINIMAL_AOT_INPUTS )); then
     AOT_DEP_LIST=("${SMAPI_MINIMAL_DEPENDENCY_DLLS[@]}")
@@ -2571,11 +2624,12 @@ else
     AOT_DEP_LIST=("${SMAPI_DEPENDENCY_DLLS[@]}")
 fi
 for _dep in "${AOT_DEP_LIST[@]}"; do
-    if [[ -f "$SMAPI_DIR/$_dep" ]]; then
-        aot_add_file "$SMAPI_DIR/$_dep" "smapi-dependency" "smapi"
+    _dep_src="$(smapi_source_path "$_dep")"
+    if [[ -f "$_dep_src" ]]; then
+        aot_add_file "$_dep_src" "smapi-dependency" "smapi"
     else
         log "Optional SMAPI dependency not present in SMAPI dir (skipped): $_dep"
-        AOT_MISSING_LINES+=("$_dep"$'\x1f'"smapi-dependency"$'\x1f'"$SMAPI_DIR/$_dep")
+        AOT_MISSING_LINES+=("$_dep"$'\x1f'"smapi-dependency"$'\x1f'"$_dep_src")
     fi
 done
 if (( MINIMAL_AOT_INPUTS )); then
@@ -2671,6 +2725,12 @@ export BAKE_PATCHED_GAME_DIR="$PATCHED_GAME_DIR"
 export BAKE_PATCHED_GAME_DIFFERS="$PATCHED_GAME_DIFFERS"
 export BAKE_SMAPI_DIR="$SMAPI_DIR"
 export BAKE_SMAPI_DLL="$SMAPI_DLL"
+export BAKE_SMAPI_PATCHED_DLL="$SMAPI_PATCHED_SOURCE"
+if [[ -n "$SMAPI_PATCHED_SOURCE" ]]; then
+    export BAKE_SMAPI_PATCHED_SHA="$(sha256 "$SMAPI_PATCHED_SOURCE")"
+else
+    export BAKE_SMAPI_PATCHED_SHA=""
+fi
 export BAKE_MONOGAME_DLL="$MONOGAME_DLL"
 export BAKE_DOTNET="$DOTNET_BIN"
 export BAKE_BAKING_CLI="$RESOLVED_BAKING_CLI"
@@ -3258,6 +3318,9 @@ else:
     notes.append("Patch application passthrough: aotGameDir equals gameDir; patched-game/ is a complete passthrough copy of the game managed set.")
 if env("BAKE_HARMONY_FOUND") != "1":
     notes.append("0Harmony facade DLL was not found; build it with `dotnet build external/Switch-Smapi/upstream/SMAPI/src/0Harmony/0Harmony.csproj -c Release` (or pass --build-harmony) before AOT for Harmony-using mods.")
+if env("BAKE_SMAPI_PATCHED_DLL"):
+    notes.append("aot-inputs/StardewModdingAPI.dll (and any other patched SMAPI assembly in <patch>/smapi-patched) comes from the patch-stage mod-patcher target output (%s, sha256 %s): offline Harmony patches whose target assembly is StardewModdingAPI (for example StardewUI's ModContentManager.HandleUnknownFileType patch) are applied in the staged SMAPI assembly." % (
+        env("BAKE_SMAPI_PATCHED_DLL"), env("BAKE_SMAPI_PATCHED_SHA") or "?"))
 elif env("BAKE_HARMONY_INCLUDED") != "1":
     notes.append("0Harmony facade DLL was found but not included in aot-inputs: no mod assembly references 0Harmony/HarmonyLib (the facade is a reference library kept only for Harmony-using mods; LLVM AOT cannot emit valid GNU-as symbols for an assembly name starting with a digit).")
 if env("BAKE_BAKING_MODE") == "generate-only":

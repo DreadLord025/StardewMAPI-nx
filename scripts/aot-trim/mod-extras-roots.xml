@@ -70,4 +70,22 @@
     <type fullname="StardewModdingAPI.Toolkit.Framework.ModData.ModWarning" preserve="all" />
     <type fullname="StardewModdingAPI.Toolkit.Framework.ModData.ModDataField" preserve="all" />
   </assembly>
+  <!-- Mono runtime detection keep: mods call Type.GetType("Mono.Runtime") (SpaceCore, ExperienceBars,
+       GenericModConfigMenu, JsonAssets) to branch on "running on Mono". The trimmed BCL has no Mono.Runtime type
+       unless it is rooted, so the lookup silently returns null and the branch flips to "not Mono". Rooting the
+       type costs nothing when the mono-nx SDK CoreLib defines it (ILLink only emits a descriptor warning if not). -->
+  <assembly fullname="System.Private.CoreLib">
+    <type fullname="Mono.Runtime" preserve="all" />
+  </assembly>
+  <!-- SpaceCore XmlSerializer reflection probe keep: SerializationPatcher probes
+       Type.GetType("System.Xml.Serialization.TypeData")/("XmlTypeMapMember") and patches
+       XmlReflectionImporter.ImportClassMapping by name; ILLink trims these internal System.Private.Xml members
+       otherwise (trimming audit _INFRA_trimming.md §3 "BCL-side lookups that do fall off the trim graph"). -->
+  <assembly fullname="System.Private.Xml">
+    <type fullname="System.Xml.Serialization.TypeData" preserve="all" />
+    <type fullname="System.Xml.Serialization.XmlTypeMapMember" preserve="all" />
+    <type fullname="System.Xml.Serialization.XmlReflectionImporter">
+      <method name="ImportClassMapping" />
+    </type>
+  </assembly>
 </linker>

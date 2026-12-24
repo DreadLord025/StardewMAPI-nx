@@ -58,4 +58,11 @@ FILLED_DEFINES=(
     -o "$SCRATCH/staging_cleanup_test"
 "$SCRATCH/staging_cleanup_test"
 
+# 4. content_case.c: ContentHashes.json index + case-insensitive / backslash path resolution.
+"$CC" "${CFLAGS[@]}" \
+    "$REPO_ROOT/tests/native/content_case_test.c" \
+    "$REPO_ROOT/src/native/content_case.c" \
+    -o "$SCRATCH/content_case_test"
+"$SCRATCH/content_case_test"
+
 echo "launcher_buildinfo_cleanup_check: all checks passed"

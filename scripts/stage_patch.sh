@@ -823,6 +823,13 @@ GAMEPATCHER_RAW="$OUTPUT_DIR/gamepatcher-output"
 GAMEPATCHER_REPORT="$OUTPUT_DIR/game-patch-report.json"
 GAMEPATCHER_LOG="$OUTPUT_DIR/gamepatcher.log"
 PATCHER_RAW="$OUTPUT_DIR/patcher-output"
+SMAPI_TARGET_DIR="$OUTPUT_DIR/smapi-target"
+SMAPI_PATCHED_DIR="$OUTPUT_DIR/smapi-patched"
+SMAPI_BUILD_DIR_RESOLVED=""
+_smapi_build_candidate="${SMAPI_DIR_ARG:-${STARDEWMAPI_NX_SMAPI_DIR:-$STARDEWMAPI_NX_REPO_ROOT/external/Switch-Smapi/upstream/SMAPI/src/SMAPI/bin/Release}}"
+if [[ -d "$_smapi_build_candidate" ]]; then
+    SMAPI_BUILD_DIR_RESOLVED="$(abspath "$_smapi_build_candidate")"
+fi
 REPORT_PATH="$OUTPUT_DIR/patch-application-report.json"
 PATCH_LOG="$OUTPUT_DIR/patcher.log"
 NATIVE_STUBS_DIR="$OUTPUT_DIR/native-stubs"
@@ -991,6 +998,9 @@ if (( DRY_RUN )); then
     if [[ "$patch_mode" == "patcher-cli" ]]; then
         log "dry-run: would execute mod patcher on the game-patched managed set:"
         printf '  %q' "${patcher_cmd[@]}"; printf '\n'
+        if [[ -n "$SMAPI_BUILD_DIR_RESOLVED" && -f "$SMAPI_BUILD_DIR_RESOLVED/StardewModdingAPI.dll" ]]; then
+            log "dry-run: would add the SMAPI build assembly as a mod-patcher target ($SMAPI_BUILD_DIR_RESOLVED/StardewModdingAPI.dll + sibling DLLs not in game/managed) -> patched outputs recorded under smapi-patched/"
+        fi
     else
         log "dry-run: would skip the mod patcher (passthrough-no-mods)"
     fi
@@ -1005,6 +1015,7 @@ fi
 # Remove prior stage outputs so stale DLLs cannot leak into later stages.
 rm -rf "$PATCHED_MANAGED" "$GAMEPATCHER_RAW" "$GAMEPATCHER_REPORT" "$GAMEPATCHER_LOG" \
     "$PATCHER_RAW" "$REPORT_PATH" "$PATCH_LOG" \
+    "$SMAPI_TARGET_DIR" "$SMAPI_PATCHED_DIR" \
     "$OUTPUT_DIR/patch-plan.json" "$OUTPUT_DIR/patch-plan-full.json" \
     "$NATIVE_STUBS_DIR" "$NATIVE_STUBS_LOG" "$NATIVE_STUBS_SCAN_DIR" \
     "$GENERATED_NATIVE_STUBS_POLICY" \
@@ -1101,6 +1112,33 @@ fi
 # --- 3. Mod Harmony patching (only when mod DLLs are staged) ---------------
 patched_target_count=0
 if [[ "$patch_mode" == "patcher-cli" ]]; then
+    # Also expose the no-JIT SMAPI build assemblies as Patcher targets so mods that
+    # Harmony-patch SMAPI internals (for example StardewUI patching
+    # ModContentManager.HandleUnknownFileType) are applied offline instead of being
+    # skipped with "target assembly 'StardewModdingAPI' was not found". Only SMAPI
+    # DLLs not already in the game managed set are staged, so target lookup stays
+    # unambiguous; patched SMAPI outputs are kept in smapi-patched/ (never overlaid
+    # into game/managed, where the AOT stage would treat them as game roots) and
+    # stage_bake picks them up for aot-inputs/StardewModdingAPI.dll.
+    if [[ -n "$SMAPI_BUILD_DIR_RESOLVED" && -f "$SMAPI_BUILD_DIR_RESOLVED/StardewModdingAPI.dll" ]]; then
+        rm -rf "$SMAPI_TARGET_DIR"
+        mkdir -p "$SMAPI_TARGET_DIR"
+        _smapi_target_count=0
+        shopt -s nullglob
+        for _smapi_dll in "$SMAPI_BUILD_DIR_RESOLVED"/*.dll; do
+            _smapi_base="$(basename "$_smapi_dll")"
+            if [[ -f "$PATCHED_MANAGED/$_smapi_base" ]]; then
+                continue
+            fi
+            cp -f "$_smapi_dll" "$SMAPI_TARGET_DIR/$_smapi_base"
+            _smapi_target_count=$((_smapi_target_count + 1))
+        done
+        shopt -u nullglob
+        if [[ -f "$SMAPI_TARGET_DIR/StardewModdingAPI.dll" ]]; then
+            patcher_cmd+=(--target-dir "$SMAPI_TARGET_DIR")
+            log "SMAPI build target dir: $SMAPI_TARGET_DIR ($_smapi_target_count DLL(s), incl. StardewModdingAPI.dll)"
+        fi
+    fi
     log "Running managed mod patcher CLI on the game-patched managed set..."
     set +e
     DOTNET_NOLOGO=1 DOTNET_CLI_TELEMETRY_OPTOUT=1 "${patcher_cmd[@]}" 2>&1 | tee "$PATCH_LOG"
@@ -1120,11 +1158,24 @@ if [[ "$patch_mode" == "patcher-cli" ]]; then
         shopt -s nullglob
         raw_dlls=("$PATCHER_RAW"/*.dll)
         shopt -u nullglob
-        patched_target_count=${#raw_dlls[@]}
+        patched_target_count=0
+        smapi_patched_count=0
+        for _raw_dll in "${raw_dlls[@]}"; do
+            _raw_base="$(basename "$_raw_dll")"
+            if [[ -f "$SMAPI_TARGET_DIR/$_raw_base" ]]; then
+                mkdir -p "$SMAPI_PATCHED_DIR"
+                cp -a "$_raw_dll" "$SMAPI_PATCHED_DIR/$_raw_base"
+                smapi_patched_count=$((smapi_patched_count + 1))
+                log "Patched SMAPI assembly: $SMAPI_PATCHED_DIR/$_raw_base"
+            else
+                cp -a "$_raw_dll" "$PATCHED_MANAGED/"
+                patched_target_count=$((patched_target_count + 1))
+            fi
+        done
         if (( patched_target_count > 0 )); then
-            cp -a "${raw_dlls[@]}" "$PATCHED_MANAGED/"
             log "Overlaid $patched_target_count mod-patched target assembly(ies) from $PATCHER_RAW"
-        else
+        fi
+        if (( smapi_patched_count == 0 && patched_target_count == 0 )); then
             log "Mod patcher emitted no modified target assemblies (no patches applied)"
         fi
     fi
@@ -1444,6 +1495,12 @@ log "Writing $SUMMARY_PATH"
             "$(file_size "$PATCHED_MANAGED/MonoGame.Framework.dll")" "$(sha256 "$PATCHED_MANAGED/MonoGame.Framework.dll")"
     else
         printf '  "monogameDll": null,\n'
+    fi
+    if [[ -f "$SMAPI_PATCHED_DIR/StardewModdingAPI.dll" ]]; then
+        printf '  "smapiPatchedDll": {"path": "smapi-patched/StardewModdingAPI.dll", "bytes": %s, "sha256": "%s"},\n' \
+            "$(file_size "$SMAPI_PATCHED_DIR/StardewModdingAPI.dll")" "$(sha256 "$SMAPI_PATCHED_DIR/StardewModdingAPI.dll")"
+    else
+        printf '  "smapiPatchedDll": null,\n'
     fi
     printf '  "nativeStubs": {\n'
     printf '    "dir": "native-stubs",\n'

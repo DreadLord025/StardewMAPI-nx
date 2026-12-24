@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Synthetic stand-in for the no-JIT SMAPI build assembly (assembly simple name StardewModdingAPI)
+       used to verify Patcher can apply mod Harmony patches targeting SMAPI internals offline. -->
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <IsPackable>false</IsPackable>
+    <AssemblyName>StardewModdingAPI</AssemblyName>
+    <RootNamespace>FixtureSmapiTarget</RootNamespace>
+    <Optimize>true</Optimize>
+  </PropertyGroup>
+
+</Project>
