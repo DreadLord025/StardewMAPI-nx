@@ -3009,56 +3009,6 @@ fi
 # --- RomFS: trimmed DLLs (metadata) + ICU, validated against the AOT inputs --
 cp -a "$TRIMMED_DIR"/. "$ROMFS_DIR/"
 
-# --- Preserve PE debug directory / EmbeddedPortablePdb -----------------------
-# Cecil (WriteSymbols=false) and ILLink drop the embedded portable PDB debug directory.
-# Mods that read the game assembly's embedded PDB at runtime (SpaceCore.GatherLocals)
-# throw InvalidOperationException without it. Copy the debug directory from the
-# unmodified source assembly into the ROMFS output after AOT compilation (mono-aot-cross rejects an embedded PDB whose MethodDebugInformation table has fewer rows than the patched assembly).
-debug_restore_script="$STARDEWMAPI_NX_SCRIPTS_DIR/pe_debug_restore.py"
-if [[ -f "$debug_restore_script" ]]; then
-    declare -A MOD_ORIG_DLL=()
-    while IFS= read -r -d '' _orig_dll; do
-        _orig_base="$(basename "$_orig_dll")"
-        if [[ -z "${MOD_ORIG_DLL[$_orig_base]:-}" ]]; then
-            MOD_ORIG_DLL["$_orig_base"]="$_orig_dll"
-        fi
-    done < <(find "$WORKDIR/build/prepare/mods" -type f -name '*.dll' -print0 2>/dev/null | LC_ALL=C sort -z)
-    _debug_restored=0
-    _debug_skipped=0
-    _debug_failed=0
-    for _dll in "$ROMFS_DIR"/*.dll; do
-        _name="$(basename "$_dll")"
-        _orig=""
-        # Prefer the unmodified prepare originals: patched/aot-input mod DLLs were rewritten by the
-        # patcher/baker/jit-shim (Cecil InMemory rewrite drops the embedded PDB) whereas prepare keeps
-        # the original debug directory.
-        for _cand in "$WORKDIR/build/prepare/game/managed/$_name" "${MOD_ORIG_DLL[$_name]:-}" "$SOURCE_DIR/$_name"; do
-            if [[ -n "$_cand" && -f "$_cand" ]]; then
-                _orig="$_cand"
-                break
-            fi
-        done
-        if [[ -z "$_orig" && -n "${EXTRA_SOURCE_DIR[$_name]:-}" && -f "${EXTRA_SOURCE_DIR[$_name]}/$_name" ]]; then
-            _orig="${EXTRA_SOURCE_DIR[$_name]}/$_name"
-        fi
-        if [[ -z "$_orig" || ! -f "$_orig" ]]; then
-            continue
-        fi
-        if _restore_out="$(python3 "$debug_restore_script" "$_dll" "$_orig" 2>&1)"; then
-            if [[ "$_restore_out" == *restored* ]]; then
-                _debug_restored=$(( _debug_restored + 1 ))
-                log "PE debug directory restored: $_restore_out"
-            else
-                _debug_skipped=$(( _debug_skipped + 1 ))
-            fi
-        else
-            _debug_failed=$(( _debug_failed + 1 ))
-            warn "PE debug directory restore failed for $_name: $_restore_out"
-        fi
-    done
-    log "PE debug directory preservation: $_debug_restored restored, $_debug_skipped without embedded PDB, $_debug_failed failed"
-fi
-
 # Also expose assembly-identity aliases so runtime metadata lookup by assembly name works.
 for _name in "${ORDERED_MODULES[@]}"; do
     _asm="${TRIM_ASM[$_name]:-}"
@@ -3136,6 +3086,57 @@ while IFS="${SEP}" read -r _c1 _c2 _c3 _c4 _c5 _c6 _c7 _c8 _c9 _c10 _c11 _c12 _c
         "${ROMFS_MVID_OK[$_c1]:-}" "${MVID_MATCH[$_c1]:-}" "true" >> "$_tmp_rich"
 done < "$RICH_TSV"
 mv "$_tmp_rich" "$RICH_TSV"
+
+# --- Preserve PE debug directory / EmbeddedPortablePdb -----------------------
+# Cecil (WriteSymbols=false) and ILLink drop the embedded portable PDB debug directory.
+# Mods that read the game assembly's embedded PDB at runtime (SpaceCore.GatherLocals)
+# throw InvalidOperationException without it. Copy the debug directory from the
+# unmodified source assembly into the ROMFS output after AOT compilation (mono-aot-cross rejects an embedded PDB whose MethodDebugInformation table has fewer rows than the patched assembly).
+debug_restore_script="$STARDEWMAPI_NX_SCRIPTS_DIR/pe_debug_restore.py"
+if [[ -f "$debug_restore_script" ]]; then
+    declare -A MOD_ORIG_DLL=()
+    while IFS= read -r -d '' _orig_dll; do
+        _orig_base="$(basename "$_orig_dll")"
+        if [[ -z "${MOD_ORIG_DLL[$_orig_base]:-}" ]]; then
+            MOD_ORIG_DLL["$_orig_base"]="$_orig_dll"
+        fi
+    done < <(find "$WORKDIR/build/prepare/mods" -type f -name '*.dll' -print0 2>/dev/null | LC_ALL=C sort -z)
+    _debug_restored=0
+    _debug_skipped=0
+    _debug_failed=0
+    for _dll in "$ROMFS_DIR"/*.dll; do
+        _name="$(basename "$_dll")"
+        _orig=""
+        # Prefer the unmodified prepare originals: patched/aot-input mod DLLs were rewritten by the
+        # patcher/baker/jit-shim (Cecil InMemory rewrite drops the embedded PDB) whereas prepare keeps
+        # the original debug directory.
+        for _cand in "$WORKDIR/build/prepare/game/managed/$_name" "${MOD_ORIG_DLL[$_name]:-}" "$SOURCE_DIR/$_name"; do
+            if [[ -n "$_cand" && -f "$_cand" ]]; then
+                _orig="$_cand"
+                break
+            fi
+        done
+        if [[ -z "$_orig" && -n "${EXTRA_SOURCE_DIR[$_name]:-}" && -f "${EXTRA_SOURCE_DIR[$_name]}/$_name" ]]; then
+            _orig="${EXTRA_SOURCE_DIR[$_name]}/$_name"
+        fi
+        if [[ -z "$_orig" || ! -f "$_orig" ]]; then
+            continue
+        fi
+        if _restore_out="$(python3 "$debug_restore_script" "$_dll" "$_orig" 2>&1)"; then
+            if [[ "$_restore_out" == *restored* ]]; then
+                _debug_restored=$(( _debug_restored + 1 ))
+                log "PE debug directory restored: $_restore_out"
+            else
+                _debug_skipped=$(( _debug_skipped + 1 ))
+            fi
+        else
+            _debug_failed=$(( _debug_failed + 1 ))
+            warn "PE debug directory restore failed for $_name: $_restore_out"
+        fi
+    done
+    log "PE debug directory preservation: $_debug_restored restored, $_debug_skipped without embedded PDB, $_debug_failed failed"
+fi
+
 
 # --- Tool versions and manifest ---------------------------------------------
 AOT_TOOL_VERSION="$("$MONO_AOT_CROSS" --version 2>&1 | head -n 1 || true)"
