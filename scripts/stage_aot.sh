@@ -2105,17 +2105,17 @@ if [[ -f "$debug_restore_script" ]]; then
     for _dll in "${aot_dlls[@]}"; do
         _name="$(basename "$_dll")"
         _orig=""
-        for _cand in "$SOURCE_DIR/$_name" "$WORKDIR/build/prepare/game/managed/$_name"; do
-            if [[ -f "$_cand" ]]; then
+        # Prefer the unmodified prepare originals: patched/aot-input mod DLLs were rewritten by the
+        # patcher/baker/jit-shim (Cecil InMemory rewrite drops the embedded PDB) whereas prepare keeps
+        # the original debug directory.
+        for _cand in "$WORKDIR/build/prepare/game/managed/$_name" "${MOD_ORIG_DLL[$_name]:-}" "$SOURCE_DIR/$_name"; do
+            if [[ -n "$_cand" && -f "$_cand" ]]; then
                 _orig="$_cand"
                 break
             fi
         done
         if [[ -z "$_orig" && -n "${EXTRA_SOURCE_DIR[$_name]:-}" && -f "${EXTRA_SOURCE_DIR[$_name]}/$_name" ]]; then
             _orig="${EXTRA_SOURCE_DIR[$_name]}/$_name"
-        fi
-        if [[ -z "$_orig" && -n "${MOD_ORIG_DLL[$_name]:-}" ]]; then
-            _orig="${MOD_ORIG_DLL[$_name]}"
         fi
         if [[ -z "$_orig" || ! -f "$_orig" ]]; then
             continue
