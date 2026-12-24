@@ -1,4 +1,4 @@
-﻿
+
 Microsoft Visual Studio Solution File, Format Version 12.00
 # Visual Studio Version 17
 VisualStudioVersion = 17.0.31903.59
@@ -164,6 +164,7 @@ EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Pintail", "src\StardewMAPI.Nx.ModStubs\Pintail\Pintail.csproj", "{3870D3D6-49AC-4E71-9A90-9E3190C2DDA0}"
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "SkiaSharp", "src\StardewMAPI.Nx.ModStubs\SkiaSharp\SkiaSharp.csproj", "{BAC9E70A-93B4-407F-9F58-2A063A345D39}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "StardewMAPI.Nx.JitShim", "src\StardewMAPI.Nx.JitShim\StardewMAPI.Nx.JitShim.csproj", "{9AE7A067-DD17-478B-B647-62330951FB5D}"
 EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
@@ -1087,6 +1088,18 @@ Global
 		{BAC9E70A-93B4-407F-9F58-2A063A345D39}.Release|x64.Build.0 = Release|Any CPU
 		{BAC9E70A-93B4-407F-9F58-2A063A345D39}.Release|x86.ActiveCfg = Release|Any CPU
 		{BAC9E70A-93B4-407F-9F58-2A063A345D39}.Release|x86.Build.0 = Release|Any CPU
+		{9AE7A067-DD17-478B-B647-62330951FB5D}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{9AE7A067-DD17-478B-B647-62330951FB5D}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{9AE7A067-DD17-478B-B647-62330951FB5D}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{9AE7A067-DD17-478B-B647-62330951FB5D}.Debug|x64.Build.0 = Debug|Any CPU
+		{9AE7A067-DD17-478B-B647-62330951FB5D}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{9AE7A067-DD17-478B-B647-62330951FB5D}.Debug|x86.Build.0 = Debug|Any CPU
+		{9AE7A067-DD17-478B-B647-62330951FB5D}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{9AE7A067-DD17-478B-B647-62330951FB5D}.Release|Any CPU.Build.0 = Release|Any CPU
+		{9AE7A067-DD17-478B-B647-62330951FB5D}.Release|x64.ActiveCfg = Release|Any CPU
+		{9AE7A067-DD17-478B-B647-62330951FB5D}.Release|x64.Build.0 = Release|Any CPU
+		{9AE7A067-DD17-478B-B647-62330951FB5D}.Release|x86.ActiveCfg = Release|Any CPU
+		{9AE7A067-DD17-478B-B647-62330951FB5D}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
@@ -1109,5 +1122,6 @@ Global
 		{1C1BFDE0-2AED-49BD-AEF3-55BFCCB18CBB} = {0AB3BF05-4346-4AA6-1389-037BE0695223}
 		{3870D3D6-49AC-4E71-9A90-9E3190C2DDA0} = {3338EF64-835C-1354-1F89-75AA3EA97B9C}
 		{BAC9E70A-93B4-407F-9F58-2A063A345D39} = {3338EF64-835C-1354-1F89-75AA3EA97B9C}
+		{9AE7A067-DD17-478B-B647-62330951FB5D} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
 	EndGlobalSection
 EndGlobal

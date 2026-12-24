@@ -44,6 +44,7 @@ public static class GamePatcher
         new FpsProfilePass(),
         new SwitchOskPass(),
         new XtileDrawCachePass(),
+        new AotJitShimPass(),
     ];
 
     private static readonly TargetAssemblySlot[] TargetSlots = BuildTargetSlots();
@@ -89,7 +90,7 @@ public static class GamePatcher
         try
         {
             byte[] bytes = File.ReadAllBytes(path);
-            using AssemblyDefinition assembly = AssemblyReader.Read(bytes, path);
+            using AssemblyDefinition assembly = AssemblyReader.Read(bytes, path, options.ReferenceDirectories);
             GameAssemblyInfo game = CreateAssemblyInfo(path, assembly, bytes.LongLength, ComputeSha256(bytes));
             IReadOnlyList<IGamePatchPass> passes = options.PassIds is null || options.PassIds.Count == 0
                 ? SelectSingleAssemblyPasses(assembly.Name.Name, includeContentReadersPass: contentReaders is not null, includeContentRootPass: contentRoot is not null, includeModContentImagesPass: modContentImages is not null, options: options)
@@ -169,7 +170,7 @@ public static class GamePatcher
         {
             byte[] inputBytes = File.ReadAllBytes(inputPath);
             string inputSha256 = ComputeSha256(inputBytes);
-            using AssemblyDefinition assembly = AssemblyReader.Read(inputBytes, inputPath);
+            using AssemblyDefinition assembly = AssemblyReader.Read(inputBytes, inputPath, options.ReferenceDirectories);
             if (options.PassIds is null || options.PassIds.Count == 0)
             {
                 selected = SelectSingleAssemblyPasses(assembly.Name.Name, includeContentReadersPass: contentReaders is not null, includeContentRootPass: contentRoot is not null, includeModContentImagesPass: modContentImages is not null, options: options).ToList();
@@ -248,7 +249,7 @@ public static class GamePatcher
                 continue;
             }
 
-            GamePatchReport assemblyReport = ScanAssemblySlot(path, slot, scanPasses, contentReaders, contentRoot, modContentImages);
+            GamePatchReport assemblyReport = ScanAssemblySlot(path, slot, scanPasses, contentReaders, contentRoot, modContentImages, options.ReferenceDirectories);
             entries.Add(new GameAssemblyPatchReport(slot.TargetAssembly, path, true, assemblyReport));
             setWarnings.AddRange(assemblyReport.Warnings.Select(warning => $"[{slot.TargetAssembly}] {warning}"));
             setErrors.AddRange(assemblyReport.Errors.Select(error => $"[{slot.TargetAssembly}] {error}"));
@@ -356,14 +357,14 @@ public static class GamePatcher
             CreateSummary(entries, entries.Count(entry => entry.Report.Output is not null)));
     }
 
-    private static GamePatchReport ScanAssemblySlot(string path, TargetAssemblySlot slot, IReadOnlyList<IGamePatchPass> passes, ContentReadersReference? contentReaders, string? contentRoot, ModContentImagesReference? modContentImages)
+    private static GamePatchReport ScanAssemblySlot(string path, TargetAssemblySlot slot, IReadOnlyList<IGamePatchPass> passes, ContentReadersReference? contentReaders, string? contentRoot, ModContentImagesReference? modContentImages, IReadOnlyList<string>? referenceDirectories)
     {
         var warnings = new List<string>();
         var errors = new List<string>();
         try
         {
             byte[] bytes = File.ReadAllBytes(path);
-            using AssemblyDefinition assembly = AssemblyReader.Read(bytes, path);
+            using AssemblyDefinition assembly = AssemblyReader.Read(bytes, path, referenceDirectories);
             GameAssemblyInfo game = CreateAssemblyInfo(path, assembly, bytes.LongLength, ComputeSha256(bytes));
             if (!slot.IsMain && !string.Equals(assembly.Name.Name, slot.TargetAssembly, StringComparison.OrdinalIgnoreCase))
             {
@@ -392,7 +393,7 @@ public static class GamePatcher
         {
             byte[] inputBytes = File.ReadAllBytes(path);
             string inputSha256 = ComputeSha256(inputBytes);
-            using AssemblyDefinition assembly = AssemblyReader.Read(inputBytes, path);
+            using AssemblyDefinition assembly = AssemblyReader.Read(inputBytes, path, referenceDirectories);
             if (!slot.IsMain && !string.Equals(assembly.Name.Name, slot.TargetAssembly, StringComparison.OrdinalIgnoreCase))
             {
                 GameAssemblyInfo mismatchInfo = CreateAssemblyInfo(path, assembly, inputBytes.LongLength, inputSha256);
@@ -531,7 +532,7 @@ public static class GamePatcher
 
                 tempExists = true;
 
-                string? outputMvid = VerifyOutputAssembly(tempPath, results, errors);
+                string? outputMvid = VerifyOutputAssembly(tempPath, results, errors, referenceDirectories);
                 if (errors.Count > 0 || outputMvid is null)
                 {
                     return new GamePatchReport(ApplyOperation, gameInfo, results, warnings, errors, null);
@@ -1007,11 +1008,11 @@ public static class GamePatcher
         return null;
     }
 
-    private static string? VerifyOutputAssembly(string tempPath, IReadOnlyList<GamePatchResult> results, List<string> errors)
+    private static string? VerifyOutputAssembly(string tempPath, IReadOnlyList<GamePatchResult> results, List<string> errors, IReadOnlyList<string>? referenceDirectories)
     {
         try
         {
-            using AssemblyDefinition written = AssemblyReader.Read(tempPath);
+            using AssemblyDefinition written = AssemblyReader.Read(tempPath, referenceDirectories);
             var methodsByName = new Dictionary<string, MethodDefinition>(StringComparer.Ordinal);
             foreach (TypeDefinition type in written.MainModule.GetTypes())
             {

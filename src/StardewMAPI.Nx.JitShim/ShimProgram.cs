@@ -1,0 +1,1254 @@
+﻿using System.Globalization;
+using System.Reflection;
+using System.Reflection.Emit;
+using System.Runtime.ExceptionServices;
+
+namespace StardewMAPI.Nx.JitShim;
+
+internal enum Op
+{
+    None, Nop, Ret,
+    Ldarg0, Ldarg1, Ldarg2, Ldarg3, LdargS, Ldarg, LdargaS, Ldarga, StargS, Starg,
+    Ldloc0, Ldloc1, Ldloc2, Ldloc3, LdlocS, Ldloc, LdlocaS, Ldloca, Stloc0, Stloc1, Stloc2, Stloc3, StlocS, Stloc,
+    Ldnull, LdcI4M1, LdcI40, LdcI41, LdcI42, LdcI43, LdcI44, LdcI45, LdcI46, LdcI47, LdcI48, LdcI4S, LdcI4, LdcI8, LdcR4, LdcR8, Ldstr,
+    Dup, Pop,
+    Ldfld, Ldflda, Stfld, Ldsfld, Ldsflda, Stsfld,
+    Call, Callvirt, Newobj,
+    Box, UnboxAny, Unbox, Castclass, Isinst, Ldtoken,
+    ConvI1, ConvI2, ConvI4, ConvI8, ConvU1, ConvU2, ConvU4, ConvU8, ConvR4, ConvR8,
+    Add, Sub, Mul, Div, Rem, And, Or, Xor, Shl, Shr, ShrUn, Neg, Not,
+    Ceq, Cgt, Clt, CgtUn, CltUn,
+    Br, Brtrue, Brfalse, Beq, BneUn, Bge, BgeUn, Bgt, BgtUn, Ble, BleUn, Blt, BltUn, Switch,
+    Ldlen, Newarr, LdelemRef, LdelemI4, LdelemI8, LdelemR4, LdelemR8, LdelemU1, LdelemU2, LdelemI1, LdelemI2, Ldelem, Ldelema,
+    StelemRef, StelemI4, StelemI8, StelemR4, StelemR8, StelemI1, StelemI2, Stelem, Ldobj, Stobj, Initobj,
+    LdindI, LdindI1, LdindI2, LdindI4, LdindI8, LdindR4, LdindR8, LdindRef, LdindU1, LdindU2, LdindU4,
+    StindI, StindI1, StindI2, StindI4, StindI8, StindR4, StindR8, StindRef,
+}
+
+internal abstract class ShimSlot
+{
+    internal abstract object? Get();
+
+    internal abstract void Set(object? value);
+}
+
+internal sealed class ArgSlot : ShimSlot
+{
+    private readonly object?[] _args;
+    private readonly int _index;
+
+    internal ArgSlot(object?[] args, int index)
+    {
+        _args = args;
+        _index = index;
+    }
+
+    internal override object? Get() => _index < _args.Length ? _args[_index] : null;
+
+    internal override void Set(object? value)
+    {
+        if (_index < _args.Length)
+        {
+            _args[_index] = value;
+        }
+    }
+}
+
+internal sealed class LocalSlot : ShimSlot
+{
+    private readonly object?[] _locals;
+    private readonly int _index;
+
+    internal LocalSlot(object?[] locals, int index)
+    {
+        _locals = locals;
+        _index = index;
+    }
+
+    internal override object? Get() => _locals[_index];
+
+    internal override void Set(object? value) => _locals[_index] = value;
+}
+
+internal sealed class FieldSlot : ShimSlot
+{
+    private readonly object? _target;
+    private readonly FieldInfo _field;
+
+    internal FieldSlot(object? target, FieldInfo field)
+    {
+        _target = target;
+        _field = field;
+    }
+
+    internal override object? Get() => _field.GetValue(_field.IsStatic ? null : _target);
+
+    internal override void Set(object? value) => _field.SetValue(_field.IsStatic ? null : _target, value);
+}
+
+internal sealed class ArraySlot : ShimSlot
+{
+    private readonly Array _array;
+    private readonly int _index;
+
+    internal ArraySlot(Array array, int index)
+    {
+        _array = array;
+        _index = index;
+    }
+
+    internal override object? Get() => _array.GetValue(_index);
+
+    internal override void Set(object? value) => _array.SetValue(value, _index);
+}
+
+/// <summary>Recorded IL program executed on a boxed operand stack (AOT-safe: no code generation).</summary>
+internal sealed class ShimProgram
+{
+    private static readonly Dictionary<short, Op> s_ops = BuildOpMap();
+
+    private readonly ShimInstruction[] _instructions;
+    private readonly Type[] _parameterTypes;
+    private readonly bool[] _parameterByRef;
+    private readonly bool _returnsValue;
+    private readonly int _localCount;
+
+    internal ShimProgram(ShimInstruction[] instructions, ShimLocal[] locals, Type returnType, Type[] parameterTypes)
+    {
+        _instructions = instructions;
+        _parameterTypes = parameterTypes;
+        int localCount = locals.Length;
+        foreach (ShimInstruction ins in instructions)
+        {
+            if (ins.Operand is ShimLocal local)
+            {
+                if (local.LocalIndex + 1 > localCount)
+                {
+                    localCount = local.LocalIndex + 1;
+                }
+            }
+            else if (ins.OpCode == OpCodes.Ldloc_S || ins.OpCode == OpCodes.Stloc_S || ins.OpCode == OpCodes.Ldloca_S)
+            {
+                int index = IndexOf(ins.Operand) + 1;
+                if (index > localCount)
+                {
+                    localCount = index;
+                }
+            }
+        }
+
+        _localCount = localCount;
+        _parameterByRef = new bool[parameterTypes.Length];
+        for (int i = 0; i < parameterTypes.Length; i++)
+        {
+            _parameterByRef[i] = parameterTypes[i].IsByRef;
+        }
+
+        _returnsValue = returnType != typeof(void);
+    }
+
+    internal object? Execute(object?[] args)
+    {
+        object?[] locals = new object?[_localCount];
+        var stack = new List<object?>(16);
+        int pc = 0;
+        while (true)
+        {
+            if (pc < 0 || pc >= _instructions.Length)
+            {
+                return _returnsValue && stack.Count > 0 ? stack[^1] : null;
+            }
+
+            ShimInstruction instruction = _instructions[pc];
+            Op op = s_ops.TryGetValue(instruction.OpCode.Value, out Op mapped) ? mapped : Op.None;
+            object? operand = instruction.Operand;
+            int next = pc + 1;
+
+            switch (op)
+            {
+                case Op.Nop:
+                    break;
+                case Op.Ret:
+                    return _returnsValue && stack.Count > 0 ? stack[^1] : null;
+                case Op.Ldarg0: Push(ArgValue(0)); break;
+                case Op.Ldarg1: Push(ArgValue(1)); break;
+                case Op.Ldarg2: Push(ArgValue(2)); break;
+                case Op.Ldarg3: Push(ArgValue(3)); break;
+                case Op.LdargS:
+                case Op.Ldarg: Push(ArgValue(IndexOf(operand))); break;
+                case Op.LdargaS:
+                case Op.Ldarga: Push(new ArgSlot(args, IndexOf(operand))); break;
+                case Op.StargS:
+                case Op.Starg:
+                {
+                    int index = IndexOf(operand);
+                    object? value = Pop();
+                    if (index < args.Length)
+                    {
+                        args[index] = value is ShimSlot slot ? slot.Get() : value;
+                    }
+
+                    break;
+                }
+                case Op.Ldloc0: Push(locals[0]); break;
+                case Op.Ldloc1: Push(locals[1]); break;
+                case Op.Ldloc2: Push(locals[2]); break;
+                case Op.Ldloc3: Push(locals[3]); break;
+                case Op.LdlocS:
+                case Op.Ldloc: Push(locals[LocalIndexOf(operand)]); break;
+                case Op.LdlocaS:
+                case Op.Ldloca: Push(new LocalSlot(locals, LocalIndexOf(operand))); break;
+                case Op.Stloc0: locals[0] = Pop(); break;
+                case Op.Stloc1: locals[1] = Pop(); break;
+                case Op.Stloc2: locals[2] = Pop(); break;
+                case Op.Stloc3: locals[3] = Pop(); break;
+                case Op.StlocS:
+                case Op.Stloc: locals[LocalIndexOf(operand)] = Pop(); break;
+                case Op.Ldnull: Push(null); break;
+                case Op.LdcI4M1: Push(-1); break;
+                case Op.LdcI40: Push(0); break;
+                case Op.LdcI41: Push(1); break;
+                case Op.LdcI42: Push(2); break;
+                case Op.LdcI43: Push(3); break;
+                case Op.LdcI44: Push(4); break;
+                case Op.LdcI45: Push(5); break;
+                case Op.LdcI46: Push(6); break;
+                case Op.LdcI47: Push(7); break;
+                case Op.LdcI48: Push(8); break;
+                case Op.LdcI4S:
+                case Op.LdcI4: Push(Convert.ToInt32(operand, CultureInfo.InvariantCulture)); break;
+                case Op.LdcI8: Push(Convert.ToInt64(operand, CultureInfo.InvariantCulture)); break;
+                case Op.LdcR4: Push(Convert.ToSingle(operand, CultureInfo.InvariantCulture)); break;
+                case Op.LdcR8: Push(Convert.ToDouble(operand, CultureInfo.InvariantCulture)); break;
+                case Op.Ldstr: Push(operand); break;
+                case Op.Dup: Push(Peek()); break;
+                case Op.Pop: Pop(); break;
+                case Op.Ldfld:
+                {
+                    object? receiver = Unwrap(Pop());
+                    var field = (FieldInfo)operand!;
+                    if (receiver is null && !field.IsStatic)
+                    {
+                        throw new NullReferenceException($"Null reference reading field '{field.DeclaringType?.FullName}.{field.Name}'.");
+                    }
+
+                    Push(field.GetValue(field.IsStatic ? null : receiver));
+                    break;
+                }
+                case Op.Ldflda:
+                {
+                    object? receiver = Unwrap(Pop());
+                    var field = (FieldInfo)operand!;
+                    Push(new FieldSlot(field.IsStatic ? null : receiver, field));
+                    break;
+                }
+                case Op.Stfld:
+                {
+                    object? value = Pop();
+                    object? receiver = Pop();
+                    var field = (FieldInfo)operand!;
+                    if (receiver is ShimSlot slot)
+                    {
+                        object? target = field.IsStatic ? null : slot.Get();
+                        if (target is null && !field.IsStatic)
+                        {
+                            throw new NullReferenceException($"Null reference writing field '{field.DeclaringType?.FullName}.{field.Name}'.");
+                        }
+
+                        field.SetValue(target, value);
+                        slot.Set(target);
+                    }
+                    else
+                    {
+                        if (receiver is null && !field.IsStatic)
+                        {
+                            throw new NullReferenceException($"Null reference writing field '{field.DeclaringType?.FullName}.{field.Name}'.");
+                        }
+
+                        field.SetValue(field.IsStatic ? null : receiver, value);
+                    }
+
+                    break;
+                }
+                case Op.Ldsfld: Push(((FieldInfo)operand!).GetValue(null)); break;
+                case Op.Ldsflda: Push(new FieldSlot(null, (FieldInfo)operand!)); break;
+                case Op.Stsfld: ((FieldInfo)operand!).SetValue(null, Pop()); break;
+                case Op.Call:
+                case Op.Callvirt:
+                {
+                    var method = (MethodInfo)operand!;
+                    int count = method.GetParameters().Length;
+                    object?[] callArgs = PopArguments(count, out List<(ShimSlot Slot, int Index)>? writebacks);
+                    object? target = null;
+                    ShimSlot? thisSlot = null;
+                    if (!method.IsStatic)
+                    {
+                        object? rawTarget = Pop();
+                        if (rawTarget is ShimSlot slot)
+                        {
+                            thisSlot = slot;
+                            target = slot.Get();
+                        }
+                        else
+                        {
+                            target = rawTarget;
+                        }
+                    }
+
+                    object? result = InvokeMethod(method, target, callArgs);
+                    ApplyWritebacks(writebacks, callArgs);
+                    if (thisSlot is not null && target is ValueType)
+                    {
+                        thisSlot.Set(target);
+                    }
+
+                    if (method.ReturnType != typeof(void))
+                    {
+                        Push(result);
+                    }
+
+                    break;
+                }
+                case Op.Newobj:
+                {
+                    var ctor = (ConstructorInfo)operand!;
+                    int count = ctor.GetParameters().Length;
+                    object?[] callArgs = PopArguments(count, out List<(ShimSlot Slot, int Index)>? writebacks);
+                    object? result = InvokeConstructor(ctor, callArgs);
+                    ApplyWritebacks(writebacks, callArgs);
+                    Push(result);
+                    break;
+                }
+                case Op.Box:
+                    break;
+                case Op.UnboxAny:
+                    Push(Coerce(Pop(), (Type)operand!));
+                    break;
+                case Op.Unbox:
+                    Push(Pop());
+                    break;
+                case Op.Castclass:
+                {
+                    object? value = Pop();
+                    Type type = (Type)operand!;
+                    if (value is not null && !type.IsInstanceOfType(value))
+                    {
+                        throw new InvalidCastException($"Unable to cast object of type '{value.GetType().FullName}' to type '{type.FullName}'.");
+                    }
+
+                    Push(value);
+                    break;
+                }
+                case Op.Isinst:
+                {
+                    object? value = Pop();
+                    Type type = (Type)operand!;
+                    Push(value is not null && type.IsInstanceOfType(value) ? value : null);
+                    break;
+                }
+                case Op.Ldtoken:
+                {
+                    if (operand is Type type)
+                    {
+                        Push(type);
+                    }
+                    else if (operand is MemberInfo member)
+                    {
+                        Push(member.MetadataToken);
+                    }
+                    else
+                    {
+                        Push(operand);
+                    }
+
+                    break;
+                }
+                case Op.ConvI1: Push((sbyte)ConvertToInt64(Pop())); break;
+                case Op.ConvI2: Push((short)ConvertToInt64(Pop())); break;
+                case Op.ConvI4: Push((int)ConvertToInt64(Pop())); break;
+                case Op.ConvI8: Push(ConvertToInt64(Pop())); break;
+                case Op.ConvU1: Push((byte)ConvertToInt64(Pop())); break;
+                case Op.ConvU2: Push((ushort)ConvertToInt64(Pop())); break;
+                case Op.ConvU4: Push((uint)ConvertToInt64(Pop())); break;
+                case Op.ConvU8: Push((ulong)ConvertToInt64(Pop())); break;
+                case Op.ConvR4: Push((float)ConvertToDouble(Pop())); break;
+                case Op.ConvR8: Push(ConvertToDouble(Pop())); break;
+                case Op.Add: BinaryAdd(); break;
+                case Op.Sub: BinarySub(); break;
+                case Op.Mul: BinaryMul(); break;
+                case Op.Div: BinaryDiv(); break;
+                case Op.Rem: BinaryRem(); break;
+                case Op.And: Push(IntPair((a, b) => a & b)); break;
+                case Op.Or: Push(IntPair((a, b) => a | b)); break;
+                case Op.Xor: Push(IntPair((a, b) => a ^ b)); break;
+                case Op.Shl: Push(IntPair((a, b) => a << b)); break;
+                case Op.Shr: Push(IntPair((a, b) => a >> b)); break;
+                case Op.ShrUn: Push(IntPair((a, b) => (int)((uint)a >> b))); break;
+                case Op.Neg:
+                {
+                    object? value = Pop();
+                    Push(value is double d ? -d : value is float f ? -f : value is long l ? -l : (object)(-(int)ConvertToInt64(value)));
+                    break;
+                }
+                case Op.Not:
+                {
+                    object? value = Pop();
+                    Push(value is long l ? ~l : (object)~(int)ConvertToInt64(value));
+                    break;
+                }
+                case Op.Ceq: Push(AreEqual(Pop(), Pop()) ? 1 : 0); break;
+                case Op.Cgt: Push(CompareTop(unsigned: false) > 0 ? 1 : 0); break;
+                case Op.Clt: Push(CompareTop(unsigned: false) < 0 ? 1 : 0); break;
+                case Op.CgtUn: Push(CompareTop(unsigned: true) > 0 ? 1 : 0); break;
+                case Op.CltUn: Push(CompareTop(unsigned: true) < 0 ? 1 : 0); break;
+                case Op.Br: next = instruction.Target; break;
+                case Op.Brtrue:
+                case Op.Brfalse:
+                {
+                    bool truth = IsTrue(Pop());
+                    if (op == Op.Brtrue ? truth : !truth)
+                    {
+                        next = instruction.Target;
+                    }
+
+                    break;
+                }
+                case Op.Beq: if (AreEqual(Pop(), Pop())) next = instruction.Target; break;
+                case Op.BneUn: if (!AreEqual(Pop(), Pop())) next = instruction.Target; break;
+                case Op.Bge: if (CompareTop(unsigned: false) >= 0) next = instruction.Target; break;
+                case Op.Bgt: if (CompareTop(unsigned: false) > 0) next = instruction.Target; break;
+                case Op.Ble: if (CompareTop(unsigned: false) <= 0) next = instruction.Target; break;
+                case Op.Blt: if (CompareTop(unsigned: false) < 0) next = instruction.Target; break;
+                case Op.BgeUn: if (CompareTop(unsigned: true) >= 0) next = instruction.Target; break;
+                case Op.BgtUn: if (CompareTop(unsigned: true) > 0) next = instruction.Target; break;
+                case Op.BleUn: if (CompareTop(unsigned: true) <= 0) next = instruction.Target; break;
+                case Op.BltUn: if (CompareTop(unsigned: true) < 0) next = instruction.Target; break;
+                case Op.Switch:
+                {
+                    int value = (int)ConvertToInt64(Pop());
+                    int[]? targets = instruction.SwitchTargets;
+                    if (targets is not null && value >= 0 && value < targets.Length)
+                    {
+                        next = targets[value];
+                    }
+
+                    break;
+                }
+                case Op.Ldlen: Push(((Array)Pop()!).Length); break;
+                case Op.Newarr:
+                {
+                    int length = (int)ConvertToInt64(Pop());
+                    Push(Array.CreateInstance((Type)operand!, length));
+                    break;
+                }
+                case Op.LdelemRef:
+                case Op.LdelemI4:
+                case Op.LdelemI8:
+                case Op.LdelemR4:
+                case Op.LdelemR8:
+                case Op.LdelemU1:
+                case Op.LdelemU2:
+                case Op.LdelemI1:
+                case Op.LdelemI2:
+                case Op.Ldelem:
+                {
+                    int index = (int)ConvertToInt64(Pop());
+                    Array array = (Array)Pop()!;
+                    object? value = array.GetValue(index);
+                    if (op == Op.Ldelem && operand is Type elementType && value is not null && !elementType.IsInstanceOfType(value))
+                    {
+                        value = Coerce(value, elementType);
+                    }
+
+                    Push(value);
+                    break;
+                }
+                case Op.Ldelema:
+                {
+                    int index = (int)ConvertToInt64(Pop());
+                    Array array = (Array)Pop()!;
+                    Push(new ArraySlot(array, index));
+                    break;
+                }
+                case Op.StelemRef:
+                case Op.StelemI4:
+                case Op.StelemI8:
+                case Op.StelemR4:
+                case Op.StelemR8:
+                case Op.StelemI1:
+                case Op.StelemI2:
+                case Op.Stelem:
+                {
+                    object? value = Pop();
+                    int index = (int)ConvertToInt64(Pop());
+                    Array array = (Array)Pop()!;
+                    value = Coerce(value, array.GetType().GetElementType()!);
+                    array.SetValue(value, index);
+                    break;
+                }
+                case Op.Ldobj:
+                    Push(Unwrap(Pop()));
+                    break;
+                case Op.Stobj:
+                {
+                    object? value = Pop();
+                    ShimSlot slot = PopSlot();
+                    slot.Set(Coerce(value, (Type)operand!));
+                    break;
+                }
+                case Op.Initobj:
+                {
+                    ShimSlot slot = PopSlot();
+                    Type type = (Type)operand!;
+                    slot.Set(type.IsValueType ? DefaultValue(type) : null);
+                    break;
+                }
+                case Op.LdindI:
+                case Op.LdindI1:
+                case Op.LdindI2:
+                case Op.LdindI4:
+                case Op.LdindI8:
+                case Op.LdindR4:
+                case Op.LdindR8:
+                case Op.LdindRef:
+                case Op.LdindU1:
+                case Op.LdindU2:
+                case Op.LdindU4:
+                {
+                    object? value = Unwrap(Pop());
+                    Push(op switch
+                    {
+                        Op.LdindI1 => (sbyte)ConvertToInt64(value),
+                        Op.LdindU1 => (byte)ConvertToInt64(value),
+                        Op.LdindI2 => (short)ConvertToInt64(value),
+                        Op.LdindU2 => (ushort)ConvertToInt64(value),
+                        Op.LdindI4 => (int)ConvertToInt64(value),
+                        Op.LdindU4 => (uint)ConvertToInt64(value),
+                        Op.LdindI8 => ConvertToInt64(value),
+                        Op.LdindR4 => (float)ConvertToDouble(value),
+                        Op.LdindR8 => ConvertToDouble(value),
+                        _ => value,
+                    });
+                    break;
+                }
+                case Op.StindI:
+                case Op.StindI1:
+                case Op.StindI2:
+                case Op.StindI4:
+                case Op.StindI8:
+                case Op.StindR4:
+                case Op.StindR8:
+                case Op.StindRef:
+                {
+                    object? value = Pop();
+                    ShimSlot slot = PopSlot();
+                    slot.Set(op switch
+                    {
+                        Op.StindI1 => (sbyte)ConvertToInt64(value),
+                        Op.StindI2 => (short)ConvertToInt64(value),
+                        Op.StindI4 => (int)ConvertToInt64(value),
+                        Op.StindI8 => ConvertToInt64(value),
+                        Op.StindR4 => (float)ConvertToDouble(value),
+                        Op.StindR8 => ConvertToDouble(value),
+                        _ => value,
+                    });
+                    break;
+                }
+                default:
+                    throw new NotSupportedException($"JitShim: IL opcode '{instruction.OpCode.Name}' is not interpreted.");
+            }
+
+            pc = next;
+        }
+
+
+        object? ArgValue(int index)
+        {
+            if (index < 0 || index >= _parameterTypes.Length)
+            {
+                return null;
+            }
+
+            if (_parameterByRef[index])
+            {
+                return new ArgSlot(args, index);
+            }
+
+            return index < args.Length ? args[index] : null;
+        }
+
+        void Push(object? value) => stack.Add(value);
+
+        object? Pop()
+        {
+            if (stack.Count == 0)
+            {
+                throw new InvalidOperationException("JitShim interpreter stack underflow.");
+            }
+
+            object? value = stack[^1];
+            stack.RemoveAt(stack.Count - 1);
+            return value;
+        }
+
+        object? Peek() => stack.Count > 0 ? stack[^1] : throw new InvalidOperationException("JitShim interpreter stack underflow.");
+
+        ShimSlot PopSlot()
+        {
+            object? value = Pop();
+            return value as ShimSlot ?? throw new InvalidOperationException("JitShim: expected a managed pointer operand.");
+        }
+
+        object?[] PopArguments(int count, out List<(ShimSlot Slot, int Index)>? writebacks)
+        {
+            if (count == 0)
+            {
+                writebacks = null;
+                return Array.Empty<object?>();
+            }
+
+            var values = new object?[count];
+            writebacks = null;
+            for (int i = count - 1; i >= 0; i--)
+            {
+                object? value = Pop();
+                if (value is ShimSlot slot)
+                {
+                    writebacks ??= [];
+                    writebacks.Add((slot, i));
+                    values[i] = slot.Get();
+                }
+                else
+                {
+                    values[i] = value;
+                }
+            }
+
+            return values;
+        }
+
+        object? Unwrap(object? value) => value is ShimSlot slot ? slot.Get() : value;
+
+        int CompareTop(bool unsigned)
+        {
+            object? b = Pop();
+            object? a = Pop();
+            return CompareValues(a, b, unsigned);
+        }
+
+        int LocalIndexOf(object? operand)
+        {
+            if (operand is ShimLocal local)
+            {
+                return local.LocalIndex;
+            }
+
+            return IndexOf(operand);
+        }
+
+        void ApplyWritebacks(List<(ShimSlot Slot, int Index)>? writebacks, object?[] callArgs)
+        {
+            if (writebacks is null)
+            {
+                return;
+            }
+
+            foreach ((ShimSlot slot, int index) in writebacks)
+            {
+                slot.Set(callArgs[index]);
+            }
+        }
+
+        void BinaryAdd()
+        {
+            object? b = Pop();
+            object? a = Pop();
+            if (a is string || b is string)
+            {
+                Push(string.Concat(a, b));
+            }
+            else if (a is double || b is double)
+            {
+                Push(ConvertToDouble(a) + ConvertToDouble(b));
+            }
+            else if (a is float || b is float)
+            {
+                Push((float)(ConvertToDouble(a) + ConvertToDouble(b)));
+            }
+            else if (a is long || b is long || a is ulong || b is ulong)
+            {
+                Push(ConvertToInt64(a) + ConvertToInt64(b));
+            }
+            else
+            {
+                Push((int)ConvertToInt64(a) + (int)ConvertToInt64(b));
+            }
+        }
+
+        void BinarySub()
+        {
+            object? b = Pop();
+            object? a = Pop();
+            if (a is double || b is double)
+            {
+                Push(ConvertToDouble(a) - ConvertToDouble(b));
+            }
+            else if (a is float || b is float)
+            {
+                Push((float)(ConvertToDouble(a) - ConvertToDouble(b)));
+            }
+            else if (a is long || b is long || a is ulong || b is ulong)
+            {
+                Push(ConvertToInt64(a) - ConvertToInt64(b));
+            }
+            else
+            {
+                Push((int)ConvertToInt64(a) - (int)ConvertToInt64(b));
+            }
+        }
+
+        void BinaryMul()
+        {
+            object? b = Pop();
+            object? a = Pop();
+            if (a is double || b is double)
+            {
+                Push(ConvertToDouble(a) * ConvertToDouble(b));
+            }
+            else if (a is float || b is float)
+            {
+                Push((float)(ConvertToDouble(a) * ConvertToDouble(b)));
+            }
+            else if (a is long || b is long || a is ulong || b is ulong)
+            {
+                Push(ConvertToInt64(a) * ConvertToInt64(b));
+            }
+            else
+            {
+                Push((int)ConvertToInt64(a) * (int)ConvertToInt64(b));
+            }
+        }
+
+        void BinaryDiv()
+        {
+            object? b = Pop();
+            object? a = Pop();
+            if (a is double || b is double)
+            {
+                Push(ConvertToDouble(a) / ConvertToDouble(b));
+            }
+            else if (a is float || b is float)
+            {
+                Push((float)(ConvertToDouble(a) / ConvertToDouble(b)));
+            }
+            else if (a is long || b is long || a is ulong || b is ulong)
+            {
+                Push(ConvertToInt64(a) / ConvertToInt64(b));
+            }
+            else
+            {
+                Push((int)ConvertToInt64(a) / (int)ConvertToInt64(b));
+            }
+        }
+
+        void BinaryRem()
+        {
+            object? b = Pop();
+            object? a = Pop();
+            if (a is double || b is double)
+            {
+                Push(ConvertToDouble(a) % ConvertToDouble(b));
+            }
+            else if (a is float || b is float)
+            {
+                Push((float)(ConvertToDouble(a) % ConvertToDouble(b)));
+            }
+            else if (a is long || b is long || a is ulong || b is ulong)
+            {
+                Push(ConvertToInt64(a) % ConvertToInt64(b));
+            }
+            else
+            {
+                Push((int)ConvertToInt64(a) % (int)ConvertToInt64(b));
+            }
+        }
+
+        int IntPair(Func<int, int, int> op)
+        {
+            int b = (int)ConvertToInt64(Pop());
+            int a = (int)ConvertToInt64(Pop());
+            return op(a, b);
+        }
+    }
+
+    private static int IndexOf(object? operand)
+    {
+        if (operand is ShimLocal local)
+        {
+            return local.LocalIndex;
+        }
+
+        if (operand is null)
+        {
+            return 0;
+        }
+
+        if (operand is int i)
+        {
+            return i;
+        }
+
+        return Convert.ToInt32(operand, CultureInfo.InvariantCulture);
+    }
+
+    private static bool IsTrue(object? value)
+    {
+        if (value is null)
+        {
+            return false;
+        }
+
+        if (value is bool b)
+        {
+            return b;
+        }
+
+        if (value is string s)
+        {
+            return s.Length != 0;
+        }
+
+        if (value is ShimSlot slot)
+        {
+            return IsTrue(slot.Get());
+        }
+
+        return ConvertToInt64(value) != 0;
+    }
+
+    private static bool AreEqual(object? a, object? b)
+    {
+        a = a is ShimSlot sa ? sa.Get() : a;
+        b = b is ShimSlot sb ? sb.Get() : b;
+        if (a is null || b is null)
+        {
+            return a is null && b is null;
+        }
+
+        if (IsNumeric(a) && IsNumeric(b))
+        {
+            if (a is double || b is double || a is float || b is float)
+            {
+                return ConvertToDouble(a) == ConvertToDouble(b);
+            }
+
+            return ConvertToInt64(a) == ConvertToInt64(b);
+        }
+
+        return a.Equals(b);
+    }
+
+    private static int CompareValues(object? a, object? b, bool unsigned = false)
+    {
+        a = a is ShimSlot sa ? sa.Get() : a;
+        b = b is ShimSlot sb ? sb.Get() : b;
+        if (a is null && b is null)
+        {
+            return 0;
+        }
+
+        if (a is null)
+        {
+            return -1;
+        }
+
+        if (b is null)
+        {
+            return 1;
+        }
+
+        if (IsNumeric(a) && IsNumeric(b))
+        {
+            if (a is double || b is double || a is float || b is float)
+            {
+                return ConvertToDouble(a).CompareTo(ConvertToDouble(b));
+            }
+
+            if (unsigned)
+            {
+                return Convert.ToUInt64(a, CultureInfo.InvariantCulture).CompareTo(Convert.ToUInt64(b, CultureInfo.InvariantCulture));
+            }
+
+            return ConvertToInt64(a).CompareTo(ConvertToInt64(b));
+        }
+
+        if (a is IComparable comparable)
+        {
+            return comparable.CompareTo(b);
+        }
+
+        return 0;
+    }
+
+    private static bool IsNumeric(object? value) => value is sbyte or byte or short or ushort or int or uint or long or ulong or float or double or decimal;
+
+    private static long ConvertToInt64(object? value)
+    {
+        value = value is ShimSlot slot ? slot.Get() : value;
+        if (value is null)
+        {
+            return 0;
+        }
+
+        if (value is long l)
+        {
+            return l;
+        }
+
+        if (value is int i)
+        {
+            return i;
+        }
+
+        if (value is bool b)
+        {
+            return b ? 1 : 0;
+        }
+
+        if (value is char c)
+        {
+            return c;
+        }
+
+        if (value is Enum)
+        {
+            return Convert.ToInt64(Convert.ChangeType(value, Enum.GetUnderlyingType(value.GetType()), CultureInfo.InvariantCulture), CultureInfo.InvariantCulture);
+        }
+
+        if (value is double d)
+        {
+            return (long)d;
+        }
+
+        if (value is float f)
+        {
+            return (long)f;
+        }
+
+        return Convert.ToInt64(value, CultureInfo.InvariantCulture);
+    }
+
+    private static double ConvertToDouble(object? value)
+    {
+        value = value is ShimSlot slot ? slot.Get() : value;
+        if (value is double d)
+        {
+            return d;
+        }
+
+        if (value is float f)
+        {
+            return f;
+        }
+
+        if (value is null)
+        {
+            return 0;
+        }
+
+        if (value is Enum)
+        {
+            return ConvertToInt64(value);
+        }
+
+        return Convert.ToDouble(value, CultureInfo.InvariantCulture);
+    }
+
+    private static object? Coerce(object? value, Type target)
+    {
+        if (value is ShimSlot slot)
+        {
+            value = slot.Get();
+        }
+
+        if (target == typeof(object) || value is null)
+        {
+            return value;
+        }
+
+        if (target.IsInstanceOfType(value))
+        {
+            return value;
+        }
+
+        if (target.IsEnum)
+        {
+            Type underlying = Enum.GetUnderlyingType(target);
+            object numeric = underlying == typeof(long) || underlying == typeof(ulong)
+                ? Convert.ChangeType(value, underlying, CultureInfo.InvariantCulture)
+                : Convert.ChangeType(value, underlying, CultureInfo.InvariantCulture);
+            return Enum.ToObject(target, numeric);
+        }
+
+        if (value.GetType().IsEnum)
+        {
+            value = Convert.ChangeType(value, Enum.GetUnderlyingType(value.GetType()), CultureInfo.InvariantCulture);
+            if (target.IsInstanceOfType(value))
+            {
+                return value;
+            }
+        }
+
+        if (IsNumeric(value) && (IsNumericType(target) || target == typeof(bool) || target == typeof(char)))
+        {
+            return Convert.ChangeType(value, target, CultureInfo.InvariantCulture);
+        }
+
+        if (target.IsAssignableFrom(value.GetType()))
+        {
+            return value;
+        }
+
+        if (value is IConvertible)
+        {
+            return Convert.ChangeType(value, target, CultureInfo.InvariantCulture);
+        }
+
+        return value;
+    }
+
+    private static bool IsNumericType(Type type) =>
+        type == typeof(sbyte) || type == typeof(byte) || type == typeof(short) || type == typeof(ushort) ||
+        type == typeof(int) || type == typeof(uint) || type == typeof(long) || type == typeof(ulong) ||
+        type == typeof(float) || type == typeof(double) || type == typeof(decimal);
+
+    private static object? DefaultValue(Type type)
+    {
+        if (!type.IsValueType)
+        {
+            return null;
+        }
+
+        if (type.IsEnum)
+        {
+            return Enum.ToObject(type, 0);
+        }
+
+        return type.IsPrimitive ? Convert.ChangeType(0, type, CultureInfo.InvariantCulture) : Activator.CreateInstance(type);
+    }
+
+    private static object? InvokeMethod(MethodInfo method, object? target, object?[] args)
+    {
+        if (method.DeclaringType == typeof(Type) && method.Name == nameof(Type.GetTypeFromHandle) && args.Length == 1)
+        {
+            if (args[0] is Type direct)
+            {
+                return direct;
+            }
+
+            if (args[0] is RuntimeTypeHandle handle)
+            {
+                return Type.GetTypeFromHandle(handle);
+            }
+        }
+
+        if (method.ContainsGenericParameters)
+        {
+            throw new NotSupportedException($"JitShim: cannot invoke open generic method '{method}'.");
+        }
+
+        if (!method.IsStatic && target is null && method.DeclaringType is { IsValueType: true })
+        {
+            throw new NullReferenceException($"Null reference calling '{method.DeclaringType?.FullName}.{method.Name}'.");
+        }
+
+        try
+        {
+            return method.Invoke(method.IsStatic ? null : target, args);
+        }
+        catch (TargetInvocationException ex) when (ex.InnerException is not null)
+        {
+            ExceptionDispatchInfo.Capture(ex.InnerException).Throw();
+            throw;
+        }
+    }
+
+    private static object? InvokeConstructor(ConstructorInfo ctor, object?[] args)
+    {
+        try
+        {
+            return ctor.Invoke(args);
+        }
+        catch (TargetInvocationException ex) when (ex.InnerException is not null)
+        {
+            ExceptionDispatchInfo.Capture(ex.InnerException).Throw();
+            throw;
+        }
+    }
+
+    private static Dictionary<short, Op> BuildOpMap()
+    {
+        var map = new Dictionary<short, Op>();
+        void Add(OpCode code, Op op) => map[code.Value] = op;
+
+        Add(OpCodes.Nop, Op.Nop);
+        Add(OpCodes.Ret, Op.Ret);
+        Add(OpCodes.Ldarg_0, Op.Ldarg0);
+        Add(OpCodes.Ldarg_1, Op.Ldarg1);
+        Add(OpCodes.Ldarg_2, Op.Ldarg2);
+        Add(OpCodes.Ldarg_3, Op.Ldarg3);
+        Add(OpCodes.Ldarg_S, Op.LdargS);
+        Add(OpCodes.Ldarg, Op.Ldarg);
+        Add(OpCodes.Ldarga_S, Op.LdargaS);
+        Add(OpCodes.Ldarga, Op.Ldarga);
+        Add(OpCodes.Starg_S, Op.StargS);
+        Add(OpCodes.Starg, Op.Starg);
+        Add(OpCodes.Ldloc_0, Op.Ldloc0);
+        Add(OpCodes.Ldloc_1, Op.Ldloc1);
+        Add(OpCodes.Ldloc_2, Op.Ldloc2);
+        Add(OpCodes.Ldloc_3, Op.Ldloc3);
+        Add(OpCodes.Ldloc_S, Op.LdlocS);
+        Add(OpCodes.Ldloc, Op.Ldloc);
+        Add(OpCodes.Ldloca_S, Op.LdlocaS);
+        Add(OpCodes.Ldloca, Op.Ldloca);
+        Add(OpCodes.Stloc_0, Op.Stloc0);
+        Add(OpCodes.Stloc_1, Op.Stloc1);
+        Add(OpCodes.Stloc_2, Op.Stloc2);
+        Add(OpCodes.Stloc_3, Op.Stloc3);
+        Add(OpCodes.Stloc_S, Op.StlocS);
+        Add(OpCodes.Stloc, Op.Stloc);
+        Add(OpCodes.Ldnull, Op.Ldnull);
+        Add(OpCodes.Ldc_I4_M1, Op.LdcI4M1);
+        Add(OpCodes.Ldc_I4_0, Op.LdcI40);
+        Add(OpCodes.Ldc_I4_1, Op.LdcI41);
+        Add(OpCodes.Ldc_I4_2, Op.LdcI42);
+        Add(OpCodes.Ldc_I4_3, Op.LdcI43);
+        Add(OpCodes.Ldc_I4_4, Op.LdcI44);
+        Add(OpCodes.Ldc_I4_5, Op.LdcI45);
+        Add(OpCodes.Ldc_I4_6, Op.LdcI46);
+        Add(OpCodes.Ldc_I4_7, Op.LdcI47);
+        Add(OpCodes.Ldc_I4_8, Op.LdcI48);
+        Add(OpCodes.Ldc_I4_S, Op.LdcI4S);
+        Add(OpCodes.Ldc_I4, Op.LdcI4);
+        Add(OpCodes.Ldc_I8, Op.LdcI8);
+        Add(OpCodes.Ldc_R4, Op.LdcR4);
+        Add(OpCodes.Ldc_R8, Op.LdcR8);
+        Add(OpCodes.Ldstr, Op.Ldstr);
+        Add(OpCodes.Dup, Op.Dup);
+        Add(OpCodes.Pop, Op.Pop);
+        Add(OpCodes.Ldfld, Op.Ldfld);
+        Add(OpCodes.Ldflda, Op.Ldflda);
+        Add(OpCodes.Stfld, Op.Stfld);
+        Add(OpCodes.Ldsfld, Op.Ldsfld);
+        Add(OpCodes.Ldsflda, Op.Ldsflda);
+        Add(OpCodes.Stsfld, Op.Stsfld);
+        Add(OpCodes.Call, Op.Call);
+        Add(OpCodes.Callvirt, Op.Callvirt);
+        Add(OpCodes.Newobj, Op.Newobj);
+        Add(OpCodes.Box, Op.Box);
+        Add(OpCodes.Unbox_Any, Op.UnboxAny);
+        Add(OpCodes.Unbox, Op.Unbox);
+        Add(OpCodes.Castclass, Op.Castclass);
+        Add(OpCodes.Isinst, Op.Isinst);
+        Add(OpCodes.Ldtoken, Op.Ldtoken);
+        Add(OpCodes.Conv_I1, Op.ConvI1);
+        Add(OpCodes.Conv_I2, Op.ConvI2);
+        Add(OpCodes.Conv_I4, Op.ConvI4);
+        Add(OpCodes.Conv_I8, Op.ConvI8);
+        Add(OpCodes.Conv_U1, Op.ConvU1);
+        Add(OpCodes.Conv_U2, Op.ConvU2);
+        Add(OpCodes.Conv_U4, Op.ConvU4);
+        Add(OpCodes.Conv_U8, Op.ConvU8);
+        Add(OpCodes.Conv_R4, Op.ConvR4);
+        Add(OpCodes.Conv_R8, Op.ConvR8);
+        Add(OpCodes.Add, Op.Add);
+        Add(OpCodes.Sub, Op.Sub);
+        Add(OpCodes.Mul, Op.Mul);
+        Add(OpCodes.Div, Op.Div);
+        Add(OpCodes.Rem, Op.Rem);
+        Add(OpCodes.And, Op.And);
+        Add(OpCodes.Or, Op.Or);
+        Add(OpCodes.Xor, Op.Xor);
+        Add(OpCodes.Shl, Op.Shl);
+        Add(OpCodes.Shr, Op.Shr);
+        Add(OpCodes.Shr_Un, Op.ShrUn);
+        Add(OpCodes.Neg, Op.Neg);
+        Add(OpCodes.Not, Op.Not);
+        Add(OpCodes.Ceq, Op.Ceq);
+        Add(OpCodes.Cgt, Op.Cgt);
+        Add(OpCodes.Clt, Op.Clt);
+        Add(OpCodes.Cgt_Un, Op.CgtUn);
+        Add(OpCodes.Clt_Un, Op.CltUn);
+        Add(OpCodes.Br, Op.Br);
+        Add(OpCodes.Br_S, Op.Br);
+        Add(OpCodes.Brtrue, Op.Brtrue);
+        Add(OpCodes.Brtrue_S, Op.Brtrue);
+        Add(OpCodes.Brfalse, Op.Brfalse);
+        Add(OpCodes.Brfalse_S, Op.Brfalse);
+        Add(OpCodes.Beq, Op.Beq);
+        Add(OpCodes.Beq_S, Op.Beq);
+        Add(OpCodes.Bne_Un, Op.BneUn);
+        Add(OpCodes.Bne_Un_S, Op.BneUn);
+        Add(OpCodes.Bge, Op.Bge);
+        Add(OpCodes.Bge_S, Op.Bge);
+        Add(OpCodes.Bge_Un, Op.BgeUn);
+        Add(OpCodes.Bge_Un_S, Op.BgeUn);
+        Add(OpCodes.Bgt, Op.Bgt);
+        Add(OpCodes.Bgt_S, Op.Bgt);
+        Add(OpCodes.Bgt_Un, Op.BgtUn);
+        Add(OpCodes.Bgt_Un_S, Op.BgtUn);
+        Add(OpCodes.Ble, Op.Ble);
+        Add(OpCodes.Ble_S, Op.Ble);
+        Add(OpCodes.Ble_Un, Op.BleUn);
+        Add(OpCodes.Ble_Un_S, Op.BleUn);
+        Add(OpCodes.Blt, Op.Blt);
+        Add(OpCodes.Blt_S, Op.Blt);
+        Add(OpCodes.Blt_Un, Op.BltUn);
+        Add(OpCodes.Blt_Un_S, Op.BltUn);
+        Add(OpCodes.Switch, Op.Switch);
+        Add(OpCodes.Ldlen, Op.Ldlen);
+        Add(OpCodes.Newarr, Op.Newarr);
+        Add(OpCodes.Ldelem_Ref, Op.LdelemRef);
+        Add(OpCodes.Ldelem_I4, Op.LdelemI4);
+        Add(OpCodes.Ldelem_I8, Op.LdelemI8);
+        Add(OpCodes.Ldelem_R4, Op.LdelemR4);
+        Add(OpCodes.Ldelem_R8, Op.LdelemR8);
+        Add(OpCodes.Ldelem_U1, Op.LdelemU1);
+        Add(OpCodes.Ldelem_U2, Op.LdelemU2);
+        Add(OpCodes.Ldelem_I1, Op.LdelemI1);
+        Add(OpCodes.Ldelem_I2, Op.LdelemI2);
+        Add(OpCodes.Ldelem, Op.Ldelem);
+        Add(OpCodes.Ldelema, Op.Ldelema);
+        Add(OpCodes.Stelem_Ref, Op.StelemRef);
+        Add(OpCodes.Stelem_I4, Op.StelemI4);
+        Add(OpCodes.Stelem_I8, Op.StelemI8);
+        Add(OpCodes.Stelem_R4, Op.StelemR4);
+        Add(OpCodes.Stelem_R8, Op.StelemR8);
+        Add(OpCodes.Stelem_I1, Op.StelemI1);
+        Add(OpCodes.Stelem_I2, Op.StelemI2);
+        Add(OpCodes.Stelem, Op.Stelem);
+        Add(OpCodes.Ldobj, Op.Ldobj);
+        Add(OpCodes.Stobj, Op.Stobj);
+        Add(OpCodes.Initobj, Op.Initobj);
+        Add(OpCodes.Ldind_I, Op.LdindI);
+        Add(OpCodes.Ldind_I1, Op.LdindI1);
+        Add(OpCodes.Ldind_I2, Op.LdindI2);
+        Add(OpCodes.Ldind_I4, Op.LdindI4);
+        Add(OpCodes.Ldind_I8, Op.LdindI8);
+        Add(OpCodes.Ldind_R4, Op.LdindR4);
+        Add(OpCodes.Ldind_R8, Op.LdindR8);
+        Add(OpCodes.Ldind_Ref, Op.LdindRef);
+        Add(OpCodes.Ldind_U1, Op.LdindU1);
+        Add(OpCodes.Ldind_U2, Op.LdindU2);
+        Add(OpCodes.Ldind_U4, Op.LdindU4);
+        Add(OpCodes.Stind_I, Op.StindI);
+        Add(OpCodes.Stind_I1, Op.StindI1);
+        Add(OpCodes.Stind_I2, Op.StindI2);
+        Add(OpCodes.Stind_I4, Op.StindI4);
+        Add(OpCodes.Stind_I8, Op.StindI8);
+        Add(OpCodes.Stind_R4, Op.StindR4);
+        Add(OpCodes.Stind_R8, Op.StindR8);
+        Add(OpCodes.Stind_Ref, Op.StindRef);
+        return map;
+    }
+}
