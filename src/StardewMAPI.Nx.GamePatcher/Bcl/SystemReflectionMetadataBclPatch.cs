@@ -66,19 +66,37 @@ public static class SystemReflectionMetadataBclPatch
                 return Failed(inputPath, $"Field '{ProviderTypeName}.{UseMemoryMapFieldName}' was not found in this assembly.");
 
             var edits = new List<BclPatchChange>();
-            foreach (Instruction instruction in method.Body.Instructions)
+            var instructions = method.Body.Instructions;
+            for (int i = 0; i < instructions.Count; i++)
             {
+                Instruction instruction = instructions[i];
                 if (instruction.Operand is FieldReference field &&
                     field.Name == UseMemoryMapFieldName &&
                     (instruction.OpCode.Code is Code.Ldfld or Code.Ldflda))
                 {
+                    // The condition is `if (_useMemoryMap && size > 16384)`: the ldfld is preceded by ldarg.0
+                    // (this). Replacing only ldfld with ldc.i4.0 would leave `this` on the stack and produce
+                    // invalid IL (mono-aot-cross then skips the method -> ExecutionEngineException at runtime),
+                    // so neutralize the preceding ldarg.0 too.
+                    Instruction? previous = i > 0 ? instructions[i - 1] : null;
+                    bool previousIsThis = previous is not null &&
+                        (previous.OpCode.Code == Code.Ldarg_0 ||
+                         (previous.OpCode.Code == Code.Ldarg && previous.Operand is ParameterDefinition pd && pd.Index == 0) ||
+                         (previous.OpCode.Code == Code.Ldarg && previous.Operand is int idx && idx == 0));
+                    if (!previousIsThis)
+                    {
+                        return Failed(inputPath, $"Unexpected IL shape in '{ProviderTypeName}.{MethodName}': ldfld {UseMemoryMapFieldName} at IL_{instruction.Offset:x4} is not preceded by ldarg.0.");
+                    }
+
                     int offset = instruction.Offset;
+                    previous!.OpCode = OpCodes.Nop;
+                    previous.Operand = null;
                     instruction.OpCode = OpCodes.Ldc_I4_0;
                     instruction.Operand = null;
                     edits.Add(new BclPatchChange(
                         ProviderTypeName + "." + MethodName,
                         "disable MemoryMappedFile block (force stream read path)",
-                        $"replaced ldfld {UseMemoryMapFieldName} at IL_{offset:x4} with ldc.i4.0"));
+                        $"replaced ldarg.0/ldfld {UseMemoryMapFieldName} at IL_{offset:x4} with nop/ldc.i4.0"));
                 }
             }
 
