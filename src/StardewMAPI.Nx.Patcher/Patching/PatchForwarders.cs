@@ -90,9 +90,17 @@ internal static class PatchForwarders
             MethodDefinition? existing = forwarderType.Methods.FirstOrDefault(m => m.Name == methodName && m.Parameters.Count == patchMethod.Parameters.Count);
             if (existing is not null)
             {
-                if (visibilityChanged && !_modifiedAssemblies.Contains(assembly))
-                    _modifiedAssemblies.Add(assembly);
-                return existing;
+                // A reused/modified mod assembly can carry a stale forwarder with the same token-derived
+                // name that forwards to a different patch method (tokens shift after a rewrite). Only
+                // reuse the forwarder when it still targets this patch method with the same signature.
+                if (IsForwarderFor(existing, patchMethod))
+                {
+                    if (visibilityChanged && !_modifiedAssemblies.Contains(assembly))
+                        _modifiedAssemblies.Add(assembly);
+                    return existing;
+                }
+
+                forwarderType.Methods.Remove(existing);
             }
         }
 
@@ -225,6 +233,34 @@ internal static class PatchForwarders
             foreach (TypeDefinition nested in EnumerateTypes(type.NestedTypes))
                 yield return nested;
         }
+    }
+
+    private static bool IsForwarderFor(MethodDefinition forwarder, MethodDefinition patchMethod)
+    {
+        if (!forwarder.HasBody ||
+            forwarder.ReturnType.FullName != patchMethod.ReturnType.FullName ||
+            forwarder.Parameters.Count != patchMethod.Parameters.Count)
+        {
+            return false;
+        }
+
+        for (int i = 0; i < forwarder.Parameters.Count; i++)
+        {
+            if (forwarder.Parameters[i].ParameterType.FullName != patchMethod.Parameters[i].ParameterType.FullName)
+                return false;
+        }
+
+        foreach (Instruction instruction in forwarder.Body.Instructions)
+        {
+            if (instruction.OpCode.Code is not (Code.Call or Code.Callvirt))
+                continue;
+            if (instruction.Operand is not MethodReference target)
+                continue;
+            return target.Name == patchMethod.Name &&
+                   target.DeclaringType.FullName == patchMethod.DeclaringType.FullName;
+        }
+
+        return false;
     }
 
     /// <summary>A public forwarder cannot expose non-public parameter/return types of the mod assembly

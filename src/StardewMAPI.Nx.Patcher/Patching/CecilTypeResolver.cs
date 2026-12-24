@@ -167,10 +167,16 @@ internal sealed class CecilTypeResolver
                 return false;
             }
 
+            // A MemberRef whose parent is a TypeSpecification (generic instance) must keep the
+            // generic definition's signature (!0/!!0) exactly as written by the C# compiler.
+            // Substituting the concrete type arguments here inflates the signature (for example
+            // `bool NetFieldBase`2<bool,NetBool>::get_Value()`), which mono-aot-cross cannot
+            // resolve ("Method not found") and skips the calling method, causing
+            // ExecutionEngineException at runtime when that method is invoked.
             MethodReference importedDefinition = _targetModule.ImportReference(definitionMethod);
             var instanceReference = new MethodReference(
                 importedDefinition.Name,
-                Substitute(importedDefinition.ReturnType, genericDeclaring.GenericArguments),
+                importedDefinition.ReturnType,
                 genericDeclaring)
             {
                 HasThis = importedDefinition.HasThis,
@@ -179,7 +185,7 @@ internal sealed class CecilTypeResolver
             };
             foreach (ParameterDefinition parameter in importedDefinition.Parameters)
             {
-                instanceReference.Parameters.Add(new ParameterDefinition(Substitute(parameter.ParameterType, genericDeclaring.GenericArguments)));
+                instanceReference.Parameters.Add(new ParameterDefinition(parameter.ParameterType));
             }
 
             reference = instanceReference;
@@ -251,7 +257,9 @@ internal sealed class CecilTypeResolver
 
         if (declaringReference is GenericInstanceType genericDeclaring)
         {
-            field = new FieldReference(definitionField.Name, Substitute(definitionField.FieldType, genericDeclaring.GenericArguments), genericDeclaring);
+            // Same rule as methods: the MemberRef signature stays the definition's generic
+            // field type (!0/!!0); only the declaring type is the generic instance.
+            field = new FieldReference(definitionField.Name, _targetModule.ImportReference(definitionField.FieldType), genericDeclaring);
             return true;
         }
 
