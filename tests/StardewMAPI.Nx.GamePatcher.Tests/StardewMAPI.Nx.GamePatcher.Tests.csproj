@@ -26,6 +26,8 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\StardewMAPI.Nx.GamePatcher\StardewMAPI.Nx.GamePatcher.csproj" />
     <ProjectReference Include="..\..\src\StardewMAPI.Nx.GamePatcher\Cli\StardewMAPI.Nx.GamePatcher.Cli.csproj" />
+    <ProjectReference Include="..\..\src\StardewMAPI.Nx.JitShim\StardewMAPI.Nx.JitShim.csproj" />
+    <ProjectReference Include="Fixtures\FixtureJitEmit\FixtureJitEmit.csproj" />
     <ProjectReference Include="Fixtures\FixtureGame\FixtureGame.csproj" />
     <ProjectReference Include="Fixtures\FixtureNewtonsoft\FixtureNewtonsoft.csproj" />
     <ProjectReference Include="Fixtures\FixtureContentReaders\FixtureContentReaders.csproj" />

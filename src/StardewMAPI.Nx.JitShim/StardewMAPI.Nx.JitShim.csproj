@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- AOT-safe stand-in for System.Reflection.Emit.DynamicMethod + ILGenerator and
+       System.Linq.Expressions compiled lambdas. GamePatcher's aot-jit-shim pass rewrites
+       mod assemblies that build dynamic methods / compiled expressions so they call this
+       assembly instead; the emitted IL (or expression tree) is recorded and interpreted
+       with reflection (FieldInfo.GetValue/SetValue, MethodBase.Invoke), which works on
+       Mono full AOT where no JIT exists. Staged into aot-inputs next to the mods. -->
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <RootNamespace>StardewMAPI.Nx.JitShim</RootNamespace>
+    <AssemblyName>StardewMAPI.Nx.JitShim</AssemblyName>
+    <AssemblyVersion>0.1.0.0</AssemblyVersion>
+    <IsPackable>false</IsPackable>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <Deterministic>true</Deterministic>
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
+  </PropertyGroup>
+
+</Project>

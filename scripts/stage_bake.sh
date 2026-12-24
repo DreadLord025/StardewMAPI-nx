@@ -149,6 +149,16 @@ Options:
                           src/StardewMAPI.Nx.ModContent/bin/{Release,Debug}/net8.0/
                           StardewMAPI.Nx.ModContent.dll. When missing, SMAPI is
                           left unpatched and a warning is logged.
+  --jit-shim-dll PATH     Compiled AOT JIT-conduit shim (assembly
+                          StardewMAPI.Nx.JitShim). Copied into aot-inputs and
+                          used with GamePatcher pass aot-jit-shim to rewrite
+                          DynamicMethod/ILGenerator and Expression.Compile
+                          factories in every mod assembly staged into
+                          aot-inputs. Default: $STARDEWMAPI_NX_JIT_SHIM, then
+                          src/StardewMAPI.Nx.JitShim/bin/Release/net8.0/
+                          StardewMAPI.Nx.JitShim.dll. When missing or when the
+                          GamePatcher CLI is unavailable, mod assemblies are
+                          left unpatched and a warning is logged.
   --harmony-dll PATH      Explicit AOT-safe 0Harmony facade DLL (default:
                           $STARDEWMAPI_NX_HARMONY_DLL, then <smapi-dir>/0Harmony.dll,
                           then external/Switch-Smapi/upstream/SMAPI/src/0Harmony/bin/Release/0Harmony.dll)
@@ -258,6 +268,7 @@ HARMONY_DLL_ARG=""
 TRANSPILERS_FLAG=""
 TRANSPILER_HOST_ARG=""
 MOD_CONTENT_IMAGES_ARG="${STARDEWMAPI_NX_MOD_CONTENT_IMAGES:-}"
+JIT_SHIM_ARG="${STARDEWMAPI_NX_JIT_SHIM:-}"
 SMAPI_INTERNAL_DIR_ARG="${STARDEWMAPI_NX_SMAPI_INTERNAL_DIR:-}"
 DOTNET_BIN="${DOTNET:-dotnet}"
 VERSION_ARG=""
@@ -353,6 +364,11 @@ while [[ $# -gt 0 ]]; do
             MOD_CONTENT_IMAGES_ARG="$2"; shift 2 ;;
         --mod-content-images=*)
             MOD_CONTENT_IMAGES_ARG="${1#*=}"; shift ;;
+        --jit-shim-dll)
+            [[ $# -ge 2 ]] || die "--jit-shim-dll requires a path"
+            JIT_SHIM_ARG="$2"; shift 2 ;;
+        --jit-shim-dll=*)
+            JIT_SHIM_ARG="${1#*=}"; shift ;;
         --harmony-dll)
             [[ $# -ge 2 ]] || die "--harmony-dll requires a path"
             HARMONY_DLL_ARG="$2"; shift 2 ;;
@@ -779,6 +795,28 @@ else
         if [[ -f "$_mc_candidate" ]]; then
             MOD_CONTENT_IMAGES_DLL="$(abspath "$_mc_candidate")"
             MOD_CONTENT_IMAGES_SOURCE="repo-build"
+            break
+        fi
+    done
+fi
+
+# AOT JIT-conduit shim (StardewMAPI.Nx.JitShim.dll): records/interpreted DynamicMethod IL and expression trees
+# for mod assemblies rewritten by GamePatcher's aot-jit-shim pass.
+JIT_SHIM_DLL=""
+JIT_SHIM_SOURCE=""
+if [[ -n "$JIT_SHIM_ARG" ]]; then
+    JIT_SHIM_DLL="$(abspath "$JIT_SHIM_ARG")"
+    if [[ ! -f "$JIT_SHIM_DLL" ]]; then
+        missing_prereq "--jit-shim-dll helper not found: $JIT_SHIM_DLL"
+    fi
+    JIT_SHIM_SOURCE="arg"
+else
+    for _js_candidate in \
+        "$STARDEWMAPI_NX_REPO_ROOT/src/StardewMAPI.Nx.JitShim/bin/Release/net8.0/StardewMAPI.Nx.JitShim.dll" \
+        "$STARDEWMAPI_NX_REPO_ROOT/src/StardewMAPI.Nx.JitShim/bin/Debug/net8.0/StardewMAPI.Nx.JitShim.dll"; do
+        if [[ -f "$_js_candidate" ]]; then
+            JIT_SHIM_DLL="$(abspath "$_js_candidate")"
+            JIT_SHIM_SOURCE="repo-build"
             break
         fi
     done
@@ -1839,6 +1877,11 @@ if (( DRY_RUN )); then
     else
         log "dry-run: managed mod-content PNG helper or GamePatcher CLI missing; aot-inputs/StardewModdingAPI.dll would stay unpatched"
     fi
+    if [[ -n "$JIT_SHIM_DLL" && -n "$RESOLVED_GAMEPATCHER" ]]; then
+        log "dry-run: would copy StardewMAPI.Nx.JitShim.dll -> aot-inputs and rewrite mod DynamicMethod/Expression.Compile factories with GamePatcher (aot-jit-shim)"
+    else
+        log "dry-run: JIT shim helper or GamePatcher CLI missing; mod DynamicMethod/Expression.Compile factories would stay unpatched"
+    fi
     log "dry-run: baking emits BakedModBootstrap.g.cs + Switch host sources; BakedMods.dll is an Exe entry assembly (default_assembly = /BakedMods.dll)"
     log "dry-run: would stage SMAPI internal files into $OUTPUT_DIR/smapi-internal (config.json, metadata.json, blacklist.json, i18n/*.json -> sdmc:/switch/StardewMAPI-nx/smapi-internal)"
     log "dry-run: stage_link should set DEFAULT_ASSEMBLY=/BakedMods.dll (bake.json.bootstrap.defaultAssembly)"
@@ -2513,6 +2556,116 @@ PY
     log "Mod content patch: $pstatus, verified=$pverified, $pbytes B, sha256 ${psha:0:12}... (input ${input_sha:0:12}...)"
 }
 
+# Rewrite runtime DynamicMethod/ILGenerator and Expression.Compile factories in every mod DLL staged into
+# aot-inputs to StardewMAPI.Nx.JitShim (pass aot-jit-shim). The source mods directory is never touched; only the
+# staged aot-inputs copies are patched. Unsupported/dormant assemblies (for example DynamicMethod used as a
+# MethodBase) are left untouched with a warning.
+JIT_SHIM_REPORT_DIR="$OUTPUT_DIR/jit-shim-reports"
+JIT_SHIM_APPLIED=0
+JIT_SHIM_SKIPPED=0
+JIT_SHIM_UNSUPPORTED=0
+apply_jit_shim_patch() {
+    if [[ -z "$JIT_SHIM_DLL" ]]; then
+        log "JIT shim patch: skipped (StardewMAPI.Nx.JitShim.dll not found)"
+        return 0
+    fi
+    if [[ -z "$RESOLVED_GAMEPATCHER" ]]; then
+        warn "GamePatcher CLI not found; mod DynamicMethod/Expression.Compile factories stay unpatched"
+        return 0
+    fi
+    rm -rf "$JIT_SHIM_REPORT_DIR" "$OUTPUT_DIR/.stage-bake-jitshim"
+    mkdir -p "$JIT_SHIM_REPORT_DIR" "$OUTPUT_DIR/.stage-bake-jitshim"
+    local _i _name _role _kind _src _bytes _sha_mod=true
+    for _i in "${!AOT_TSV_LINES[@]}"; do
+        IFS=$'\x1f' read -r _name _role _kind _src _bytes _sha <<< "${AOT_TSV_LINES[$_i]}"
+        case "$_role" in
+            mod-entry|mod-dependency) ;;
+            *) continue ;;
+        esac
+        local _file="$AOT_INPUTS_DIR/$_name"
+        [[ -f "$_file" ]] || continue
+        local _outdir="$OUTPUT_DIR/.stage-bake-jitshim/${_name%.dll}"
+        local _report="$JIT_SHIM_REPORT_DIR/${_name%.dll}.json"
+        local _plog="$JIT_SHIM_REPORT_DIR/${_name%.dll}.log"
+        mkdir -p "$_outdir"
+        local _cmd=(
+            "$DOTNET_BIN" "$RESOLVED_GAMEPATCHER" apply
+            --game-dir "$_file"
+            --output-dir "$_outdir"
+            --pass aot-jit-shim
+            --json "$_report"
+            --reference-dir "$AOT_INPUTS_DIR"
+            --reference-dir "$AOT_GAME_DIR"
+            --reference-dir "$GAME_DIR"
+            --reference-dir "$SMAPI_DIR"
+        )
+        set +e
+        DOTNET_NOLOGO=1 DOTNET_CLI_TELEMETRY_OPTOUT=1 "${_cmd[@]}" >"$_plog" 2>&1
+        local _status=$?
+        set -e
+        if (( _status != 0 )); then
+            warn "JIT shim patch: GamePatcher failed for $_name (exit $_status, report: $_report, log: $_plog); leaving unpatched"
+            JIT_SHIM_UNSUPPORTED=$((JIT_SHIM_UNSUPPORTED + 1))
+            continue
+        fi
+        local _parsed
+        _parsed="$(python3 - "$_report" "$_outdir/$_name" <<'PY'
+import hashlib, json, os, sys
+report_path, out_path = sys.argv[1], sys.argv[2]
+try:
+    with open(report_path, "r", encoding="utf-8-sig") as handle:
+        report = json.load(handle)
+except Exception as exc:
+    print("KEEP\tUnknown\t" + str(exc).replace("\t", " ").replace("\n", " "))
+    sys.exit(0)
+if report.get("errors"):
+    print("KEEP\tError\t" + "; ".join(str(item) for item in report["errors"]).replace("\t", " ").replace("\n", " "))
+    sys.exit(0)
+passes = [p for p in (report.get("passes") or []) if isinstance(p, dict) and p.get("id") == "aot-jit-shim"]
+if not passes:
+    print("KEEP\tUnknown\tpass missing from report")
+    sys.exit(0)
+result = passes[0]
+status = str(result.get("status") or "")
+reason = str(result.get("reason") or "").replace("\t", " ").replace("\n", " ")
+output = report.get("output") or {}
+if status == "Applied" and bool(output.get("verified")) and os.path.isfile(out_path) and result.get("changes"):
+    with open(out_path, "rb") as handle:
+        data = handle.read()
+    digest = hashlib.sha256(data).hexdigest()
+    want = str(output.get("sha256") or "")
+    if not want or want.lower() == digest:
+        print("APPLY\t%d\t%s\t%s" % (len(data), digest, reason))
+        sys.exit(0)
+    print("KEEP\tError\toutput sha mismatch")
+    sys.exit(0)
+print("KEEP\t%s\t%s" % (status or "Unknown", reason))
+PY
+)"
+        local _action _f1 _f2 _f3
+        IFS=$'\t' read -r _action _f1 _f2 _f3 <<< "$_parsed"
+        if [[ "$_action" == "APPLY" ]]; then
+            cp -f "$_outdir/$_name" "$_file"
+            local _new_sha
+            _new_sha="$(sha256 "$_file")"
+            if [[ "$_new_sha" != "$_f2" ]]; then
+                error "JIT shim patch: copied $_name differs from verified output ($_new_sha != $_f2)"
+                exit 1
+            fi
+            AOT_TSV_LINES[$_i]="$_name"$'\x1f'"$_role"$'\x1f'"$_kind"$'\x1f'"$_src"$'\x1f'"$_f1"$'\x1f'"$_f2"
+            JIT_SHIM_APPLIED=$((JIT_SHIM_APPLIED + 1))
+            log "JIT shim patch: $_name rewritten ($_f1 B, sha256 ${_f2:0:12}..., $_f3)"
+        elif [[ "$_f1" == "Unsupported" || "$_f1" == "Error" ]]; then
+            JIT_SHIM_UNSUPPORTED=$((JIT_SHIM_UNSUPPORTED + 1))
+            warn "JIT shim patch: $_name left unpatched ($_f1: $_f2)"
+        else
+            JIT_SHIM_SKIPPED=$((JIT_SHIM_SKIPPED + 1))
+            log "JIT shim patch: $_name unchanged ($_f1: $_f2)"
+        fi
+    done
+    log "JIT shim patch: applied=$JIT_SHIM_APPLIED skipped=$JIT_SHIM_SKIPPED unsupported=$JIT_SHIM_UNSUPPORTED (reports: $JIT_SHIM_REPORT_DIR)"
+}
+
 AOT_INPUTS_DIR="$OUTPUT_DIR/aot-inputs"
 mkdir -p "$AOT_INPUTS_DIR"
 declare -A AOT_BY_LOWER=()
@@ -2595,6 +2748,12 @@ else
     log "Mod content image helper not found (skipped): build src/StardewMAPI.Nx.ModContent (dotnet build src/StardewMAPI.Nx.ModContent/StardewMAPI.Nx.ModContent.csproj -c Release) or pass --mod-content-images PATH"
     AOT_MISSING_LINES+=("StardewMAPI.Nx.ModContent.dll"$'\x1f'"modcontent-images"$'\x1f'"src/StardewMAPI.Nx.ModContent/bin/Release/net8.0/StardewMAPI.Nx.ModContent.dll")
 fi
+if [[ -n "$JIT_SHIM_DLL" ]]; then
+    aot_add_file "$JIT_SHIM_DLL" "jit-shim" "$JIT_SHIM_SOURCE"
+else
+    log "JIT shim helper not found (skipped): build src/StardewMAPI.Nx.JitShim (dotnet build src/StardewMAPI.Nx.JitShim/StardewMAPI.Nx.JitShim.csproj -c Release) or pass --jit-shim-dll PATH"
+    AOT_MISSING_LINES+=("StardewMAPI.Nx.JitShim.dll"$'\x1f'"jit-shim"$'\x1f'"src/StardewMAPI.Nx.JitShim/bin/Release/net8.0/StardewMAPI.Nx.JitShim.dll")
+fi
 HARMONY_AOT_INCLUDED=0
 if [[ -n "$HARMONY_DLL" ]]; then
     if (( mods_need_harmony == 1 )); then
@@ -2642,6 +2801,7 @@ fi
 
 apply_newtonsoft_patch
 apply_modcontent_patch
+apply_jit_shim_patch
 
 # Write temporary TSVs for the manifest writer (removed after bake.json).
 AOT_TSV_TMP="$OUTPUT_DIR/.stage_bake-aot-inputs.tsv"

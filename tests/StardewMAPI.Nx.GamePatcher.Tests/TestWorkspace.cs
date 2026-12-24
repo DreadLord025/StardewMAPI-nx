@@ -25,6 +25,8 @@ internal sealed class TestWorkspace : IDisposable
 
     public static string ModContentImagesFixtureAssemblyPath => Path.Combine(AppContext.BaseDirectory, "StardewMAPI.Nx.ModContent.dll");
 
+    public static string JitEmitFixtureAssemblyPath => Path.Combine(AppContext.BaseDirectory, "FixtureJitEmit.dll");
+
     public static string GlyphDirectReadFixtureAssemblyPath => Path.Combine(AppContext.BaseDirectory, "FixtureGlyphDirectRead.dll");
     public static string XtileFixtureAssemblyPath => Path.Combine(AppContext.BaseDirectory, "xTile.dll");
 
@@ -39,6 +41,16 @@ internal sealed class TestWorkspace : IDisposable
         Directory.CreateDirectory(directory);
         string target = Path.Combine(directory, fileName);
         File.WriteAllBytes(target, bytes ?? File.ReadAllBytes(FixtureAssemblyPath));
+        return target;
+    }
+
+    /// <summary>Creates <c>game/FixtureJitEmit.dll</c> as a copy of the built fixture assembly and returns its path.</summary>
+    public string CopyJitEmitFixtureToGameDirectory(string fileName = "FixtureJitEmit.dll", byte[]? bytes = null)
+    {
+        string directory = PathOf("game");
+        Directory.CreateDirectory(directory);
+        string target = Path.Combine(directory, fileName);
+        File.WriteAllBytes(target, bytes ?? File.ReadAllBytes(JitEmitFixtureAssemblyPath));
         return target;
     }
 

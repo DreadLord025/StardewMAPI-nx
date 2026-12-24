@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <IsPackable>false</IsPackable>
+    <AssemblyName>FixtureJitEmit</AssemblyName>
+    <RootNamespace>FixtureJitEmit</RootNamespace>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <!-- Holder's private fields are only read/written through reflection/emitted IL. -->
+    <NoWarn>$(NoWarn);CS0414</NoWarn>
+  </PropertyGroup>
+
+</Project>
