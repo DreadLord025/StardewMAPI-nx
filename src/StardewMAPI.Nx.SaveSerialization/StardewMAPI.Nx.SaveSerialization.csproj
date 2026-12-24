@@ -21,6 +21,7 @@
     <EmbeddedResource Include="Runtime\JsonIn.cs" LogicalName="Runtime.JsonIn.cs" />
     <EmbeddedResource Include="Runtime\SaveJsonCodec.cs" LogicalName="Runtime.SaveJsonCodec.cs" />
     <EmbeddedResource Include="Runtime\SaveJsonParallel.cs" LogicalName="Runtime.SaveJsonParallel.cs" />
+    <EmbeddedResource Include="Runtime\SaveJsonDynamic.cs" LogicalName="Runtime.SaveJsonDynamic.cs" />
   </ItemGroup>
 
   <ItemGroup>

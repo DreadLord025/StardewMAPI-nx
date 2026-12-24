@@ -82,6 +82,7 @@ namespace StardewMAPI.Nx.SaveSerialization
         private int _keyLen;
         private int _typeStart;
         private int _typeLen;
+        private int _typedObjStart;
 
         private static int Fnv1a(byte[] buf, int start, int len)
         {
@@ -137,12 +138,14 @@ namespace StardewMAPI.Nx.SaveSerialization
         public int BeginTypedObj()
         {
             SkipWs();
+            _typeLen = 0;
             if (Peek() == (byte)'n')
             {
                 ConsumeNull();
                 return TypeNull;
             }
 
+            _typedObjStart = _pos;
             Expect((byte)'{');
             PushIter(isObject: true);
             SkipWs();
@@ -323,6 +326,31 @@ namespace StardewMAPI.Nx.SaveSerialization
             }
 
             return _buf.AsSpan(_keyStart, _keyLen).SequenceEqual(name);
+        }
+
+        /// <summary>Returns the decoded <c>$type</c> value read by the last <see cref="BeginTypedObj"/>, or null when absent.</summary>
+        public string? LastTypeName()
+        {
+            if (_typeLen <= 0)
+            {
+                return null;
+            }
+
+            return Encoding.UTF8.GetString(_buf, _typeStart, _typeLen);
+        }
+
+        /// <summary>
+        /// Skips the remainder of the current typed object and returns its raw JSON text (including <c>{</c>, the
+        /// <c>$type</c> member already consumed by <see cref="BeginTypedObj"/> and <c>}</c>).
+        /// </summary>
+        public string CaptureRawObject()
+        {
+            while (NextKey() != null)
+            {
+                SkipValue();
+            }
+
+            return Encoding.UTF8.GetString(_buf, _typedObjStart, _pos - _typedObjStart);
         }
 
         /// <summary>True when the $type returned by the last <see cref="BeginTypedObj"/> is exactly <paramref name="name"/> (UTF-8 literal).</summary>

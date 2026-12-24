@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using Mono.Cecil;
+using Mono.Cecil.Cil;
 
 namespace StardewMAPI.Nx.SaveSerialization;
 
@@ -82,10 +83,16 @@ public static class SaveJsonGenerator
             string source = emitter.Emit(root);
             // Collected after Emit: member/derived-type warnings are produced while scanning models.
             warnings = warningSet.OrderBy(w => w, StringComparer.Ordinal).ToList();
+            if (scanner.Errors.Count > 0)
+            {
+                errors.AddRange(scanner.Errors);
+                return new SaveSerializationGenerationResult { Errors = errors, Warnings = warnings };
+            }
+
             Directory.CreateDirectory(outputDir);
             string runtimeDir = Path.Combine(outputDir, RuntimeFolderName);
             Directory.CreateDirectory(runtimeDir);
-            foreach (string name in new[] { "JsonOut.cs", "JsonIn.cs", "SaveJsonCodec.cs", "SaveJsonParallel.cs" })
+            foreach (string name in new[] { "JsonOut.cs", "JsonIn.cs", "SaveJsonCodec.cs", "SaveJsonParallel.cs", "SaveJsonDynamic.cs" })
             {
                 using Stream? stream = typeof(SaveJsonGenerator).Assembly.GetManifestResourceStream("Runtime." + name);
                 if (stream is null) throw new InvalidOperationException($"Embedded runtime source 'Runtime.{name}' was not found.");
@@ -123,7 +130,7 @@ public static class SaveJsonGenerator
 internal enum JsonKind
 {
     String, Bool, Int64, UInt64, Single, Double, Decimal, Char, Guid, TimeSpan, DateTime,
-    Enum, Nullable, Struct, ScalarWrapper, Collection, Dictionary, Dynamic,
+    Enum, Nullable, Struct, ScalarWrapper, Collection, Dictionary, Dynamic, Reflection,
 }
 
 internal sealed class KindInfo
@@ -152,9 +159,19 @@ internal sealed class MemberModel
     public TypeReference Type = null!;
     public KindInfo Kind = null!;
     public string DeclaringCsType = string.Empty;
+    public TypeReference DeclaringType = null!;
+    public string DeclaringFullName = string.Empty;
+    public string DeclaringAssembly = string.Empty;
     public bool CanSet;
     public bool IsField;
     public string? ShouldSerialize;
+}
+
+internal sealed class ReflectiveDerivedEntry
+{
+    public string WireFullName = string.Empty;
+    public string ClrFullName = string.Empty;
+    public string AssemblyName = string.Empty;
 }
 
 internal sealed class TypeModel
@@ -163,11 +180,16 @@ internal sealed class TypeModel
     public string CsType = string.Empty;
     public TypeReference Type = null!;
     public string FullName = string.Empty;
+    public string ClrFullName = string.Empty;
+    public string AssemblyName = string.Empty;
+    public string Origin = string.Empty;
     public bool IsValueType;
     public bool IsAbstract;
-    public string Origin = string.Empty;
+    public bool Reflective;
+    public bool UseUninitialized;
     public List<MemberModel> Members = new();
     public List<string> DerivedFullNames = new();
+    public List<ReflectiveDerivedEntry> ReflectiveDerived = new();
 }
 
 internal sealed class Scanner
@@ -183,6 +205,7 @@ internal sealed class Scanner
     public readonly Dictionary<string, KindInfo> KindCache = new(StringComparer.Ordinal);
     public readonly Dictionary<string, TypeModel> StructModels = new(StringComparer.Ordinal);
     public readonly Queue<TypeReference> StructQueue = new();
+    public readonly List<string> Errors = new();
     public string CurrentContext = string.Empty;
     public int LoadedAssemblyCount { get; private set; }
     public int SkippedDuplicateAssemblyCount { get; private set; }
@@ -440,6 +463,167 @@ internal sealed class Scanner
         return false;
     }
 
+    public static string ClrFullNameOf(TypeReference tr)
+    {
+        if (tr is GenericInstanceType git)
+        {
+            string elem = git.ElementType.FullName.Replace('/', '+');
+            return elem;
+        }
+
+        if (tr is ArrayType arr) return ClrFullNameOf(arr.ElementType) + "[" + new string(',', arr.Rank - 1) + "]";
+        return tr.FullName.Replace('/', '+');
+    }
+
+    public string AsmNameOf(TypeReference tr)
+    {
+        if (tr is GenericInstanceType git) return AsmNameOf(git.ElementType);
+        if (tr is ArrayType arr) return AsmNameOf(arr.ElementType);
+        if (tr is ByReferenceType br) return AsmNameOf(br.ElementType);
+        TypeDefinition? def = ResolveDef(tr);
+        if (def is not null) return def.Module.Assembly.Name.Name;
+        if (tr.Scope is AssemblyNameReference anr) return anr.Name;
+        if (tr.Scope is ModuleDefinition md) return md.Assembly.Name.Name;
+        return "System.Private.CoreLib";
+    }
+
+    /// <summary>True when generated code (a separate assembly) can name the type and every component/base type.</summary>
+    public bool TypeAccessibleForEmit(TypeReference tr)
+    {
+        switch (tr)
+        {
+            case GenericParameter:
+            case PointerType:
+            case ByReferenceType:
+            case FunctionPointerType:
+                return false;
+            case ArrayType arr:
+                return TypeAccessibleForEmit(arr.ElementType);
+            case GenericInstanceType git:
+                if (!TypeAccessibleForEmit(git.ElementType)) return false;
+                foreach (TypeReference arg in git.GenericArguments)
+                {
+                    if (!TypeAccessibleForEmit(arg)) return false;
+                }
+
+                return true;
+        }
+
+        TypeDefinition? def = ResolveDef(tr);
+        if (def is null) return true;
+        foreach ((TypeDefinition d, _, _) in Chain(def))
+        {
+            if (!IsAccessibleType(d)) return false;
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Types marked with SpaceCore's <c>[XmlType("Mods_*")]</c> convention in any loaded assembly: these are
+    /// registered as save-serializer types at runtime and must be part of the generated save graph even though no
+    /// declared member references them.
+    /// </summary>
+    public List<TypeReference> FindXmlModSerializedTypes()
+    {
+        var result = new List<TypeReference>();
+        foreach (TypeDefinition type in _allTypes)
+        {
+            if (!type.HasCustomAttributes) continue;
+            foreach (CustomAttribute ca in type.CustomAttributes)
+            {
+                if (ca.AttributeType.FullName != "System.Xml.Serialization.XmlTypeAttribute") continue;
+                if (ca.ConstructorArguments.Count >= 1 && ca.ConstructorArguments[0].Value is string s && s.StartsWith("Mods_", StringComparison.Ordinal))
+                {
+                    result.Add(type);
+                    break;
+                }
+            }
+        }
+
+        return result;
+    }
+
+    /// <summary>
+    /// Types passed to <c>RegisterSerializerType(typeof(X))</c> in any loaded assembly (SpaceCore and similar
+    /// registries): generic root discovery so mod-registered save types are emitted even when no declared member
+    /// references them.
+    /// </summary>
+    public List<TypeReference> FindRegisteredSerializerTypes()
+    {
+        var result = new List<TypeReference>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (AssemblyDefinition asm in _assemblies.Values)
+        {
+            foreach (TypeDefinition type in asm.MainModule.GetTypes())
+            {
+                foreach (MethodDefinition method in type.Methods)
+                {
+                    if (!method.HasBody) continue;
+                    Mono.Collections.Generic.Collection<Instruction> instrs = method.Body.Instructions;
+                    for (int i = 0; i < instrs.Count; i++)
+                    {
+                        Instruction instr = instrs[i];
+                        if (instr.OpCode.Code is not (Code.Call or Code.Callvirt)) continue;
+                        if (instr.Operand is not MethodReference mr || mr.Name != "RegisterSerializerType") continue;
+                        TypeReference? tokenType = null;
+                        if (mr is GenericInstanceMethod gim && gim.GenericArguments.Count == 1)
+                        {
+                            tokenType = gim.GenericArguments[0];
+                        }
+                        else
+                        {
+                            for (int j = i - 1; j >= 0 && j >= i - 12; j--)
+                            {
+                                Instruction prev = instrs[j];
+                                if (prev.OpCode.Code is Code.Ret or Code.Br or Code.Br_S or Code.Leave or Code.Leave_S or Code.Switch) break;
+                                if (prev.OpCode.Code == Code.Ldtoken && prev.Operand is TypeReference tr)
+                                {
+                                    tokenType = tr;
+                                    break;
+                                }
+                            }
+                        }
+
+                        if (tokenType is null) continue;
+                        string key = FullNameOf(tokenType);
+                        if (seen.Add(key)) result.Add(tokenType);
+                    }
+                }
+            }
+        }
+
+        return result;
+    }
+
+    /// <summary>Creates (or returns) a reflection-serialized model for a type the generated typed code cannot name.</summary>
+    public TypeModel EnsureReflectiveModel(TypeReference tr)
+    {
+        string full = FullNameOf(tr);
+        if (StructModels.TryGetValue(full, out TypeModel? existing) && existing.Reflective)
+        {
+            return existing;
+        }
+
+        TypeDefinition? def = ResolveDef(tr);
+        var model = new TypeModel
+        {
+            Key = TypeKeyOf(tr),
+            CsType = "object",
+            Type = tr,
+            FullName = full,
+            ClrFullName = ClrFullNameOf(tr),
+            AssemblyName = AsmNameOf(tr),
+            IsValueType = def?.IsValueType ?? false,
+            IsAbstract = def?.IsAbstract ?? false,
+            Origin = CurrentContext,
+            Reflective = true,
+        };
+        StructModels[full] = model;
+        StructQueue.Enqueue(tr);
+        return model;
+    }
+
     /// <summary>True when generated code (a separate assembly) can name the type: public, and every declaring type is public.</summary>
     public static bool IsAccessibleType(TypeDefinition def)
     {
@@ -473,6 +657,13 @@ internal sealed class Scanner
     private KindInfo ClassifyCore(TypeReference tr, bool enqueue)
     {
         string cs = CsName(tr);
+        // Types (or generic/array components) the generated assembly cannot name (non-public game/mod types,
+        // non-public bases) are routed through the runtime reflection codec instead of being skipped.
+        if (!TypeAccessibleForEmit(tr))
+        {
+            return new KindInfo { Kind = JsonKind.Reflection, CsType = "object", Type = tr };
+        }
+
         // Arrays.
         if (tr is ArrayType arr)
         {
@@ -729,31 +920,21 @@ internal sealed class Scanner
             throw new InvalidOperationException($"Type '{full}' is not defined in the game/mod assemblies and cannot be generated (referenced by '{CurrentContext}').");
         }
 
-        // Generated readers live in another assembly and cannot name a non-public type (CS0122), and XmlSerializer
-        // does not serialize non-public types either. Reject during classification so references are skipped.
-        if (def is not null && !IsAccessibleType(def))
-        {
-            throw new InvalidOperationException($"Type '{full}' is not public and cannot be referenced by the generated reader (referenced by '{CurrentContext}').");
-        }
-
-        // A concrete class without a public parameterless ctor cannot be built by a reader (XmlSerializer rejects
-        // it too). Reject it during classification so every reference (member, collection element, generic argument)
-        // is skipped by the caller instead of aborting generation. Abstract bases are fine ($type dispatch); value
-        // types always have a default value.
-        if (def is not null && !def.IsValueType && !def.IsAbstract && !def.IsInterface && !HasPublicParameterlessCtor(tr) && !full.StartsWith("System.", StringComparison.Ordinal))
-        {
-            throw new InvalidOperationException($"Type '{full}' has no public parameterless constructor and cannot be deserialized (referenced by '{CurrentContext}').");
-        }
-
         var model = new TypeModel
         {
             Key = TypeKeyOf(tr),
             CsType = cs,
             Type = tr,
             FullName = full,
+            ClrFullName = ClrFullNameOf(tr),
+            AssemblyName = AsmNameOf(tr),
             IsValueType = def!.IsValueType,
             IsAbstract = def.IsAbstract,
             Origin = CurrentContext,
+            // Concrete classes without a public parameterless ctor are constructed with
+            // RuntimeHelpers.GetUninitializedObject (the reader prologue still creates settable collections).
+            UseUninitialized = !def.IsValueType && !def.IsAbstract && !def.IsInterface
+                && !HasPublicParameterlessCtor(tr) && !full.StartsWith("System.", StringComparison.Ordinal),
         };
         if (!enqueue)
         {
@@ -923,6 +1104,31 @@ internal sealed class Emitter
         // Assign type models breadth-first (process queue after classifying the root).
         KindInfo rootKind = _scanner.Classify(root);
         if (rootKind.Kind != JsonKind.Struct) throw new InvalidOperationException("Root type must be a class/struct mapping.");
+
+        // Root types registered for save serialization (SpaceCore [XmlType("Mods_*")] / RegisterSerializerType)
+        // even when no declared member type references them (e.g. mod Character/Projectile subclasses).
+        var registeredRoots = new List<TypeReference>();
+        registeredRoots.AddRange(_scanner.FindXmlModSerializedTypes());
+        registeredRoots.AddRange(_scanner.FindRegisteredSerializerTypes());
+        foreach (TypeReference registered in registeredRoots)
+        {
+            _scanner.CurrentContext = "registered serializer type " + Scanner.FullNameOf(registered);
+            if (!_scanner.TypeAccessibleForEmit(registered))
+            {
+                _scanner.EnsureReflectiveModel(registered);
+                continue;
+            }
+
+            try
+            {
+                _scanner.Classify(registered);
+            }
+            catch (InvalidOperationException ex)
+            {
+                _scanner.Errors.Add($"Registered serializer type '{Scanner.FullNameOf(registered)}' cannot be generated: {ex.Message}");
+            }
+        }
+
         var order = new List<TypeModel>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
         while (_scanner.StructQueue.Count > 0)
@@ -974,6 +1180,7 @@ internal sealed class Emitter
         _models.AddRange(order);
         foreach (TypeModel model in order)
         {
+            if (model.Reflective) continue;
             try
             {
                 EmitType(model);
@@ -985,6 +1192,7 @@ internal sealed class Emitter
         }
 
         EmitEnumHelpers();
+        EmitHooksAndPlans(order);
         EmitDynamicHelpers();
         Line("private static int __parallelWarmup;");
         Line("public static void WarmupForParallel()");
@@ -1015,6 +1223,8 @@ internal sealed class Emitter
         foreach ((TypeDefinition def, TypeReference closed, Dictionary<int, TypeReference> gmap) in levels)
         {
             string declCs = Scanner.CsName(closed);
+            string declFull = Scanner.ClrFullNameOf(closed);
+            string declAsm = _scanner.AsmNameOf(closed);
             foreach (FieldDefinition field in def.Fields)
             {
                 if (!field.IsPublic || field.IsStatic || field.IsLiteral || field.IsInitOnly && false) { }
@@ -1025,6 +1235,9 @@ internal sealed class Emitter
                     Name = field.Name,
                     Type = Scanner.Subst(field.FieldType, gmap),
                     DeclaringCsType = declCs,
+                    DeclaringType = closed,
+                    DeclaringFullName = declFull,
+                    DeclaringAssembly = declAsm,
                     CanSet = !field.IsInitOnly,
                     IsField = true,
                     ShouldSerialize = FindShouldSerialize(def, field.Name),
@@ -1042,6 +1255,9 @@ internal sealed class Emitter
                     Name = prop.Name,
                     Type = Scanner.Subst(prop.PropertyType, gmap),
                     DeclaringCsType = declCs,
+                    DeclaringType = closed,
+                    DeclaringFullName = declFull,
+                    DeclaringAssembly = declAsm,
                     CanSet = canSet,
                     ShouldSerialize = FindShouldSerialize(def, prop.Name),
                 }, map, ordered);
@@ -1068,7 +1284,7 @@ internal sealed class Emitter
                 continue;
             }
 
-            bool fillableInPlace = shallow.Kind is JsonKind.Collection or JsonKind.Dictionary or JsonKind.ScalarWrapper;
+            bool fillableInPlace = IsFillableInPlace(m, shallow);
             if (!m.CanSet && !fillableInPlace)
             {
                 _warnings.Add($"Skipping read-only scalar member '{model.FullName}.{m.Name}' (type '{Scanner.FullNameOf(m.Type)}').");
@@ -1085,7 +1301,7 @@ internal sealed class Emitter
                 continue;
             }
 
-            bool canFillInPlace = m.Kind.Kind is JsonKind.Collection or JsonKind.Dictionary or JsonKind.ScalarWrapper;
+            bool canFillInPlace = IsFillableInPlace(m, m.Kind);
             if (!m.CanSet && !canFillInPlace)
             {
                 _warnings.Add($"Skipping read-only scalar member '{model.FullName}.{m.Name}' (no public setter).");
@@ -1096,31 +1312,56 @@ internal sealed class Emitter
         }
 
         MemberCount += model.Members.Count;
-        if (!model.IsValueType && !model.IsAbstract && !_scanner.HasPublicParameterlessCtor(model.Type) && !model.FullName.StartsWith("System.", StringComparison.Ordinal))
+        if (!model.IsValueType && !model.IsAbstract && !model.Reflective && !_scanner.HasPublicParameterlessCtor(model.Type) && !model.FullName.StartsWith("System.", StringComparison.Ordinal))
         {
-            throw new InvalidOperationException($"Struct type '{model.FullName}' (referenced by '{model.Origin}') has no public parameterless constructor; cannot generate a reader.");
+            // Concrete class without a public parameterless ctor: the reader constructs it through
+            // RuntimeHelpers.GetUninitializedObject (no generation failure, no silent base-type downgrade).
+            model.UseUninitialized = true;
         }
 
         TypeDefinition? resolvedDef = _scanner.ResolveDef(model.Type);
-        if (!model.IsValueType && resolvedDef is not null)
+        if (!model.Reflective && !model.IsValueType && resolvedDef is not null)
         {
+            // Every abstract base class in a reachable save type's inheritance chain is also a polymorphic root:
+            // scan its derived types even when no member is declared with that base type (e.g. StardewValley.Character
+            // is never a declared member type, but mod Character subclasses can still exist in the save graph).
+            foreach ((TypeDefinition baseDef, TypeReference baseClosed, Dictionary<int, TypeReference> _) in _scanner.Chain(model.Type).Skip(1))
+            {
+                if (!baseDef.IsAbstract || baseDef.HasGenericParameters || baseDef.FullName.Contains('<')) continue;
+                if (!_scanner.TypeAccessibleForEmit(baseClosed)) continue;
+                string baseFull = Scanner.FullNameOf(baseClosed);
+                if (_scanner.StructModels.ContainsKey(baseFull)) continue;
+                try
+                {
+                    _scanner.CurrentContext = model.FullName;
+                    _scanner.Classify(baseClosed);
+                }
+                catch (InvalidOperationException)
+                {
+                    // The concrete model already carries the inherited members; the abstract root is not required.
+                }
+            }
+
             List<TypeDefinition> derived = _scanner.DerivedTypes(resolvedDef);
             derived.Sort((a, b) => Depth(b, resolvedDef).CompareTo(Depth(a, resolvedDef)));
             foreach (TypeDefinition d in derived)
             {
-                // Only concrete struct-like derived types (skip ones classified as collections/wrappers/dictionaries).
-                var dref = (TypeReference)d;
-                if (!Scanner.IsAccessibleType(d))
+                if (d.HasGenericParameters)
                 {
-                    _warnings.Add($"Skipping non-public derived type '{d.FullName}' (derived from '{model.FullName}'): generated code cannot reference it.");
+                    // Open generic definitions cannot be dispatched (their closed instances are emitted when
+                    // referenced by a member or a registered serializer type).
+                    _warnings.Add($"Skipping open generic derived definition '{d.FullName}' (derived from '{model.FullName}').");
                     continue;
                 }
 
-                if (!d.IsValueType && !_scanner.HasPublicParameterlessCtor(dref))
+                var dref = (TypeReference)d;
+                // Concrete struct-like derived types (skip ones classified as collections/wrappers/dictionaries).
+                if (!_scanner.TypeAccessibleForEmit(dref))
                 {
-                    // Mod types like `class DresserFakeChest : Chest { public DresserFakeChest(StorageFurniture) }` cannot be
-                    // constructed by a reader (XmlSerializer rejects them too). Skip instead of failing the whole build.
-                    _warnings.Add($"Skipping non-constructible derived type '{d.FullName}' (derived from '{model.FullName}'): no public parameterless constructor.");
+                    // Non-public derived type (e.g. Unlockable_Bundles.Lib.BundleDictionary : LocationWeather):
+                    // serialized through the runtime reflection codec with a generated member plan, dispatched by
+                    // runtime type on write and by $type wire name on read; never downgraded to the base type.
+                    RegisterReflectiveDerived(model, dref, d);
                     continue;
                 }
 
@@ -1128,13 +1369,38 @@ internal sealed class Emitter
                 {
                     KindInfo dk = _scanner.Classify(dref);
                     if (dk.Kind == JsonKind.Struct) model.DerivedFullNames.Add(Scanner.FullNameOf(dref));
+                    else if (dk.Kind == JsonKind.Reflection) RegisterReflectiveDerived(model, dref, d);
                 }
                 catch (InvalidOperationException ex)
                 {
-                    _warnings.Add($"Skipping derived type '{d.FullName}' (derived from '{model.FullName}'): {ex.Message}");
+                    // A reachable derived type that cannot be represented is a build error: silently falling back to
+                    // the base type loses mod state (and crashes on load with InvalidCastException).
+                    _scanner.Errors.Add($"Derived type '{d.FullName}' (derived from '{model.FullName}') cannot be generated: {ex.Message}");
                 }
             }
         }
+    }
+
+    private void RegisterReflectiveDerived(TypeModel model, TypeReference dref, TypeDefinition d)
+    {
+        string wire = Scanner.FullNameOf(dref);
+        string clr = Scanner.ClrFullNameOf(dref);
+        string asm = _scanner.AsmNameOf(dref);
+        foreach (ReflectiveDerivedEntry existing in model.ReflectiveDerived)
+        {
+            if (existing.WireFullName == wire && existing.AssemblyName == asm) return;
+        }
+
+        model.ReflectiveDerived.Add(new ReflectiveDerivedEntry { WireFullName = wire, ClrFullName = clr, AssemblyName = asm });
+        _scanner.EnsureReflectiveModel(dref);
+    }
+
+    private static bool IsFillableInPlace(MemberModel m, KindInfo kind)
+    {
+        // A get-only array property cannot be assigned or cleared through a setter (readonly fields are replaced
+        // via Unsafe.AsRef); skip it instead of emitting an invalid assignment.
+        if (kind.Kind == JsonKind.Collection) return m.IsField || !kind.ArrayTarget;
+        return kind.Kind is JsonKind.Dictionary or JsonKind.ScalarWrapper or JsonKind.Reflection;
     }
 
     private int Depth(TypeDefinition candidate, TypeDefinition baseDef)
@@ -1194,7 +1460,12 @@ internal sealed class Emitter
             Line($"if (o is {dm.CsType} __d_{dm.Key}) {{ W_{dm.Key}(w, __d_{dm.Key}); return; }}");
         }
 
-        Line("w.BeginObj(); w.Key(\"$type\"); w.Str(" + Literal(model.FullName) + "); w.EndObj();");
+        if (model.ReflectiveDerived.Count > 0)
+        {
+            Line($"if (global::{_options.Namespace}.SaveJsonDynamic.WritePlannedValue(w, o)) return;");
+        }
+
+        Line($"throw new global::{_options.Namespace}.SaveJsonFormatException(\"Unsupported derived type '\" + o.GetType().FullName + \"' for model '{model.FullName}'.\");");
         _indent--;
         Line("}");
         Line();
@@ -1213,11 +1484,20 @@ internal sealed class Emitter
         }
 
         EmitTypeHashSwitch(abstractTargets);
+        EmitReflectiveChecks(model, cs);
         Line("r.SkipObjectBody();");
         Line("return default;");
         _indent--;
         Line("}");
         Line();
+    }
+
+    private void EmitReflectiveChecks(TypeModel model, string cs)
+    {
+        foreach (ReflectiveDerivedEntry entry in model.ReflectiveDerived)
+        {
+            Line($"if (r.TypeIs({U8Literal(entry.WireFullName)})) return ({cs}?)global::{_options.Namespace}.SaveJsonDynamic.ReadPlannedBody(r, {Literal(entry.WireFullName)});");
+        }
     }
 
     private void EmitType(TypeModel model)
@@ -1246,6 +1526,16 @@ internal sealed class Emitter
             }
         }
 
+        if (model.ReflectiveDerived.Count > 0)
+        {
+            Line($"if (global::{_options.Namespace}.SaveJsonDynamic.WritePlannedValue(w, o)) return;");
+        }
+
+        if (!model.IsValueType)
+        {
+            Line($"if (o.GetType() != typeof({cs})) throw new global::{_options.Namespace}.SaveJsonFormatException(\"Unsupported derived type '\" + o.GetType().FullName + \"' for model '{model.FullName}'.\");");
+        }
+
         Line($"W_{model.Key}_B(w, o);");
         _indent--;
         Line("}");
@@ -1259,6 +1549,12 @@ internal sealed class Emitter
         Line($"w.Key(\"$type\"); w.Str({Literal(model.FullName)});");
         foreach (MemberModel m in model.Members)
         {
+            if (m.Kind.Kind == JsonKind.Reflection)
+            {
+                Line($"global::{_options.Namespace}.SaveJsonDynamic.WriteReflectiveMember(w, o, {EmitTypeSpec(m.DeclaringType)}, {Literal(m.Name)}, {BoolLiteral(m.IsField)}, {StringOrNull(m.ShouldSerialize)}, {EmitTypeSpec(m.Type)});");
+                continue;
+            }
+
             string access = "o." + m.Name;
             if (m.ShouldSerialize is not null)
             {
@@ -1287,7 +1583,7 @@ internal sealed class Emitter
         Line("{");
         _indent++;
         Line("int __t = r.BeginTypedObj();");
-        if (!model.IsValueType && model.DerivedFullNames.Count > 0)
+        if (!model.IsValueType && (model.DerivedFullNames.Count > 0 || model.ReflectiveDerived.Count > 0))
         {
             Line("if (__t == -1) return default;");
             var dispatchTargets = new List<TypeModel>();
@@ -1300,6 +1596,7 @@ internal sealed class Emitter
 
             dispatchTargets.Add(model);
             EmitTypeHashSwitch(dispatchTargets);
+            EmitReflectiveChecks(model, cs);
             Line("r.SkipObjectBody();");
             Line("return default;");
         }
@@ -1318,6 +1615,7 @@ internal sealed class Emitter
         Line("{");
         _indent++;
         if (model.IsValueType) Line($"{cs} o = default;");
+        else if (model.UseUninitialized) Line($"var o = ({cs})global::System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof({cs}));");
         else Line($"var o = new {cs}();");
         // Prologue: pre-create empty settable collections/dictionaries and arrays so missing JSON members behave like
         // the XML reader (which always materializes empty collections).
@@ -1370,7 +1668,27 @@ internal sealed class Emitter
                 Line(gi == 0 ? $"if ({cond})" : $"else if ({cond})");
                 Line("{");
                 _indent++;
-                ReadMemberInto(m, "o." + m.Name, model.FullName);
+                if (m.Kind.Kind == JsonKind.Reflection)
+                {
+                    string declSpec = EmitTypeSpec(m.DeclaringType);
+                    string typeSpec = EmitTypeSpec(m.Type);
+                    if (model.IsValueType)
+                    {
+                        string box = "__rb_" + NextId();
+                        Line($"object {box} = o;");
+                        Line($"global::{_options.Namespace}.SaveJsonDynamic.ReadReflectiveMember(r, {box}, {declSpec}, {Literal(m.Name)}, {BoolLiteral(m.IsField)}, {typeSpec});");
+                        Line($"o = ({cs}){box};");
+                    }
+                    else
+                    {
+                        Line($"global::{_options.Namespace}.SaveJsonDynamic.ReadReflectiveMember(r, o, {declSpec}, {Literal(m.Name)}, {BoolLiteral(m.IsField)}, {typeSpec});");
+                    }
+                }
+                else
+                {
+                    ReadMemberInto(m, "o." + m.Name, model.FullName);
+                }
+
                 _indent--;
                 Line("}");
             }
@@ -1403,6 +1721,38 @@ internal sealed class Emitter
     private static string ScanFullNameOf(TypeReference tr) => Scanner.FullNameOf(tr);
 
     private static string Literal(string value) => "\"" + value.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
+
+    private static string BoolLiteral(bool value) => value ? "true" : "false";
+
+    private static string StringOrNull(string? value) => value is null ? "null" : Literal(value);
+
+    /// <summary>Emits a <c>SaveJsonTypeSpec</c> constructor expression for a Cecil type reference.</summary>
+    private string EmitTypeSpec(TypeReference tr)
+    {
+        if (tr is ArrayType arr)
+        {
+            return $"new global::{_options.Namespace}.SaveJsonTypeSpec({EmitTypeSpec(arr.ElementType)}, {arr.Rank})";
+        }
+
+        if (tr is GenericInstanceType git)
+        {
+            var args = new StringBuilder();
+            for (int i = 0; i < git.GenericArguments.Count; i++)
+            {
+                if (i > 0) args.Append(", ");
+                args.Append(EmitTypeSpec(git.GenericArguments[i]));
+            }
+
+            return $"new global::{_options.Namespace}.SaveJsonTypeSpec({Literal(Scanner.ClrFullNameOf(git.ElementType))}, {Literal(_scanner.AsmNameOf(git.ElementType))}, new global::{_options.Namespace}.SaveJsonTypeSpec[] {{ {args} }})";
+        }
+
+        if (tr is GenericParameter)
+        {
+            throw new InvalidOperationException("Open generic parameter cannot be emitted into a type spec.");
+        }
+
+        return $"new global::{_options.Namespace}.SaveJsonTypeSpec({Literal(Scanner.ClrFullNameOf(tr))}, {Literal(_scanner.AsmNameOf(tr))})";
+    }
 
     private void EmitWriteValue(string expr, KindInfo k)
     {
@@ -1486,6 +1836,9 @@ internal sealed class Emitter
                 break;
             case JsonKind.Dynamic:
                 Line($"W_Dyn(w, {expr});");
+                break;
+            case JsonKind.Reflection:
+                Line($"global::{_options.Namespace}.SaveJsonDynamic.WriteDynamicValue(w, (object?){expr});");
                 break;
             case JsonKind.Dictionary:
                 {
@@ -2063,52 +2416,85 @@ internal sealed class Emitter
         Line("}");
     }
 
+    private void EmitHooksAndPlans(IEnumerable<TypeModel> order)
+    {
+        var models = order.ToList();
+        Line("static SaveJsonGenerated()");
+        Line("{");
+        _indent++;
+        Line($"global::{_options.Namespace}.SaveJsonDynamic.SetHooks(TryWriteTypedHook, TryReadTypedHook);");
+        Line("RegisterReflectivePlans();");
+        _indent--;
+        Line("}");
+        Line();
+        Line("private static bool TryWriteTypedHook(global::" + _options.Namespace + ".JsonOut w, object o)");
+        Line("{");
+        _indent++;
+        Line("global::System.Type __t = o.GetType();");
+        foreach (TypeModel model in models)
+        {
+            if (model.Reflective || model.IsAbstract) continue;
+            Line($"if (__t == typeof({model.CsType})) {{ W_{model.Key}_B(w, ({model.CsType})o); return true; }}");
+        }
+
+        Line("return false;");
+        _indent--;
+        Line("}");
+        Line();
+        Line("private static bool TryReadTypedHook(global::" + _options.Namespace + ".JsonIn r, global::System.Type t, out object? value)");
+        Line("{");
+        _indent++;
+        foreach (TypeModel model in models)
+        {
+            if (model.Reflective || model.IsAbstract) continue;
+            Line($"if (t == typeof({model.CsType})) {{ value = R_{model.Key}_B(r); return true; }}");
+        }
+
+        Line("value = null; return false;");
+        _indent--;
+        Line("}");
+        Line();
+        Line("private static void RegisterReflectivePlans()");
+        Line("{");
+        _indent++;
+        foreach (TypeModel model in models)
+        {
+            if (!model.Reflective) continue;
+            Line($"global::{_options.Namespace}.SaveJsonDynamic.RegisterPlan(new global::{_options.Namespace}.SaveJsonTypePlan(");
+            _indent++;
+            Line($"{Literal(model.FullName)}, {Literal(model.ClrFullName)}, {Literal(model.AssemblyName)}, {BoolLiteral(model.IsValueType)},");
+            Line("new global::" + _options.Namespace + ".SaveJsonMemberSpec[]");
+            Line("{");
+            _indent++;
+            foreach (MemberModel m in model.Members)
+            {
+                Line($"new global::{_options.Namespace}.SaveJsonMemberSpec({Literal(m.Name)}, {BoolLiteral(m.IsField)}, {EmitTypeSpec(m.DeclaringType)}, {EmitTypeSpec(m.Type)}, {BoolLiteral(m.CanSet)}, {StringOrNull(m.ShouldSerialize)}),");
+            }
+
+            _indent--;
+            Line("})");
+            _indent--;
+            Line(");");
+        }
+
+        _indent--;
+        Line("}");
+        Line();
+    }
+
     private void EmitDynamicHelpers()
     {
         Line("private static void W_Dyn(global::" + _options.Namespace + ".JsonOut w, object? o)");
         Line("{");
         _indent++;
-        Line("if (o == null) { w.Null(); return; }");
-        Line("if (o is string __s) { w.Str(__s); return; }");
-        Line("if (o is bool __b) { w.Bool(__b); return; }");
-        Line("if (o is int __i) { w.Int64(__i); return; }");
-        Line("if (o is long __l) { w.Int64(__l); return; }");
-        Line("if (o is short __sh) { w.Int64(__sh); return; }");
-        Line("if (o is byte __by) { w.Int64(__by); return; }");
-        Line("if (o is uint __ui) { w.UInt64(__ui); return; }");
-        Line("if (o is ulong __ul) { w.UInt64(__ul); return; }");
-        Line("if (o is float __f) { w.Float(__f); return; }");
-        Line("if (o is double __d) { w.Double(__d); return; }");
-        Line("if (o is global::System.Guid __g) { w.Guid(__g); return; }");
-        Line("global::System.Type __t = o.GetType();");
-        foreach (TypeModel model in _models)
-        {
-            if (model.IsAbstract) continue;
-            Line($"if (__t == typeof({model.CsType})) {{ W_{model.Key}(w, ({model.CsType})o); return; }}");
-        }
-
-        Line("w.Null();");
+        Line($"global::{_options.Namespace}.SaveJsonDynamic.WriteDynamicValue(w, o);");
         _indent--;
         Line("}");
         Line();
         Line("private static object? R_Dyn(global::" + _options.Namespace + ".JsonIn r)");
         Line("{");
         _indent++;
-        Line("if (r.TryNull()) return null;");
-        Line("char __k = r.PeekKind();");
-        Line("if (__k == '\"') return r.ReadString();");
-        Line("if (__k == 't' || __k == 'f') return r.ReadBool();");
-        Line("if (__k == '{')");
-        Line("{");
-        _indent++;
-        Line("int __t = r.BeginTypedObj();");
-        Line("if (__t == -1) return null;");
-        EmitTypeHashSwitch(_models.Where(static m => !m.IsAbstract));
-        Line("r.SkipObjectBody();");
-        Line("return null;");
-        _indent--;
-        Line("}");
-        Line("return r.ReadDynamicNumber();");
+        Line($"return global::{_options.Namespace}.SaveJsonDynamic.ReadDynamicValue(r);");
         _indent--;
         Line("}");
         Line();
@@ -2272,6 +2658,7 @@ internal sealed class Emitter
         {
             case JsonKind.String: return "r.ReadString()";
             case JsonKind.Dynamic: return "R_Dyn(r)";
+            case JsonKind.Reflection: return $"global::{_options.Namespace}.SaveJsonDynamic.ReadDynamicValue(r)";
             case JsonKind.Bool: return "r.ReadBool()";
             case JsonKind.Int64: return $"({k.CsType})r.ReadInt64()";
             case JsonKind.UInt64: return $"({k.CsType})r.ReadUInt64()";
@@ -2325,6 +2712,7 @@ internal static class ProjectBuilder
         sb.Append("    <Compile Include=\"").Append(SaveJsonGenerator.RuntimeFolderName).Append("/JsonIn.cs\" />\n");
         sb.Append("    <Compile Include=\"").Append(SaveJsonGenerator.RuntimeFolderName).Append("/SaveJsonCodec.cs\" />\n");
         sb.Append("    <Compile Include=\"").Append(SaveJsonGenerator.RuntimeFolderName).Append("/SaveJsonParallel.cs\" />\n");
+        sb.Append("    <Compile Include=\"").Append(SaveJsonGenerator.RuntimeFolderName).Append("/SaveJsonDynamic.cs\" />\n");
         sb.Append("  </ItemGroup>\n\n  <ItemGroup>\n");
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var candidates = new List<string> { options.GameAssemblyPath };

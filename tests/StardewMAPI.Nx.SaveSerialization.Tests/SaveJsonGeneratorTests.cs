@@ -251,14 +251,14 @@ public sealed class SaveJsonGeneratorTests : IDisposable
         string modDeep = CreateDeepMod();
         SaveSerializationGenerationResult result = Generate(modA, modDeep);
         Assert.True(result.Success, string.Join("; ", result.Errors));
-        // Game.SaveGame + Game.Item + ModA.MyItemA + ModDeep.LeafItem (abstract MidItem is traversed, not emitted).
-        Assert.Equal(4, result.TypeCount);
+        // SaveGame + Item + ModA.MyItemA + ModDeep.LeafItem + abstract root ModDeep.MidItem (polymorphic root).
+        Assert.Equal(5, result.TypeCount);
         Assert.Equal(0, result.AssembliesSkippedDuplicate);
         Assert.Equal(0, result.DuplicateTypesSkipped);
         string source = ReadSource(result);
         Assert.Contains("global::ModA.MyItemA", source);
         Assert.Contains("global::ModDeep.LeafItem", source);
-        Assert.DoesNotContain("global::ModDeep.MidItem", source);
+        Assert.Contains("global::ModDeep.MidItem", source);
         Assert.Empty(result.Warnings);
     }
 
@@ -310,17 +310,128 @@ public sealed class SaveJsonGeneratorTests : IDisposable
         Assert.Contains("global::ModY.ItemY", source);
     }
 
+    /// <summary>Mod assembly with an unreachable public class marked [XmlType("Mods_*")] (SpaceCore serializer root shape).</summary>
+    private string CreateModWithXmlSerializerRoot(string fileName = "ModXmlRoot.dll")
+    {
+        string path = PathOf(fileName);
+        using var asm = AssemblyDefinition.CreateAssembly(new AssemblyNameDefinition("ModXmlRoot", new Version(1, 0, 0, 0)), fileName, ModuleKind.Dll);
+        var module = asm.MainModule;
+        var type = AddClass(module, "ModXmlRoot", "RegisteredThing");
+        AddIntField(type, "Value");
+        var xmlTypeCtor = new MethodReference(".ctor", module.TypeSystem.Void, ExtRef(module, "System.Xml.Serialization", "XmlTypeAttribute", "System.Xml.XmlSerializer"))
+        {
+            HasThis = true,
+        };
+        xmlTypeCtor.Parameters.Add(new ParameterDefinition(module.TypeSystem.String));
+        var attr = new CustomAttribute(xmlTypeCtor);
+        attr.ConstructorArguments.Add(new CustomAttributeArgument(module.TypeSystem.String, "Mods_ModXmlRoot.RegisteredThing"));
+        type.CustomAttributes.Add(attr);
+        // Also an unreachable class passed to RegisterSerializerType(typeof(...)) through IL.
+        var registered = AddClass(module, "ModXmlRoot", "RegisteredByCall");
+        AddIntField(registered, "Count");
+        var register = new MethodDefinition("Register", MethodAttributes.Public | MethodAttributes.Static, module.TypeSystem.Void);
+        var typeRef = ExtRef(module, "System", "Type", "System.Runtime");
+        var handleRef = ExtRef(module, "System", "RuntimeTypeHandle", "System.Runtime");
+        var getTypeFromHandle = new MethodReference("GetTypeFromHandle", typeRef, typeRef) { HasThis = false };
+        getTypeFromHandle.Parameters.Add(new ParameterDefinition(handleRef));
+        var registerSerializer = new MethodReference("RegisterSerializerType", module.TypeSystem.Void, ExtRef(module, "SpaceCore", "SpaceCoreAPI", "SpaceCore")) { HasThis = false };
+        registerSerializer.Parameters.Add(new ParameterDefinition(typeRef));
+        register.Body.Instructions.Add(Instruction.Create(OpCodes.Ldtoken, registered));
+        register.Body.Instructions.Add(Instruction.Create(OpCodes.Call, getTypeFromHandle));
+        register.Body.Instructions.Add(Instruction.Create(OpCodes.Call, registerSerializer));
+        register.Body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+        type.Methods.Add(register);
+        Save(asm, path);
+        return path;
+    }
+
     [Fact]
-    public void NonConstructibleDerivedModType_IsSkippedWithWarning_NotFatal()
+    public void RegisteredSerializerTypes_AreEmittedEvenWithoutDeclaredMemberReference()
+    {
+        string mod = CreateModWithXmlSerializerRoot();
+        SaveSerializationGenerationResult result = Generate(mod);
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        string source = ReadSource(result);
+        Assert.Contains("global::ModXmlRoot.RegisteredThing", source);
+        Assert.Contains("global::ModXmlRoot.RegisteredByCall", source);
+    }
+
+    [Fact]
+    public void NonConstructibleDerivedModType_IsEmittedWithGetUninitializedObject()
     {
         string modA = CreateMod("ModA.dll", "ModA", "ModA", "MyItemA");
         string modBad = CreateNonConstructibleMod();
         SaveSerializationGenerationResult result = Generate(modA, modBad);
         Assert.True(result.Success, string.Join("; ", result.Errors));
-        // SaveGame + Item + ModA.MyItemA; the mod type without a public parameterless ctor is skipped, not emitted.
+        // SaveGame + Item + ModA.MyItemA + ModBad.NeedsArg (constructed without a public parameterless ctor).
+        Assert.Equal(4, result.TypeCount);
+        Assert.Empty(result.Warnings);
+        string source = ReadSource(result);
+        Assert.Contains("global::ModBad.NeedsArg", source);
+        Assert.Contains("RuntimeHelpers.GetUninitializedObject(typeof(global::ModBad.NeedsArg))", source);
+    }
+
+    /// <summary>Mod assembly with a non-public Game.Item subclass that has only a private ctor (reflective plan shape).</summary>
+    private string CreateNonPublicPrivateCtorMod(string fileName = "ModHidden.dll")
+    {
+        string path = PathOf(fileName);
+        using var asm = AssemblyDefinition.CreateAssembly(new AssemblyNameDefinition("ModHidden", new Version(1, 0, 0, 0)), fileName, ModuleKind.Dll);
+        var module = asm.MainModule;
+        var gameItem = ExtRef(module, "Game", "Item", "Game");
+        var type = new TypeDefinition("ModHidden", "HiddenItem", TypeAttributes.NotPublic | TypeAttributes.Class | TypeAttributes.BeforeFieldInit, gameItem);
+        var ctor = new MethodDefinition(".ctor", MethodAttributes.Private | MethodAttributes.HideBySig | MethodAttributes.SpecialName | MethodAttributes.RTSpecialName, module.TypeSystem.Void);
+        ctor.Body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+        type.Methods.Add(ctor);
+        module.Types.Add(type);
+        AddIntField(type, "Secret");
+        Save(asm, path);
+        return path;
+    }
+
+    [Fact]
+    public void NonPublicDerivedTypeWithoutPublicCtor_IsEmittedAsReflectivePlan()
+    {
+        string modHidden = CreateNonPublicPrivateCtorMod();
+        SaveSerializationGenerationResult result = Generate(modHidden);
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        Assert.Empty(result.Warnings);
+        // SaveGame + Item + reflective plan ModHidden.HiddenItem.
         Assert.Equal(3, result.TypeCount);
-        Assert.Contains(result.Warnings, w => w.Contains("Skipping non-constructible derived type 'ModBad.NeedsArg'", StringComparison.Ordinal));
-        Assert.DoesNotContain("global::ModBad.NeedsArg", ReadSource(result));
+        string source = ReadSource(result);
+        // The generated code never names the non-public type with C# typeof/new, but registers its plan by full name.
+        Assert.DoesNotContain("typeof(global::ModHidden.HiddenItem)", source);
+        Assert.Contains("new global::StardewMAPI.Nx.SaveSerialization.SaveJsonTypePlan(", source);
+        Assert.Contains("\"ModHidden.HiddenItem\"", source);
+        Assert.Contains("\"Secret\"", source);
+        // Base writer/reader dispatch through the runtime type map by runtime type / $type wire name.
+        Assert.Contains("SaveJsonDynamic.WritePlannedValue(w, o)", source);
+        Assert.Contains("r.TypeIs(\"ModHidden.HiddenItem\"u8)", source);
+        Assert.Contains("SaveJsonDynamic.ReadPlannedBody(r, \"ModHidden.HiddenItem\")", source);
+    }
+
+    private string CreateOpenGenericDerivedMod(string fileName = "ModGeneric.dll")
+    {
+        string path = PathOf(fileName);
+        using var asm = AssemblyDefinition.CreateAssembly(new AssemblyNameDefinition("ModGeneric", new Version(1, 0, 0, 0)), fileName, ModuleKind.Dll);
+        var module = asm.MainModule;
+        var gameItem = ExtRef(module, "Game", "Item", "Game");
+        var type = new TypeDefinition("ModGeneric", "GenItem`1", TypeAttributes.Public | TypeAttributes.Class | TypeAttributes.BeforeFieldInit, gameItem);
+        type.GenericParameters.Add(new GenericParameter("T", type));
+        module.Types.Add(type);
+        AddCtor(type);
+        AddIntField(type, "Extra");
+        Save(asm, path);
+        return path;
+    }
+
+    [Fact]
+    public void OpenGenericDerivedType_IsWarned_NotSilentlySkipped()
+    {
+        string modGeneric = CreateOpenGenericDerivedMod();
+        SaveSerializationGenerationResult result = Generate(modGeneric);
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        Assert.Contains(result.Warnings, w => w.Contains("Skipping open generic derived definition 'ModGeneric.GenItem`1'", StringComparison.Ordinal));
+        Assert.DoesNotContain("global::ModGeneric.GenItem", ReadSource(result));
     }
 
     [Fact]
@@ -339,33 +450,75 @@ public sealed class SaveJsonGeneratorTests : IDisposable
     }
 
     [Fact]
-    public void CollectionOfNonConstructibleType_IsSkippedWithWarning_NotFatal()
+    public void CollectionOfNonConstructibleType_IsEmittedAsReflectiveMember()
     {
         string modList = CreateModWithListOfNonConstructibleMember();
         SaveSerializationGenerationResult result = Generate(modList);
         Assert.True(result.Success, string.Join("; ", result.Errors));
-        Assert.Equal(3, result.TypeCount); // SaveGame + Item + ModList.ListHolder (the non-constructible class is never emitted)
-        Assert.Contains(result.Warnings, w => w.Contains("Skipping member 'ModList.ListHolder.Items' (type 'System.Collections.Generic.List`1<ModList.Hidden>')", StringComparison.Ordinal));
+        Assert.Equal(3, result.TypeCount); // SaveGame + Item + ModList.ListHolder (List<Hidden> goes through the reflection codec)
+        Assert.Empty(result.Warnings);
         string source = ReadSource(result);
         Assert.DoesNotContain("global::ModList.Hidden", source);
+        Assert.Contains("SaveJsonDynamic.WriteReflectiveMember", source);
+        Assert.Contains("SaveJsonDynamic.ReadReflectiveMember", source);
+        Assert.Contains("\"ModList.Hidden\"", source);
         Assert.Contains("\"Keep\"", source);
     }
 
     [Fact]
-    public void NonPublicDerivedAndMemberTypes_AreSkippedWithWarnings_NotFatal()
+    public void NonPublicDerivedAndMemberTypes_AreEmittedAsReflectivePlans_NotFatal()
     {
         string internalMod = CreateNonPublicMod();
         string privateFieldMod = CreateModWithNonPublicMemberType();
         SaveSerializationGenerationResult result = Generate(internalMod, privateFieldMod);
         Assert.True(result.Success, string.Join("; ", result.Errors));
-        // SaveGame + Item + ModPrivateField.Holder; both non-public types are skipped.
-        Assert.Equal(3, result.TypeCount);
-        Assert.Contains(result.Warnings, w => w.Contains("Skipping non-public derived type 'ModInternal.HiddenItem'", StringComparison.Ordinal));
-        Assert.Contains(result.Warnings, w => w.Contains("Skipping member 'ModPrivateField.Holder.Hidden' (type 'ModPrivateField.Hidden'): Type 'ModPrivateField.Hidden' is not public", StringComparison.Ordinal));
+        Assert.Empty(result.Warnings);
+        // SaveGame + Item + reflective plan ModInternal.HiddenItem + ModPrivateField.Holder.
+        Assert.Equal(4, result.TypeCount);
         string source = ReadSource(result);
-        Assert.DoesNotContain("ModInternal.HiddenItem", source);
-        Assert.DoesNotContain("ModPrivateField.Hidden", source);
+        Assert.DoesNotContain("global::ModInternal.HiddenItem", source);
+        Assert.DoesNotContain("global::ModPrivateField.Hidden", source);
+        Assert.Contains("\"ModInternal.HiddenItem\"", source);
+        Assert.Contains("\"ModPrivateField.Hidden\"", source);
+        Assert.Contains("SaveJsonDynamic.WriteReflectiveMember", source);
+        Assert.Contains("SaveJsonDynamic.ReadReflectiveMember", source);
         Assert.Contains("\"Keep\"", source);
+    }
+
+    /// <summary>Game.SaveGame { public List&lt;object&gt; Values; } (DescriptionElement.substitutions shape).</summary>
+    private string CreateDynamicGame(string fileName = "GameDyn.dll")
+    {
+        string path = PathOf(fileName);
+        using var asm = AssemblyDefinition.CreateAssembly(new AssemblyNameDefinition("GameDyn", new Version(1, 0, 0, 0)), fileName, ModuleKind.Dll);
+        var module = asm.MainModule;
+        var save = AddClass(module, "GameDyn", "SaveGame");
+        var list = new GenericInstanceType(ExtRef(module, "System.Collections.Generic", "List`1", "System.Collections"));
+        list.GenericArguments.Add(module.TypeSystem.Object);
+        save.Fields.Add(new FieldDefinition("Values", FieldAttributes.Public, list));
+        Save(asm, path);
+        return path;
+    }
+
+    [Fact]
+    public void DynamicObjectList_UsesGenericRuntimeCodec()
+    {
+        string game = CreateDynamicGame();
+        SaveSerializationGenerationResult result = SaveJsonGenerator.Generate(new SaveSerializationGenerationOptions
+        {
+            GameAssemblyPath = game,
+            ModAssemblyPaths = [],
+            ReferenceDirectories = [],
+            OutputDirectory = PathOf("out-dyn"),
+            RootTypeName = "GameDyn.SaveGame",
+            TargetFramework = "net9.0",
+        });
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        string source = ReadSource(result);
+        Assert.Contains("SaveJsonDynamic.WriteDynamicValue(w, o)", source);
+        Assert.Contains("SaveJsonDynamic.ReadDynamicValue(r)", source);
+        // The old hard-coded short primitive list is gone.
+        Assert.DoesNotContain("if (o is string __s)", source);
+        Assert.DoesNotContain("__k == 't' || __k == 'f'", source);
     }
 
     [Fact]
