@@ -49,7 +49,31 @@ internal static class PatchForwarders
             throw new InvalidOperationException($"Generic patch method '{patchMethod.FullName}' cannot be forwarded.");
 
         ModuleDefinition module = patchMethod.Module;
+        AssemblyDefinition assembly = module.Assembly;
         string methodName = "F_" + patchMethod.MetadataToken.ToInt32().ToString("X8", CultureInfo.InvariantCulture);
+
+        // A public forwarder lives in a different type than the patch method. A private patch method
+        // (or one on a private nested type) is not accessible from another type even in the same
+        // assembly (MethodAccessException on Mono AOT); widen it to internal/assembly visibility,
+        // which keeps BindingFlags.NonPublic reflection working (unlike making it public).
+        bool visibilityChanged = false;
+        if ((patchMethod.Attributes & MethodAttributes.MemberAccessMask) != MethodAttributes.Public)
+        {
+            patchMethod.Attributes = (patchMethod.Attributes & ~MethodAttributes.MemberAccessMask) | MethodAttributes.Assembly;
+            visibilityChanged = true;
+        }
+
+        for (TypeDefinition? declaring = patchMethod.DeclaringType; declaring is not null; declaring = declaring.DeclaringType)
+        {
+            if (declaring.DeclaringType is null)
+                continue;
+            TypeAttributes visibility = declaring.Attributes & TypeAttributes.VisibilityMask;
+            if (visibility is not (TypeAttributes.NestedPublic or TypeAttributes.NestedAssembly or TypeAttributes.NestedFamORAssem))
+            {
+                declaring.Attributes = (declaring.Attributes & ~TypeAttributes.VisibilityMask) | TypeAttributes.NestedAssembly;
+                visibilityChanged = true;
+            }
+        }
 
         TypeDefinition? forwarderType = module.Types.FirstOrDefault(t => t.Namespace == ForwarderNamespace && t.Name == ForwarderTypeName);
         if (forwarderType is null)
@@ -65,7 +89,11 @@ internal static class PatchForwarders
         {
             MethodDefinition? existing = forwarderType.Methods.FirstOrDefault(m => m.Name == methodName && m.Parameters.Count == patchMethod.Parameters.Count);
             if (existing is not null)
+            {
+                if (visibilityChanged && !_modifiedAssemblies.Contains(assembly))
+                    _modifiedAssemblies.Add(assembly);
                 return existing;
+            }
         }
 
         var forwarder = new MethodDefinition(
@@ -86,8 +114,6 @@ internal static class PatchForwarders
         il.Append(Instruction.Create(OpCodes.Call, patchMethod));
         il.Append(Instruction.Create(OpCodes.Ret));
         forwarder.Body.MaxStackSize = (short)Math.Max(1, forwarder.Parameters.Count);
-
-        AssemblyDefinition assembly = module.Assembly;
         if (!_modifiedAssemblies.Contains(assembly))
             _modifiedAssemblies.Add(assembly);
         return forwarder;

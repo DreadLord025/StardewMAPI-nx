@@ -533,6 +533,7 @@ public static class CliApplication
         BclPatchReport report = ResolvePatchTarget(input) switch
         {
             BclPatchTarget.Process => SystemDiagnosticsProcessBclPatch.Apply(input, output),
+            BclPatchTarget.ReflectionMetadata => SystemReflectionMetadataBclPatch.Apply(input, output),
             _ => SystemPrivateXmlBclPatch.Apply(input, output),
         };
         stdout.WriteLine(Invariant($"Patch-BCL: {report.InputPath}"));
@@ -559,14 +560,17 @@ public static class CliApplication
     {
         PrivateXml,
         Process,
+        ReflectionMetadata,
     }
 
     private static BclPatchTarget ResolvePatchTarget(string input)
     {
         string fileName = Path.GetFileName(input);
-        return string.Equals(fileName, "System.Diagnostics.Process.dll", StringComparison.OrdinalIgnoreCase)
-            ? BclPatchTarget.Process
-            : BclPatchTarget.PrivateXml;
+        if (string.Equals(fileName, "System.Diagnostics.Process.dll", StringComparison.OrdinalIgnoreCase))
+            return BclPatchTarget.Process;
+        if (string.Equals(fileName, "System.Reflection.Metadata.dll", StringComparison.OrdinalIgnoreCase))
+            return BclPatchTarget.ReflectionMetadata;
+        return BclPatchTarget.PrivateXml;
     }
 
     private static bool TryReadOptionValue(string[] args, ref int index, string option, TextWriter stderr, out string value)

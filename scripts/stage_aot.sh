@@ -1050,6 +1050,7 @@ fi
 # System.Private.Xml.dll before ILLink trims it; see docs/research/xml-save-crash.md.
 BCL_PATCH_TARGET="$RUNTIME_DLL_DIR/System.Private.Xml.dll"
 BCL_PROCESS_PATCH_TARGET="$RUNTIME_DLL_DIR/System.Diagnostics.Process.dll"
+BCL_METADATA_PATCH_TARGET="$RUNTIME_DLL_DIR/System.Reflection.Metadata.dll"
 BCL_PATCH_CLI=""
 BCL_PATCH_CLI_SOURCE=""
 BCL_PATCH_CLI_FOUND=0
@@ -1062,6 +1063,10 @@ BCL_PROCESS_PATCH_STATUS=""
 BCL_PROCESS_PATCH_REASON=""
 BCL_PROCESS_PATCH_ORIGINAL_SHA=""
 BCL_PROCESS_PATCH_PATCHED_SHA=""
+BCL_METADATA_PATCH_STATUS=""
+BCL_METADATA_PATCH_REASON=""
+BCL_METADATA_PATCH_ORIGINAL_SHA=""
+BCL_METADATA_PATCH_PATCHED_SHA=""
 
 if [[ "$BCL_PATCH_MODE" == "disabled" ]]; then
     BCL_PATCH_STATUS="skipped"
@@ -1154,6 +1159,42 @@ elif [[ ! -f "$BCL_PROCESS_PATCH_TARGET" ]]; then
 else
     BCL_PROCESS_PATCH_ORIGINAL_SHA="$(sha256 "$BCL_PROCESS_PATCH_TARGET")"
     log "BCL process patch target: $BCL_PROCESS_PATCH_TARGET (sha256 $BCL_PROCESS_PATCH_ORIGINAL_SHA)"
+fi
+
+# --- BCL patch: SDK System.Reflection.Metadata.dll (disable MemoryMappedFile blocks) ---
+# PEReader.ReadEmbeddedPortablePdbDebugDirectoryData maps blocks >16 KiB through MemoryMappedFile,
+# which fails with IOException on Horizon (SpaceCore.GatherLocals). Forcing the stream-read path
+# keeps embedded PDB reading working. Same lifecycle as the XML/Process patches.
+if [[ "$BCL_PATCH_MODE" == "disabled" ]]; then
+    BCL_METADATA_PATCH_STATUS="skipped"
+    BCL_METADATA_PATCH_REASON="$BCL_PATCH_REASON"
+    if [[ -f "$BCL_METADATA_PATCH_TARGET" ]]; then
+        BCL_METADATA_PATCH_ORIGINAL_SHA="$(sha256 "$BCL_METADATA_PATCH_TARGET")"
+    fi
+elif [[ "$BCL_PATCH_STATUS" == "skipped" ]]; then
+    BCL_METADATA_PATCH_STATUS="skipped"
+    BCL_METADATA_PATCH_REASON="$BCL_PATCH_REASON"
+    if [[ -f "$BCL_METADATA_PATCH_TARGET" ]]; then
+        BCL_METADATA_PATCH_ORIGINAL_SHA="$(sha256 "$BCL_METADATA_PATCH_TARGET")"
+    fi
+    log "BCL metadata patch: skipped ($BCL_METADATA_PATCH_REASON)"
+elif (( BCL_PATCH_CLI_FOUND == 0 )); then
+    BCL_METADATA_PATCH_STATUS="skipped"
+    BCL_METADATA_PATCH_REASON="GamePatcher CLI not found (auto mode)"
+    if [[ -f "$BCL_METADATA_PATCH_TARGET" ]]; then
+        BCL_METADATA_PATCH_ORIGINAL_SHA="$(sha256 "$BCL_METADATA_PATCH_TARGET")"
+    fi
+elif [[ ! -f "$BCL_METADATA_PATCH_TARGET" ]]; then
+    if [[ "$BCL_PATCH_MODE" == "required" ]]; then
+        error "BCL patch target not found in the SDK: $BCL_METADATA_PATCH_TARGET"
+        exit 3
+    fi
+    warn "BCL patch skipped: SDK System.Reflection.Metadata.dll not found: $BCL_METADATA_PATCH_TARGET (auto mode)"
+    BCL_METADATA_PATCH_STATUS="skipped"
+    BCL_METADATA_PATCH_REASON="SDK System.Reflection.Metadata.dll not found: $BCL_METADATA_PATCH_TARGET (auto mode)"
+else
+    BCL_METADATA_PATCH_ORIGINAL_SHA="$(sha256 "$BCL_METADATA_PATCH_TARGET")"
+    log "BCL metadata patch target: $BCL_METADATA_PATCH_TARGET (sha256 $BCL_METADATA_PATCH_ORIGINAL_SHA)"
 fi
 
 # Parse top-level *.dll files in a directory. Emits unit-separated fields
@@ -1795,6 +1836,11 @@ if (( DRY_RUN )); then
     elif [[ -z "$BCL_PROCESS_PATCH_STATUS" ]]; then
         log "dry-run: BCL process patch command: $DOTNET_BIN $BCL_PATCH_CLI patch-bcl --input $BCL_PROCESS_PATCH_TARGET --output $AOT_DIR/bcl/System.Diagnostics.Process.dll; then install the patched DLL over $BCL_PROCESS_PATCH_TARGET (original sha256 $BCL_PROCESS_PATCH_ORIGINAL_SHA, restored on exit)"
     fi
+    if [[ "$BCL_METADATA_PATCH_STATUS" == "skipped" ]]; then
+        log "dry-run: BCL metadata patch skipped: $BCL_METADATA_PATCH_REASON"
+    elif [[ -z "$BCL_METADATA_PATCH_STATUS" ]]; then
+        log "dry-run: BCL metadata patch command: $DOTNET_BIN $BCL_PATCH_CLI patch-bcl --input $BCL_METADATA_PATCH_TARGET --output $AOT_DIR/bcl/System.Reflection.Metadata.dll; then install the patched DLL over $BCL_METADATA_PATCH_TARGET (original sha256 $BCL_METADATA_PATCH_ORIGINAL_SHA, restored on exit)"
+    fi
     log "dry-run: skipped details would be written to $AOT_LOG_DIR/input-filter.log and aot-manifest.json (skipped non-managed=${#SKIP_NONMANAGED[@]}, runtime=${#SKIP_RUNTIME[@]}, default-excluded=${#SKIP_DEFAULT[@]}, user-excluded=${#SKIP_USER[@]}${EXTRA_DIRS_RESOLVED:+; extra selected=${#EXTRA_SELECTED[@]}, extra non-managed=${#SKIP_EXTRA_NONMANAGED[@]}, extra duplicate=${#SKIP_EXTRA_DUPLICATE[@]}})"
     exit 0
 fi
@@ -1879,8 +1925,12 @@ BCL_PATCH_LOG="$AOT_LOG_DIR/bcl-patch.log"
 BCL_PROCESS_PATCH_OUT="$BCL_PATCH_DIR/System.Diagnostics.Process.dll"
 BCL_PROCESS_PATCH_BACKUP="$BCL_PATCH_DIR/System.Diagnostics.Process.sdk-orig.dll"
 BCL_PROCESS_PATCH_LOG="$AOT_LOG_DIR/bcl-process-patch.log"
+BCL_METADATA_PATCH_OUT="$BCL_PATCH_DIR/System.Reflection.Metadata.dll"
+BCL_METADATA_PATCH_BACKUP="$BCL_PATCH_DIR/System.Reflection.Metadata.sdk-orig.dll"
+BCL_METADATA_PATCH_LOG="$AOT_LOG_DIR/bcl-metadata-patch.log"
 BCL_SDK_INSTALLED=0
 BCL_PROCESS_SDK_INSTALLED=0
+BCL_METADATA_SDK_INSTALLED=0
 _restore_sdk_bcl() {
     if [[ "${BCL_SDK_INSTALLED:-0}" == "1" && -f "$BCL_PATCH_BACKUP" ]]; then
         if cp -p "$BCL_PATCH_BACKUP" "$BCL_PATCH_TARGET" 2>/dev/null; then
@@ -1896,6 +1946,14 @@ _restore_sdk_bcl() {
             log "BCL process patch: restored original SDK $BCL_PROCESS_PATCH_TARGET"
         else
             warn "BCL process patch: could not restore the original SDK $BCL_PROCESS_PATCH_TARGET from $BCL_PROCESS_PATCH_BACKUP"
+        fi
+    fi
+    if [[ "${BCL_METADATA_SDK_INSTALLED:-0}" == "1" && -f "$BCL_METADATA_PATCH_BACKUP" ]]; then
+        if cp -p "$BCL_METADATA_PATCH_BACKUP" "$BCL_METADATA_PATCH_TARGET" 2>/dev/null; then
+            BCL_METADATA_SDK_INSTALLED=0
+            log "BCL metadata patch: restored original SDK $BCL_METADATA_PATCH_TARGET"
+        else
+            warn "BCL metadata patch: could not restore the original SDK $BCL_METADATA_PATCH_TARGET from $BCL_METADATA_PATCH_BACKUP"
         fi
     fi
 }
@@ -2017,6 +2075,68 @@ if [[ -z "$BCL_PROCESS_PATCH_STATUS" ]]; then
             ;;
         *)
             error "BCL process patch produced an unrecognized report line '${_bcl_process_status_line:-<missing>}' (log: $BCL_PROCESS_PATCH_LOG)"
+            exit 1
+            ;;
+    esac
+fi
+
+# --- BCL patch: SDK System.Reflection.Metadata.dll (disable MemoryMappedFile blocks) ---
+if [[ -z "$BCL_METADATA_PATCH_STATUS" ]]; then
+    mkdir -p "$BCL_PATCH_DIR"
+    cp -p "$BCL_METADATA_PATCH_TARGET" "$BCL_METADATA_PATCH_BACKUP"
+    _bcl_metadata_backup_sha="$(sha256 "$BCL_METADATA_PATCH_BACKUP")"
+    if [[ "$_bcl_metadata_backup_sha" != "$BCL_METADATA_PATCH_ORIGINAL_SHA" ]]; then
+        error "BCL metadata patch: SDK backup SHA-256 ($_bcl_metadata_backup_sha) differs from recorded original ($BCL_METADATA_PATCH_ORIGINAL_SHA): $BCL_METADATA_PATCH_TARGET"
+        exit 1
+    fi
+    log "BCL metadata patch: running $DOTNET_BIN $BCL_PATCH_CLI patch-bcl --input $BCL_METADATA_PATCH_TARGET --output $BCL_METADATA_PATCH_OUT"
+    set +e
+    DOTNET_NOLOGO=1 DOTNET_CLI_TELEMETRY_OPTOUT=1 "$DOTNET_BIN" "$BCL_PATCH_CLI" patch-bcl \
+        --input "$BCL_METADATA_PATCH_TARGET" --output "$BCL_METADATA_PATCH_OUT" > "$BCL_METADATA_PATCH_LOG" 2>&1
+    bcl_metadata_patch_exit=$?
+    set -e
+    if (( bcl_metadata_patch_exit != 0 )); then
+        error "BCL metadata patch failed with exit code $bcl_metadata_patch_exit (log: $BCL_METADATA_PATCH_LOG)"
+        tail -n 20 "$BCL_METADATA_PATCH_LOG" >&2 || true
+        exit 1
+    fi
+    if [[ ! -f "$BCL_METADATA_PATCH_OUT" ]]; then
+        error "BCL metadata patch succeeded but did not write $BCL_METADATA_PATCH_OUT (log: $BCL_METADATA_PATCH_LOG)"
+        exit 1
+    fi
+    _bcl_metadata_status_line="$(grep -m1 -E '^Status: (Applied|AlreadyPatched|Failed), verified=(True|False)$' "$BCL_METADATA_PATCH_LOG" || true)"
+    _bcl_metadata_patched_sha="$(sha256 "$BCL_METADATA_PATCH_OUT")"
+    case "$_bcl_metadata_status_line" in
+        "Status: Applied, verified=True")
+            if [[ "$_bcl_metadata_patched_sha" == "$BCL_METADATA_PATCH_ORIGINAL_SHA" ]]; then
+                error "BCL metadata patch reported Applied but the patched SHA-256 equals the SDK original: $_bcl_metadata_patched_sha"
+                exit 1
+            fi
+            trap _restore_sdk_bcl EXIT
+            BCL_METADATA_SDK_INSTALLED=1
+            cp -p "$BCL_METADATA_PATCH_OUT" "$BCL_METADATA_PATCH_TARGET"
+            _bcl_metadata_installed_sha="$(sha256 "$BCL_METADATA_PATCH_TARGET")"
+            if [[ "$_bcl_metadata_installed_sha" != "$_bcl_metadata_patched_sha" ]]; then
+                error "BCL metadata patch install verification failed: SDK has $_bcl_metadata_installed_sha, expected $_bcl_metadata_patched_sha"
+                exit 1
+            fi
+            BCL_METADATA_PATCH_STATUS="applied"
+            BCL_METADATA_PATCH_PATCHED_SHA="$_bcl_metadata_patched_sha"
+            BCL_METADATA_PATCH_REASON="patched SDK System.Reflection.Metadata.dll before ILLink (disable MemoryMappedFile blocks; stream read path); original restored on exit"
+            log "BCL metadata patch applied: $BCL_METADATA_PATCH_TARGET ($BCL_METADATA_PATCH_ORIGINAL_SHA -> $_bcl_metadata_patched_sha; backup $BCL_METADATA_PATCH_BACKUP)"
+            ;;
+        "Status: AlreadyPatched, verified=True")
+            if [[ "$_bcl_metadata_patched_sha" != "$BCL_METADATA_PATCH_ORIGINAL_SHA" ]]; then
+                error "BCL metadata patch reported AlreadyPatched but the output SHA-256 ($_bcl_metadata_patched_sha) differs from the SDK original ($BCL_METADATA_PATCH_ORIGINAL_SHA)"
+                exit 1
+            fi
+            BCL_METADATA_PATCH_STATUS="already-patched"
+            BCL_METADATA_PATCH_PATCHED_SHA="$_bcl_metadata_patched_sha"
+            BCL_METADATA_PATCH_REASON="SDK System.Reflection.Metadata.dll already contains the BCL patch; no change needed"
+            log "BCL metadata patch already present in $BCL_METADATA_PATCH_TARGET (sha256 $_bcl_metadata_patched_sha)"
+            ;;
+        *)
+            error "BCL metadata patch produced an unrecognized report line '${_bcl_metadata_status_line:-<missing>}' (log: $BCL_METADATA_PATCH_LOG)"
             exit 1
             ;;
     esac
@@ -3101,6 +3221,10 @@ export M_BCL_PROCESS_PATCH_STATUS="$BCL_PROCESS_PATCH_STATUS"
 export M_BCL_PROCESS_PATCH_ORIGINAL_SHA="$BCL_PROCESS_PATCH_ORIGINAL_SHA"
 export M_BCL_PROCESS_PATCH_PATCHED_SHA="$BCL_PROCESS_PATCH_PATCHED_SHA"
 export M_BCL_PROCESS_PATCH_REASON="$BCL_PROCESS_PATCH_REASON"
+export M_BCL_METADATA_PATCH_STATUS="$BCL_METADATA_PATCH_STATUS"
+export M_BCL_METADATA_PATCH_ORIGINAL_SHA="$BCL_METADATA_PATCH_ORIGINAL_SHA"
+export M_BCL_METADATA_PATCH_PATCHED_SHA="$BCL_METADATA_PATCH_PATCHED_SHA"
+export M_BCL_METADATA_PATCH_REASON="$BCL_METADATA_PATCH_REASON"
 export M_DEVKITPRO="${DEVKITPRO:-}"
 export M_PATH_ILLINK_DLL="$ILLINK_DLL"
 export M_PATH_ILLINK_DESCRIPTORS="$ILLINK_DESCRIPTORS"
@@ -3821,6 +3945,20 @@ elif bcl_process_patch["status"] in ("applied", "already-patched"):
     notes.append("BCL process patch %s on the SDK System.Diagnostics.Process.dll (%s -> %s): Process.GetCurrentProcess returns a cached instance, WorkingSet64/PrivateMemorySize64 return GC.GetTotalMemory(false), Handle/ProcessorAffinity return zero, PriorityClass returns Normal, Start/Kill/priority/affinity/ProcessStartInfo are harmless no-ops instead of PlatformNotSupportedException." % (
         bcl_process_patch["status"], bcl_process_patch["originalSha256"] or "?", bcl_process_patch["patchedSha256"] or "?"))
 bcl_patch["process"] = bcl_process_patch
+
+bcl_metadata_patch = {
+    "status": env("M_BCL_METADATA_PATCH_STATUS") or "skipped",
+    "target": "System.Reflection.Metadata.dll",
+    "originalSha256": opt(env("M_BCL_METADATA_PATCH_ORIGINAL_SHA")),
+    "patchedSha256": opt(env("M_BCL_METADATA_PATCH_PATCHED_SHA")),
+    "reason": env("M_BCL_METADATA_PATCH_REASON") or None,
+}
+if bcl_metadata_patch["status"] == "skipped":
+    notes.append("BCL metadata patch skipped: %s." % (bcl_metadata_patch["reason"] or "unknown"))
+elif bcl_metadata_patch["status"] in ("applied", "already-patched"):
+    notes.append("BCL metadata patch %s on the SDK System.Reflection.Metadata.dll (%s -> %s): StreamMemoryBlockProvider.GetMemoryBlockImpl no longer uses MemoryMappedFile, so PEReader embedded portable PDB reading works on Horizon." % (
+        bcl_metadata_patch["status"], bcl_metadata_patch["originalSha256"] or "?", bcl_metadata_patch["patchedSha256"] or "?"))
+bcl_patch["metadata"] = bcl_metadata_patch
 
 manifest = {
     "schema": env("M_SCHEMA"),
