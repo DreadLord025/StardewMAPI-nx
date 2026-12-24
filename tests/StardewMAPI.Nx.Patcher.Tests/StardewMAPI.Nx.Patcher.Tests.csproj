@@ -40,6 +40,10 @@
     <ProjectReference Include="Fixtures\FixtureM4Mod\FixtureM4Mod.csproj" />
     <ProjectReference Include="Fixtures\FixtureSmapiTarget\FixtureSmapiTarget.csproj" />
     <ProjectReference Include="Fixtures\FixtureSmapiMod\FixtureSmapiMod.csproj" />
+    <ProjectReference Include="Fixtures\FixtureM5Target\FixtureM5Target.csproj" />
+    <ProjectReference Include="Fixtures\FixtureM5Mod\FixtureM5Mod.csproj" />
+    <ProjectReference Include="Fixtures\FixtureMonitorTarget\FixtureMonitorTarget.csproj" />
+    <ProjectReference Include="Fixtures\FixtureMonitorMod\FixtureMonitorMod.csproj" />
   </ItemGroup>
 
   <ItemGroup>

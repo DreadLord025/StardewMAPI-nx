@@ -110,6 +110,26 @@ internal sealed record ResolvedTranspiler(TranspilerJobItem Item, MethodInfo Met
     public string DisplayName => $"{Method.DeclaringType!.FullName!.Replace('+', '/')}:{Method.Name}";
 }
 
+/// <summary>No-op dynamic proxy used to seed null static <c>StardewModdingAPI.IMonitor</c> members before invoking transpilers.</summary>
+public class NoOpMonitorProxy : DispatchProxy
+{
+    protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
+    {
+        Type? returnType = targetMethod?.ReturnType;
+        if (returnType is null || returnType == typeof(void))
+        {
+            return null;
+        }
+
+        if (returnType == typeof(string))
+        {
+            return "";
+        }
+
+        return returnType.IsValueType ? Activator.CreateInstance(returnType) : null;
+    }
+}
+
 internal static class TranspilerInvoker
 {
     /// <summary>
@@ -333,6 +353,11 @@ internal static class TranspilerRunner
             }
 
             int maxInstructions = job.MaxInstructions > 0 ? job.MaxInstructions : TranspilerProtocol.DefaultMaxInstructions;
+            foreach (Assembly modAssembly in modAssemblies.Values.Distinct())
+            {
+                SeedStaticMonitors(modAssembly);
+            }
+
             foreach (ResolvedTranspiler transpiler in transpilers)
             {
                 int before = instructions.Count;
@@ -372,6 +397,77 @@ internal static class TranspilerRunner
             return result;
         }
     }
+
+    /// <summary>
+    /// Seeds null static fields/properties typed <c>StardewModdingAPI.IMonitor</c> in a mod assembly with a
+    /// no-op proxy so transpilers that log through a static Monitor/MonitorObject do not NRE in the host.
+    /// </summary>
+    private static void SeedStaticMonitors(Assembly assembly)
+    {
+        Type[] types;
+        try
+        {
+            types = assembly.GetTypes();
+        }
+        catch (ReflectionTypeLoadException ex)
+        {
+            types = ex.Types.Where(static t => t is not null).ToArray()!;
+        }
+        catch (Exception)
+        {
+            return;
+        }
+
+        const BindingFlags Flags = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
+        foreach (Type type in types)
+        {
+            foreach (FieldInfo field in type.GetFields(Flags))
+            {
+                if (!IsMonitorType(field.FieldType))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    if (field.GetValue(null) is null)
+                    {
+                        field.SetValue(null, CreateMonitorProxy(field.FieldType));
+                    }
+                }
+                catch (Exception)
+                {
+                    // Best-effort seed; one failing field/cctor must not abort transpiling.
+                }
+            }
+
+            foreach (PropertyInfo property in type.GetProperties(Flags))
+            {
+                if (!IsMonitorType(property.PropertyType) || property.GetMethod is null || property.SetMethod is null)
+                {
+                    continue;
+                }
+
+                try
+                {
+                    if (property.GetValue(null) is null)
+                    {
+                        property.SetValue(null, CreateMonitorProxy(property.PropertyType));
+                    }
+                }
+                catch (Exception)
+                {
+                    // Best-effort seed.
+                }
+            }
+        }
+    }
+
+    private static bool IsMonitorType(Type type) =>
+        string.Equals(type.FullName, "StardewModdingAPI.IMonitor", StringComparison.Ordinal);
+
+    private static object CreateMonitorProxy(Type monitorInterface) =>
+        DispatchProxy.Create(monitorInterface, typeof(NoOpMonitorProxy));
 
     private static MethodInfo ResolveTargetMethod(Type targetType, TranspilerJob job)
     {

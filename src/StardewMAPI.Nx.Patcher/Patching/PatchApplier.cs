@@ -1387,6 +1387,32 @@ public sealed class PatchApplier
                 }
             }
 
+            // AccessTools.TypeByName also matches simple (unqualified) type names, e.g.
+            // [HarmonyPatch("GameLocation", "setUpLocationSpecificFlair")].
+            if (!normalized.Contains('.', StringComparison.Ordinal) && !normalized.Contains('/', StringComparison.Ordinal))
+            {
+                TypeDefinition? match = null;
+                foreach (var type in EnumerateTypes(module))
+                {
+                    if (!string.Equals(type.Name, normalized, StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
+
+                    if (match is not null)
+                    {
+                        return null; // ambiguous simple name within one assembly
+                    }
+
+                    match = type;
+                }
+
+                if (match is not null)
+                {
+                    return match;
+                }
+            }
+
             return null;
         }
 

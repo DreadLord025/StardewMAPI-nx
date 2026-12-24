@@ -179,13 +179,48 @@ public sealed class HarmonyScanner
         var typeBefore = ReadNameArray(typeAttributes, HarmonyBeforeAttribute);
         var typeAfter = ReadNameArray(typeAttributes, HarmonyAfterAttribute);
         var foundPatchMethod = false;
+        bool skipPatches = false;
+        List<HarmonySiteEvaluator.TargetSpec> classTargets = [];
+
+        if (typeHasHarmonyAttribute)
+        {
+            var prepareMethod = FindMetaMethod(type, "Prepare", "HarmonyLib.HarmonyPrepare");
+            if (prepareMethod is not null &&
+                HarmonySiteEvaluator.EvaluatePrepareResult(assembly, assemblyPath, prepareMethod) == false)
+            {
+                skipPatches = true;
+            }
+
+            if (!typePatchSpecs.Any(spec => spec.DeclaringType is not null || spec.TypeName is not null || spec.MethodName is not null))
+            {
+                var targetMethod = FindMetaMethod(type, "TargetMethod", "HarmonyLib.HarmonyTargetMethod");
+                var targetMethods = FindMetaMethod(type, "TargetMethods", "HarmonyLib.HarmonyTargetMethods");
+                foreach (var metaMethod in new[] { targetMethod, targetMethods })
+                {
+                    if (metaMethod is null)
+                    {
+                        continue;
+                    }
+
+                    var resolved = HarmonySiteEvaluator.EvaluateAttributeTargets(assembly, assemblyPath, metaMethod, out string? targetReason);
+                    if (resolved.Count > 0)
+                    {
+                        classTargets.AddRange(resolved);
+                    }
+                    else if (!string.IsNullOrEmpty(targetReason))
+                    {
+                        result.Warnings.Add($"{metaMethod.Name}() on patch class {type.FullName} could not be resolved statically: {targetReason}");
+                    }
+                }
+            }
+        }
 
         foreach (var method in type.Methods)
         {
             ScanDynamicCalls(type, method, assemblyName, assemblyPath, scan, evaluation);
 
             var (kinds, hasRoleAttribute) = GetPatchKinds(method, typeHasHarmonyAttribute);
-            if (kinds.Count == 0)
+            if (kinds.Count == 0 || skipPatches)
             {
                 continue;
             }
@@ -197,39 +232,60 @@ public sealed class HarmonyScanner
             var priority = MergePriority(typePriority, ReadPriority(method.CustomAttributes));
             var before = ReadNameArray(method.CustomAttributes, HarmonyBeforeAttribute) ?? typeBefore;
             var after = ReadNameArray(method.CustomAttributes, HarmonyAfterAttribute) ?? typeAfter;
+            bool mergedHasTarget = merged.DeclaringType is not null ||
+                                   merged.TypeName is not null ||
+                                   merged.MethodName is not null ||
+                                   merged.MethodType is not null ||
+                                   merged.ArgumentTypes is not null;
+            var targets = new List<HarmonySiteEvaluator.TargetSpec?>();
+            if (!mergedHasTarget && classTargets.Count > 0)
+            {
+                foreach (var classTarget in classTargets)
+                {
+                    targets.Add(classTarget);
+                }
+            }
+            else
+            {
+                targets.Add(null);
+            }
 
             foreach (var kind in kinds)
             {
-                var info = BuildPatchInfo(
-                    assemblyName,
-                    assemblyPath,
-                    type,
-                    method,
-                    kind,
-                    priority,
-                    category,
-                    merged);
-                info.HasRoleAttribute = hasRoleAttribute;
-                info.Before = [.. before ?? []];
-                info.After = [.. after ?? []];
-
-                if (info.TargetTypeName is null)
+                foreach (var classTarget in targets)
                 {
-                    result.Warnings.Add(
-                        $"Patch method {type.FullName}::{method.Name} ({kind}) has no HarmonyPatch target type metadata.");
+                    var info = BuildPatchInfo(
+                        assemblyName,
+                        assemblyPath,
+                        type,
+                        method,
+                        kind,
+                        priority,
+                        category,
+                        merged,
+                        classTarget);
+                    info.HasRoleAttribute = hasRoleAttribute;
+                    info.Before = [.. before ?? []];
+                    info.After = [.. after ?? []];
+
+                    if (info.TargetTypeName is null)
+                    {
+                        result.Warnings.Add(
+                            $"Patch method {type.FullName}::{method.Name} ({kind}) has no HarmonyPatch target type metadata.");
+                    }
+
+                    result.Patches.Add(info);
+                    scan.Patches.Add(new ScannedPatch
+                    {
+                        Info = info,
+                        Method = method,
+                        Assembly = assembly,
+                    });
                 }
-
-                result.Patches.Add(info);
-                scan.Patches.Add(new ScannedPatch
-                {
-                    Info = info,
-                    Method = method,
-                    Assembly = assembly,
-                });
             }
         }
 
-        if (typeHasPatchAttribute && !foundPatchMethod)
+        if (typeHasPatchAttribute && !foundPatchMethod && !skipPatches)
         {
             result.Warnings.Add(
                 $"Type {type.FullName} has [HarmonyPatch] metadata but no HarmonyPrefix/Postfix/Transpiler/Finalizer method (attribute or conventional name).");
@@ -364,6 +420,30 @@ public sealed class HarmonyScanner
             "runtime Harmony.Unpatch calls have no offline equivalent in the prototype",
         _ => "dynamic Harmony API call is not applied offline",
     };
+
+    private static MethodDefinition? FindMetaMethod(TypeDefinition type, string name, string attributeName)
+    {
+        MethodDefinition? byName = null;
+        foreach (var method in type.Methods)
+        {
+            if (!method.IsStatic)
+            {
+                continue;
+            }
+
+            if (method.CustomAttributes.Any(a => a.AttributeType.FullName == attributeName))
+            {
+                return method;
+            }
+
+            if (method.Name == name && byName is null)
+            {
+                byName = method;
+            }
+        }
+
+        return byName;
+    }
 
     private static (List<PatchKind> Kinds, bool HasRoleAttribute) GetPatchKinds(MethodDefinition method, bool typeHasHarmonyAttribute)
     {
@@ -601,7 +681,8 @@ public sealed class HarmonyScanner
         PatchKind kind,
         int priority,
         string? category,
-        PatchSpec spec)
+        PatchSpec spec,
+        HarmonySiteEvaluator.TargetSpec? classTarget = null)
     {
         var info = new HarmonyPatchInfo
         {
@@ -641,6 +722,20 @@ public sealed class HarmonyScanner
             info.TargetTypeName = typeName;
             info.TargetAssembly = assemblySimpleName;
             info.TargetAssemblyQualifiedName = assemblySimpleName is null ? null : spec.TypeName;
+        }
+
+        if (classTarget is not null && info.TargetTypeName is null)
+        {
+            info.TargetTypeName = classTarget.Type.Name;
+            info.TargetAssembly = classTarget.Type.Assembly;
+            info.TargetAssemblyQualifiedName = classTarget.Type.Assembly is null
+                ? classTarget.Type.Name
+                : classTarget.Type.Name + ", " + classTarget.Type.Assembly;
+            info.TargetMethodName = classTarget.MethodName;
+            info.TargetMethodType = classTarget.MethodType;
+            info.TargetParameterTypes = classTarget.ParameterTypes is null ? [] : [.. classTarget.ParameterTypes];
+            info.TargetParameterTypesSpecified = classTarget.ParameterTypes is not null;
+            info.TargetDeclaredOnly = classTarget.DeclaredOnly;
         }
 
         return info;
