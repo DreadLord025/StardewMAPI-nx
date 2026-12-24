@@ -1245,17 +1245,23 @@ public sealed class PatchApplier
             {
                 try
                 {
+                    // Source pack files staged with cp -p can carry the read-only attribute; File.Move
+                    // overwrite fails with UnauthorizedAccessException on a read-only destination.
+                    if (File.Exists(destination))
+                    {
+                        FileAttributes attributes = File.GetAttributes(destination);
+                        if ((attributes & FileAttributes.ReadOnly) != 0)
+                            File.SetAttributes(destination, attributes & ~FileAttributes.ReadOnly);
+                    }
+
                     File.Move(temporaryPath, destination, overwrite: true);
                     return;
                 }
-                catch (IOException) when (attempt < 20)
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && attempt < 600)
                 {
-                    // The destination DLL can still be briefly mapped by test/analysis load contexts on Windows.
-                    Thread.Sleep(50);
-                }
-                catch (UnauthorizedAccessException) when (attempt < 20)
-                {
-                    Thread.Sleep(50);
+                    // The destination DLL can still be briefly mapped by analysis tools / load contexts;
+                    // wait up to ~60s before failing the apply.
+                    Thread.Sleep(100);
                 }
             }
         }
