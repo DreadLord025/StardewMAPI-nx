@@ -243,6 +243,16 @@ namespace StardewMAPI.Nx.SaveSerialization
             Raw((byte)'"');
         }
 
+        /// <summary>Writes pre-formatted JSON (used to preserve unknown dynamic values verbatim).</summary>
+        public void RawJson(string json)
+        {
+            BeforeValue();
+            byte[] bytes = Encoding.UTF8.GetBytes(json);
+            Ensure(bytes.Length);
+            Buffer.BlockCopy(bytes, 0, _buf, _len, bytes.Length);
+            _len += bytes.Length;
+        }
+
         public void Str(string? value)
         {
             BeforeValue();
