@@ -1,0 +1,228 @@
+--- a/native/monogame/include/api_MGA.h	2026-11-04 00:11:56.000000000 +0200
++++ b/native/monogame/include/api_MGA.h	2026-12-24 02:02:38.040963900 +0200
+@@ -26,6 +26,7 @@
+ MG_EXPORT void MGA_Buffer_InitializePCM(MGA_Buffer* buffer, mgbyte* waveData, mgint offset, mgint length, mgint sampleBits, mgint sampleRate, mgint channels, mgint loopStart, mgint loopLength);
+ MG_EXPORT void MGA_Buffer_InitializeXact(MGA_Buffer* buffer, mguint codec, mgbyte* waveData, mgint length, mgint sampleRate, mgint blockAlignment, mgint channels, mgint loopStart, mgint loopLength);
+ MG_EXPORT mgulong MGA_Buffer_GetDuration(MGA_Buffer* buffer);
++MG_EXPORT mgint MGA_Buffer_InitializeVorbis(MGA_Buffer* buffer, mgbyte* data, mgint length, mgint loopStart, mgint loopLength);
+ MG_EXPORT MGA_Voice* MGA_Voice_Create(MGA_System* system, mgint sampleRate, mgint channels);
+ MG_EXPORT void MGA_Voice_Destroy(MGA_Voice* voice);
+ MG_EXPORT mgint MGA_Voice_GetBufferCount(MGA_Voice* voice);
+--- a/native/monogame/faudio/MGA_faudio.cpp	2026-12-22 17:33:22.191811500 +0200
++++ b/native/monogame/faudio/MGA_faudio.cpp	2026-12-24 02:02:38.041961500 +0200
+@@ -6,6 +6,13 @@
+ 
+ #include "mg_common.h"
+ 
++// StardewMAPI-nx: Ogg Vorbis decode for SoundEffect.FromStream(stream, vorbis: true)
++// and OggStreamSoundEffect (Data/AudioChanges .ogg cues). The decoder itself
++// (minivorbis: libogg + libvorbis) is compiled into MGM.cpp; only the
++// declarations are needed here.
++#define OV_EXCLUDE_STATIC_CALLBACKS
++#include "../common/minivorbis.h"
++
+ #include <vector>
+ #include <atomic>
+ #include <mutex>
+@@ -524,6 +531,185 @@
+ 	return buffer->duration;
+ }
+ 
++// ---------------------------------------------------------------------------
++// StardewMAPI-nx: Ogg Vorbis -> PCM buffer initialization.
++// Decodes an in-memory Ogg Vorbis stream to 16-bit signed PCM at the stream's
++// native sample rate/channels and hands the decoded buffer to FAudio. Returns
++// 1 on success, 0 on failure (buffer stays uninitialized).
++// ---------------------------------------------------------------------------
++namespace
++{
++	struct MGA_OggMemSource
++	{
++		const uint8_t* data;
++		size_t size;
++		size_t pos;
++	};
++
++	size_t MGA_OggMemRead(void* ptr, size_t size, size_t nmemb, void* datasource)
++	{
++		auto src = (MGA_OggMemSource*)datasource;
++		const size_t want = size * nmemb;
++		const size_t left = src->pos < src->size ? src->size - src->pos : 0;
++		const size_t take = want < left ? want : left;
++		if (take > 0)
++			memcpy(ptr, src->data + src->pos, take);
++		src->pos += take;
++		return take / size;
++	}
++
++	int MGA_OggMemSeek(void* datasource, ogg_int64_t offset, int whence)
++	{
++		auto src = (MGA_OggMemSource*)datasource;
++		ogg_int64_t base = 0;
++		switch (whence)
++		{
++			case SEEK_SET: base = 0; break;
++			case SEEK_CUR: base = (ogg_int64_t)src->pos; break;
++			case SEEK_END: base = (ogg_int64_t)src->size; break;
++			default: return -1;
++		}
++		ogg_int64_t target = base + offset;
++		if (target < 0 || (ogg_int64_t)src->size < target)
++			return -1;
++		src->pos = (size_t)target;
++		return 0;
++	}
++
++	long MGA_OggMemTell(void* datasource)
++	{
++		auto src = (MGA_OggMemSource*)datasource;
++		return (long)src->pos;
++	}
++
++	int MGA_OggMemClose(void* datasource)
++	{
++		return 0;
++	}
++}
++
++mgint MGA_Buffer_InitializeVorbis(MGA_Buffer* buffer, mgbyte* data, mgint length, mgint loopStart, mgint loopLength)
++{
++	assert(buffer != nullptr);
++	if (buffer == nullptr || data == nullptr || length <= 0)
++		return 0;
++
++	MGA_OggMemSource src = { data, (size_t)length, 0 };
++	ov_callbacks callbacks;
++	callbacks.read_func = MGA_OggMemRead;
++	callbacks.seek_func = MGA_OggMemSeek;
++	callbacks.close_func = MGA_OggMemClose;
++	callbacks.tell_func = MGA_OggMemTell;
++
++	auto vf = new OggVorbis_File();
++	if (ov_open_callbacks(&src, vf, nullptr, 0, callbacks) != 0)
++	{
++		delete vf;
++		return 0;
++	}
++
++	vorbis_info* info = ov_info(vf, -1);
++	if (info == nullptr || info->rate <= 0 || info->channels <= 0 || info->channels > 2)
++	{
++		ov_clear(vf);
++		delete vf;
++		return 0;
++	}
++
++	const mgint channels = (mgint)info->channels;
++	const mgint sampleRate = (mgint)info->rate;
++	const size_t frameBytes = 2 * (size_t)channels;
++	const ogg_int64_t totalFrames = ov_pcm_total(vf, -1);
++	size_t capacity = totalFrames > 0 ? (size_t)totalFrames * frameBytes : 0;
++	if (capacity < frameBytes * 1024)
++		capacity = frameBytes * 1024;
++
++	uint8_t* pcm = (uint8_t*)malloc(capacity);
++	if (pcm == nullptr)
++	{
++		ov_clear(vf);
++		delete vf;
++		return 0;
++	}
++
++	size_t decoded = 0;
++	int bitstream = 0;
++	for (;;)
++	{
++		if (capacity - decoded < 4096)
++		{
++			size_t nextCapacity = capacity + capacity / 2;
++			uint8_t* grown = (uint8_t*)realloc(pcm, nextCapacity);
++			if (grown == nullptr)
++			{
++				free(pcm);
++				ov_clear(vf);
++				delete vf;
++				return 0;
++			}
++			pcm = grown;
++			capacity = nextCapacity;
++		}
++
++		int readBytes = (int)ov_read(vf, (char*)(pcm + decoded), (int)(capacity - decoded), 0, 2, 1, &bitstream);
++		if (readBytes < 0)
++		{
++			free(pcm);
++			ov_clear(vf);
++			delete vf;
++			return 0;
++		}
++		if (readBytes == 0)
++			break;
++		decoded += (size_t)readBytes;
++	}
++
++	ov_clear(vf);
++	delete vf;
++
++	if (decoded == 0)
++	{
++		free(pcm);
++		return 0;
++	}
++
++	// Free trailing capacity if the estimate was generous.
++	if (decoded < capacity)
++	{
++		uint8_t* shrunk = (uint8_t*)realloc(pcm, decoded);
++		if (shrunk != nullptr)
++			pcm = shrunk;
++	}
++
++	const mgint blockAlign = channels * 2;
++
++	buffer->format = (FAudioWaveFormatEx*)malloc(sizeof(FAudioWaveFormatEx));
++	memset(buffer->format, 0, sizeof(FAudioWaveFormatEx));
++	buffer->format->wFormatTag = FAUDIO_FORMAT_PCM;
++	buffer->format->nChannels = channels;
++	buffer->format->nSamplesPerSec = sampleRate;
++	buffer->format->nBlockAlign = blockAlign;
++	buffer->format->wBitsPerSample = 16;
++	buffer->format->nAvgBytesPerSec = sampleRate * blockAlign;
++	buffer->format->cbSize = 0;
++
++	// pcm was allocated with malloc() and MGA_Buffer_Destroy frees data with free().
++	buffer->data = pcm;
++	buffer->length = (uint32_t)decoded;
++	buffer->duration = ((mgulong)decoded * 1000) / buffer->format->nAvgBytesPerSec;
++
++	memset(&buffer->buffer, 0, sizeof(buffer->buffer));
++	buffer->buffer.pAudioData = buffer->data;
++	buffer->buffer.AudioBytes = (uint32_t)decoded;
++	buffer->buffer.LoopBegin = (uint32_t)loopStart;
++	buffer->buffer.LoopLength = (uint32_t)loopLength;
++	buffer->buffer.LoopCount = 0;
++	buffer->buffer.Flags = 0;
++	buffer->buffer.pContext = nullptr;
++
++	return 1;
++}
++
+ MGA_Voice* MGA_Voice_Create(MGA_System* system, mgint sampleRate, mgint channels)
+ {
+ 	assert(system != nullptr);
+--- a/native/monogame/vulkan/MGG_Vulkan.cpp	2026-12-22 17:33:22.429734500 +0200
++++ b/native/monogame/vulkan/MGG_Vulkan.cpp	2026-12-24 02:02:38.042961500 +0200
+@@ -2659,6 +2659,13 @@
+ 	rect.rect.extent.width = targets->width;
+ 	rect.rect.extent.height = targets->height;
+ 
++	// StardewMAPI-nx: vkCmdClearAttachments requires attachmentCount > 0. A
++	// depth/stencil-only clear of a target without a matching depth/stencil
++	// aspect (e.g. Clear(Stencil) on a depth-less target) would otherwise call
++	// it with 0 attachments, which is invalid Vulkan API usage.
++	if (num_attachments == 0)
++		return;
++
+ 	vkCmdClearAttachments(frame.commandBuffer, num_attachments, attachments, 1, &rect);
+ }
+ 

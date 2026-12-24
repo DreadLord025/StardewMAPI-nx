@@ -21,9 +21,12 @@
 #   3. dotnet build MonoGame.Framework/MonoGame.Framework.Native.csproj -c Release
 #      -> out/MonoGame.Framework.dll (+ out/MonoGame.Framework.dll.sha256)
 #
-# The managed build needs no native rebuild: every added API is implemented on
-# top of the existing 172 mgruntime P/Invoke entry points, so out/libmgruntime.a
-# from native/mgruntime is unchanged and no new native symbols are required.
+# The managed build needs no native rebuild for the compatibility/hotpath APIs:
+# every added API except `MGA_Buffer_InitializeVorbis` is implemented on top of
+# the existing mgruntime P/Invoke entry points. `monogame-vorbis-audio.patch`
+# uses `MGA_Buffer_InitializeVorbis` from
+# native/mgruntime/patches/monogame-vorbis-and-depth-clear.patch, so the link
+# stage needs an `out/libmgruntime.a` built with that patch.
 #
 # Environment overrides (host side):
 #   MONOGAME_COMPAT_TOOLCHAIN_IMAGE   default stardewmapi-nx-toolchain:20260219-rel3
@@ -163,13 +166,14 @@ COMPAT_PATCH="$PATCHES/monogame-stardew-compat.patch"
 HOTPATH_PATCH="$PATCHES/monogame-stardew-hotpath.patch"
 HOTPATH2_PATCH="$PATCHES/monogame-stardew-hotpath2.patch"
 ASSET_LOAD_PATCH="$PATCHES/monogame-asset-load.patch"
-for p in "$SWITCH_PATCH" "$COMPAT_PATCH" "$HOTPATH_PATCH" "$HOTPATH2_PATCH" "$ASSET_LOAD_PATCH"; do
+VORBIS_PATCH="$PATCHES/monogame-vorbis-audio.patch"
+for p in "$SWITCH_PATCH" "$COMPAT_PATCH" "$HOTPATH_PATCH" "$HOTPATH2_PATCH" "$ASSET_LOAD_PATCH" "$VORBIS_PATCH"; do
     if [ ! -f "$p" ]; then
         echo "[monogame-compat] ERROR: missing patch: $p" >&2
         exit 2
     fi
 done
-PATCH_HASH="$(cat "$SWITCH_PATCH" "$COMPAT_PATCH" "$HOTPATH_PATCH" "$HOTPATH2_PATCH" "$ASSET_LOAD_PATCH" | sha256sum | awk '{print $1}')"
+PATCH_HASH="$(cat "$SWITCH_PATCH" "$COMPAT_PATCH" "$HOTPATH_PATCH" "$HOTPATH2_PATCH" "$ASSET_LOAD_PATCH" "$VORBIS_PATCH" | sha256sum | awk '{print $1}')"
 if [ "${MONOGAME_COMPAT_CLEAN_SRC:-0}" = "1" ] || [ ! -f "$STAGE/MonoGame.Framework/MonoGame.Framework.Native.csproj" ] \
     || [ "$(cat "$STAGE/.monogame-compat-patch" 2>/dev/null || true)" != "$PATCH_HASH" ]; then
     rm -rf "$STAGE"
@@ -189,6 +193,8 @@ if [ "${MONOGAME_COMPAT_CLEAN_SRC:-0}" = "1" ] || [ ! -f "$STAGE/MonoGame.Framew
     ( cd "$STAGE" && patch -p1 --no-backup-if-mismatch < "$HOTPATH2_PATCH" )
     echo "[monogame-compat] patching MonoGame (patches/monogame-asset-load.patch)"
     ( cd "$STAGE" && patch -p1 --no-backup-if-mismatch < "$ASSET_LOAD_PATCH" )
+    echo "[monogame-compat] patching MonoGame (patches/monogame-vorbis-audio.patch)"
+    ( cd "$STAGE" && patch -p1 --no-backup-if-mismatch < "$VORBIS_PATCH" )
     if find "$STAGE" -name '*.rej' | grep -q .; then
         echo "[monogame-compat] ERROR: patch left reject files:" >&2
         find "$STAGE" -name '*.rej' >&2
