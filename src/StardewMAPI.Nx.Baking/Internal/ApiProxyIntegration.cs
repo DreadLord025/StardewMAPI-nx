@@ -132,15 +132,76 @@ internal static class ApiProxyIntegration
 
         cancellationToken.ThrowIfCancellationRequested();
 
-        // 2. Scan every assembly mod entry DLL plus the no-JIT SMAPI DLL (which has its own GetApi<T> call sites).
+        // 2. Scan every assembly mod entry DLL, the managed secondary DLLs shipped beside a mod entry DLL, and the
+        //    no-JIT SMAPI DLL (which has its own GetApi<T> call sites).
         var inputPaths = new List<string>();
+        var inputPathSet = new HashSet<string>(PathComparer);
+        var inputAssemblyNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        inputAssemblyNames.Add(Path.GetFileNameWithoutExtension(smapiAssemblyPath));
+
+        void AddInputPath(string path)
+        {
+            string fullPath = Path.GetFullPath(path);
+            if (inputPathSet.Add(fullPath))
+                inputPaths.Add(fullPath);
+        }
+
+        var entryDllPaths = new HashSet<string>(PathComparer);
         foreach (BakedResolvedMod mod in resolvedMods)
         {
             if (!mod.IsContentPack && !string.IsNullOrWhiteSpace(mod.EntryDllPath))
-                inputPaths.Add(mod.EntryDllPath!);
+            {
+                string entryPath = Path.GetFullPath(mod.EntryDllPath!);
+                entryDllPaths.Add(entryPath);
+                AddInputPath(entryPath);
+                inputAssemblyNames.Add(Path.GetFileNameWithoutExtension(entryPath));
+            }
         }
 
-        inputPaths.Add(smapiAssemblyPath);
+        // Mods can ship shared/library DLLs next to their entry DLL; GetApi<T> calls in those need proxies too.
+        foreach (BakedResolvedMod mod in resolvedMods)
+        {
+            if (mod.IsContentPack || string.IsNullOrWhiteSpace(mod.EntryDllPath))
+                continue;
+            string? directory = Path.GetDirectoryName(mod.EntryDllPath);
+            if (string.IsNullOrEmpty(directory) || !Directory.Exists(directory))
+                continue;
+
+            string[] files;
+            try
+            {
+                files = Directory.GetFiles(directory, "*.dll", SearchOption.TopDirectoryOnly);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                continue;
+            }
+
+            Array.Sort(files, StringComparer.OrdinalIgnoreCase);
+            foreach (string file in files)
+            {
+                string fullPath = Path.GetFullPath(file);
+                if (entryDllPaths.Contains(fullPath) || inputPathSet.Contains(fullPath))
+                    continue;
+                if (!IsManagedAssembly(fullPath))
+                    continue;
+                string simpleName;
+                try
+                {
+                    simpleName = AssemblyName.GetAssemblyName(fullPath).Name ?? string.Empty;
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or BadImageFormatException or FileLoadException)
+                {
+                    continue;
+                }
+
+                if (simpleName.Length == 0 || !inputAssemblyNames.Add(simpleName))
+                    continue;
+                AddInputPath(fullPath);
+            }
+        }
+
+        AddInputPath(smapiAssemblyPath);
 
         var searchDirectories = new List<string>(options.ProxySearchDirectories);
         if (gameDirectory is not null)
@@ -389,6 +450,19 @@ internal static class ApiProxyIntegration
             .Where(name => !available.ContainsKey(name))
             .OrderBy(name => name, StringComparer.Ordinal)
             .ToList();
+    }
+
+    private static bool IsManagedAssembly(string path)
+    {
+        try
+        {
+            _ = AssemblyName.GetAssemblyName(path);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or BadImageFormatException or FileLoadException)
+        {
+            return false;
+        }
     }
 
     private static string? FindAssemblyPath(

@@ -1,7 +1,9 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Reflection;
 using System.Text;
 using StardewMAPI.Nx.Baking.Internal;
+using StardewMAPI.Nx.Proxies;
 
 namespace StardewMAPI.Nx.Baking;
 
@@ -43,9 +45,35 @@ public static class BakedCatalogProjectBuilder
         if (!generation.Success || generation.Manifest is null)
             throw new InvalidOperationException("Cannot render a project from an unsuccessful generation result.");
 
-        var references = new List<(string Include, string HintPath)>();
+        var references = new List<(string Include, string HintPath, string? Alias)>();
         var seenPaths = new HashSet<string>(PathComparer);
         var seenIncludes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var assemblyAliases = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (generation.ApiProxyGeneration is { } proxyGeneration)
+        {
+            foreach (ApiAssemblyAliasPlan aliasPlan in proxyGeneration.Plan.AssemblyAliases)
+                assemblyAliases[aliasPlan.Assembly] = aliasPlan.Alias;
+        }
+
+        string? FindAlias(string include, string path)
+        {
+            if (assemblyAliases.Count == 0)
+                return null;
+            if (assemblyAliases.TryGetValue(include, out string? alias))
+                return alias;
+            try
+            {
+                string? simpleName = AssemblyName.GetAssemblyName(path).Name;
+                if (simpleName is not null && assemblyAliases.TryGetValue(simpleName, out alias))
+                    return alias;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or BadImageFormatException or FileLoadException)
+            {
+                // Not a readable managed assembly; fall back to the include name only.
+            }
+
+            return null;
+        }
 
         void AddReference(string include, string path)
         {
@@ -54,7 +82,7 @@ public static class BakedCatalogProjectBuilder
 
             seenPaths.Add(path);
             seenIncludes.Add(include);
-            references.Add((include, path));
+            references.Add((include, path, FindAlias(include, path)));
         }
 
         if (!string.IsNullOrWhiteSpace(options.SmapiAssemblyPath))
@@ -133,10 +161,12 @@ public static class BakedCatalogProjectBuilder
         if (references.Count > 0)
         {
             builder.Append("\n  <ItemGroup>\n");
-            foreach ((string include, string hintPath) in references)
+            foreach ((string include, string hintPath, string? alias) in references)
             {
                 builder.Append("    <Reference Include=\"").Append(CSharpText.EscapeXml(include)).Append("\">\n");
                 builder.Append("      <HintPath>").Append(CSharpText.EscapeXml(hintPath)).Append("</HintPath>\n");
+                if (alias is not null)
+                    builder.Append("      <Aliases>global,").Append(CSharpText.EscapeXml(alias)).Append("</Aliases>\n");
                 builder.Append("      <Private>false</Private>\n");
                 builder.Append("    </Reference>\n");
             }

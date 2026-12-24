@@ -164,7 +164,9 @@ public static class ModAssemblyDiscovery
 
     private static string? TryReadEntryDll(string manifestPath)
     {
-        using JsonDocument document = JsonDocument.Parse(File.ReadAllText(manifestPath));
+        using JsonDocument document = JsonDocument.Parse(
+            File.ReadAllText(manifestPath),
+            new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
         JsonElement root = document.RootElement;
         if (root.ValueKind != JsonValueKind.Object)
             return null;

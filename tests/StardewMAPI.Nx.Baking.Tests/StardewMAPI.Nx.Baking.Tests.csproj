@@ -32,6 +32,8 @@
     <ProjectReference Include="Fixtures\FixtureModConsumer\FixtureModConsumer.csproj" />
     <ProjectReference Include="Fixtures\FixtureModSharedConsumer\FixtureModSharedConsumer.csproj" />
     <ProjectReference Include="Fixtures\FixtureModGameConsumer\FixtureModGameConsumer.csproj" />
+    <ProjectReference Include="Fixtures\FixtureModDuplicateA\FixtureModDuplicateA.csproj" />
+    <ProjectReference Include="Fixtures\FixtureModDuplicateB\FixtureModDuplicateB.csproj" />
   </ItemGroup>
 
   <!-- Fixture projects live under Fixtures\; they are built through the

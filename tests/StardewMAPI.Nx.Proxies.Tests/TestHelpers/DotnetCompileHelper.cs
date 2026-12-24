@@ -14,13 +14,14 @@ internal static class DotnetCompileHelper
         string assemblyName,
         string source,
         IReadOnlyList<string> referencePaths,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        IReadOnlyDictionary<string, string>? assemblyAliases = null)
     {
         Directory.CreateDirectory(workDirectory);
         string sourcePath = Path.Combine(workDirectory, "GeneratedApiProxies.g.cs");
         string projectPath = Path.Combine(workDirectory, assemblyName + ".csproj");
         File.WriteAllText(sourcePath, source, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-        File.WriteAllText(projectPath, RenderProject(assemblyName, referencePaths), new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+        File.WriteAllText(projectPath, RenderProject(assemblyName, referencePaths, assemblyAliases), new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
 
         var startInfo = new ProcessStartInfo("dotnet")
         {
@@ -65,7 +66,7 @@ internal static class DotnetCompileHelper
         return new CompileOutcome(success, process.ExitCode, output.Trim(), success ? expectedAssembly : null);
     }
 
-    private static string RenderProject(string assemblyName, IReadOnlyList<string> referencePaths)
+    private static string RenderProject(string assemblyName, IReadOnlyList<string> referencePaths, IReadOnlyDictionary<string, string>? assemblyAliases)
     {
         var builder = new System.Text.StringBuilder();
         builder.Append("<Project Sdk=\"Microsoft.NET.Sdk\">\n");
@@ -89,6 +90,8 @@ internal static class DotnetCompileHelper
             string name = Path.GetFileNameWithoutExtension(path);
             builder.Append("    <Reference Include=\"").Append(SecurityElement.Escape(name + i)).Append("\">\n");
             builder.Append("      <HintPath>").Append(SecurityElement.Escape(path)).Append("</HintPath>\n");
+            if (assemblyAliases is not null && assemblyAliases.TryGetValue(name, out string? alias))
+                builder.Append("      <Aliases>global,").Append(SecurityElement.Escape(alias)).Append("</Aliases>\n");
             builder.Append("      <Private>false</Private>\n");
             builder.Append("    </Reference>\n");
         }

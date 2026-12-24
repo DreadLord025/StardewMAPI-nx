@@ -33,6 +33,23 @@ public enum ApiParameterModifier
     In = 3,
 }
 
+/// <summary>How a proxied member's interface-typed value is adapted to the consumer's interface copy.</summary>
+[JsonConverter(typeof(JsonStringEnumConverter<ApiValueConversion>))]
+public enum ApiValueConversion
+{
+    /// <summary>No adaptation; the value is cast directly to the declared type.</summary>
+    None = 0,
+
+    /// <summary>The value is adapted to the consumer interface itself.</summary>
+    Interface = 1,
+
+    /// <summary>Each array element is adapted to the consumer interface.</summary>
+    Array = 2,
+
+    /// <summary>Each element of the enumerable is adapted and returned as a list of the consumer interface.</summary>
+    List = 3,
+}
+
 /// <summary>One parameter of a proxied interface member.</summary>
 public sealed record ApiParameterPlan
 {
@@ -47,6 +64,12 @@ public sealed record ApiParameterPlan
 
     /// <summary>Whether the parameter is optional in the interface declaration.</summary>
     public bool IsOptional { get; init; }
+
+    /// <summary>How an <c>out</c>/<c>ref</c> value is adapted back to the consumer's interface copy.</summary>
+    public ApiValueConversion Conversion { get; init; } = ApiValueConversion.None;
+
+    /// <summary>The consumer interface type expression to adapt the value (or its elements) to, or <c>null</c>.</summary>
+    public string? AdapterType { get; init; }
 }
 
 /// <summary>One generic type parameter of a proxied generic method.</summary>
@@ -92,6 +115,12 @@ public sealed record ApiMemberPlan
     /// <summary>Whether the method returns by reference (unsupported by reflection forwarding; the proxy throws).</summary>
     public bool ReturnsByRef { get; init; }
 
+    /// <summary>How the member's return/property value is adapted to the consumer's interface copy.</summary>
+    public ApiValueConversion Conversion { get; init; } = ApiValueConversion.None;
+
+    /// <summary>The consumer interface type expression to adapt the return value (or its elements) to, or <c>null</c>.</summary>
+    public string? AdapterType { get; init; }
+
     /// <summary>A human-readable display signature for reports.</summary>
     public required string Signature { get; init; }
 }
@@ -110,6 +139,12 @@ public sealed record ApiProxyPlanEntry
 
     /// <summary>The simple name of the assembly that declares the interface definition.</summary>
     public required string DeclaringAssembly { get; init; }
+
+    /// <summary>The <c>extern alias</c> used to reference <see cref="DeclaringAssembly"/> in generated source, or <c>null</c> when <c>global::</c> is unambiguous.</summary>
+    public string? DeclaringAssemblyAlias { get; init; }
+
+    /// <summary>Whether this proxy adapts a nested interface returned/out by another proxied member rather than answering a top-level <c>GetApi&lt;T&gt;</c> call.</summary>
+    public bool IsAdapter { get; init; }
 
     /// <summary>The namespace of the generated proxy class.</summary>
     public required string ProxyNamespace { get; init; }
@@ -133,11 +168,21 @@ public sealed record ApiProxyPlanEntry
     public IReadOnlyList<string> SkippedMembers { get; init; } = [];
 }
 
+/// <summary>One assembly referenced through a C# <c>extern alias</c> to disambiguate duplicate type full names.</summary>
+public sealed record ApiAssemblyAliasPlan
+{
+    /// <summary>The simple name of the referenced assembly.</summary>
+    public required string Assembly { get; init; }
+
+    /// <summary>The C# alias identifier (for example <c>modasm_ContentPatcher</c>).</summary>
+    public required string Alias { get; init; }
+}
+
 /// <summary>The proxy plan: one entry per distinct requested interface that resolved to a proxyable public interface.</summary>
 public sealed record ApiProxyPlan
 {
     /// <summary>The current schema identifier.</summary>
-    public const string CurrentSchema = "stardewmapi-nx.api-proxies-plan/1";
+    public const string CurrentSchema = "stardewmapi-nx.api-proxies-plan/2";
 
     /// <summary>The schema identifier.</summary>
     public required string Schema { get; init; }
@@ -147,6 +192,9 @@ public sealed record ApiProxyPlan
 
     /// <summary>The name of the generated <c>IBakedProxyProvider</c> registration class.</summary>
     public required string RegistryClassName { get; init; }
+
+    /// <summary>The assembly aliases emitted as <c>extern alias</c> directives in the generated source (sorted ordinal by assembly).</summary>
+    public IReadOnlyList<ApiAssemblyAliasPlan> AssemblyAliases { get; init; } = [];
 
     /// <summary>The proxy entries, sorted ordinal by <see cref="ApiProxyPlanEntry.InterfaceFullName"/>.</summary>
     public IReadOnlyList<ApiProxyPlanEntry> Interfaces { get; init; } = [];

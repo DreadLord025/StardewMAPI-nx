@@ -10,6 +10,9 @@ internal sealed class CSharpTypeContext
     /// <summary>The closed generic type arguments of the interface definition whose members are being rendered.</summary>
     public IReadOnlyList<TypeReference>? TypeArguments { get; init; }
 
+    /// <summary>Assembly simple name to <c>extern alias</c> identifier map for assemblies with ambiguous type full names.</summary>
+    public IReadOnlyDictionary<string, string>? AssemblyAliases { get; init; }
+
     /// <summary>A shared empty context.</summary>
     public static CSharpTypeContext Empty { get; } = new();
 }
@@ -309,7 +312,7 @@ internal static class CSharpTypeRenderer
         }
 
         if (context.TypeArguments is not null && parameter.Position >= 0 && parameter.Position < context.TypeArguments.Count)
-            return TryRenderType(context.TypeArguments[parameter.Position], CSharpTypeContext.Empty, global, out rendered);
+            return TryRenderType(context.TypeArguments[parameter.Position], new CSharpTypeContext { AssemblyAliases = context.AssemblyAliases }, global, out rendered);
 
         rendered = string.Empty;
         return false;
@@ -371,10 +374,13 @@ internal static class CSharpTypeRenderer
             return true;
         }
 
+        string? alias = global ? GetAssemblyAlias(type, context) : null;
+        string prefix = alias is not null ? alias + "::" : (global ? "global::" : string.Empty);
+
         string name = EscapeIdentifier(StripArity(type.Name), "Type");
         if (string.IsNullOrEmpty(type.Namespace))
         {
-            rendered = global ? "global::" + name : name;
+            rendered = prefix + name;
             return true;
         }
 
@@ -382,7 +388,38 @@ internal static class CSharpTypeRenderer
         if (ns is null)
             return false;
 
-        rendered = (global ? "global::" : string.Empty) + ns + "." + name;
+        rendered = prefix + ns + "." + name;
         return true;
+    }
+
+    private static string? GetAssemblyAlias(TypeReference type, CSharpTypeContext context)
+    {
+        if (context.AssemblyAliases is not { Count: > 0 } aliases)
+            return null;
+
+        string? assemblyName = GetDeclaringAssemblyName(type);
+        return assemblyName is not null && aliases.TryGetValue(assemblyName, out string? alias) ? alias : null;
+    }
+
+    private static string? GetDeclaringAssemblyName(TypeReference type)
+    {
+        if (type is TypeDefinition definition)
+            return definition.Module.Assembly.Name.Name;
+
+        try
+        {
+            TypeDefinition? resolved = type.Resolve();
+            if (resolved is not null)
+                return resolved.Module.Assembly.Name.Name;
+        }
+        catch (Exception ex) when (ex is AssemblyResolutionException or ResolutionException)
+        {
+            // Fall through to the assembly reference scope.
+        }
+
+        if (type.Scope is AssemblyNameReference reference)
+            return reference.Name;
+
+        return type.Module?.Assembly.Name.Name;
     }
 }
