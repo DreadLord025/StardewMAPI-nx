@@ -41,6 +41,8 @@ public static class LoadingScreen
     private static string _subtitle = "";
     private static string _label = "";
     private static double _bar;
+    private static double _barFloor;
+    private static long _phaseStartMs;
     private static double _expectedSec = DefaultStartupSeconds;
     private static long _sessionStartMs;
     private static long _lastDrawMs;
@@ -108,12 +110,15 @@ public static class LoadingScreen
         }
 
         _label = "";
+        // New stage: the next progress/time range starts from the current bar value.
+        _barFloor = Math.Min(_bar, 0.90);
+        _phaseStartMs = Now();
         Log($"stage title='{_title}' subtitle='{_subtitle}' elapsed={ElapsedSeconds():F1}s managedMB={ManagedMb()}");
         RequestDraw(force: true);
     }
 
-    /// <summary>Reports done/total progress for the current stage (counts items such as mods or handlers).</summary>
-    public static void Progress(string label, int done, int total)
+    /// <summary>Reports done/total progress for the current stage mapped onto a bar range [min,max] (0..1).</summary>
+    public static void Progress(string label, int done, int total, double min, double max)
     {
         if (!_active)
         {
@@ -126,7 +131,9 @@ public static class LoadingScreen
         if (total > 0)
         {
             double fraction = Math.Clamp((double)done / total, 0.0, 1.0);
-            _bar = Math.Max(_bar, Math.Min(0.97, fraction * 0.97));
+            double floor = Math.Clamp(min, _barFloor, 0.97);
+            double ceiling = Math.Clamp(max, floor, 0.985);
+            _bar = Math.Max(_bar, floor + (ceiling - floor) * fraction);
         }
         else
         {
@@ -195,6 +202,8 @@ public static class LoadingScreen
             _subtitle = subtitle ?? "";
             _label = "";
             _bar = 0.0;
+            _barFloor = 0.0;
+            _phaseStartMs = _sessionStartMs;
             _assetCount = 0;
             _explicitDone = 0;
             _explicitTotal = 0;
@@ -220,8 +229,14 @@ public static class LoadingScreen
 
     private static void TimeTick()
     {
-        double elapsed = ElapsedSeconds();
-        _bar = Math.Max(_bar, Math.Min(0.97, 0.98 * elapsed / Math.Max(5.0, _expectedSec)));
+        // Advance from the current bar floor towards 98% over the phase's expected duration
+        // (session expectation minus the time already spent before this stage started).
+        double phaseElapsed = Math.Max(0.0, (Now() - _phaseStartMs) / 1000.0);
+        double elapsedBeforePhase = Math.Max(0.0, (_phaseStartMs - _sessionStartMs) / 1000.0);
+        double expectedPhase = Math.Max(15.0, _expectedSec - Math.Min(elapsedBeforePhase, _expectedSec * 0.85));
+        double fraction = Math.Min(1.0, phaseElapsed / expectedPhase);
+        double floor = Math.Clamp(_barFloor, 0.0, 0.90);
+        _bar = Math.Max(_bar, floor + (0.985 - floor) * fraction);
     }
 
     private static void RequestDraw(bool force)
