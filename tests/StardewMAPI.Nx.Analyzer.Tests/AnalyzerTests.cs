@@ -114,8 +114,8 @@ public sealed class AnalyzerTests
 
         Assert.Equal(CompatibilityLevel.Red, report.CompatibilityLevel);
         Assert.Contains(report.Issues, issue => issue.Code == "DYNAMIC_CODE" && issue.Severity == IssueSeverity.Error);
-        Assert.Contains(report.Issues, issue => issue.Code == "DYNAMIC_HARMONY_CALL" && issue.Severity == IssueSeverity.Error);
-        Assert.Contains(report.Issues, issue => issue.Code == "UNSUPPORTED_PROCESS_START" && issue.Severity == IssueSeverity.Error);
+        Assert.Contains(report.Issues, issue => issue.Code == "DYNAMIC_HARMONY_CALL" && issue.Severity == IssueSeverity.Warning);
+        Assert.Contains(report.Issues, issue => issue.Code == "UNSUPPORTED_PROCESS_START" && issue.Severity == IssueSeverity.Info);
         Assert.Contains(report.Issues, issue => issue.Code == "UNSUPPORTED_WIN32" && issue.Severity == IssueSeverity.Error);
         Assert.Contains(report.Issues, issue => issue.Code == "PINVOKE_IMPORT" && issue.Severity == IssueSeverity.Warning);
         Assert.Contains(report.Issues, issue => issue.Code == "USES_CONTENT_PATCHER" && issue.Severity == IssueSeverity.Warning);

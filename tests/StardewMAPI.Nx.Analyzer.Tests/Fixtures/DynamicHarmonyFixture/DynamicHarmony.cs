@@ -17,6 +17,10 @@ public sealed class ModEntry : Mod
         harmony.Patch(
             AccessTools.Method(typeof(GameStub), Environment.GetEnvironmentVariable("DYN_TARGET") ?? "Target")!,
             postfix: new HarmonyMethod(typeof(DynamicPatch), nameof(DynamicPatch.Prefix)));
+
+        harmony.Patch(
+            AccessTools.Method(typeof(GameStub), nameof(GameStub.Target))!,
+            transpiler: new HarmonyMethod(typeof(DynamicPatch), nameof(DynamicPatch.Transpiler)));
     }
 }
 
@@ -32,4 +36,6 @@ internal static class DynamicPatch
     public static void Prefix()
     {
     }
+
+    public static IEnumerable<object> Transpiler(IEnumerable<object> instructions) => instructions;
 }

@@ -170,7 +170,7 @@ public static class ModReportBuilder
 
         if (sorted.Any(report => report.Kind == ModKind.ContentPack))
         {
-            steps.Add("Content packs are catalogued without AOT compilation; confirm their framework mod is supported (Content Patcher/SpaceCore/PyTK are not supported).");
+            steps.Add("Content packs are catalogued without AOT compilation; they are data-only and loaded by their framework mod at runtime, so confirm the framework mod is included and compatible.");
         }
 
         steps.Add("After baking and deploying, check the Switch/SMAPI log for runtime errors and missing APIs.");

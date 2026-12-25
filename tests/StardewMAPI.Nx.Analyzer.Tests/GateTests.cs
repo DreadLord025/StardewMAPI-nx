@@ -198,7 +198,7 @@ public sealed class GateTests
         Assert.Equal(CompatibilityLevel.Red, report.CompatibilityLevel);
         Assert.Contains(report.Issues, issue =>
             issue.Code == "HARMONY_TRANSPILER_UNSUPPORTED"
-            && issue.Severity == IssueSeverity.Error
+            && issue.Severity == IssueSeverity.Info
             && issue.Gate == AnalysisGates.Harmony);
         Assert.DoesNotContain(report.Issues, issue => issue.Code == "HARMONY_NON_ATTRIBUTE_PATCH");
         Assert.DoesNotContain(report.Issues, issue => issue.Code == "HARMONY_INSTANCE_PATCH_UNSUPPORTED");
@@ -208,7 +208,7 @@ public sealed class GateTests
             .Where(issue => issue.Code == "DYNAMIC_HARMONY_CALL")
             .ToList();
         Assert.Equal(3, dynamicIssues.Count);
-        Assert.Contains(dynamicIssues, issue => issue.Severity == IssueSeverity.Error && issue.Message.Contains("HarmonyLib.Harmony.Patch'", StringComparison.Ordinal));
+        Assert.Contains(dynamicIssues, issue => issue.Severity == IssueSeverity.Warning && issue.Message.Contains("HarmonyLib.Harmony.Patch'", StringComparison.Ordinal));
         Assert.Contains(dynamicIssues, issue => issue.Severity == IssueSeverity.Warning && issue.Message.Contains("UnpatchAll", StringComparison.Ordinal));
         Assert.Contains(dynamicIssues, issue => issue.Severity == IssueSeverity.Info && issue.Message.Contains("PatchAll", StringComparison.Ordinal));
 
@@ -217,7 +217,7 @@ public sealed class GateTests
         Assert.True(finalizer.HasRoleAttribute);
 
         var gates = report.Gates.ToDictionary(gate => gate.Gate, StringComparer.Ordinal);
-        Assert.Equal(GateVerdict.Fail, gates[AnalysisGates.Harmony].Verdict);
+        Assert.Equal(GateVerdict.Warn, gates[AnalysisGates.Harmony].Verdict);
         Assert.Equal(GateVerdict.Fail, gates[AnalysisGates.DynamicCode].Verdict);
         Assert.Equal(GateVerdict.Fail, gates[AnalysisGates.UnsupportedApi].Verdict);
 
@@ -269,8 +269,8 @@ public sealed class GateTests
 
         var pack = analyzer.AnalyzeManifest(packManifest);
         Assert.Equal(ModKind.ContentPack, pack.Kind);
-        Assert.Equal(CompatibilityLevel.Amber, pack.CompatibilityLevel);
-        Assert.Equal(GateVerdict.Warn, pack.Verdict);
+        Assert.Equal(CompatibilityLevel.Green, pack.CompatibilityLevel);
+        Assert.Equal(GateVerdict.Pass, pack.Verdict);
         Assert.Equal(BakeDecision.ContentPack, pack.BakeDecision);
         Assert.False(pack.IsSmapiMod);
         Assert.Null(pack.ManifestEntryDllMatches);
@@ -279,7 +279,8 @@ public sealed class GateTests
         Assert.Equal("2.0.0", pack.Manifest.ContentPackForMinimumVersion);
         Assert.NotNull(pack.Folder);
         Assert.True(pack.Folder.HasContentJson);
-        Assert.Contains(pack.Issues, issue => issue.Code == "CONTENT_PACK_REQUIRES_FRAMEWORK" && issue.Severity == IssueSeverity.Warning && issue.Gate == AnalysisGates.Content);
+        Assert.Contains(pack.Issues, issue => issue.Code == "CONTENT_PACK_REQUIRES_FRAMEWORK" && issue.Severity == IssueSeverity.Info && issue.Gate == AnalysisGates.Content);
+        Assert.Equal(GateVerdict.Pass, pack.Gates.Single(gate => gate.Gate == AnalysisGates.Content).Verdict);
 
         var cpDirectory = Path.Combine(temporary.Path, "ContentPatcherPack");
         var cpManifest = TestSupport.WriteManifest(
@@ -295,11 +296,12 @@ public sealed class GateTests
             """);
         var cpPack = analyzer.AnalyzeManifest(cpManifest);
         Assert.Equal(ModKind.ContentPack, cpPack.Kind);
-        Assert.Equal(CompatibilityLevel.Red, cpPack.CompatibilityLevel);
-        Assert.Equal(GateVerdict.Fail, cpPack.Verdict);
-        Assert.Equal(BakeDecision.Blocked, cpPack.BakeDecision);
-        Assert.Contains(cpPack.Issues, issue => issue.Code == "CONTENT_PACK_FRAMEWORK_UNSUPPORTED" && issue.Severity == IssueSeverity.Error && issue.Gate == AnalysisGates.Content);
-        Assert.Equal(GateVerdict.Fail, cpPack.Gates.Single(gate => gate.Gate == AnalysisGates.Content).Verdict);
+        Assert.Equal(CompatibilityLevel.Green, cpPack.CompatibilityLevel);
+        Assert.Equal(GateVerdict.Pass, cpPack.Verdict);
+        Assert.Equal(BakeDecision.ContentPack, cpPack.BakeDecision);
+        Assert.Contains(cpPack.Issues, issue => issue.Code == "CONTENT_PACK_REQUIRES_FRAMEWORK" && issue.Severity == IssueSeverity.Info && issue.Gate == AnalysisGates.Content);
+        Assert.DoesNotContain(cpPack.Issues, issue => issue.Code == "CONTENT_PACK_FRAMEWORK_UNSUPPORTED");
+        Assert.Equal(GateVerdict.Pass, cpPack.Gates.Single(gate => gate.Gate == AnalysisGates.Content).Verdict);
 
         var assetDirectory = Path.Combine(temporary.Path, "AssetOnly");
         var assetManifest = TestSupport.WriteManifest(

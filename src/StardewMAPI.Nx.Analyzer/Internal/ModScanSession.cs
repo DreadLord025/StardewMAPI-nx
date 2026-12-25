@@ -782,9 +782,9 @@ internal sealed class ModScanSession
             var match = new UnsupportedApiMatch(
                 "Process.Start",
                 "System.Diagnostics",
-                "Starting external processes is not available on Switch.");
+                "Starting external processes is a harmless no-op on Switch: the patched System.Diagnostics.Process BCL shim returns false/null instead of throwing, so optional desktop features do nothing but the mod still loads.");
             var member = declaringFullName.Length > 0 ? $"{declaringFullName}.{method.Name}" : method.Name;
-            RecordUnsupportedApi(match, member, callerType, callerMethod, IssueSeverity.Error);
+            RecordUnsupportedApi(match, member, callerType, callerMethod, IssueSeverity.Info);
         }
 
         if (callerType is not null && offset.HasValue)
@@ -1217,10 +1217,10 @@ internal sealed class ModScanSession
             if (patch.Kind == HarmonyPatchKind.Transpiler)
             {
                 AddIssue(
-                    IssueSeverity.Error,
+                    IssueSeverity.Info,
                     "HARMONY_TRANSPILER_UNSUPPORTED",
-                    $"Harmony transpiler patch '{site}' -> '{target}' is not supported: the offline Patcher never executes transpilers and the no-JIT 0Harmony facade omits CodeInstruction/CodeMatcher/Transpilers helper types.",
-                    "Rewrite the patch as a prefix/postfix/finalizer, or pre-apply the IL change offline in the game/bake pipeline.",
+                    $"Harmony transpiler patch '{site}' -> '{target}' is executed offline at build time by StardewMAPI.Nx.TranspilerHost (enabled by default in stage_patch/stage_bake when the .NET 8 runtime is present); no runtime transpilation is needed.",
+                    "No change needed with the default transpiler-enabled build; ensure the transpiler host is built/provisioned or convert the patch to a prefix/postfix if transpilers are explicitly disabled.",
                     AnalysisGates.Harmony);
                 continue;
             }
@@ -1376,7 +1376,8 @@ internal sealed class ModScanSession
 
     private void EvaluateReflectionAndDlr()
     {
-        if (_usesReflectionEmit)
+        var usesDynamicTypeBuilders = _usesTypeBuilder || _usesAssemblyBuilder;
+        if (_usesReflectionEmit && (usesDynamicTypeBuilders || !_usesDynamicMethod))
         {
             var specifics = new List<string>();
             if (_usesDynamicMethod)
@@ -1395,11 +1396,23 @@ internal sealed class ModScanSession
             }
 
             var suffix = specifics.Count > 0 ? $" ({string.Join(", ", specifics)})" : string.Empty;
+            var message = usesDynamicTypeBuilders
+                ? $"Uses Reflection.Emit runtime type generation{suffix}; Mono AOT without JIT cannot compile runtime-defined types, and the build-time aot-jit-shim pass only rewrites DynamicMethod/Expression.Compile."
+                : $"Uses Reflection.Emit dynamic code generation{suffix}; Mono AOT without JIT cannot compile runtime-generated code.";
             AddIssue(
                 IssueSeverity.Error,
                 "DYNAMIC_CODE",
-                $"Uses Reflection.Emit dynamic code generation{suffix}; Mono AOT without JIT cannot compile runtime-generated code.",
-                "Remove Reflection.Emit/DynamicMethod/TypeBuilder/AssemblyBuilder usage; move code generation offline into the build pipeline.",
+                message,
+                "Remove TypeBuilder/AssemblyBuilder/dynamic IL generation at runtime, or move the generated proxy/patch types offline into the build pipeline.",
+                AnalysisGates.DynamicCode);
+        }
+        else if (_usesDynamicMethod)
+        {
+            AddIssue(
+                IssueSeverity.Info,
+                "DYNAMIC_CODE",
+                "Uses DynamicMethod/ILGenerator (System.Reflection.Emit.Lightweight); the build pipeline's GamePatcher aot-jit-shim pass rewrites DynamicMethod/ILGenerator and Expression.Compile to the AOT-safe StardewMAPI.Nx.JitShim interpreter, so no runtime JIT is needed.",
+                "No action needed for common DynamicMethod shapes; keep emitted IL within the interpreter subset (unsupported shapes are reported at build time).",
                 AnalysisGates.DynamicCode);
         }
         else if (_referencesReflectionEmitTypes)
@@ -1510,7 +1523,7 @@ internal sealed class ModScanSession
                 _dynamicHarmonyCalls[i] = call with
                 {
                     Resolved = evaluation.Resolved,
-                    Supported = evaluation.Supported,
+                    Supported = evaluation.Supported || evaluation.RequiresTranspilerHost,
                     Resolution = evaluation.Reason,
                 };
             }
@@ -1579,12 +1592,20 @@ internal sealed class ModScanSession
         string methodName,
         bool hasAttributePatches)
     {
-        if (methodName is "Patch" or "ReversePatch")
+        if (methodName == "ReversePatch")
         {
             return (
                 IssueSeverity.Error,
-                "manual runtime Harmony patching cannot run in the no-JIT build and is not applied offline.",
-                "Replace manual Harmony.Patch/ReversePatch calls with static [HarmonyPatch] attribute patch classes.");
+                "manual runtime Harmony.ReversePatch cannot run in the no-JIT build and is not applied offline.",
+                "Replace manual Harmony.ReversePatch calls with static [HarmonyPatch] attribute patch classes.");
+        }
+
+        if (methodName is "Patch" or "PatchProcessor.Patch")
+        {
+            return (
+                IssueSeverity.Warning,
+                "manual runtime Harmony.Patch could not be statically resolved to concrete offline patch entries by the analyzer; the runtime call is a no-op in the no-JIT 0Harmony facade, so this patch is only applied if the build-time Patcher resolves it (the Patcher runs with the game/target assemblies and a wider mod set).",
+                "Prefer static [HarmonyPatch] attribute classes, or keep the target and patch method constants so the offline Patcher can resolve and apply the patch.");
         }
 
         if (methodName.StartsWith("Unpatch", StringComparison.Ordinal))
@@ -1634,7 +1655,7 @@ internal sealed class ModScanSession
 
     private static string BuildUnsupportedApiRecommendation(UnsupportedApiUsage usage) => usage.Api switch
     {
-        "Process.Start" => "Do not spawn external processes on Switch; use SMAPI/BCL APIs instead.",
+        "Process.Start" => "No crash risk (the patched BCL returns false/null); guard or hide optional desktop launch features because no process will start on Switch.",
         "Win32" => "Remove the Win32 P/Invoke or replace it with an ARM64 Switch native library.",
         "System.Windows.Forms" => "Remove WinForms usage; there is no desktop UI stack on Switch.",
         "Microsoft.Win32.Registry" => "Remove Windows registry access; store settings through SMAPI config/data files.",
@@ -2123,8 +2144,15 @@ internal sealed class ModScanSession
             : CompatibilityLevel.Green;
     }
 
-    private void AddIssue(IssueSeverity severity, string code, string message, string? recommendation, string gate) =>
+    private void AddIssue(IssueSeverity severity, string code, string message, string? recommendation, string gate)
+    {
+        if (severity == IssueSeverity.Info && !_options.IncludeInformationalIssues)
+        {
+            return;
+        }
+
         _issues.Add(new AnalysisIssue(severity, code, message, recommendation, gate));
+    }
 
     private static string BuildUnsupportedApiMessage(UnsupportedApiUsage usage)
     {

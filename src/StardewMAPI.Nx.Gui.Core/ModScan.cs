@@ -251,16 +251,25 @@ public static class ModScanner
                 analysis = byName;
             }
 
-            var (verdict, reason) = Classify(isContentPack, analysis);
+            var (verdict, reason) = Classify(isContentPack, analysis, manifest?.Reason);
             entries.Add(new ModScanEntry(name, version, author, verdict, reason, directory));
         }
     }
 
-    private static (ModVerdict Verdict, string Reason) Classify(bool isContentPack, JsonElement? analysis)
+    private static (ModVerdict Verdict, string Reason) Classify(bool isContentPack, JsonElement? analysis, string? manifestReason = null)
     {
         if (isContentPack)
         {
-            return (ModVerdict.Warn, "content pack — needs its framework mod and is not AOT-compiled");
+            // Content packs are data-only mods loaded by their framework mod at runtime; there is no
+            // assembly to AOT-compile, so they are compatible by design (framework compatibility is
+            // checked on the framework code mod itself).
+            var label = string.IsNullOrWhiteSpace(manifestReason) ? "content pack" : manifestReason.Trim();
+            if (!label.Contains("content pack", StringComparison.OrdinalIgnoreCase))
+            {
+                label = "content pack" + (label.Length > 0 ? " for " + label : string.Empty);
+            }
+
+            return (ModVerdict.Pass, label + " (data-only; loaded by its framework mod)");
         }
 
         if (analysis is not { } report)
@@ -288,6 +297,7 @@ public static class ModScanner
             var details = new List<string>();
             if (errors > 0) details.Add($"{errors} error issue(s)");
             if (unsupportedApis > 0) details.Add($"{unsupportedApis} unsupported API(s)");
+            if (reflectionEmit) details.Add("uses Reflection.Emit runtime code generation");
             if (details.Count == 0) details.Add("blocked by static analysis");
             return (ModVerdict.Fail, "will not work: " + string.Join(", ", details));
         }
@@ -406,6 +416,7 @@ public static class ModScanner
             var entryDll = GetString(root, "EntryDll");
             var hasContentPackFor = TryGetProperty(root, "ContentPackFor", out var contentPackFor)
                 && contentPackFor.ValueKind == JsonValueKind.Object;
+            var contentPackFramework = hasContentPackFor ? GetString(contentPackFor, "UniqueID") : string.Empty;
 
             var displayName = name.Length > 0 ? name : folderName;
 
@@ -439,8 +450,9 @@ public static class ModScanner
                     : new ModScanEntry(displayName, version, author, ModVerdict.Fail, $"entry DLL not found: {entryDll}", directory);
             }
 
+            var packLabel = contentPackFramework.Length > 0 ? $"content pack for {contentPackFramework}" : "content pack";
             return probe.FileExists(Path.Combine(directory, "content.json"))
-                ? new ModScanEntry(displayName, version, author, ModVerdict.Pass, "content pack", directory)
+                ? new ModScanEntry(displayName, version, author, ModVerdict.Pass, packLabel, directory)
                 : new ModScanEntry(displayName, version, author, ModVerdict.Warn, "content pack is missing content.json", directory);
         }
     }

@@ -22,6 +22,10 @@ public sealed class HarmonyDynamicCallEvaluation
     /// <summary>True when the call was resolved and every resolved entry is applicable offline (no transpiler, valid patch methods).</summary>
     public bool Supported { get; init; }
 
+    /// <summary>True when the only reason <see cref="Supported"/> is false is that the resolved patch set includes a
+    /// transpiler entry; the build pipeline applies those offline through StardewMAPI.Nx.TranspilerHost when transpilers are enabled.</summary>
+    public bool RequiresTranspilerHost { get; init; }
+
     public string Reason { get; init; } = "";
 
     public string? OwnerId { get; init; }
@@ -51,6 +55,8 @@ internal sealed class EvaluatedSite
     public bool Resolved { get; init; }
 
     public bool Supported { get; init; }
+
+    public bool RequiresTranspilerHost { get; init; }
 
     public string Reason { get; init; } = "";
 
@@ -100,6 +106,7 @@ public static class HarmonySiteEvaluator
                 Api = site.Api,
                 Resolved = site.Resolved,
                 Supported = site.Supported,
+                RequiresTranspilerHost = site.RequiresTranspilerHost,
                 Reason = site.Reason,
                 OwnerId = site.OwnerId,
                 Target = site.Target,
@@ -3189,12 +3196,13 @@ public static class HarmonySiteEvaluator
 
             // Offline applicability mirrors PatchApplier.ValidatePatchMethodBasic (non-transpiler kinds).
             string? unsupportedReason = null;
+            var hasTranspiler = false;
             foreach (var patch in patches)
             {
                 var info = patch.Info;
                 if (info.PatchKind == PatchKind.Transpiler)
                 {
-                    unsupportedReason = "resolved dynamic patch includes a transpiler patch, which is not applied offline by default (transpilers are unsupported without the transpiler host)";
+                    hasTranspiler = true;
                     continue;
                 }
 
@@ -3216,12 +3224,20 @@ public static class HarmonySiteEvaluator
                 }
             }
 
+            // Transpilers are applied offline by the Patcher/TranspilerHost pipeline when transpilers are enabled
+            // (stage_patch/stage_bake default); keep them out of the base-supported set for callers that plan
+            // without transpilers, but record that the transpiler host is the only requirement.
+            var requiresTranspilerHost = unsupportedReason is null && hasTranspiler;
             var targetDisplay = FormatTargetDisplay(target);
             int kindCount = patches.Count;
             string reason;
             if (unsupportedReason is not null)
             {
                 reason = $"resolved statically to {kindCount} patch entr{(kindCount == 1 ? "y" : "ies")} on {targetDisplay}, but not fully applicable offline: {unsupportedReason}";
+            }
+            else if (requiresTranspilerHost)
+            {
+                reason = $"resolved statically to {kindCount} patch entr{(kindCount == 1 ? "y" : "ies")} on {targetDisplay}, including a transpiler patch executed offline by the transpiler host when enabled";
             }
             else
             {
@@ -3235,7 +3251,8 @@ public static class HarmonySiteEvaluator
                 IlOffset = offset,
                 Api = api,
                 Resolved = true,
-                Supported = unsupportedReason is null,
+                Supported = unsupportedReason is null && !hasTranspiler,
+                RequiresTranspilerHost = requiresTranspilerHost,
                 Reason = reason,
                 OwnerId = ownerId,
                 Target = targetDisplay,

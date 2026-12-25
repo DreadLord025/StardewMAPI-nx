@@ -13,7 +13,7 @@ public sealed record DynamicHarmonyCall
     /// <summary>True when the Patcher's static site evaluator resolved this call into concrete patch entries.</summary>
     public bool Resolved { get; init; }
 
-    /// <summary>True when the call was resolved and every resolved patch entry is applicable offline (no transpiler, valid patch methods).</summary>
+    /// <summary>True when the call was resolved and every resolved patch entry is applicable offline (valid patch methods, plus transpilers executed by the offline transpiler host).</summary>
     public bool Supported { get; init; }
 
     /// <summary>Evaluator diagnostics: resolution summary for resolved calls, or the reason the call stays dynamic/unsupported.</summary>

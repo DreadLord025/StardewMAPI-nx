@@ -165,8 +165,8 @@ Unchanged core behaviour, now with gate + recommendation fields:
 | `NO_ENTRY_METHOD` | Warning | no `public void Entry(IModHelper)` |
 | `MANIFEST_INVALID`, `MANIFEST_UNREADABLE`, `ENTRY_DLL_MISMATCH`, `MANIFEST_NO_ENTRY_DLL` | Warning in `Analyze(dll)`; Error for invalid/unreadable in `AnalyzeManifest` | manifest issues |
 | `ENTRY_DLL_NOT_FOUND`, `ENTRY_DLL_OUTSIDE_MOD`, `ENTRY_DLL_INVALID_PATH` | Error (`mod-entry`) | manifest `EntryDll` cannot be used |
-| `CONTENT_PACK_REQUIRES_FRAMEWORK` | Warning (`content`) | manifest has `ContentPackFor` and no `EntryDll` |
-| `CONTENT_PACK_FRAMEWORK_UNSUPPORTED` | Error (`content`) | content pack for Content Patcher / SpaceCore / PyTK |
+| `CONTENT_PACK_REQUIRES_FRAMEWORK` | Info (`content`) | manifest has `ContentPackFor` and no `EntryDll`; content packs are data-only, loaded by their framework at runtime and not AOT-compiled, so the pack itself is Green/Pass (Green unless the folder scan adds a real warning/error) |
+| `CONTENT_PACK_FRAMEWORK_UNSUPPORTED` | retired | Content Patcher / SpaceCore / PyTK content packs are no longer marked Red; framework compatibility is analyzed on the framework code mod |
 | `ASSET_ONLY_MOD` | Warning (`content`) | manifest has neither `EntryDll` nor `ContentPackFor` |
 
 `ModAnalyzer.AnalyzeManifest(manifestPath)` handles manifest-only folders (used by CLI `scan`): it
@@ -201,7 +201,7 @@ duplicates; unsupported API assemblies (WinForms/Registry/DirectX/Steamworks/...
 
 | Code | Severity | Rule |
 |---|---|---|
-| `DYNAMIC_CODE` | Error | real runtime Reflection.Emit: `DynamicMethod`, `TypeBuilder`, `AssemblyBuilder`, other `System.Reflection.Emit` builder types (MethodBuilder/ModuleBuilder/ConstructorBuilder/...), `System.Reflection.Emit`/`System.Reflection.Emit.Lightweight` assembly references, or `ILGenerator.Emit*` calls |
+| `DYNAMIC_CODE` | Error / Info | Error for runtime type generation the build cannot handle: `TypeBuilder`, `AssemblyBuilder`, other `System.Reflection.Emit` builder types (MethodBuilder/ModuleBuilder/ConstructorBuilder/...), or `ILGenerator.Emit*`/Reflection.Emit references without `DynamicMethod` (the `aot-jit-shim` pass only rewrites `DynamicMethod`/`Expression.Compile`). Info when only `DynamicMethod`/`ILGenerator` lightweight IL generation is used: rewritten to the AOT-safe `StardewMAPI.Nx.JitShim` interpreter by GamePatcher pass `aot-jit-shim` |
 | `DYNAMIC_CODE_ILGENERATION_ONLY` | Warning | references only `System.Reflection.Emit.ILGeneration`/`Primitives` metadata types (`OpCode`, `OpCodes`, `OperandType`, `ILGenerator`, `Label`, `LocalBuilder`) with no real emit; typical of Harmony transpiler bodies. Not an Error (does not turn the verdict Red), but the mod still needs the M3 `0Harmony` stub surface (`CodeInstruction`/`CodeMatcher`/`Transpilers`) to link in the AOT build |
 | `DYNAMIC_DLR_UNSUPPORTED` | Error | `Microsoft.CSharp` reference / `Microsoft.CSharp.*` type: C# `dynamic` runtime binder is not linked in the trimmed build |
 | `DYNAMIC_DLR_TYPE` | Warning | `System.Dynamic.*` / `System.Runtime.CompilerServices.CallSite*` without `Microsoft.CSharp` (suppressed when `DYNAMIC_DLR_UNSUPPORTED` is already reported) |
@@ -217,7 +217,7 @@ Aligned with `StardewMAPI.Nx.Patcher` v2 (`Patcher/README.md`) and the stub `0Ha
 
 | Code | Severity | Rule |
 |---|---|---|
-| `HARMONY_TRANSPILER_UNSUPPORTED` | Error | `[HarmonyTranspiler]` (or inherited/derived attribute, e.g. custom attribute deriving `HarmonyTranspiler`); Patcher marks transpilers unsupported and the facade omits `CodeInstruction`/`CodeMatcher`/`Transpilers` |
+| `HARMONY_TRANSPILER_UNSUPPORTED` | Info | `[HarmonyTranspiler]` (or inherited/derived attribute, e.g. custom attribute deriving `HarmonyTranspiler`); `stage_patch.sh`/`stage_bake.sh` execute transpilers offline at build time through `StardewMAPI.Nx.TranspilerHost` (default auto-enabled when the host and .NET 8 runtime are present), so this is advisory, not a blocker |
 | `HARMONY_REVERSE_PATCH_UNSUPPORTED` | Error | `[HarmonyReversePatch]`; facade no-op returning `null`, Patcher has no support |
 | `HARMONY_NON_ATTRIBUTE_PATCH` | Error | method named exactly `Prefix`/`Postfix`/`Transpiler`/`Finalizer` in a `[HarmonyPatch]` class with no role attribute; the stub discovers it by convention but the offline Patcher only scans attributed methods |
 | `HARMONY_INSTANCE_PATCH_UNSUPPORTED` | Error | non-static patch method; Patcher only emits calls to static patch methods (`__instance` is supported) |
@@ -226,7 +226,7 @@ Aligned with `StardewMAPI.Nx.Patcher` v2 (`Patcher/README.md`) and the stub `0Ha
 | `HARMONY_PATCH_ARGUMENT_UNSUPPORTED` | Error | special args other than `__instance`, `__result`, `__state`, `__exception` (finalizers only), `__0`..`__N`, `___field` (e.g. `__args`, `__originalMethod`, `__returnRef`, `__runOriginal`, unknown `__*`); target params by plain name are accepted unchecked |
 | `HARMONY_PATCH_TARGET_UNKNOWN` | Warning | no target type parsed from `[HarmonyPatch]` |
 | `HARMONY_FACADE_MEMBER_UNSUPPORTED` | Error | calls to `HarmonyLib.AccessTools.FieldRefAccess`/`StructFieldRefAccess`/`StaticFieldRefAccess`/`MethodDelegate`/`MakeDeepCopy`, which the no-JIT facade does not implement |
-| `DYNAMIC_HARMONY_CALL` | per call | `HarmonyLib.Harmony.PatchAll`/`PatchAllUncategorized`/`PatchCategory`: **Info** when attribute patches exist (stub routes to `HarmonyPlanRegistry`, Patcher applies attributes offline) else Warning; manual `Patch`/`ReversePatch`: **Error**; `Unpatch*`: **Warning** (facade logs a no-op; offline patches stay active). Info issues respect `IncludeInformationalIssues` |
+| `DYNAMIC_HARMONY_CALL` | per call | `HarmonyLib.Harmony.PatchAll`/`PatchAllUncategorized`/`PatchCategory`: **Info** when attribute patches exist (stub routes to `HarmonyPlanRegistry`, Patcher applies attributes offline) else Warning; manual `Patch` resolved to supported offline entries (including transpiler entries executed by the offline transpiler host): **Info**; unresolved `Patch` (analyzer lacks game/target context or the Patcher cannot resolve it): **Warning** (runtime call is a logged no-op; the build-time Patcher may still resolve/apply it); `ReversePatch`: **Error**; resolved entry with an unsupported patch method: **Error**; `Unpatch*`: **Warning** (facade logs a no-op; offline patches stay active). Info issues respect `IncludeInformationalIssues` |
 
 Finalizers: static attribute `[HarmonyFinalizer]` methods returning `void` or `System.Exception`
 are **supported** by Patcher v2 (target body wrapped in try/catch; `__exception` by value or
@@ -240,7 +240,8 @@ method, IL offset) regardless of the finding severity skipped when Info issues a
 | Code | Severity | Rule |
 |---|---|---|
 | `UNSUPPORTED_WIN32`, `UNSUPPORTED_STEAMWORKS`, `UNSUPPORTED_DIRECTX`, `UNSUPPORTED_SKIASHARP` | Error (`native` when P/Invoke, else `unsupported-api`) | P/Invoke module classification (`libSkiaSharp` = SkiaSharp, stubbed native imports) or assembly/type references |
-| `UNSUPPORTED_WINFORMS`, `UNSUPPORTED_REGISTRY`, `UNSUPPORTED_SYSTEM_MANAGEMENT`, `UNSUPPORTED_SERVICE_PROCESS`, `UNSUPPORTED_PROCESS_START` | Error (`unsupported-api`) | desktop-only APIs |
+| `UNSUPPORTED_WINFORMS`, `UNSUPPORTED_REGISTRY`, `UNSUPPORTED_SYSTEM_MANAGEMENT`, `UNSUPPORTED_SERVICE_PROCESS` | Error (`unsupported-api`) | desktop-only APIs |
+| `UNSUPPORTED_PROCESS_START` | Info (`unsupported-api`) | `Process.Start`: GamePatcher's `patch-bcl` replaces `System.Diagnostics.Process` with a harmless shim (`Start` returns false/null); optional launch features do nothing but the mod loads |
 | `PINVOKE_IMPORT` | Warning (`native`) | other native P/Invoke; the pipeline does not ship arbitrary native libraries |
 | `SKIASHARP_REFERENCE` | Warning (`native`) | `SkiaSharp` assembly/type reference; direct SkiaSharp usage in a mod is still unsupported |
 | `MOD_CONTENT_PNG_MANAGED_DECODER` | Info (`content`) | `IModContentHelper.Load` / `ModContentHelper.Load` with a literal/const/static-readonly `*.png` path. PNG is supported: GamePatcher pass `use-managed-mod-content-images` (wired by `stage_bake.sh`) rewrites SMAPI's `ModContentManager.LoadRawImageData` to decode with the managed `StardewMAPI.Nx.ModContent.dll` (no SkiaSharp/libSkiaSharp; `mod-content-images.md`). The analyzer sniffs the file's first 16 bytes in the mod folder and notes whether the PNG signature was verified |

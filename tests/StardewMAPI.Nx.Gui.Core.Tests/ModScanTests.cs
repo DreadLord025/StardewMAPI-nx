@@ -205,8 +205,8 @@ public sealed class ModScanTests
         Assert.True(result.FromCliAnalysis);
         Assert.Null(result.Error);
         Assert.Equal(5, result.Mods.Count);
-        Assert.Equal(1, result.PassCount);
-        Assert.Equal(2, result.WarnCount);
+        Assert.Equal(2, result.PassCount);
+        Assert.Equal(1, result.WarnCount);
         Assert.Equal(2, result.FailCount);
 
         var byName = result.Mods.ToDictionary(mod => mod.Name);
@@ -221,8 +221,10 @@ public sealed class ModScanTests
         Assert.Equal(ModVerdict.Fail, byName["Red Mod"].Verdict);
         Assert.Contains("will not work", byName["Red Mod"].Reason);
         Assert.Contains("2 unsupported API", byName["Red Mod"].Reason);
-        Assert.Equal(ModVerdict.Warn, byName["Pack"].Verdict);
+        Assert.Equal(ModVerdict.Pass, byName["Pack"].Verdict);
         Assert.Contains("content pack", byName["Pack"].Reason);
+        Assert.Contains("Pathoschild.ContentPatcher", byName["Pack"].Reason);
+        Assert.Contains("data-only", byName["Pack"].Reason);
         Assert.Equal(ModVerdict.Fail, byName["Broken Mod"].Verdict);
         Assert.Equal("Eve", byName["Broken Mod"].Author);
         Assert.Equal("1.0.0", byName["Broken Mod"].Version);
@@ -232,11 +234,11 @@ public sealed class ModScanTests
         var summary = result.SummaryLine();
         Assert.Contains("CLI analysis", summary);
         Assert.Contains("found 5 mod(s)", summary);
-        Assert.Contains("1 ok, 2 warn, 2 unsupported", summary);
+        Assert.Contains("2 ok, 1 warn, 2 unsupported", summary);
         var text = string.Join("\n", result.FormatLogLines());
         Assert.Contains("Pass  Green Mod 1.0.0 by Alice — compatible (2 Harmony patches)", text);
         Assert.Contains("Fail  Red Mod 3.0.0 by Cara — will not work: 1 error issue(s), 2 unsupported API(s)", text);
-        Assert.Contains("Warn  Pack 0.2.0 by Dan — content pack", text);
+        Assert.Contains("Pass  Pack 0.2.0 by Dan — content pack for Pathoschild.ContentPatcher (data-only; loaded by its framework mod)", text);
     }
 
     [Fact]

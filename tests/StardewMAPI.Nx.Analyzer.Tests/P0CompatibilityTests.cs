@@ -122,6 +122,53 @@ public sealed class P0CompatibilityTests
     }
 
     [Fact]
+    public void Analyze_DynamicMethodOnly_IsInfoHandledByJitConduit_ButTypeBuilderStaysError()
+    {
+        using var temporary = new TemporaryDirectory();
+        var dynamicMethodPath = TestSupport.MutateCopy(
+            temporary,
+            TestSupport.CleanFixturePath,
+            "dynamic-method-only",
+            assembly =>
+            {
+                var module = assembly.MainModule;
+                var entry = module.GetType("CleanModFixture.CleanModEntry");
+                entry.Fields.Add(new FieldDefinition(
+                    "_emit",
+                    FieldAttributes.Private | FieldAttributes.Static,
+                    module.ImportReference(typeof(System.Reflection.Emit.DynamicMethod))));
+            });
+        var dynamicMethodReport = new ModAnalyzer().Analyze(dynamicMethodPath);
+        Assert.Equal(CompatibilityLevel.Green, dynamicMethodReport.CompatibilityLevel);
+        Assert.True(dynamicMethodReport.UsesDynamicMethod);
+        Assert.False(dynamicMethodReport.UsesTypeBuilder);
+        Assert.False(dynamicMethodReport.UsesAssemblyBuilder);
+        var info = Assert.Single(dynamicMethodReport.Issues, issue => issue.Code == "DYNAMIC_CODE");
+        Assert.Equal(IssueSeverity.Info, info.Severity);
+        Assert.Contains("aot-jit-shim", info.Message, StringComparison.Ordinal);
+
+        var typeBuilderPath = TestSupport.MutateCopy(
+            temporary,
+            TestSupport.CleanFixturePath,
+            "type-builder",
+            assembly =>
+            {
+                var module = assembly.MainModule;
+                var entry = module.GetType("CleanModFixture.CleanModEntry");
+                entry.Fields.Add(new FieldDefinition(
+                    "_types",
+                    FieldAttributes.Private | FieldAttributes.Static,
+                    module.ImportReference(typeof(System.Reflection.Emit.TypeBuilder))));
+            });
+        var typeBuilderReport = new ModAnalyzer().Analyze(typeBuilderPath);
+        Assert.Equal(CompatibilityLevel.Red, typeBuilderReport.CompatibilityLevel);
+        Assert.True(typeBuilderReport.UsesTypeBuilder);
+        var error = Assert.Single(typeBuilderReport.Issues, issue => issue.Code == "DYNAMIC_CODE");
+        Assert.Equal(IssueSeverity.Error, error.Severity);
+        Assert.Contains("TypeBuilder", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Analyze_EmitMetadataFixture_IsWarningNotRealDynamicCode()
     {
         var report = new ModAnalyzer().Analyze(TestSupport.EmitMetadataFixturePath);

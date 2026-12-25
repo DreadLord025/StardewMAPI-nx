@@ -270,28 +270,22 @@ public sealed class ModAnalyzer
 
         if (!string.IsNullOrWhiteSpace(manifest.ContentPackFor))
         {
-            if (ApiNameScanner.IsUnsupportedContentFramework(manifest.ContentPackFor))
-            {
-                issues.Add(new AnalysisIssue(
-                    IssueSeverity.Error,
-                    "CONTENT_PACK_FRAMEWORK_UNSUPPORTED",
-                    $"Content pack targets '{manifest.ContentPackFor}', which is not supported by the offline no-JIT runtime (runtime content patching is unavailable).",
-                    "Remove the Content Patcher/SpaceCore/PyTK content pack or port its content to a supported code mod.",
-                    AnalysisGates.Content));
-            }
-            else
-            {
-                issues.Add(new AnalysisIssue(
-                    IssueSeverity.Warning,
-                    "CONTENT_PACK_REQUIRES_FRAMEWORK",
-                    $"Content pack for '{manifest.ContentPackFor}'; content packs are catalogued without AOT compilation and require the framework mod to be supported and baked.",
-                    $"Verify '{manifest.ContentPackFor}' is supported and included in the baked mod set, or port the content to a code mod.",
-                    AnalysisGates.Content));
-            }
-
-            var level = issues.Any(issue => issue.Severity == IssueSeverity.Error)
+            // Content packs are data-only mods loaded by their framework (Content Patcher, FTM, SpaceCore, ...)
+            // at runtime; they contain no code to AOT-compile. Framework compatibility is analyzed on the
+            // framework code mod itself, so the pack is Pass/Green unless the folder scan found a real issue.
+            issues.Add(new AnalysisIssue(
+                IssueSeverity.Info,
+                "CONTENT_PACK_REQUIRES_FRAMEWORK",
+                $"Content pack for '{manifest.ContentPackFor}'; content packs are catalogued without AOT compilation and loaded by their framework mod at runtime.",
+                $"No action needed for the pack itself; ensure the framework mod '{manifest.ContentPackFor}' is installed and compatible.",
+                AnalysisGates.Content));
+            var hasError = issues.Any(issue => issue.Severity == IssueSeverity.Error);
+            var hasWarning = issues.Any(issue => issue.Severity == IssueSeverity.Warning);
+            var level = hasError
                 ? CompatibilityLevel.Red
-                : CompatibilityLevel.Amber;
+                : hasWarning
+                    ? CompatibilityLevel.Amber
+                    : CompatibilityLevel.Green;
             return CreateReport(fullPath, folderName, manifest, null, ModKind.ContentPack, level, issues, folderInfo);
         }
 
