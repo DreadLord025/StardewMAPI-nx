@@ -1,0 +1,91 @@
+using Mono.Cecil;
+using Mono.Cecil.Cil;
+using StardewMAPI.Nx.GamePatcher;
+using Xunit;
+
+namespace StardewMAPI.Nx.GamePatcher.Tests;
+
+public sealed class LoadingScreenPassTests
+{
+    private const string PassId = GamePatchCatalog.LoadingScreenId;
+    private const string HelperTypeName = "StardewMAPI.Nx.ModContent.LoadingScreen";
+
+    [Fact]
+    public void Apply_LoadingScreenPass_InjectsShowAndHideAtEntry_AndSecondApplyIsSkipped()
+    {
+        using var workspace = new TestWorkspace();
+        string input = workspace.CopyFixtureToGameDirectory();
+        var options = new GamePatcherApplyOptions { PassIds = [PassId] };
+
+        GamePatchReport report = GamePatcher.Apply(input, workspace.PathOf("out1"), options);
+
+        Assert.Empty(report.Errors);
+        GamePatchResult pass = TestAssert.Pass(report, PassId);
+        Assert.Equal(GamePatchStatus.Applied, pass.Status);
+        Assert.Equal(3, pass.Changes.Count);
+        Assert.Contains(pass.Changes, change => change.Method == "StardewValley.Game1::LoadContent()");
+        Assert.Contains(pass.Changes, change => change.Method == "StardewValley.Game1::loadForNewGame(System.Boolean)");
+        Assert.Contains(pass.Changes, change => change.Method == "StardewValley.Game1::Draw(Microsoft.Xna.Framework.GameTime)");
+        Assert.NotNull(report.Output);
+        Assert.True(report.Output!.Verified);
+        string outputPath = report.Output.AssemblyPath;
+
+        using (AssemblyDefinition output = AssemblyDefinition.ReadAssembly(outputPath, new ReaderParameters { ReadingMode = ReadingMode.Immediate, InMemory = true }))
+        {
+            TypeDefinition game1 = output.MainModule.GetType("StardewValley.Game1")!;
+            AssertShowAtEntry(game1, "LoadContent", 0, "LOADING STARDEW VALLEY");
+            AssertShowAtEntry(game1, "loadForNewGame", 1, "LOADING FARM");
+            AssertHideAtEntry(game1, "Draw", 1);
+        }
+
+        GamePatchReport second = GamePatcher.Apply(outputPath, workspace.PathOf("out2"), options);
+
+        Assert.Empty(second.Errors);
+        GamePatchResult secondPass = TestAssert.Pass(second, PassId);
+        Assert.Equal(GamePatchStatus.Skipped, secondPass.Status);
+        Assert.Empty(secondPass.Changes);
+        Assert.Equal(TestWorkspace.Sha256OfFile(outputPath), TestWorkspace.Sha256OfFile(second.Output!.AssemblyPath));
+    }
+
+    private static void AssertShowAtEntry(TypeDefinition game1, string methodName, int parameterCount, string expectedTitle)
+    {
+        MethodDefinition method = game1.Methods.Single(candidate =>
+            candidate.Name == methodName && !candidate.IsStatic && candidate.Parameters.Count == parameterCount);
+        IList<Instruction> body = method.Body.Instructions;
+        Assert.True(body.Count >= 6);
+
+        Assert.Equal(Code.Ldsfld, body[0].OpCode.Code);
+        Assert.Equal("graphics", Assert.IsAssignableFrom<FieldReference>(body[0].Operand).Name);
+        Assert.Equal(Code.Callvirt, body[1].OpCode.Code);
+        Assert.Equal("get_GraphicsDevice", Assert.IsType<MethodReference>(body[1].Operand).Name);
+        Assert.Equal(Code.Ldstr, body[2].OpCode.Code);
+        Assert.Equal(expectedTitle, body[2].Operand);
+        Assert.Equal(Code.Ldstr, body[3].OpCode.Code);
+        Assert.Equal(Code.Call, body[4].OpCode.Code);
+
+        var show = Assert.IsType<MethodReference>(body[4].Operand);
+        Assert.Equal(HelperTypeName, show.DeclaringType.FullName);
+        Assert.Equal("Show", show.Name);
+        Assert.False(show.HasThis);
+        Assert.Equal(
+            ["Microsoft.Xna.Framework.Graphics.GraphicsDevice", "System.String", "System.String"],
+            show.Parameters.Select(parameter => parameter.ParameterType.FullName));
+        Assert.Equal(Code.Ret, body[body.Count - 1].OpCode.Code);
+    }
+
+    private static void AssertHideAtEntry(TypeDefinition game1, string methodName, int parameterCount)
+    {
+        MethodDefinition method = game1.Methods.Single(candidate =>
+            candidate.Name == methodName && !candidate.IsStatic && candidate.Parameters.Count == parameterCount);
+        IList<Instruction> body = method.Body.Instructions;
+        Assert.Equal(2, body.Count);
+        Assert.Equal(Code.Call, body[0].OpCode.Code);
+
+        var hide = Assert.IsType<MethodReference>(body[0].Operand);
+        Assert.Equal(HelperTypeName, hide.DeclaringType.FullName);
+        Assert.Equal("Hide", hide.Name);
+        Assert.False(hide.HasThis);
+        Assert.Empty(hide.Parameters);
+        Assert.Equal(Code.Ret, body[1].OpCode.Code);
+    }
+}

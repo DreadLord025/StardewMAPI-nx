@@ -17,7 +17,10 @@
 #      patches/monogame-stardew-compat.patch and
 #      patches/monogame-stardew-hotpath.patch (SpriteBatch / SpriteEffect CPU
 #      hot-path optimizations) and patches/monogame-stardew-hotpath2.patch
-#      (fixed-pointer buffer uploads: no GCHandle.Alloc/Free per SetData)
+#      (fixed-pointer buffer uploads: no GCHandle.Alloc/Free per SetData),
+#      patches/monogame-vorbis-audio.patch and
+#      patches/monogame-audio-lazy.patch (lazy XACT WaveBank entries with an
+#      LRU budget + evictable lazily-decoded Ogg Vorbis PCM buffers)
 #   3. dotnet build MonoGame.Framework/MonoGame.Framework.Native.csproj -c Release
 #      -> out/MonoGame.Framework.dll (+ out/MonoGame.Framework.dll.sha256)
 #
@@ -167,13 +170,14 @@ HOTPATH_PATCH="$PATCHES/monogame-stardew-hotpath.patch"
 HOTPATH2_PATCH="$PATCHES/monogame-stardew-hotpath2.patch"
 ASSET_LOAD_PATCH="$PATCHES/monogame-asset-load.patch"
 VORBIS_PATCH="$PATCHES/monogame-vorbis-audio.patch"
-for p in "$SWITCH_PATCH" "$COMPAT_PATCH" "$HOTPATH_PATCH" "$HOTPATH2_PATCH" "$ASSET_LOAD_PATCH" "$VORBIS_PATCH"; do
+LAZY_PATCH="$PATCHES/monogame-audio-lazy.patch"
+for p in "$SWITCH_PATCH" "$COMPAT_PATCH" "$HOTPATH_PATCH" "$HOTPATH2_PATCH" "$ASSET_LOAD_PATCH" "$VORBIS_PATCH" "$LAZY_PATCH"; do
     if [ ! -f "$p" ]; then
         echo "[monogame-compat] ERROR: missing patch: $p" >&2
         exit 2
     fi
 done
-PATCH_HASH="$(cat "$SWITCH_PATCH" "$COMPAT_PATCH" "$HOTPATH_PATCH" "$HOTPATH2_PATCH" "$ASSET_LOAD_PATCH" "$VORBIS_PATCH" | sha256sum | awk '{print $1}')"
+PATCH_HASH="$(cat "$SWITCH_PATCH" "$COMPAT_PATCH" "$HOTPATH_PATCH" "$HOTPATH2_PATCH" "$ASSET_LOAD_PATCH" "$VORBIS_PATCH" "$LAZY_PATCH" | sha256sum | awk '{print $1}')"
 if [ "${MONOGAME_COMPAT_CLEAN_SRC:-0}" = "1" ] || [ ! -f "$STAGE/MonoGame.Framework/MonoGame.Framework.Native.csproj" ] \
     || [ "$(cat "$STAGE/.monogame-compat-patch" 2>/dev/null || true)" != "$PATCH_HASH" ]; then
     rm -rf "$STAGE"
@@ -195,6 +199,8 @@ if [ "${MONOGAME_COMPAT_CLEAN_SRC:-0}" = "1" ] || [ ! -f "$STAGE/MonoGame.Framew
     ( cd "$STAGE" && patch -p1 --no-backup-if-mismatch < "$ASSET_LOAD_PATCH" )
     echo "[monogame-compat] patching MonoGame (patches/monogame-vorbis-audio.patch)"
     ( cd "$STAGE" && patch -p1 --no-backup-if-mismatch < "$VORBIS_PATCH" )
+    echo "[monogame-compat] patching MonoGame (patches/monogame-audio-lazy.patch)"
+    ( cd "$STAGE" && patch -p1 --no-backup-if-mismatch < "$LAZY_PATCH" )
     if find "$STAGE" -name '*.rej' | grep -q .; then
         echo "[monogame-compat] ERROR: patch left reject files:" >&2
         find "$STAGE" -name '*.rej' >&2

@@ -1,0 +1,461 @@
+index b0a4223..7314bea 100644
+--- a/MonoGame.Framework/Audio/SoundEffect.cs
++++ b/MonoGame.Framework/Audio/SoundEffect.cs
+@@ -3,6 +3,7 @@
+ // file 'LICENSE.txt', which is part of this source code package.
+ ﻿
+ using System;
++using System.Collections.Generic;
+ using System.IO;
+ 
+ namespace Microsoft.Xna.Framework.Audio
+@@ -28,6 +29,19 @@ namespace Microsoft.Xna.Framework.Audio
+         internal string _oggFileName;
+         internal byte[] _oggData;
+ 
++        // StardewMAPI-nx: budget-tracked eviction of lazily-decoded Vorbis PCM
++        // buffers. File-backed OGG effects keep _oggFileName so an evicted PCM
++        // buffer can be decoded again on the next playback.
++        private const long OggBufferBudgetBytes = 48L * 1024 * 1024;
++        private const int OggEvictIdleMs = 15000;
++        private const long OggLogIntervalTicks = TimeSpan.TicksPerSecond * 3;
++        private static readonly List<WeakReference<SoundEffect>> _oggRegistry = new List<WeakReference<SoundEffect>>();
++        private static long _oggLoadedBytes;
++        private static long _lastOggLogTicks;
++        private long _oggDecodedBytes;
++        private long _oggTrackedBytes;
++        private long _oggLastUseTicks;
++
+         #endregion
+ 
+         #region Internal Constructors
+@@ -87,22 +101,168 @@ namespace Microsoft.Xna.Framework.Audio
+         internal unsafe void EnsureOggBuffer()
+         {
+             if (Buffer != null)
++            {
++                _oggLastUseTicks = DateTime.UtcNow.Ticks;
+                 return;
++            }
+ 
+-            if (_oggFileName != null)
++            bool fileBacked = _oggFileName != null;
++            byte[] oggBytes = null;
++            if (fileBacked)
++                oggBytes = File.ReadAllBytes(_oggFileName);
++            else if (_oggData != null)
+             {
+-                string path = _oggFileName;
+-                _oggFileName = null;
+-                PlatformInitializeVorbis(File.ReadAllBytes(path), out _duration);
++                oggBytes = _oggData;
++                _oggData = null;
++            }
++            if (oggBytes == null)
+                 return;
++
++            if (fileBacked)
++            {
++                long estimate = oggBytes.Length;
++                if (_oggDecodedBytes > estimate)
++                    estimate = _oggDecodedBytes;
++
++                EvictIdleOggBuffers();
++                while (_oggLoadedBytes + estimate > OggBufferBudgetBytes)
++                {
++                    if (!TryEvictOldestOggBuffer(this))
++                        break;
++                }
+             }
+ 
+-            if (_oggData != null)
++            PlatformInitializeVorbis(oggBytes, out _duration);
++
++            long now = DateTime.UtcNow.Ticks;
++            long decoded = (long)(_duration.TotalSeconds * 44100.0 * 4.0);
++            if (decoded < oggBytes.Length)
++                decoded = oggBytes.Length;
++            _oggDecodedBytes = decoded;
++            if (fileBacked)
+             {
+-                byte[] data = _oggData;
+-                _oggData = null;
+-                PlatformInitializeVorbis(data, out _duration);
++                _oggTrackedBytes = decoded;
++                _oggLoadedBytes += decoded;
++                _oggLastUseTicks = now;
++                RegisterOggBuffer(this);
++            }
++
++            if (now - _lastOggLogTicks >= OggLogIntervalTicks)
++            {
++                _lastOggLogTicks = now;
++                string label = !string.IsNullOrEmpty(_name) ? _name : (fileBacked ? Path.GetFileName(_oggFileName) : "<memory>");
++                Console.Error.WriteLine("[mg-audio] ogg decode '" + label + "' " + (decoded / (1024 * 1024))
++                    + "MB loaded=" + (_oggLoadedBytes / (1024 * 1024)) + "MB");
++            }
++        }
++
++        // StardewMAPI-nx: evicts decoded PCM buffers of file-backed OGG effects
++        // that have been idle for at least OggEvictIdleMs and have no active
++        // instances.
++        internal static unsafe void EvictIdleOggBuffers()
++        {
++            long now = DateTime.UtcNow.Ticks;
++            long idleTicks = OggEvictIdleMs * TimeSpan.TicksPerMillisecond;
++            int evicted = 0;
++            long freed = 0;
++            for (int i = _oggRegistry.Count - 1; i >= 0; i--)
++            {
++                SoundEffect effect;
++                if (!_oggRegistry[i].TryGetTarget(out effect) || effect == null || effect._isDisposed)
++                {
++                    _oggRegistry.RemoveAt(i);
++                    continue;
++                }
++                if (effect.Buffer == null || effect._oggTrackedBytes <= 0)
++                    continue;
++                if (now - effect._oggLastUseTicks < idleTicks)
++                    continue;
++                if (CountActiveInstances(effect) > 0)
++                    continue;
++                freed += effect._oggTrackedBytes;
++                effect.ReleaseOggBuffer();
++                _oggRegistry.RemoveAt(i);
++                evicted++;
++            }
++            if (evicted > 0 && now - _lastOggLogTicks >= OggLogIntervalTicks)
++            {
++                _lastOggLogTicks = now;
++                Console.Error.WriteLine("[mg-audio] ogg buffer evict count=" + evicted + " freed=" + (freed / (1024 * 1024))
++                    + "MB loaded=" + (_oggLoadedBytes / (1024 * 1024)) + "MB");
++            }
++        }
++
++        // Evicts the least-recently-used inactive decoded OGG buffer (no idle
++        // minimum; used to stay within OggBufferBudgetBytes before a decode).
++        private static unsafe bool TryEvictOldestOggBuffer(SoundEffect exclude)
++        {
++            int best = -1;
++            long bestTicks = long.MaxValue;
++            for (int i = 0; i < _oggRegistry.Count; i++)
++            {
++                SoundEffect effect;
++                if (!_oggRegistry[i].TryGetTarget(out effect) || effect == null || effect._isDisposed)
++                    continue;
++                if (ReferenceEquals(effect, exclude))
++                    continue;
++                if (effect.Buffer == null || effect._oggTrackedBytes <= 0)
++                    continue;
++                if (effect._oggLastUseTicks >= bestTicks)
++                    continue;
++                if (CountActiveInstances(effect) > 0)
++                    continue;
++                best = i;
++                bestTicks = effect._oggLastUseTicks;
++            }
++            if (best < 0)
++                return false;
++
++            SoundEffect victim;
++            if (!_oggRegistry[best].TryGetTarget(out victim) || victim == null)
++                return false;
++            long freed = victim._oggTrackedBytes;
++            victim.ReleaseOggBuffer();
++            _oggRegistry.RemoveAt(best);
++
++            long now = DateTime.UtcNow.Ticks;
++            if (now - _lastOggLogTicks >= OggLogIntervalTicks)
++            {
++                _lastOggLogTicks = now;
++                Console.Error.WriteLine("[mg-audio] ogg buffer evict count=1 freed=" + (freed / (1024 * 1024))
++                    + "MB loaded=" + (_oggLoadedBytes / (1024 * 1024)) + "MB");
++            }
++            return true;
++        }
++
++        private static void RegisterOggBuffer(SoundEffect effect)
++        {
++            for (int i = _oggRegistry.Count - 1; i >= 0; i--)
++            {
++                SoundEffect existing;
++                if (!_oggRegistry[i].TryGetTarget(out existing) || existing == null || existing._isDisposed)
++                    _oggRegistry.RemoveAt(i);
++                else if (ReferenceEquals(existing, effect))
++                    return;
+             }
++            _oggRegistry.Add(new WeakReference<SoundEffect>(effect));
++        }
++
++        private void ReleaseOggBuffer()
++        {
++            if (_oggTrackedBytes > 0)
++            {
++                _oggLoadedBytes -= _oggTrackedBytes;
++                if (_oggLoadedBytes < 0)
++                    _oggLoadedBytes = 0;
++                _oggTrackedBytes = 0;
++            }
++            _oggLastUseTicks = 0;
++            PlatformReleaseOggBuffer();
++        }
++
++        internal static int CountActiveInstances(SoundEffect effect)
++        {
++            return SoundEffectInstancePool.CountInstances(effect);
+         }
+ 
+         // Only used from SoundEffectReader.
+@@ -636,6 +796,13 @@ namespace Microsoft.Xna.Framework.Audio
+             {
+                 SoundEffectInstancePool.StopPooledInstances(this);
+                 PlatformDispose(disposing);
++                if (_oggTrackedBytes > 0)
++                {
++                    _oggLoadedBytes -= _oggTrackedBytes;
++                    if (_oggLoadedBytes < 0)
++                        _oggLoadedBytes = 0;
++                    _oggTrackedBytes = 0;
++                }
+                 _isDisposed = true;
+             }
+         }
+index 1f67efa..d0ec162 100644
+--- a/MonoGame.Framework/Audio/SoundEffectInstancePool.cs
++++ b/MonoGame.Framework/Audio/SoundEffectInstancePool.cs
+@@ -173,6 +173,20 @@ namespace Microsoft.Xna.Framework.Audio
+         /// Iterates the list of playing instances, stop them and return them to the pool if they are instances of the given SoundEffect.
+         /// </summary>
+         /// <param name="effect">The SoundEffect</param>
++        internal static int CountInstances(SoundEffect effect)
++        {
++            lock (_locker)
++            {
++                int count = 0;
++                for (var i = 0; i < _playingInstances.Count; i++)
++                {
++                    if (_playingInstances[i]._effect == effect)
++                        count++;
++                }
++                return count;
++            }
++        }
++
+         internal static void StopPooledInstances(SoundEffect effect)
+         {
+             lock (_locker) {
+index 38b06b7..3267341 100644
+--- a/MonoGame.Framework/Audio/Xact/WaveBank.cs
++++ b/MonoGame.Framework/Audio/Xact/WaveBank.cs
+@@ -21,6 +21,18 @@ namespace Microsoft.Xna.Framework.Audio
+         private readonly int _version;
+         private readonly int _playRegionOffset;
+ 
++        // StardewMAPI-nx: lazy WaveBank entry loading with an LRU budget. The
++        // ctor only parses entry metadata; entry PCM/ADPCM SoundEffects are
++        // created on first playback and evicted when idle or over budget.
++        private const long LazyLoadBudgetBytes = 48L * 1024 * 1024;
++        private const int LazyEvictIdleMs = 15000;
++        private const long LazyLogIntervalTicks = TimeSpan.TicksPerSecond * 3;
++        private long[] _lastUseTicks;
++        private long _loadedBytes;
++        private int _lazyLoads;
++        private int _lazyEvicts;
++        private long _lastLazyLogTicks;
++
+         struct Segment
+         {
+             public int Offset;
+@@ -256,29 +268,12 @@ namespace Microsoft.Xna.Framework.Audio
+                 }
+             }
+ 
+-            // If this isn't a streaming wavebank then load all the sounds now.
+-            if (!_streaming)
+-            {
+-                for (var i = 0; i < _streams.Length; i++)
+-                {
+-                    var info = _streams[i];
+-                    
+-                    // Read the data.
+-                    reader.BaseStream.Seek(info.FileOffset + _playRegionOffset, SeekOrigin.Begin);
+-                    var audiodata = reader.ReadBytes(info.FileLength);
+-
+-                    // Decode the format information.
+-                    MiniFormatTag codec;
+-                    int channels, rate, alignment;
+-                    DecodeFormat(info.Format, out codec, out channels, out rate, out alignment);
+-
+-                    // Call the special constuctor on SoundEffect to sort it out.
+-                    _sounds[i] = new SoundEffect(codec, audiodata, channels, rate, alignment, info.LoopStart, info.LoopLength);                
+-                }
++            reader.Dispose();
++
++            // StardewMAPI-nx: keep the parsed entry metadata and load each
++            // entry's SoundEffect lazily on first playback (see EnsureSound).
++            _lastUseTicks = new long[_streams.Length];
+ 
+-                _streams = null;
+-            }
+-            
+             audioEngine.Wavebanks[_bankName] = this;
+ 
+             IsPrepared = true;
+@@ -369,11 +364,121 @@ namespace Microsoft.Xna.Framework.Audio
+             else
+             {
+                 streaming = false;
+-                var sound = _sounds[trackIndex];
++                var sound = EnsureSound(trackIndex);
+                 return sound.GetPooledInstance(true);
+             }
+         }
+ 
++        // StardewMAPI-nx: returns the cached SoundEffect for a non-streaming
++        // entry, loading it from the .xwb file on demand and evicting idle /
++        // least-recently-used entries that have no active instances.
++        private SoundEffect EnsureSound(int trackIndex)
++        {
++            var sound = _sounds[trackIndex];
++            if (sound != null)
++            {
++                _lastUseTicks[trackIndex] = DateTime.UtcNow.Ticks;
++                return sound;
++            }
++
++            // Idle eviction pass whenever a new entry is loaded.
++            SoundEffect.EvictIdleOggBuffers();
++            long now = DateTime.UtcNow.Ticks;
++            long idleTicks = LazyEvictIdleMs * TimeSpan.TicksPerMillisecond;
++            var sounds = _sounds;
++            if (sounds != null)
++            {
++                for (int i = 0; i < sounds.Length; i++)
++                {
++                    if (sounds[i] != null && now - _lastUseTicks[i] >= idleTicks)
++                        EvictAt(i);
++                }
++            }
++
++            var info = _streams[trackIndex];
++
++            // Budget-driven LRU eviction (never evicts playing entries).
++            while (_loadedBytes + info.FileLength > LazyLoadBudgetBytes)
++            {
++                int lru = -1;
++                long lruTicks = long.MaxValue;
++                for (int i = 0; i < sounds.Length; i++)
++                {
++                    if (i == trackIndex || sounds[i] == null)
++                        continue;
++                    if (_lastUseTicks[i] >= lruTicks)
++                        continue;
++                    if (SoundEffect.CountActiveInstances(sounds[i]) > 0)
++                        continue;
++                    lru = i;
++                    lruTicks = _lastUseTicks[i];
++                }
++                if (lru < 0)
++                    break;
++                EvictAt(lru);
++            }
++
++            // Read only this entry's bytes from the wave bank file.
++            byte[] audiodata;
++            var stream = AudioEngine.OpenStream(_waveBankFileName);
++            if (stream == null)
++                throw new FileNotFoundException("Wave bank file not found: " + _waveBankFileName);
++            using (stream)
++            {
++                stream.Seek((long)info.FileOffset + _playRegionOffset, SeekOrigin.Begin);
++                audiodata = new byte[info.FileLength];
++                int read = 0;
++                while (read < info.FileLength)
++                {
++                    int n = stream.Read(audiodata, read, info.FileLength - read);
++                    if (n <= 0)
++                        break;
++                    read += n;
++                }
++                if (read != info.FileLength)
++                    Array.Resize(ref audiodata, read);
++            }
++
++            MiniFormatTag codec;
++            int channels, rate, alignment;
++            DecodeFormat(info.Format, out codec, out channels, out rate, out alignment);
++
++            var effect = new SoundEffect(codec, audiodata, channels, rate, alignment, info.LoopStart, info.LoopLength);
++            _sounds[trackIndex] = effect;
++            now = DateTime.UtcNow.Ticks;
++            _lastUseTicks[trackIndex] = now;
++            _loadedBytes += info.FileLength;
++            _lazyLoads++;
++
++            if (_lazyLoads == 1 || now - _lastLazyLogTicks >= LazyLogIntervalTicks)
++            {
++                _lastLazyLogTicks = now;
++                Console.Error.WriteLine("[mg-audio] wavebank '" + _bankName + "' lazy load track=" + trackIndex
++                    + " bytes=" + info.FileLength
++                    + " loaded=" + (_loadedBytes / (1024 * 1024)) + "MB"
++                    + " evicts=" + _lazyEvicts);
++            }
++
++            return effect;
++        }
++
++        // Evicts one cached entry if no instance of it is currently active.
++        private void EvictAt(int index)
++        {
++            var victim = _sounds[index];
++            if (victim == null)
++                return;
++            if (SoundEffect.CountActiveInstances(victim) > 0)
++                return;
++
++            _sounds[index] = null;
++            _loadedBytes -= _streams[index].FileLength;
++            if (_loadedBytes < 0)
++                _loadedBytes = 0;
++            victim.Dispose();
++            _lazyEvicts++;
++        }
++
+         /// <summary>
+         /// This event is triggered when the WaveBank is disposed.
+         /// </summary>
+@@ -408,8 +513,11 @@ namespace Microsoft.Xna.Framework.Audio
+ 
+             if (disposing)
+             {
+-                foreach (var s in _sounds)
+-                    s.Dispose();
++                if (_sounds != null)
++                {
++                    foreach (var s in _sounds)
++                        s?.Dispose();
++                }
+ 
+                 IsPrepared = false;
+                 IsInUse = false;
+index 402ad80..b9dee4f 100644
+--- a/MonoGame.Framework/Platform/Native/SoundEffect.Native.cs
++++ b/MonoGame.Framework/Platform/Native/SoundEffect.Native.cs
+@@ -135,6 +135,17 @@ public partial class SoundEffect
+         duration = TimeSpan.FromMilliseconds(milliseconds);
+     }
+ 
++    // StardewMAPI-nx: release a lazily-decoded Ogg Vorbis PCM buffer without
++    // disposing the SoundEffect; EnsureOggBuffer re-decodes from _oggFileName.
++    internal unsafe void PlatformReleaseOggBuffer()
++    {
++        if (Buffer != null)
++        {
++            MGA.Buffer_Destroy(Buffer);
++            Buffer = null;
++        }
++    }
++
+     private unsafe void PlatformSetupInstance(SoundEffectInstance instance)
+     {
+         // StardewMAPI-nx: decode a lazy OggStreamSoundEffect file on first playback.

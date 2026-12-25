@@ -285,6 +285,10 @@ namespace Microsoft.Xna.Framework
     {
         public Graphics.GraphicsDevice GraphicsDevice => null;
     }
+
+    public class GameTime
+    {
+    }
 }
 
 namespace Microsoft.Xna.Framework.Graphics

@@ -120,6 +120,14 @@ public class Game1 : InstanceGame
         ContentLoaded = true;
     }
 
+    public void loadForNewGame(bool loadedGame)
+    {
+    }
+
+    public void Draw(Microsoft.Xna.Framework.GameTime gameTime)
+    {
+    }
+
     public void exitEvent(object sender, EventArgs args)
     {
     }

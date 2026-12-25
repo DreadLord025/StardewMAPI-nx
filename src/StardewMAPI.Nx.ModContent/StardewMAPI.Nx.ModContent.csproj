@@ -7,7 +7,10 @@
        staged next to StardewModdingAPI.dll (aot-inputs) and AOT-compiled; it references only
        the BCL and the Switch MonoGame compat assembly (Microsoft.Xna.Framework.Color). -->
   <PropertyGroup>
-    <TargetFramework>net8.0</TargetFramework>
+    <!-- net8.0 is the baked/switch artifact; net6.0 exists so the net6.0 SMAPI no-JIT
+         project can compile against the same LoadingScreen/ModContentImages API at
+         bake time (runtime still loads the net8.0 assembly from aot-inputs). -->
+    <TargetFrameworks>net8.0;net6.0</TargetFrameworks>
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>

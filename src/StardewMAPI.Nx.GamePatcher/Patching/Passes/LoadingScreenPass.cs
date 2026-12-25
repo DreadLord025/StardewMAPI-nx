@@ -20,6 +20,9 @@ internal sealed class LoadingScreenPass : IGamePatchPass
     internal const string HelperAssemblyName = "StardewMAPI.Nx.ModContent";
     internal const string HelperTypeName = "StardewMAPI.Nx.ModContent.LoadingScreen";
     internal const string HelperMethodName = "Show";
+    internal const string HelperHideMethodName = "Hide";
+    internal const string DrawMethodName = "Draw";
+    internal const string GameTimeTypeName = "Microsoft.Xna.Framework.GameTime";
     internal const string GameTypeName = "Microsoft.Xna.Framework.Game";
     internal const string MonoGameAssemblyName = "MonoGame.Framework";
 
@@ -31,8 +34,8 @@ internal sealed class LoadingScreenPass : IGamePatchPass
     public GamePatchDefinition Definition { get; } = new(
         GamePatchCatalog.LoadingScreenId,
         "Show an in-game loading status screen during long startup and farm loading",
-        "Adds a call to [StardewMAPI.Nx.ModContent]LoadingScreen.Show(Game, string, string) at the entry of Game1.LoadContent() and Game1.loadForNewGame(bool). The helper draws one full-screen frame with a black background and a built-in 5x7 pixel-font message, then presents it, so the player sees a status screen during the multi-minute mod/content load at startup and the long world/map creation after confirming a new character. The next normal game draw replaces the frame; the helper swallows every exception and never alters game state.",
-        "StardewValley.Game1::LoadContent() and StardewValley.Game1::loadForNewGame(System.Boolean); adds an assembly reference to StardewMAPI.Nx.ModContent (LoadingScreen.Show)",
+        "Adds a call to [StardewMAPI.Nx.ModContent]LoadingScreen.Show(GraphicsDevice, string, string) at the entry of Game1.LoadContent() and Game1.loadForNewGame(bool), and LoadingScreen.Hide() at the entry of Game1.Draw(GameTime). The helper draws a full-screen frame with a black background, title/subtitle, a progress bar and a built-in 5x7 pixel-font status line, then presents it; SMAPI and the content manager refresh it during blocking mod/content/farm loads, and it tracks progress with a monotonic bar (done/total counts plus an elapsed-time estimate cached in /switch/StardewMAPI-nx/loading-stats.txt between runs). The next normal game draw ends the session; the helper swallows every exception and never alters game state.",
+        "StardewValley.Game1::LoadContent(), StardewValley.Game1::loadForNewGame(System.Boolean) and StardewValley.Game1::Draw(Microsoft.Xna.Framework.GameTime); adds an assembly reference to StardewMAPI.Nx.ModContent (LoadingScreen.Show/Hide)",
         GamePatchRisk.Low,
         "Cosmetic only: removes two entry instruction sequences (one per method). Safe for save compatibility; the helper never modifies game state.",
         null);
@@ -51,6 +54,8 @@ internal sealed class LoadingScreenPass : IGamePatchPass
             m.Name == LoadContentMethodName && !m.IsStatic && m.Parameters.Count == 0 && m.ReturnType.MetadataType == MetadataType.Void);
         MethodDefinition? loadForNewGame = game1.Methods.FirstOrDefault(static m =>
             m.Name == LoadForNewGameMethodName && !m.IsStatic && m.Parameters.Count == 1 && m.Parameters[0].ParameterType.MetadataType == MetadataType.Boolean && m.ReturnType.MetadataType == MetadataType.Void);
+        MethodDefinition? draw = game1.Methods.FirstOrDefault(static m =>
+            m.Name == DrawMethodName && !m.IsStatic && m.Parameters.Count == 1 && m.Parameters[0].ParameterType.FullName == GameTimeTypeName && m.ReturnType.MetadataType == MetadataType.Void);
         if (loadContent is null || !loadContent.HasBody)
         {
             return execution.Unsupported($"Expected '{Game1TypeName}::{LoadContentMethodName}()' with an IL body was not found; refusing to patch.");
@@ -63,14 +68,19 @@ internal sealed class LoadingScreenPass : IGamePatchPass
         if (loadForNewGame is not null && loadForNewGame.HasBody)
         {
             targets.Add((loadForNewGame, NewGameTitle, NewGameSubtitle));
+            if (draw is not null && draw.HasBody)
+            {
+                targets.Add((draw, "__hide__", ""));
+            }
         }
 
-        List<(MethodDefinition Method, string Title, string Subtitle)> pending = targets
-            .Where(t => !HasLoadingCall(t.Method))
-            .ToList();
+        List<(MethodDefinition Method, string Title, string Subtitle)> pending = [.. targets
+            .Where(t => t.Title == "__hide__"
+                ? !HasHelperCall(t.Method, HelperHideMethodName)
+                : !HasHelperCall(t.Method, HelperMethodName))];
         if (pending.Count == 0)
         {
-            return execution.Skipped("Already patched: Game1.LoadContent/loadForNewGame already start with LoadingScreen.Show.");
+            return execution.Skipped("Already patched: Game1.LoadContent/loadForNewGame already start with LoadingScreen.Show and Game1.Draw ends the session.");
         }
 
         foreach ((MethodDefinition method, _, _) in pending)
@@ -112,10 +122,29 @@ internal sealed class LoadingScreenPass : IGamePatchPass
         show.Parameters.Add(new ParameterDefinition("device", ParameterAttributes.None, deviceType));
         show.Parameters.Add(new ParameterDefinition("title", ParameterAttributes.None, module.TypeSystem.String));
         show.Parameters.Add(new ParameterDefinition("subtitle", ParameterAttributes.None, module.TypeSystem.String));
+        var hide = new MethodReference(HelperHideMethodName, module.TypeSystem.Void, helperType)
+        {
+            HasThis = false,
+            ExplicitThis = false,
+        };
 
         int patched = 0;
         foreach ((MethodDefinition method, string title, string subtitle) in pending)
         {
+            if (title == "__hide__")
+            {
+                execution.CommitEdit(
+                    method,
+                    $"call {HelperTypeName}::{HelperHideMethodName}() at entry of {DrawMethodName} so normal game drawing ends the loading screen session",
+                    editor =>
+                    {
+                        editor.Instructions.Insert(0, Instruction.Create(OpCodes.Call, hide));
+                    });
+                execution.AddDetail($"{IlFormatting.MethodDisplayName(method)} now hides the loading screen when normal drawing starts.");
+                patched++;
+                continue;
+            }
+
             execution.CommitEdit(
                 method,
                 $"call {HelperTypeName}::{HelperMethodName}(Game1.graphics.GraphicsDevice, ...) at entry to show '{title} - {subtitle}' while the blocking load runs",
@@ -136,7 +165,7 @@ internal sealed class LoadingScreenPass : IGamePatchPass
             patched++;
         }
 
-        return execution.Applied($"{patched} Game1 load method(s) now display a loading status screen during blocking startup/farm loads.");
+        return execution.Applied($"{patched} Game1 load/draw method(s) now display (or end) the loading status screen during blocking startup/farm loads.");
     }
 
     private static TypeReference? FindTypeReference(ModuleDefinition module, string fullName)
@@ -152,7 +181,7 @@ internal sealed class LoadingScreenPass : IGamePatchPass
         return module.GetType(fullName);
     }
 
-    private static bool HasLoadingCall(MethodDefinition method)
+    private static bool HasHelperCall(MethodDefinition method, string helperMethod)
     {
         if (!method.HasBody)
         {
@@ -162,7 +191,7 @@ internal sealed class LoadingScreenPass : IGamePatchPass
         foreach (Instruction instruction in method.Body.Instructions)
         {
             if (instruction.OpCode.Code == Code.Call && instruction.Operand is MethodReference reference &&
-                reference.DeclaringType.FullName == HelperTypeName && reference.Name == HelperMethodName)
+                reference.DeclaringType.FullName == HelperTypeName && reference.Name == helperMethod)
             {
                 return true;
             }

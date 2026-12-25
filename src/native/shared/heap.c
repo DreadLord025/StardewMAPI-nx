@@ -67,10 +67,15 @@ void __libnx_initheap(void)
 	// Split 50/50 (1568 MB / 1568 MB) with lazy Ogg Vorbis: the 58/42 run
 	// (1820/1316) reached the title screen (newlib 1224 MB) but new-game creation
 	// exhausted the 1316 MB Mono fake heap ("Fake heap Failed to allocate 6356992
-	// bytes, not enough contiguous free pages"). Lazy OGG keeps newlib at ~1224 MB
-	// at new-game start (344 MB headroom at 1568 MB) while mono gets 1568 MB
-	// (+252 MB over the failed point).
-	size_t newlib_size = (size * 1) / 2;
+	// bytes, not enough contiguous free pages"). With 50/50, new-game creation
+	// exhausted BOTH heaps: newlib 1553 of 1568 MB and Mono fake heap failed to
+	// allocate 24924160 bytes at the first farm load (Content Patcher loading maps
+	// for every location). The fix for that class of failure is lazy/streamed audio
+	// (XACT Wave Bank.xwb is ~460 MB of native FAudio copies; lazy Ogg PCM buffers
+	// are evicted when idle) plus a split that favours Mono: 42/58 gives newlib
+	// ~1317 MB (was 1224 MB at new-game start before the farm-location maps grew
+	// it) and Mono ~1819 MB (+251 MB over the 50/50 limit).
+	size_t newlib_size = (size * 42) / 100;
 	mono_heap_start = (((intptr_t)addr + newlib_size) + (0x400000 - 1)) & ~(0x400000 - 1);
 	mono_heap_end   = (intptr_t)addr + size;
 
