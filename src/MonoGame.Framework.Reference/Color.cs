@@ -11,6 +11,11 @@ public struct Color : IEquatable<Color>
         A = alpha;
     }
 
+    public Color(byte r, byte g, byte b)
+        : this(r, g, b, 255)
+    {
+    }
+
     public byte R { get; set; }
 
     public byte G { get; set; }
@@ -20,6 +25,8 @@ public struct Color : IEquatable<Color>
     public byte A { get; set; }
 
     public static Color Transparent => new(0, 0, 0, 0);
+
+    public static Color White => new(255, 255, 255, 255);
 
     public bool Equals(Color other) => R == other.R && G == other.G && B == other.B && A == other.A;
 
