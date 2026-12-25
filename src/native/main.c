@@ -33,12 +33,11 @@
 
 /*
  * StardewMAPI-nx: lightweight memory monitor logged to the launcher log every
- * few seconds (libnx/newlib heap via mallinfo + managed SGen heap via
- * mono_gc_get_used_size) to diagnose heap-partition pressure on hardware.
+ * few seconds (libnx/newlib heap via mallinfo) to diagnose heap-partition
+ * pressure on hardware. Only newlib's mallinfo is read here: calling Mono GC
+ * APIs (mono_gc_get_used_size) from a plain pthread crashes Mono's coop mutex
+ * on a foreign thread with a small newlib stack.
  */
-extern unsigned long long mono_gc_get_used_size(void);
-static volatile int g_mem_monitor_mono_ready = 0;
-
 static void *launcher_mem_monitor(void *arg)
 {
     (void)arg;
@@ -46,9 +45,8 @@ static void *launcher_mem_monitor(void *arg)
     {
         svcSleepThread(3000000000ULL);
         struct mallinfo mi = mallinfo();
-        unsigned long long mono = g_mem_monitor_mono_ready ? mono_gc_get_used_size() : 0ULL;
-        io_debugf("mem: newlib used=%zuMB free=%zuMB arena=%zuMB | mono_used=%lluMB",
-            mi.uordblks / (1024u * 1024u), mi.fordblks / (1024u * 1024u), mi.arena / (1024u * 1024u), mono / (1024ULL * 1024ULL));
+        io_debugf("mem: newlib used=%zuMB free=%zuMB arena=%zuMB",
+            mi.uordblks / (1024u * 1024u), mi.fordblks / (1024u * 1024u), mi.arena / (1024u * 1024u));
     }
     return NULL;
 }
@@ -1169,7 +1167,6 @@ int main(int argc, char *argv[])
         return 1;
     }
 
-    g_mem_monitor_mono_ready = 1;
     launcher_start_mem_monitor();
 
     char *assembly_name = g_config.default_assembly;

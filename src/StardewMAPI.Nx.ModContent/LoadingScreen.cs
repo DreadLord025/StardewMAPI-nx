@@ -27,7 +27,34 @@ public static class LoadingScreen
     {
         try
         {
-            GraphicsDevice? device = game?.GraphicsDevice;
+            // Game.GraphicsDevice needs Game._graphicsDeviceService, which is only set in
+            // Game.Initialize after the game's own Initialize() (where Game1.LoadContent runs);
+            // read the service registered by GraphicsDeviceManager from Game.Services instead.
+            GraphicsDevice? device = null;
+            try
+            {
+                if (game?.Services is { } services && services.GetService(typeof(IGraphicsDeviceService)) is IGraphicsDeviceService service)
+                {
+                    device = service.GraphicsDevice;
+                }
+            }
+            catch (Exception ex)
+            {
+                Log("service lookup failed: " + ex.Message);
+            }
+
+            if (device is null)
+            {
+                try
+                {
+                    device = game?.GraphicsDevice;
+                }
+                catch (Exception ex)
+                {
+                    Log("Game.GraphicsDevice failed: " + ex.Message);
+                }
+            }
+
             Log($"enter device={(device is null ? "null" : "ok")}");
             if (device is null)
             {
