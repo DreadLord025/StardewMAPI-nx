@@ -37,6 +37,9 @@ internal static class ProcessRunner
             FileName = fileName,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
+            // Give children a valid (empty) stdin: GUI-spawned CLIs have no console stdin,
+            // and MSYS2/Git-Bash coreutils fail with "Bad file descriptor" otherwise.
+            RedirectStandardInput = true,
             UseShellExecute = false,
             CreateNoWindow = true,
         };
@@ -67,9 +70,14 @@ internal static class ProcessRunner
         using var process = new Process { StartInfo = startInfo };
         try
         {
-            if (!process.Start())
+            process.Start();
+            try
             {
-                return new ProcessResult { Started = false, Error = $"Failed to start '{fileName}'." };
+                process.StandardInput.Close();
+            }
+            catch (IOException)
+            {
+                // child exited immediately; ignore
             }
         }
         catch (Win32Exception ex)

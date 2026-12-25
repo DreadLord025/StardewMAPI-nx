@@ -114,12 +114,14 @@ require_dir() {
 sha256() {
     local file="${1:?sha256: file path required}"
     [[ -f "$file" ]] || die "sha256: file not found: $file"
+    # </dev/null: Git Bash/MSYS2 coreutils sha256sum calls _setmode(stdin) and fails with
+    # "Bad file descriptor" when the parent process (GUI/spawned CLI) has no valid stdin.
     if command -v sha256sum >/dev/null 2>&1; then
-        sha256sum -- "$file" | awk '{print $1}'
+        sha256sum -- "$file" < /dev/null | awk '{print $1}'
     elif command -v shasum >/dev/null 2>&1; then
-        shasum -a 256 -- "$file" | awk '{print $1}'
+        shasum -a 256 -- "$file" < /dev/null | awk '{print $1}'
     elif command -v openssl >/dev/null 2>&1; then
-        openssl dgst -sha256 -- "$file" | sed 's/^.*= //'
+        openssl dgst -sha256 -- "$file" < /dev/null | sed 's/^.*= //'
     else
         die "sha256: none of sha256sum, shasum or openssl is available"
     fi
