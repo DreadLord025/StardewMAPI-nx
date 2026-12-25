@@ -13,6 +13,7 @@ internal static class HelpText
 
         Commands:
           doctor                     Check .NET, Docker, WSL, the Switch-Smapi submodule, NeXium/scripts/NROs and an optional game path
+          provision                  Detect and auto-provision missing host tools (.NET SDK, Python, container runtime/image) into the per-user tools dir (alias: setup)
           game inspect               Validate a Stardew Valley install and scan mod manifests
           inspect                    Alias for 'game inspect'
           mods inspect               Scan mod directories for manifest.json files and counts
@@ -88,7 +89,9 @@ internal static class HelpText
           -V, --version                Show version
 
         Environment:
-          STARDEWMAPI_NX_ROOT            Override repository root discovery
+          STARDEWMAPI_NX_ROOT            Override repository root discovery (release binaries set it to the extracted runtime root)
+          STARDEWMAPI_NX_DOTNET          Portable .NET SDK executable auto-provisioned by 'provision' (also sets DOTNET/DOTNET_ROOT/PATH)
+          STARDEWMAPI_NX_NO_PROVISION    Set to 1 to skip automatic tool provisioning on doctor/build
           STARDEWMAPI_NX_WORKDIR         Default build work directory (default: ~/.cache/stardewmapi-nx)
           STARDEWMAPI_NX_REPO_ROOT       Repository root used by stage scripts and wrappers
           STARDEWMAPI_NX_BASH            bash executable used for host stages (default: resolved from PATH / Git for Windows)
@@ -120,6 +123,8 @@ internal static class HelpText
         return normalized switch
         {
             "doctor" => Doctor,
+            "provision" => Provision,
+            "setup" => Provision,
             "game-inspect" => GameInspect,
             "mods-inspect" => ModsInspect,
             "mods-validate" => ModsValidate,
@@ -156,6 +161,34 @@ internal static class HelpText
             _ => cleaned,
         };
     }
+
+    private const string Provision =
+        $"""
+        {CliInfo.Name} provision [--json] [--no-color] [--verbose]
+        Alias: setup
+
+        Detects missing host tools and runtime files and installs what can be installed without
+        admin rights into the portable per-user support directory:
+          macOS:   ~/Library/Application Support/StardewMAPI-nx/tools (downloads in .../downloads)
+          Linux:   $XDG_DATA_HOME/stardewmapi-nx/tools (default ~/.local/share/stardewmapi-nx/tools)
+          Windows: %LOCALAPPDATA%\StardewMAPI-nx\tools
+
+        Checks (every missing item is logged with what is missing, that it is installed
+        automatically now, where it is stored and how to remove it):
+          .NET SDK {ProvisionCatalog.DotnetSdkVersion}  portable dotnet-sdk-osx-<arch>.tar.gz (global.json pin, SHA-512 verified)
+          Python 3     portable python-build-standalone (only when python3 is missing)
+          Container    Colima + Docker CLI via Homebrew when no daemon is reachable
+                       (Docker Desktop .dmg URL and exact commands are printed when Homebrew is missing)
+          Toolchain    stardewmapi-nx-toolchain:20260219-rel3-sdk-net10 via
+                       scripts/docker/build_release_sdk_image.sh when the image is missing
+          Runtime      required payload files (stage scripts, tool DLLs, MonoGame compat DLL, SMAPI, inputs)
+
+        Release binaries run the same provisioning automatically before 'doctor' and 'build'
+        (never for --help/--version/--dry-run; set STARDEWMAPI_NX_NO_PROVISION=1 to disable,
+        STARDEWMAPI_NX_PROVISION=1 to force it in a source checkout). Steps that need an
+        admin/GUI install are logged with exact commands/URLs and skipped; bounded timeouts,
+        no interactive prompts, cached downloads. Exit code 0 when everything is ready, 1 otherwise.
+        """;
 
     private const string Doctor =
         $"""

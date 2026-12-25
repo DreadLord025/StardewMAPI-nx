@@ -25,4 +25,9 @@
     <InternalsVisibleTo Include="StardewMAPI.Nx.Cli.Tests" />
   </ItemGroup>
 
+  <!-- Release bundle: scripts/build_release_macos.sh (and the Linux release script) passes the runtime payload zip here. -->
+  <ItemGroup Condition="'$(StardewMapiEmbeddedPayload)' != ''">
+    <EmbeddedResource Include="$(StardewMapiEmbeddedPayload)" LogicalName="StardewMAPI.Nx.release-payload.zip" />
+  </ItemGroup>
+
 </Project>

@@ -8,7 +8,7 @@
 
 [![Status](https://img.shields.io/badge/status-early%20preview-F59E0B?style=for-the-badge)](#roadmap)
 [![License](https://img.shields.io/badge/license-MIT-22C55E?style=for-the-badge)](LICENSE)
-[![Host](https://img.shields.io/badge/host-Windows%20%7C%20Linux-3B82F6?style=for-the-badge)](#quick-start)
+[![Host](https://img.shields.io/badge/host-Windows%20%7C%20Linux%20%7C%20macOS-3B82F6?style=for-the-badge)](#quick-start)
 [![Target](https://img.shields.io/badge/target-Switch%20homebrew-E11D48?style=for-the-badge)](#how-it-works)
 
 </div>
@@ -69,7 +69,7 @@ Switch 自制程序没有 JIT 和解释器，因此游戏和模组必须提前�
 
 ## 快速开始
 
-**要求：** Windows 或 Linux 主机（Linux 工具链需要 Docker）、.NET SDK、带子模块的 Git、自有的桌面版 Stardew Valley 1.6.x、你的模组，以及仅在构建 NSP 时才需要的、来自你自己主机的 `prod.keys`。
+**要求：** Windows、Linux 或 macOS 主机（Linux 工具链需要 Docker）、.NET SDK、带子模块的 Git、自有的桌面版 Stardew Valley 1.6.x、你的模组，以及仅在构建 NSP 时才需要的、来自你自己主机的 `prod.keys`。macOS 单文件版本会自动安装所需工具（见 [macOS](#macos)）。
 
 ```bash
 # One-time: build the toolchain image, then build a modded NSP
@@ -86,6 +86,28 @@ dotnet run --project src/StardewMAPI.Nx.Cli -- build \
 - `stardewmapi-nx doctor` 检查主机是否就绪，`--help` 列出所有选项。
 - Windows GUI：构建 `src/StardewMAPI.Nx.Gui/StardewMAPI.Nx.Gui.csproj`，然后从输出目录运行 `StardewMAPI.nx.Builder.exe`。
 - 部署：在已破解（CFW）主机上通过 DBI（MTP）安装 `.nsp`，或把 `sdcard/`（NRO 与 `/switch/StardewMAPI-nx/` 文件夹）复制到 SD 卡，在 hbmenu 中以 full-memory/title-takeover 模式启动 NRO。运行日志写入 `/switch/StardewMAPI-nx/logs/`。
+
+<a id="macos"></a>
+
+### macOS
+
+macOS 单文件版本无需预先安装 .NET SDK、Python 或 Docker。下载 `stardewmapi-nx-macos-arm64`（Apple Silicon）或 `stardewmapi-nx-macos-x64`（Intel），然后运行：
+
+```bash
+chmod +x stardewmapi-nx-macos-arm64
+xattr -d com.apple.quarantine stardewmapi-nx-macos-arm64   # 仅当 Gatekeeper 拦截 ad-hoc 签名的二进制时
+./stardewmapi-nx-macos-arm64 doctor
+./stardewmapi-nx-macos-arm64 build \
+  --game-dir "$HOME/Library/Application Support/Steam/steamapps/common/Stardew Valley" \
+  --mods-dir "$HOME/Library/Application Support/Steam/steamapps/common/Stardew Valley/Mods" \
+  --workdir "$HOME/.cache/stardewmapi-nx" \
+  --out-dir "$HOME/.cache/stardewmapi-nx/out" \
+  --nsp --keys "/path/to/prod.keys"
+```
+
+- 首次运行 `doctor` 或 `build` 时，二进制会把内嵌运行时解压到 `~/Library/Application Support/StardewMAPI-nx/runtime/<hash>/`，并把缺失的便携工具下载到 `~/Library/Application Support/StardewMAPI-nx/`（删除该目录即可撤销）：固定版本的 .NET 11 SDK、Python 3（仅当缺少 `python3` 时）、在 Docker 守护进程不可用且存在 Homebrew 时安装的 Colima + Docker CLI，以及 `stardewmapi-nx-toolchain:20260219-rel3-sdk-net10` 镜像。日志会说明缺少什么、现在会自动安装以及存放在哪里。
+- 需要管理员权限或图形界面的步骤（例如没有 Homebrew：Docker Desktop `.dmg`）会打印确切的命令/URL，并继续执行其余检查。可随时运行 `./stardewmapi-nx-macos-arm64 provision`（`setup`）手动执行；`STARDEWMAPI_NX_NO_PROVISION=1` 可禁用自动安装。
+- 你只需提供自己的游戏目录、模组以及用于 NSP 的 `prod.keys`。从仓库构建发布包：`bash scripts/build_release_macos.sh`；详情见 [`docs/research/release-macos.md`](docs/research/release-macos.md)。
 
 <a id="roadmap"></a>
 

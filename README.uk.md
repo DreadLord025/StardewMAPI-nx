@@ -8,7 +8,7 @@
 
 [![Status](https://img.shields.io/badge/status-early%20preview-F59E0B?style=for-the-badge)](#roadmap)
 [![License](https://img.shields.io/badge/license-MIT-22C55E?style=for-the-badge)](LICENSE)
-[![Host](https://img.shields.io/badge/host-Windows%20%7C%20Linux-3B82F6?style=for-the-badge)](#quick-start)
+[![Host](https://img.shields.io/badge/host-Windows%20%7C%20Linux%20%7C%20macOS-3B82F6?style=for-the-badge)](#quick-start)
 [![Target](https://img.shields.io/badge/target-Switch%20homebrew-E11D48?style=for-the-badge)](#how-it-works)
 
 </div>
@@ -69,7 +69,7 @@ StardewMAPI-nx — незалежний дослідницький homebrew-пр
 
 ## Швидкий старт
 
-**Вимоги:** хост Windows або Linux (Docker для Linux-тулчейну), .NET SDK, Git із сабмодулями, власна настільна копія Stardew Valley 1.6.x, ваші моди та `prod.keys` з вашої консолі — лише для збирання NSP.
+**Вимоги:** хост Windows, Linux або macOS (Docker для Linux-тулчейну), .NET SDK, Git із сабмодулями, власна настільна копія Stardew Valley 1.6.x, ваші моди та `prod.keys` з вашої консолі — лише для збирання NSP. Однофайлова збірка для macOS сама встановлює потрібні інструменти (див. [macOS](#macos)).
 
 ```bash
 # One-time: build the toolchain image, then build a modded NSP
@@ -86,6 +86,28 @@ dotnet run --project src/StardewMAPI.Nx.Cli -- build \
 - `stardewmapi-nx doctor` перевіряє готовність хоста, а `--help` виводить усі опції.
 - GUI для Windows: зберіть `src/StardewMAPI.Nx.Gui/StardewMAPI.Nx.Gui.csproj` і запустіть `StardewMAPI.nx.Builder.exe` із папки збирання.
 - Встановлення: встановіть `.nsp` через DBI (MTP) на консолі з CFW або скопіюйте `sdcard/` (NRO та папку `/switch/StardewMAPI-nx/`) на SD-картку й запустіть NRO із hbmenu у режимі full-memory/title-takeover. Логи пишуться в `/switch/StardewMAPI-nx/logs/`.
+
+<a id="macos"></a>
+
+### macOS
+
+Однофайловій збірці для macOS не потрібні заздалегідь встановлені .NET SDK, Python чи Docker. Завантажте `stardewmapi-nx-macos-arm64` (Apple Silicon) або `stardewmapi-nx-macos-x64` (Intel) і виконайте:
+
+```bash
+chmod +x stardewmapi-nx-macos-arm64
+xattr -d com.apple.quarantine stardewmapi-nx-macos-arm64   # лише якщо Gatekeeper блокує ad-hoc підписаний бінарник
+./stardewmapi-nx-macos-arm64 doctor
+./stardewmapi-nx-macos-arm64 build \
+  --game-dir "$HOME/Library/Application Support/Steam/steamapps/common/Stardew Valley" \
+  --mods-dir "$HOME/Library/Application Support/Steam/steamapps/common/Stardew Valley/Mods" \
+  --workdir "$HOME/.cache/stardewmapi-nx" \
+  --out-dir "$HOME/.cache/stardewmapi-nx/out" \
+  --nsp --keys "/path/to/prod.keys"
+```
+
+- Під час першого `doctor` або `build` бінарник розпаковує вбудований рантайм у `~/Library/Application Support/StardewMAPI-nx/runtime/<hash>/` і завантажує відсутні портативні інструменти в `~/Library/Application Support/StardewMAPI-nx/` (видаліть цю папку, щоб відкотити): закріплений .NET 11 SDK, Python 3 (лише якщо `python3` відсутній), Colima + Docker CLI через Homebrew, якщо демон Docker недоступний, і образ `stardewmapi-nx-toolchain:20260219-rel3-sdk-net10`. У лозі видно, чого бракує, що це встановлюється автоматично зараз і де зберігається.
+- Кроки, що потребують прав адміністратора або GUI (наприклад, немає Homebrew: Docker Desktop `.dmg`), друкують точні команди/URL, а решта перевірок триває. Повторити встановлення вручну: `./stardewmapi-nx-macos-arm64 provision` (`setup`); вимкнути автозапуск: `STARDEWMAPI_NX_NO_PROVISION=1`.
+- Ви самі надаєте лише папку гри, моди та `prod.keys` для NSP; ігрові дані до збірки не входять. Зібрати бандли з чекауту: `bash scripts/build_release_macos.sh`; деталі в [`docs/research/release-macos.md`](docs/research/release-macos.md).
 
 <a id="roadmap"></a>
 

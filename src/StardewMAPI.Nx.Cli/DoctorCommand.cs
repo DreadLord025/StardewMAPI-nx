@@ -23,7 +23,8 @@ internal static class DoctorCommand
 {
     public const string EmulatorEnvironmentVariable = "NEXIUM_PATH";
 
-    public const string DefaultEmulatorPath = @"C:\Users\DreadLord\Downloads\nexium-windows-x86_64\nexium.exe";
+    /// <summary>Portable default: no baked path; set NEXIUM_PATH or pass --emulator (or place nexium on PATH).</summary>
+    public const string DefaultEmulatorPath = "";
 
     private static readonly string[] CanonicalStageScripts =
     [
@@ -366,7 +367,7 @@ internal static class DoctorCommand
             ? options.EmulatorPath!.Trim()
             : hasEnvironment ? environmentValue!.Trim() : DefaultEmulatorPath;
         var source = configured ? "--emulator" : hasEnvironment ? EmulatorEnvironmentVariable : "default path";
-        var resolved = RepoLocator.TryGetFullPath(rawPath);
+        var resolved = string.IsNullOrWhiteSpace(rawPath) ? null : RepoLocator.TryGetFullPath(rawPath);
         if (resolved is not null && File.Exists(resolved))
         {
             long? size = null;
@@ -383,11 +384,12 @@ internal static class DoctorCommand
             return Make("nexium", "NeXium emulator", "ok", $"{resolved}{sizeText} [{source}]");
         }
 
+        var description = string.IsNullOrWhiteSpace(rawPath) ? "NeXium emulator path not configured" : $"{rawPath} not found [{source}].";
         return Make(
             "nexium",
             "NeXium emulator",
             "warn",
-            $"{rawPath} not found [{source}].",
+            description,
             "Pass --emulator <path> or set NEXIUM_PATH to the NeXium executable (optional; used for runtime smoke tests).");
     }
 

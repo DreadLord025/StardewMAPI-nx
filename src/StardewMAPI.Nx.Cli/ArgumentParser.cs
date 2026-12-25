@@ -392,6 +392,7 @@ internal static class ArgumentParser
             }),
             "version" => ParseSimple(rest, VersionOptions, "version"),
             "doctor" => ParseDoctor(rest),
+            "provision" or "setup" => ParseSimple(rest, VersionOptions, "provision"),
             "inspect" => ParseGameInspect(rest),
             "game" => ParseGame(rest),
             "mods" => ParseMods(rest),
@@ -1263,6 +1264,7 @@ internal static class ArgumentParser
         {
             "inspect" => "game-inspect",
             "plugins" => "plugin",
+            "setup" => "provision",
             _ => command,
         };
     }

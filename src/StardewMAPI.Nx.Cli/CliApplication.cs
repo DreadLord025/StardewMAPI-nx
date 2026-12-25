@@ -12,6 +12,20 @@ internal static class CliApplication
         TextWriter? stderr = null,
         CancellationToken ct = default)
     {
+        var outWriter = stdout ?? Console.Out;
+        var errWriter = stderr ?? Console.Error;
+
+        // Hidden macOS/Linux release-bundle helper: extract the embedded runtime payload and exit.
+        if (ReleasePayloadBootstrap.TryHandleExtractRuntimeCommand(args, outWriter, errWriter, out var extractExitCode))
+        {
+            return extractExitCode;
+        }
+
+        // Release binaries with an embedded payload extract it to the portable per-user runtime cache
+        // and set STARDEWMAPI_NX_ROOT before any command runs (unless the user overrode the variable).
+        // Progress goes to stderr so JSON output on stdout stays parseable.
+        ReleasePayloadBootstrap.TryApplyEmbeddedRuntime(args, line => errWriter.WriteLine(line));
+
         var parseResult = ArgumentParser.Parse(args);
         if (!parseResult.IsSuccess)
         {
@@ -26,7 +40,7 @@ internal static class CliApplication
         var ui = new ConsoleUi(options.NoColor, stdout, stderr);
         try
         {
-            return await DispatchAsync(options, ui, ct).ConfigureAwait(false);
+            return await DispatchAsync(options, ui, errWriter, ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -62,7 +76,7 @@ internal static class CliApplication
         }
     }
 
-    private static async Task<int> DispatchAsync(CommandOptions options, ConsoleUi ui, CancellationToken ct)
+    private static async Task<int> DispatchAsync(CommandOptions options, ConsoleUi ui, TextWriter errWriter, CancellationToken ct)
     {
         switch (options.Command)
         {
@@ -71,7 +85,11 @@ internal static class CliApplication
                 return 0;
             case "version":
                 return VersionCommand.Execute(options, ui);
+            case "provision":
+            case "setup":
+                return await ProvisionCommand.ExecuteAsync(options, ui, ct).ConfigureAwait(false);
             case "doctor":
+                await AutoProvisionAsync(options, ui, errWriter, ct).ConfigureAwait(false);
                 return await DoctorCommand.ExecuteAsync(options, ui, ct).ConfigureAwait(false);
             case "game.inspect":
                 return await GameCommands.ExecuteInspectAsync(options, ui, ct).ConfigureAwait(false);
@@ -88,6 +106,7 @@ internal static class CliApplication
             case "plan":
                 return await PlanCommands.ExecutePlanAsync(options, ui, ct).ConfigureAwait(false);
             case "build":
+                await AutoProvisionAsync(options, ui, errWriter, ct).ConfigureAwait(false);
                 return await PlanCommands.ExecuteBuildAsync(options, ui, ct).ConfigureAwait(false);
             case "nsp":
                 return await NspCommand.ExecuteAsync(options, ui, ct).ConfigureAwait(false);
@@ -95,6 +114,44 @@ internal static class CliApplication
                 ui.Error($"Unknown command '{options.Command}'.");
                 ui.Line(HelpText.General);
                 return 2;
+        }
+    }
+
+    /// <summary>
+    /// Runs tool provisioning before doctor/build for release binaries with an embedded payload
+    /// (never for tests/checkouts unless STARDEWMAPI_NX_PROVISION=1). Failures are logged and do
+    /// not abort the command; doctor/build report the remaining problems themselves.
+    /// </summary>
+    private static async Task AutoProvisionAsync(CommandOptions options, ConsoleUi ui, TextWriter errorWriter, CancellationToken ct)
+    {
+        if (!ToolProvisioner.ShouldAutoProvision(options.Command, options.DryRun, typeof(CliApplication).Assembly))
+        {
+            return;
+        }
+
+        var context = ToolProvisioner.CreateCurrentContext(RepoLocator.FindRepositoryRoot());
+        Action<string> log = options.Json ? line => errorWriter.WriteLine(line) : ui.Line;
+        if (!options.Json)
+        {
+            ui.Section("Tool provisioning");
+        }
+
+        try
+        {
+            await ToolProvisioner.RunAsync(context, new SystemProvisionHost(), log, ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or System.Net.Http.HttpRequestException)
+        {
+            log($"{ToolProvisioner.Tag} provisioning failed: {ex.Message}");
+        }
+
+        if (!options.Json)
+        {
+            ui.Line();
         }
     }
 }
