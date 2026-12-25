@@ -29,7 +29,8 @@ internal static class ProcessRunner
         TimeSpan timeout,
         CancellationToken ct = default,
         string? workingDirectory = null,
-        Encoding? outputEncoding = null)
+        Encoding? outputEncoding = null,
+        IReadOnlyDictionary<string, string>? environment = null)
     {
         var startInfo = new ProcessStartInfo
         {
@@ -53,6 +54,14 @@ internal static class ProcessRunner
         foreach (var argument in arguments)
         {
             startInfo.ArgumentList.Add(argument);
+        }
+
+        if (environment is not null)
+        {
+            foreach (var pair in environment)
+            {
+                startInfo.Environment[pair.Key] = pair.Value;
+            }
         }
 
         using var process = new Process { StartInfo = startInfo };

@@ -87,6 +87,25 @@ dotnet run --project src/StardewMAPI.Nx.Cli -- build \
 - GUI для Windows: соберите `src/StardewMAPI.Nx.Gui/StardewMAPI.Nx.Gui.csproj` и запустите `StardewMAPI.nx.Builder.exe` из папки сборки.
 - Установка: установите `.nsp` через DBI (MTP) на консоли с CFW или скопируйте `sdcard/` (NRO и папку `/switch/StardewMAPI-nx/`) на SD-карту и запустите NRO из hbmenu в режиме full-memory/title-takeover. Логи пишутся в `/switch/StardewMAPI-nx/logs/`.
 
+### Linux
+
+Скачайте однофайловый релизный бинарник `stardewmapi-nx-linux-x64` (отдельные .NET и файлы полезной нагрузки не нужны) и запустите:
+
+```bash
+chmod +x stardewmapi-nx-linux-x64
+./stardewmapi-nx-linux-x64 doctor
+./stardewmapi-nx-linux-x64 build \
+  --game-dir "/path/to/Stardew Valley" \
+  --mods-dir "/path/to/Mods" \
+  --workdir "$HOME/.cache/stardewmapi-nx" \
+  --out-dir "$HOME/.cache/stardewmapi-nx/out" \
+  --nsp --keys "/path/to/prod.keys"
+```
+
+- Бинарник несёт весь конвейер сборки внутри себя и при первом использовании распаковывает его в `~/.local/share/StardewMAPI-nx/` (`$XDG_DATA_HOME/StardewMAPI-nx/`, если переменная задана); следующие запуски переиспользуют распакованную копию.
+- При первом `doctor`/`build` (и по команде `./stardewmapi-nx-linux-x64 provision`) недостающие инструменты хоста определяются и автоматически устанавливаются в `~/.local/share/StardewMAPI-nx/tools/`: портативные .NET SDK 11.0.101, Python 3, rootless-движок контейнеров (уже установленные Docker/Podman или портативный Podman, если движка нет) и образ `stardewmapi-nx-toolchain:20260219-rel3-sdk-net10` (собирается через `scripts/docker/build_release_sdk_image.sh`). В логе видно, чего не хватает, что и откуда скачивается/собирается, куда устанавливается и с какой контрольной суммой; sudo не нужен, а установленные каталоги можно просто удалить. `--no-provision` или `STARDEWMAPI_NX_NO_PROVISION=1` отключают этот шаг; если провижининг не завершился успешно, `doctor` всё равно выводит таблицу проверок, а `build` завершается с его кодом выхода.
+- Входные данные по-прежнему ваши: папка Stardew Valley, моды, `prod.keys` для сборки NSP и движок контейнеров, реально запускающий контейнеры, для этапов `aot`/`link`/`nsp` (или `--no-docker` с нативным тулчейном). Если портативный rootless-движок не может запуститься на машине, в лог выводятся точные инструкции по ручной установке — команда не ждёт ввода.
+
 <a id="roadmap"></a>
 
 ## Планы

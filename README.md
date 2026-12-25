@@ -87,6 +87,25 @@ dotnet run --project src/StardewMAPI.Nx.Cli -- build \
 - Windows GUI: build `src/StardewMAPI.Nx.Gui/StardewMAPI.Nx.Gui.csproj` and run `StardewMAPI.nx.Builder.exe` from the output folder.
 - Deploy: install the `.nsp` with DBI over MTP on a CFW console, or copy `sdcard/` (the NRO and the `/switch/StardewMAPI-nx/` folder) to the SD card and launch the NRO from hbmenu in full-memory/title-takeover mode. Runtime logs are written to `/switch/StardewMAPI-nx/logs/`.
 
+### Linux
+
+Download the single-file Linux release binary `stardewmapi-nx-linux-x64` (no separate .NET or payload files needed), then run:
+
+```bash
+chmod +x stardewmapi-nx-linux-x64
+./stardewmapi-nx-linux-x64 doctor
+./stardewmapi-nx-linux-x64 build \
+  --game-dir "/path/to/Stardew Valley" \
+  --mods-dir "/path/to/Mods" \
+  --workdir "$HOME/.cache/stardewmapi-nx" \
+  --out-dir "$HOME/.cache/stardewmapi-nx/out" \
+  --nsp --keys "/path/to/prod.keys"
+```
+
+- The binary carries the whole build pipeline inside itself and extracts it on first use into `~/.local/share/StardewMAPI-nx/` (`$XDG_DATA_HOME/StardewMAPI-nx/` when set); later runs reuse the extracted copy.
+- On the first `doctor`/`build` (and for `./stardewmapi-nx-linux-x64 provision`), missing host tools are detected and installed automatically into `~/.local/share/StardewMAPI-nx/tools/`: portable .NET SDK 11.0.101, Python 3, a rootless container runtime (existing Docker/Podman, or portable Podman when none is installed) and the `stardewmapi-nx-toolchain:20260219-rel3-sdk-net10` image (built with `scripts/docker/build_release_sdk_image.sh`). The log shows what is missing, what is being downloaded/built, where it is installed and its checksum; no sudo is needed and the installed directories can simply be deleted to undo. `--no-provision` or `STARDEWMAPI_NX_NO_PROVISION=1` skips this step; when provisioning cannot finish, `doctor` still prints its check table and `build` stops with the provisioning exit code.
+- You still supply the user-specific inputs: your own Stardew Valley folder, your mods, `prod.keys` for an NSP build, and a container runtime that can actually run containers for the `aot`/`link`/`nsp` stages (or `--no-docker` with a native toolchain). If the portable rootless runtime cannot start on the machine, the log prints exact manual install instructions instead of waiting for input.
+
 <a id="roadmap"></a>
 
 ## Roadmap

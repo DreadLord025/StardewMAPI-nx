@@ -87,6 +87,25 @@ dotnet run --project src/StardewMAPI.Nx.Cli -- build \
 - GUI для Windows: зберіть `src/StardewMAPI.Nx.Gui/StardewMAPI.Nx.Gui.csproj` і запустіть `StardewMAPI.nx.Builder.exe` із папки збирання.
 - Встановлення: встановіть `.nsp` через DBI (MTP) на консолі з CFW або скопіюйте `sdcard/` (NRO та папку `/switch/StardewMAPI-nx/`) на SD-картку й запустіть NRO із hbmenu у режимі full-memory/title-takeover. Логи пишуться в `/switch/StardewMAPI-nx/logs/`.
 
+### Linux
+
+Завантажте однофайловий релізний бінарник `stardewmapi-nx-linux-x64` (окремі .NET і файли корисного навантаження не потрібні) та запустіть:
+
+```bash
+chmod +x stardewmapi-nx-linux-x64
+./stardewmapi-nx-linux-x64 doctor
+./stardewmapi-nx-linux-x64 build \
+  --game-dir "/path/to/Stardew Valley" \
+  --mods-dir "/path/to/Mods" \
+  --workdir "$HOME/.cache/stardewmapi-nx" \
+  --out-dir "$HOME/.cache/stardewmapi-nx/out" \
+  --nsp --keys "/path/to/prod.keys"
+```
+
+- Бінарник містить увесь конвеєр збирання всередині та при першому використанні розпаковує його в `~/.local/share/StardewMAPI-nx/` (`$XDG_DATA_HOME/StardewMAPI-nx/`, якщо змінна задана); наступні запуски повторно використовують розпаковану копію.
+- Під час першого `doctor`/`build` (і за командою `./stardewmapi-nx-linux-x64 provision`) відсутні інструменти хоста визначаються та автоматично встановлюються в `~/.local/share/StardewMAPI-nx/tools/`: портативні .NET SDK 11.0.101, Python 3, rootless-рушій контейнерів (наявні Docker/Podman або портативний Podman, якщо рушія немає) та образ `stardewmapi-nx-toolchain:20260219-rel3-sdk-net10` (збирається через `scripts/docker/build_release_sdk_image.sh`). У лозі видно, чого бракує, що і звідки завантажується/збирається, куди встановлюється і з якою контрольною сумою; sudo не потрібен, а встановлені каталоги можна просто видалити. `--no-provision` або `STARDEWMAPI_NX_NO_PROVISION=1` вимикають цей крок; якщо провіжинінг не завершився успішно, `doctor` все одно друкує таблицю перевірок, а `build` завершується з його кодом виходу.
+- Вхідні дані й далі ваші: тека Stardew Valley, моди, `prod.keys` для збирання NSP і рушій контейнерів, який реально запускає контейнери, для етапів `aot`/`link`/`nsp` (або `--no-docker` із нативним тулчейном). Якщо портативний rootless-рушій не може запуститися на машині, у лог виводяться точні інструкції з ручного встановлення — команда не чекає на введення.
+
 <a id="roadmap"></a>
 
 ## Плани
