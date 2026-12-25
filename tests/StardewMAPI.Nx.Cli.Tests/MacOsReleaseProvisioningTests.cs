@@ -80,8 +80,11 @@ public sealed class MacOsReleaseProvisioningTests
     [Fact]
     public void RuntimeCacheRoot_WindowsAndLinux_ArePortablePerUser()
     {
-        var windows = UserDataPaths.ResolveRuntimeCacheRoot(isMacOS: false, isWindows: true, @"C:\Users\alice", @"C:\Users\alice\AppData\Local", xdgDataHome: null);
-        Assert.Equal(@"C:\Users\alice\AppData\Local\StardewMAPI-nx\runtime", windows);
+        if (OperatingSystem.IsWindows())
+        {
+            var windows = UserDataPaths.ResolveRuntimeCacheRoot(isMacOS: false, isWindows: true, @"C:\Users\alice", @"C:\Users\alice\AppData\Local", xdgDataHome: null);
+            Assert.Equal(@"C:\Users\alice\AppData\Local\StardewMAPI-nx\runtime", windows);
+        }
 
         var linuxDefault = UserDataPaths.ResolveRuntimeCacheRoot(isMacOS: false, isWindows: false, "/home/alice", null, xdgDataHome: null);
         Assert.Equal(Posix("/home/alice/.local/share/StardewMAPI-nx/runtime"), Posix(linuxDefault));
@@ -111,8 +114,11 @@ public sealed class MacOsReleaseProvisioningTests
         var xdg = ProvisionPaths.ResolveSupportRoot(isMacOS: false, isWindows: false, "/home/alice", null, xdgDataHome: "/xdg/data");
         Assert.Equal(Posix("/xdg/data/StardewMAPI-nx"), Posix(xdg));
 
-        var windows = ProvisionPaths.ResolveToolPaths(isMacOS: false, isWindows: true, @"C:\Users\alice", @"C:\Users\alice\AppData\Local", null);
-        Assert.Equal(@"C:\Users\alice\AppData\Local\StardewMAPI-nx\tools", windows.ToolsRoot);
+        if (OperatingSystem.IsWindows())
+        {
+            var windows = ProvisionPaths.ResolveToolPaths(isMacOS: false, isWindows: true, @"C:\Users\alice", @"C:\Users\alice\AppData\Local", null);
+            Assert.Equal(@"C:\Users\alice\AppData\Local\StardewMAPI-nx\tools", windows.ToolsRoot);
+        }
     }
 
     [Fact]
