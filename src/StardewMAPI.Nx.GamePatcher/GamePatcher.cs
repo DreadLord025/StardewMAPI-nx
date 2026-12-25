@@ -35,6 +35,7 @@ public static class GamePatcher
         new DisableLz4CompressionPass(),
         new DisableNewtonsoftDynamicDelegatesPass(),
         new AddItemShouldSerializeOverridesPass(),
+        new LoadingScreenPass(),
         new RegisterBakedContentReadersPass(),
         new NspContentRootPass(),
         new UseManagedModContentImagesPass(),
@@ -43,7 +44,6 @@ public static class GamePatcher
         new SaveTimingPass(),
         new FpsProfilePass(),
         new SwitchOskPass(),
-        new LoadingScreenPass(),
         new XtileDrawCachePass(),
         new AotJitShimPass(),
     ];

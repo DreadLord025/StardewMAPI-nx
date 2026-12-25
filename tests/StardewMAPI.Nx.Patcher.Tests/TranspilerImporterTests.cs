@@ -344,7 +344,12 @@ public sealed class TranspilerImporterTests
         };
         Assert.That(resolver.TryResolveMethod(add, out MethodReference? addRef, out error), Is.True, error);
         Assert.That(addRef!.Parameters, Has.Count.EqualTo(1));
-        Assert.That(addRef.Parameters[0].ParameterType.FullName, Is.EqualTo("System.Int32"));
+        // A MemberRef whose parent is a generic instance (List<int>) keeps the definition's
+        // generic signature (!0) so the runtime binds it to List<T>.Add(T); substituting the
+        // concrete argument here produces an invalid reference that Mono AOT cannot resolve.
+        Assert.That(addRef.Parameters[0].ParameterType, Is.InstanceOf<GenericParameter>());
+        Assert.That(((GenericParameter)addRef.Parameters[0].ParameterType).Name, Is.EqualTo("T"));
+        Assert.That(((GenericParameter)addRef.Parameters[0].ParameterType).Position, Is.EqualTo(0));
 
         // Mod helper method and target method operands.
         var twice = new TranspilerOperand
@@ -407,7 +412,10 @@ public sealed class TranspilerImporterTests
         };
         if (resolver.TryResolveField(items, out FieldReference? itemsRef, out error))
         {
-            Assert.That(itemsRef!.FieldType.FullName, Is.EqualTo("System.Int32[]"));
+            // Same rule for fields: the signature stays T[] with the declaring type as the
+            // generic instance, matching the metadata the C# compiler emits for List<T>._items.
+            Assert.That(itemsRef!.FieldType, Is.InstanceOf<ArrayType>());
+            Assert.That(((ArrayType)itemsRef.FieldType).ElementType, Is.InstanceOf<GenericParameter>());
             Assert.That(itemsRef.DeclaringType.FullName, Is.EqualTo("System.Collections.Generic.List`1<System.Int32>"));
         }
 

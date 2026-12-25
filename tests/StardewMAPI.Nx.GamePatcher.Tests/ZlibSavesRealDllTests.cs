@@ -27,12 +27,12 @@ public sealed class ZlibSavesRealDllTests
 
         GamePatchReport without = GamePatcher.Scan(realPath);
         Assert.Empty(without.Errors);
-        Assert.Equal(10, without.Passes.Count);
+        Assert.Equal(11, without.Passes.Count);
         Assert.DoesNotContain(without.Passes, pass => pass.Id == PassId);
 
         GamePatchReport with = GamePatcher.Scan(realPath, new GamePatcherApplyOptions { ZlibSaves = true });
         Assert.Empty(with.Errors);
-        Assert.Equal(11, with.Passes.Count);
+        Assert.Equal(12, with.Passes.Count);
         GamePatchResult pass = TestAssert.Pass(with, PassId);
         Assert.Equal(GamePatchStatus.Available, pass.Status);
         GamePatchChange change = Assert.Single(pass.Changes);
@@ -194,7 +194,7 @@ public sealed class ZlibSavesRealDllTests
         GamePatchReport report = GamePatcher.Apply(input, workspace.PathOf("out"), new GamePatcherApplyOptions { ZlibSaves = true });
 
         Assert.Empty(report.Errors);
-        Assert.Equal(11, report.Passes.Count);
+        Assert.Equal(12, report.Passes.Count);
         Assert.All(report.Passes, pass => Assert.Equal(GamePatchStatus.Applied, pass.Status));
         GamePatchResult zlib = TestAssert.Pass(report, PassId);
         GamePatchChange change = Assert.Single(zlib.Changes);

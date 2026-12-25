@@ -33,19 +33,19 @@ public sealed class SwitchOskPassTests
 
         GamePatchReport without = GamePatcher.Scan(input);
         Assert.Empty(without.Errors);
-        Assert.Equal(10, without.Passes.Count);
+        Assert.Equal(11, without.Passes.Count);
         Assert.DoesNotContain(without.Passes, pass => pass.Id == PassId);
 
         // Other opt-in switches must not pull in the switch-osk pass.
         GamePatchReport withProfile = GamePatcher.Scan(input, new GamePatcherApplyOptions { FpsProfile = true });
         Assert.Empty(withProfile.Errors);
-        Assert.Equal(11, withProfile.Passes.Count);
+        Assert.Equal(12, withProfile.Passes.Count);
         Assert.DoesNotContain(withProfile.Passes, pass => pass.Id == PassId);
 
         // The small fixture has no Game1.showTextEntry(TextBox), so the pass reports Unsupported (validated before any edit).
         GamePatchReport withOsk = GamePatcher.Scan(input, new GamePatcherApplyOptions { SwitchOsk = true });
         Assert.Empty(withOsk.Errors);
-        Assert.Equal(11, withOsk.Passes.Count);
+        Assert.Equal(12, withOsk.Passes.Count);
         Assert.DoesNotContain(withOsk.Passes, pass => pass.Id == GamePatchCatalog.FpsProfileId);
         GamePatchResult osk = TestAssert.Pass(withOsk, PassId);
         Assert.Equal(GamePatchStatus.Unsupported, osk.Status);

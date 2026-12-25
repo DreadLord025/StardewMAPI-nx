@@ -19,7 +19,7 @@ public sealed class ScanTests
         Assert.Empty(report.Errors);
         Assert.Empty(report.Warnings);
         Assert.Null(report.Output);
-        Assert.Equal(10, report.Passes.Count);
+        Assert.Equal(11, report.Passes.Count);
         Assert.All(report.Passes, pass =>
         {
             Assert.Equal(GamePatchStatus.Available, pass.Status);
@@ -85,7 +85,7 @@ public sealed class ScanTests
         Assert.Empty(report.Errors);
         Assert.NotNull(report.Game);
         Assert.Equal("StardewMAPI.Nx.GamePatcher", report.Game!.AssemblyName);
-        Assert.Equal(10, report.Passes.Count);
+        Assert.Equal(11, report.Passes.Count);
         Assert.All(report.Passes, pass =>
         {
             Assert.Equal(GamePatchStatus.Skipped, pass.Status);

@@ -280,6 +280,18 @@ namespace Microsoft.Xna.Framework
         Three,
         Four,
     }
+
+    public class GraphicsDeviceManager
+    {
+        public Graphics.GraphicsDevice GraphicsDevice => null;
+    }
+}
+
+namespace Microsoft.Xna.Framework.Graphics
+{
+    public class GraphicsDevice
+    {
+    }
 }
 
 namespace Microsoft.Xna.Framework.Content

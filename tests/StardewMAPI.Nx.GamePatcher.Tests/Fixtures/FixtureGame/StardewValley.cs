@@ -97,6 +97,7 @@ public class GameWindow
 public class Game1 : InstanceGame
 {
     public static Game1 game1;
+    public static GraphicsDeviceManager graphics = new GraphicsDeviceManager();
     public static int TakeMapScreenshotCalls;
     public static int TakeMapScreenshotCoreCalls;
 
@@ -107,6 +108,11 @@ public class Game1 : InstanceGame
     public void Instance_Initialize()
     {
         Initialized = true;
+    }
+
+    public void LoadContent()
+    {
+        ContentLoaded = true;
     }
 
     public void Instance_LoadContent()

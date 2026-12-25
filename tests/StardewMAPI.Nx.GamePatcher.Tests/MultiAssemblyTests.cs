@@ -29,7 +29,7 @@ public sealed class MultiAssemblyTests
         Assert.True(main.Present);
         Assert.Equal(Path.Combine(gameDirectory, "Stardew Valley.dll"), main.AssemblyPath);
         Assert.Equal("FixtureGame", main.Report.Game!.AssemblyName);
-        Assert.Equal(10, main.Report.Passes.Count);
+        Assert.Equal(11, main.Report.Passes.Count);
         Assert.All(main.Report.Passes, pass => Assert.Equal(GamePatchStatus.Available, pass.Status));
 
         GameAssemblyPatchReport newtonsoft = report.Assemblies[1];
@@ -49,7 +49,7 @@ public sealed class MultiAssemblyTests
         Assert.Equal("xtile-draw-cache", xtilePass.Id);
         Assert.Equal(GamePatchStatus.Skipped, xtilePass.Status);
 
-        Assert.Equal(new GamePatchSummary(3, 2, 0, 11, 0, 1, 0), report.Summary);
+        Assert.Equal(new GamePatchSummary(3, 2, 0, 12, 0, 1, 0), report.Summary);
     }
 
     [Fact]
@@ -74,7 +74,7 @@ public sealed class MultiAssemblyTests
         Assert.Equal("xTile", xtile.TargetAssembly);
         Assert.False(xtile.Present);
         Assert.Equal(GamePatchStatus.Skipped, Assert.Single(xtile.Report.Passes).Status);
-        Assert.Equal(new GamePatchSummary(3, 1, 0, 10, 0, 2, 0), report.Summary);
+        Assert.Equal(new GamePatchSummary(3, 1, 0, 11, 0, 2, 0), report.Summary);
     }
 
     [Fact]
@@ -120,11 +120,11 @@ public sealed class MultiAssemblyTests
         });
         Assert.False(report.Assemblies[2].Present);
         Assert.Equal("xTile", report.Assemblies[2].TargetAssembly);
-        Assert.Equal(10, report.Assemblies[0].Report.Passes.Count);
+        Assert.Equal(11, report.Assemblies[0].Report.Passes.Count);
         Assert.All(report.Assemblies[0].Report.Passes, pass => Assert.Equal(GamePatchStatus.Applied, pass.Status));
         GamePatchResult newtonsoftPass = Assert.Single(report.Assemblies[1].Report.Passes);
         Assert.Equal(GamePatchStatus.Applied, newtonsoftPass.Status);
-        Assert.Equal(new GamePatchSummary(3, 2, 2, 0, 11, 1, 0), report.Summary);
+        Assert.Equal(new GamePatchSummary(3, 2, 2, 0, 12, 1, 0), report.Summary);
 
         Assert.Equal(
             ["Newtonsoft.Json.dll", "Stardew Valley.dll"],
@@ -166,7 +166,7 @@ public sealed class MultiAssemblyTests
             Assert.Contains("already patched", pass.Reason, StringComparison.OrdinalIgnoreCase);
         }));
         Assert.False(third.Assemblies[2].Present);
-        Assert.Equal(new GamePatchSummary(3, 2, 2, 0, 0, 12, 0), third.Summary);
+        Assert.Equal(new GamePatchSummary(3, 2, 2, 0, 0, 13, 0), third.Summary);
         foreach (string fileName in new[] { "Stardew Valley.dll", "Newtonsoft.Json.dll" })
         {
             Assert.Equal(
@@ -245,7 +245,7 @@ public sealed class MultiAssemblyTests
             Directory.GetFiles(outputDirectory).Select(file => Path.GetFileName(file)!).OrderBy(name => name, StringComparer.Ordinal).ToArray());
         Assert.Equal(gameHashBefore, TestWorkspace.Sha256OfFile(gameInput));
         Assert.Equal(corruptHashBefore, TestWorkspace.Sha256OfFile(corruptCompanion));
-        Assert.Equal(new GamePatchSummary(3, 2, 1, 0, 10, 1, 0), report.Summary);
+        Assert.Equal(new GamePatchSummary(3, 2, 1, 0, 11, 1, 0), report.Summary);
     }
 
     [Fact]
@@ -347,7 +347,7 @@ public sealed class MultiAssemblyTests
         Assert.NotNull(companion.Report.Output);
         Assert.Equal(GamePatchStatus.Applied, Assert.Single(companion.Report.Passes).Status);
         Assert.Equal(["Newtonsoft.Json.dll"], Directory.GetFiles(outputDirectory).Select(file => Path.GetFileName(file)!).ToArray());
-        Assert.Equal(new GamePatchSummary(3, 1, 1, 0, 1, 11, 0), report.Summary);
+        Assert.Equal(new GamePatchSummary(3, 1, 1, 0, 1, 12, 0), report.Summary);
     }
 
     [Fact]
@@ -373,6 +373,6 @@ public sealed class MultiAssemblyTests
         Assert.False(report.Assemblies[2].Present);
         Assert.Equal(GamePatchStatus.Skipped, Assert.Single(report.Assemblies[2].Report.Passes).Status);
         Assert.Equal(["Stardew Valley.dll"], Directory.GetFiles(outputDirectory).Select(file => Path.GetFileName(file)!).ToArray());
-        Assert.Equal(new GamePatchSummary(3, 1, 1, 0, 10, 2, 0), report.Summary);
+        Assert.Equal(new GamePatchSummary(3, 1, 1, 0, 11, 2, 0), report.Summary);
     }
 }

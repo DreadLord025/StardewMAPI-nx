@@ -81,13 +81,26 @@ internal sealed class LoadingScreenPass : IGamePatchPass
             }
         }
 
-        TypeReference? gameType = FindGameTypeReference(module, out bool addedMonoGameRef);
-        if (gameType is null)
+        FieldDefinition? graphicsField = game1.Fields.FirstOrDefault(static f =>
+            f.Name == "graphics" && f.IsStatic && f.FieldType.FullName == "Microsoft.Xna.Framework.GraphicsDeviceManager");
+        if (graphicsField is null)
         {
-            return execution.Unsupported($"Could not resolve/reference '{GameTypeName}' ({MonoGameAssemblyName}); refusing to patch.");
+            return execution.Unsupported($"Static field '{Game1TypeName}.graphics' (GraphicsDeviceManager) was not found; refusing to patch.");
         }
 
-        _ = addedMonoGameRef;
+        TypeReference? deviceType = FindTypeReference(module, "Microsoft.Xna.Framework.Graphics.GraphicsDevice");
+        if (deviceType is null)
+        {
+            return execution.Unsupported("Could not resolve/reference 'Microsoft.Xna.Framework.Graphics.GraphicsDevice'; refusing to patch.");
+        }
+
+        TypeReference graphicsManagerType = module.ImportReference(graphicsField.FieldType);
+        var getGraphicsDevice = new MethodReference("get_GraphicsDevice", deviceType, graphicsManagerType)
+        {
+            HasThis = true,
+            ExplicitThis = false,
+        };
+
         AssemblyNameReference helperAssembly = FindOrAddAssemblyReference(module, HelperAssemblyName, new Version(0, 1, 0, 0));
         int separator = HelperTypeName.LastIndexOf('.');
         var helperType = new TypeReference(HelperTypeName[..separator], HelperTypeName[(separator + 1)..], module, helperAssembly);
@@ -96,7 +109,7 @@ internal sealed class LoadingScreenPass : IGamePatchPass
             HasThis = false,
             ExplicitThis = false,
         };
-        show.Parameters.Add(new ParameterDefinition("game", ParameterAttributes.None, gameType));
+        show.Parameters.Add(new ParameterDefinition("device", ParameterAttributes.None, deviceType));
         show.Parameters.Add(new ParameterDefinition("title", ParameterAttributes.None, module.TypeSystem.String));
         show.Parameters.Add(new ParameterDefinition("subtitle", ParameterAttributes.None, module.TypeSystem.String));
 
@@ -105,14 +118,15 @@ internal sealed class LoadingScreenPass : IGamePatchPass
         {
             execution.CommitEdit(
                 method,
-                $"call {HelperTypeName}::{HelperMethodName} at entry to show '{title} - {subtitle}' while the blocking load runs",
+                $"call {HelperTypeName}::{HelperMethodName}(Game1.graphics.GraphicsDevice, ...) at entry to show '{title} - {subtitle}' while the blocking load runs",
                 editor =>
                 {
                     IList<Instruction> live = editor.Instructions;
-                    live.Insert(0, Instruction.Create(OpCodes.Ldarg_0));
-                    live.Insert(1, Instruction.Create(OpCodes.Ldstr, title));
-                    live.Insert(2, Instruction.Create(OpCodes.Ldstr, subtitle));
-                    live.Insert(3, Instruction.Create(OpCodes.Call, show));
+                    live.Insert(0, Instruction.Create(OpCodes.Ldsfld, graphicsField));
+                    live.Insert(1, Instruction.Create(OpCodes.Callvirt, getGraphicsDevice));
+                    live.Insert(2, Instruction.Create(OpCodes.Ldstr, title));
+                    live.Insert(3, Instruction.Create(OpCodes.Ldstr, subtitle));
+                    live.Insert(4, Instruction.Create(OpCodes.Call, show));
                     if (editor.Method.Body.MaxStackSize < 3)
                     {
                         editor.Method.Body.MaxStackSize = 3;
@@ -123,6 +137,19 @@ internal sealed class LoadingScreenPass : IGamePatchPass
         }
 
         return execution.Applied($"{patched} Game1 load method(s) now display a loading status screen during blocking startup/farm loads.");
+    }
+
+    private static TypeReference? FindTypeReference(ModuleDefinition module, string fullName)
+    {
+        foreach (TypeReference reference in module.GetTypeReferences())
+        {
+            if (reference.FullName == fullName)
+            {
+                return reference;
+            }
+        }
+
+        return module.GetType(fullName);
     }
 
     private static bool HasLoadingCall(MethodDefinition method)
@@ -155,27 +182,6 @@ internal sealed class LoadingScreenPass : IGamePatchPass
         }
 
         return false;
-    }
-
-    private static TypeReference? FindGameTypeReference(ModuleDefinition module, out bool addedMonoGameRef)
-    {
-        addedMonoGameRef = false;
-        foreach (TypeReference reference in module.GetTypeReferences())
-        {
-            if (reference.FullName == GameTypeName)
-            {
-                return reference;
-            }
-        }
-
-        AssemblyNameReference? monoGame = module.AssemblyReferences.FirstOrDefault(static a => a.Name == MonoGameAssemblyName);
-        if (monoGame is null)
-        {
-            return null;
-        }
-
-        addedMonoGameRef = true;
-        return new TypeReference("Microsoft.Xna.Framework", "Game", module, monoGame);
     }
 
     private static AssemblyNameReference FindOrAddAssemblyReference(ModuleDefinition module, string name, Version version)

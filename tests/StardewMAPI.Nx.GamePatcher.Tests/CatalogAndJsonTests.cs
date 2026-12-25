@@ -18,6 +18,7 @@ public sealed class CatalogAndJsonTests
         "disable-lz4-compression",
         "disable-newtonsoft-dynamic-delegates",
         "add-item-should-serialize-overrides",
+        "loading-screen",
         "register-baked-content-readers",
         "nsp-content-root",
         "use-managed-mod-content-images",
@@ -136,7 +137,7 @@ public sealed class CatalogAndJsonTests
         Assert.Equal(3, roundTripped.Summary.AssembliesTargeted);
         Assert.Equal(2, roundTripped.Summary.AssembliesPresent);
         Assert.Equal(0, roundTripped.Summary.AssembliesWritten);
-        Assert.Equal(11, roundTripped.Summary.PassesAvailable);
+        Assert.Equal(12, roundTripped.Summary.PassesAvailable);
         Assert.Equal(1, roundTripped.Summary.PassesSkipped);
         Assert.True(roundTripped.Succeeded);
         Assert.DoesNotContain("\"succeeded\"", json, StringComparison.Ordinal);
@@ -157,6 +158,6 @@ public sealed class CatalogAndJsonTests
         GamePatchReport? loaded = GamePatcherJson.Deserialize<GamePatchReport>(File.ReadAllText(path));
         Assert.NotNull(loaded);
         Assert.Equal("scan", loaded.Operation);
-        Assert.Equal(10, loaded.Passes.Count);
+        Assert.Equal(11, loaded.Passes.Count);
     }
 }

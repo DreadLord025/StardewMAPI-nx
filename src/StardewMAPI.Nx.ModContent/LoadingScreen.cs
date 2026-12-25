@@ -25,36 +25,44 @@ public static class LoadingScreen
     /// <summary>Draws a full-screen loading message (title + subtitle) and presents it once.</summary>
     public static void Show(Game? game, string? title, string? subtitle)
     {
+        GraphicsDevice? device = null;
         try
         {
-            // Game.GraphicsDevice needs Game._graphicsDeviceService, which is only set in
-            // Game.Initialize after the game's own Initialize() (where Game1.LoadContent runs);
-            // read the service registered by GraphicsDeviceManager from Game.Services instead.
-            GraphicsDevice? device = null;
+            if (game?.Services is { } services && services.GetService(typeof(IGraphicsDeviceService)) is IGraphicsDeviceService service)
+            {
+                device = service.GraphicsDevice;
+            }
+        }
+        catch (Exception ex)
+        {
+            Log("service lookup failed: " + ex.Message);
+        }
+
+        if (device is null)
+        {
             try
             {
-                if (game?.Services is { } services && services.GetService(typeof(IGraphicsDeviceService)) is IGraphicsDeviceService service)
-                {
-                    device = service.GraphicsDevice;
-                }
+                device = game?.GraphicsDevice;
             }
             catch (Exception ex)
             {
-                Log("service lookup failed: " + ex.Message);
+                Log("Game.GraphicsDevice failed: " + ex.Message);
             }
+        }
 
-            if (device is null)
-            {
-                try
-                {
-                    device = game?.GraphicsDevice;
-                }
-                catch (Exception ex)
-                {
-                    Log("Game.GraphicsDevice failed: " + ex.Message);
-                }
-            }
+        ShowCore(device, title, subtitle);
+    }
 
+    /// <summary>Draws a full-screen loading message using an explicit GraphicsDevice (injected hook path).</summary>
+    public static void Show(GraphicsDevice? device, string? title, string? subtitle)
+    {
+        ShowCore(device, title, subtitle);
+    }
+
+    private static void ShowCore(GraphicsDevice? device, string? title, string? subtitle)
+    {
+        try
+        {
             Log($"enter device={(device is null ? "null" : "ok")}");
             if (device is null)
             {

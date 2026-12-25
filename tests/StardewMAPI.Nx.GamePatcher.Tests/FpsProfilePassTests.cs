@@ -28,20 +28,20 @@ public sealed class FpsProfilePassTests
 
         GamePatchReport without = GamePatcher.Scan(input);
         Assert.Empty(without.Errors);
-        Assert.Equal(10, without.Passes.Count);
+        Assert.Equal(11, without.Passes.Count);
         Assert.DoesNotContain(without.Passes, pass => pass.Id == PassId);
 
         // The save-timing option must not pull in the fps-profile pass.
         GamePatchReport withTiming = GamePatcher.Scan(input, new GamePatcherApplyOptions { SaveTiming = true });
         Assert.Empty(withTiming.Errors);
-        Assert.Equal(11, withTiming.Passes.Count);
+        Assert.Equal(12, withTiming.Passes.Count);
         Assert.DoesNotContain(withTiming.Passes, pass => pass.Id == PassId);
 
         // The fps-profile option selects only the fps-profile pass; the small fixture has no game loop methods,
         // so the pass reports Unsupported (its targets are validated before any edit).
         GamePatchReport withProfile = GamePatcher.Scan(input, new GamePatcherApplyOptions { FpsProfile = true });
         Assert.Empty(withProfile.Errors);
-        Assert.Equal(11, withProfile.Passes.Count);
+        Assert.Equal(12, withProfile.Passes.Count);
         Assert.DoesNotContain(withProfile.Passes, pass => pass.Id == GamePatchCatalog.SaveTimingId);
         GamePatchResult profile = TestAssert.Pass(withProfile, PassId);
         Assert.Equal(GamePatchStatus.Unsupported, profile.Status);
@@ -49,7 +49,7 @@ public sealed class FpsProfilePassTests
 
         GamePatchReport withBoth = GamePatcher.Scan(input, new GamePatcherApplyOptions { SaveTiming = true, FpsProfile = true });
         Assert.Empty(withBoth.Errors);
-        Assert.Equal(12, withBoth.Passes.Count);
+        Assert.Equal(13, withBoth.Passes.Count);
         Assert.Contains(withBoth.Passes, pass => pass.Id == GamePatchCatalog.SaveTimingId);
         Assert.Contains(withBoth.Passes, pass => pass.Id == PassId);
     }

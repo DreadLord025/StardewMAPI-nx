@@ -258,8 +258,11 @@ internal sealed class CecilTypeResolver
         if (declaringReference is GenericInstanceType genericDeclaring)
         {
             // Same rule as methods: the MemberRef signature stays the definition's generic
-            // field type (!0/!!0); only the declaring type is the generic instance.
-            field = new FieldReference(definitionField.Name, _targetModule.ImportReference(definitionField.FieldType), genericDeclaring);
+            // field type (!0/!!0); only the declaring type is the generic instance. Import the
+            // field definition as a whole first so Cecil resolves its generic parameter context
+            // (importing the bare field type of a generic definition throws NullReferenceException).
+            FieldReference importedField = _targetModule.ImportReference(definitionField);
+            field = new FieldReference(importedField.Name, importedField.FieldType, genericDeclaring);
             return true;
         }
 
