@@ -683,15 +683,17 @@ public sealed class ReleaseLinuxTests
     }
 
     [Fact]
-    public async Task ProvisionCommand_OnNonLinuxHost_IsNoOp()
+    public async Task ProvisionCommand_DryRun_OnWindows_PrintsProvisionPlan()
     {
-        if (OperatingSystem.IsLinux())
+        if (!OperatingSystem.IsWindows())
         {
             return;
         }
 
         var result = await CliRunner.RunAsync("provision", "--dry-run");
         Assert.Equal(0, result.ExitCode);
-        Assert.Contains("Linux and macOS only", result.StdErr);
+        Assert.Contains("provision: ", result.StdErr);
+        Assert.Contains("dry-run:", result.StdErr);
+        Assert.DoesNotContain("Linux and macOS only", result.StdErr);
     }
 }

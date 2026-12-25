@@ -152,16 +152,16 @@ public static class CliLocator
     public const string BuildCliHint = @"dotnet build src\StardewMAPI.Nx.Cli\StardewMAPI.Nx.Cli.csproj -c Release";
 
     /// <summary>
-    /// An <c>.exe</c> CLI (self-contained release bundle or a configured path) is started
-    /// directly; anything else is run as <c>dotnet &lt;path&gt;</c>.
+    /// A <c>.dll</c> CLI is run as <c>dotnet &lt;path&gt;</c>; anything else (a Windows <c>.exe</c>
+    /// or a self-contained Linux/macOS binary such as <c>bin/stardewmapi-nx</c>) is started directly.
     /// </summary>
     public static CliInvocation ResolveInvocation(string cliPath)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(cliPath);
         var trimmed = cliPath.Trim().Trim('"');
-        return string.Equals(Path.GetExtension(trimmed), ".exe", StringComparison.OrdinalIgnoreCase)
-            ? CliInvocation.ForExecutable(trimmed)
-            : CliInvocation.ForDotnetDll(trimmed);
+        return string.Equals(Path.GetExtension(trimmed), ".dll", StringComparison.OrdinalIgnoreCase)
+            ? CliInvocation.ForDotnetDll(trimmed)
+            : CliInvocation.ForExecutable(trimmed);
     }
 
     public static string? TryGetFullPath(string? path)
@@ -239,11 +239,21 @@ public static class CliLocator
             return new CliDllLocation(any.OrderBy(static p => p, StringComparer.OrdinalIgnoreCase).First(), "repo bin");
         }
 
-        // Release bundle / extracted payload layout: no source build, just the self-contained exe.
+        // Release bundle / extracted payload layout: no source build, just the self-contained exe
+        // (Windows: bin\stardewmapi-nx.exe; Linux/macOS: bin/stardewmapi-nx).
         var bundledExe = Path.Combine(repoRoot, "bin", ExeFileName);
         if (probe.FileExists(bundledExe))
         {
             return new CliDllLocation(bundledExe, "repo bin exe");
+        }
+
+        if (!probe.IsWindows)
+        {
+            var bundledUnix = Path.Combine(repoRoot, "bin", "stardewmapi-nx");
+            if (probe.FileExists(bundledUnix))
+            {
+                return new CliDllLocation(bundledUnix, "repo bin exe");
+            }
         }
 
         return new CliDllLocation(null, null);

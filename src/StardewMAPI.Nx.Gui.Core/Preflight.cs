@@ -259,7 +259,7 @@ public static class PreflightChecker
         {
             var missingDetail = location.ConfiguredMissing
                 ? $"Configured CLI DLL was not found: {location.Source}"
-                : "stardewmapi-nx.dll was not found under src\\StardewMAPI.Nx.Cli\\bin\\{Release,Debug}\\net11.0\\ and no bundled bin\\stardewmapi-nx.exe exists (or a configured path).";
+                : "stardewmapi-nx.dll was not found under src\\StardewMAPI.Nx.Cli\\bin\\{Release,Debug}\\net11.0\\ and no bundled bin\\stardewmapi-nx(.exe) exists (or a configured path).";
             return (new PreflightCheck("cli", title, CheckStatus.Fail, missingDetail,
                 $"Build the CLI: {CliLocator.BuildCliHint}"), null, CliCapabilities.None, false);
         }

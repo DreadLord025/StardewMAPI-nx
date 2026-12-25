@@ -49,10 +49,7 @@ public partial class App : Application
 
         try
         {
-            var cacheRoot = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "StardewMAPI-nx",
-                "runtime");
+            var cacheRoot = UserDataPaths.ResolveRuntimeCacheRoot();
             var lastLine = string.Empty;
             using var payload = EmbeddedRuntime.OpenPayload(assembly);
             var extracted = EmbeddedRuntime.EnsureExtracted(payload, cacheRoot, line => lastLine = line);

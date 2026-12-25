@@ -1,19 +1,26 @@
 # macOS release bundle (`dist/stardewmapi-nx-macos-arm64`, `dist/stardewmapi-nx-macos-x64`)
 
-Status: **implemented 2026-12-25, integrated with the Linux release architecture.** Build script:
-`scripts/build_release_macos.sh`; CLI bootstrap: `src/StardewMAPI.Nx.Cli/EmbeddedRuntime.cs` +
-`RuntimeBootstrap.cs` + `UserDataPaths.cs` + `CliApplication.cs`; provisioning:
-`src/StardewMAPI.Nx.Cli/ToolProvisioner.cs` + `MacOsProvisioning.cs` + `ProvisionCommand.cs`.
+Status: **implemented 2026-12-25, integrated with the Linux release architecture; cross-platform
+GUI updated 2026-12-25.** Build script: `scripts/build_release_macos.sh`; cross-platform GUI:
+`src/StardewMAPI.Nx.Gui.Avalonia` (Avalonia 11, plain `net11.0`) + shared `Gui.Core`; argument
+dispatch: `Gui.Core/CliDispatch.cs` + `Gui.Avalonia/Program.cs`; payload extraction/bootstrap:
+`Gui.Core/EmbeddedRuntime.cs` + `UserDataPaths.cs` (and the CLI's `EmbeddedRuntime.cs` +
+`RuntimeBootstrap.cs` + `UserDataPaths.cs` for direct CLI publishes); provisioning:
+`src/StardewMAPI.Nx.Cli/ToolProvisioner.cs` + `MacOsProvisioning.cs` + `WindowsProvisioning.cs` +
+`ProvisionCommand.cs`, GUI policy in `Gui.Core/Provisioning.cs`.
 
 ## What the single binary contains
 
 `stardewmapi-nx-macos-arm64` and `stardewmapi-nx-macos-x64` are self-contained single-file
-publishes of `src/StardewMAPI.Nx.Cli` (`osx-arm64` / `osx-x64`) with one embedded zip resource,
-`StardewMAPI.Nx.release-payload.zip`, whose entries form the same repo-like runtime tree as the
-Windows bundle (`scripts/build_release.ps1`, see `release-bundle.md`):
+publishes of `src/StardewMAPI.Nx.Gui.Avalonia` (`osx-arm64` / `osx-x64`) with one embedded zip
+resource, `StardewMAPI.Nx.release-payload.zip`, whose entries form the same repo-like runtime tree
+as the Windows bundle (`scripts/build_release.ps1`, see `release-bundle.md`). With no arguments
+the binary opens the Avalonia Builder GUI; with CLI arguments it delegates to the plain CLI
+binary bundled under `bin/`:
 
 | Payload path | Source | Used by |
 | --- | --- | --- |
+| `bin/stardewmapi-nx` | plain self-contained single-file publish of `src/StardewMAPI.Nx.Cli` for the same arch (no embedded payload; arch-specific, each arch has its own payload zip) | GUI CLI dispatch (`Program.RunCliAsync`), CLI `provision`/`doctor`/`build`, capability probe, mods scan (`repo bin exe`) |
 | `scripts/**` | repo `scripts/` (stage scripts, `common.sh`, Python helpers, `aot-trim/`, `docker/`, `nsp/`; no `__pycache__`) | CLI stage wrappers invoke `scripts/stage_*.sh` via bash; stage scripts use the Docker/NSP helpers |
 | `src/StardewMAPI.Nx.{GamePatcher,Patcher,NativeStubs,Baking,ContentReaders,SaveSerialization}/Cli/bin/Release` | solution Release build outputs (full `net11.0` folders) | `BuildOrchestrator.ResolveTools`, stage scripts |
 | `src/StardewMAPI.Nx.ModContent/bin/Release/net8.0` | solution Release build | `stage_bake.sh` (managed PNG decode helper) |
@@ -24,9 +31,8 @@ Windows bundle (`scripts/build_release.ps1`, see `release-bundle.md`):
 | `inputs/**` | `--inputs-dir` / `$INPUTS_DIR` / `<repo>/inputs` / `<repo>/../build-final/inputs` | `stage_link.sh` (`MGRUNTIME_*`, `VULKAN_*`), `stage_aot.sh` |
 | `assets/**` | repo `assets/` when `assets/switch` exists | `stage_prepare.sh` default overlay |
 
-Unlike the Windows payload there is no `bin/stardewmapi-nx.exe`: the macOS CLI entry point is the
-outer binary itself (the GUI does not exist on macOS), and the payload zip is shared by both arches,
-so it carries no arch-specific executable.
+Each arch gets its own payload zip because `bin/stardewmapi-nx` is an arch-specific native apphost
+(like the Windows payload's `bin/stardewmapi-nx.exe`).
 
 ## How to build
 
@@ -47,53 +53,56 @@ The script (bash 3.2 compatible, ASCII, LF):
    `MONOGAME_DLL`). Link inputs are resolved from `--inputs-dir`, `$INPUTS_DIR`, `<repo>/inputs`
    or the relative fallback `<repo>/../build-final/inputs`; a missing directory prints a warning
    and leaves `payload/inputs` empty. No personal absolute path is baked in.
-3. Zips the payload with `python3`/`python` (sorted entries, fixed timestamps, deflate level 9) or
-   PowerShell `ZipFile` on a Windows host without Python.
-4. Publishes the CLI per arch:
-   `dotnet publish src/StardewMAPI.Nx.Cli/StardewMAPI.Nx.Cli.csproj -c Release -r osx-<arch> --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:DebugType=none -p:NoWarn=IL3000 -p:StardewMapiEmbeddedPayload=<zip> -o <stage>`
-   and copies the single `stardewmapi-nx` output to `dist/stardewmapi-nx-macos-<arch>` (`chmod +x`).
-   The conditional `EmbeddedResource` lives in `src/StardewMAPI.Nx.Cli/StardewMAPI.Nx.Cli.csproj`
-   and uses the same logical name as the GUI (`StardewMAPI.Nx.release-payload.zip`).
+3. Per arch, publishes the plain self-contained CLI (same publish settings as before, without a
+   payload) and copies `stardewmapi-nx` to `payload/bin/stardewmapi-nx` (`chmod +x`), then zips
+   the payload with `python3`/`python` (sorted entries, fixed timestamps, deflate level 9) or
+   PowerShell `ZipFile` on a Windows host without Python. `Gui.Core.EmbeddedRuntime` marks
+   `bin/*` and `*.sh` executable on Unix after extraction, so the zip's forced `0644` attributes
+   do not matter.
+4. Publishes the Avalonia GUI per arch:
+   `dotnet publish src/StardewMAPI.Nx.Gui.Avalonia/StardewMAPI.Nx.Gui.Avalonia.csproj -c Release -r osx-<arch> --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:DebugType=none -p:NoWarn=IL3000 -p:StardewMapiEmbeddedPayload=<zip> -o <stage>`
+   and copies `StardewMAPI.Nx.Gui.Avalonia` to `dist/stardewmapi-nx-macos-<arch>` (`chmod +x`).
+   The conditional `EmbeddedResource` lives in
+   `src/StardewMAPI.Nx.Gui.Avalonia/StardewMAPI.Nx.Gui.Avalonia.csproj` and uses the same logical
+   name as the WPF Builder (`StardewMAPI.Nx.release-payload.zip`).
 5. On macOS hosts: ad-hoc signs the output (`codesign --force --sign - <binary>` + `verify`) and
    runs the headless check `<binary> --extract-runtime <temp dir>` (exit 0, marker `.extracted`,
-   `scripts/stage_prepare.sh`, `native/monogame-compat/out/MonoGame.Framework.dll`). On
-   Linux/Windows hosts codesign and the headless run are skipped with a note; the script checks
-   that the binary exists and is not tiny.
+   `scripts/stage_prepare.sh`, `native/monogame-compat/out/MonoGame.Framework.dll`,
+   `bin/stardewmapi-nx`). On Linux/Windows hosts codesign and the headless run are skipped with a
+   note; the script checks that the binary exists and is not tiny.
 6. Prints file, size in bytes and SHA-256 for every artifact.
 
 Cross-publishing works from Windows (Git Bash) and Linux; runtime packs for `osx-arm64`/`osx-x64`
 are restored from NuGet. Because the payload zip uses fixed timestamps and the publishes are
 deterministic, repeated builds from the same tree produce the same bytes.
 
-## Runtime bootstrap in the CLI
+## Runtime bootstrap and argument dispatch in the release binary
 
-The CLI uses the shared `EmbeddedRuntime` / `RuntimeBootstrap` / `UserDataPaths` classes
-(originally from the Linux branch), which mirror `Gui.Core/EmbeddedRuntime.cs` (same zip layout,
-marker and path-traversal rejection) on both Linux and macOS:
+The macOS release binary is now the Avalonia GUI (`Gui.Avalonia/Program.cs`); the full dispatch
+table is in `release-linux.md` ("Runtime bootstrap and argument dispatch in the release binary").
+In short: no arguments -> extract the payload (unless `STARDEWMAPI_NX_ROOT` is set), set
+`STARDEWMAPI_NX_ROOT` and open the Builder window; `--extract-runtime <dir>` -> extract and print
+`<dir>/<hash12>/` (exit `0`/`1`/`2`); `--help`/`-h`/`help` and `version`/`--version`/`-V`
+(alone) -> printed in-process without extraction; any other arguments -> extract the payload
+with the `runtime:` lines on stderr, locate `bin/stardewmapi-nx`, spawn it with inherited stdio,
+`STARDEWMAPI_NX_ROOT=<extracted root>` and `STARDEWMAPI_NX_PROVISION=1` (unless already set),
+forward Ctrl+C (kill process tree) and return its exit code.
 
-- `UserDataPaths.ResolveRuntimeCacheRoot()` / `RuntimeBootstrap.RuntimeCacheRoot`:
-  macOS `~/Library/Application Support/StardewMAPI-nx/runtime`,
-  Windows `%LOCALAPPDATA%\StardewMAPI-nx\runtime`,
-  Linux `${XDG_DATA_HOME:-~/.local/share}/StardewMAPI-nx/runtime` (absolute `XDG_DATA_HOME` only;
-  relative values are ignored per the XDG spec).
-- `EmbeddedRuntime.EnsureExtracted(Stream payload, string cacheRoot, Action<string> log)` hashes
-  the zip (SHA-256), reuses `<cacheRoot>/<hash12>/` when `.extracted` exists, otherwise extracts
-  into `<target>.tmp-<guid>`, writes `.extracted` (with the full hash) and renames to `<hash12>`.
-  Entries with absolute paths, `..` segments or `\` traversal are rejected with
-  `InvalidDataException` and the temp directory is removed. Extracted `.sh` files get `+x` on
-  Unix (zip payloads built on Windows carry no Unix mode bits). An existing target without the
-  marker is replaced.
-- `CliApplication.ExecuteAsync`:
-  - `--extract-runtime <dir>` (handled before argument parsing by
-    `RuntimeBootstrap.TryHandleExtractRuntime`) extracts into `<dir>/<hash12>/`, prints the
-    extracted root on stdout and exits `0` (ok), `2` (missing directory argument or no embedded
-    payload — same codes as the Linux branch), `1` (extraction error). Nothing else runs.
-  - `RuntimeBootstrap.EnsureEmbeddedRuntime`: when the CLI assembly embeds the payload,
-    `STARDEWMAPI_NX_ROOT` is not already set and `RuntimeBootstrap.ShouldBootstrap(args)` is true
-    (not help/version, including `<cmd> --help`), the payload is extracted to the cache root and
-    `STARDEWMAPI_NX_ROOT` is set to the extracted root. Progress lines (`runtime: ...`) go to
-    stderr so `--json` stdout stays parseable. An explicit `STARDEWMAPI_NX_ROOT` always wins and
-    skips extraction. `--help`/`--version` never extract.
+Extraction uses `Gui.Core.EmbeddedRuntime` (same atomic temp dir + `.extracted` marker + rename
+scheme, path-traversal rejection and hash-named cache dir as before). Cache roots
+(`Gui.Core.UserDataPaths`): macOS `~/Library/Application Support/StardewMAPI-nx/runtime/<hash12>`,
+Linux `${XDG_DATA_HOME:-~/.local/share}/StardewMAPI-nx/runtime/<hash12>` (absolute
+`XDG_DATA_HOME` only), Windows `%LOCALAPPDATA%\StardewMAPI-nx\runtime\<hash12>`. On Unix the
+extractor restores execute bits and marks `*.sh` and `bin/*` executable (macOS zip payloads carry
+fixed `0644` attributes, so the bundled CLI and scripts are made executable after extraction).
+An existing target without the marker is replaced. The CLI's `RuntimeBootstrap` /
+`EmbeddedRuntime` / `UserDataPaths` remain for direct CLI publishes and source checkouts.
+
+The `Gui.Avalonia` project is plain `net11.0` with Avalonia 11 NuGet packages (no WPF/windows
+target), part of `StardewMAPI-nx.sln` and built on Linux CI. It reuses `Gui.Core` for settings,
+build arguments, capabilities, preflight, mod scan, stage progress, log classification, process
+running and provisioning policy; its fields/buttons and provisioning flow are described in
+`release-linux.md` ("Avalonia GUI (cross-platform Builder)").
 
 ## Automatic tool provisioning
 
@@ -194,12 +203,21 @@ document `{success, supportDir, toolsDir, steps[], log[]}` on stdout.
 
 ```bash
 chmod +x stardewmapi-nx-macos-arm64
-./stardewmapi-nx-macos-arm64 doctor        # extracts runtime + provisions, then checks
+./stardewmapi-nx-macos-arm64               # opens the Builder GUI (Run preflight / Build provision tools)
+./stardewmapi-nx-macos-arm64 doctor        # CLI: extracts runtime + provisions, then checks
 ./stardewmapi-nx-macos-arm64 provision     # explicit provisioning only
 ./stardewmapi-nx-macos-arm64 build --game-dir ".../Stardew Valley" --mods-dir ".../Mods" \
   --workdir "$HOME/.cache/stardewmapi-nx" --out-dir "$HOME/.cache/stardewmapi-nx/out" \
   --nsp --keys "/path/to/prod.keys"
 ```
+
+In the GUI, **Run preflight** runs the CLI `provision` first (streaming its `provision:` lines),
+then refreshes the preflight rows with the newly provisioned tools applied to the GUI process
+environment; **Build** runs the bundled CLI `build` with `STARDEWMAPI_NX_PROVISION=1` so its
+auto-provision hook downloads/configures missing portable tools (same `~/Library/Application
+Support/StardewMAPI-nx/{runtime,tools,downloads}` layout) before the stages; **Cancel build**
+kills the process tree; **Open output folder**, **Open stage logs** and **Copy output path** use
+the system file manager and clipboard. `STARDEWMAPI_NX_NO_PROVISION=1` disables provisioning.
 
 - The extracted runtime lives in `~/Library/Application Support/StardewMAPI-nx/runtime/<hash12>`;
   old hash directories are not removed automatically when a new binary is used.
@@ -246,8 +264,26 @@ chmod +x stardewmapi-nx-macos-arm64
   python-build-standalone 20261215 aarch64/x86_64 install_only (200, 22,885,300 / 22,417,057
   bytes) with SHA-256 from its `SHA256SUMS`; Docker Desktop `.dmg` arm64/amd64 (200). No large
   archive was downloaded during development.
+- Re-verified after adding the cross-platform Avalonia GUI and Windows provisioning (2026-12-25,
+  Git Bash on Windows host): `bash scripts/build_release_macos.sh` (cross-publish, both arches):
+  exit 0, payload zips 123,052,689 bytes (osx-arm64) and 125,540,514 bytes (osx-x64), binaries
+  built with the Avalonia GUI + embedded payload:
+  `dist/stardewmapi-nx-macos-arm64` 172,641,260 bytes (164.6 MB), SHA-256
+  `3aaec99e092a308eded31a3d24643397074facf502179b3e701bfbfbab2cb38c`;
+  `dist/stardewmapi-nx-macos-x64` 178,726,684 bytes (170.4 MB), SHA-256
+  `59cc9e65dcbd53fc6225f9440ca602c49802a24bd5422e10fc527c4a796d8730`.
+  Codesign and the headless `--extract-runtime` check were skipped with the usual note because
+  this is not a macOS host; the Linux-side headless checks (extraction, version, provision
+  --dry-run through the bundled CLI) passed for the shared dispatch code. The macOS binaries
+  were not executed on macOS, and the GUI window was not opened. Solution build 0
+  warnings/0 errors; all test projects green (Gui.Core 237, Cli 214).
 
 ## Known limits and risks
+
+- **GUI not run on a real macOS host.** The macOS binaries cross-publish cleanly and use the same
+  dispatch/GUI code verified headlessly for Linux in the toolchain container, but neither
+  `--extract-runtime` nor the Avalonia window (display, file pickers, clipboard, codesign) was
+  executed on macOS here.
 
 - **Signing / Gatekeeper.** The binaries are only ad-hoc signed (`codesign --force --sign -`) on
   macOS hosts; with a quarantine attribute (browser download) Gatekeeper blocks them until

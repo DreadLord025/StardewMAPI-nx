@@ -2,12 +2,14 @@
 # build_release_macos.sh - build the single-file macOS release bundles.
 #
 # Outputs (default <repo>/dist):
-#   stardewmapi-nx-macos-arm64   self-contained single-file CLI for osx-arm64
-#   stardewmapi-nx-macos-x64     self-contained single-file CLI for osx-x64
-# Both embed the runtime payload zip as StardewMAPI.Nx.release-payload.zip. On first run of a
-# command (not --help/--version) the CLI extracts it to
-# ~/Library/Application Support/StardewMAPI-nx/runtime/<sha256-12>, sets STARDEWMAPI_NX_ROOT
-# (unless already set) and auto-provisions missing host tools before doctor/build.
+#   stardewmapi-nx-macos-arm64   self-contained single-file Avalonia GUI for osx-arm64
+#   stardewmapi-nx-macos-x64     self-contained single-file Avalonia GUI for osx-x64
+# Both embed the runtime payload zip as StardewMAPI.Nx.release-payload.zip. With no arguments the
+# binary opens the GUI and extracts the payload to
+# ~/Library/Application Support/StardewMAPI-nx/runtime/<sha256-12>. CLI subcommands
+# (doctor/build/provision/...) are delegated to the bundled bin/stardewmapi-nx CLI with
+# STARDEWMAPI_NX_ROOT pointing at the extracted runtime; --extract-runtime/help/version are handled
+# in-process (help/version never extract the payload).
 #
 # Usage:
 #   scripts/build_release_macos.sh [options]
@@ -320,22 +322,41 @@ else
     warn "link inputs not found (pass --inputs-dir DIR, set INPUTS_DIR, or place them under <repo>/inputs); payload/inputs will be empty."
 fi
 
-step "Zip runtime payload"
-create_zip "$PAYLOAD" "$PAYLOAD_ZIP"
-log "Payload zip: $(file_size "$PAYLOAD_ZIP") bytes"
+cli_project="$REPO_ROOT/src/StardewMAPI.Nx.Cli/StardewMAPI.Nx.Cli.csproj"
+gui_project="$REPO_ROOT/src/StardewMAPI.Nx.Gui.Avalonia/StardewMAPI.Nx.Gui.Avalonia.csproj"
 
 for arch in $ARCHES; do
     rid="osx-$arch"
     publish_dir="$STAGE/publish-$rid"
     product="stardewmapi-nx-macos-$arch"
     final="$OUT_DIR/$product"
-    cli_project="$REPO_ROOT/src/StardewMAPI.Nx.Cli/StardewMAPI.Nx.Cli.csproj"
 
-    step "Publish self-contained single-file CLI ($rid) with embedded payload"
+    cli_publish_dir="$STAGE/cli-$rid"
+    step "Publish plain self-contained single-file CLI for payload bin/stardewmapi-nx ($rid)"
     # IL3000: the Patcher library reads Assembly.Location with empty-string fallbacks (single-file
     # safe); the pipeline itself runs the Patcher/Baking tool DLLs through "dotnet" from the payload.
-    log "> $DOTNET_BIN publish $(host_path "$cli_project") -c Release -r $rid --self-contained true -p:PublishSingleFile=true ... -p:StardewMapiEmbeddedPayload=<payload zip>"
+    log "> $DOTNET_BIN publish $(host_path "$cli_project") -c Release -r $rid --self-contained true -p:PublishSingleFile=true ..."
     "$DOTNET_BIN" publish "$(host_path "$cli_project")" -c Release -r "$rid" --self-contained true \
+        -p:PublishSingleFile=true \
+        -p:IncludeNativeLibrariesForSelfExtract=true \
+        -p:EnableCompressionInSingleFile=true \
+        -p:DebugType=none \
+        -p:NoWarn=IL3000 \
+        -o "$(host_path "$cli_publish_dir")"
+    published_cli="$cli_publish_dir/stardewmapi-nx"
+    [ -f "$published_cli" ] || die "CLI publish did not produce $published_cli"
+    mkdir -p "$PAYLOAD/bin"
+    cp "$published_cli" "$PAYLOAD/bin/stardewmapi-nx"
+    chmod +x "$PAYLOAD/bin/stardewmapi-nx"
+
+    step "Zip runtime payload ($rid, includes bin/stardewmapi-nx)"
+    create_zip "$PAYLOAD" "$PAYLOAD_ZIP"
+    log "Payload zip: $(file_size "$PAYLOAD_ZIP") bytes"
+    rm -f "$PAYLOAD/bin/stardewmapi-nx"
+
+    step "Publish self-contained single-file Avalonia GUI ($rid) with embedded payload"
+    log "> $DOTNET_BIN publish $(host_path "$gui_project") -c Release -r $rid --self-contained true -p:PublishSingleFile=true ... -p:StardewMapiEmbeddedPayload=<payload zip>"
+    "$DOTNET_BIN" publish "$(host_path "$gui_project")" -c Release -r "$rid" --self-contained true \
         -p:PublishSingleFile=true \
         -p:IncludeNativeLibrariesForSelfExtract=true \
         -p:EnableCompressionInSingleFile=true \
@@ -343,8 +364,8 @@ for arch in $ARCHES; do
         -p:NoWarn=IL3000 \
         "-p:StardewMapiEmbeddedPayload=$(host_path "$PAYLOAD_ZIP")" \
         -o "$(host_path "$publish_dir")"
-    published="$publish_dir/stardewmapi-nx"
-    [ -f "$published" ] || die "CLI publish did not produce $published"
+    published="$publish_dir/StardewMAPI.Nx.Gui.Avalonia"
+    [ -f "$published" ] || die "Avalonia GUI publish did not produce $published"
     cp "$published" "$final"
     chmod +x "$final"
 
@@ -380,7 +401,7 @@ for arch in $ARCHES; do
                     break
                 fi
             done
-            if [ -n "$extracted" ] && [ -f "$extracted/scripts/stage_prepare.sh" ] && [ -f "$extracted/native/monogame-compat/out/MonoGame.Framework.dll" ]; then
+            if [ -n "$extracted" ] && [ -f "$extracted/scripts/stage_prepare.sh" ] && [ -f "$extracted/native/monogame-compat/out/MonoGame.Framework.dll" ] && [ -f "$extracted/bin/stardewmapi-nx" ]; then
                 verify_ok=1
                 log "Headless extraction OK: $extracted"
             fi

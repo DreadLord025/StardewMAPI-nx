@@ -47,7 +47,7 @@ Assets are prefetched and decompressed in the background while the title screen 
 
 ### GUI and CLI
 
-The same offline pipeline has two front ends: a cross-platform command-line tool (`stardewmapi-nx`) with environment checks, static mod analysis, a read-only build plan and one-command builds; and a Windows desktop builder app with the same options, pre-flight checks and a live, status-coloured log.
+The same offline pipeline has three front ends: a cross-platform command-line tool (`stardewmapi-nx`) with environment checks, static mod analysis, a read-only build plan and one-command builds; a Windows WPF desktop builder app; and a cross-platform Avalonia Builder GUI shipped as the single-file Linux x64 and macOS arm64/x64 release binaries (the same binary also runs the CLI subcommands). Both GUIs share the same options, pre-flight checks, automatic tool provisioning and live, status-coloured log.
 
 ### SD card layout
 
@@ -84,40 +84,58 @@ dotnet run --project src/StardewMAPI.Nx.Cli -- build \
 ```
 
 - `stardewmapi-nx doctor` checks that the host is ready, and `--help` lists every option.
-- Windows GUI: build `src/StardewMAPI.Nx.Gui/StardewMAPI.Nx.Gui.csproj` and run `StardewMAPI.nx.Builder.exe` from the output folder.
+- Cross-platform GUI: download `stardewmapi-nx-linux-x64` or `stardewmapi-nx-macos-arm64`/`-x64` and run it with no arguments to open the Builder window; run the same binary with a subcommand (`doctor`, `build ...`, `provision`) for the CLI.
+- Windows GUI: build `src/StardewMAPI.Nx.Gui/StardewMAPI.Nx.Gui.csproj` (or `src/StardewMAPI.Nx.Gui.Avalonia/StardewMAPI.Nx.Gui.Avalonia.csproj` for the cross-platform GUI on any OS) and run `StardewMAPI.nx.Builder.exe` from the output folder.
 - Deploy: install the `.nsp` with DBI over MTP on a CFW console, or copy `sdcard/` (the NRO and the `/switch/StardewMAPI-nx/` folder) to the SD card and launch the NRO from hbmenu in full-memory/title-takeover mode. Runtime logs are written to `/switch/StardewMAPI-nx/logs/`.
 
 <a id="linux"></a>
 
 ### Linux
 
-Download the single-file Linux release binary `stardewmapi-nx-linux-x64` (no separate .NET or payload files needed), then run:
+Download the single-file Linux release binary `stardewmapi-nx-linux-x64` (no separate .NET or payload files needed), make it executable and run it with no arguments to open the Builder GUI:
 
 ```bash
 chmod +x stardewmapi-nx-linux-x64
+./stardewmapi-nx-linux-x64            # opens the Builder GUI (Avalonia window)
+```
+
+The GUI has the same fields and buttons as the Windows Builder: game folder, mods folder, output and work folders, output type (single-file NSP or SD package), AOT mode (Fast/Optimized), Fast JSON saves, opt-in XNB LZX -> LZ4 transcode (off by default), ContentReaders generation, fresh prepare, Docker mode, NSP metadata (prod.keys, title ID, title name, 256x256 JPEG icon), theme (System/Light/Dark), advanced overrides (link inputs, Docker image, CLI path, repo root), **Run preflight**, **Build**, **Cancel build**, **Open output folder**, **Open stage logs**, **Copy output path**, stage progress chips, the preflight list with OK/WARN/FAIL/SKIP rows and fix hints, and the live log terminal.
+
+The same binary is also the CLI: pass a subcommand and it runs the bundled CLI with the extracted runtime:
+
+```bash
 ./stardewmapi-nx-linux-x64 doctor
+./stardewmapi-nx-linux-x64 provision           # explicit provisioning (alias: setup)
 ./stardewmapi-nx-linux-x64 build \
   --game-dir "/path/to/Stardew Valley" \
   --mods-dir "/path/to/Mods" \
   --workdir "$HOME/.cache/stardewmapi-nx" \
   --out-dir "$HOME/.cache/stardewmapi-nx/out" \
   --nsp --keys "/path/to/prod.keys"
+./stardewmapi-nx-linux-x64 --help
 ```
 
-- The binary carries the whole build pipeline inside itself and extracts it on first use into `~/.local/share/StardewMAPI-nx/` (`$XDG_DATA_HOME/StardewMAPI-nx/` when set); later runs reuse the extracted copy.
-- On the first `doctor`/`build` (and for `./stardewmapi-nx-linux-x64 provision`), missing host tools are detected and installed automatically into `~/.local/share/StardewMAPI-nx/tools/`: portable .NET SDK 11.0.101, Python 3, a rootless container runtime (existing Docker/Podman, or portable Podman when none is installed) and the `stardewmapi-nx-toolchain:20260219-rel3-sdk-net10` image (built with `scripts/docker/build_release_sdk_image.sh`). The log shows what is missing, what is being downloaded/built, where it is installed and its checksum; no sudo is needed and the installed directories can simply be deleted to undo. `--no-provision` or `STARDEWMAPI_NX_NO_PROVISION=1` skips this step; when provisioning cannot finish, `doctor` still prints its check table and `build` stops with the provisioning exit code.
+- The binary carries the whole build pipeline plus a plain CLI binary inside itself and extracts them on first use into `~/.local/share/StardewMAPI-nx/runtime/<hash>/` (`$XDG_DATA_HOME/StardewMAPI-nx/` when set); later runs reuse the extracted copy. `--help`, `version` and the hidden `--extract-runtime <dir>` switch are handled by the binary itself without extracting the payload.
+- **Run preflight** and **Build** in the GUI (as well as `doctor`/`build`/`provision` in the CLI) check the host and automatically download and configure missing tools into `~/.local/share/StardewMAPI-nx/tools/`: portable .NET SDK 11.0.101, Python 3, a rootless container runtime (existing Docker/Podman, or portable Podman when none is installed) and the `stardewmapi-nx-toolchain:20260219-rel3-sdk-net10` image (built with `scripts/docker/build_release_sdk_image.sh`). The log clearly states what is missing (`provision: missing: ...`), that it will be downloaded and configured automatically, where it is installed (portable per-user dir, delete it to undo), the source URL and checksum, and the download/verify/install progress; the preflight list is refreshed with the newly installed tools afterwards. Pressing **Build** runs the same provisioning before the build. `STARDEWMAPI_NX_NO_PROVISION=1` (or `--no-provision` in the CLI) disables it; when CLI provisioning cannot finish, `doctor` still prints its check table and `build` stops with the provisioning exit code.
 - You still supply the user-specific inputs: your own Stardew Valley folder, your mods, `prod.keys` for an NSP build, and a container runtime that can actually run containers for the `aot`/`link`/`nsp` stages (or `--no-docker` with a native toolchain). If the portable rootless runtime cannot start on the machine, the log prints exact manual install instructions instead of waiting for input.
 
 <a id="macos"></a>
 
 ### macOS
 
-The single-file macOS build needs no pre-installed .NET SDK, Python or Docker. Download `stardewmapi-nx-macos-arm64` (Apple Silicon) or `stardewmapi-nx-macos-x64` (Intel), then:
+The single-file macOS build needs no pre-installed .NET SDK, Python or Docker. Download `stardewmapi-nx-macos-arm64` (Apple Silicon) or `stardewmapi-nx-macos-x64` (Intel), then open the Builder GUI by running it with no arguments:
 
 ```bash
 chmod +x stardewmapi-nx-macos-arm64
 xattr -d com.apple.quarantine stardewmapi-nx-macos-arm64   # only if Gatekeeper blocks the ad-hoc signed binary
+./stardewmapi-nx-macos-arm64                               # opens the Builder GUI
+```
+
+The GUI has the same fields and buttons as the Windows Builder and the Linux GUI: folders (game, mods, output, work), output type (single-file NSP or SD package), AOT mode (Fast/Optimized), Fast JSON saves, opt-in XNB LZX -> LZ4 transcode (off by default), ContentReaders generation, fresh prepare, Docker mode, NSP metadata (prod.keys, title ID, title name, 256x256 JPEG icon), theme (System/Light/Dark), advanced overrides, **Run preflight**, **Build**, **Cancel build**, **Open output folder**, **Open stage logs**, **Copy output path**, stage progress chips, preflight rows with OK/WARN/FAIL/SKIP + fix hints, and the live log terminal. The same binary also runs the CLI when given a subcommand:
+
+```bash
 ./stardewmapi-nx-macos-arm64 doctor
+./stardewmapi-nx-macos-arm64 provision
 ./stardewmapi-nx-macos-arm64 build \
   --game-dir "$HOME/Library/Application Support/Steam/steamapps/common/Stardew Valley" \
   --mods-dir "$HOME/Library/Application Support/Steam/steamapps/common/Stardew Valley/Mods" \
@@ -126,8 +144,9 @@ xattr -d com.apple.quarantine stardewmapi-nx-macos-arm64   # only if Gatekeeper 
   --nsp --keys "/path/to/prod.keys"
 ```
 
-- On the first `doctor` or `build` the binary extracts its embedded runtime to `~/Library/Application Support/StardewMAPI-nx/runtime/<hash>/` and downloads missing portable tools into `~/Library/Application Support/StardewMAPI-nx/` (delete that folder to undo): the pinned .NET 11 SDK, Python 3 (only when `python3` is missing), Colima + the Docker CLI via Homebrew when no Docker daemon is reachable, and the `stardewmapi-nx-toolchain:20260219-rel3-sdk-net10` image. The log states what is missing, that it is installed automatically now, and where it is stored.
-- Steps that need admin rights or a GUI (for example no Homebrew: Docker Desktop `.dmg`) print the exact commands/URL and the remaining checks continue. Run `./stardewmapi-nx-macos-arm64 provision` (`setup`) any time to provision explicitly; `STARDEWMAPI_NX_NO_PROVISION=1` disables it.
+- On the first GUI launch or CLI command the binary extracts its embedded runtime (build pipeline + bundled CLI) to `~/Library/Application Support/StardewMAPI-nx/runtime/<hash>/`; `--help`, `version` and `--extract-runtime <dir>` are handled without extracting.
+- **Run preflight** and **Build** in the GUI (and `doctor`/`build`/`provision` in the CLI) download and configure missing portable tools into `~/Library/Application Support/StardewMAPI-nx/tools/` or `~/Library/Application Support/StardewMAPI-nx/downloads/` (delete that folder to undo): the pinned .NET 11 SDK, Python 3 (only when `python3` is missing), Colima + the Docker CLI via Homebrew when no Docker daemon is reachable, and the `stardewmapi-nx-toolchain:20260219-rel3-sdk-net10` image. The log clearly states what is missing, that it will be downloaded and configured automatically, where it is installed and its checksum; the preflight list is refreshed afterwards. Pressing **Build** runs the same provisioning before the build.
+- Steps that need admin rights or a GUI (for example no Homebrew: Docker Desktop `.dmg`) print the exact commands/URL and the remaining checks continue. Run `./stardewmapi-nx-macos-arm64 provision` (`setup`) any time to provision explicitly; `STARDEWMAPI_NX_NO_PROVISION=1` disables automatic provisioning.
 - You only supply your own game folder, mods and `prod.keys` for NSP output. Build the bundles from a checkout with `bash scripts/build_release_macos.sh`; details in [`docs/research/release-macos.md`](docs/research/release-macos.md).
 
 <a id="roadmap"></a>

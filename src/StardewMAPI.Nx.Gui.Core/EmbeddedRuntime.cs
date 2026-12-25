@@ -153,6 +153,33 @@ public static class EmbeddedRuntime
             }
 
             entry.ExtractToFile(destination, overwrite: false);
+
+            // Restore Unix execute bits (zip payloads built on Windows carry no mode bits, so
+            // shell scripts and the bundled CLI under bin/ are made executable explicitly).
+            if (!OperatingSystem.IsWindows())
+            {
+                var unixMode = (UnixFileMode)((entry.ExternalAttributes >> 16) & 0xFFFF);
+                const UnixFileMode ExecuteBits = UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute;
+                var permissions = (UnixFileMode)((int)unixMode & 0x1FF);
+                var needsExecute = name.EndsWith(".sh", StringComparison.OrdinalIgnoreCase)
+                    || name.StartsWith("bin/", StringComparison.OrdinalIgnoreCase);
+                if ((permissions & ExecuteBits) == 0 && needsExecute)
+                {
+                    permissions = permissions == UnixFileMode.None ? (UnixFileMode)0x1ED : permissions | ExecuteBits;
+                }
+
+                if ((permissions & ExecuteBits) != 0)
+                {
+                    try
+                    {
+                        File.SetUnixFileMode(destination, permissions);
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or PlatformNotSupportedException)
+                    {
+                        // Permissions are best-effort; stage scripts are invoked through bash.
+                    }
+                }
+            }
         }
     }
 

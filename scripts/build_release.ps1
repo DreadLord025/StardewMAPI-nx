@@ -294,27 +294,26 @@ try {
     Write-Host ("Payload zip: {0:N1} MB" -f ($zipInfo.Length / 1MB))
 
     Write-Step "Publish Builder GUI with embedded payload (win-x64)"
-    if (Test-Path -LiteralPath $OutDir) {
-        Remove-Item -LiteralPath $OutDir -Recurse -Force
-    }
     $null = New-Item -ItemType Directory -Force -Path $OutDir
     $guiProject = Join-Path $repoRoot 'src\StardewMAPI.Nx.Gui\StardewMAPI.Nx.Gui.csproj'
+    $guiPublish = Join-Path $stage 'gui'
     # WPF on .NET 11 cannot load the mixed-mode DirectWriteForwarder.dll from an in-memory
     # single-file bundle (BadImageFormatException at startup), so the GUI uses the extract-all
     # single-file mode (NETSDK1244 is the expected, harmless SDK warning for that switch).
+    # Publish into the temp stage and copy only the exe into OutDir, so other release artifacts
+    # already present in dist/ (Linux/macOS bundles) are left untouched.
     Invoke-Dotnet @(
         'publish', $guiProject, '-c', 'Release', '-r', 'win-x64', '--self-contained', 'true',
         '-p:PublishSingleFile=true', '-p:IncludeAllContentForSelfExtract=true',
         '-p:EnableCompressionInSingleFile=true', '-p:DebugType=none', '-p:NoWarn=NETSDK1244',
-        ("-p:StardewMapiEmbeddedPayload=" + $payloadZip), '-o', $OutDir
+        ("-p:StardewMapiEmbeddedPayload=" + $payloadZip), '-o', $guiPublish
     )
-    $finalExe = Join-Path $OutDir 'StardewMAPI.nx.Builder.exe'
-    if (-not (Test-Path -LiteralPath $finalExe -PathType Leaf)) {
-        throw "GUI publish did not produce $finalExe"
+    $publishedExe = Join-Path $guiPublish 'StardewMAPI.nx.Builder.exe'
+    if (-not (Test-Path -LiteralPath $publishedExe -PathType Leaf)) {
+        throw "GUI publish did not produce $publishedExe"
     }
-    Get-ChildItem -LiteralPath $OutDir -File |
-        Where-Object { $_.Name -ne 'StardewMAPI.nx.Builder.exe' -and $_.Name -ne 'StardewMAPI.nx.Builder.pdb' } |
-        Remove-Item -Force
+    $finalExe = Join-Path $OutDir 'StardewMAPI.nx.Builder.exe'
+    Copy-Item -LiteralPath $publishedExe -Destination $finalExe -Force
 
     Write-Step "Verify embedded payload extraction headlessly"
     $extractArgs = @('--extract-runtime', ('"' + $verifyDir + '"'))
