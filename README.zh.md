@@ -8,7 +8,7 @@
 
 [![Status](https://img.shields.io/badge/status-early%20preview-F59E0B?style=for-the-badge)](#roadmap)
 [![License](https://img.shields.io/badge/license-MIT-22C55E?style=for-the-badge)](LICENSE)
-[![Host](https://img.shields.io/badge/host-Windows%20%7C%20Linux-3B82F6?style=for-the-badge)](#quick-start)
+[![Host](https://img.shields.io/badge/host-Windows%20%7C%20Linux%20%7C%20macOS-3B82F6?style=for-the-badge)](#quick-start)
 [![Target](https://img.shields.io/badge/target-Switch%20homebrew-E11D48?style=for-the-badge)](#how-it-works)
 
 </div>
@@ -69,7 +69,7 @@ Switch 自制程序没有 JIT 和解释器，因此游戏和模组必须提前�
 
 ## 快速开始
 
-**要求：** Windows 或 Linux 主机（Linux 工具链需要 Docker）、.NET SDK、带子模块的 Git、自有的桌面版 Stardew Valley 1.6.x、你的模组，以及仅在构建 NSP 时才需要的、来自你自己主机的 `prod.keys`。
+**要求：** Windows、Linux 或 macOS 主机（Linux 工具链需要 Docker）、.NET SDK、带子模块的 Git、自有的桌面版 Stardew Valley 1.6.x、你的模组，以及仅在构建 NSP 时才需要的、来自你自己主机的 `prod.keys`。Linux 和 macOS 单文件版本会自动安装所需工具（见 [Linux](#linux) 和 [macOS](#macos)）。
 
 ```bash
 # One-time: build the toolchain image, then build a modded NSP
@@ -86,6 +86,49 @@ dotnet run --project src/StardewMAPI.Nx.Cli -- build \
 - `stardewmapi-nx doctor` 检查主机是否就绪，`--help` 列出所有选项。
 - Windows GUI：构建 `src/StardewMAPI.Nx.Gui/StardewMAPI.Nx.Gui.csproj`，然后从输出目录运行 `StardewMAPI.nx.Builder.exe`。
 - 部署：在已破解（CFW）主机上通过 DBI（MTP）安装 `.nsp`，或把 `sdcard/`（NRO 与 `/switch/StardewMAPI-nx/` 文件夹）复制到 SD 卡，在 hbmenu 中以 full-memory/title-takeover 模式启动 NRO。运行日志写入 `/switch/StardewMAPI-nx/logs/`。
+
+<a id="linux"></a>
+
+### Linux
+
+下载单文件 Linux 发布版可执行文件 `stardewmapi-nx-linux-x64`（不需要单独的 .NET 或负载文件），然后运行：
+
+```bash
+chmod +x stardewmapi-nx-linux-x64
+./stardewmapi-nx-linux-x64 doctor
+./stardewmapi-nx-linux-x64 build \
+  --game-dir "/path/to/Stardew Valley" \
+  --mods-dir "/path/to/Mods" \
+  --workdir "$HOME/.cache/stardewmapi-nx" \
+  --out-dir "$HOME/.cache/stardewmapi-nx/out" \
+  --nsp --keys "/path/to/prod.keys"
+```
+
+- 该二进制文件内置完整构建流水线，首次使用时解压到 `~/.local/share/StardewMAPI-nx/`（若设置了 `$XDG_DATA_HOME` 则为 `$XDG_DATA_HOME/StardewMAPI-nx/`）；之后的运行会复用已解压的副本。
+- 首次运行 `doctor`/`build`（以及执行 `./stardewmapi-nx-linux-x64 provision`）时，缺失的主机工具会被检测并自动安装到 `~/.local/share/StardewMAPI-nx/tools/`：便携版 .NET SDK 11.0.101、Python 3、rootless 容器运行时（已有的 Docker/Podman，或在两者都缺失时安装便携版 Podman）以及 `stardewmapi-nx-toolchain:20260219-rel3-sdk-net10` 镜像（通过 `scripts/docker/build_release_sdk_image.sh` 构建）。日志会说明缺少什么、正在下载/构建什么、安装位置及其校验和；无需 sudo，删除对应目录即可撤销。`--no-provision` 或 `STARDEWMAPI_NX_NO_PROVISION=1` 可跳过此步骤；若准备未能完成，`doctor` 仍会输出检查表，`build` 则以准备的退出码停止。
+- 以下内容仍需你自行提供：自己的 Stardew Valley 游戏目录、模组、用于构建 NSP 的 `prod.keys`，以及能在 `aot`/`link`/`nsp` 阶段实际运行容器的容器运行时（或使用 `--no-docker` 搭配原生工具链）。如果便携式 rootless 运行时无法在本机启动，日志会给出明确的手动安装说明，而不会等待交互输入。
+
+<a id="macos"></a>
+
+### macOS
+
+macOS 单文件版本无需预先安装 .NET SDK、Python 或 Docker。下载 `stardewmapi-nx-macos-arm64`（Apple Silicon）或 `stardewmapi-nx-macos-x64`（Intel），然后运行：
+
+```bash
+chmod +x stardewmapi-nx-macos-arm64
+xattr -d com.apple.quarantine stardewmapi-nx-macos-arm64   # 仅当 Gatekeeper 拦截 ad-hoc 签名的二进制时
+./stardewmapi-nx-macos-arm64 doctor
+./stardewmapi-nx-macos-arm64 build \
+  --game-dir "$HOME/Library/Application Support/Steam/steamapps/common/Stardew Valley" \
+  --mods-dir "$HOME/Library/Application Support/Steam/steamapps/common/Stardew Valley/Mods" \
+  --workdir "$HOME/.cache/stardewmapi-nx" \
+  --out-dir "$HOME/.cache/stardewmapi-nx/out" \
+  --nsp --keys "/path/to/prod.keys"
+```
+
+- 首次运行 `doctor` 或 `build` 时，二进制会把内嵌运行时解压到 `~/Library/Application Support/StardewMAPI-nx/runtime/<hash>/`，并把缺失的便携工具下载到 `~/Library/Application Support/StardewMAPI-nx/`（删除该目录即可撤销）：固定版本的 .NET 11 SDK、Python 3（仅当缺少 `python3` 时）、在 Docker 守护进程不可用且存在 Homebrew 时安装的 Colima + Docker CLI，以及 `stardewmapi-nx-toolchain:20260219-rel3-sdk-net10` 镜像。日志会说明缺少什么、现在会自动安装以及存放在哪里。
+- 需要管理员权限或图形界面的步骤（例如没有 Homebrew：Docker Desktop `.dmg`）会打印确切的命令/URL，并继续执行其余检查。可随时运行 `./stardewmapi-nx-macos-arm64 provision`（`setup`）手动执行；`STARDEWMAPI_NX_NO_PROVISION=1` 可禁用自动安装。
+- 你只需提供自己的游戏目录、模组以及用于 NSP 的 `prod.keys`。从仓库构建发布包：`bash scripts/build_release_macos.sh`；详情见 [`docs/research/release-macos.md`](docs/research/release-macos.md)。
 
 <a id="roadmap"></a>
 

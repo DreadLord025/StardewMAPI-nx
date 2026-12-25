@@ -30,6 +30,9 @@ internal sealed record CommandOptions
 
     public bool DryRun { get; init; }
 
+    /// <summary>Skip the automatic Linux tool provisioning that normally runs before doctor/build.</summary>
+    public bool NoProvision { get; init; }
+
     public string? MonogameDll { get; init; }
 
     public string? ContentReadersDll { get; init; }
@@ -170,7 +173,22 @@ internal static class ArgumentParser
             ["out-dir"] = "output",
             ["o"] = "output",
         },
-        OutputFlags);
+        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["json"] = "json",
+            ["no-color"] = "no-color",
+            ["verbose"] = "verbose",
+            ["no-provision"] = "no-provision",
+        });
+
+    private static readonly OptionSet ProvisionOptions = new(
+        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase),
+        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["no-color"] = "no-color",
+            ["verbose"] = "verbose",
+            ["dry-run"] = "dry-run",
+        });
 
     private static readonly OptionSet GameInspectOptions = new(
         new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
@@ -313,6 +331,7 @@ internal static class ArgumentParser
             ["no-content-root"] = "no-content-root",
             ["docker"] = "docker",
             ["no-docker"] = "no-docker",
+            ["no-provision"] = "no-provision",
         },
         new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
@@ -392,6 +411,7 @@ internal static class ArgumentParser
             }),
             "version" => ParseSimple(rest, VersionOptions, "version"),
             "doctor" => ParseDoctor(rest),
+            "provision" or "setup" => ParseSimple(rest, ProvisionOptions, "provision"),
             "inspect" => ParseGameInspect(rest),
             "game" => ParseGame(rest),
             "mods" => ParseMods(rest),
@@ -790,6 +810,7 @@ internal static class ArgumentParser
             Json = raw.Flags.Contains("json"),
             NoColor = raw.Flags.Contains("no-color"),
             Verbose = raw.Flags.Contains("verbose"),
+            DryRun = raw.Flags.Contains("dry-run"),
         };
 
     private static Result<CommandOptions> BuildContextOptions(
@@ -966,6 +987,7 @@ internal static class ArgumentParser
             AllowMissingOverlay = raw.Flags.Contains("allow-missing-overlay"),
             EmulatorPath = emulator,
             DryRun = raw.Flags.Contains("dry-run"),
+            NoProvision = raw.Flags.Contains("no-provision"),
             MonogameDll = monogameDll,
             ContentReadersDll = contentReaders,
             NoContentReaders = raw.Flags.Contains("no-content-readers"),

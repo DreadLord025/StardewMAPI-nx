@@ -12,6 +12,16 @@ internal static class CliApplication
         TextWriter? stderr = null,
         CancellationToken ct = default)
     {
+        var output = stdout ?? Console.Out;
+        var error = stderr ?? Console.Error;
+        var assembly = typeof(CliApplication).Assembly;
+
+        // Hidden headless switch: extract the embedded release payload to <dir> and exit.
+        if (RuntimeBootstrap.TryHandleExtractRuntime(args, assembly, output, error, out var extractExitCode))
+        {
+            return extractExitCode;
+        }
+
         var parseResult = ArgumentParser.Parse(args);
         if (!parseResult.IsSuccess)
         {
@@ -24,9 +34,18 @@ internal static class CliApplication
 
         var options = parseResult.GetValueOrThrow();
         var ui = new ConsoleUi(options.NoColor, stdout, stderr);
+
+        // Single-file release exe: extract the embedded repo-like runtime payload (once, cached in
+        // the per-user data dir) and use it as STARDEWMAPI_NX_ROOT. Help/version never need it.
+        if (RuntimeBootstrap.ShouldBootstrap(args) && !RuntimeBootstrap.EnsureEmbeddedRuntime(assembly, error, out var runtimeError))
+        {
+            ui.Error(runtimeError);
+            return 1;
+        }
+
         try
         {
-            return await DispatchAsync(options, ui, ct).ConfigureAwait(false);
+            return await DispatchAsync(options, ui, error, ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -62,7 +81,7 @@ internal static class CliApplication
         }
     }
 
-    private static async Task<int> DispatchAsync(CommandOptions options, ConsoleUi ui, CancellationToken ct)
+    private static async Task<int> DispatchAsync(CommandOptions options, ConsoleUi ui, TextWriter diagnostics, CancellationToken ct)
     {
         switch (options.Command)
         {
@@ -72,7 +91,15 @@ internal static class CliApplication
             case "version":
                 return VersionCommand.Execute(options, ui);
             case "doctor":
+            {
+                await ProvisionBeforeAsync(options, diagnostics, needContainer: true, ct).ConfigureAwait(false);
                 return await DoctorCommand.ExecuteAsync(options, ui, ct).ConfigureAwait(false);
+            }
+            case "provision":
+            {
+                var outcome = await ProvisionCommand.ExecuteAsync(options, diagnostics, ct).ConfigureAwait(false);
+                return outcome.ExitCode;
+            }
             case "game.inspect":
                 return await GameCommands.ExecuteInspectAsync(options, ui, ct).ConfigureAwait(false);
             case "mods.inspect":
@@ -88,7 +115,22 @@ internal static class CliApplication
             case "plan":
                 return await PlanCommands.ExecutePlanAsync(options, ui, ct).ConfigureAwait(false);
             case "build":
+            {
+                if (!options.DryRun)
+                {
+                    var needContainer = !string.Equals(options.DockerMode, "never", StringComparison.OrdinalIgnoreCase);
+                    var outcome = await ProvisionBeforeAsync(options, diagnostics, needContainer, ct).ConfigureAwait(false);
+                    if (!outcome.Succeeded)
+                    {
+                        ui.Error(outcome.ExitCode == 3
+                            ? "Required host tools are missing and could not be provisioned automatically; fix the items above and re-run."
+                            : "Automatic tool provisioning failed; fix the problem above and re-run.");
+                        return outcome.ExitCode;
+                    }
+                }
+
                 return await PlanCommands.ExecuteBuildAsync(options, ui, ct).ConfigureAwait(false);
+            }
             case "nsp":
                 return await NspCommand.ExecuteAsync(options, ui, ct).ConfigureAwait(false);
             default:
@@ -96,5 +138,16 @@ internal static class CliApplication
                 ui.Line(HelpText.General);
                 return 2;
         }
+    }
+
+    private static async Task<ProvisionOutcome> ProvisionBeforeAsync(CommandOptions options, TextWriter diagnostics, bool needContainer, CancellationToken ct)
+    {
+        if (options.NoProvision ||
+            !ToolProvisioner.ShouldAutoProvision(options.Command, options.DryRun, typeof(CliApplication).Assembly))
+        {
+            return new ProvisionOutcome(0);
+        }
+
+        return await ProvisionCommand.ExecuteAsync(options, diagnostics, ct, needContainer).ConfigureAwait(false);
     }
 }

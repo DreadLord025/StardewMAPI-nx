@@ -23,8 +23,6 @@ internal static class DoctorCommand
 {
     public const string EmulatorEnvironmentVariable = "NEXIUM_PATH";
 
-    public const string DefaultEmulatorPath = @"C:\Users\DreadLord\Downloads\nexium-windows-x86_64\nexium.exe";
-
     private static readonly string[] CanonicalStageScripts =
     [
         "stage_prepare.sh",
@@ -219,9 +217,23 @@ internal static class DoctorCommand
             : Make("dotnet-runtime", ".NET runtime", "fail", details, "StardewMAPI-nx targets net11.0; install the .NET 11 runtime.");
     }
 
+    private static string ResolveDotNetCommand()
+    {
+        foreach (var variable in new[] { ToolProvisioner.DotNetEnvironmentVariable, "DOTNET" })
+        {
+            var value = Environment.GetEnvironmentVariable(variable);
+            if (!string.IsNullOrWhiteSpace(value))
+            {
+                return value.Trim();
+            }
+        }
+
+        return "dotnet";
+    }
+
     private static async Task<DoctorCheck> CheckDotNetSdkAsync(CancellationToken ct)
     {
-        var result = await ProcessRunner.RunAsync("dotnet", ["--version"], TimeSpan.FromSeconds(6), ct).ConfigureAwait(false);
+        var result = await ProcessRunner.RunAsync(ResolveDotNetCommand(), ["--version"], TimeSpan.FromSeconds(6), ct).ConfigureAwait(false);
         if (!result.Started)
         {
             return Make("dotnet-sdk", ".NET SDK", "fail", result.Error ?? "dotnet CLI not found.", "Install the .NET 11 SDK (global.json pins 11.0.101).");
@@ -364,8 +376,18 @@ internal static class DoctorCommand
         var hasEnvironment = !string.IsNullOrWhiteSpace(environmentValue);
         var rawPath = configured
             ? options.EmulatorPath!.Trim()
-            : hasEnvironment ? environmentValue!.Trim() : DefaultEmulatorPath;
-        var source = configured ? "--emulator" : hasEnvironment ? EmulatorEnvironmentVariable : "default path";
+            : hasEnvironment ? environmentValue!.Trim() : ResolveDefaultEmulatorPath();
+        var source = configured ? "--emulator" : hasEnvironment ? EmulatorEnvironmentVariable : "discovered";
+        if (rawPath is null)
+        {
+            return Make(
+                "nexium",
+                "NeXium emulator",
+                "warn",
+                "Not configured (optional; used for runtime smoke tests).",
+                "Pass --emulator <path> or set NEXIUM_PATH to the NeXium executable (optional; used for runtime smoke tests).");
+        }
+
         var resolved = RepoLocator.TryGetFullPath(rawPath);
         if (resolved is not null && File.Exists(resolved))
         {
@@ -389,6 +411,45 @@ internal static class DoctorCommand
             "warn",
             $"{rawPath} not found [{source}].",
             "Pass --emulator <path> or set NEXIUM_PATH to the NeXium executable (optional; used for runtime smoke tests).");
+    }
+
+    /// <summary>
+    /// Portable default NeXium lookup (no machine-specific paths): <c>&lt;repo&gt;/tools/nexium</c>,
+    /// <c>&lt;per-user data dir&gt;/tools/nexium</c>, then <c>nexium</c> on PATH.
+    /// </summary>
+    internal static string? ResolveDefaultEmulatorPath()
+    {
+        var fileName = OperatingSystem.IsWindows() ? "nexium.exe" : "nexium";
+        var repositoryRoot = RepoLocator.FindRepositoryRoot();
+        if (repositoryRoot is not null)
+        {
+            foreach (var candidate in new[]
+                     {
+                         Path.Combine(repositoryRoot, "tools", "nexium", fileName),
+                         Path.Combine(repositoryRoot, "external", "nexium", fileName),
+                     })
+            {
+                if (File.Exists(candidate))
+                {
+                    return candidate;
+                }
+            }
+        }
+
+        try
+        {
+            var userTool = Path.Combine(UserDataPaths.ResolveToolsRoot(), "nexium", fileName);
+            if (File.Exists(userTool))
+            {
+                return userTool;
+            }
+        }
+        catch (Exception ex) when (ex is ArgumentException or IOException or NotSupportedException)
+        {
+            // Fall through to PATH discovery.
+        }
+
+        return ToolProvisioner.FindExecutableOnPath("nexium");
     }
 
     /// <summary>Reports whether the canonical <c>scripts/stage_*.sh</c> pipeline scripts exist in the repository.</summary>
