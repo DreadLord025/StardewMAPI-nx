@@ -75,7 +75,12 @@ void __libnx_initheap(void)
 	// are evicted when idle) plus a split that favours Mono: 42/58 gives newlib
 	// ~1317 MB (was 1224 MB at new-game start before the farm-location maps grew
 	// it) and Mono ~1819 MB (+251 MB over the 50/50 limit).
-	size_t newlib_size = (size * 42) / 100;
+	// bp33 (42/58 + lazy XACT WaveBank): title ready at newlib 745 MB, new-game
+	// start newlib 760 MB / managed 1247 MB; farm location creation grew newlib to
+	// 1277 MB and then vmaCreateImage(2496x2496) failed with VK_ERROR_OUT_OF_DEVICE_MEMORY
+	// against the 1320 MB newlib cap while the 1816 MB Mono heap had not failed.
+	// Split 47/53: ~1474 MB newlib (+154 MB for farm textures) / ~1662 MB Mono.
+	size_t newlib_size = (size * 47) / 100;
 	mono_heap_start = (((intptr_t)addr + newlib_size) + (0x400000 - 1)) & ~(0x400000 - 1);
 	mono_heap_end   = (intptr_t)addr + size;
 
