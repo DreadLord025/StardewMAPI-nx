@@ -220,6 +220,16 @@ internal static class BuildOrchestrator
         var bakeUsed = modsPresent && !options.NoBake;
         var dockerImage = string.IsNullOrWhiteSpace(options.DockerImage) ? DefaultDockerImage : options.DockerImage.Trim();
         var inputsDir = CommandSupport.ResolveOptionalPath(options.InputsDir);
+        if (inputsDir is null && repoRoot is not null)
+        {
+            // Release bundle: link inputs ship inside the payload at <repoRoot>/inputs.
+            var bundledInputs = Path.Combine(repoRoot, "inputs");
+            if (Directory.Exists(bundledInputs))
+            {
+                inputsDir = bundledInputs;
+            }
+        }
+
         var bashPath = ResolveBash();
         var monogameDll = ResolveMonogameDll(options, repoRoot);
         var contentReaders = new ContentReadersPlan("skipped", null, null, [], null);

@@ -253,13 +253,13 @@ public static class PreflightChecker
     private static (PreflightCheck Check, string? CliPath, CliCapabilities Capabilities, bool Available) CheckCli(
         string? repoRoot, PreflightRequest request, ISystemProbe probe)
     {
-        const string title = "StardewMAPI-nx CLI (stardewmapi-nx.dll)";
+        const string title = "StardewMAPI-nx CLI (stardewmapi-nx.dll / stardewmapi-nx.exe)";
         var location = CliLocator.FindCliDll(probe, repoRoot, request.CliDll);
         if (location.Path is null)
         {
             var missingDetail = location.ConfiguredMissing
                 ? $"Configured CLI DLL was not found: {location.Source}"
-                : "stardewmapi-nx.dll was not found under src\\StardewMAPI.Nx.Cli\\bin\\{Release,Debug}\\net11.0\\ (or a configured path).";
+                : "stardewmapi-nx.dll was not found under src\\StardewMAPI.Nx.Cli\\bin\\{Release,Debug}\\net11.0\\ and no bundled bin\\stardewmapi-nx.exe exists (or a configured path).";
             return (new PreflightCheck("cli", title, CheckStatus.Fail, missingDetail,
                 $"Build the CLI: {CliLocator.BuildCliHint}"), null, CliCapabilities.None, false);
         }
@@ -268,7 +268,7 @@ public static class PreflightChecker
         if (probeError is not null)
         {
             return (new PreflightCheck("cli", title, CheckStatus.Warn,
-                $"CLI found at {location.Path} ({location.Source}), but 'dotnet stardewmapi-nx.dll build --help' failed: {probeError}",
+                $"CLI found at {location.Path} ({location.Source}), but running it with 'build --help' failed: {probeError}",
                 $"Rebuild the CLI: {CliLocator.BuildCliHint}"), location.Path, capabilities, true);
         }
 

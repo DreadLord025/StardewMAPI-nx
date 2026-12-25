@@ -122,7 +122,11 @@ public static class ModScanner
             return manifestResult;
         }
 
-        var run = probe.Run("dotnet", [cliDll, "mods", "validate", "--mods", manifestResult.ModsDir, "--json", "-"], timeoutMs);
+        var invocation = CliLocator.ResolveInvocation(cliDll);
+        var run = probe.Run(
+            invocation.FileName,
+            invocation.WithArguments(["mods", "validate", "--mods", manifestResult.ModsDir, "--json", "-"]),
+            timeoutMs);
         if (!run.Started || string.IsNullOrWhiteSpace(run.StandardOutput))
         {
             return manifestResult;

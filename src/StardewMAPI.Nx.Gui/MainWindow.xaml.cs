@@ -96,6 +96,11 @@ public partial class MainWindow : Window
             LoadControlsFromSettings(_settings);
             _stageParser = new StageProgressParser(nspMode: OutputKindBox.SelectedIndex == 0);
             RebuildStageRows(_stageParser);
+            if (App.StartupNotice.Length > 0)
+            {
+                AppendLog(App.StartupNotice);
+            }
+
             if (loadError is not null)
             {
                 // Startup keeps the log empty; report the settings problem in the status bar instead.
@@ -700,8 +705,8 @@ public partial class MainWindow : Window
 
         if (cliDll is null)
         {
-            AppendLog("error: StardewMAPI-nx CLI DLL (stardewmapi-nx.dll) was not found.");
-            AppendLog("  Fix: " + CliLocator.BuildCliHint + " (or set the CLI DLL path under Advanced).");
+            AppendLog("error: StardewMAPI-nx CLI (stardewmapi-nx.dll or stardewmapi-nx.exe) was not found.");
+            AppendLog("  Fix: " + CliLocator.BuildCliHint + " (or set the CLI DLL/EXE path under Advanced).");
             SetStatus("Build not started: CLI DLL not found.");
             return;
         }
@@ -737,7 +742,9 @@ public partial class MainWindow : Window
             AppendLog("warning: " + warning);
         }
 
-        var fullArgs = new List<string> { cliDll };
+        var invocation = CliLocator.ResolveInvocation(cliDll);
+        var fullArgs = new List<string>();
+        fullArgs.AddRange(invocation.PrefixArguments);
         fullArgs.AddRange(built.Arguments);
         var environment = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var (key, value) in built.Environment)
@@ -762,7 +769,7 @@ public partial class MainWindow : Window
         using var cts = new CancellationTokenSource();
         _buildCts = cts;
         SetRunningState(true);
-        AppendLog("> dotnet " + BuildArguments.FormatForDisplay(fullArgs));
+        AppendLog("> " + invocation.FileName + " " + BuildArguments.FormatForDisplay(fullArgs));
         foreach (var (key, value) in environment)
         {
             AppendLog($"  env {key}={value}");
@@ -773,7 +780,7 @@ public partial class MainWindow : Window
         try
         {
             var result = await _runner.RunAsync(
-                "dotnet",
+                invocation.FileName,
                 fullArgs,
                 repoRoot,
                 environment,
@@ -807,7 +814,7 @@ public partial class MainWindow : Window
             if (!result.Started)
             {
                 var message = result.Error ?? "process did not start";
-                AppendLog("error: failed to start dotnet: " + message);
+                AppendLog($"error: failed to start {invocation.FileName}: " + message);
                 SetRunningState(false);
                 SetStatus("Build failed to start: " + message);
                 return;
@@ -1048,7 +1055,7 @@ public partial class MainWindow : Window
         BrowseFile(IconPathBox, "Select a 256x256 JPEG icon", "JPEG image|*.jpg;*.jpeg|All files|*.*");
 
     private void BrowseCli_Click(object sender, RoutedEventArgs e) =>
-        BrowseFile(CliDllBox, "Select stardewmapi-nx.dll", "CLI DLL|stardewmapi-nx.dll|DLL files|*.dll|All files|*.*");
+        BrowseFile(CliDllBox, "Select stardewmapi-nx.dll or stardewmapi-nx.exe", "CLI|stardewmapi-nx.dll;stardewmapi-nx.exe|DLL files|*.dll|Executable files|*.exe|All files|*.*");
 
     private void BrowseFile(TextBox box, string title, string filter)
     {
