@@ -18,10 +18,12 @@ jobs:
       - name: Setup .NET 11
         uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: "11.0.x"
+          global-json-file: global.json
 
       - name: Restore
-        run: dotnet restore StardewMAPI-nx.sln
+        run: |
+          dotnet --info
+          dotnet restore StardewMAPI-nx.sln
 
       - name: Build
         run: dotnet build StardewMAPI-nx.sln --configuration Release --no-restore
