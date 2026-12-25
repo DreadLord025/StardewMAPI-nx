@@ -106,6 +106,7 @@ public sealed class BuildOrchestrationTests
         Assert.Equal(h.PatcherDll, ArgAfter(patch.Arguments, "--patcher-dll"));
         Assert.Equal(h.NativeStubsDll, ArgAfter(patch.Arguments, "--nativestubs-dll"));
         Assert.Equal(h.MonogameDll, ArgAfter(patch.Arguments, "--monogame-dll"));
+        Assert.Contains("--switch-osk", patch.Arguments);
         Assert.DoesNotContain("--content-readers", patch.Arguments);
 
         var bake = h.Scripts.Find("bake")!;

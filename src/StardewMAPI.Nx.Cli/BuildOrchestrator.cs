@@ -464,6 +464,11 @@ internal static class BuildOrchestrator
             patchArgs.AddRange(["--json-saves", "--save-serialization", saveSerializationPath]);
         }
 
+        // Switch builds always route text entry through the libnx system keyboard:
+        // without the opt-in switch-osk pass Game1.showTextEntry keeps showing the
+        // desktop-style in-game TextEntryMenu instead of the Switch OSK.
+        patchArgs.Add("--switch-osk");
+
         if (monogameDll is null)
         {
             warnings.Add(
