@@ -111,8 +111,7 @@ internal static partial class ToolProvisioner
 
     /// <summary>
     /// Probes the host, plans and executes provisioning. macOS delegates to the macOS planner
-    /// (ToolProvisioner.MacOs.cs); Windows is a no-op (the Windows GUI release keeps its own
-    /// preflight), so existing cross-platform tests are unchanged.
+    /// (MacOsProvisioning.cs), Windows to the Windows planner/executor (WindowsProvisioning.cs).
     /// </summary>
     public static async Task<ProvisionOutcome> RunAsync(
         string? repositoryRoot,
@@ -128,9 +127,14 @@ internal static partial class ToolProvisioner
             return await RunMacOsAsync(repositoryRoot, dryRun, needContainer, log, ct).ConfigureAwait(false);
         }
 
+        if (OperatingSystem.IsWindows())
+        {
+            return await RunWindowsAsync(repositoryRoot, dryRun, needContainer, log, ct, downloader).ConfigureAwait(false);
+        }
+
         if (!OperatingSystem.IsLinux())
         {
-            log.WriteLine($"{Prefix}automatic tool provisioning is implemented for Linux and macOS only; nothing to do on this host.");
+            log.WriteLine($"{Prefix}automatic tool provisioning is implemented for Linux, macOS and Windows only; nothing to do on this host.");
             return new ProvisionOutcome(0);
         }
 
@@ -407,7 +411,7 @@ internal static partial class ToolProvisioner
             try
             {
                 log.WriteLine($"{Prefix}extracting {step.Title} to {installDir} ...");
-                SafeTarExtractor.ExtractTarGz(archivePath, extractRoot);
+                ExtractProvisionArchive(archive, archivePath, extractRoot);
                 var stagedRoot = archive.StripRoot is null ? extractRoot : Path.Combine(extractRoot, archive.StripRoot);
                 var stagedExecutable = Path.Combine(stagedRoot, archive.ExecutableRelativePath.Replace('/', Path.DirectorySeparatorChar));
                 if (!File.Exists(stagedExecutable))

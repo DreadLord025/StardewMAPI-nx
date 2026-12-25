@@ -7,6 +7,13 @@ internal enum ProvisionToolKind
     Podman,
 }
 
+/// <summary>Archive container format of a pinned portable tool download.</summary>
+internal enum ProvisionArchiveFormat
+{
+    TarGz,
+    Zip,
+}
+
 /// <summary>A pinned portable tool archive (URL + checksum + install layout).</summary>
 internal sealed record ProvisionToolArchive(
     string ToolId,
@@ -18,7 +25,8 @@ internal sealed record ProvisionToolArchive(
     string Checksum,
     string InstallDirectoryName,
     string? StripRoot,
-    string ExecutableRelativePath);
+    string ExecutableRelativePath,
+    ProvisionArchiveFormat Format = ProvisionArchiveFormat.TarGz);
 
 /// <summary>
 /// Pinned portable distributions used by automatic provisioning. All of them extract into
@@ -42,6 +50,12 @@ internal static class ProvisionCatalog
     public const string DockerDesktopDownloadArm64 = "https://desktop.docker.com/mac/main/arm64/Docker.dmg";
 
     public const string DockerDesktopDownloadX64 = "https://desktop.docker.com/mac/main/amd64/Docker.dmg";
+
+    /// <summary>Official Docker Desktop installer for Windows x64 (silent install needs administrator approval).</summary>
+    public const string DockerDesktopWindowsInstaller = "https://desktop.docker.com/win/main/amd64/Docker%20Desktop%20Installer.exe";
+
+    /// <summary>File name of the downloaded Docker Desktop installer on Windows.</summary>
+    public const string DockerDesktopWindowsInstallerFileName = "Docker Desktop Installer.exe";
 
     /// <summary>macOS portable .NET SDK URL (pinned <see cref="DotNetSdkVersion"/>).</summary>
     public static string DotnetSdkUrl(string arch) =>
@@ -96,6 +110,7 @@ internal static class ProvisionCatalog
             "linux-arm64" => "cb8d2352cd729ecfdbf77df0f4fcd35304913bf4a6ad446c07a83b88190a51ec95a643372deca51e5d5ae24a7e539f347daefb7f8b3a20daf7c84d7d6847de7e",
             "osx-arm64" => "17157f56307df0688f6c9fc0d1ef7904288b7c61b61a05c7cd046056aa22ba6421ab4b2f8dd9ad5baba7a4292e80f4a92e0f028c6c57b62d6853d285b5fdfbd1",
             "osx-x64" => "0cc2ad04e1f67b17f280c9cb5b7bb37baf310f92246ee4f1937804973f2c2b880a4198a5777331c83cd565223023d9f82c440bfd94db599cec9d7506f61263e8",
+            "win-x64" => "990af75124d50732a6a9455cef83ed6bdccb47e46a0aec558cddebcc7767efb7e2d84e1464dbf14f9343d00fbbee24ab43d3a82be0752e0736103a6be73d788f",
             _ => null,
         };
         if (sha512 is null)
@@ -104,17 +119,19 @@ internal static class ProvisionCatalog
         }
 
         var version = DotNetSdkVersion;
+        var isWindows = platform.StartsWith("win-", StringComparison.OrdinalIgnoreCase);
         return new ProvisionToolArchive(
             "dotnet",
             $".NET SDK {version}",
             version,
             platform,
-            $"https://builds.dotnet.microsoft.com/dotnet/Sdk/{version}/dotnet-sdk-{version}-{platform}.tar.gz",
+            $"https://builds.dotnet.microsoft.com/dotnet/Sdk/{version}/dotnet-sdk-{version}-{platform}.{(isWindows ? "zip" : "tar.gz")}",
             "sha512",
             sha512,
             $"dotnet/{version}",
             StripRoot: null,
-            ExecutableRelativePath: "dotnet");
+            ExecutableRelativePath: isWindows ? "dotnet.exe" : "dotnet",
+            Format: isWindows ? ProvisionArchiveFormat.Zip : ProvisionArchiveFormat.TarGz);
     }
 
     private static ProvisionToolArchive? FindPython(string platform)
@@ -125,6 +142,7 @@ internal static class ProvisionCatalog
             "linux-arm64" => ("aarch64-unknown-linux-gnu", "71bdb4f0109369e12e46517eaf12b0b665164afa7742845e7bca9344ae66e7ae"),
             "osx-x64" => ("x86_64-apple-darwin", "b97d29d167d50b9e266b853edfcf8a2ff7923fb063cdf72c7e8f62e4ea9fc2f6"),
             "osx-arm64" => ("aarch64-apple-darwin", "8f49cf65aeaf5f9e412ba809c8fd298bdd062e51995dcbe68fc566d70495ead4"),
+            "win-x64" => ("x86_64-pc-windows-msvc", "b5bd28026facbca690b9bd546d98e638a1fa9351298de0896f0d31073c4e7a81"),
             _ => (null, null),
         };
         if (triple is null || sha256 is null)
@@ -134,6 +152,7 @@ internal static class ProvisionCatalog
 
         var version = PythonVersion;
         var tag = PythonReleaseTag;
+        var isWindows = platform.StartsWith("win-", StringComparison.OrdinalIgnoreCase);
         return new ProvisionToolArchive(
             "python",
             $"Python {version}",
@@ -144,7 +163,7 @@ internal static class ProvisionCatalog
             sha256,
             $"python/{version}",
             StripRoot: "python",
-            ExecutableRelativePath: "bin/python3");
+            ExecutableRelativePath: isWindows ? "python.exe" : "bin/python3");
     }
 
     private static ProvisionToolArchive? FindPodman(string platform)
@@ -183,6 +202,9 @@ internal sealed record ProvisionProbe
 
     public required string ToolsRoot { get; init; }
 
+    /// <summary>Where installers are downloaded on Windows (<c>&lt;data root&gt;/downloads</c>); defaults to <see cref="ToolsRoot"/>.</summary>
+    public string? DownloadsRoot { get; init; }
+
     public bool BashAvailable { get; init; } = true;
 
     public string? DotNetExecutable { get; init; }
@@ -216,6 +238,7 @@ internal enum ProvisionStepKind
     Present,
     Download,
     BuildImage,
+    InstallDockerDesktop,
     Manual,
 }
 
@@ -246,7 +269,7 @@ internal sealed record ProvisionPlan
 
     public IReadOnlyList<string> LogLines => [.. Steps.SelectMany(static step => step.LogLines)];
 
-    public bool HasWork => Steps.Any(static step => step.Kind is ProvisionStepKind.Download or ProvisionStepKind.BuildImage);
+    public bool HasWork => Steps.Any(static step => step.Kind is ProvisionStepKind.Download or ProvisionStepKind.BuildImage or ProvisionStepKind.InstallDockerDesktop);
 
     public bool RequiresManualAction => Steps.Any(static step => step.Kind == ProvisionStepKind.Manual);
 }
@@ -279,11 +302,30 @@ internal static class ProvisionPlanner
     private static ProvisionStep Manual(string toolId, string title, params string[] logLines) =>
         new() { ToolId = toolId, Title = title, Kind = ProvisionStepKind.Manual, LogLines = logLines };
 
+    private static bool IsWindowsPlatform(ProvisionProbe probe) =>
+        probe.Platform.StartsWith("win", StringComparison.OrdinalIgnoreCase);
+
+    private static string ElevationHint(ProvisionProbe probe) =>
+        IsWindowsPlatform(probe) ? "no administrator rights needed" : "no sudo needed";
+
+    private static string DownloadsDirectory(ProvisionProbe probe) =>
+        string.IsNullOrWhiteSpace(probe.DownloadsRoot) ? probe.ToolsRoot : probe.DownloadsRoot;
+
     private static void AddBash(List<ProvisionStep> steps, ProvisionProbe probe)
     {
         if (probe.BashAvailable)
         {
             steps.Add(Present("bash", "bash", $"{LogPrefix}ok: bash found"));
+            return;
+        }
+
+        if (IsWindowsPlatform(probe))
+        {
+            steps.Add(Manual(
+                "bash",
+                "bash",
+                $"{LogPrefix}missing: bash (host stages are bash scripts under scripts/stage_*.sh)",
+                $"{LogPrefix}cannot install bash automatically; install Git for Windows (Git Bash), make sure 'bash' is on PATH (for example C:\\Program Files\\Git\\bin), and re-run"));
             return;
         }
 
@@ -332,7 +374,7 @@ internal static class ProvisionPlanner
             LogLines =
             [
                 $"{LogPrefix}missing: {title} ({missingDetail}); host stages run the tool DLLs with dotnet",
-                $"{LogPrefix}{title} will now be downloaded and configured automatically (no sudo needed)",
+                $"{LogPrefix}{title} will now be downloaded and configured automatically ({ElevationHint(probe)})",
                 $"{LogPrefix}install dir: {installDir} (portable per-user dir; delete it to undo)",
                 $"{LogPrefix}source: {archive.Url} ({archive.ChecksumAlgorithm} {archive.Checksum})",
             ],
@@ -369,11 +411,56 @@ internal static class ProvisionPlanner
             LogLines =
             [
                 $"{LogPrefix}missing: Python 3 (python3 not found on PATH; host stage scripts run scripts/*.py helpers)",
-                $"{LogPrefix}{archive.Title} will now be downloaded and configured automatically (no sudo needed)",
+                $"{LogPrefix}{archive.Title} will now be downloaded and configured automatically ({ElevationHint(probe)})",
                 $"{LogPrefix}install dir: {installDir} (portable per-user dir; delete it to undo)",
                 $"{LogPrefix}source: {archive.Url} ({archive.ChecksumAlgorithm} {archive.Checksum})",
             ],
         });
+    }
+
+    private static void AddWindowsDocker(List<ProvisionStep> steps, ProvisionProbe probe, string toolchainImage)
+    {
+        var imageTitle = $"Toolchain image {toolchainImage}";
+        var downloadsDir = DownloadsDirectory(probe);
+        var installerPath = Path.Combine(downloadsDir, ProvisionCatalog.DockerDesktopWindowsInstallerFileName);
+        steps.Add(new ProvisionStep
+        {
+            ToolId = "container-engine",
+            Title = "Docker Desktop",
+            Kind = ProvisionStepKind.InstallDockerDesktop,
+            InstallDir = downloadsDir,
+            EngineKind = "docker",
+            LogLines =
+            [
+                $"{LogPrefix}missing: Docker Desktop (docker not found on PATH; the aot/link/nsp stages run in {toolchainImage})",
+                $"{LogPrefix}Docker Desktop will now be downloaded and installed automatically (official installer; silent install needs administrator approval)",
+                $"{LogPrefix}installer: {installerPath} (download dir; delete it to undo)",
+                $"{LogPrefix}source: {ProvisionCatalog.DockerDesktopWindowsInstaller} (upstream does not publish a checksum; sha256 is computed and logged after download)",
+            ],
+            FallbackLogLines =
+            [
+                $"{LogPrefix}manual action required: install Docker Desktop from {installerPath} (run as administrator, accept the license, keep the Linux containers / WSL 2 backend)",
+                $"{LogPrefix}start Docker Desktop and wait until it reports 'Docker Desktop is running', then re-run 'stardewmapi-nx provision' (or press Run preflight / Build in the GUI)",
+                $"{LogPrefix}or run the host stages without a container: '--no-docker'",
+            ],
+        });
+
+        if (!probe.ImagePresent)
+        {
+            steps.Add(new ProvisionStep
+            {
+                ToolId = "toolchain-image",
+                Title = imageTitle,
+                Kind = ProvisionStepKind.BuildImage,
+                EngineKind = "docker",
+                LogLines =
+                [
+                    $"{LogPrefix}missing: {imageTitle} (docker image inspect failed)",
+                    $"{LogPrefix}after Docker Desktop is running, {imageTitle} will be built automatically with scripts/docker/build_release_sdk_image.sh using docker",
+                    $"{LogPrefix}location: the Docker Desktop image store (not inside {probe.ToolsRoot}); remove with 'docker rmi {toolchainImage}' to undo",
+                ],
+            });
+        }
     }
 
     private static void AddContainer(List<ProvisionStep> steps, ProvisionProbe probe, string toolchainImage)
@@ -411,13 +498,22 @@ internal static class ProvisionPlanner
         if (!string.IsNullOrWhiteSpace(probe.EngineKind))
         {
             var problem = string.IsNullOrWhiteSpace(probe.EngineProblem) ? string.Empty : $": {probe.EngineProblem}";
+            var fix = IsWindowsPlatform(probe)
+                ? $"{LogPrefix}fix: start Docker Desktop from the Start menu and wait until it reports 'Docker Desktop is running', then re-run"
+                : $"{LogPrefix}fix: start the {probe.EngineKind} daemon (for Docker Desktop open the app; on Linux try 'sudo systemctl enable --now docker'), make sure your user may use it (add yourself to the 'docker' group) or install rootless Podman, then re-run";
             steps.Add(Manual(
                 "container-engine",
                 $"Container engine ({probe.EngineKind})",
                 $"{LogPrefix}missing: working container engine ({probe.EngineKind} CLI found at {probe.EngineExecutable}, but the daemon is not reachable{problem})",
                 $"{LogPrefix}cannot configure the container engine daemon automatically; the aot/link/nsp stages run in {toolchainImage}",
-                $"{LogPrefix}fix: start the {probe.EngineKind} daemon (for Docker Desktop open the app; on Linux try 'sudo systemctl enable --now docker'), make sure your user may use it (add yourself to the 'docker' group) or install rootless Podman, then re-run",
+                fix,
                 $"{LogPrefix}or run the host stages without a container: '--no-docker'"));
+            return;
+        }
+
+        if (IsWindowsPlatform(probe))
+        {
+            AddWindowsDocker(steps, probe, toolchainImage);
             return;
         }
 

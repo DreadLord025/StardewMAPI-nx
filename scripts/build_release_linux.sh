@@ -3,12 +3,16 @@
 #
 # 1. Builds StardewMAPI-nx.sln in Release.
 # 2. Assembles a repo-like runtime payload (scripts, tool DLLs, native launcher sources,
-#    MonoGame compat DLL, no-JIT SMAPI outputs, link inputs) and zips it.
-# 3. Publishes src/StardewMAPI.Nx.Cli as a self-contained single-file executable with the payload
-#    zip embedded as StardewMAPI.Nx.release-payload.zip (one binary per RID).
-# 4. Verifies the embedded payload headlessly via "<binary> --extract-runtime <dir>" and a
-#    "version" run with an isolated XDG_DATA_HOME (native on Linux; through Docker with the
-#    toolchain image when the script runs under Git Bash on a non-Linux host).
+#    MonoGame compat DLL, no-JIT SMAPI outputs, link inputs) and, per RID, publishes the plain
+#    self-contained CLI into payload/bin/stardewmapi-nx and zips the payload.
+# 3. Publishes src/StardewMAPI.Nx.Gui.Avalonia (cross-platform Avalonia GUI) as a self-contained
+#    single-file executable with the payload zip embedded as StardewMAPI.Nx.release-payload.zip.
+#    With no arguments the binary opens the GUI; CLI subcommands (doctor/build/provision/...) are
+#    delegated to the bundled bin/stardewmapi-nx CLI; --extract-runtime/help/version are handled
+#    in-process (help/version never extract the payload).
+# 4. Verifies the embedded payload headlessly via "<binary> --extract-runtime <dir>", a "version"
+#    run and "provision --dry-run" with an isolated XDG_DATA_HOME (native on Linux; through Docker
+#    with the toolchain image when the script runs under Git Bash on a non-Linux host).
 # 5. Prints path, size and SHA-256 of every binary.
 #
 # Options:
@@ -267,19 +271,21 @@ if [[ -d "$payload/inputs/mgruntime" ]]; then
 fi
 
 # ---------------------------------------------------------------------------
-log "Zip runtime payload"
-payload_zip="$stage/stardewmapi-nx-payload.zip"
-if command -v zip >/dev/null 2>&1; then
-    (cd "$payload" && zip -r -q -y "$payload_zip" .)
-elif command -v python3 >/dev/null 2>&1; then
-    zip_root_arg="$payload"
-    zip_out_arg="$payload_zip"
-    if command -v cygpath >/dev/null 2>&1; then
-        # Git Bash on Windows: pass drive-letter paths so MSYS/native Python agree on /tmp paths.
-        zip_root_arg="$(cygpath -m "$payload")"
-        zip_out_arg="$(cygpath -m "$payload_zip")"
-    fi
-    python3 - "$zip_root_arg" "$zip_out_arg" <<'PY'
+# Creates <payload_zip> from $payload. Called per RID after that RID's plain CLI has been placed
+# in payload/bin/stardewmapi-nx (each payload zip carries the arch-specific CLI binary).
+create_payload_zip() {
+    local payload_zip="$1"
+    if command -v zip >/dev/null 2>&1; then
+        (cd "$payload" && zip -r -q -y "$payload_zip" .)
+    elif command -v python3 >/dev/null 2>&1; then
+        local zip_root_arg="$payload"
+        local zip_out_arg="$payload_zip"
+        if command -v cygpath >/dev/null 2>&1; then
+            # Git Bash on Windows: pass drive-letter paths so MSYS/native Python agree on /tmp paths.
+            zip_root_arg="$(cygpath -m "$payload")"
+            zip_out_arg="$(cygpath -m "$payload_zip")"
+        fi
+        python3 - "$zip_root_arg" "$zip_out_arg" <<'PY'
 import os
 import stat
 import sys
@@ -301,34 +307,53 @@ with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as archive
                 with open(full, "rb") as handle:
                     archive.writestr(info, handle.read(), compresslevel=6)
 PY
-else
-    die "Neither 'zip' nor 'python3' is available to create the payload archive."
-fi
-payload_bytes="$(wc -c < "$payload_zip" | tr -d ' ')"
-log "Payload zip: $((payload_bytes / 1024 / 1024)) MB ($payload_bytes bytes)"
+    else
+        die "Neither 'zip' nor 'python3' is available to create the payload archive."
+    fi
+}
 
 # ---------------------------------------------------------------------------
 cli_project="$REPO_ROOT/src/StardewMAPI.Nx.Cli/StardewMAPI.Nx.Cli.csproj"
-if command -v cygpath >/dev/null 2>&1; then
-    payload_zip_arg="$(cygpath -m "$payload_zip")"
-else
-    payload_zip_arg="$payload_zip"
-fi
+gui_project="$REPO_ROOT/src/StardewMAPI.Nx.Gui.Avalonia/StardewMAPI.Nx.Gui.Avalonia.csproj"
 
 mkdir -p "$out_dir"
 built_binaries=()
 
 for rid in $RIDS; do
-    log "Publish self-contained CLI with embedded payload ($rid)"
-    publish_dir="$stage/publish-$rid"
+    log "Publish plain self-contained CLI for payload bin/stardewmapi-nx ($rid)"
+    cli_publish_dir="$stage/cli-$rid"
     # IL3000: the Patcher library reads Assembly.Location with empty-string fallbacks (single-file
     # safe); the pipeline itself runs the Patcher/Baking tool DLLs through "dotnet" from the payload.
     run_dotnet publish "$cli_project" -c Release -r "$rid" --self-contained true \
         -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true \
         -p:EnableCompressionInSingleFile=true -p:DebugType=none -p:NoWarn=IL3000 \
+        -o "$cli_publish_dir"
+    cli_built="$cli_publish_dir/stardewmapi-nx"
+    [[ -f "$cli_built" ]] || die "CLI publish did not produce $cli_built"
+    mkdir -p "$payload/bin"
+    cp -f "$cli_built" "$payload/bin/stardewmapi-nx"
+    chmod +x "$payload/bin/stardewmapi-nx" 2>/dev/null || true
+
+    log "Zip runtime payload ($rid, includes bin/stardewmapi-nx)"
+    payload_zip="$stage/stardewmapi-nx-payload-$rid.zip"
+    create_payload_zip "$payload_zip"
+    payload_bytes="$(wc -c < "$payload_zip" | tr -d ' ')"
+    log "Payload zip: $((payload_bytes / 1024 / 1024)) MB ($payload_bytes bytes)"
+    rm -f "$payload/bin/stardewmapi-nx"
+
+    log "Publish self-contained Avalonia GUI with embedded payload ($rid)"
+    publish_dir="$stage/publish-$rid"
+    if command -v cygpath >/dev/null 2>&1; then
+        payload_zip_arg="$(cygpath -m "$payload_zip")"
+    else
+        payload_zip_arg="$payload_zip"
+    fi
+    run_dotnet publish "$gui_project" -c Release -r "$rid" --self-contained true \
+        -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true \
+        -p:EnableCompressionInSingleFile=true -p:DebugType=none -p:NoWarn=IL3000 \
         "-p:StardewMapiEmbeddedPayload=$payload_zip_arg" -o "$publish_dir"
-    built="$publish_dir/stardewmapi-nx"
-    [[ -f "$built" ]] || die "CLI publish did not produce $built"
+    built="$publish_dir/StardewMAPI.Nx.Gui.Avalonia"
+    [[ -f "$built" ]] || die "Avalonia GUI publish did not produce $built"
     target="$out_dir/stardewmapi-nx-$rid"
     cp -f "$built" "$target"
     chmod +x "$target" 2>/dev/null || true
@@ -339,6 +364,7 @@ done
 check_extracted() {
     local root="$1" rid="$2"
     [[ -f "$root/.extracted" ]] || die "extracted payload for $rid has no .extracted marker: $root"
+    [[ -f "$root/bin/stardewmapi-nx" ]] || die "extracted payload for $rid has no bundled CLI at bin/stardewmapi-nx"
     [[ -f "$root/scripts/stage_patch.sh" ]] || die "extracted payload for $rid has no scripts/stage_patch.sh"
     [[ -f "$root/scripts/docker/build_release_sdk_image.sh" ]] || die "extracted payload for $rid has no scripts/docker/build_release_sdk_image.sh"
     [[ -f "$root/src/StardewMAPI.Nx.Patcher/Cli/bin/Release/net11.0/StardewMAPI.Nx.Patcher.Cli.dll" ]] || die "extracted payload for $rid has no Patcher CLI DLL"

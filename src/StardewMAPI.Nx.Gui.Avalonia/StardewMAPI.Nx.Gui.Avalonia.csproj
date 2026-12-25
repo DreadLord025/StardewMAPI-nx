@@ -1,0 +1,40 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <RootNamespace>StardewMAPI.Nx.Gui.Avalonia</RootNamespace>
+    <AssemblyName>StardewMAPI.Nx.Gui.Avalonia</AssemblyName>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <IsPackable>false</IsPackable>
+    <Version>0.1.0</Version>
+    <Product>StardewMAPI-nx Builder</Product>
+    <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Avalonia" Version="11.3.24" />
+    <PackageReference Include="Avalonia.Desktop" Version="11.3.24" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="11.3.24" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\StardewMAPI.Nx.Gui.Core\StardewMAPI.Nx.Gui.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <AvaloniaResource Include="Assets\chicken.png" />
+    <AvaloniaResource Include="Assets\chicken.ico" />
+  </ItemGroup>
+
+  <!-- Release bundle: scripts/build_release_linux.sh / build_release_macos.sh zip the runtime
+       payload and pass it here (same logical name as the WPF Builder and CLI releases). -->
+  <ItemGroup Condition="'$(StardewMapiEmbeddedPayload)' != ''">
+    <EmbeddedResource Include="$(StardewMapiEmbeddedPayload)" LogicalName="StardewMAPI.Nx.release-payload.zip" />
+  </ItemGroup>
+
+</Project>

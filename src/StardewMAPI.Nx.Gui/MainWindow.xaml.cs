@@ -479,6 +479,22 @@ public partial class MainWindow : Window
                     statusOwned = true;
                 }
 
+                if (logDetails)
+                {
+                    // Manual "Run preflight": provision missing host tools first (streams the CLI
+                    // provision log into the build log), then run the read-only checks.
+                    await RunProvisionBeforePreflightAsync(updateStatus);
+                    if (version != _preflightVersion)
+                    {
+                        continue;
+                    }
+
+                    if (updateStatus)
+                    {
+                        SetStatus("Running preflight checks (read-only)...");
+                    }
+                }
+
                 var environmentRoot = Environment.GetEnvironmentVariable(RepoLocator.RootEnvironmentVariable);
                 PreflightReport report;
                 try
@@ -521,6 +537,94 @@ public partial class MainWindow : Window
         }
     }
 
+    /// <summary>
+    /// Runs the CLI <c>provision --no-color</c> command for a manual preflight and streams its
+    /// output lines into the build log (missing tools are downloaded and configured automatically;
+    /// installed tools are exposed to this process so the following preflight checks see them).
+    /// Skipped when <c>STARDEWMAPI_NX_NO_PROVISION=1</c> or when no CLI is available.
+    /// </summary>
+    private async Task RunProvisionBeforePreflightAsync(bool showStatus)
+    {
+        var (repoRoot, cliPath) = await Task.Run(() =>
+        {
+            var probe = new SystemProbe();
+            var root = RepoLocator.FindRepoRoot(probe, _settings.RepoRoot, Environment.GetEnvironmentVariable(RepoLocator.RootEnvironmentVariable));
+            var location = CliLocator.FindCliDll(probe, root, _settings.CliDll);
+            return (root, location.Path);
+        });
+
+        var plan = ProvisioningPolicy.PlanManualPreflight(cliPath, cliPath is not null);
+        if (!plan.ShouldRun)
+        {
+            if (ProvisioningPolicy.IsDisabled())
+            {
+                AppendLog("provision: skipped (STARDEWMAPI_NX_NO_PROVISION=1).");
+            }
+            else if (cliPath is null)
+            {
+                AppendLog("provision: skipped (StardewMAPI-nx CLI not found; build it with: " + CliLocator.BuildCliHint + ").");
+            }
+
+            return;
+        }
+
+        var invocation = CliLocator.ResolveInvocation(cliPath!);
+        var args = invocation.WithArguments(plan.Arguments);
+        var environment = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (repoRoot is not null)
+        {
+            environment[RepoLocator.RootEnvironmentVariable] = repoRoot;
+        }
+
+        if (showStatus)
+        {
+            SetStatus("Provisioning host tools (missing tools are downloaded and configured automatically)...");
+        }
+
+        AppendLog("> " + invocation.FileName + " " + BuildArguments.FormatForDisplay(args));
+        AppendLog("provision: checking host tools; missing tools are downloaded and configured automatically (set STARDEWMAPI_NX_NO_PROVISION=1 to skip).");
+        try
+        {
+            var result = await _runner.RunAsync(
+                invocation.FileName,
+                args,
+                repoRoot,
+                environment,
+                line => Dispatcher.BeginInvoke(new Action(() => AppendLog(line.Text))),
+                CancellationToken.None);
+
+            if (result.Cancelled)
+            {
+                AppendLog("provision: cancelled.");
+                return;
+            }
+
+            if (!result.Started)
+            {
+                AppendLog("error: provision failed to start: " + (result.Error ?? "process did not start"));
+                return;
+            }
+
+            ProvisionedTools.ApplyToProcess(UserDataPaths.ResolveToolsRoot());
+            if (result.ExitCode == 0)
+            {
+                AppendLog("provision: finished (all required tools ready).");
+            }
+            else if (result.ExitCode == 3)
+            {
+                AppendLog("provision: finished with manual action required (exit code 3) — see the items above; preflight below reflects the current tools.");
+            }
+            else
+            {
+                AppendLog($"provision: finished with exit code {result.ExitCode} — see the provision log above; preflight below reflects the current tools.");
+            }
+        }
+        catch (Exception ex)
+        {
+            AppendLog("error: provision failed: " + ex.Message);
+        }
+    }
+
     private void ApplyPreflightReport(PreflightReport report, PreflightRequest request, bool logDetails, bool updateStatus, bool persist)
     {
         _capabilities = report.Capabilities;
@@ -551,6 +655,11 @@ public partial class MainWindow : Window
                 var status = check.Status == CheckStatus.Fail ? "FAIL" : "WARN";
                 AppendLog($"  {status}: {check.Title} — {check.Detail}" + (string.IsNullOrWhiteSpace(check.Fix) ? string.Empty : $" | Fix: {check.Fix}"));
             }
+        }
+
+        if (!logDetails && !persist && report.HasFailures)
+        {
+            AppendLog($"preflight: {report.FailureCount} blocker(s) found — see the Preflight panel. Missing host tools (.NET SDK, Python, Docker/container engine, toolchain image) are downloaded and configured automatically when you press Run preflight or Build (set STARDEWMAPI_NX_NO_PROVISION=1 to disable).");
         }
 
         _lastPreflightStatus = report.HasFailures
@@ -757,6 +866,10 @@ public partial class MainWindow : Window
             environment[RepoLocator.RootEnvironmentVariable] = repoRoot;
         }
 
+        // Let the CLI build auto-provision missing host tools even when the CLI binary itself
+        // carries no embedded payload (release bundle: the payload lives in this GUI exe).
+        ProvisioningPolicy.ApplyAutoProvisionEnvironment(environment, "1");
+
         _stageParser = new StageProgressParser(nspMode: request.OutputKind == OutputKind.Nsp);
         RebuildStageRows(_stageParser);
         _lastOutputDir = string.Empty;
@@ -773,6 +886,11 @@ public partial class MainWindow : Window
         foreach (var (key, value) in environment)
         {
             AppendLog($"  env {key}={value}");
+        }
+
+        if (!ProvisioningPolicy.IsDisabled())
+        {
+            AppendLog("note: before building, missing host tools (.NET SDK, Python, container engine, toolchain image) are downloaded and configured automatically; their log lines appear below (set STARDEWMAPI_NX_NO_PROVISION=1 to disable).");
         }
 
         SetStatus("Building...");

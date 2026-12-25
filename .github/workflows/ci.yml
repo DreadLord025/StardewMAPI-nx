@@ -31,6 +31,15 @@ jobs:
       - name: Test
         run: dotnet test StardewMAPI-nx.sln --configuration Release --no-build --verbosity normal
 
+      # The cross-platform GUI (Avalonia, plain net11.0, no WPF) is part of the solution, so it is
+      # restored/built above on Linux; also smoke-test its headless CLI dispatch paths.
+      - name: Cross-platform GUI (Avalonia) build & headless dispatch
+        run: |
+          dotnet build src/StardewMAPI.Nx.Gui.Avalonia/StardewMAPI.Nx.Gui.Avalonia.csproj --configuration Release --no-restore
+          gui="src/StardewMAPI.Nx.Gui.Avalonia/bin/Release/net11.0/StardewMAPI.Nx.Gui.Avalonia.dll"
+          test "$(dotnet "$gui" --version)" = "stardewmapi-nx 1.00"
+          dotnet "$gui" --help > /dev/null
+
       - name: Shell script syntax
         run: |
           shopt -s nullglob

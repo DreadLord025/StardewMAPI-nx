@@ -13,7 +13,7 @@ runtime tree:
 
 | Payload path | Source | Used by |
 | --- | --- | --- |
-| `bin/stardewmapi-nx.exe` | self-contained single-file publish of `src/StardewMAPI.Nx.Cli` | GUI build launch, capability probe, mods scan (`CliLocator` finds it when no CLI DLL exists and runs it directly instead of `dotnet <dll>`) |
+| `bin/stardewmapi-nx.exe` | self-contained single-file publish of `src/StardewMAPI.Nx.Cli` (includes Windows automatic provisioning, `provision`/`setup`) | GUI "Run preflight" provisioning, build launch, capability probe, mods scan (`CliLocator` finds it when no CLI DLL exists and runs it directly instead of `dotnet <dll>`) |
 | `scripts/**` | repo `scripts/` (stage scripts, `common.sh`, Python helpers, `aot-trim/`, `docker/`, `nsp/` incl. icon + `npdm.json`; no `__pycache__`) | CLI stage wrappers invoke `scripts/stage_*.sh` via bash; `stage_nsp.sh`/`stage_package.sh` read `scripts/nsp/*` and `scripts/aot-trim/*` |
 | `src/StardewMAPI.Nx.GamePatcher/Cli/bin/Release`, `.../Patcher/Cli/bin/Release`, `.../NativeStubs/Cli/bin/Release`, `.../Baking/Cli/bin/Release`, `.../ContentReaders/Cli/bin/Release`, `.../SaveSerialization/Cli/bin/Release` | solution Release build outputs (full `net11.0` folders) | `BuildOrchestrator.ResolveTools`, stage scripts, GUI preflight (`CheckBuildTools`) |
 | `src/StardewMAPI.Nx.ModContent/bin/Release/net8.0` | solution Release build | `stage_bake.sh` (managed PNG decode helper) |
@@ -57,9 +57,12 @@ Measured on 2026-12-25 (dev machine, inputs from `build-final\inputs`):
 
 | Item | Value |
 | --- | --- |
-| Payload zip | 121.5 MB (extracted: 1258 files, 366.6 MB) |
-| `dist/StardewMAPI.nx.Builder.exe` | 195,086,703 bytes (186.0 MB) |
-| SHA-256 | `8293e2081e22d857c47ff87f0124bb5da69fbb142dde6e387fd86502bafd488b` |
+| Payload zip | 120.2 MB (includes the updated plain CLI with Windows provisioning) |
+| `dist/StardewMAPI.nx.Builder.exe` | 193,806,006 bytes (184.8 MB) |
+| SHA-256 | `1def135c42704c2511d3fd4a5dec5cbe6a9b05393a3287366ba1b20f258c88df` |
+
+(Earlier build before the GUI/provisioning round: payload zip 121.5 MB, exe 195,086,703 bytes,
+SHA-256 `8293e2081e22d857c47ff87f0124bb5da69fbb142dde6e387fd86502bafd488b`.)
 
 The exe hash changes between local builds even with unchanged sources: the payload zip stores file
 timestamps, so each rebuild embeds a slightly different zip. Use the hash printed by the script
@@ -97,29 +100,83 @@ supports in-memory single-file again.
   exit without showing a window (`0` ok, `1` extraction error, `2` missing directory argument).
   The extracted runtime is `<dir>\<hash12>\`.
 - `CliLocator.ResolveInvocation(cliPath)` returns `CliInvocation(FileName, PrefixArguments)`:
-  an `.exe` path is run directly (`PrefixArguments` empty), anything else stays
-  `dotnet <path>`. `ProbeCapabilities`, `ModScanner.ScanWithCli` and `MainWindow.StartBuildAsync`
-  use it, so the bundled `bin\stardewmapi-nx.exe` (or a configured `.exe` under Advanced) works
-  without a `dotnet` CLI host; a configured `.dll` and all repo-build layouts keep the old
-  `dotnet <dll>` behaviour. `FindCliDll` falls back to `<repoRoot>\bin\stardewmapi-nx.exe` when
-  no CLI DLL exists; preflight reports it as `repo bin exe`.
+  a `.dll` path runs as `dotnet <path>`; anything else (Windows `.exe`, or the extensionless
+  Linux/macOS `bin/stardewmapi-nx`) is run directly (`PrefixArguments` empty).
+  `ProbeCapabilities`, `ModScanner.ScanWithCli` and `MainWindow.StartBuildAsync` use it, so the
+  bundled `bin\stardewmapi-nx.exe` (or a configured binary under Advanced) works without a
+  `dotnet` CLI host; a configured `.dll` and all repo-build layouts keep the old `dotnet <dll>`
+  behaviour. `FindCliDll` falls back to `<repoRoot>\bin\stardewmapi-nx.exe` (and
+  `<repoRoot>/bin/stardewmapi-nx` on Linux/macOS) when no CLI DLL exists; preflight reports it
+  as `repo bin exe`.
+
+## Automatic provisioning from the WPF GUI
+
+Both GUIs share the provisioning rules in `Gui.Core/Provisioning.cs`
+(`ProvisioningPolicy.PlanManualPreflight`, `ProvisioningPolicy.ApplyAutoProvisionEnvironment`,
+`ProvisionedTools.Discover/ApplyToProcess`) and the tool layout resolver
+`Gui.Core/UserDataPaths.cs` (`%LOCALAPPDATA%\StardewMAPI-nx` on Windows).
+
+- **Run preflight** (`BtnPreflight_Click` → `MainWindow.RunPreflightLoopAsync` with
+  `logDetails: true`) first runs the CLI `provision --no-color` command and streams every
+  `provision:` line into the build log, then runs `PreflightChecker.Check`. Lines state what is
+  missing (`provision: missing: ...`), that it will be downloaded and configured automatically,
+  the portable install directory ("delete it to undo"), the source URL + checksum, download
+  progress, checksum verification and install/configured locations. Skipped (logged) when
+  `STARDEWMAPI_NX_NO_PROVISION=1` or when no CLI is found. After provisioning finishes,
+  `ProvisionedTools.ApplyToProcess(<data>/tools)` prepends the provisioned tool dirs to this
+  process's `PATH` and sets `DOTNET_ROOT`/`DOTNET`/`STARDEWMAPI_NX_DOTNET`/`STARDEWMAPI_NX_PYTHON`/
+  `DOCKER`, so the immediately following preflight rows see the installed tools (the CLI child
+  cannot change its parent's environment). The initial quiet preflight and debounced refreshes
+  during typing never provision; they stay read-only.
+- **Build** (`StartBuildAsync`) adds `STARDEWMAPI_NX_PROVISION=1` to the child environment
+  (`ProvisioningPolicy.ApplyAutoProvisionEnvironment`) unless the user already set that variable,
+  because the bundled plain CLI has no embedded payload of its own and would otherwise skip the
+  CLI auto-provision hook. The log prints a `note:` before the build explaining that missing host
+  tools are downloaded and configured automatically; the CLI then prints its `provision:` lines
+  (including `[image]` lines for the toolchain image build) before the first stage. The CLI still
+  honours `STARDEWMAPI_NX_NO_PROVISION=1` first.
+- **Windows provisioning in the CLI** (`ToolProvisioner` Windows branch in
+  `WindowsProvisioning.cs`, `ProvisionPlanner` Windows branches, pinned entries in
+  `ProvisionCatalog`): portable .NET SDK 11.0.101 zip
+  (`dotnet-sdk-11.0.101-win-x64.zip`, SHA-512 pinned) to
+  `%LOCALAPPDATA%\StardewMAPI-nx\tools\dotnet\11.0.101`; portable Python 3.12.16
+  (python-build-standalone `x86_64-pc-windows-msvc-install_only.tar.gz`, SHA-256 pinned) to
+  `tools\python\3.12.16\python` with a `python3.exe` copy so Git Bash stage scripts find
+  `python3`; when `docker` is missing, the official Docker Desktop installer is downloaded to
+  `%LOCALAPPDATA%\StardewMAPI-nx\downloads\Docker Desktop Installer.exe` (SHA-256 logged after
+  download) and installed with `install --quiet --accept-license`; without administrator rights
+  the installer step logs manual instructions (run the installer as administrator, start Docker
+  Desktop, re-run `provision`) and exits 3, and the toolchain image step is skipped until Docker
+  is reachable. With Docker ready, `scripts/docker/build_release_sdk_image.sh` runs under Git
+  Bash (`bash` must be on PATH; otherwise the provisioner logs how to install Git for Windows).
+  Tools installed under `tools\` never need admin rights and can be deleted to undo.
+- `provision --dry-run` prints the exact plan lines without downloading/installing; on the
+  Windows dev host it reported bash, .NET SDK 11.0.101, Python 3 and Docker + the toolchain image
+  as present and "nothing to do".
 
 ## Prerequisites for end users
 
 The exe bundles the GUI, the CLI and the managed/pipeline inputs, not the build host tools:
 
 - Windows 10/11 x64.
+- **Git Bash** (or WSL `bash`) on `PATH`: host stages are bash scripts, and the toolchain image
+  build runs `bash scripts/docker/build_release_sdk_image.sh`. This is the one host tool the
+  provisioner cannot install automatically (it logs how to install Git for Windows).
 - **Docker Desktop** (Linux containers) with the toolchain image
-  `stardewmapi-nx-toolchain:20260219-rel3-sdk-net10` loaded/built (`bash scripts/docker/build_release_sdk_image.sh`,
-  see `scripts/docker/`); the `aot`, `link` and `nsp` stages run inside that image.
-- **Git Bash** (or WSL `bash`) and **Python 3** on `PATH`: host stages are bash scripts and the
-  Python helpers (`mod_scan.py`, `pe_debug_restore.py`, `refresh_content_hashes.py`) run on the
-  host.
-- **.NET 11 runtime/SDK** (or `DOTNET` pointing at a dotnet host): the host stages execute the
-  Patcher/Baking/GamePatcher/... tool DLLs via `dotnet`, and the GUI preflight still checks for
-  `Microsoft.NETCore.App 11.x`. The .NET 8 runtime is optional and only enables the offline
-  transpiler host (`src/StardewMAPI.Nx.TranspilerHost`); without it transpilers are disabled
-  with a warning.
+  `stardewmapi-nx-toolchain:20260219-rel3-sdk-net10` built (`bash scripts/docker/build_release_sdk_image.sh`,
+  see `scripts/docker/`); the `aot`, `link` and `nsp` stages run inside that image. When Docker is
+  missing, `provision` (run by **Run preflight** / **Build**) downloads the official installer to
+  `%LOCALAPPDATA%\StardewMAPI-nx\downloads\Docker Desktop Installer.exe` and attempts
+  `install --quiet --accept-license`; if that needs admin rights it logs the installer path and
+  manual steps instead. When Docker is running and the image is missing, it builds the image.
+- **Python 3** and **.NET 11 runtime/SDK**: host stages are bash scripts plus Python helpers
+  (`mod_scan.py`, `pe_debug_restore.py`, `refresh_content_hashes.py`) and execute the
+  Patcher/Baking/GamePatcher/... tool DLLs via `dotnet`; the GUI preflight checks for
+  `Microsoft.NETCore.App 11.x`. If missing, `provision` downloads a portable Python 3.12.16 and
+  .NET SDK 11.0.101 into `%LOCALAPPDATA%\StardewMAPI-nx\tools\` (delete the directory to undo;
+  the DLLs are found via `STARDEWMAPI_NX_DOTNET`/`DOTNET_ROOT`/`STARDEWMAPI_NX_PYTHON` and PATH
+  for the CLI's children). The .NET 8 runtime is optional and only enables the offline transpiler
+  host (`src/StardewMAPI.Nx.TranspilerHost`); without it transpilers are disabled with a warning.
 - Stardew Valley PC install, mods folder, and `prod.keys` for NSP output (never bundled).
 - For a real prepare stage: a Switch assets overlay at `assets\switch` (inside the extracted
   runtime or via `STARDEWMAPI_NX_OVERLAY_DIR`), unless the working directory already has
@@ -128,6 +185,21 @@ The exe bundles the GUI, the CLI and the managed/pipeline inputs, not the build 
 
 ## Known limits
 
+- **Windows provisioning needs admin rights for Docker Desktop only.** Portable .NET SDK
+  11.0.101 (zip, SHA-512 pinned) and Python 3.12.16 (python-build-standalone, SHA-256 pinned)
+  install per-user under `%LOCALAPPDATA%\StardewMAPI-nx\tools` without elevation. The Docker
+  Desktop installer is downloaded to `%LOCALAPPDATA%\StardewMAPI-nx\downloads\Docker Desktop
+  Installer.exe` (no upstream checksum; SHA-256 is computed and logged) and its silent install
+  `install --quiet --accept-license` needs administrator approval: without it the installer
+  fails, the provisioner logs the exact installer path plus manual instructions ("run as
+  administrator, start Docker Desktop, re-run provision") and exits 3, and the toolchain image
+  step stays pending until Docker is reachable. Even after a successful install Docker Desktop
+  usually has to be started (sometimes after a sign-out/reboot). The toolchain image build runs
+  through Git Bash (`bash` on PATH) with `scripts/docker/build_release_sdk_image.sh`. These
+  Windows install/download paths were covered by pure planner tests, zip-archive install tests
+  with a fake downloader and Docker installer download/log tests, but not by a real download or
+  elevated install on the dev host (where `provision --dry-run` reported bash, .NET 11, Python 3,
+  Docker and the toolchain image as already present).
 - **Switch-Smapi managed SDK artifacts.** `stardewmapi-nx build` validates the embedded
   switch-smapi plugin. The payload always carries the upstream SMAPI source snapshot and
   `0Harmony.dll`, but `SwitchSMAPI.dll`, the netstandard2.0 compat `StardewModdingAPI.dll`,
@@ -170,3 +242,21 @@ The exe bundles the GUI, the CLI and the managed/pipeline inputs, not the build 
   `/inputs` and the payload tool DLLs.
 - Launching `dist\StardewMAPI.nx.Builder.exe` normally opened the window (“StardewMAPI-nx
   Builder”) and extracted the payload into `%LOCALAPPDATA%\StardewMAPI-nx\runtime\<hash12>`.
+- Re-verified after adding Windows provisioning and the shared GUI provisioning policy
+  (2026-12-25, Windows host): `dotnet build StardewMAPI-nx.sln -c Release` 0 warnings / 0 errors;
+  all test projects green (`Gui.Core.Tests` 237 incl. `ProvisioningPolicy` skip/enable decisions,
+  `ProvisionedTools` discovery for Unix/Windows layouts, `CliDispatch`, `UserDataPaths` and the
+  Avalonia csproj guard; `Cli.Tests` 214 incl. `WindowsReleaseProvisioningTests` for the Windows
+  plan/log lines, `.zip` .NET SDK archive install, Docker Desktop installer download + SHA-256
+  logging, reuses and plan execution); `provision --dry-run` on the Windows host reported bash,
+  .NET SDK 11.0.101, Python 3, Docker and the toolchain image as present ("nothing to do");
+  `scripts/build_release.ps1` exit 0 with the updated CLI in `payload\bin\stardewmapi-nx.exe`:
+  payload zip 120.2 MB, `dist\StardewMAPI.nx.Builder.exe` 193,806,006 bytes (184.8 MB), SHA-256
+  `1def135c42704c2511d3fd4a5dec5cbe6a9b05393a3287366ba1b20f258c88df`; headless
+  `--extract-runtime` exit 0 and the extracted tree contains `bin\stardewmapi-nx.exe` plus the
+  stage scripts/tool DLLs/SMAPI/MonoGame/inputs as before. The script now publishes the WPF GUI
+  into a temp stage and copies only the exe into `dist\`, so it no longer deletes the Linux/macOS
+  bundles from `dist\`. The WPF window was not re-opened interactively in this round; its
+  "Run preflight runs CLI provision first, then refreshes preflight" and "Build sets
+  STARDEWMAPI_NX_PROVISION=1" paths were verified by the shared Gui.Core tests and by the
+  extracted CLI's `provision --dry-run`/`version`/`build --help` runs.
