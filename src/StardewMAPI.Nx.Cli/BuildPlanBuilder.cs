@@ -224,6 +224,7 @@ internal static class BuildPlanBuilder
         var workdir = paths.Workdir;
         var version = string.IsNullOrWhiteSpace(options.Version) ? CliInfo.Version : options.Version.Trim();
         var overlayDir = CommandSupport.ResolveOptionalPath(options.OverlayDir);
+        var allowMissingOverlay = options.AllowMissingOverlay;
         var patcherDll = StageScripts.FindPatcherDll(paths.RepositoryRoot);
         var nspRequested = options.Nsp;
         var contentRoot = NspSupport.ResolveContentRoot(options, nspRequested);
@@ -248,9 +249,13 @@ internal static class BuildPlanBuilder
             var defaultOverlay = Path.Combine(paths.RepositoryRoot, "assets", "switch");
             if (!Directory.Exists(defaultOverlay))
             {
+                // The Switch assets overlay is an optional user-supplied asset (switch glyphs,
+                // custom art); a checkout without it must still build, like the bigpack pipeline
+                // always did with --allow-missing-overlay. Keep a non-fatal warning.
+                allowMissingOverlay = true;
                 AddWarning(
                     "OVERLAY_NOT_FOUND",
-                    $"Default Switch assets overlay not found at '{defaultOverlay}'; stage_prepare.sh exits 1 unless --overlay <dir> is supplied or --allow-missing-overlay is passed.",
+                    $"Default Switch assets overlay not found at '{defaultOverlay}'; continuing without an overlay (pass --overlay <dir> to include one).",
                     defaultOverlay);
             }
         }
@@ -264,7 +269,7 @@ internal static class BuildPlanBuilder
                 workdir,
                 version,
                 overlayDir,
-                options.AllowMissingOverlay,
+                allowMissingOverlay,
                 patcherDll,
                 contentRoot,
                 options.Lz4Xnb,
@@ -305,7 +310,7 @@ internal static class BuildPlanBuilder
             Version = version,
             StageScripts = stageScriptsPattern,
             OverlayDir = overlayDir,
-            AllowMissingOverlay = options.AllowMissingOverlay,
+            AllowMissingOverlay = allowMissingOverlay,
             PatcherDll = patcherDll,
             ContentRoot = contentRoot,
             AotMode = options.AotMode,

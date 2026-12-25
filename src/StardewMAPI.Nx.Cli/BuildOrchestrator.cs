@@ -1851,6 +1851,25 @@ internal static class BuildOrchestrator
             return "bash";
         }
 
+        // Git for Windows bash is the supported host shell (MSYS path translation /c/... -> C:/...);
+        // prefer it before PATH, which often contains MSYS2/Cygwin bash (e.g. DevKitPro msys2)
+        // whose path mapping breaks the stage scripts.
+        var gitProgramFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        var gitLocalAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        foreach (var gitCandidate in new[]
+                 {
+                     Path.Combine(gitProgramFiles, "Git", "bin", "bash.exe"),
+                     Path.Combine(gitProgramFiles, "Git", "usr", "bin", "bash.exe"),
+                     Path.Combine(gitLocalAppData, "Programs", "Git", "bin", "bash.exe"),
+                     Path.Combine(gitLocalAppData, "Programs", "Git", "usr", "bin", "bash.exe"),
+                 })
+        {
+            if (!string.IsNullOrWhiteSpace(gitCandidate) && File.Exists(gitCandidate))
+            {
+                return gitCandidate;
+            }
+        }
+
         var pathVariable = Environment.GetEnvironmentVariable("PATH") ?? string.Empty;
         foreach (var entry in pathVariable.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
         {
@@ -1863,7 +1882,10 @@ internal static class BuildOrchestrator
             try
             {
                 if (directory.Contains("System32", StringComparison.OrdinalIgnoreCase) ||
-                    directory.Contains("WindowsApps", StringComparison.OrdinalIgnoreCase))
+                    directory.Contains("WindowsApps", StringComparison.OrdinalIgnoreCase) ||
+                    directory.Contains("msys2", StringComparison.OrdinalIgnoreCase) ||
+                    directory.Contains("devkitpro", StringComparison.OrdinalIgnoreCase) ||
+                    directory.Contains("cygwin", StringComparison.OrdinalIgnoreCase))
                 {
                     continue;
                 }
