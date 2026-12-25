@@ -11,10 +11,9 @@ name: Release bundle
 # clear error there unless a preparatory step provides them (or a self-hosted runner is used).
 
 on:
+  # Manual only: a stock hosted runner has no no-JIT SMAPI outputs or link inputs;
+  # tagged releases are built locally and published with the release API.
   workflow_dispatch:
-  push:
-    tags:
-      - "v*"
 
 permissions:
   contents: write
