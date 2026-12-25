@@ -37,7 +37,35 @@ internal static class ProvisionCatalog
 
     public const string PodmanReleaseTag = "v6.2.1";
 
-    /// <summary>Platform tag used by <see cref="ProvisionProbe.Platform"/>: "linux-x64", "linux-arm64", ...</summary>
+    public const string HomebrewInstallCommand = "/bin/bash -c \"$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)\"";
+
+    public const string DockerDesktopDownloadArm64 = "https://desktop.docker.com/mac/main/arm64/Docker.dmg";
+
+    public const string DockerDesktopDownloadX64 = "https://desktop.docker.com/mac/main/amd64/Docker.dmg";
+
+    /// <summary>macOS portable .NET SDK URL (pinned <see cref="DotNetSdkVersion"/>).</summary>
+    public static string DotnetSdkUrl(string arch) =>
+        Find(ProvisionToolKind.DotNet, $"osx-{arch}")?.Url
+        ?? throw new ArgumentOutOfRangeException(nameof(arch), arch, "No pinned .NET SDK for this macOS architecture.");
+
+    /// <summary>SHA-512 for the macOS .NET SDK archive (from the official releases.json).</summary>
+    public static string DotnetSdkSha512(string arch) =>
+        Find(ProvisionToolKind.DotNet, $"osx-{arch}")?.Checksum
+        ?? throw new ArgumentOutOfRangeException(nameof(arch), arch, "No pinned .NET SDK for this macOS architecture.");
+
+    /// <summary>macOS portable Python (python-build-standalone) URL.</summary>
+    public static string PythonUrl(string arch) =>
+        Find(ProvisionToolKind.Python, $"osx-{arch}")?.Url
+        ?? throw new ArgumentOutOfRangeException(nameof(arch), arch, "No pinned Python build for this macOS architecture.");
+
+    /// <summary>SHA-256 for the macOS portable Python archive.</summary>
+    public static string PythonSha256(string arch) =>
+        Find(ProvisionToolKind.Python, $"osx-{arch}")?.Checksum
+        ?? throw new ArgumentOutOfRangeException(nameof(arch), arch, "No pinned Python build for this macOS architecture.");
+
+    public static string DockerDesktopDownload(string arch) => arch == "arm64" ? DockerDesktopDownloadArm64 : DockerDesktopDownloadX64;
+
+    /// <summary>Platform tag used by <see cref="ProvisionProbe.Platform"/>: "linux-x64", "linux-arm64", "osx-arm64", ...</summary>
     public static string CurrentPlatform()
     {
         var os = OperatingSystem.IsLinux() ? "linux" : OperatingSystem.IsMacOS() ? "osx" : "win";
@@ -66,6 +94,8 @@ internal static class ProvisionCatalog
         {
             "linux-x64" => "295c0ef8402bc44557afca3ec502aae5cff0fd3b0311e3aa617b15b04d5346bec039012c109fc27f116ab4db2b96f3af0846d72b38dfc5fd7d1aa2c0fc2d6c06",
             "linux-arm64" => "cb8d2352cd729ecfdbf77df0f4fcd35304913bf4a6ad446c07a83b88190a51ec95a643372deca51e5d5ae24a7e539f347daefb7f8b3a20daf7c84d7d6847de7e",
+            "osx-arm64" => "17157f56307df0688f6c9fc0d1ef7904288b7c61b61a05c7cd046056aa22ba6421ab4b2f8dd9ad5baba7a4292e80f4a92e0f028c6c57b62d6853d285b5fdfbd1",
+            "osx-x64" => "0cc2ad04e1f67b17f280c9cb5b7bb37baf310f92246ee4f1937804973f2c2b880a4198a5777331c83cd565223023d9f82c440bfd94db599cec9d7506f61263e8",
             _ => null,
         };
         if (sha512 is null)
@@ -89,13 +119,15 @@ internal static class ProvisionCatalog
 
     private static ProvisionToolArchive? FindPython(string platform)
     {
-        var (arch, sha256) = platform switch
+        var (triple, sha256) = platform switch
         {
-            "linux-x64" => ("x86_64", "bcf13b51a5db1de95ae4e72498c0d46f14dd79a7fee55b58cb7f4166687b9093"),
-            "linux-arm64" => ("aarch64", "71bdb4f0109369e12e46517eaf12b0b665164afa7742845e7bca9344ae66e7ae"),
+            "linux-x64" => ("x86_64-unknown-linux-gnu", "bcf13b51a5db1de95ae4e72498c0d46f14dd79a7fee55b58cb7f4166687b9093"),
+            "linux-arm64" => ("aarch64-unknown-linux-gnu", "71bdb4f0109369e12e46517eaf12b0b665164afa7742845e7bca9344ae66e7ae"),
+            "osx-x64" => ("x86_64-apple-darwin", "b97d29d167d50b9e266b853edfcf8a2ff7923fb063cdf72c7e8f62e4ea9fc2f6"),
+            "osx-arm64" => ("aarch64-apple-darwin", "8f49cf65aeaf5f9e412ba809c8fd298bdd062e51995dcbe68fc566d70495ead4"),
             _ => (null, null),
         };
-        if (arch is null || sha256 is null)
+        if (triple is null || sha256 is null)
         {
             return null;
         }
@@ -107,7 +139,7 @@ internal static class ProvisionCatalog
             $"Python {version}",
             version,
             platform,
-            $"https://github.com/astral-sh/python-build-standalone/releases/download/{tag}/cpython-{version}%2B{tag}-{arch}-unknown-linux-gnu-install_only.tar.gz",
+            $"https://github.com/astral-sh/python-build-standalone/releases/download/{tag}/cpython-{version}%2B{tag}-{triple}-install_only.tar.gz",
             "sha256",
             sha256,
             $"python/{version}",
@@ -385,6 +417,19 @@ internal static class ProvisionPlanner
                 $"{LogPrefix}missing: working container engine ({probe.EngineKind} CLI found at {probe.EngineExecutable}, but the daemon is not reachable{problem})",
                 $"{LogPrefix}cannot configure the container engine daemon automatically; the aot/link/nsp stages run in {toolchainImage}",
                 $"{LogPrefix}fix: start the {probe.EngineKind} daemon (for Docker Desktop open the app; on Linux try 'sudo systemctl enable --now docker'), make sure your user may use it (add yourself to the 'docker' group) or install rootless Podman, then re-run",
+                $"{LogPrefix}or run the host stages without a container: '--no-docker'"));
+            return;
+        }
+
+        if (probe.Platform.StartsWith("osx-", StringComparison.OrdinalIgnoreCase))
+        {
+            var arch = probe.Platform["osx-".Length..];
+            var dmgUrl = ProvisionCatalog.DockerDesktopDownload(arch);
+            steps.Add(Manual(
+                "container-engine",
+                "Container engine",
+                $"{LogPrefix}missing: container engine (neither docker nor podman found; the aot/link/nsp stages run in {toolchainImage})",
+                $"{LogPrefix}macOS: install Colima + Docker CLI with Homebrew ('{ProvisionCatalog.HomebrewInstallCommand}', then 'brew install docker colima' and 'colima start --cpu 4 --memory 8'), or install Docker Desktop: {dmgUrl}",
                 $"{LogPrefix}or run the host stages without a container: '--no-docker'"));
             return;
         }

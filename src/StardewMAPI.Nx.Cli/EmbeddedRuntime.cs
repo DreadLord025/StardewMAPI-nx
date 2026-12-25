@@ -158,12 +158,18 @@ internal static class EmbeddedRuntime
             entry.ExtractToFile(destination, overwrite: false);
 
             // Restore the executable bit stored in the zip (Unix hosts only; the Windows GUI
-            // ignores permissions and runs the scripts through Git Bash).
+            // ignores permissions and runs the scripts through Git Bash). Zip payloads built on
+            // Windows carry no Unix mode bits, so shell scripts are marked executable explicitly.
             if (!OperatingSystem.IsWindows())
             {
                 var unixMode = (UnixFileMode)((entry.ExternalAttributes >> 16) & 0xFFFF);
                 const UnixFileMode ExecuteBits = UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute;
                 var permissions = (UnixFileMode)((int)unixMode & 0x1FF);
+                if ((permissions & ExecuteBits) == 0 && name.EndsWith(".sh", StringComparison.OrdinalIgnoreCase))
+                {
+                    permissions = permissions == UnixFileMode.None ? (UnixFileMode)0x1ED : permissions | ExecuteBits;
+                }
+
                 if ((permissions & ExecuteBits) != 0)
                 {
                     try

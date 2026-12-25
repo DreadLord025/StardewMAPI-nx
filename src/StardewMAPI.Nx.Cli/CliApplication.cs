@@ -37,7 +37,7 @@ internal static class CliApplication
 
         // Single-file release exe: extract the embedded repo-like runtime payload (once, cached in
         // the per-user data dir) and use it as STARDEWMAPI_NX_ROOT. Help/version never need it.
-        if (!IsHelpOrVersion(options.Command) && !RuntimeBootstrap.EnsureEmbeddedRuntime(assembly, error, out var runtimeError))
+        if (RuntimeBootstrap.ShouldBootstrap(args) && !RuntimeBootstrap.EnsureEmbeddedRuntime(assembly, error, out var runtimeError))
         {
             ui.Error(runtimeError);
             return 1;
@@ -81,10 +81,6 @@ internal static class CliApplication
         }
     }
 
-    private static bool IsHelpOrVersion(string command) =>
-        string.Equals(command, "help", StringComparison.Ordinal) ||
-        string.Equals(command, "version", StringComparison.Ordinal);
-
     private static async Task<int> DispatchAsync(CommandOptions options, ConsoleUi ui, TextWriter diagnostics, CancellationToken ct)
     {
         switch (options.Command)
@@ -101,7 +97,7 @@ internal static class CliApplication
             }
             case "provision":
             {
-                var outcome = await RunProvisionAsync(options, diagnostics, ct).ConfigureAwait(false);
+                var outcome = await ProvisionCommand.ExecuteAsync(options, diagnostics, ct).ConfigureAwait(false);
                 return outcome.ExitCode;
             }
             case "game.inspect":
@@ -146,22 +142,12 @@ internal static class CliApplication
 
     private static async Task<ProvisionOutcome> ProvisionBeforeAsync(CommandOptions options, TextWriter diagnostics, bool needContainer, CancellationToken ct)
     {
-        if (options.NoProvision || ToolProvisioner.IsTruthy(Environment.GetEnvironmentVariable(ToolProvisioner.NoProvisionEnvironmentVariable)))
+        if (options.NoProvision ||
+            !ToolProvisioner.ShouldAutoProvision(options.Command, options.DryRun, typeof(CliApplication).Assembly))
         {
             return new ProvisionOutcome(0);
         }
 
-        return await RunProvisionAsync(options, diagnostics, ct, needContainer).ConfigureAwait(false);
-    }
-
-    private static async Task<ProvisionOutcome> RunProvisionAsync(CommandOptions options, TextWriter diagnostics, CancellationToken ct, bool needContainer = true)
-    {
-        var dryRun = string.Equals(options.Command, "provision", StringComparison.Ordinal) && options.DryRun;
-        return await ToolProvisioner.RunAsync(
-            RepoLocator.FindRepositoryRoot(),
-            dryRun,
-            needContainer,
-            diagnostics,
-            ct).ConfigureAwait(false);
+        return await ProvisionCommand.ExecuteAsync(options, diagnostics, ct, needContainer).ConfigureAwait(false);
     }
 }

@@ -3,7 +3,7 @@ using System.Reflection;
 namespace StardewMAPI.Nx.Cli;
 
 /// <summary>
-/// Startup bootstrap for the single-file Linux release exe: extracts the embedded repo-like
+/// Startup bootstrap for the single-file Linux/macOS release exe: extracts the embedded repo-like
 /// runtime payload (when this build carries one) into the portable per-user data directory and
 /// points <c>STARDEWMAPI_NX_ROOT</c> at it. Development builds and the Windows GUI bundle (which
 /// embeds the payload in the GUI exe, not in the CLI) are no-ops.
@@ -12,8 +12,34 @@ internal static class RuntimeBootstrap
 {
     public const string ExtractRuntimeArgument = "--extract-runtime";
 
-    /// <summary>Cache directory for extracted payloads: <c>$XDG_DATA_HOME/StardewMAPI-nx/runtime</c> or <c>~/.local/share/StardewMAPI-nx/runtime</c>.</summary>
+    private static readonly string[] HelpFlags = ["-h", "--help", "-?", "/?", "/h"];
+    private static readonly string[] VersionFlags = ["--version", "-V"];
+
+    /// <summary>Cache directory for extracted payloads: <c>&lt;per-user data dir&gt;/runtime</c>.</summary>
     public static string RuntimeCacheRoot => UserDataPaths.ResolveRuntimeCacheRoot();
+
+    /// <summary>
+    /// True for invocations that should not pay for payload extraction (help, version, no args).
+    /// </summary>
+    public static bool ShouldBootstrap(string[] args)
+    {
+        ArgumentNullException.ThrowIfNull(args);
+        if (args.Length == 0)
+        {
+            return false;
+        }
+
+        var first = args[0];
+        if (first.Equals("help", StringComparison.OrdinalIgnoreCase) ||
+            first.Equals("version", StringComparison.OrdinalIgnoreCase) ||
+            HelpFlags.Contains(first, StringComparer.OrdinalIgnoreCase) ||
+            VersionFlags.Contains(first, StringComparer.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        return !args.Any(static argument => HelpFlags.Contains(argument, StringComparer.OrdinalIgnoreCase));
+    }
 
     /// <summary>
     /// Hidden headless verification switch: <c>--extract-runtime &lt;dir&gt;</c> extracts the

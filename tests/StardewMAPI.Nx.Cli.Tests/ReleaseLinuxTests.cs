@@ -182,6 +182,51 @@ public sealed class ReleaseLinuxTests
         Assert.Equal(Path.GetFullPath(Path.Combine(localAppData, "StardewMAPI-nx")), root);
     }
 
+    [Fact]
+    public void UserDataPaths_UsesLibraryApplicationSupportOnMacOS()
+    {
+        using var temp = new TemporaryDirectory();
+        var home = Path.Combine(temp.Path, "home");
+        var root = UserDataPaths.ResolveDataRoot(null, null, isWindows: false, isMacOS: true, null, home, "/fallback");
+        Assert.Equal(Path.GetFullPath(Path.Combine(home, "Library", "Application Support", "StardewMAPI-nx")), root);
+        Assert.Equal(Path.Combine(root, "runtime"), UserDataPaths.ResolveRuntimeCacheRoot(isMacOS: true, isWindows: false, home, null, xdgDataHome: null));
+    }
+
+    [Fact]
+    public void ProvisionCatalog_OsxPlatforms_SelectMacArchives()
+    {
+        foreach (var platform in new[] { "osx-arm64", "osx-x64" })
+        {
+            var dotnet = ProvisionCatalog.Find(ProvisionToolKind.DotNet, platform);
+            Assert.NotNull(dotnet);
+            Assert.Equal(128, dotnet!.Checksum.Length);
+            Assert.Contains($"dotnet-sdk-{ProvisionCatalog.DotNetSdkVersion}-{platform}.tar.gz", dotnet.Url);
+
+            var python = ProvisionCatalog.Find(ProvisionToolKind.Python, platform);
+            Assert.NotNull(python);
+            Assert.Equal(64, python!.Checksum.Length);
+            Assert.Contains("apple-darwin-install_only.tar.gz", python.Url);
+            Assert.Equal("python", python.StripRoot);
+            Assert.Null(ProvisionCatalog.Find(ProvisionToolKind.Podman, platform));
+        }
+    }
+
+    [Fact]
+    public void ProvisionPlanner_OsxWithoutEngine_IsManualWithDockerDesktop()
+    {
+        var probe = new ProvisionProbe
+        {
+            Platform = "osx-arm64",
+            ToolsRoot = "/Users/alice/Library/Application Support/StardewMAPI-nx/tools",
+            BashAvailable = true,
+            EngineKind = null,
+        };
+        var plan = ProvisionPlanner.CreatePlan(probe, BuildOrchestrator.DefaultDockerImage);
+        var engine = plan.Steps.Single(step => step.ToolId == "container-engine");
+        Assert.Equal(ProvisionStepKind.Manual, engine.Kind);
+        Assert.Contains("https://desktop.docker.com/mac/main/arm64/Docker.dmg", string.Join("\n", engine.LogLines));
+    }
+
     // ---- Provisioner planning (pure; no downloads) ----
 
     [Fact]
@@ -647,6 +692,6 @@ public sealed class ReleaseLinuxTests
 
         var result = await CliRunner.RunAsync("provision", "--dry-run");
         Assert.Equal(0, result.ExitCode);
-        Assert.Contains("Linux only", result.StdErr);
+        Assert.Contains("Linux and macOS only", result.StdErr);
     }
 }

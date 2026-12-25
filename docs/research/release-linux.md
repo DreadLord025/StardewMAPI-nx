@@ -97,7 +97,9 @@ file timestamps. Use the hash printed by the script for a given artifact.
   in the zip are restored) into
   `$XDG_DATA_HOME/StardewMAPI-nx/runtime/<first 12 hex chars of payload SHA-256>` or
   `~/.local/share/StardewMAPI-nx/runtime/<hash12>` when `XDG_DATA_HOME` is unset, empty, relative
-  or not absolute (per the XDG spec). On Windows it falls back to `%LOCALAPPDATA%\StardewMAPI-nx`.
+  or not absolute (per the XDG spec). On macOS the same code uses
+  `~/Library/Application Support/StardewMAPI-nx/runtime/<hash12>`; on Windows it falls back to
+  `%LOCALAPPDATA%\StardewMAPI-nx` (all resolved by `UserDataPaths`).
   It then sets `STARDEWMAPI_NX_ROOT` to the extracted directory so `doctor`/`build`/`plan` use it
   as the repo root. An explicit `STARDEWMAPI_NX_ROOT` in the environment always wins and skips
   extraction. Log lines (stderr): `runtime: extracting embedded payload (...) to ...`,
@@ -109,11 +111,17 @@ file timestamps. Use the hash printed by the script for a given artifact.
 ## Automatic tool provisioning
 
 Runs automatically before `doctor` (with container checks) and before a real `build` (container
-checks skipped with `--no-docker` / skipped entirely for `--dry-run`), and directly via
-`stardewmapi-nx provision` (alias `setup`). `--no-provision` (doctor/build) or
-`STARDEWMAPI_NX_NO_PROVISION=1` disables it. On non-Linux hosts `provision`/the hook is a no-op
-("implemented for Linux only"), so Windows behaviour and tests are unchanged. Every log line goes
-to stderr with the `provision: ` prefix, so `--json` output on stdout stays valid.
+checks skipped with `--no-docker` / skipped entirely for `--dry-run`) in release binaries with an
+embedded payload — or in a source checkout when `STARDEWMAPI_NX_PROVISION=1` — and directly via
+`stardewmapi-nx provision` (alias `setup`, implemented in `ProvisionCommand.cs`). `--no-provision`
+(doctor/build) or `STARDEWMAPI_NX_NO_PROVISION=1` disables the automatic hook. On macOS
+`ToolProvisioner` delegates to the macOS planner/executor in `MacOsProvisioning.cs`
+(`~/Library/Application Support/StardewMAPI-nx/{runtime,tools,downloads}`; portable .NET SDK and
+Python, docker/podman/colima detection, Homebrew `brew install docker colima` + `colima start`,
+or Docker Desktop `.dmg` manual instructions). On Windows `provision`/the hook is a no-op
+("implemented for Linux and macOS only"), so Windows behaviour and tests are unchanged. Every log
+line goes to stderr (`provision: ...` on Linux, `[provision] ...` on macOS), so `--json` output on
+stdout stays valid.
 
 Each run is idempotent and cached: installed tools are detected under
 `<data root>/tools/...` first, then on `PATH`; nothing is re-downloaded when present.
@@ -127,9 +135,11 @@ Each run is idempotent and cached: installed tools are detected under
 
 Notes:
 
-- `<data>` = `$XDG_DATA_HOME/StardewMAPI-nx` or `~/.local/share/StardewMAPI-nx`. Downloads are
+- `<data>` = `$XDG_DATA_HOME/StardewMAPI-nx` or `~/.local/share/StardewMAPI-nx` on Linux,
+  `~/Library/Application Support/StardewMAPI-nx` on macOS. On Linux downloads are
   cached in `<data>/tools/downloads/<file>` only until checksum verification and extraction
   succeed, then removed; extraction is staged in `<data>/tools/.staging` and promoted by rename.
+  (The macOS executor uses `<data>/downloads/<file>`.)
   Every archive is checksum-verified (SHA-512 for .NET, SHA-256 for Python/Podman) and extracted
   with the managed `SafeTarExtractor` (rejects absolute/`..` paths and symlink/hardlink targets
   that escape the destination, preserves permissions and in-root symlinks).
@@ -216,7 +226,7 @@ tools, but never bundles or downloads user-owned data:
 ## Verification performed (2026-12-25)
 
 - `dotnet build StardewMAPI-nx.sln -c Release` and `dotnet test StardewMAPI-nx.sln -c Release
-  --no-build`: 0 warnings, all test projects pass; new `ReleaseLinuxTests` (24 cases) cover
+  --no-build`: 0 warnings, all test projects pass; new `ReleaseLinuxTests` cover
   embedded-payload extraction/reuse/traversal rejection, `--extract-runtime` argument handling,
   XDG/`XDG_DATA_HOME`/LOCALAPPDATA path resolution, pure provisioner planning (missing-tool
   log text, portable install dirs, arm64 archives/checksums, daemon-not-running and
@@ -240,6 +250,15 @@ tools, but never bundles or downloads user-owned data:
   instructions and exited 3. A second run reused both cached installs (no re-download) and again
   exited 3 with the same manual-action lines. The toolchain image build was not reached because
   the nested container has no usable engine.
+- Re-verified after integrating `feat/release-macos` (2026-12-25, Git Bash on Windows):
+  `dotnet build` 0 warnings; `dotnet test StardewMAPI-nx.sln -c Release --no-build` all 15 test
+  projects green (202 CLI tests, including the adapted macOS tests and new unified catalog/path
+  tests). `bash scripts/build_release_linux.sh --rids linux-x64` -> payload zip 104,482,710 bytes,
+  `dist/stardewmapi-nx-linux-x64` 146,592,094 bytes (139 MB), SHA-256
+  `942f64034e60f6be02ae3d160f9e07f0a0fed7242d78db1ae533996677fd8118`; headless extraction,
+  isolated-`XDG_DATA_HOME` runtime extraction and `provision --dry-run` reuse all passed in the
+  toolchain container. `scripts/build_release_macos.sh` produced `stardewmapi-nx-macos-arm64`
+  (130,500,207 B) and `stardewmapi-nx-macos-x64` (133,835,471 B).
 
 ## Known limits and risks
 

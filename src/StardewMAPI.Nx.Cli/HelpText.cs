@@ -13,7 +13,7 @@ internal static class HelpText
 
         Commands:
           doctor                     Check .NET, Docker, WSL, the Switch-Smapi submodule, NeXium/scripts/NROs and an optional game path
-          provision                  Linux: detect, download and configure missing portable host tools (.NET SDK, Python, container engine/image)
+          provision                  Linux/macOS: detect, download and configure missing portable host tools (.NET SDK, Python, container engine/image)
           game inspect               Validate a Stardew Valley install and scan mod manifests
           inspect                    Alias for 'game inspect'
           mods inspect               Scan mod directories for manifest.json files and counts
@@ -81,7 +81,7 @@ internal static class HelpText
           --switch-smapi-root <dir>    Override external/Switch-Smapi location
           --switch-smapi-bin <dir>     Directory with prebuilt Switch-SMAPI assemblies
           --skip-analyze               Skip static assembly analysis ('mods validate')
-          --no-provision               Skip automatic Linux tool provisioning before doctor/build
+          --no-provision               Skip automatic tool provisioning before doctor/build
           --dry-run                    Print planned work without writing files (with 'provision': print the plan only)
           --json [<file>]              Emit structured JSON (optionally to <file>; '-' = stdout)
           --no-color                   Disable ANSI colors
@@ -93,10 +93,11 @@ internal static class HelpText
           STARDEWMAPI_NX_ROOT            Override repository root discovery
           STARDEWMAPI_NX_WORKDIR         Default build work directory (default: ~/.cache/stardewmapi-nx)
           STARDEWMAPI_NX_REPO_ROOT       Repository root used by stage scripts and wrappers
-          STARDEWMAPI_NX_DOTNET          dotnet executable used for host stages (set automatically by Linux provisioning)
-          STARDEWMAPI_NX_PYTHON          python3 executable configured by Linux provisioning (also added to PATH)
+          STARDEWMAPI_NX_DOTNET          dotnet executable used for host stages (set automatically by provisioning)
+          STARDEWMAPI_NX_PYTHON          python3 executable configured by provisioning (also added to PATH)
           STARDEWMAPI_NX_ENGINE          container engine executable configured by Linux provisioning
-          STARDEWMAPI_NX_NO_PROVISION    Set to 1 to skip automatic Linux tool provisioning
+          STARDEWMAPI_NX_NO_PROVISION    Set to 1 to skip automatic tool provisioning
+          STARDEWMAPI_NX_PROVISION       Set to 1 to run automatic provisioning before doctor/build outside release binaries
           XDG_DATA_HOME                  Linux data root for the extracted runtime and tools (default: ~/.local/share)
           STARDEWMAPI_NX_BASH            bash executable used for host stages (default: resolved from PATH / Git for Windows)
           STARDEWMAPI_NX_PROD_KEYS       prod.keys path for NSP packaging (fallback: STARDEWMAPI_NX_KEYS, ~/.switch/prod.keys)
@@ -190,7 +191,7 @@ internal static class HelpText
           --switch-smapi-root <dir>     Override external/Switch-Smapi location
           --switch-smapi-bin <dir>      Also check prebuilt assemblies in this directory
           --emulator <path>             NeXium emulator executable (default: NEXIUM_PATH or portable lookup)
-          --no-provision                Skip automatic Linux tool provisioning before the checks
+          --no-provision                Skip automatic tool provisioning before the checks
           --workdir <dir>               Work directory for NSP checks (default: ~/.cache/stardewmapi-nx)
           --keys <path>                 prod.keys path to check (default: STARDEWMAPI_NX_PROD_KEYS / STARDEWMAPI_NX_KEYS / ~/.switch/prod.keys)
           --content-dir <dir>           Content directory to check (default: <workdir>/build/prepare/game/Content)
@@ -532,15 +533,19 @@ internal static class HelpText
         $"""
         {CliInfo.Name} provision [options]     (alias: setup)
 
-        Linux: detects missing host tools and provisions them automatically into the portable
-        per-user data dir before doctor/build runs (and when invoked directly). Nothing is
-        installed system-wide and no sudo is needed:
+        Linux and macOS: detects missing host tools and provisions them automatically into the
+        portable per-user data dir before doctor/build runs in release binaries (and when invoked
+        directly). Nothing is installed system-wide and no sudo is needed:
           - .NET SDK 11.0.101   -> <data>/tools/dotnet/11.0.101 (official tarball, SHA-512 verified)
           - Python 3.12.16      -> <data>/tools/python/3.12.16 (python-build-standalone, SHA-256 verified)
-          - container engine    -> existing docker/podman, else portable rootless Podman
+          - Linux container     -> existing docker/podman, else portable rootless Podman
                                    -> <data>/tools/podman/6.2.1 (SHA-256 verified)
+          - macOS container     -> existing docker/podman/colima, else Homebrew docker + colima,
+                                   else Docker Desktop instructions (no automatic admin install)
           - toolchain image     -> built with scripts/docker/build_release_sdk_image.sh when missing
-        <data> is $XDG_DATA_HOME/StardewMAPI-nx or ~/.local/share/StardewMAPI-nx.
+        <data> is $XDG_DATA_HOME/StardewMAPI-nx or ~/.local/share/StardewMAPI-nx on Linux, and
+        ~/Library/Application Support/StardewMAPI-nx on macOS
+        (macOS tools: ~/Library/Application Support/StardewMAPI-nx/tools).
 
         Options:
           --dry-run                     Print what is missing and what would be installed; change nothing
@@ -549,6 +554,7 @@ internal static class HelpText
 
         Environment:
           XDG_DATA_HOME, STARDEWMAPI_NX_NO_PROVISION=1, STARDEWMAPI_NX_NO_PORTABLE_ENGINE=1,
+          STARDEWMAPI_NX_PROVISION=1 (auto-provision doctor/build outside release binaries),
           STARDEWMAPI_NX_PROVISION_TIMEOUT_SEC (download timeout, default 900),
           STARDEWMAPI_NX_PROVISION_IMAGE_TIMEOUT_SEC (image build timeout, default 3600)
 

@@ -50,14 +50,22 @@ internal sealed class HttpProvisionDownloader : IProvisionDownloader
 }
 
 /// <summary>
-/// Automatic portable tool provisioning for Linux (run before <c>doctor</c>/<c>build</c> and by
+/// Automatic portable tool provisioning for Linux and macOS (run before <c>doctor</c>/<c>build</c>
+/// in release binaries or with <c>STARDEWMAPI_NX_PROVISION=1</c>, and explicitly by
 /// <c>provision</c>): detects missing required tools, downloads pinned portable distributions into
 /// <c>&lt;per-user data dir&gt;/tools/&lt;tool&gt;/...</c> (no sudo) with checksum verification and
 /// atomic extraction, builds the toolchain image with the available container engine, and exposes
-/// everything to the host stage scripts through environment variables and PATH.
+/// everything to the host stage scripts through environment variables and PATH. The macOS
+/// planner/executor lives in ToolProvisioner.MacOs.cs (partial class).
 /// </summary>
-internal static class ToolProvisioner
+internal static partial class ToolProvisioner
 {
+    public const string Tag = "[provision]";
+
+    public const string SkipEnvironmentVariable = "STARDEWMAPI_NX_NO_PROVISION";
+
+    public const string ForceEnvironmentVariable = "STARDEWMAPI_NX_PROVISION";
+
     public const string DotNetEnvironmentVariable = "STARDEWMAPI_NX_DOTNET";
 
     public const string PythonEnvironmentVariable = "STARDEWMAPI_NX_PYTHON";
@@ -81,8 +89,30 @@ internal static class ToolProvisioner
     internal sealed record EngineProbe(string Kind, string Executable, string? Version, bool DaemonReady, string? Problem);
 
     /// <summary>
-    /// Probes the host, plans and executes provisioning. On non-Linux hosts this is a no-op (the
-    /// Windows GUI release keeps its own preflight), so existing cross-platform tests are unchanged.
+    /// Automatic provisioning runs before <c>doctor</c> and <c>build</c> only for release binaries
+    /// with an embedded runtime payload (or when STARDEWMAPI_NX_PROVISION=1); help/version/dry-run
+    /// and STARDEWMAPI_NX_NO_PROVISION=1 never trigger downloads. <c>provision</c> is always explicit.
+    /// </summary>
+    public static bool ShouldAutoProvision(string command, bool dryRun, System.Reflection.Assembly assembly, Func<string, string?>? getEnvironmentVariable = null)
+    {
+        if (command is not ("doctor" or "build") || dryRun)
+        {
+            return false;
+        }
+
+        var get = getEnvironmentVariable ?? Environment.GetEnvironmentVariable;
+        if (IsTruthy(get(SkipEnvironmentVariable)))
+        {
+            return false;
+        }
+
+        return IsTruthy(get(ForceEnvironmentVariable)) || EmbeddedRuntime.HasPayload(assembly);
+    }
+
+    /// <summary>
+    /// Probes the host, plans and executes provisioning. macOS delegates to the macOS planner
+    /// (ToolProvisioner.MacOs.cs); Windows is a no-op (the Windows GUI release keeps its own
+    /// preflight), so existing cross-platform tests are unchanged.
     /// </summary>
     public static async Task<ProvisionOutcome> RunAsync(
         string? repositoryRoot,
@@ -93,9 +123,14 @@ internal static class ToolProvisioner
         IProvisionDownloader? downloader = null)
     {
         ArgumentNullException.ThrowIfNull(log);
+        if (OperatingSystem.IsMacOS())
+        {
+            return await RunMacOsAsync(repositoryRoot, dryRun, needContainer, log, ct).ConfigureAwait(false);
+        }
+
         if (!OperatingSystem.IsLinux())
         {
-            log.WriteLine($"{Prefix}automatic tool provisioning is implemented for Linux only; nothing to do on this host.");
+            log.WriteLine($"{Prefix}automatic tool provisioning is implemented for Linux and macOS only; nothing to do on this host.");
             return new ProvisionOutcome(0);
         }
 
