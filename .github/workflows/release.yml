@@ -1,0 +1,53 @@
+name: Release bundle
+
+# Builds dist/StardewMAPI.nx.Builder.exe (Windows single-file GUI with embedded runtime payload).
+#
+# Runner requirements (see docs/research/release-bundle.md):
+#   - external/Switch-Smapi with no-JIT SMAPI build outputs under
+#     upstream/SMAPI/src/SMAPI/bin/Release and upstream/SMAPI/src/0Harmony/bin/Release
+#     (these are build artifacts, not tracked files);
+#   - link inputs in <repo>/inputs (mgruntime, turbo, vulkan-headers).
+# A stock hosted windows-latest runner has neither, so scripts/build_release.ps1 stops with a
+# clear error there unless a preparatory step provides them (or a self-hosted runner is used).
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-release:
+    name: Build StardewMAPI.nx.Builder.exe
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Setup .NET 11
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "11.0.x"
+
+      - name: Build release bundle
+        shell: powershell
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build_release.ps1
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: StardewMAPI.nx.Builder
+          path: dist/StardewMAPI.nx.Builder.exe
+          if-no-files-found: error
+
+      - name: Attach to GitHub release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/StardewMAPI.nx.Builder.exe

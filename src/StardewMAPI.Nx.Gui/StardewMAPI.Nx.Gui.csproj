@@ -27,4 +27,9 @@
     <Resource Include="Assets\chicken.png" />
   </ItemGroup>
 
+  <!-- Release bundle: scripts/build_release.ps1 zips the runtime payload and passes it here. -->
+  <ItemGroup Condition="'$(StardewMapiEmbeddedPayload)' != ''">
+    <EmbeddedResource Include="$(StardewMapiEmbeddedPayload)" LogicalName="StardewMAPI.Nx.release-payload.zip" />
+  </ItemGroup>
+
 </Project>

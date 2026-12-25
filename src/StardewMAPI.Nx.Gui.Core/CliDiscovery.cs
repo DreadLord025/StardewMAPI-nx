@@ -126,15 +126,43 @@ public static class PathUtil
     public static string Combine(string root, params string[] segments) => Path.Combine([root, .. segments]);
 }
 
-/// <summary>Result of locating the CLI DLL: <see cref="Path"/> is null when not found.</summary>
+/// <summary>Result of locating the CLI DLL/exe: <see cref="Path"/> is null when not found.</summary>
 public sealed record CliDllLocation(string? Path, string? Source, bool ConfiguredMissing = false);
 
-/// <summary>Locates the repository root and the built <c>stardewmapi-nx.dll</c>.</summary>
+/// <summary>
+/// How to start the CLI: the executable to launch plus the fixed arguments that precede the
+/// CLI arguments (<c>[]</c> for a self-contained <c>stardewmapi-nx.exe</c>, <c>[cli.dll]</c> for
+/// <c>dotnet &lt;cli.dll&gt;</c>).
+/// </summary>
+public sealed record CliInvocation(string FileName, IReadOnlyList<string> PrefixArguments)
+{
+    public static CliInvocation ForExecutable(string exePath) => new(exePath, []);
+
+    public static CliInvocation ForDotnetDll(string dllPath) => new("dotnet", [dllPath]);
+
+    public IReadOnlyList<string> WithArguments(IEnumerable<string> arguments) => [.. PrefixArguments, .. arguments];
+}
+
+/// <summary>Locates the repository root and the built <c>stardewmapi-nx.dll</c> (or bundled <c>stardewmapi-nx.exe</c>).</summary>
 public static class CliLocator
 {
     public const string DllFileName = "stardewmapi-nx.dll";
+    public const string ExeFileName = "stardewmapi-nx.exe";
     public const string CliProjectRelativeDir = @"src\StardewMAPI.Nx.Cli";
     public const string BuildCliHint = @"dotnet build src\StardewMAPI.Nx.Cli\StardewMAPI.Nx.Cli.csproj -c Release";
+
+    /// <summary>
+    /// An <c>.exe</c> CLI (self-contained release bundle or a configured path) is started
+    /// directly; anything else is run as <c>dotnet &lt;path&gt;</c>.
+    /// </summary>
+    public static CliInvocation ResolveInvocation(string cliPath)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(cliPath);
+        var trimmed = cliPath.Trim().Trim('"');
+        return string.Equals(Path.GetExtension(trimmed), ".exe", StringComparison.OrdinalIgnoreCase)
+            ? CliInvocation.ForExecutable(trimmed)
+            : CliInvocation.ForDotnetDll(trimmed);
+    }
 
     public static string? TryGetFullPath(string? path)
     {
@@ -211,21 +239,29 @@ public static class CliLocator
             return new CliDllLocation(any.OrderBy(static p => p, StringComparer.OrdinalIgnoreCase).First(), "repo bin");
         }
 
+        // Release bundle / extracted payload layout: no source build, just the self-contained exe.
+        var bundledExe = Path.Combine(repoRoot, "bin", ExeFileName);
+        if (probe.FileExists(bundledExe))
+        {
+            return new CliDllLocation(bundledExe, "repo bin exe");
+        }
+
         return new CliDllLocation(null, null);
     }
 
     /// <summary>
-    /// Probes <c>dotnet &lt;cli.dll&gt; build --help</c> for the CLI's optional flags. Returns
+    /// Probes <c>&lt;cli&gt; build --help</c> for the CLI's optional flags. Returns
     /// <see cref="CliCapabilities.None"/> when the probe cannot run.
     /// </summary>
     public static CliCapabilities ProbeCapabilities(ISystemProbe probe, string cliDll, out string? error)
     {
         ArgumentNullException.ThrowIfNull(probe);
         error = null;
-        var result = probe.Run("dotnet", [cliDll, "build", "--help"], 15000);
+        var invocation = ResolveInvocation(cliDll);
+        var result = probe.Run(invocation.FileName, invocation.WithArguments(["build", "--help"]), 15000);
         if (!result.Started)
         {
-            error = string.IsNullOrWhiteSpace(result.StandardError) ? "dotnet could not be started" : result.StandardError.Trim();
+            error = string.IsNullOrWhiteSpace(result.StandardError) ? $"{invocation.FileName} could not be started" : result.StandardError.Trim();
             return CliCapabilities.None;
         }
 

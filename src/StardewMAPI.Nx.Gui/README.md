@@ -22,6 +22,28 @@ The GUI starts the CLI as `dotnet <stardewmapi-nx.dll> build ...` with
 `src\StardewMAPI.Nx.Cli\bin\{Release,Debug}\net11.0\stardewmapi-nx.dll` (or set an override
 under **Advanced**). Build the repo solution/CLI first so that DLL and the patch/bake tool CLIs exist.
 
+## Release bundle (single exe)
+
+`scripts\build_release.ps1` publishes `dist\StardewMAPI.nx.Builder.exe`: a self-contained
+single-file `win-x64` GUI with the CLI, scripts, tool DLLs, native launcher sources, MonoGame
+compat DLL, no-JIT SMAPI outputs and link inputs embedded as a zip payload. On startup the exe
+extracts the payload to `%LOCALAPPDATA%\StardewMAPI-nx\runtime\<sha256[0..12]>` (reused on later
+runs), sets `STARDEWMAPI_NX_ROOT` to it and runs the bundled `bin\stardewmapi-nx.exe` directly
+instead of `dotnet <dll>`; a valid configured repo root / CLI override under **Advanced** still
+wins. `--extract-runtime <dir>` extracts the payload headlessly and exits (used by the build
+script to verify the bundle).
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build_release.ps1
+# -> dist\StardewMAPI.nx.Builder.exe (~186 MB)
+```
+
+End users still need Windows 10/11 x64, Docker Desktop with the toolchain image
+(`stardewmapi-nx-toolchain:20260219-rel3-sdk-net10`), Git Bash (or WSL) + Python 3, the .NET 11
+runtime/SDK for the host stage tools (.NET 8 optional for offline transpilers), a Stardew Valley
+PC install, and `prod.keys` for NSP output. Details, payload layout, prerequisites and known
+limits: [`docs/research/release-bundle.md`](../../docs/research/release-bundle.md).
+
 ## Design
 
 The UI is a two-pane build workbench under a slim pine header band carrying the pixel chicken
