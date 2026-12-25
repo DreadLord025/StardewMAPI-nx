@@ -5,7 +5,9 @@
        Produces an assembly named MonoGame.Framework with the Color type used by the managed
        PNG decoder. Local and AOT builds use the real compat MonoGame.Framework.dll when present. -->
   <PropertyGroup>
-    <TargetFramework>net8.0</TargetFramework>
+    <!-- net6.0 lets the net6.0 SMAPI no-JIT bridge compile against ModContent when the
+         real compat MonoGame.Framework.dll is absent (CI fallback path). -->
+    <TargetFrameworks>net8.0;net6.0</TargetFrameworks>
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
