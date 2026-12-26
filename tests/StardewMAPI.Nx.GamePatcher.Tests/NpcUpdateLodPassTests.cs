@@ -81,6 +81,20 @@ public sealed class NpcUpdateLodPassTests
             Assert.NotNull(helper.Methods.SingleOrDefault(m => m.Name == name));
         }
 
+        // Int32.ToString() is an instance method on a value type: its 'this' must be an address
+        // (ldloca), otherwise Mono AOT rejects the helper with "Invalid IL code ... call".
+        MethodDefinition maybeLog = helper.Methods.Single(m => m.Name == "MaybeLog");
+        for (int i = 1; i < maybeLog.Body.Instructions.Count; i++)
+        {
+            Instruction instruction = maybeLog.Body.Instructions[i];
+            if (instruction.OpCode.Code == Code.Call
+                && instruction.Operand is MethodReference { Name: "ToString", DeclaringType.FullName: "System.Int32" })
+            {
+                Code previous = maybeLog.Body.Instructions[i - 1].OpCode.Code;
+                Assert.True(previous is Code.Ldloca or Code.Ldloca_S, $"MaybeLog must pass an int address to Int32.ToString (found {previous} at index {i})");
+            }
+        }
+
         TypeDefinition location = output.GetType("StardewValley.GameLocation")!;
         MethodDefinition updateCharacters = location.Methods.Single(m => m.Name == "updateCharacters");
         var calls = updateCharacters.Body.Instructions.Where(i => i.OpCode.Code == Code.Call && i.Operand is MethodReference).Select(i => (MethodReference)i.Operand).ToList();

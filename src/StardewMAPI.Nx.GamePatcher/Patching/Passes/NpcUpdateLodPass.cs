@@ -479,6 +479,7 @@ internal sealed class NpcUpdateLodPass : IGamePatchPass
         VariableDefinition now = AddLocal(method, ts.Int32);
         VariableDefinition last = AddLocal(method, ts.Int32);
         VariableDefinition delta = AddLocal(method, ts.Int32);
+        VariableDefinition temp = AddLocal(method, ts.Int32);
         VariableDefinition text = AddLocal(method, ts.String);
         ILProcessor il = method.Body.GetILProcessor();
         Instruction ret = Instruction.Create(OpCodes.Ret);
@@ -505,8 +506,11 @@ internal sealed class NpcUpdateLodPass : IGamePatchPass
         il.Emit(OpCodes.Blt, ret);
 
         // string text = "npc-lod: ticks=" + delta + " full=" + _full + " lod=" + _lod + " skipped=" + _skip;
+        // Int32.ToString() is an instance method on a value type, so its 'this' must be a managed
+        // pointer (ldloca), not the int32 value itself (a direct ldloc/ldsfld is invalid IL that
+        // Mono AOT rejects with "Invalid IL code ... call Int32::ToString").
         il.Emit(OpCodes.Ldstr, DiagLogPrefix + "ticks=");
-        il.Emit(OpCodes.Ldloc, delta);
+        il.Emit(OpCodes.Ldloca, delta);
         il.Emit(OpCodes.Call, r.Int32ToString);
         il.Emit(OpCodes.Call, r.StringConcat);
         foreach ((string label, FieldDefinition field) in new[] { (" full=", s.Full), (" lod=", s.Lod), (" skipped=", s.Skip) })
@@ -514,6 +518,8 @@ internal sealed class NpcUpdateLodPass : IGamePatchPass
             il.Emit(OpCodes.Ldstr, label);
             il.Emit(OpCodes.Call, r.StringConcat);
             il.Emit(OpCodes.Ldsfld, field);
+            il.Emit(OpCodes.Stloc, temp);
+            il.Emit(OpCodes.Ldloca, temp);
             il.Emit(OpCodes.Call, r.Int32ToString);
             il.Emit(OpCodes.Call, r.StringConcat);
         }
