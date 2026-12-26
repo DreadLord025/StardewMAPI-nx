@@ -818,9 +818,11 @@ public static class CliApplication
         writer.WriteLine("          that print two lines per second to stdout (launcher.log): 'fps-profile: frames=.. avg=..us update=..us");
         writer.WriteLine("          draw=..us world=..us lighting=..us lightmap=..us weather=..us hud=..us upd.loc=..us loc.draw=..us");
         writer.WriteLine("          loc.water=..us loc.floor=..us loc.above=..us loc.front=..us loc.upd=..us loc.upd2=..us tile=..us");
-        writer.WriteLine("          obj.draw=..us tf.draw=..us obj.upd=..us tf.upd=..us gc=g0/g1/g2 allocDelta=..kB' (averages per frame)");
-        writer.WriteLine("          and 'fps-profile-max: frame=..us update=..us ... tf.upd=..us' (worst frame / worst single call per");
-        writer.WriteLine("          slot). Pair with the native mgruntime profiler (MGRUNTIME_PROFILE=1 ->");
+        writer.WriteLine("          obj.draw=..us tf.draw=..us obj.upd=..us tf.upd=..us gc=g0/g1/g2 allocDelta=..kB gap=..us' (slot");
+        writer.WriteLine("          values are window totals in us; avg is the mean frame period; gap = frame period minus");
+        writer.WriteLine("          Update/Draw, i.e. Present/vsync wait, timestep spin, SMAPI/mod handlers, logging, GC)");
+        writer.WriteLine("          and 'fps-profile-max: frame=..us update=..us ... tf.upd=..us gap=..us' (worst frame / worst single");
+        writer.WriteLine("          call per slot, worst single-frame gap). Pair with the native mgruntime profiler (MGRUNTIME_PROFILE=1");
         writer.WriteLine("          'mg-profile:' lines) for draw-call / state-change / Vulkan CPU numbers. Diagnostic builds only.");
         writer.WriteLine("          --switch-osk enables the opt-in switch-osk pass (selected in addition to the default passes; with");
         writer.WriteLine("          --pass it is added to that list): adds StardewMAPI.Nx.Diagnostics.OskBridge and hooks");

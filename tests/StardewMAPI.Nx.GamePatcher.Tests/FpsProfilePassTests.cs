@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.RegularExpressions;
 using Mono.Cecil;
 using Mono.Cecil.Cil;
 using StardewMAPI.Nx.GamePatcher;
@@ -80,6 +81,7 @@ public sealed class FpsProfilePassTests
         Assert.Contains("fps-profile-max: frame=", stdout, StringComparison.Ordinal);
         Assert.Contains("tf.upd=", stdout, StringComparison.Ordinal);
         Assert.Contains("allocDelta=..kB", stdout, StringComparison.Ordinal);
+        Assert.Contains("gap=..us", stdout, StringComparison.Ordinal);
         Assert.DoesNotContain("heapDelta", stdout, StringComparison.Ordinal);
 
         (int listExit, string listOut, _) = Run("list");
@@ -268,12 +270,28 @@ public sealed class FpsProfilePassTests
         Assert.Contains(" gc=", avgLine, StringComparison.Ordinal);
         Assert.Contains(" allocDelta=", avgLine, StringComparison.Ordinal);
         Assert.DoesNotContain("heapDelta", avgLine, StringComparison.Ordinal);
-        Assert.EndsWith("kB", avgLine, StringComparison.Ordinal);
-        Assert.Matches(@"fps-profile: frames=\d+ avg=\d+us update=\d+us draw=\d+us world=\d+us lighting=\d+us lightmap=\d+us weather=\d+us hud=\d+us upd\.loc=\d+us loc\.draw=\d+us loc\.water=\d+us loc\.floor=\d+us loc\.above=\d+us loc\.front=\d+us loc\.upd=\d+us loc\.upd2=\d+us tile=\d+us obj\.draw=\d+us tf\.draw=\d+us obj\.upd=\d+us tf\.upd=\d+us gc=\d+/\d+/\d+ allocDelta=\d+kB", avgLine);
+        Assert.Contains("us updCalls=", avgLine, StringComparison.Ordinal);
+        Assert.Matches(@"fps-profile: frames=\d+ avg=\d+us update=\d+us draw=\d+us world=\d+us lighting=\d+us lightmap=\d+us weather=\d+us hud=\d+us upd\.loc=\d+us loc\.draw=\d+us loc\.water=\d+us loc\.floor=\d+us loc\.above=\d+us loc\.front=\d+us loc\.upd=\d+us loc\.upd2=\d+us tile=\d+us obj\.draw=\d+us tf\.draw=\d+us obj\.upd=\d+us tf\.upd=\d+us gc=\d+/\d+/\d+ allocDelta=\d+kB gap=\d+us updCalls=\d+$", avgLine);
+
+        // gap = frame period - update - draw (window totals in us; here the test loop's SpinWait(15/19)
+        // and Thread.Sleep(0) are outside Update/Draw, so nearly the whole window is gap).
+        Match gapMatch = Regex.Match(avgLine, @" gap=(\d+)us updCalls=(\d+)$");
+        Assert.True(gapMatch.Success, "expected gap=<us>us updCalls=<n> at the end of the average line: " + avgLine);
+        long frames = long.Parse(Regex.Match(avgLine, @"^fps-profile: frames=(\d+) ").Groups[1].Value, CultureInfo.InvariantCulture);
+        long avg = long.Parse(Regex.Match(avgLine, @" avg=(\d+)us").Groups[1].Value, CultureInfo.InvariantCulture);
+        long update = long.Parse(Regex.Match(avgLine, @" update=(\d+)us").Groups[1].Value, CultureInfo.InvariantCulture);
+        long draw = long.Parse(Regex.Match(avgLine, @" draw=(\d+)us").Groups[1].Value, CultureInfo.InvariantCulture);
+        long gap = long.Parse(gapMatch.Groups[1].Value, CultureInfo.InvariantCulture);
+        long updCalls = long.Parse(gapMatch.Groups[2].Value, CultureInfo.InvariantCulture);
+        Assert.Equal(frames, updCalls); // one Update per Draw in this synthetic loop (no fixed-step catch-up)
+        long expectedGap = frames * avg - update - draw;
+        long tolerance = 2 * frames + 5;
+        Assert.InRange(gap, expectedGap - tolerance, expectedGap + tolerance);
+        Assert.True(gap > 100000, "expected the synthetic loop's idle time to show up in gap, got " + gap);
 
         string maxLine = lines.FirstOrDefault(line => line.StartsWith("fps-profile-max: frame=", StringComparison.Ordinal))
             ?? throw new InvalidOperationException("expected a 'fps-profile-max: frame=' line in: " + output);
-        Assert.Matches(@"fps-profile-max: frame=\d+us update=\d+us draw=\d+us world=\d+us lighting=\d+us lightmap=\d+us weather=\d+us hud=\d+us upd\.loc=\d+us loc\.draw=\d+us loc\.water=\d+us loc\.floor=\d+us loc\.above=\d+us loc\.front=\d+us loc\.upd=\d+us loc\.upd2=\d+us tile=\d+us obj\.draw=\d+us tf\.draw=\d+us obj\.upd=\d+us tf\.upd=\d+us", maxLine);
+        Assert.Matches(@"fps-profile-max: frame=\d+us update=\d+us draw=\d+us world=\d+us lighting=\d+us lightmap=\d+us weather=\d+us hud=\d+us upd\.loc=\d+us loc\.draw=\d+us loc\.water=\d+us loc\.floor=\d+us loc\.above=\d+us loc\.front=\d+us loc\.upd=\d+us loc\.upd2=\d+us tile=\d+us obj\.draw=\d+us tf\.draw=\d+us obj\.upd=\d+us tf\.upd=\d+us gap=\d+us", maxLine);
         Assert.DoesNotContain("gc=", maxLine, StringComparison.Ordinal);
     }
 

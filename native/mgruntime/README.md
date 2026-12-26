@@ -79,21 +79,34 @@ Environment overrides:
 
 | Variable | Where | Default | Meaning |
 |---|---|---|---|
-| `MGRUNTIME_TOOLCHAIN_IMAGE` | host | `stardewmapi-nx-toolchain:20260219-rel3` | Docker image |
+| `MGRUNTIME_TOOLCHAIN_IMAGE` | host | `stardewmapi-nx-toolchain:20260219-rel3-sdk-net10` | Docker image |
 | `MGRUNTIME_BUILD_SMOKE` | host/container | `1` | `0` builds only the native libraries (skips the smoke NRO) |
 | `MGRUNTIME_CLEAN_SRC` | host/container | `0` | `1` forces re-copy + re-patch of `build/src` from `.cache/src` (otherwise automatic when a patch hash stamp changes) |
 | `MGRUNTIME_VMA_TRACE` | host/container | `0` | `1` compiles `MGG_Vulkan.cpp` with `-DMGRUNTIME_VMA_TRACE=1` (stderr trace of memory heaps/memory types, every `vmaCreateImage`/`vmaCreateBuffer`, and every staging transfer freed) |
-| `MGRUNTIME_PROFILE` | host/container | `0` | `1` compiles the optional native frame profiler (`-DMGRUNTIME_PROFILE=1`, `vulkan/MGG_Profile.cpp`, 4 extra exported `MGG_Profile_*` symbols): every present accumulates draw/state counters and CPU times (`vkEndCommandBuffer`, mapped-buffer flush, `vkQueueSubmit`, `vkQueuePresentKHR`, `vkWaitForFences`) and prints one integer-microsecond `mg-profile:` line per second to stdout (launcher log) and to the Switch debug output (NeXium/nxlink) |
+| `MGRUNTIME_PROFILE` | host/container | `0` | **build-time** switch: `1` compiles the optional native frame profiler in (`-DMGRUNTIME_PROFILE=1`, `vulkan/MGG_Profile.cpp`, 5 extra exported `MGG_Profile_*` symbols). Normal builds compile every profiler macro to nothing (zero overhead). A profile build prints one integer-microsecond `mg-profile:` line per second to stdout (launcher log) and to the Switch debug output (NeXium/nxlink): draw/state counters, CPU timers (`endCB`, `flush`, `submit`, `present`, `wait`, `acquire`, `prepare`, `presentAll`) and a `pacing` section (`intervalMax`, `slow20/slow30/slow40` frame counts, `pipeUs`/`pipeMaxUs` = `vkCreateGraphicsPipelines` time). See `docs/research/fps-render-path.md` for how to read it. |
+
+Runtime environment overrides read by the patched `MGVK` runtime (no rebuild; set them with the launcher's `[mono] env = KEY=VALUE;...` in `aot_config.ini`, which calls `setenv` before `mono_jit_init`):
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MGRUNTIME_PIPELINE_CACHE` | on Switch `sdmc:/switch/StardewMAPI-nx/vk_pipeline_cache.bin`; opt-in elsewhere | Path of the persisted `VkPipelineCache` blob; `0`/`off`/`false` disables persistence. The blob starts with a header (magic/version + vendor/device ids + `pipelineCacheUUID`) so a driver/device change invalidates it; it is written atomically (temp + rename) at most every 2 s after new pipelines were compiled. While persistence is active, `MESA_SHADER_CACHE_DISABLE=1` is set (unless already defined) so Mesa's duplicate on-disk shader cache does not store the same NAK shaders again. Logs `mg-display: native pipeline cache loaded=/saved=/stale` lines. |
+| `MGRUNTIME_PRESENT_MODE` | unset (FIFO; IMMEDIATE only if the game disabled vsync) | `fifo`, `immediate` or `mailbox` present-mode A/B override; an unsupported mode falls back to FIFO. The chosen mode and the offered modes are logged once per swapchain creation (`mg-display: native swapchain presentMode=... requested=... supported=... images=N`). On the Switch WSI only `fifo` and `immediate` are offered. |
+| `MGRUNTIME_SWAPCHAIN_IMAGES` | unset (`max(2, surface minImageCount)`) | Requested swapchain `minImageCount` (clamped to the surface min/max); diagnostic A/B knob for frames-in-flight experiments. |
 
 Outputs (all git-ignored; final build):
 
 | File | Size (this build) | SHA-256 |
 |---|---|---|
-| `out/libmgruntime.a` | 10,378,494 B | `d5cf996d6ba789ad3babb084a7b1a7d65b9b5cc3bf3c3c2df765a0e00dbc796b` |
-| `out/libSDL2.a` | 9,493,806 B | `b2e6f37eb60037dfbdd7705b080e22a80aeadb8d84782cf32bde87db8fc271a2` |
+| `out/libmgruntime.a` (default, with `monogame-profile-pacing.patch`) | 10,719,654 B | `55a5d0d919fb6b413c443e7ad4c9a1a709fb16972312ff30a2d6ad6ae30b1646` |
+| `out/libmgruntime-profile.a` (`MGRUNTIME_PROFILE=1` build, same sources) | 10,767,966 B | `8fab5b56e7ac0aed85c3c1e252c05d55aeb848d944dcd37cc91b7c0ef4b07aef` |
+| `out/libSDL2.a` | 9,526,540 B | `6baa65ded0e2aed13eab2ce9833336135007a17d2eac1e2e4831a07016609689` |
 | `out/libFAudio.a` | 1,771,018 B | `5ce9607cc69140e201fea22332c5c2e637a9cb698a08920c3b5822165804e88b` |
-| `out/mg-smoke2.nro` | 77,723,956 B | `0cfe5e931c29e65c784a0e737b1cb4254649e4b191aff5c383569c56b0f48379` |
-| `build/smoke/mg-smoke2.elf` | 122,208,024 B (text 42,535,862 / data 740,008 / bss 656,600) | `9ff059923b36077e0f5ae1eceb1aaf946a574574f0cc393a01ca69bdc2ae0fe2` |
+| `out/mg-smoke2.nro` (profile lib, built in the `:20260219-rel3` image) | 77,744,452 B | `934782579208282dc09b70370666f2dc3e331c13959d79fbb06ffa963351c503` |
+
+(The default `libmgruntime.a` rebuilds deterministically: two runs produced the identical SHA-256. The smoke NRO is
+only rebuilt when `MGRUNTIME_BUILD_SMOKE=1`; its build needs the `:20260219-rel3` image's mono-nx SDK layout —
+see `docs/research/fps-render-path.md` §3.1. The previous phase-1/2 hashes and the `mg-smoke2.nro` PASS in NeXium
+are recorded in `docs/research/fps-hotpaths.md` and `fps-render-path.md`.)
 
 `out/mg-smoke.nro` (rung 1, 75,252,016 B, SHA-256 `b977476a…ef0e3`) is left
 from the rung-1 build and is not rebuilt by the current scripts.
@@ -105,10 +118,10 @@ from the rung-1 build and is not rebuilt by the current scripts.
    extracts them into `.cache/src/` (MonoGame v3.8.6.1, its pinned submodule
    revisions: volk, VMA, Vulkan-Headers, FAudio, stb, StbImageSharp,
    StbImageWriteSharp; plus devkitPro/SDL branch `switch-sdl-2.28`).
-2. Stages `build/src/` and applies `patches/sdl2-vulkan.patch`,
-   `patches/sdl2-audio.patch`, `patches/monogame-switch.patch`,
-   `patches/monogame-buffer-sync.patch`, `patches/monogame-vma-errors.patch` and
-   `patches/monogame-faudio-xact.patch`.
+2. Stages `build/src/` and applies the patches in the order listed in `build.sh`
+   (`sdl2-vulkan`, `sdl2-audio`, `sdl2-rumble`, `monogame-switch`, `monogame-buffer-sync`,
+   `monogame-vma-errors`, `monogame-faudio-xact`, `monogame-rumble`, `monogame-salty-fps`,
+   `monogame-hotpath-perf`, `monogame-vorbis-and-depth-clear`, `monogame-profile-pacing`).
    The staged trees are stamped with the patch hashes, so changing a patch
    re-stages (and drops `build/sdl2-install` so SDL2 rebuilds) without manual
    clean-up.
@@ -150,6 +163,7 @@ from the rung-1 build and is not rebuilt by the current scripts.
 | `patches/monogame-hotpath-perf.patch` | **CPU hot-path optimizations + optional native profiler** (`docs/research/fps-hotpaths.md`): `MGG_Vulkan.cpp` no longer re-copies/re-flushes unchanged uniform data or re-binds identical state per draw (constant-buffer `dirty` is cleared once consumed, cached descriptor sets reuse their frame-uniform offset, `vkCmdBindDescriptorSets`/`vkCmdBindVertexBuffers`/`vkCmdBindIndexBuffer` and duplicate `SetTexture`/`SetSamplerState`/`SetVertexBuffer`/`SetScissorRectangle` calls are skipped when nothing changed), mapped dynamic-buffer writes (vertex/index/frame-uniform) are flushed once per frame right before `vkQueueSubmit` instead of per write, and `vulkan/MGG_Profile.{h,cpp}` adds the opt-in `MGRUNTIME_PROFILE=1` profiler. No rendering or sprite output change. |
 | `patches/monogame-faudio-xact.patch` | **XACT/FM playback fix** (`docs/research/hw-defect-audio.md`): `MGA_Buffer_InitializeXact` never filled the `FAudioBuffer` descriptor (empty data/size/loop), so every XACT wave-bank sound mixed silence (and looped cues failed with `FAUDIO_E_INVALID_CALL` whose result was unchecked) - Stardew audio is 100% XACT (title music, SFX) while mg-smoke2's PCM `SoundEffect` beep worked. Fills the descriptor, fixes ADPCM duration, adds flushed `mg-audio:` diagnostics (device open, XACT buffer/voice init, first voice play, failures) |
 | `patches/monogame-vorbis-and-depth-clear.patch` | **Ogg Vorbis SoundEffect decode + Clear guard**: adds `MGA_Buffer_InitializeVorbis` (`api_MGA.h`, `faudio/MGA_faudio.cpp`) which decodes in-memory Ogg Vorbis to 16-bit PCM with the `minivorbis` decoder already compiled into `common/MGM.cpp` (memory `ov_callbacks`, no temp file) and hands ownership of the PCM buffer to FAudio; `MGG_Vulkan.cpp` `MGG_GraphicsDevice_Clear` returns early when `num_attachments == 0` instead of calling `vkCmdClearAttachments` with an invalid zero count (e.g. `Clear(Stencil)` on a target without a stencil aspect) |
+| `patches/monogame-profile-pacing.patch` | **Native profiler pacing section + on-disk `VkPipelineCache` + pacing A/B knobs** (`docs/research/fps-render-path.md`; applied last, after `monogame-vorbis-and-depth-clear.patch`): extends `vulkan/MGG_Profile.{h,cpp}` with `acquire`/`prepare`/`presentAll` timers, `intervalMax`/`slow20`/`slow30`/`slow40` frame-interval statistics and `pipeUs`/`pipeMaxUs` (`vkCreateGraphicsPipelines` time); fixes the profiler argument mapping (`flush = T2-T1`, `submit = T3-T2`, `present = T4-T3`). Persists the `VkPipelineCache` to disk (`MGRUNTIME_PIPELINE_CACHE`, default `sdmc:/switch/StardewMAPI-nx/vk_pipeline_cache.bin` on Switch; header with magic/version/vendor/device/driver/`pipelineCacheUUID`; atomic temp+rename save, throttled; loaded as `initialData` with empty-cache fallback; sets `MESA_SHADER_CACHE_DISABLE=1` unless the user defined it; logs `mg-display: native pipeline cache loaded/saved/stale`). Adds `MGRUNTIME_PRESENT_MODE=fifo\|immediate\|mailbox` and `MGRUNTIME_SWAPCHAIN_IMAGES=N` runtime overrides and logs the swapchain present mode / offered modes / image count. Default rendering behaviour is unchanged (FIFO, same image count) when the env vars are unset. |
 | `smoke/` | MonoGame Vulkan rung-2 smoke NRO: `App/` (C# `Game`, nullable, `mg-smoke2`), `main.c`, `nx_audio_wrap.c`, `aot_config.ini`, `global.json`, `shared/` (mono-nx launcher subset), `build_smoke.sh` |
 | `.cache/` | Downloads + extracted pinned sources + mgfxc tool (git-ignored) |
 | `build/` | Staged/patch trees, SDL2/FAudio install prefixes, objects, smoke trim/AOT/romfs (git-ignored) |
