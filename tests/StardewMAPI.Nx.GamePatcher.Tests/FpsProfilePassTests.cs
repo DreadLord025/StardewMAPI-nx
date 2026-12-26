@@ -114,8 +114,8 @@ public sealed class FpsProfilePassTests
         Assert.Empty(report.Errors);
         GamePatchResult pass = TestAssert.Pass(report, PassId);
         Assert.Equal(GamePatchStatus.Applied, pass.Status);
-        // 15 method slots + 11 wrapped call sites (4 tile + 2 obj.draw + 1 tf.draw + 2 obj.upd + 2 tf.upd).
-        Assert.Equal(20, pass.Changes.Count);
+        // 17 method slots + 11 wrapped call sites (4 tile + 2 obj.draw + 1 tf.draw + 2 obj.upd + 2 tf.upd).
+        Assert.Equal(22, pass.Changes.Count);
         Assert.Contains(pass.Details, d => d.Contains("fps-profile: frames=", StringComparison.Ordinal));
         Assert.Contains(pass.Details, d => d.Contains("fps-profile-max: frame=", StringComparison.Ordinal));
 
@@ -150,9 +150,9 @@ public sealed class FpsProfilePassTests
             .SelectMany(type => type.Methods.Select(method => (Name: $"{type.FullName}::{method.Name}({string.Join(", ", method.Parameters.Select(p => p.ParameterType.FullName))})", Method: method)))
             .ToDictionary(pair => pair.Name, pair => pair.Method, StringComparer.Ordinal);
 
-        // Method-slot edits: one "profile <label>: Begin(id)/End(id)..." change per method (15).
+        // Method-slot edits: one "profile <label>: Begin(id)/End(id)..." change per method (17).
         var methodEdits = pass.Changes.Where(change => !change.Edit.Contains("wrap", StringComparison.Ordinal)).ToList();
-        Assert.Equal(15, methodEdits.Count);
+        Assert.Equal(17, methodEdits.Count);
         foreach (GamePatchChange change in methodEdits)
         {
             MethodDefinition method = methodsByDisplayName[change.Method];
@@ -170,7 +170,7 @@ public sealed class FpsProfilePassTests
             foreach (Instruction ret in method.Body.Instructions.Where(static i => i.OpCode.Code == Code.Ret))
             {
                 int index = method.Body.Instructions.IndexOf(ret);
-                bool isDraw = change.Method.EndsWith("::Draw(Microsoft.Xna.Framework.GameTime)", StringComparison.Ordinal);
+                bool isDraw = change.Method == "StardewValley.Game1::Draw(Microsoft.Xna.Framework.GameTime)";
                 int endCallIndex = index - (isDraw ? 2 : 1);
                 Assert.True(endCallIndex >= 2);
                 Assert.Equal(OpCodes.Call, method.Body.Instructions[endCallIndex].OpCode);
@@ -265,15 +265,18 @@ public sealed class FpsProfilePassTests
         Assert.Contains("us tf.draw=", avgLine, StringComparison.Ordinal);
         Assert.Contains("us obj.upd=", avgLine, StringComparison.Ordinal);
         Assert.Contains("us tf.upd=", avgLine, StringComparison.Ordinal);
+        Assert.Contains("us runner.upd=", avgLine, StringComparison.Ordinal);
+        Assert.Contains("us runner.draw=", avgLine, StringComparison.Ordinal);
+        Assert.Contains(" gap=", avgLine, StringComparison.Ordinal);
         Assert.Contains(" gc=", avgLine, StringComparison.Ordinal);
         Assert.Contains(" allocDelta=", avgLine, StringComparison.Ordinal);
         Assert.DoesNotContain("heapDelta", avgLine, StringComparison.Ordinal);
         Assert.EndsWith("kB", avgLine, StringComparison.Ordinal);
-        Assert.Matches(@"fps-profile: frames=\d+ avg=\d+us update=\d+us draw=\d+us world=\d+us lighting=\d+us lightmap=\d+us weather=\d+us hud=\d+us upd\.loc=\d+us loc\.draw=\d+us loc\.water=\d+us loc\.floor=\d+us loc\.above=\d+us loc\.front=\d+us loc\.upd=\d+us loc\.upd2=\d+us tile=\d+us obj\.draw=\d+us tf\.draw=\d+us obj\.upd=\d+us tf\.upd=\d+us gc=\d+/\d+/\d+ allocDelta=\d+kB", avgLine);
+        Assert.Matches(@"fps-profile: frames=\d+ avg=\d+us gap=\d+us update=\d+us draw=\d+us world=\d+us lighting=\d+us lightmap=\d+us weather=\d+us hud=\d+us upd\.loc=\d+us loc\.draw=\d+us loc\.water=\d+us loc\.floor=\d+us loc\.above=\d+us loc\.front=\d+us loc\.upd=\d+us loc\.upd2=\d+us tile=\d+us obj\.draw=\d+us tf\.draw=\d+us obj\.upd=\d+us tf\.upd=\d+us runner\.upd=\d+us runner\.draw=\d+us gc=\d+/\d+/\d+ allocDelta=\d+kB", avgLine);
 
         string maxLine = lines.FirstOrDefault(line => line.StartsWith("fps-profile-max: frame=", StringComparison.Ordinal))
             ?? throw new InvalidOperationException("expected a 'fps-profile-max: frame=' line in: " + output);
-        Assert.Matches(@"fps-profile-max: frame=\d+us update=\d+us draw=\d+us world=\d+us lighting=\d+us lightmap=\d+us weather=\d+us hud=\d+us upd\.loc=\d+us loc\.draw=\d+us loc\.water=\d+us loc\.floor=\d+us loc\.above=\d+us loc\.front=\d+us loc\.upd=\d+us loc\.upd2=\d+us tile=\d+us obj\.draw=\d+us tf\.draw=\d+us obj\.upd=\d+us tf\.upd=\d+us", maxLine);
+        Assert.Matches(@"fps-profile-max: frame=\d+us gap=\d+us update=\d+us draw=\d+us world=\d+us lighting=\d+us lightmap=\d+us weather=\d+us hud=\d+us upd\.loc=\d+us loc\.draw=\d+us loc\.water=\d+us loc\.floor=\d+us loc\.above=\d+us loc\.front=\d+us loc\.upd=\d+us loc\.upd2=\d+us tile=\d+us obj\.draw=\d+us tf\.draw=\d+us obj\.upd=\d+us tf\.upd=\d+us runner\.upd=\d+us runner\.draw=\d+us gcDelta=\d+/\d+/\d+", maxLine);
         Assert.DoesNotContain("gc=", maxLine, StringComparison.Ordinal);
     }
 
@@ -326,6 +329,7 @@ public sealed class FpsProfilePassTests
             TypeDefinition spriteBatch = AddType(module, "Microsoft.Xna.Framework.Graphics", "SpriteBatch");
 
             TypeDefinition game1 = AddType(module, "StardewValley", "Game1");
+            TypeDefinition gameRunner = AddType(module, "StardewValley", "GameRunner");
             TypeDefinition location = AddType(module, "StardewValley", "GameLocation");
             TypeDefinition stardewObject = AddType(module, "StardewValley", "Object");
             TypeDefinition terrainFeature = AddType(module, "StardewValley.TerrainFeatures", "TerrainFeature");
@@ -364,6 +368,8 @@ public sealed class FpsProfilePassTests
             AddBody(module, game1, "drawWeather", [gameTime, renderTarget]);
             AddBody(module, game1, "drawHUD", []);
             AddBody(module, game1, "UpdateLocations", [gameTime]);
+            AddBody(module, gameRunner, "Update", [gameTime]);
+            AddBody(module, gameRunner, "Draw", [gameTime]);
 
             AddBody(module, location, "draw", [spriteBatch], il =>
             {
