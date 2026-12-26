@@ -39,6 +39,7 @@ public static class GamePatcher
         new RegisterBakedContentReadersPass(),
         new NspContentRootPass(),
         new UseManagedModContentImagesPass(),
+        new SmapiLazyTilesheetProbePass(),
         new CompressSavesZlibPass(),
         new JsonSavesPass(),
         new SaveTimingPass(),
@@ -667,7 +668,8 @@ public static class GamePatcher
                 .Where(pass => pass.Definition.TargetAssembly is not null
                     && string.Equals(pass.Definition.TargetAssembly, assemblySimpleName, StringComparison.OrdinalIgnoreCase)
                     && (includeContentReadersPass || pass is not IContentReadersPatchPass)
-                    && (includeModContentImagesPass || pass is not IModContentImagesPatchPass))
+                    && (includeModContentImagesPass || pass is not IModContentImagesPatchPass)
+                    && (pass is not IOptInPatchPass || (options is not null && IsOptInPassEnabled(pass, options))))
                 .ToArray();
         }
 

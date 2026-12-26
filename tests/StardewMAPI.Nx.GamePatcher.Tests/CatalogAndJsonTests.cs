@@ -1,4 +1,4 @@
-﻿using StardewMAPI.Nx.GamePatcher;
+using StardewMAPI.Nx.GamePatcher;
 using Xunit;
 
 namespace StardewMAPI.Nx.GamePatcher.Tests;
@@ -22,6 +22,7 @@ public sealed class CatalogAndJsonTests
         "register-baked-content-readers",
         "nsp-content-root",
         "use-managed-mod-content-images",
+        "smapi-lazy-tilesheet-probe",
         "compress-saves-zlib",
         "json-saves",
         "save-timing",
@@ -50,7 +51,7 @@ public sealed class CatalogAndJsonTests
         }
 
         Assert.All(
-            GamePatcher.Passes.Where(pass => pass.Id is not ("disable-newtonsoft-dynamic-delegates" or "use-managed-mod-content-images" or "xtile-draw-cache")),
+            GamePatcher.Passes.Where(pass => pass.Id is not ("disable-newtonsoft-dynamic-delegates" or "use-managed-mod-content-images" or "smapi-lazy-tilesheet-probe" or "xtile-draw-cache")),
             pass => Assert.Null(pass.TargetAssembly));
         GamePatchDefinition xtile = GamePatcher.Passes.Single(pass => pass.Id == "xtile-draw-cache");
         Assert.Equal("xTile", xtile.TargetAssembly);
@@ -82,7 +83,7 @@ public sealed class CatalogAndJsonTests
         Assert.NotNull(roundTripped.Game);
         Assert.Equal(report.Game!.Sha256, roundTripped.Game!.Sha256);
         Assert.Equal(
-            ExpectedPassIds.Where(id => id is not ("disable-newtonsoft-dynamic-delegates" or "register-baked-content-readers" or "nsp-content-root" or "use-managed-mod-content-images" or "compress-saves-zlib" or "json-saves" or "save-timing" or "fps-profile" or "switch-osk" or "xtile-draw-cache" or "aot-jit-shim")).ToArray(),
+            ExpectedPassIds.Where(id => id is not ("disable-newtonsoft-dynamic-delegates" or "register-baked-content-readers" or "nsp-content-root" or "use-managed-mod-content-images" or "smapi-lazy-tilesheet-probe" or "compress-saves-zlib" or "json-saves" or "save-timing" or "fps-profile" or "switch-osk" or "xtile-draw-cache" or "aot-jit-shim")).ToArray(),
             roundTripped.Passes.Select(pass => pass.Id).ToArray());
         Assert.All(roundTripped.Passes, pass => Assert.Equal(GamePatchStatus.Available, pass.Status));
         Assert.All(roundTripped.Passes, pass => Assert.NotEmpty(pass.Changes));
