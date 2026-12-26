@@ -1,0 +1,891 @@
+using Mono.Cecil;
+using Mono.Cecil.Cil;
+
+namespace StardewMAPI.Nx.GamePatcher.Patching.Passes;
+
+/// <summary>
+/// Generic, mod-agnostic update LOD for NPCs that are not in the player's current location.
+/// <para>
+/// <c>Game1.UpdateLocations</c> calls <c>GameLocation.updateEvenIfFarmerIsntHere</c> for every loaded
+/// location on every <c>Game1.Update</c>, and that method calls <c>updateCharacters(time)</c>, which runs
+/// <c>NPC.update(time, this)</c> for every NPC of every location while <c>Game1.shouldTimePass()</c> is true
+/// (hardware logs: <c>loc.upd2</c> ≈ 6.2 ms per Update on an SVE farm, ≈ 1.1 ms with the game paused, i.e.
+/// the time-passing-only NPC updates are the dominant part). An SVE/modded save can have well over a hundred
+/// NPCs; updating all of them at 60 Hz when the player cannot see them is wasted CPU.
+/// </para>
+/// <para>
+/// This pass redirects the <c>callvirt Character.update(GameTime, GameLocation)</c> inside
+/// <c>GameLocation.updateCharacters</c> to a generated static wrapper
+/// <c>StardewMAPI.Nx.Diagnostics.NpcUpdateLod.Update(Character, GameTime, GameLocation)</c> (no new assembly
+/// reference; the helper is AOT-compiled with the game assembly). The wrapper keeps full 60 Hz updates for:
+/// the current location, any location with farmers, the location of an active event, festivals/events
+/// (<c>Game1.eventUp</c>/<c>Game1.isFestival()</c>/<c>location.currentEvent != null</c>), temporary locations,
+/// monsters, horses, NPCs with a controller/temporary controller, walking-in-square/returning NPCs,
+/// pending schedule delays, <c>forceUpdateTimer</c> and moving NPCs. Only idle NPCs of non-current locations
+/// are time-sliced: every <c>period</c>-th game tick (default 3 ≈ 20 Hz) they receive
+/// <c>NPC.update</c> with a reused <c>GameTime</c> whose <c>ElapsedGameTime</c> is scaled by <c>period</c>,
+/// so timers (schedule delay, movement pause, emote/speech timers, animation clocks) advance at the same
+/// game-time rate while the call count drops by <c>period</c>x. Schedules/warps are untouched because every
+/// NPC that is actually walking (controller set by the global <c>checkSchedule</c> in <c>addMinute</c>/
+/// <c>addHour</c>) is updated every frame.
+/// </para>
+/// <para>
+/// Knobs (read once): <c>STARDEWMAPI_NPC_LOD=0</c> (also <c>off</c>/<c>false</c>/<c>1</c>) disables the
+/// pass at runtime (original 60 Hz path); <c>STARDEWMAPI_NPC_LOD=N</c> (2..8) sets the idle cadence
+/// (default 3); <c>STARDEWMAPI_NPC_LOD_DIAG=1</c> prints one
+/// <c>npc-lod: ticks=.. full=.. lod=.. skipped=..</c> line every 300 game ticks to stdout (launcher log).
+/// </para>
+/// </summary>
+internal sealed class NpcUpdateLodPass : IGamePatchPass
+{
+    internal const string HelperNamespace = "StardewMAPI.Nx.Diagnostics";
+    internal const string HelperTypeName = "StardewMAPI.Nx.Diagnostics.NpcUpdateLod";
+    internal const string UpdateMethodName = "Update";
+    internal const string Game1TypeName = "StardewValley.Game1";
+    internal const string GameLocationTypeName = "StardewValley.GameLocation";
+    internal const string CharacterTypeName = "StardewValley.Character";
+    internal const string NpcTypeName = "StardewValley.NPC";
+    internal const string MonsterTypeName = "StardewValley.Monsters.Monster";
+    internal const string HorseTypeName = "StardewValley.Characters.Horse";
+    internal const string GameTimeTypeName = "Microsoft.Xna.Framework.GameTime";
+    internal const string EnvVarName = "STARDEWMAPI_NPC_LOD";
+    internal const string DiagEnvVarName = "STARDEWMAPI_NPC_LOD_DIAG";
+    internal const string DiagLogPrefix = "npc-lod: ";
+    internal const int DefaultPeriod = 3;
+    internal const int MaxPeriod = 8;
+
+    public GamePatchDefinition Definition { get; } = new(
+        GamePatchCatalog.NpcUpdateLodId,
+        "Time-slice idle NPC updates in non-current locations (NPC update LOD)",
+        "Redirects the Character.update(GameTime, GameLocation) call inside GameLocation.updateCharacters(GameTime) to the generated static helper StardewMAPI.Nx.Diagnostics.NpcUpdateLod.Update(Character, GameTime, GameLocation). The helper leaves every NPC at full 60 Hz when the location is Game1.currentLocation, has farmers, has a currentEvent, is temporary, when Game1.eventUp/isFestival() is true, and for monsters, horses, NPCs with a controller or temporaryController, IsWalkingInSquare or DirectionsToNewLocation, currentScheduleDelay > 0, forceUpdateTimer > 0 and isMoving() NPCs; only idle NPCs of non-current locations are updated every Nth game tick (Game1.ticks, default 3 ~ 20 Hz) with a reused GameTime whose ElapsedGameTime is multiplied by N so their timers advance at the same game-time rate. Schedules/warps stay exact because checkSchedule sets a controller and walking NPCs are never throttled. Reads STARDEWMAPI_NPC_LOD once: STARDEWMAPI_NPC_LOD=0 (also off/false/1) disables (kill switch, original 60 Hz path), STARDEWMAPI_NPC_LOD=2..8 sets the idle cadence (default 3); STARDEWMAPI_NPC_LOD_DIAG=1 prints 'npc-lod: ticks=.. full=.. lod=.. skipped=..' every 300 game ticks to stdout (launcher log). No new assembly reference; helper is AOT-compiled with the game assembly. Knobs can also be set in aot_config.ini [mono] env.",
+        "StardewValley.GameLocation::updateCharacters(Microsoft.Xna.Framework.GameTime); adds StardewMAPI.Nx.Diagnostics.NpcUpdateLod (public static Update(Character, GameTime, GameLocation)); uses Game1.ticks, Game1.eventUp, Game1.currentLocation, Game1.shouldTimePass(bool), Game1.isFestival(), GameLocation.currentEvent/farmers/IsTemporary, Character.controller/forceUpdateTimer/isMoving, NPC.temporaryController/currentScheduleDelay/IsWalkingInSquare/DirectionsToNewLocation, Monster/Horse types",
+        GamePatchRisk.Low,
+        "Generic mod-agnostic LOD: full-rate updates for current location, events/festivals, temporary locations and every walking/scheduled/moving/forced NPC; idle NPCs of non-current locations are updated at 1/N game ticks with elapsed time scaled by N, so timers and animations stay game-time consistent and schedules/warps (driven by checkSchedule in addMinute/addHour plus controller.update) are unchanged. Harmless while paused (shouldTimePass false -> full path). Runtime kill switch STARDEWMAPI_NPC_LOD=0 restores the original 60 Hz behaviour without repatching. Risk: a mod NPC subclass that relies on its overridden update running every single frame for an idle non-current-location NPC (or reads GameTime reference identity) sees it at ~20 Hz with a scaled GameTime copy; Harmony patches on Character/NPC.update run for throttled NPCs at the lower cadence. No save data changes.",
+        null);
+
+    public GamePatchResult Execute(GamePatchExecution execution)
+    {
+        ArgumentNullException.ThrowIfNull(execution);
+        ModuleDefinition module = execution.Module;
+        if (module.GetType(HelperTypeName) is not null)
+        {
+            return execution.Skipped($"Already patched: '{HelperTypeName}' is already present in this assembly.");
+        }
+
+        TypeDefinition? game1 = module.GetType(Game1TypeName);
+        TypeDefinition? locationType = module.GetType(GameLocationTypeName);
+        TypeDefinition? character = module.GetType(CharacterTypeName);
+        TypeDefinition? npc = module.GetType(NpcTypeName);
+        if (game1 is null || locationType is null || character is null || npc is null)
+        {
+            return execution.Skipped($"Target types '{Game1TypeName}'/'{GameLocationTypeName}'/'{CharacterTypeName}'/'{NpcTypeName}' were not found in this assembly.");
+        }
+
+        TypeReference? gameTimeType = LodReferences.FindType(module, GameTimeTypeName);
+        if (gameTimeType is null)
+        {
+            return execution.Unsupported($"Type reference '{GameTimeTypeName}' was not found; refusing to patch.");
+        }
+
+        MethodDefinition? updateCharacters = locationType.Methods.FirstOrDefault(method =>
+            method.Name == "updateCharacters"
+            && !method.IsStatic
+            && method.HasBody
+            && method.Parameters.Count == 1
+            && method.Parameters[0].ParameterType.FullName == GameTimeTypeName
+            && method.ReturnType.MetadataType == MetadataType.Void);
+        if (updateCharacters is null)
+        {
+            return execution.Skipped($"Target method '{GameLocationTypeName}::updateCharacters({GameTimeTypeName})' was not found; refusing to patch.");
+        }
+
+        // Collect the Character.update(GameTime, GameLocation) calls inside updateCharacters. The real 1.6.15
+        // body has exactly one (inside the character loop, after nPC.currentLocation = this).
+        var callSites = new List<(Instruction Call, MethodReference Callee)>();
+        foreach (Instruction instruction in updateCharacters.Body.Instructions)
+        {
+            if (instruction.OpCode.Code is not (Code.Call or Code.Callvirt) || instruction.Operand is not MethodReference callee)
+            {
+                continue;
+            }
+
+            if (callee.DeclaringType.FullName == CharacterTypeName
+                && callee.Name == "update"
+                && callee.Parameters.Count == 2
+                && callee.Parameters[0].ParameterType.FullName == GameTimeTypeName
+                && callee.Parameters[1].ParameterType.FullName == GameLocationTypeName
+                && callee.ReturnType.MetadataType == MetadataType.Void)
+            {
+                callSites.Add((instruction, callee));
+            }
+        }
+
+        if (callSites.Count == 0)
+        {
+            return execution.Unsupported(
+                $"No call to {CharacterTypeName}::update(GameTime, GameLocation) was found in {GameLocationTypeName}::updateCharacters; refusing to patch.");
+        }
+
+        if (callSites.Any(site => site.Callee.DeclaringType.FullName == HelperTypeName))
+        {
+            return execution.Skipped("Already patched: updateCharacters already calls the NPC update LOD wrapper.");
+        }
+
+        // Resolve every member the generated helper uses before adding / editing anything.
+        var refs = new LodReferences(module, game1, locationType, character, npc, gameTimeType);
+
+        // Build the helper type and methods.
+        var helper = new TypeDefinition(
+            HelperNamespace,
+            "NpcUpdateLod",
+            TypeAttributes.Public | TypeAttributes.Abstract | TypeAttributes.Sealed | TypeAttributes.BeforeFieldInit,
+            module.TypeSystem.Object);
+        module.Types.Add(helper);
+
+        FieldDefinition configured = AddStaticField(helper, "_configured", module.TypeSystem.Int32);
+        FieldDefinition modeField = AddStaticField(helper, "_mode", module.TypeSystem.Int32);
+        FieldDefinition diagField = AddStaticField(helper, "_diag", module.TypeSystem.Int32);
+        FieldDefinition lastLogField = AddStaticField(helper, "_lastLogTick", module.TypeSystem.Int32);
+        FieldDefinition fullField = AddStaticField(helper, "_full", module.TypeSystem.Int32);
+        FieldDefinition lodField = AddStaticField(helper, "_lod", module.TypeSystem.Int32);
+        FieldDefinition skipField = AddStaticField(helper, "_skip", module.TypeSystem.Int32);
+        FieldDefinition scaledField = AddStaticField(helper, "_scaled", gameTimeType);
+
+        var methods = new HelperState
+        {
+            Module = module,
+            Helper = helper,
+            Refs = refs,
+            Configured = configured,
+            Mode = modeField,
+            Diag = diagField,
+            LastLogTick = lastLogField,
+            Full = fullField,
+            Lod = lodField,
+            Skip = skipField,
+            Scaled = scaledField,
+        };
+
+        MethodDefinition configure = BuildConfigure(methods);
+        MethodDefinition getMode = BuildGetMode(methods, configure);
+        MethodDefinition isFull = BuildIsFullUpdate(methods);
+        MethodDefinition getScaled = BuildGetScaled(methods);
+        MethodDefinition maybeLog = BuildMaybeLog(methods);
+        MethodDefinition update = BuildUpdate(methods, getMode, isFull, getScaled, maybeLog);
+
+        foreach (MethodDefinition helperMethod in new[] { configure, getMode, isFull, getScaled, maybeLog, update })
+        {
+            helper.Methods.Add(helperMethod);
+            IReadOnlyList<string> errors = IlVerifier.Verify(helperMethod);
+            if (errors.Count > 0)
+            {
+                throw new InvalidOperationException($"Generated helper IL verification failed for '{helperMethod.Name}': {string.Join("; ", errors)}");
+            }
+        }
+
+        // Redirect the callvirt(s) to Character.update(..., ...) to the static wrapper. The stack layout
+        // [npc, time, location] is identical for an instance callvirt and a static method with the instance
+        // as first parameter; the wrapper keeps the original virtual dispatch through the same callee ref.
+        foreach ((Instruction call, _) in callSites)
+        {
+            Instruction site = call;
+            execution.CommitEdit(updateCharacters, $"redirect {CharacterTypeName}::update(GameTime, GameLocation) to {HelperTypeName}::{UpdateMethodName} (idle non-current-location NPC LOD)", editor =>
+            {
+                site.OpCode = OpCodes.Call;
+                site.Operand = update;
+            });
+        }
+
+        execution.AddDetail(
+            $"Added '{HelperTypeName}::{UpdateMethodName}({CharacterTypeName}, {GameTimeTypeName}, {GameLocationTypeName})' with Configure/GetMode/IsFullUpdate/GetScaled/MaybeLog helpers and static state (_configured, _mode, _diag, _lastLogTick, _full, _lod, _skip, _scaled). " +
+            $"Full 60 Hz updates are kept for: current location, locations with farmers, event/festival (Game1.eventUp, Game1.isFestival(), location.currentEvent), temporary locations, Monster/Horse, forceUpdateTimer > 0, controller != null, NPC.temporaryController != null, currentScheduleDelay > 0, IsWalkingInSquare, DirectionsToNewLocation != null, isMoving(). " +
+            $"Other NPCs (idle, non-current location) run every Nth Game1.ticks with a reused GameTime whose ElapsedGameTime is multiplied by N (N = {EnvVarName}, default {DefaultPeriod}, range 2..{MaxPeriod}; 0/off/false/1 disables). {DiagEnvVarName}=1 logs '{DiagLogPrefix}ticks=.. full=.. lod=.. skipped=..' every 300 game ticks.");
+        return execution.Applied(
+            $"Redirected {callSites.Count} Character.update call in {GameLocationTypeName}::updateCharacters to {HelperTypeName}::{UpdateMethodName}: idle NPCs of non-current locations update every Nth game tick (default N={DefaultPeriod}, scaled elapsed time), walking/scheduled/current-location/event NPCs stay at 60 Hz. Kill switch {EnvVarName}=0.");
+    }
+
+    // -----------------------------------------------------------------------------------------------
+    // Helper state and IL builders.
+    // -----------------------------------------------------------------------------------------------
+
+    private sealed class HelperState
+    {
+        public required ModuleDefinition Module { get; init; }
+        public required TypeDefinition Helper { get; init; }
+        public required LodReferences Refs { get; init; }
+        public required FieldDefinition Configured { get; init; }
+        public required FieldDefinition Mode { get; init; }
+        public required FieldDefinition Diag { get; init; }
+        public required FieldDefinition LastLogTick { get; init; }
+        public required FieldDefinition Full { get; init; }
+        public required FieldDefinition Lod { get; init; }
+        public required FieldDefinition Skip { get; init; }
+        public required FieldDefinition Scaled { get; init; }
+    }
+
+    private static FieldDefinition AddStaticField(TypeDefinition type, string name, TypeReference fieldType)
+    {
+        var field = new FieldDefinition(name, FieldAttributes.Private | FieldAttributes.Static, fieldType);
+        type.Fields.Add(field);
+        return field;
+    }
+
+    private static MethodDefinition NewMethod(TypeDefinition helper, string name, MethodAttributes visibility, TypeReference returnType, params (string Name, TypeReference Type)[] parameters)
+    {
+        var method = new MethodDefinition(name, visibility | MethodAttributes.Static | MethodAttributes.HideBySig, returnType);
+        foreach ((string parameterName, TypeReference parameterType) in parameters)
+        {
+            method.Parameters.Add(new ParameterDefinition(parameterName, ParameterAttributes.None, parameterType));
+        }
+
+        method.Body = new MethodBody(method) { InitLocals = true, MaxStackSize = 16 };
+        return method;
+    }
+
+    private static MethodDefinition BuildConfigure(HelperState s)
+    {
+        ModuleDefinition module = s.Module;
+        TypeSystem ts = module.TypeSystem;
+        MethodDefinition method = NewMethod(s.Helper, "Configure", MethodAttributes.Private, ts.Void);
+        VariableDefinition text = AddLocal(method, ts.String);
+        VariableDefinition diagText = AddLocal(method, ts.String);
+        VariableDefinition parsed = AddLocal(method, ts.Int32);
+        ILProcessor il = method.Body.GetILProcessor();
+
+        // _mode = DefaultPeriod;
+        il.Emit(OpCodes.Ldc_I4, DefaultPeriod);
+        il.Emit(OpCodes.Stsfld, s.Mode);
+
+        // string text = Environment.GetEnvironmentVariable("STARDEWMAPI_NPC_LOD");
+        il.Emit(OpCodes.Ldstr, EnvVarName);
+        il.Emit(OpCodes.Call, s.Refs.EnvironmentGetVariable);
+        il.Emit(OpCodes.Stloc, text);
+        Instruction diagCheck = Instruction.Create(OpCodes.Ldstr, DiagEnvVarName);
+        il.Emit(OpCodes.Ldloc, text);
+        il.Emit(OpCodes.Brfalse, diagCheck);
+
+        // if (!int.TryParse(text, out parsed)) _mode = 0; else ...
+        il.Emit(OpCodes.Ldloc, text);
+        il.Emit(OpCodes.Ldloca, parsed);
+        il.Emit(OpCodes.Call, s.Refs.Int32TryParse);
+        Instruction disable = Instruction.Create(OpCodes.Ldc_I4_0);
+        il.Emit(OpCodes.Brfalse, disable);
+        il.Emit(OpCodes.Ldloc, parsed);
+        il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Ble, disable);
+        il.Emit(OpCodes.Ldloc, parsed);
+        il.Emit(OpCodes.Ldc_I4, MaxPeriod);
+        Instruction storeMode = Instruction.Create(OpCodes.Ldloc, parsed);
+        il.Emit(OpCodes.Ble, storeMode);
+        il.Emit(OpCodes.Ldc_I4, MaxPeriod);
+        il.Emit(OpCodes.Stloc, parsed);
+        il.Append(storeMode);
+        il.Emit(OpCodes.Stsfld, s.Mode);
+        il.Emit(OpCodes.Br, diagCheck);
+
+        il.Append(disable);
+        il.Emit(OpCodes.Stsfld, s.Mode);
+
+        il.Append(diagCheck);
+        il.Emit(OpCodes.Call, s.Refs.EnvironmentGetVariable);
+        il.Emit(OpCodes.Stloc, diagText);
+        Instruction done = Instruction.Create(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Ldloc, diagText);
+        il.Emit(OpCodes.Brfalse, done);
+        il.Emit(OpCodes.Ldloc, diagText);
+        il.Emit(OpCodes.Ldstr, "0");
+        il.Emit(OpCodes.Call, s.Refs.StringOpInequality);
+        il.Emit(OpCodes.Brfalse, done);
+        il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Stsfld, s.Diag);
+        il.Append(done);
+        il.Emit(OpCodes.Stsfld, s.Configured);
+        il.Emit(OpCodes.Ret);
+        return method;
+    }
+
+    private static MethodDefinition BuildGetMode(HelperState s, MethodDefinition configure)
+    {
+        MethodDefinition method = NewMethod(s.Helper, "GetMode", MethodAttributes.Private, s.Module.TypeSystem.Int32);
+        ILProcessor il = method.Body.GetILProcessor();
+        il.Emit(OpCodes.Ldsfld, s.Configured);
+        Instruction ready = Instruction.Create(OpCodes.Ldsfld, s.Mode);
+        il.Emit(OpCodes.Brtrue, ready);
+        il.Emit(OpCodes.Call, configure);
+        il.Append(ready);
+        il.Emit(OpCodes.Ret);
+        return method;
+    }
+
+    private static MethodDefinition BuildIsFullUpdate(HelperState s)
+    {
+        ModuleDefinition module = s.Module;
+        TypeSystem ts = module.TypeSystem;
+        LodReferences r = s.Refs;
+        MethodDefinition method = NewMethod(s.Helper, "IsFullUpdate", MethodAttributes.Private, ts.Boolean, ("npc", r.CharacterType), ("location", r.LocationType));
+        VariableDefinition current = AddLocal(method, r.LocationType);
+        VariableDefinition npc = AddLocal(method, r.NpcType);
+        ILProcessor il = method.Body.GetILProcessor();
+        Instruction retTrue = Instruction.Create(OpCodes.Ldc_I4_1);
+        Instruction retFalse = Instruction.Create(OpCodes.Ldc_I4_0);
+        Instruction ret = Instruction.Create(OpCodes.Ret);
+        Instruction afterNpcCast = Instruction.Create(OpCodes.Ldarg_0);
+
+        // GameLocation current = Game1.currentLocation; if (current == null || location == current) return true;
+        il.Emit(OpCodes.Call, r.Game1GetCurrentLocation);
+        il.Emit(OpCodes.Stloc, current);
+        il.Emit(OpCodes.Ldloc, current);
+        il.Emit(OpCodes.Brfalse, retTrue);
+        il.Emit(OpCodes.Ldloc, current);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Beq, retTrue);
+
+        // if (Game1.eventUp || Game1.isFestival()) return true;
+        il.Emit(OpCodes.Ldsfld, r.Game1EventUp);
+        il.Emit(OpCodes.Brtrue, retTrue);
+        il.Emit(OpCodes.Call, r.Game1IsFestival);
+        il.Emit(OpCodes.Brtrue, retTrue);
+
+        // if (location.currentEvent != null || location.IsTemporary) return true;
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Ldfld, r.LocationCurrentEvent);
+        il.Emit(OpCodes.Brtrue, retTrue);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Callvirt, r.LocationGetIsTemporary);
+        il.Emit(OpCodes.Brtrue, retTrue);
+
+        // if (location.farmers.Count > 0) return true;
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Ldfld, r.LocationFarmers);
+        il.Emit(OpCodes.Callvirt, r.FarmersGetCount);
+        il.Emit(OpCodes.Ldc_I4_0);
+        il.Emit(OpCodes.Bgt, retTrue);
+
+        // if (npc is Monster || npc is Horse) return true;
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Isinst, r.MonsterType);
+        il.Emit(OpCodes.Brtrue, retTrue);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Isinst, r.HorseType);
+        il.Emit(OpCodes.Brtrue, retTrue);
+
+        // if (npc.forceUpdateTimer > 0) return true;
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldfld, r.CharacterForceUpdateTimer);
+        il.Emit(OpCodes.Ldc_I4_0);
+        il.Emit(OpCodes.Bgt, retTrue);
+
+        // if (npc.controller != null) return true;
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldfld, r.CharacterController);
+        il.Emit(OpCodes.Brtrue, retTrue);
+
+        // NPC n = npc as NPC; if (n != null) { ...NPC-only checks... }
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Isinst, r.NpcType);
+        il.Emit(OpCodes.Stloc, npc);
+        il.Emit(OpCodes.Ldloc, npc);
+        il.Emit(OpCodes.Brfalse, afterNpcCast);
+
+        // if (n.temporaryController != null) return true;
+        il.Emit(OpCodes.Ldloc, npc);
+        il.Emit(OpCodes.Ldfld, r.NpcTemporaryController);
+        il.Emit(OpCodes.Brtrue, retTrue);
+
+        // if (n.currentScheduleDelay > 0f) return true;
+        il.Emit(OpCodes.Ldloc, npc);
+        il.Emit(OpCodes.Ldfld, r.NpcCurrentScheduleDelay);
+        il.Emit(OpCodes.Ldc_R4, 0f);
+        il.Emit(OpCodes.Bgt, retTrue);
+
+        // if (n.IsWalkingInSquare) return true;
+        il.Emit(OpCodes.Ldloc, npc);
+        il.Emit(OpCodes.Callvirt, r.NpcGetIsWalkingInSquare);
+        il.Emit(OpCodes.Brtrue, retTrue);
+
+        // if (n.DirectionsToNewLocation != null) return true;
+        il.Emit(OpCodes.Ldloc, npc);
+        il.Emit(OpCodes.Callvirt, r.NpcGetDirectionsToNewLocation);
+        il.Emit(OpCodes.Brtrue, retTrue);
+
+        // if (npc.isMoving()) return true;
+        il.Append(afterNpcCast);
+        il.Emit(OpCodes.Callvirt, r.CharacterIsMoving);
+        il.Emit(OpCodes.Brtrue, retTrue);
+
+        // return false;
+        il.Append(retFalse);
+        il.Emit(OpCodes.Br, ret);
+        il.Append(retTrue);
+        il.Append(ret);
+        return method;
+    }
+
+    private static MethodDefinition BuildGetScaled(HelperState s)
+    {
+        TypeSystem ts = s.Module.TypeSystem;
+        LodReferences r = s.Refs;
+        MethodDefinition method = NewMethod(s.Helper, "GetScaled", MethodAttributes.Private, r.GameTimeType, ("time", r.GameTimeType), ("period", ts.Int32));
+        VariableDefinition scaled = AddLocal(method, r.GameTimeType);
+        VariableDefinition elapsed = AddLocal(method, r.TimeSpanType);
+        ILProcessor il = method.Body.GetILProcessor();
+
+        // GameTime scaled = _scaled; if (scaled == null) { scaled = new GameTime(); _scaled = scaled; }
+        il.Emit(OpCodes.Ldsfld, s.Scaled);
+        il.Emit(OpCodes.Stloc, scaled);
+        Instruction haveScaled = Instruction.Create(OpCodes.Ldloc, scaled);
+        il.Emit(OpCodes.Ldloc, scaled);
+        il.Emit(OpCodes.Brtrue, haveScaled);
+        il.Emit(OpCodes.Newobj, r.GameTimeCtor);
+        il.Emit(OpCodes.Stloc, scaled);
+        il.Emit(OpCodes.Ldloc, scaled);
+        il.Emit(OpCodes.Stsfld, s.Scaled);
+
+        // scaled.ElapsedGameTime = TimeSpan.FromTicks(time.ElapsedGameTime.Ticks * (long)period);
+        il.Append(haveScaled);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Callvirt, r.GameTimeGetElapsed);
+        il.Emit(OpCodes.Stloc, elapsed);
+        il.Emit(OpCodes.Ldloca, elapsed);
+        il.Emit(OpCodes.Call, r.TimeSpanGetTicks);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Conv_I8);
+        il.Emit(OpCodes.Mul);
+        il.Emit(OpCodes.Call, r.TimeSpanFromTicks);
+        il.Emit(OpCodes.Callvirt, r.GameTimeSetElapsed);
+
+        // scaled.TotalGameTime = time.TotalGameTime;
+        il.Emit(OpCodes.Ldloc, scaled);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Callvirt, r.GameTimeGetTotal);
+        il.Emit(OpCodes.Callvirt, r.GameTimeSetTotal);
+
+        // scaled.IsRunningSlowly = time.IsRunningSlowly;
+        il.Emit(OpCodes.Ldloc, scaled);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Callvirt, r.GameTimeGetIsRunningSlowly);
+        il.Emit(OpCodes.Callvirt, r.GameTimeSetIsRunningSlowly);
+
+        il.Emit(OpCodes.Ldloc, scaled);
+        il.Emit(OpCodes.Ret);
+        return method;
+    }
+
+    private static MethodDefinition BuildMaybeLog(HelperState s)
+    {
+        TypeSystem ts = s.Module.TypeSystem;
+        LodReferences r = s.Refs;
+        MethodDefinition method = NewMethod(s.Helper, "MaybeLog", MethodAttributes.Private, ts.Void);
+        VariableDefinition now = AddLocal(method, ts.Int32);
+        VariableDefinition last = AddLocal(method, ts.Int32);
+        VariableDefinition delta = AddLocal(method, ts.Int32);
+        VariableDefinition text = AddLocal(method, ts.String);
+        ILProcessor il = method.Body.GetILProcessor();
+        Instruction ret = Instruction.Create(OpCodes.Ret);
+
+        // int now = Game1.ticks; int last = _lastLogTick; if (last == 0) { _lastLogTick = now; return; }
+        il.Emit(OpCodes.Ldsfld, r.Game1Ticks);
+        il.Emit(OpCodes.Stloc, now);
+        il.Emit(OpCodes.Ldsfld, s.LastLogTick);
+        il.Emit(OpCodes.Stloc, last);
+        Instruction check = Instruction.Create(OpCodes.Ldloc, now);
+        il.Emit(OpCodes.Ldloc, last);
+        il.Emit(OpCodes.Brtrue, check);
+        il.Emit(OpCodes.Ldloc, now);
+        il.Emit(OpCodes.Stsfld, s.LastLogTick);
+        il.Emit(OpCodes.Ret);
+
+        // int delta = now - last; if (delta < 300) return;
+        il.Append(check);
+        il.Emit(OpCodes.Ldloc, last);
+        il.Emit(OpCodes.Sub);
+        il.Emit(OpCodes.Stloc, delta);
+        il.Emit(OpCodes.Ldloc, delta);
+        il.Emit(OpCodes.Ldc_I4, 300);
+        il.Emit(OpCodes.Blt, ret);
+
+        // string text = "npc-lod: ticks=" + delta + " full=" + _full + " lod=" + _lod + " skipped=" + _skip;
+        il.Emit(OpCodes.Ldstr, DiagLogPrefix + "ticks=");
+        il.Emit(OpCodes.Ldloc, delta);
+        il.Emit(OpCodes.Call, r.Int32ToString);
+        il.Emit(OpCodes.Call, r.StringConcat);
+        foreach ((string label, FieldDefinition field) in new[] { (" full=", s.Full), (" lod=", s.Lod), (" skipped=", s.Skip) })
+        {
+            il.Emit(OpCodes.Ldstr, label);
+            il.Emit(OpCodes.Call, r.StringConcat);
+            il.Emit(OpCodes.Ldsfld, field);
+            il.Emit(OpCodes.Call, r.Int32ToString);
+            il.Emit(OpCodes.Call, r.StringConcat);
+        }
+
+        il.Emit(OpCodes.Stloc, text);
+        il.Emit(OpCodes.Ldloc, text);
+        il.Emit(OpCodes.Call, r.ConsoleWriteLine);
+
+        // _lastLogTick = now; _full = _lod = _skip = 0;
+        il.Emit(OpCodes.Ldloc, now);
+        il.Emit(OpCodes.Stsfld, s.LastLogTick);
+        il.Emit(OpCodes.Ldc_I4_0);
+        il.Emit(OpCodes.Stsfld, s.Full);
+        il.Emit(OpCodes.Ldc_I4_0);
+        il.Emit(OpCodes.Stsfld, s.Lod);
+        il.Emit(OpCodes.Ldc_I4_0);
+        il.Emit(OpCodes.Stsfld, s.Skip);
+
+        il.Append(ret);
+        return method;
+    }
+
+    private static MethodDefinition BuildUpdate(HelperState s, MethodDefinition getMode, MethodDefinition isFull, MethodDefinition getScaled, MethodDefinition maybeLog)
+    {
+        TypeSystem ts = s.Module.TypeSystem;
+        LodReferences r = s.Refs;
+        MethodDefinition method = NewMethod(
+            s.Helper,
+            UpdateMethodName,
+            MethodAttributes.Public,
+            ts.Void,
+            ("npc", r.CharacterType),
+            ("time", r.GameTimeType),
+            ("location", r.LocationType));
+        VariableDefinition mode = AddLocal(method, ts.Int32);
+        VariableDefinition phase = AddLocal(method, ts.Int32);
+        ILProcessor il = method.Body.GetILProcessor();
+
+        // if (npc == null) return;
+        Instruction notNull = Instruction.Create(OpCodes.Call, getMode);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Brtrue, notNull);
+        il.Emit(OpCodes.Ret);
+
+        // int mode = GetMode();
+        il.Append(notNull);
+        il.Emit(OpCodes.Stloc, mode);
+        il.Emit(OpCodes.Ldloc, mode);
+        il.Emit(OpCodes.Ldc_I4_1);
+        Instruction lod = Instruction.Create(OpCodes.Ldsfld, s.Diag);
+        il.Emit(OpCodes.Bgt, lod);
+
+        // Full update inline: npc.update(time, location); return;
+        Instruction fullUpdate = Instruction.Create(OpCodes.Ldarg_0);
+        il.Append(fullUpdate);
+        EmitFullUpdateCall(il, r);
+        il.Emit(OpCodes.Ret);
+
+        // if (_diag == 1) MaybeLog();
+        il.Append(lod);
+        il.Emit(OpCodes.Ldc_I4_1);
+        Instruction noDiag = Instruction.Create(OpCodes.Ldarg_2);
+        il.Emit(OpCodes.Bne_Un, noDiag);
+        il.Emit(OpCodes.Call, maybeLog);
+
+        // if (location == null || !Game1.shouldTimePass(false) || IsFullUpdate(npc, location)) goto countFull;
+        Instruction countFull = Instruction.Create(OpCodes.Ldsfld, s.Full);
+        Instruction throttle = Instruction.Create(OpCodes.Ldsfld, r.Game1Ticks);
+        il.Append(noDiag);
+        il.Emit(OpCodes.Brfalse, countFull);
+        il.Emit(OpCodes.Ldc_I4_0);
+        il.Emit(OpCodes.Call, r.Game1ShouldTimePass);
+        il.Emit(OpCodes.Brfalse, countFull);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldarg_2);
+        il.Emit(OpCodes.Call, isFull);
+        il.Emit(OpCodes.Brfalse, throttle);
+
+        // countFull: _full++; goto fullUpdate;
+        il.Append(countFull);
+        il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Add);
+        il.Emit(OpCodes.Stsfld, s.Full);
+        il.Emit(OpCodes.Br, fullUpdate);
+
+        // throttle: phase = (Game1.ticks + (npc.GetHashCode() & 0x7fffffff)) % mode;
+        il.Append(throttle);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Call, r.ObjectGetHashCode);
+        il.Emit(OpCodes.Ldc_I4, 0x7fffffff);
+        il.Emit(OpCodes.And);
+        il.Emit(OpCodes.Add);
+        il.Emit(OpCodes.Ldloc, mode);
+        il.Emit(OpCodes.Rem);
+        il.Emit(OpCodes.Stloc, phase);
+
+        // if (phase == 0) { _lod++; npc.update(GetScaled(time, mode), location); return; }
+        Instruction skip = Instruction.Create(OpCodes.Ldsfld, s.Skip);
+        il.Emit(OpCodes.Ldloc, phase);
+        il.Emit(OpCodes.Brtrue, skip);
+        il.Emit(OpCodes.Ldsfld, s.Lod);
+        il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Add);
+        il.Emit(OpCodes.Stsfld, s.Lod);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Ldloc, mode);
+        il.Emit(OpCodes.Call, getScaled);
+        il.Emit(OpCodes.Ldarg_2);
+        il.Emit(OpCodes.Callvirt, r.CharacterUpdate);
+        il.Emit(OpCodes.Ret);
+
+        // skip: _skip++; return;
+        il.Append(skip);
+        il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Add);
+        il.Emit(OpCodes.Stsfld, s.Skip);
+        il.Emit(OpCodes.Ret);
+        return method;
+    }
+
+    private static void EmitFullUpdateCall(ILProcessor il, LodReferences r)
+    {
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Ldarg_2);
+        il.Emit(OpCodes.Callvirt, r.CharacterUpdate);
+    }
+
+    private static VariableDefinition AddLocal(MethodDefinition method, TypeReference type)
+    {
+        var variable = new VariableDefinition(type);
+        method.Body.Variables.Add(variable);
+        return variable;
+    }
+
+    // -----------------------------------------------------------------------------------------------
+    // Member resolution.
+    // -----------------------------------------------------------------------------------------------
+
+    private sealed class LodReferences
+    {
+        private readonly Dictionary<string, MethodReference> _existingMethods = new(StringComparer.Ordinal);
+
+        public LodReferences(ModuleDefinition module, TypeDefinition game1, TypeDefinition location, TypeDefinition character, TypeDefinition npc, TypeReference gameTime)
+        {
+            ArgumentNullException.ThrowIfNull(module);
+            Module = module;
+            TypeSystem ts = module.TypeSystem;
+            GameTimeType = gameTime;
+            CharacterType = character;
+            LocationType = location;
+            NpcType = npc;
+
+            foreach (TypeDefinition type in module.GetTypes())
+            {
+                foreach (MethodDefinition method in type.Methods)
+                {
+                    if (!method.HasBody)
+                    {
+                        continue;
+                    }
+
+                    foreach (Instruction instruction in method.Body.Instructions)
+                    {
+                        if (instruction.Operand is MethodReference called)
+                        {
+                            _existingMethods.TryAdd(Key(called), called);
+                        }
+                    }
+                }
+            }
+
+            Game1Ticks = RequireField(game1, "ticks", isStatic: true);
+            Game1EventUp = RequireField(game1, "eventUp", isStatic: true);
+            Game1GetCurrentLocation = RequireMethod(game1, "get_currentLocation", null, []);
+            Game1ShouldTimePass = RequireMethod(game1, "shouldTimePass", "System.Boolean", [ts.Boolean]);
+            Game1IsFestival = RequireMethod(game1, "isFestival", "System.Boolean", []);
+
+            LocationCurrentEvent = RequireField(location, "currentEvent", isStatic: false);
+            LocationFarmers = RequireField(location, "farmers", isStatic: false);
+            LocationGetIsTemporary = RequireMethod(location, "get_IsTemporary", "System.Boolean", []);
+            FarmersGetCount = new MethodReference("get_Count", ts.Int32, LocationFarmers.FieldType) { HasThis = true };
+
+            CharacterUpdate = RequireMethod(character, "update", "System.Void", [gameTime, location]);
+            CharacterController = RequireField(character, "controller", isStatic: false);
+            CharacterForceUpdateTimer = RequireField(character, "forceUpdateTimer", isStatic: false);
+            CharacterIsMoving = RequireMethod(character, "isMoving", "System.Boolean", []);
+
+            NpcTemporaryController = RequireField(npc, "temporaryController", isStatic: false);
+            NpcCurrentScheduleDelay = RequireField(npc, "currentScheduleDelay", isStatic: false);
+            NpcGetIsWalkingInSquare = RequireMethod(npc, "get_IsWalkingInSquare", "System.Boolean", []);
+            NpcGetDirectionsToNewLocation = RequireMethod(npc, "get_DirectionsToNewLocation", null, []);
+
+            MonsterType = FindType(module, MonsterTypeName) ?? throw new InvalidOperationException($"Type '{MonsterTypeName}' was not found in this assembly.");
+            HorseType = FindType(module, HorseTypeName) ?? throw new InvalidOperationException($"Type '{HorseTypeName}' was not found in this assembly.");
+
+            ObjectGetHashCode = FindExisting("System.Object::GetHashCode()") ?? new MethodReference("GetHashCode", ts.Int32, ts.Object) { HasThis = true };
+            StringConcat = FindExisting("System.String::Concat(System.String,System.String)")
+                ?? new MethodReference("Concat", ts.String, ts.String) { HasThis = false, Parameters = { new ParameterDefinition(ts.String), new ParameterDefinition(ts.String) } };
+            StringOpInequality = FindExisting("System.String::op_Inequality(System.String,System.String)")
+                ?? new MethodReference("op_Inequality", ts.Boolean, ts.String)
+                {
+                    HasThis = false,
+                    Parameters = { new ParameterDefinition(ts.String), new ParameterDefinition(ts.String) },
+                };
+            Int32ToString = FindExisting("System.Int32::ToString()") ?? new MethodReference("ToString", ts.String, ts.Int32) { HasThis = true };
+            Int32TryParse = FindExisting("System.Int32::TryParse(System.String,System.Int32&)")
+                ?? new MethodReference("TryParse", ts.Boolean, ts.Int32)
+                {
+                    HasThis = false,
+                    Parameters = { new ParameterDefinition(ts.String), new ParameterDefinition(new ByReferenceType(ts.Int32)) },
+                };
+            ConsoleWriteLine = FindExisting("System.Console::WriteLine(System.String)") ?? CreateConsoleWriteLine(module, ts);
+
+            TypeReference environment = FindType(module, "System.Environment") ?? throw new InvalidOperationException("Type reference 'System.Environment' was not found in this assembly.");
+            EnvironmentGetVariable = FindExisting("System.Environment::GetEnvironmentVariable(System.String)")
+                ?? new MethodReference("GetEnvironmentVariable", ts.String, environment)
+                {
+                    HasThis = false,
+                    Parameters = { new ParameterDefinition(ts.String) },
+                };
+
+            TimeSpanType = FindType(module, "System.TimeSpan") ?? throw new InvalidOperationException("Type reference 'System.TimeSpan' was not found in this assembly.");
+            TimeSpanGetTicks = FindExisting("System.TimeSpan::get_Ticks()") ?? new MethodReference("get_Ticks", ts.Int64, TimeSpanType) { HasThis = true };
+            TimeSpanFromTicks = FindExisting("System.TimeSpan::FromTicks(System.Int64)")
+                ?? new MethodReference("FromTicks", TimeSpanType, TimeSpanType)
+                {
+                    HasThis = false,
+                    Parameters = { new ParameterDefinition(ts.Int64) },
+                };
+
+            GameTimeCtor = FindExisting("Microsoft.Xna.Framework.GameTime::.ctor()")
+                ?? new MethodReference(".ctor", ts.Void, gameTime) { HasThis = true };
+            GameTimeGetElapsed = FindExisting("Microsoft.Xna.Framework.GameTime::get_ElapsedGameTime()")
+                ?? new MethodReference("get_ElapsedGameTime", TimeSpanType, gameTime) { HasThis = true };
+            GameTimeSetElapsed = FindExisting("Microsoft.Xna.Framework.GameTime::set_ElapsedGameTime(System.TimeSpan)")
+                ?? new MethodReference("set_ElapsedGameTime", ts.Void, gameTime) { HasThis = true, Parameters = { new ParameterDefinition(TimeSpanType) } };
+            GameTimeGetTotal = FindExisting("Microsoft.Xna.Framework.GameTime::get_TotalGameTime()")
+                ?? new MethodReference("get_TotalGameTime", TimeSpanType, gameTime) { HasThis = true };
+            GameTimeSetTotal = FindExisting("Microsoft.Xna.Framework.GameTime::set_TotalGameTime(System.TimeSpan)")
+                ?? new MethodReference("set_TotalGameTime", ts.Void, gameTime) { HasThis = true, Parameters = { new ParameterDefinition(TimeSpanType) } };
+            GameTimeGetIsRunningSlowly = FindExisting("Microsoft.Xna.Framework.GameTime::get_IsRunningSlowly()")
+                ?? new MethodReference("get_IsRunningSlowly", ts.Boolean, gameTime) { HasThis = true };
+            GameTimeSetIsRunningSlowly = FindExisting("Microsoft.Xna.Framework.GameTime::set_IsRunningSlowly(System.Boolean)")
+                ?? new MethodReference("set_IsRunningSlowly", ts.Void, gameTime) { HasThis = true, Parameters = { new ParameterDefinition(ts.Boolean) } };
+        }
+
+        public ModuleDefinition Module { get; }
+        public TypeReference GameTimeType { get; }
+        public TypeReference TimeSpanType { get; }
+        public TypeDefinition CharacterType { get; }
+        public TypeDefinition LocationType { get; }
+        public TypeDefinition NpcType { get; }
+        public FieldReference Game1Ticks { get; }
+        public FieldReference Game1EventUp { get; }
+        public MethodReference Game1GetCurrentLocation { get; }
+        public MethodReference Game1ShouldTimePass { get; }
+        public MethodReference Game1IsFestival { get; }
+        public FieldReference LocationCurrentEvent { get; }
+        public FieldReference LocationFarmers { get; }
+        public MethodReference LocationGetIsTemporary { get; }
+        public MethodReference FarmersGetCount { get; }
+        public MethodReference CharacterUpdate { get; }
+        public FieldReference CharacterController { get; }
+        public FieldReference CharacterForceUpdateTimer { get; }
+        public MethodReference CharacterIsMoving { get; }
+        public FieldReference NpcTemporaryController { get; }
+        public FieldReference NpcCurrentScheduleDelay { get; }
+        public MethodReference NpcGetIsWalkingInSquare { get; }
+        public MethodReference NpcGetDirectionsToNewLocation { get; }
+        public TypeReference MonsterType { get; }
+        public TypeReference HorseType { get; }
+        public MethodReference ObjectGetHashCode { get; }
+        public MethodReference StringConcat { get; }
+        public MethodReference StringOpInequality { get; }
+        public MethodReference Int32ToString { get; }
+        public MethodReference Int32TryParse { get; }
+        public MethodReference ConsoleWriteLine { get; }
+        public MethodReference EnvironmentGetVariable { get; }
+        public MethodReference TimeSpanGetTicks { get; }
+        public MethodReference TimeSpanFromTicks { get; }
+        public MethodReference GameTimeCtor { get; }
+        public MethodReference GameTimeGetElapsed { get; }
+        public MethodReference GameTimeSetElapsed { get; }
+        public MethodReference GameTimeGetTotal { get; }
+        public MethodReference GameTimeSetTotal { get; }
+        public MethodReference GameTimeGetIsRunningSlowly { get; }
+        public MethodReference GameTimeSetIsRunningSlowly { get; }
+
+        private MethodReference? FindExisting(string key) => _existingMethods.TryGetValue(key, out MethodReference? method) ? method : null;
+
+        private static string Key(MethodReference method) =>
+            $"{method.DeclaringType.FullName}::{method.Name}({string.Join(",", method.Parameters.Select(static parameter => parameter.ParameterType.FullName))})";
+
+        private static MethodReference CreateConsoleWriteLine(ModuleDefinition module, TypeSystem ts)
+        {
+            TypeReference? console = FindType(module, "System.Console");
+            if (console is null)
+            {
+                throw new InvalidOperationException("Type reference 'System.Console' was not found in this assembly.");
+            }
+
+            return new MethodReference("WriteLine", ts.Void, console) { HasThis = false, Parameters = { new ParameterDefinition(ts.String) } };
+        }
+
+        private static FieldDefinition RequireField(TypeDefinition type, string name, bool isStatic)
+        {
+            for (TypeDefinition? current = type; current is not null; current = current.BaseType?.Resolve())
+            {
+                FieldDefinition? field = current.Fields.FirstOrDefault(candidate => candidate.Name == name && candidate.IsStatic == isStatic);
+                if (field is not null)
+                {
+                    return field;
+                }
+            }
+
+            throw new InvalidOperationException($"Field '{(isStatic ? "static " : string.Empty)}{type.FullName}.{name}' was not found in this assembly.");
+        }
+
+        private static MethodDefinition RequireMethod(TypeDefinition type, string name, string? returnType, TypeReference[] parameters)
+        {
+            for (TypeDefinition? current = type; current is not null; current = current.BaseType?.Resolve())
+            {
+                foreach (MethodDefinition method in current.Methods)
+                {
+                    if (method.Name != name || method.Parameters.Count != parameters.Length)
+                    {
+                        continue;
+                    }
+
+                    if (returnType is not null && method.ReturnType.FullName != returnType)
+                    {
+                        continue;
+                    }
+
+                    bool matches = true;
+                    for (int i = 0; i < parameters.Length; i++)
+                    {
+                        if (method.Parameters[i].ParameterType.FullName != parameters[i].FullName)
+                        {
+                            matches = false;
+                            break;
+                        }
+                    }
+
+                    if (matches)
+                    {
+                        return method;
+                    }
+                }
+            }
+
+            throw new InvalidOperationException($"Method '{type.FullName}::{name}' was not found in this assembly.");
+        }
+
+        public static TypeReference? FindType(ModuleDefinition module, string fullName)
+        {
+            TypeDefinition? definition = module.GetType(fullName);
+            if (definition is not null)
+            {
+                return definition;
+            }
+
+            foreach (TypeReference reference in module.GetTypeReferences())
+            {
+                if (reference.FullName == fullName)
+                {
+                    return reference;
+                }
+            }
+
+            return null;
+        }
+    }
+}

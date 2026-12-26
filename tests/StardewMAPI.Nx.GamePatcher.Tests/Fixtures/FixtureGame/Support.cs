@@ -288,6 +288,26 @@ namespace Microsoft.Xna.Framework
 
     public class GameTime
     {
+        public TimeSpan TotalGameTime { get; set; }
+        public TimeSpan ElapsedGameTime { get; set; }
+        public bool IsRunningSlowly { get; set; }
+
+        public GameTime()
+        {
+        }
+
+        public GameTime(TimeSpan totalGameTime, TimeSpan elapsedGameTime)
+        {
+            TotalGameTime = totalGameTime;
+            ElapsedGameTime = elapsedGameTime;
+        }
+
+        public GameTime(TimeSpan totalRealTime, TimeSpan elapsedRealTime, bool isRunningSlowly)
+        {
+            TotalGameTime = totalRealTime;
+            ElapsedGameTime = elapsedRealTime;
+            IsRunningSlowly = isRunningSlowly;
+        }
     }
 }
 

@@ -4,11 +4,13 @@
 # STATUS: implemented (v2). The patch stage runs three offline .NET CLIs over
 # the prepared game:
 #
-#   1. StardewMAPI.Nx.GamePatcher.Cli (offline game IL patcher, 12 default passes):
+#   1. StardewMAPI.Nx.GamePatcher.Cli (offline game IL patcher, 13 default passes):
 #        apply --game-dir <prepare>/game/managed \
 #              --output-dir <patch>/gamepatcher-output \
 #              --json <patch>/game-patch-report.json
-#      Patches Stardew Valley.dll (10 passes) and, when present, the companion
+#      Patches Stardew Valley.dll (11 passes, incl. npc-update-lod: idle NPCs of
+#      non-current locations update every Nth game tick with scaled elapsed time;
+#      kill switch STARDEWMAPI_NPC_LOD=0) and, when present, the companion
 #      assemblies Newtonsoft.Json.dll (absent companion = skipped pass, not an
 #      error) and xTile.dll (xtile-draw-cache: per-tile TileSheet->Texture2D
 #      lookup cache in XnaDisplayDevice.DrawTile).
