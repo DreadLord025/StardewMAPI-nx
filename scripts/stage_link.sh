@@ -708,13 +708,16 @@ fi
 # Fail the link when a stale libmgruntime.a or a missing launcher object drops
 # either symbol, so GUI/release payloads cannot silently ship without them.
 if [[ -f "$ELF_PATH" ]] && command -v "${CROSS_PREFIX}nm" >/dev/null 2>&1; then
-    _defined_syms="$("${CROSS_PREFIX}nm" --defined-only "$ELF_PATH" 2>/dev/null | awk 'NF >= 3 { print $3 }')"
-    if [[ -n "${MGRUNTIME_LIB_DIR:-}" ]] && ! printf '%s\n' "$_defined_syms" | grep -qx 'MGG_SwitchFps_OnPresent'; then
+    # Capture the whole symbol list once and match with [[ ... ]] (no `... | grep -q`:
+    # under `set -o pipefail` grep -q exits early, the writer gets SIGPIPE and a
+    # present symbol would look missing).
+    _defined_syms=$'\n'$("${CROSS_PREFIX}nm" --defined-only "$ELF_PATH" 2>/dev/null | awk 'NF >= 3 { print $3 }')$'\n'
+    if [[ -n "${MGRUNTIME_LIB_DIR:-}" && "$_defined_syms" != *$'\nMGG_SwitchFps_OnPresent'$'\n'* ]]; then
         error "linked ELF lacks MGG_SwitchFps_OnPresent: libmgruntime.a was built without monogame-salty-fps.patch (SaltyNX system FPS counter would be missing)"
         exit 1
     fi
     if [[ -f "$PATCH_DIR/patch.json" ]] && grep -q '"pass": "switch-osk"' "$PATCH_DIR/patch.json" 2>/dev/null \
-        && ! printf '%s\n' "$_defined_syms" | grep -qx 'stmapi_show_keyboard'; then
+        && [[ "$_defined_syms" != *$'\nstmapi_show_keyboard'$'\n'* ]]; then
         error "linked ELF lacks stmapi_show_keyboard although patch.json enables switch-osk: src/native/switch_osk.c is not linked (Switch system keyboard would be missing)"
         exit 1
     fi
