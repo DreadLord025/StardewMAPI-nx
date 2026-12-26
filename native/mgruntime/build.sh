@@ -30,6 +30,22 @@
 #   MGRUNTIME_PROFILE           1 to compile the native frame profiler in
 #                               (-DMGRUNTIME_PROFILE=1, MGG_Profile.cpp); prints
 #                               one 'mg-profile:' line per second to stdout
+#                               (counters, CPU timers and a 'pacing' section:
+#                               intervalMax, slow20/30/40, acquire, prepare,
+#                               presentAll, pipeUs/pipeMaxUs)
+#
+# Runtime environment overrides read by the patched MGVK runtime (set them with
+# the launcher's '[mono] env = KEY=VALUE;...' in aot_config.ini; no rebuild):
+#   MGRUNTIME_PIPELINE_CACHE=<path>|0   on-disk VkPipelineCache blob. Default on
+#                               Switch: sdmc:/switch/StardewMAPI-nx/vk_pipeline_cache.bin;
+#                               0/off disables it (and leaves Mesa's disk cache alone).
+#                               While enabled, MESA_SHADER_CACHE_DISABLE=1 is set
+#                               (unless already defined) to avoid a duplicate cache.
+#   MGRUNTIME_PRESENT_MODE=fifo|immediate|mailbox   present-mode A/B override
+#                               (default: FIFO, or IMMEDIATE when the game disabled
+#                               vsync; unavailable modes fall back to FIFO)
+#   MGRUNTIME_SWAPCHAIN_IMAGES=N   requested swapchain minImageCount override
+#                               (clamped to the surface limits; default unchanged)
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -81,7 +97,7 @@ if [ "${MGRUNTIME_IN_CONTAINER:-0}" != "1" ]; then
     else
         HOST_DIR="$SCRIPT_DIR"
     fi
-    IMAGE="${MGRUNTIME_TOOLCHAIN_IMAGE:-stardewmapi-nx-toolchain:20260219-rel3-sdk-v9023}"
+    IMAGE="${MGRUNTIME_TOOLCHAIN_IMAGE:-stardewmapi-nx-toolchain:20260219-rel3-sdk-net10}"
     DOCKER_ENV=(-e MGRUNTIME_IN_CONTAINER=1)
     if [ -n "${MGRUNTIME_BUILD_SMOKE:-}" ]; then
         DOCKER_ENV+=(-e "MGRUNTIME_BUILD_SMOKE=$MGRUNTIME_BUILD_SMOKE")
@@ -213,14 +229,14 @@ SDL_PREFIX="$BUILD/sdl2-install"
 # Stamp the staged trees with the patch hashes so that editing a patch in
 # patches/ re-stages (and rebuilds the affected library) even without
 # MGRUNTIME_CLEAN_SRC=1.
-MG_PATCH_HASH="$(cat "$PATCHES/monogame-switch.patch" "$PATCHES/monogame-buffer-sync.patch" "$PATCHES/monogame-vma-errors.patch" "$PATCHES/monogame-faudio-xact.patch" "$PATCHES/monogame-rumble.patch" "$PATCHES/monogame-salty-fps.patch" "$PATCHES/monogame-hotpath-perf.patch" "$PATCHES/monogame-vorbis-and-depth-clear.patch" | sha256sum | awk '{print $1}')"
+MG_PATCH_HASH="$(cat "$PATCHES/monogame-switch.patch" "$PATCHES/monogame-buffer-sync.patch" "$PATCHES/monogame-vma-errors.patch" "$PATCHES/monogame-faudio-xact.patch" "$PATCHES/monogame-rumble.patch" "$PATCHES/monogame-salty-fps.patch" "$PATCHES/monogame-hotpath-perf.patch" "$PATCHES/monogame-vorbis-and-depth-clear.patch" "$PATCHES/monogame-profile-pacing.patch" | sha256sum | awk '{print $1}')"
 SDL_PATCH_HASH="$(cat "$PATCHES/sdl2-vulkan.patch" "$PATCHES/sdl2-audio.patch" "$PATCHES/sdl2-rumble.patch" | sha256sum | awk '{print $1}')"
 if [ "${MGRUNTIME_CLEAN_SRC:-0}" = "1" ] || [ ! -f "$STAGE_MG/native/monogame/premake5.lua" ] \
     || [ "$(cat "$STAGE_MG/.mgruntime-patch" 2>/dev/null || true)" != "$MG_PATCH_HASH" ]; then
     rm -rf "$STAGE_MG"
     mkdir -p "$BUILD/src"
     cp -a "$SRC/MonoGame-$MONOGAME_VERSION" "$STAGE_MG"
-    echo "[mgruntime] patching MonoGame (patches/monogame-switch.patch, patches/monogame-buffer-sync.patch, patches/monogame-vma-errors.patch, patches/monogame-faudio-xact.patch, patches/monogame-rumble.patch, patches/monogame-salty-fps.patch, patches/monogame-hotpath-perf.patch, patches/monogame-vorbis-and-depth-clear.patch)"
+    echo "[mgruntime] patching MonoGame (patches/monogame-switch.patch, patches/monogame-buffer-sync.patch, patches/monogame-vma-errors.patch, patches/monogame-faudio-xact.patch, patches/monogame-rumble.patch, patches/monogame-salty-fps.patch, patches/monogame-hotpath-perf.patch, patches/monogame-vorbis-and-depth-clear.patch, patches/monogame-profile-pacing.patch)"
     ( cd "$STAGE_MG" && patch -p1 --no-backup-if-mismatch < "$PATCHES/monogame-switch.patch" )
     ( cd "$STAGE_MG" && patch -p1 --no-backup-if-mismatch < "$PATCHES/monogame-buffer-sync.patch" )
     ( cd "$STAGE_MG" && patch -p1 --no-backup-if-mismatch < "$PATCHES/monogame-vma-errors.patch" )
@@ -229,6 +245,7 @@ if [ "${MGRUNTIME_CLEAN_SRC:-0}" = "1" ] || [ ! -f "$STAGE_MG/native/monogame/pr
     ( cd "$STAGE_MG" && patch -p1 --no-backup-if-mismatch < "$PATCHES/monogame-salty-fps.patch" )
     ( cd "$STAGE_MG" && patch -p1 --no-backup-if-mismatch < "$PATCHES/monogame-hotpath-perf.patch" )
     ( cd "$STAGE_MG" && patch -p1 --no-backup-if-mismatch < "$PATCHES/monogame-vorbis-and-depth-clear.patch" )
+    ( cd "$STAGE_MG" && patch -p1 --no-backup-if-mismatch < "$PATCHES/monogame-profile-pacing.patch" )
     printf '%s\n' "$MG_PATCH_HASH" > "$STAGE_MG/.mgruntime-patch"
 fi
 if [ "${MGRUNTIME_CLEAN_SRC:-0}" = "1" ] || [ ! -f "$STAGE_SDL/src/video/switch/SDL_switchvulkan.c" ] \

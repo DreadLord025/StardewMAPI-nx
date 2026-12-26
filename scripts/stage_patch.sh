@@ -78,10 +78,13 @@
 #      TerrainFeature.tickUpdate) and a Frame() call that print two lines per
 #      second to stdout (launcher.log): 'fps-profile: frames=.. avg=..us
 #      update=..us draw=..us ... tile=..us obj.draw=..us tf.draw=..us
-#      obj.upd=..us tf.upd=..us gc=g0/g1/g2 allocDelta=..kB' (averages) and
-#      'fps-profile-max: frame=..us update=..us ...' (worst frame / worst single
-#      call per slot). Diagnostic builds only; recorded as fpsProfile in
-#      patch.json.
+#      obj.upd=..us tf.upd=..us gc=g0/g1/g2 allocDelta=..kB gap=..us' (slot
+#      values are window totals in us; avg is the mean frame period; gap is
+#      the part of the frame period outside Update/Draw: Present/vsync wait,
+#      timestep spin, SMAPI/mod handlers, logging, GC) and
+#      'fps-profile-max: frame=..us update=..us ... tf.upd=..us gap=..us'
+#      (worst frame / worst single call per slot, worst single-frame gap).
+#      Diagnostic builds only; recorded as fpsProfile in patch.json.
 #
 #   2g. Optional system on-screen keyboard (--switch-osk): enables the
 #      GamePatcher switch-osk pass, which adds
@@ -231,9 +234,12 @@ Options:
                         two lines per second to stdout (launcher.log):
                         'fps-profile: frames=.. avg=..us update=..us draw=..us
                         world=..us ... tile=..us obj.draw=..us tf.draw=..us
-                        obj.upd=..us tf.upd=..us gc=g0/g1/g2 allocDelta=..kB'
-                        (averages) and 'fps-profile-max: frame=..us ...'
-                        (worst frame / worst single call per slot). Diagnostic
+                        obj.upd=..us tf.upd=..us gc=g0/g1/g2 allocDelta=..kB gap=..us'
+                        (window totals; avg = mean frame period; gap = frame
+                        period minus Update/Draw) and 'fps-profile-max:
+                        frame=..us ... tf.upd=..us gap=..us' (worst frame /
+                        worst single call per slot, worst single-frame gap).
+                        Diagnostic
                         builds only; off by default; recorded as fpsProfile in
                         patch.json.
   --switch-osk          Enable the GamePatcher switch-osk pass: adds

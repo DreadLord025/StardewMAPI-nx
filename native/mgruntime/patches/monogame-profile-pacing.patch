@@ -1,0 +1,673 @@
+diff -ruN a/native/monogame/vulkan/MGG_Profile.cpp b/native/monogame/vulkan/MGG_Profile.cpp
+--- a/native/monogame/vulkan/MGG_Profile.cpp	2026-12-26 16:18:16.404811700 +0200
++++ b/native/monogame/vulkan/MGG_Profile.cpp	2026-12-26 16:18:16.451474100 +0200
+@@ -25,9 +25,12 @@
+ {
+ unsigned long long g_counters[MGP_CTR_COUNT];
+ unsigned long long g_timers[MGP_TIMER_COUNT];
+-unsigned long long g_timerWaitFence;
+ unsigned long long g_lastPresentTicks;
+ unsigned long long g_windowStartTicks;
++unsigned long long g_intervalMaxNs;
++unsigned long long g_slow20;
++unsigned long long g_slow30;
++unsigned long long g_slow40;
+ int g_windowInit;
+ }
+ 
+@@ -42,10 +45,19 @@
+ 		g_counters[counter] += value;
+ }
+ 
+-// vkWaitForFences is timed in MGVK_TryAcquireSwap and reported by the next Present().
++extern "C" void MGG_Profile_AddTimer(int timer, unsigned long long ns)
++{
++	if (timer >= 0 && timer < MGP_TIMER_COUNT)
++		g_timers[timer] += ns;
++	if (timer == MGP_TIMER_PIPE_CREATE && ns > g_timers[MGP_TIMER_PIPE_CREATE_MAX])
++		g_timers[MGP_TIMER_PIPE_CREATE_MAX] = ns;
++}
++
++// Kept for source compatibility with the first profiler patch; equivalent to
++// MGG_Profile_AddTimer(MGP_TIMER_WAIT_FENCE, ns).
+ extern "C" void MGG_Profile_AddWaitFence(unsigned long long ns)
+ {
+-	g_timerWaitFence += ns;
++	g_timers[MGP_TIMER_WAIT_FENCE] += ns;
+ }
+ 
+ static unsigned long long MGP_Us(unsigned long long ns, unsigned long long frames)
+@@ -55,7 +67,12 @@
+ 	return ns / frames / 1000ULL;
+ }
+ 
+-extern "C" void MGG_Profile_Present(unsigned long long endCommandBufferNs, unsigned long long pendingFlushNs, unsigned long long queueSubmitNs, unsigned long long queuePresentNs)
++// One call per MGG_GraphicsDevice_Present (just before/inside the present section).
++// presentTotalNs is the wall time from the entry of MGG_GraphicsDevice_Present to
++// this point (end of command buffer, mapped flush, vkQueueSubmit,
++// vkQueuePresentKHR); MGVK_PrepareFrame's trailing fence wait / acquire /
++// housekeeping is timed separately as MGP_TIMER_PREPARE.
++extern "C" void MGG_Profile_Present(unsigned long long endCommandBufferNs, unsigned long long pendingFlushNs, unsigned long long queueSubmitNs, unsigned long long queuePresentNs, unsigned long long presentTotalNs)
+ {
+ 	const unsigned long long nowTicks = MGG_Profile_Ticks();
+ 	if (!g_windowInit)
+@@ -64,12 +81,27 @@
+ 		g_windowStartTicks = nowTicks;
+ 		g_lastPresentTicks = nowTicks;
+ 	}
++	else
++	{
++		// Interval between consecutive present points = one frame period including
++		// whatever the main loop did between presents (update, draw, vsync wait).
++		const unsigned long long delta = nowTicks - g_lastPresentTicks;
++		if (delta > g_intervalMaxNs)
++			g_intervalMaxNs = delta;
++		if (delta >= 20000000ULL)
++			g_slow20++;
++		if (delta >= 30000000ULL)
++			g_slow30++;
++		if (delta >= 40000000ULL)
++			g_slow40++;
++	}
+ 
+ 	g_counters[MGP_CTR_FRAMES]++;
+ 	g_timers[MGP_TIMER_END_COMMAND_BUFFER] += endCommandBufferNs;
+ 	g_timers[MGP_TIMER_PENDING_FLUSH] += pendingFlushNs;
+ 	g_timers[MGP_TIMER_QUEUE_SUBMIT] += queueSubmitNs;
+ 	g_timers[MGP_TIMER_QUEUE_PRESENT] += queuePresentNs;
++	g_timers[MGP_TIMER_PRESENT_TOTAL] += presentTotalNs;
+ 	g_lastPresentTicks = nowTicks;
+ 
+ 	if ((nowTicks - g_windowStartTicks) < 1000000000ULL)
+@@ -79,16 +111,16 @@
+ 	const unsigned long long intervalUs = frames ? (nowTicks - g_windowStartTicks) / frames / 1000ULL : 0;
+ 	const unsigned long long draws = g_counters[MGP_CTR_DRAW] + g_counters[MGP_CTR_DRAW_INDEXED] + g_counters[MGP_CTR_DRAW_INSTANCED];
+ 
+-	char line[1024];
++	char line[1536];
+ 	// All times are integer microseconds per frame (averaged over the window); integer-only
+ 	// formatting keeps the line independent of newlib's float printf support.
+-	int lineLength = snprintf(line, sizeof(line), "mg-profile: frames=%llu interval=%lluus | cpu endCB=%llu flush=%llu submit=%llu present=%llu wait=%lluus | draws=%llu (draw=%llu indexed=%llu inst=%llu) bindVB=%llu bindIB=%llu bindDS=%llu descDirty=%llu descUpdate=%llu descHit=%llu descMiss=%llu descVkUpdate=%llu unifCopy=%llu unifReuse=%llu | mappedWrites=%llu mappedFlushes=%llu discards=%llu bufCreates=%llu | passes=%llu clears=%llu setTargets=%llu viewports=%llu scissors=%llu pipeCreate=%llu | texUp=%llu texBytes=%llu\n",
++	int lineLength = snprintf(line, sizeof(line), "mg-profile: frames=%llu interval=%lluus | cpu endCB=%llu flush=%llu submit=%llu present=%llu wait=%lluus | draws=%llu (draw=%llu indexed=%llu inst=%llu) bindVB=%llu bindIB=%llu bindDS=%llu descDirty=%llu descUpdate=%llu descHit=%llu descMiss=%llu descVkUpdate=%llu unifCopy=%llu unifReuse=%llu | mappedWrites=%llu mappedFlushes=%llu discards=%llu bufCreates=%llu | passes=%llu clears=%llu setTargets=%llu viewports=%llu scissors=%llu pipeCreate=%llu | texUp=%llu texBytes=%llu | pacing intervalMax=%lluus slow20=%llu slow30=%llu slow40=%llu acquire=%llu prepare=%llu presentAll=%lluus pipeUs=%llu pipeMaxUs=%llu\n",
+ 		frames, intervalUs,
+ 		MGP_Us(g_timers[MGP_TIMER_END_COMMAND_BUFFER], frames),
+ 		MGP_Us(g_timers[MGP_TIMER_PENDING_FLUSH], frames),
+ 		MGP_Us(g_timers[MGP_TIMER_QUEUE_SUBMIT], frames),
+ 		MGP_Us(g_timers[MGP_TIMER_QUEUE_PRESENT], frames),
+-		MGP_Us(g_timerWaitFence, frames),
++		MGP_Us(g_timers[MGP_TIMER_WAIT_FENCE], frames),
+ 		draws,
+ 		g_counters[MGP_CTR_DRAW], g_counters[MGP_CTR_DRAW_INDEXED], g_counters[MGP_CTR_DRAW_INSTANCED],
+ 		g_counters[MGP_CTR_BIND_VB], g_counters[MGP_CTR_BIND_IB], g_counters[MGP_CTR_BIND_DS],
+@@ -96,7 +128,13 @@
+ 		g_counters[MGP_CTR_DESC_VKUPDATE], g_counters[MGP_CTR_UNIFORM_COPY], g_counters[MGP_CTR_UNIFORM_REUSE],
+ 		g_counters[MGP_CTR_MAPPED_WRITES], g_counters[MGP_CTR_MAPPED_FLUSHES], g_counters[MGP_CTR_BUF_DISCARDS], g_counters[MGP_CTR_BUF_CREATES],
+ 		g_counters[MGP_CTR_RENDERPASSES], g_counters[MGP_CTR_CLEARS], g_counters[MGP_CTR_SETTARGETS], g_counters[MGP_CTR_VIEWPORTS], g_counters[MGP_CTR_SCISSORS], g_counters[MGP_CTR_PIPELINES_CREATED],
+-		g_counters[MGP_CTR_TEX_UPLOADS], g_counters[MGP_CTR_TEX_BYTES]);
++		g_counters[MGP_CTR_TEX_UPLOADS], g_counters[MGP_CTR_TEX_BYTES],
++		g_intervalMaxNs / 1000ULL, g_slow20, g_slow30, g_slow40,
++		MGP_Us(g_timers[MGP_TIMER_ACQUIRE], frames),
++		MGP_Us(g_timers[MGP_TIMER_PREPARE], frames),
++		MGP_Us(g_timers[MGP_TIMER_PRESENT_TOTAL], frames),
++		g_timers[MGP_TIMER_PIPE_CREATE] / 1000ULL,
++		g_timers[MGP_TIMER_PIPE_CREATE_MAX] / 1000ULL);
+ 	if (lineLength > 0)
+ 	{
+ 		if (lineLength > (int)sizeof(line) - 1)
+@@ -113,7 +151,8 @@
+ 
+ 	memset(g_counters, 0, sizeof(g_counters));
+ 	memset(g_timers, 0, sizeof(g_timers));
+-	g_timerWaitFence = 0;
++	g_intervalMaxNs = 0;
++	g_slow20 = g_slow30 = g_slow40 = 0;
+ 	g_windowStartTicks = nowTicks;
+ }
+ 
+diff -ruN a/native/monogame/vulkan/MGG_Profile.h b/native/monogame/vulkan/MGG_Profile.h
+--- a/native/monogame/vulkan/MGG_Profile.h	2026-12-26 16:18:16.404306100 +0200
++++ b/native/monogame/vulkan/MGG_Profile.h	2026-12-26 16:18:16.450466900 +0200
+@@ -4,9 +4,12 @@
+ // (host: MGRUNTIME_PROFILE=1 bash native/mgruntime/build.sh). Every macro
+ // compiles to nothing in normal builds. When enabled, MGG_Profile_Present()
+ // prints one 'mg-profile:' line per second to stdout (the launcher log) with
+-// the per-frame native draw/state counters and the CPU time spent in
++// the per-frame native draw/state counters, the CPU time spent in
+ // vkEndCommandBuffer / mapped-buffer flush / vkQueueSubmit / vkQueuePresentKHR
+-// / vkWaitForFences.
++// / vkWaitForFences, and a 'pacing' section (frame-interval maximum, slow-frame
++// counts, vkAcquireNextImageKHR time, MGVK_PrepareFrame time and the whole
++// MGG_GraphicsDevice_Present wall time) that separates CPU work from present /
++// vsync blocking.
+ #pragma once
+ 
+ #ifdef MGRUNTIME_PROFILE
+@@ -51,6 +54,17 @@
+ 	MGP_TIMER_QUEUE_SUBMIT,
+ 	MGP_TIMER_QUEUE_PRESENT,
+ 	MGP_TIMER_WAIT_FENCE,
++	// StardewMAPI-nx pacing timers: vkAcquireNextImageKHR, MGVK_PrepareFrame
++	// (wait fence + acquire + descriptor-cache housekeeping + command buffer
++	// reset/begin) and the whole MGG_GraphicsDevice_Present call up to the
++	// vkQueuePresentKHR / profile point.
++	MGP_TIMER_ACQUIRE,
++	MGP_TIMER_PREPARE,
++	MGP_TIMER_PRESENT_TOTAL,
++	// vkCreateGraphicsPipelines: total NAK compile time in the window and the
++	// slowest single call (a pipeline compiled mid-game is a 7-60 ms hitch source).
++	MGP_TIMER_PIPE_CREATE,
++	MGP_TIMER_PIPE_CREATE_MAX,
+ 	MGP_TIMER_COUNT
+ };
+ 
+@@ -60,8 +74,9 @@
+ 
+ unsigned long long MGG_Profile_NowNs(void);
+ void MGG_Profile_Add(int counter, unsigned long long value);
++void MGG_Profile_AddTimer(int timer, unsigned long long ns);
+ void MGG_Profile_AddWaitFence(unsigned long long ns);
+-void MGG_Profile_Present(unsigned long long endCommandBufferNs, unsigned long long pendingFlushNs, unsigned long long queueSubmitNs, unsigned long long queuePresentNs);
++void MGG_Profile_Present(unsigned long long endCommandBufferNs, unsigned long long pendingFlushNs, unsigned long long queueSubmitNs, unsigned long long queuePresentNs, unsigned long long presentTotalNs);
+ 
+ #ifdef __cplusplus
+ }
+diff -ruN a/native/monogame/vulkan/MGG_Vulkan.cpp b/native/monogame/vulkan/MGG_Vulkan.cpp
+--- a/native/monogame/vulkan/MGG_Vulkan.cpp	2026-12-26 16:18:16.403306000 +0200
++++ b/native/monogame/vulkan/MGG_Vulkan.cpp	2026-12-26 16:18:16.449957100 +0200
+@@ -6,6 +6,8 @@
+ 
+ #include "mg_common.h"
+ #include <stdlib.h>
++#include <string>
++#include <time.h>
+ 
+ #include "AlphaTestEffect.vk.mgfxo.h"
+ #include "BasicEffect.vk.mgfxo.h"
+@@ -421,6 +423,13 @@
+ 	// Incremented whenever a stage's constant data changes (or the pipeline changes) so that a
+ 	// cached descriptor set's uniform offset is only reused while it still holds the current data.
+ 	uint32_t uniformGeneration[2] = { 0, 0 };
++
++	// StardewMAPI-nx (pipeline cache persistence): optional on-disk VkPipelineCache.
++	// pipelineCachePath is empty when persistence is disabled; the blob is written
++	// only after new pipelines were compiled and at most once every few seconds.
++	std::string pipelineCachePath;
++	bool pipelineCacheDirty = false;
++	time_t pipelineCacheLastSave = 0;
+ };
+ 
+ struct MGG_Texture
+@@ -590,6 +599,9 @@
+ static void MGVK_FlushCommands(MGG_GraphicsDevice* device, MGVK_Frame& frame);
+ static void MGVK_FlushPendingBufferWrites(MGG_GraphicsDevice* device);
+ static void MGVK_PrepareFrame(MGG_GraphicsDevice* device);
++static bool MGVK_PipelineCacheEnvDisabled(const char* value);
++static void MGVK_PreparePipelineCache(MGG_GraphicsDevice* device, std::vector<uint8_t>& initialData);
++static void MGVK_SavePipelineCache(MGG_GraphicsDevice* device, bool force);
+ static void MGVK_CleanupPendingTransfers(MGG_GraphicsDevice* device);
+ static void MGVK_WaitPendingTransfers(MGG_GraphicsDevice* device, MGG_Texture* texture);
+ 
+@@ -756,6 +768,18 @@
+ 	}
+ }
+ 
++static const char* MGVK_PresentModeName(VkPresentModeKHR mode)
++{
++	switch (mode)
++	{
++	case VK_PRESENT_MODE_FIFO_KHR: return "fifo";
++	case VK_PRESENT_MODE_FIFO_RELAXED_KHR: return "fifo_relaxed";
++	case VK_PRESENT_MODE_MAILBOX_KHR: return "mailbox";
++	case VK_PRESENT_MODE_IMMEDIATE_KHR: return "immediate";
++	default: return "unknown";
++	}
++}
++
+ static VkImageViewType ToVkImageViewType(MGTextureType type, int layerCount = 1)
+ {
+ 	switch (type)
+@@ -857,6 +881,25 @@
+ 
+ MGG_GraphicsSystem* MGG_GraphicsSystem_Create()
+ {
++	// StardewMAPI-nx (pipeline cache persistence): decide whether our own persisted
++	// VkPipelineCache is active before any Vulkan object exists. If it is, disable
++	// Mesa's separate on-disk shader cache (which would store the same compiled NAK
++	// shaders a second time and spawn its own disk threads) unless the user already
++	// set MESA_SHADER_CACHE_DISABLE. Default: enabled on Switch, opt-in elsewhere
++	// (MGRUNTIME_PIPELINE_CACHE=<path>|0).
++	{
++		const char* envPipelineCache = getenv("MGRUNTIME_PIPELINE_CACHE");
++		const bool pipelineCacheEnabled = envPipelineCache != nullptr
++			? !MGVK_PipelineCacheEnvDisabled(envPipelineCache)
++#if defined(__SWITCH__)
++			: true;
++#else
++			: false;
++#endif
++		if (pipelineCacheEnabled)
++			setenv("MESA_SHADER_CACHE_DISABLE", "1", 0);
++	}
++
+ #if !defined(__APPLE__) && !defined(__SWITCH__)
+ 	printf("Initializing volk.\n");
+ 	auto err = volkInitialize();
+@@ -1482,6 +1525,182 @@
+ 	vkFreeCommandBuffers(device->device, pool, 1, &commandBuffer);
+ }
+ 
++// StardewMAPI-nx (pipeline cache persistence): MonoGame only keeps an in-memory
++// VkPipelineCache, so every launch re-runs NAK's SPIR-V -> SM50 compile inside
++// vkCreateGraphicsPipelines (7-60 ms per pipeline on NVK/Switch) the first time a
++// shader/blend/raster/target state combination is drawn. Persisting the cache blob
++// removes those first-use hitches on later launches.
++//
++// Policy: enabled by default on Switch at
++//   sdmc:/switch/StardewMAPI-nx/vk_pipeline_cache.bin
++// and configurable on every platform with the environment variable
++//   MGRUNTIME_PIPELINE_CACHE=<path>   (any path)
++//   MGRUNTIME_PIPELINE_CACHE=0|off    (disable)
++// The file starts with a header carrying the magic/version and the physical
++// device's vendor/device ids and pipelineCacheUUID, so a driver (Mesa/NAK) or
++// device change invalidates it automatically. While our cache is active Mesa's
++// duplicate on-disk shader cache is disabled (MESA_SHADER_CACHE_DISABLE=1, unless
++// the environment already defines it) so the same compiled shaders are not
++// written to SD twice.
++constexpr uint32_t MGVK_PIPELINE_CACHE_MAGIC = 0x53544D50u; // "STMP"
++constexpr uint32_t MGVK_PIPELINE_CACHE_VERSION = 1u;
++constexpr long     MGVK_PIPELINE_CACHE_MAX_BYTES = 64L << 20;
++
++struct MGVK_PipelineCacheHeader
++{
++	uint32_t magic;
++	uint32_t version;
++	uint32_t vendorId;
++	uint32_t deviceId;
++	uint32_t driverVersion;
++	uint8_t  pipelineCacheUUID[VK_UUID_SIZE];
++};
++
++static bool MGVK_PipelineCacheEnvDisabled(const char* value)
++{
++	if (value == nullptr || value[0] == '\0')
++		return true;
++	return strcmp(value, "0") == 0 || strcmp(value, "off") == 0 || strcmp(value, "OFF") == 0 || strcmp(value, "false") == 0;
++}
++
++static void MGVK_PreparePipelineCache(MGG_GraphicsDevice* device, std::vector<uint8_t>& initialData)
++{
++	const char* envPath = getenv("MGRUNTIME_PIPELINE_CACHE");
++	if (envPath != nullptr)
++	{
++		if (MGVK_PipelineCacheEnvDisabled(envPath))
++			return;
++		device->pipelineCachePath = envPath;
++	}
++	else
++	{
++#if defined(__SWITCH__)
++		device->pipelineCachePath = "sdmc:/switch/StardewMAPI-nx/vk_pipeline_cache.bin";
++#else
++		return; // opt-in on desktop hosts
++#endif
++	}
++
++	FILE* file = fopen(device->pipelineCachePath.c_str(), "rb");
++	if (file == nullptr)
++	{
++		printf("mg-display: native pipeline cache not found path=%s (will be created)\n", device->pipelineCachePath.c_str());
++		fflush(stdout);
++		return;
++	}
++
++	MGVK_PipelineCacheHeader header;
++	memset(&header, 0, sizeof(header));
++	const bool headerOk = fread(&header, 1, sizeof(header), file) == sizeof(header)
++		&& header.magic == MGVK_PIPELINE_CACHE_MAGIC
++		&& header.version == MGVK_PIPELINE_CACHE_VERSION
++		&& header.vendorId == device->deviceProperties.vendorID
++		&& header.deviceId == device->deviceProperties.deviceID
++		&& header.driverVersion == device->deviceProperties.driverVersion
++		&& memcmp(header.pipelineCacheUUID, device->deviceProperties.pipelineCacheUUID, VK_UUID_SIZE) == 0;
++	if (!headerOk)
++	{
++		fclose(file);
++		printf("mg-display: native pipeline cache stale/incompatible path=%s (discarded)\n", device->pipelineCachePath.c_str());
++		fflush(stdout);
++		return;
++	}
++
++	fseek(file, 0, SEEK_END);
++	const long total = ftell(file);
++	if (total <= (long)sizeof(header) || total > MGVK_PIPELINE_CACHE_MAX_BYTES)
++	{
++		fclose(file);
++		return;
++	}
++	fseek(file, (long)sizeof(header), SEEK_SET);
++	initialData.resize((size_t)total - sizeof(header));
++	const size_t read = fread(initialData.data(), 1, initialData.size(), file);
++	fclose(file);
++	if (read != initialData.size())
++	{
++		initialData.clear();
++		return;
++	}
++	printf("mg-display: native pipeline cache loaded=%u bytes path=%s\n", (unsigned)initialData.size(), device->pipelineCachePath.c_str());
++	fflush(stdout);
++}
++
++static void MGVK_SavePipelineCache(MGG_GraphicsDevice* device, bool force)
++{
++	if (device->pipelineCachePath.empty() || device->pipelineCache == VK_NULL_HANDLE || !device->pipelineCacheDirty)
++		return;
++
++	const time_t now = time(nullptr);
++	// Throttle disk writes (a few kilobytes to SD) unless the clock is unavailable.
++	if (!force && device->pipelineCacheLastSave != 0 && now - device->pipelineCacheLastSave < 2)
++		return;
++
++	size_t size = 0;
++	VkResult res = vkGetPipelineCacheData(device->device, device->pipelineCache, &size, nullptr);
++	if (res != VK_SUCCESS || size == 0 || size > (size_t)MGVK_PIPELINE_CACHE_MAX_BYTES)
++	{
++		device->pipelineCacheDirty = false;
++		return;
++	}
++	std::vector<uint8_t> blob(size);
++	res = vkGetPipelineCacheData(device->device, device->pipelineCache, &size, blob.data());
++	if (res != VK_SUCCESS || size == 0)
++		return;
++
++	MGVK_PipelineCacheHeader header;
++	memset(&header, 0, sizeof(header));
++	header.magic = MGVK_PIPELINE_CACHE_MAGIC;
++	header.version = MGVK_PIPELINE_CACHE_VERSION;
++	header.vendorId = device->deviceProperties.vendorID;
++	header.deviceId = device->deviceProperties.deviceID;
++	header.driverVersion = device->deviceProperties.driverVersion;
++	memcpy(header.pipelineCacheUUID, device->deviceProperties.pipelineCacheUUID, VK_UUID_SIZE);
++
++	// Write to a temporary file first so a power loss / reset during the write can
++	// never leave a truncated cache behind (the old file stays valid until rename).
++	const std::string tempPath = device->pipelineCachePath + ".tmp";
++	FILE* file = fopen(tempPath.c_str(), "wb");
++	if (file == nullptr)
++	{
++		device->pipelineCacheDirty = false;
++		return;
++	}
++	bool ok = fwrite(&header, 1, sizeof(header), file) == sizeof(header)
++		&& fwrite(blob.data(), 1, size, file) == size
++		&& fflush(file) == 0;
++	ok = (fclose(file) == 0) && ok;
++	if (ok)
++		ok = rename(tempPath.c_str(), device->pipelineCachePath.c_str()) == 0;
++	if (!ok)
++	{
++		// Some FAT/devoptab implementations refuse to rename over an existing file:
++		// replace it explicitly, then fall back to a direct overwrite as last resort.
++		remove(device->pipelineCachePath.c_str());
++		if (rename(tempPath.c_str(), device->pipelineCachePath.c_str()) != 0)
++		{
++			remove(tempPath.c_str());
++			FILE* direct = fopen(device->pipelineCachePath.c_str(), "wb");
++			if (direct != nullptr)
++			{
++				ok = fwrite(&header, 1, sizeof(header), direct) == sizeof(header)
++					&& fwrite(blob.data(), 1, size, direct) == size
++					&& fflush(direct) == 0;
++				ok = (fclose(direct) == 0) && ok;
++			}
++		}
++		else
++		{
++			ok = true;
++		}
++	}
++
++	device->pipelineCacheDirty = false;
++	device->pipelineCacheLastSave = now;
++	printf("mg-display: native pipeline cache saved=%u bytes ok=%d path=%s\n", (unsigned)size, ok ? 1 : 0, device->pipelineCachePath.c_str());
++	fflush(stdout);
++}
++
+ MGG_GraphicsDevice* MGG_GraphicsDevice_Create(MGG_GraphicsSystem* system, MGG_GraphicsAdapter* adapter)
+ {
+ 	assert(system != nullptr);
+@@ -1682,12 +1901,26 @@
+ 
+ 	// Create the pipeline cache which is used at runtime
+ 	// to speed up pipeline creation.
++	// StardewMAPI-nx (pipeline cache persistence): seed it from the on-disk blob
++	// prepared by MGVK_PreparePipelineCache(); fall back to an empty cache if the
++	// driver rejects the seed data.
++	std::vector<uint8_t> initialPipelineCache;
++	MGVK_PreparePipelineCache(device, initialPipelineCache);
+ 	VkPipelineCacheCreateInfo pipelineCache{ VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO };
+ 	pipelineCache.pNext = NULL;
+-	pipelineCache.initialDataSize = 0;
+-	pipelineCache.pInitialData = NULL;
++	pipelineCache.initialDataSize = initialPipelineCache.size();
++	pipelineCache.pInitialData = initialPipelineCache.empty() ? NULL : initialPipelineCache.data();
+ 	pipelineCache.flags = 0;
+ 	res = vkCreatePipelineCache(device->device, &pipelineCache, nullptr, &device->pipelineCache);
++	if (res != VK_SUCCESS && !initialPipelineCache.empty())
++	{
++		printf("mg-display: native pipeline cache seed rejected (VkResult %d), using empty cache\n", (int)res);
++		fflush(stdout);
++		initialPipelineCache.clear();
++		pipelineCache.initialDataSize = 0;
++		pipelineCache.pInitialData = NULL;
++		res = vkCreatePipelineCache(device->device, &pipelineCache, nullptr, &device->pipelineCache);
++	}
+ 	VK_CHECK_RESULT(res);
+ 	VK_SET_OBJECT_NAME(device->device, device->pipelineCache, VK_OBJECT_TYPE_PIPELINE_CACHE, "MGG_GraphicsDevice.pipelineCache");
+ 
+@@ -1869,6 +2102,9 @@
+ 	}
+ 	device->shader_programs.clear();
+ 
++	// StardewMAPI-nx (pipeline cache persistence): flush the last compiled pipelines
++	// before the cache object goes away.
++	MGVK_SavePipelineCache(device, true);
+ 	vkDestroyPipelineCache(device->device, device->pipelineCache, nullptr);
+ 
+ 	while (device->all_buffers.size() > 0)
+@@ -2137,29 +2373,63 @@
+ 	// Prefer MAILBOX -> IMMEDIATE -> FIFO (FIFO is always supported)
+ 	device->syncInterval = syncInterval; // 0 is IMMEDIATE, 1 is either MAILBOX or FIFO, 2 is half-Vsync and we currently don't support that on Vulkan.
+ 	VkPresentModeKHR selectedPresentMode = VK_PRESENT_MODE_FIFO_KHR; // Default, guaranteed to be supported by Vulkan specs.
++	bool hasImmediate = false;
++	bool hasMailbox = false;
++	char supportedModes[96] = "";
++	size_t supportedModesLength = 0;
+ 	for (const auto& presentMode : presentModes)
+ 	{
+ 		// We used to upgrade FIFO to MAILBOX when supported because it should be preferred,
+ 		// but driver support seems to be broken sometimes. Some drivers report MAILBOX
+ 		// as supported but will actually behave like IMMEDIATE instead.
+-		/*
+-		if (device->syncInterval > 0 &&
+-			presentModes[i] == VK_PRESENT_MODE_MAILBOX_KHR)
+-		{
+-			selectedPresentMode = VK_PRESENT_MODE_MAILBOX_KHR;
+-			fprintf(stderr, "Vsync is upgraded.\n");
+-			break;
+-		}
+-		*/
+ 		// Vsync is disabled, set IMMEDIATE if supported
+-		if (device->syncInterval == 0 &&
+-			presentMode == VK_PRESENT_MODE_IMMEDIATE_KHR)
++		if (presentMode == VK_PRESENT_MODE_IMMEDIATE_KHR)
+ 		{
+-			selectedPresentMode = VK_PRESENT_MODE_IMMEDIATE_KHR;
+-			break;
++			hasImmediate = true;
++			if (device->syncInterval == 0)
++				selectedPresentMode = VK_PRESENT_MODE_IMMEDIATE_KHR;
++		}
++		else if (presentMode == VK_PRESENT_MODE_MAILBOX_KHR)
++			hasMailbox = true;
++
++		// Record the offered modes for the swapchain log line (pacing diagnostics).
++		const char* modeName = nullptr;
++		switch (presentMode)
++		{
++		case VK_PRESENT_MODE_FIFO_KHR: modeName = "fifo"; break;
++		case VK_PRESENT_MODE_FIFO_RELAXED_KHR: modeName = "fifo_relaxed"; break;
++		case VK_PRESENT_MODE_MAILBOX_KHR: modeName = "mailbox"; break;
++		case VK_PRESENT_MODE_IMMEDIATE_KHR: modeName = "immediate"; break;
++		default: break;
++		}
++		if (modeName != nullptr && supportedModesLength + strlen(modeName) + 2 < sizeof(supportedModes))
++		{
++			if (supportedModesLength > 0)
++				supportedModes[supportedModesLength++] = ',';
++			strcpy(supportedModes + supportedModesLength, modeName);
++			supportedModesLength += strlen(modeName);
+ 		}
+ 	}
+ 
++	// StardewMAPI-nx (pacing A/B knob): MGRUNTIME_PRESENT_MODE=fifo|immediate|mailbox
++	// overrides the presentation mode for hardware experiments (e.g. via the
++	// launcher's '[mono] env = ...' in aot_config.ini, no rebuild needed). The
++	// default is unchanged; an unavailable request falls back to FIFO.
++	const char* requestedPresentMode = getenv("MGRUNTIME_PRESENT_MODE");
++	const char* presentModeSource = "default";
++	if (requestedPresentMode != nullptr && requestedPresentMode[0] != '\0')
++	{
++		presentModeSource = requestedPresentMode;
++		if (strcmp(requestedPresentMode, "immediate") == 0)
++			selectedPresentMode = hasImmediate ? VK_PRESENT_MODE_IMMEDIATE_KHR : VK_PRESENT_MODE_FIFO_KHR;
++		else if (strcmp(requestedPresentMode, "mailbox") == 0)
++			selectedPresentMode = hasMailbox ? VK_PRESENT_MODE_MAILBOX_KHR : VK_PRESENT_MODE_FIFO_KHR;
++		else if (strcmp(requestedPresentMode, "fifo") == 0)
++			selectedPresentMode = VK_PRESENT_MODE_FIFO_KHR;
++		else
++			presentModeSource = "default(invalid MGRUNTIME_PRESENT_MODE)";
++	}
++
+ 	VkSwapchainCreateInfoKHR create_info = { VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR };
+ 	create_info.surface = device->surface;
+ 	create_info.imageFormat = surface_format;
+@@ -2177,6 +2447,16 @@
+ 	// This seems to just be a suggestion to vkCreateSwapchainKHR and
+ 	// vkGetSwapchainImagesKHR will really define the final number.
+ 	create_info.minImageCount = std::max(2u, surface_capabilities.minImageCount);
++	// StardewMAPI-nx (pacing A/B knob): MGRUNTIME_SWAPCHAIN_IMAGES=N overrides the
++	// requested minimum swapchain image count (clamped to the surface limits). The
++	// default is unchanged.
++	const char* requestedImagesEnv = getenv("MGRUNTIME_SWAPCHAIN_IMAGES");
++	if (requestedImagesEnv != nullptr && requestedImagesEnv[0] != '\0')
++	{
++		const long requestedImages = strtol(requestedImagesEnv, nullptr, 10);
++		if (requestedImages > 0)
++			create_info.minImageCount = std::max((uint32_t)requestedImages, surface_capabilities.minImageCount);
++	}
+ 	if (surface_capabilities.maxImageCount > 0)
+ 		create_info.minImageCount = std::min(create_info.minImageCount, surface_capabilities.maxImageCount);
+ 
+@@ -2188,6 +2468,12 @@
+ 	res = vkGetSwapchainImagesKHR(device->device, device->swapchain, &swapchainCount, NULL);
+ 	VK_CHECK_RESULT(res);
+ 
++	printf("mg-display: native swapchain presentMode=%s(%d) requested=%s supported=%s images=%u minImageCount=%u syncInterval=%d\n",
++		MGVK_PresentModeName(selectedPresentMode), (int)selectedPresentMode,
++		presentModeSource, supportedModes[0] ? supportedModes : "none",
++		swapchainCount, create_info.minImageCount, device->syncInterval);
++	fflush(stdout);
++
+ 	// Do we need to change the number of swapchain images?  This can happen for various reasons
+ 	// including display changes and refresh rates.
+ 	if (swapchainCount != device->swapchainCount)
+@@ -2525,8 +2811,16 @@
+ 	// Do we need to get the next swapchain image?
+ 	if (device->swapchain != VK_NULL_HANDLE && frame.image_index == -1)
+ 	{
++#ifdef MGRUNTIME_PROFILE
++		// StardewMAPI-nx (pacing profiler): vkAcquireNextImageKHR is where a FIFO
++		// swapchain blocks the main thread until the next image is free (vsync).
++		unsigned long long profAcquireStart = MGP_PROF_NOW();
++#endif
+ 		res = vkAcquireNextImageKHR(device->device, device->swapchain, UINT64_MAX,
+ 			frame.imageAcquiredSemaphore, VK_NULL_HANDLE, &frame.image_index);
++#ifdef MGRUNTIME_PROFILE
++		MGG_Profile_AddTimer(MGP_TIMER_ACQUIRE, MGP_PROF_NOW() - profAcquireStart);
++#endif
+ 		VK_CHECK_RESULT(res);
+ 	}
+ 
+@@ -2537,6 +2831,9 @@
+ 
+ void MGVK_PrepareFrame(MGG_GraphicsDevice* device)
+ {
++#ifdef MGRUNTIME_PROFILE
++	unsigned long long profPrepareStart = MGP_PROF_NOW();
++#endif
+ 	auto& frame = device->frames[device->frameIndex];
+ 
+ 	// This is only here for the first frame or for after the
+@@ -2575,6 +2872,10 @@
+ 	//device->dynamicOffsets[1] = 0;
+ 
+ 	frame.is_recording = true;
++#ifdef MGRUNTIME_PROFILE
++	// wait fence + acquire + descriptor-cache housekeeping + command buffer reset/begin.
++	MGG_Profile_AddTimer(MGP_TIMER_PREPARE, MGP_PROF_NOW() - profPrepareStart);
++#endif
+ }
+ 
+ mgint MGG_GraphicsDevice_BeginFrame(MGG_GraphicsDevice* device)
+@@ -2910,6 +3211,12 @@
+ 	assert(currentFrame >= 0);
+ 	assert((device->frame % device->swapchainCount) == currentFrame);
+ 
++#ifdef MGRUNTIME_PROFILE
++	// Whole MGG_GraphicsDevice_Present wall time up to the profile point (see
++	// MGG_Profile.cpp): separates the CPU cost of ending/recording/submitting the
++	// frame from the trailing MGVK_PrepareFrame (fence wait + vblank acquire).
++	unsigned long long profPresentStart = MGP_PROF_NOW();
++#endif
+ 
+ 	auto frameIndex = currentFrame % device->swapchainCount;
+ 
+@@ -2967,7 +3274,7 @@
+ 		res = vkQueuePresentKHR(device->queue, &presentInfo);
+ #ifdef MGRUNTIME_PROFILE
+ 		unsigned long long profT4 = MGP_PROF_NOW();
+-		MGG_Profile_Present(profT1 - profT0, profT3 - profT2, profT4 - profT3, 0);
++		MGG_Profile_Present(profT1 - profT0, profT2 - profT1, profT3 - profT2, profT4 - profT3, profT4 - profPresentStart);
+ #endif
+ #if defined(__SWITCH__)
+ 		// StardewMAPI-nx: publish this frame to the SaltyNX NX-FPS shared block so
+@@ -3048,6 +3355,10 @@
+ 		// waiting for the GPU to finish occurs during Present.
+ 		MGVK_PrepareFrame(device);
+ 	}
++
++	// StardewMAPI-nx (pipeline cache persistence): persist newly compiled pipelines
++	// (no-op unless a pipeline was created; writes are throttled inside).
++	MGVK_SavePipelineCache(device, false);
+ }
+ 
+ void MGG_GraphicsDevice_SetBlendState(MGG_GraphicsDevice* device, MGG_BlendState* state, mgfloat factorR, mgfloat factorG, mgfloat factorB, mgfloat factorA)
+@@ -4260,9 +4571,18 @@
+ 	MGVK_PipelineCache pipeline;
+ 	pipeline.state = device->pipelineState;
+ 
++#ifdef MGRUNTIME_PROFILE
++	unsigned long long profPipelineStart = MGP_PROF_NOW();
++#endif
+ 	VkResult res = vkCreateGraphicsPipelines(device->device, device->pipelineCache, 1, &pipelineInfo, nullptr, &pipeline.cache);
++#ifdef MGRUNTIME_PROFILE
++	MGG_Profile_AddTimer(MGP_TIMER_PIPE_CREATE, MGP_PROF_NOW() - profPipelineStart);
++#endif
+ 	VK_CHECK_RESULT(res);
+ 	MGP_PROF_ADD(MGP_CTR_PIPELINES_CREATED, 1);
++	// StardewMAPI-nx (pipeline cache persistence): a new pipeline (possibly compiled
++	// by NAK just now) was added to the cache; MGVK_SavePipelineCache persists it.
++	device->pipelineCacheDirty = true;
+ 	VK_SET_OBJECT_NAME(device->device, pipeline.cache, VK_OBJECT_TYPE_PIPELINE, "MGVK_PipelineCache.cache (hash: %u)", hash);
+ 
+ 	device->pipelines[hash] = pipeline;
