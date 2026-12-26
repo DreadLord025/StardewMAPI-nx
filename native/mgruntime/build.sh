@@ -27,10 +27,16 @@
 #   MGRUNTIME_CLEAN_SRC         1 to re-copy + re-patch build/src (default auto)
 #   MGRUNTIME_VMA_TRACE         1 to compile MGG_Vulkan.cpp with VMA allocation
 #                               trace logging (-DMGRUNTIME_VMA_TRACE=1)
-#   MGRUNTIME_PROFILE           1 to compile the native frame profiler in
-#                               (-DMGRUNTIME_PROFILE=1, MGG_Profile.cpp); prints
-#                               one 'mg-profile:' line per second to stdout
-#                               (counters, CPU timers and a 'pacing' section:
+#   MGRUNTIME_PROFILE           1 forces the native frame profiler on by default
+#                               (-DMGRUNTIME_PROFILE=1) and also emits
+#                               out/libmgruntime-profile.a. The profiler
+#                               (MGG_Profile.cpp) is always compiled into
+#                               libmgruntime.a; at runtime MGRUNTIME_PROFILE=1
+#                               (or the SD flag file
+#                               /switch/StardewMAPI-nx/mgruntime-profile.flag)
+#                               enables it without a rebuild and prints one
+#                               'mg-profile:' line per second to stdout (counters,
+#                               cpu/max timer sections and a 'pacing' section:
 #                               intervalMax, slow20/30/40, acquire, prepare,
 #                               presentAll, pipeUs/pipeMaxUs)
 #
@@ -345,7 +351,7 @@ if [ "${MGRUNTIME_VMA_TRACE:-0}" = "1" ]; then
 fi
 if [ "${MGRUNTIME_PROFILE:-0}" = "1" ]; then
     MGRUNTIME_FLAGS+=(-DMGRUNTIME_PROFILE=1)
-    echo "[mgruntime] native frame profiler enabled (-DMGRUNTIME_PROFILE=1, mg-profile: lines)"
+    echo "[mgruntime] native frame profiler forced on by default (-DMGRUNTIME_PROFILE=1, mg-profile: lines)"
 fi
 MGRUNTIME_SRCS=(
     common/MGI.cpp common/MGM.cpp common/MG_Asset.cpp common/mg_audio.cpp
@@ -363,6 +369,9 @@ for src in "${MGRUNTIME_SRCS[@]}"; do
 done
 rm -f "$OUT/libmgruntime.a"
 aarch64-none-elf-ar rcsD "$OUT/libmgruntime.a" "$OBJ_DIR"/*.o
+if [ "${MGRUNTIME_PROFILE:-0}" = "1" ]; then
+    cp "$OUT/libmgruntime.a" "$OUT/libmgruntime-profile.a"
+fi
 mkdir -p "$OUT/include/mgruntime"
 cp "$MG_NATIVE"/include/*.h "$OUT/include/mgruntime/"
 echo "[mgruntime] libmgruntime: $(wc -c < "$OUT/libmgruntime.a" | tr -d '[:space:]') bytes, $(aarch64-none-elf-nm --defined-only -g "$OUT/libmgruntime.a" 2>/dev/null | grep -cE ' T (MGG_|MGP_|MGM_|MGA_|MGI_)' || true) exported API symbols"

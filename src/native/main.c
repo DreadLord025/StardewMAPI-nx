@@ -1001,6 +1001,21 @@ static void launcher_set_managed_env(void)
     {
         (void)setenv(env[i].name, env[i].value, 1);
     }
+
+    /*
+     * Diagnostic toggle: a file at /switch/StardewMAPI-nx/mgruntime-profile.flag
+     * on the SD card enables the native mgruntime frame profiler (MGG_Profile,
+     * always compiled into libmgruntime.a and runtime-gated by MGRUNTIME_PROFILE)
+     * without editing aot_config.ini or rebuilding: its one 'mg-profile:' line
+     * per second appears in the launcher log. A '[mono] env = MGRUNTIME_PROFILE=...'
+     * in aot_config.ini is applied later and takes precedence; remove the flag
+     * (or set MGRUNTIME_PROFILE=0) to turn it off again.
+     */
+    if (access(LAUNCHER_SD_ROOT_DIR "/mgruntime-profile.flag", F_OK) == 0)
+    {
+        (void)setenv("MGRUNTIME_PROFILE", "1", 1);
+        io_debugf("stardewmapi-nx: " LAUNCHER_SD_ROOT_DIR "/mgruntime-profile.flag present, MGRUNTIME_PROFILE=1 (mg-profile enabled)");
+    }
 }
 
 /*

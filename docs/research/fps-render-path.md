@@ -11,6 +11,18 @@ on main (priorities 1-3 and 8) and [`fps-hotpaths.md`](fps-hotpaths.md) /
 Status: implemented, built and host-tested; **no console run by this agent** (the coordinator does the
 hardware A/B with the artifacts listed in §6). No game logic, save data or mod-specific code was touched.
 
+> **Integrated on `feat/perf-integrate`** (see [`fps-integration.md`](fps-integration.md)): the native
+> profiler patch was rebased onto `monogame-hotpath-perf.patch` v2 — `MGG_Profile.{h,cpp}` is now always
+> compiled into `libmgruntime.a` and runtime-gated by `MGRUNTIME_PROFILE` (or the SD flag file
+> `/switch/StardewMAPI-nx/mgruntime-profile.flag`); the line keeps v2's `cpu` and `max` timer sections and
+> appends `| pacing intervalMax=..us slow20=.. slow30=.. slow40=.. acquire=.. prepare=.. presentAll=..us
+> pipeUs=.. pipeMaxUs=..` after `max`. Managed `fps-profile` is v3 from [`fps-cpu-gc-threading.md`](fps-cpu-gc-threading.md):
+> `gap` = end of `Game1.Draw` (after `Frame()`) to the next `Game1.Update` entry (mean per frame on the
+> average line, worst single gap on the max line), `runner.upd`/`runner.draw` slots, `updCalls` at the end
+> of the average line (`... allocDelta=..kB updCalls=..`), `gcDelta` at the end of the max line; the
+> `avg - update - draw` formulas in the text below describe the earlier v2 gap slot and are superseded.
+> The built artifacts and hashes are in `fps-integration.md` §3.
+
 ---
 
 ## 0. TL;DR

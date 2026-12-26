@@ -13,4 +13,5 @@ LINES=$(printf '%s\n' "$OUT" | grep -c '^mg-profile: ' || true)
 printf '%s\n' "$OUT" | grep -q 'frames=3 interval=[0-9]*us swap=3 | cpu endCB=100 flush=66 submit=166 present=233 wait=0 acquire=1770 prepare=166 nxfps=6 xfer=10 total=1466us |' || { echo "FAIL cpu section"; exit 1; }
 printf '%s\n' "$OUT" | grep -q '| draws=17 (draw=17 indexed=0 inst=0)' || { echo "FAIL draw counters"; exit 1; }
 printf '%s\n' "$OUT" | grep -q '| max endCB=100 flush=100 submit=200 present=300 wait=0 acquire=4000 prepare=500 nxfps=20 xfer=30 pipe=7000 total=3000us' || { echo "FAIL max section"; exit 1; }
+printf '%s\n' "$OUT" | grep -q '| pacing intervalMax=[0-9]*us slow20=1 slow30=1 slow40=1 acquire=1770 prepare=166 presentAll=1466us pipeUs=7222 pipeMaxUs=7000' || { echo "FAIL pacing section"; exit 1; }
 echo "PASS mg_profile_smoke"

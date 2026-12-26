@@ -2,7 +2,7 @@
 // host compiler (no __SWITCH__), feeds synthetic frames and verifies:
 //   - disabled by default (no output, probes are ignored through the macros),
 //   - enabled by MGRUNTIME_PROFILE=1 after the lazy env read (MGG_Profile_Flag = -1),
-//   - prints one 'mg-profile:' line per >=1 s window with the new cpu/max fields,
+//   - prints one 'mg-profile:' line per >=1 s window with the cpu/max/pacing sections,
 //   - averages and per-window maxima are correct, counters reset between windows.
 #include "MGG_Profile.h"
 

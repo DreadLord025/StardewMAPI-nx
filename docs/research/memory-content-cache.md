@@ -11,6 +11,14 @@ real compat `MonoGame.Framework.dll` rebuilt in the pinned container, new unit/I
 No AOT/link build and no hardware run in this task; the on-device A/B is one `[mono] env` line
 (`STARDEWMAPI_CONTENT_CACHE=0`) away and is described in §8.
 
+> **Integrated on `feat/perf-integrate`** (see [`fps-integration.md`](fps-integration.md)): the
+> `content-cache` pass, `ContentCacheTuning`, compat `ContentEviction` patch and xTile lazy tilesheet
+> pass are merged together with the FPS render/CPU diagnostics; compat `MonoGame.Framework.dll` was
+> rebuilt clean with `MONOGAME_COMPAT_CLEAN_SRC=1` (`793,088 B`, sha256
+> `d2e4d1449ee3195f9480e4d82c55290b9630865dd1f3198edd63aaf850149bde`). `content-cache:` lines,
+> `mg-profile:` and `fps-profile:`/`fps-profile-max:` appear in the same launcher log; enable the
+> native profiler with the SD flag file `/switch/StardewMAPI-nx/mgruntime-profile.flag`.
+
 ---
 
 ## 1. Where the memory goes (evidence)

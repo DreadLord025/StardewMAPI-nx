@@ -7,6 +7,11 @@ Game/runtime: Stardew Valley 1.6.15 (C# / XNA / MonoGame, single-threaded `Updat
 
 Tags used below: **[local]** = measured/derived in this repo's hardware logs or source; **[ext]** = external source; **[claim]** = external project's own claim, not independently reproduced; **[est]** = engineering estimate.
 
+> Follow-up implementation and hardware diagnostic guide for the merged render/CPU/memory work:
+> [`fps-integration.md`](fps-integration.md) (`feat/perf-integrate`, with
+> [`fps-render-path.md`](fps-render-path.md), [`fps-cpu-gc-threading.md`](fps-cpu-gc-threading.md) and
+> [`memory-content-cache.md`](memory-content-cache.md)).
+
 ---
 
 ## 0. Baseline and the main conclusion

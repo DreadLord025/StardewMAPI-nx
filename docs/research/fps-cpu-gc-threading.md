@@ -11,6 +11,15 @@ This branch ships **diagnostics + config matrix + build-flag pass-through**; it 
 does **not** ship a mutating parallel world update (evaluation in §4). No game logic, save or
 render behaviour changes in release builds.
 
+> **Integrated on `feat/perf-integrate`** (see [`fps-integration.md`](fps-integration.md)): this
+> branch's `fps-profile` v3 and runtime-gated `mg-profile` v2 are the managed/native profile formats
+> kept in the merge; the render branch's on-disk `VkPipelineCache`, `MGRUNTIME_PRESENT_MODE` /
+> `MGRUNTIME_SWAPCHAIN_IMAGES` knobs and `pacing` section (`intervalMax`, `slow20/30/40`, `pipeUs`/
+> `pipeMaxUs`) are appended to the same `mg-profile:` line after `max`. The launcher also checks the
+> SD flag file `/switch/StardewMAPI-nx/mgruntime-profile.flag` and sets `MGRUNTIME_PROFILE=1` when
+> present, so the runtime profiler can be enabled without editing `aot_config.ini`; the active
+> `env = MONO_GC_PARAMS=nursery-size=16m,minor=simple-par` line is unchanged.
+
 ---
 
 ## 1. What the bp40 farm windows say (per frame, three steady windows)

@@ -283,6 +283,10 @@ public sealed class FpsProfilePassTests
         Assert.Equal(frames, updCalls); // one Update per Draw in this synthetic loop (no fixed-step catch-up)
         // gap = end of Frame() to next Begin(0): a per-frame mean, non-negative and within the frame period.
         Assert.InRange(gap, 0, avg + 1);
+
+        string maxLine = lines.FirstOrDefault(line => line.StartsWith("fps-profile-max: frame=", StringComparison.Ordinal))
+            ?? throw new InvalidOperationException("expected a 'fps-profile-max: frame=' line in: " + output);
+        Assert.Matches(@"fps-profile-max: frame=\d+us gap=\d+us update=\d+us draw=\d+us world=\d+us lighting=\d+us lightmap=\d+us weather=\d+us hud=\d+us upd\.loc=\d+us loc\.draw=\d+us loc\.water=\d+us loc\.floor=\d+us loc\.above=\d+us loc\.front=\d+us loc\.upd=\d+us loc\.upd2=\d+us tile=\d+us obj\.draw=\d+us tf\.draw=\d+us obj\.upd=\d+us tf\.upd=\d+us runner\.upd=\d+us runner\.draw=\d+us gcDelta=\d+/\d+/\d+$", maxLine);
         Assert.DoesNotContain("gc=", maxLine, StringComparison.Ordinal);
     }
 

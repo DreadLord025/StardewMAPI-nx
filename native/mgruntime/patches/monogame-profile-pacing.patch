@@ -1,60 +1,46 @@
 diff -ruN a/native/monogame/vulkan/MGG_Profile.cpp b/native/monogame/vulkan/MGG_Profile.cpp
---- a/native/monogame/vulkan/MGG_Profile.cpp	2026-12-26 16:18:16.404811700 +0200
-+++ b/native/monogame/vulkan/MGG_Profile.cpp	2026-12-26 16:18:16.451474100 +0200
-@@ -25,9 +25,12 @@
- {
+--- a/native/monogame/vulkan/MGG_Profile.cpp
++++ b/native/monogame/vulkan/MGG_Profile.cpp
+@@ -1,6 +1,7 @@
+ // StardewMAPI-nx: optional native frame profiler for the MonoGame DesktopVK runtime.
+ // See MGG_Profile.h. Compiled into every libmgruntime.a; enabled at runtime by
+-// MGRUNTIME_PROFILE (any value other than "0") or forced on with -DMGRUNTIME_PROFILE=1.
++// MGRUNTIME_PROFILE (any value other than "0"); a build with -DMGRUNTIME_PROFILE=1
++// forces it on by default.
+ // Prints one 'mg-profile:' line per second to stdout (launcher log) and mirrors it to
+ // the debug output on Switch so emulators / nxlink see it too.
+ 
+@@ -31,15 +32,24 @@
  unsigned long long g_counters[MGP_CTR_COUNT];
  unsigned long long g_timers[MGP_TIMER_COUNT];
--unsigned long long g_timerWaitFence;
- unsigned long long g_lastPresentTicks;
+ unsigned long long g_maxTimers[MGP_TIMER_COUNT];
++unsigned long long g_lastPresentTicks;
  unsigned long long g_windowStartTicks;
 +unsigned long long g_intervalMaxNs;
 +unsigned long long g_slow20;
 +unsigned long long g_slow30;
 +unsigned long long g_slow40;
  int g_windowInit;
+ int g_swapchainImages;
  }
  
-@@ -42,10 +45,19 @@
- 		g_counters[counter] += value;
- }
- 
--// vkWaitForFences is timed in MGVK_TryAcquireSwap and reported by the next Present().
-+extern "C" void MGG_Profile_AddTimer(int timer, unsigned long long ns)
-+{
-+	if (timer >= 0 && timer < MGP_TIMER_COUNT)
-+		g_timers[timer] += ns;
-+	if (timer == MGP_TIMER_PIPE_CREATE && ns > g_timers[MGP_TIMER_PIPE_CREATE_MAX])
-+		g_timers[MGP_TIMER_PIPE_CREATE_MAX] = ns;
-+}
-+
-+// Kept for source compatibility with the first profiler patch; equivalent to
-+// MGG_Profile_AddTimer(MGP_TIMER_WAIT_FENCE, ns).
- extern "C" void MGG_Profile_AddWaitFence(unsigned long long ns)
+ extern "C" int MGG_Profile_EnabledSlow(void)
  {
--	g_timerWaitFence += ns;
-+	g_timers[MGP_TIMER_WAIT_FENCE] += ns;
++#ifdef MGRUNTIME_PROFILE
++	int enabled = 1;
++#else
+ 	const char* value = getenv("MGRUNTIME_PROFILE");
+ 	int enabled = (value != NULL && value[0] != '\0' && !(value[0] == '0' && value[1] == '\0')) ? 1 : 0;
++#endif
+ 	MGG_Profile_Flag = enabled;
+ 	return enabled;
  }
- 
- static unsigned long long MGP_Us(unsigned long long ns, unsigned long long frames)
-@@ -55,7 +67,12 @@
- 	return ns / frames / 1000ULL;
- }
- 
--extern "C" void MGG_Profile_Present(unsigned long long endCommandBufferNs, unsigned long long pendingFlushNs, unsigned long long queueSubmitNs, unsigned long long queuePresentNs)
-+// One call per MGG_GraphicsDevice_Present (just before/inside the present section).
-+// presentTotalNs is the wall time from the entry of MGG_GraphicsDevice_Present to
-+// this point (end of command buffer, mapped flush, vkQueueSubmit,
-+// vkQueuePresentKHR); MGVK_PrepareFrame's trailing fence wait / acquire /
-+// housekeeping is timed separately as MGP_TIMER_PREPARE.
-+extern "C" void MGG_Profile_Present(unsigned long long endCommandBufferNs, unsigned long long pendingFlushNs, unsigned long long queueSubmitNs, unsigned long long queuePresentNs, unsigned long long presentTotalNs)
- {
- 	const unsigned long long nowTicks = MGG_Profile_Ticks();
- 	if (!g_windowInit)
-@@ -64,12 +81,27 @@
+@@ -89,6 +99,21 @@
+ 	{
+ 		g_windowInit = 1;
  		g_windowStartTicks = nowTicks;
- 		g_lastPresentTicks = nowTicks;
- 	}
++		g_lastPresentTicks = nowTicks;
++	}
 +	else
 +	{
 +		// Interval between consecutive present points = one frame period including
@@ -68,112 +54,80 @@ diff -ruN a/native/monogame/vulkan/MGG_Profile.cpp b/native/monogame/vulkan/MGG_
 +			g_slow30++;
 +		if (delta >= 40000000ULL)
 +			g_slow40++;
-+	}
+ 	}
  
  	g_counters[MGP_CTR_FRAMES]++;
- 	g_timers[MGP_TIMER_END_COMMAND_BUFFER] += endCommandBufferNs;
- 	g_timers[MGP_TIMER_PENDING_FLUSH] += pendingFlushNs;
- 	g_timers[MGP_TIMER_QUEUE_SUBMIT] += queueSubmitNs;
- 	g_timers[MGP_TIMER_QUEUE_PRESENT] += queuePresentNs;
-+	g_timers[MGP_TIMER_PRESENT_TOTAL] += presentTotalNs;
- 	g_lastPresentTicks = nowTicks;
+@@ -107,6 +132,7 @@
+ 		g_maxTimers[MGP_TIMER_QUEUE_PRESENT] = queuePresentNs;
+ 	if (presentTotalNs > g_maxTimers[MGP_TIMER_PRESENT_TOTAL])
+ 		g_maxTimers[MGP_TIMER_PRESENT_TOTAL] = presentTotalNs;
++	g_lastPresentTicks = nowTicks;
  
  	if ((nowTicks - g_windowStartTicks) < 1000000000ULL)
-@@ -79,16 +111,16 @@
+ 		return;
+@@ -115,11 +141,11 @@
  	const unsigned long long intervalUs = frames ? (nowTicks - g_windowStartTicks) / frames / 1000ULL : 0;
  	const unsigned long long draws = g_counters[MGP_CTR_DRAW] + g_counters[MGP_CTR_DRAW_INDEXED] + g_counters[MGP_CTR_DRAW_INSTANCED];
  
--	char line[1024];
-+	char line[1536];
- 	// All times are integer microseconds per frame (averaged over the window); integer-only
- 	// formatting keeps the line independent of newlib's float printf support.
--	int lineLength = snprintf(line, sizeof(line), "mg-profile: frames=%llu interval=%lluus | cpu endCB=%llu flush=%llu submit=%llu present=%llu wait=%lluus | draws=%llu (draw=%llu indexed=%llu inst=%llu) bindVB=%llu bindIB=%llu bindDS=%llu descDirty=%llu descUpdate=%llu descHit=%llu descMiss=%llu descVkUpdate=%llu unifCopy=%llu unifReuse=%llu | mappedWrites=%llu mappedFlushes=%llu discards=%llu bufCreates=%llu | passes=%llu clears=%llu setTargets=%llu viewports=%llu scissors=%llu pipeCreate=%llu | texUp=%llu texBytes=%llu\n",
-+	int lineLength = snprintf(line, sizeof(line), "mg-profile: frames=%llu interval=%lluus | cpu endCB=%llu flush=%llu submit=%llu present=%llu wait=%lluus | draws=%llu (draw=%llu indexed=%llu inst=%llu) bindVB=%llu bindIB=%llu bindDS=%llu descDirty=%llu descUpdate=%llu descHit=%llu descMiss=%llu descVkUpdate=%llu unifCopy=%llu unifReuse=%llu | mappedWrites=%llu mappedFlushes=%llu discards=%llu bufCreates=%llu | passes=%llu clears=%llu setTargets=%llu viewports=%llu scissors=%llu pipeCreate=%llu | texUp=%llu texBytes=%llu | pacing intervalMax=%lluus slow20=%llu slow30=%llu slow40=%llu acquire=%llu prepare=%llu presentAll=%lluus pipeUs=%llu pipeMaxUs=%llu\n",
- 		frames, intervalUs,
+-	char line[1280];
++	char line[2048];
+ 	// All times are integer microseconds (per frame averaged over the window for the
+-	// 'cpu' section, single worst occurrence of the window for the 'max' section);
+-	// integer-only formatting keeps the line independent of newlib's float printf support.
+-	int lineLength = snprintf(line, sizeof(line), "mg-profile: frames=%llu interval=%lluus swap=%d | cpu endCB=%llu flush=%llu submit=%llu present=%llu wait=%llu acquire=%llu prepare=%llu nxfps=%llu xfer=%llu total=%lluus | draws=%llu (draw=%llu indexed=%llu inst=%llu) bindVB=%llu bindIB=%llu bindDS=%llu descDirty=%llu descUpdate=%llu descHit=%llu descMiss=%llu descVkUpdate=%llu unifCopy=%llu unifReuse=%llu | mappedWrites=%llu mappedFlushes=%llu discards=%llu bufCreates=%llu | passes=%llu clears=%llu setTargets=%llu viewports=%llu scissors=%llu pipeCreate=%llu | texUp=%llu texBytes=%llu | max endCB=%llu flush=%llu submit=%llu present=%llu wait=%llu acquire=%llu prepare=%llu nxfps=%llu xfer=%llu pipe=%llu total=%lluus\n",
++	// 'cpu' and 'pacing' sections, single worst occurrence of the window for the 'max'
++	// section); integer-only formatting keeps the line independent of newlib's float printf support.
++	int lineLength = snprintf(line, sizeof(line), "mg-profile: frames=%llu interval=%lluus swap=%d | cpu endCB=%llu flush=%llu submit=%llu present=%llu wait=%llu acquire=%llu prepare=%llu nxfps=%llu xfer=%llu total=%lluus | draws=%llu (draw=%llu indexed=%llu inst=%llu) bindVB=%llu bindIB=%llu bindDS=%llu descDirty=%llu descUpdate=%llu descHit=%llu descMiss=%llu descVkUpdate=%llu unifCopy=%llu unifReuse=%llu | mappedWrites=%llu mappedFlushes=%llu discards=%llu bufCreates=%llu | passes=%llu clears=%llu setTargets=%llu viewports=%llu scissors=%llu pipeCreate=%llu | texUp=%llu texBytes=%llu | max endCB=%llu flush=%llu submit=%llu present=%llu wait=%llu acquire=%llu prepare=%llu nxfps=%llu xfer=%llu pipe=%llu total=%lluus | pacing intervalMax=%lluus slow20=%llu slow30=%llu slow40=%llu acquire=%llu prepare=%llu presentAll=%lluus pipeUs=%llu pipeMaxUs=%llu\n",
+ 		frames, intervalUs, g_swapchainImages,
  		MGP_Us(g_timers[MGP_TIMER_END_COMMAND_BUFFER], frames),
  		MGP_Us(g_timers[MGP_TIMER_PENDING_FLUSH], frames),
- 		MGP_Us(g_timers[MGP_TIMER_QUEUE_SUBMIT], frames),
- 		MGP_Us(g_timers[MGP_TIMER_QUEUE_PRESENT], frames),
--		MGP_Us(g_timerWaitFence, frames),
-+		MGP_Us(g_timers[MGP_TIMER_WAIT_FENCE], frames),
- 		draws,
- 		g_counters[MGP_CTR_DRAW], g_counters[MGP_CTR_DRAW_INDEXED], g_counters[MGP_CTR_DRAW_INSTANCED],
- 		g_counters[MGP_CTR_BIND_VB], g_counters[MGP_CTR_BIND_IB], g_counters[MGP_CTR_BIND_DS],
-@@ -96,7 +128,13 @@
- 		g_counters[MGP_CTR_DESC_VKUPDATE], g_counters[MGP_CTR_UNIFORM_COPY], g_counters[MGP_CTR_UNIFORM_REUSE],
- 		g_counters[MGP_CTR_MAPPED_WRITES], g_counters[MGP_CTR_MAPPED_FLUSHES], g_counters[MGP_CTR_BUF_DISCARDS], g_counters[MGP_CTR_BUF_CREATES],
- 		g_counters[MGP_CTR_RENDERPASSES], g_counters[MGP_CTR_CLEARS], g_counters[MGP_CTR_SETTARGETS], g_counters[MGP_CTR_VIEWPORTS], g_counters[MGP_CTR_SCISSORS], g_counters[MGP_CTR_PIPELINES_CREATED],
--		g_counters[MGP_CTR_TEX_UPLOADS], g_counters[MGP_CTR_TEX_BYTES]);
-+		g_counters[MGP_CTR_TEX_UPLOADS], g_counters[MGP_CTR_TEX_BYTES],
+@@ -149,7 +175,13 @@
+ 		MGP_UsMax(g_maxTimers[MGP_TIMER_NXFPS]),
+ 		MGP_UsMax(g_maxTimers[MGP_TIMER_TRANSFER_CLEANUP]),
+ 		MGP_UsMax(g_maxTimers[MGP_TIMER_PIPELINE_CREATE]),
+-		MGP_UsMax(g_maxTimers[MGP_TIMER_PRESENT_TOTAL]));
++		MGP_UsMax(g_maxTimers[MGP_TIMER_PRESENT_TOTAL]),
 +		g_intervalMaxNs / 1000ULL, g_slow20, g_slow30, g_slow40,
 +		MGP_Us(g_timers[MGP_TIMER_ACQUIRE], frames),
 +		MGP_Us(g_timers[MGP_TIMER_PREPARE], frames),
 +		MGP_Us(g_timers[MGP_TIMER_PRESENT_TOTAL], frames),
-+		g_timers[MGP_TIMER_PIPE_CREATE] / 1000ULL,
-+		g_timers[MGP_TIMER_PIPE_CREATE_MAX] / 1000ULL);
++		g_timers[MGP_TIMER_PIPELINE_CREATE] / 1000ULL,
++		g_maxTimers[MGP_TIMER_PIPELINE_CREATE] / 1000ULL);
  	if (lineLength > 0)
  	{
  		if (lineLength > (int)sizeof(line) - 1)
-@@ -113,7 +151,8 @@
- 
+@@ -167,5 +199,7 @@
  	memset(g_counters, 0, sizeof(g_counters));
  	memset(g_timers, 0, sizeof(g_timers));
--	g_timerWaitFence = 0;
+ 	memset(g_maxTimers, 0, sizeof(g_maxTimers));
 +	g_intervalMaxNs = 0;
 +	g_slow20 = g_slow30 = g_slow40 = 0;
  	g_windowStartTicks = nowTicks;
  }
- 
 diff -ruN a/native/monogame/vulkan/MGG_Profile.h b/native/monogame/vulkan/MGG_Profile.h
---- a/native/monogame/vulkan/MGG_Profile.h	2026-12-26 16:18:16.404306100 +0200
-+++ b/native/monogame/vulkan/MGG_Profile.h	2026-12-26 16:18:16.450466900 +0200
-@@ -4,9 +4,12 @@
- // (host: MGRUNTIME_PROFILE=1 bash native/mgruntime/build.sh). Every macro
- // compiles to nothing in normal builds. When enabled, MGG_Profile_Present()
- // prints one 'mg-profile:' line per second to stdout (the launcher log) with
--// the per-frame native draw/state counters and the CPU time spent in
-+// the per-frame native draw/state counters, the CPU time spent in
- // vkEndCommandBuffer / mapped-buffer flush / vkQueueSubmit / vkQueuePresentKHR
--// / vkWaitForFences.
-+// / vkWaitForFences, and a 'pacing' section (frame-interval maximum, slow-frame
-+// counts, vkAcquireNextImageKHR time, MGVK_PrepareFrame time and the whole
-+// MGG_GraphicsDevice_Present wall time) that separates CPU work from present /
-+// vsync blocking.
+--- a/native/monogame/vulkan/MGG_Profile.h
++++ b/native/monogame/vulkan/MGG_Profile.h
+@@ -8,10 +8,13 @@
+ // counters, the CPU time of every step of the present path (vkEndCommandBuffer,
+ // mapped-buffer flush, vkQueueSubmit, vkQueuePresentKHR, vkAcquireNextImageKHR,
+ // vkWaitForFences, MGVK_PrepareFrame without the swap wait, NX-FPS publish, transfer
+-// cleanup, pipeline creation and the whole MGG_GraphicsDevice_Present) and the
+-// per-window maximum of each timer, so vblank-multiple hitches show up as maxima and
+-// not only as diluted averages. When disabled every probe is one predictable flag check
+-// and no line is printed.
++// cleanup, pipeline creation and the whole MGG_GraphicsDevice_Present), the
++// per-window maximum of each timer (so vblank-multiple hitches show up as maxima and
++// not only as diluted averages), and a 'pacing' section (intervalMax,
++// slow20/slow30/slow40 frame-interval statistics, acquire/prepare/presentAll averages,
++// pipeUs/pipeMaxUs = vkCreateGraphicsPipelines time) that separates CPU work from
++// present/vsync blocking. When disabled every probe is one predictable flag check and
++// no line is printed.
  #pragma once
  
- #ifdef MGRUNTIME_PROFILE
-@@ -51,6 +54,17 @@
- 	MGP_TIMER_QUEUE_SUBMIT,
- 	MGP_TIMER_QUEUE_PRESENT,
- 	MGP_TIMER_WAIT_FENCE,
-+	// StardewMAPI-nx pacing timers: vkAcquireNextImageKHR, MGVK_PrepareFrame
-+	// (wait fence + acquire + descriptor-cache housekeeping + command buffer
-+	// reset/begin) and the whole MGG_GraphicsDevice_Present call up to the
-+	// vkQueuePresentKHR / profile point.
-+	MGP_TIMER_ACQUIRE,
-+	MGP_TIMER_PREPARE,
-+	MGP_TIMER_PRESENT_TOTAL,
-+	// vkCreateGraphicsPipelines: total NAK compile time in the window and the
-+	// slowest single call (a pipeline compiled mid-game is a 7-60 ms hitch source).
-+	MGP_TIMER_PIPE_CREATE,
-+	MGP_TIMER_PIPE_CREATE_MAX,
- 	MGP_TIMER_COUNT
- };
- 
-@@ -60,8 +74,9 @@
- 
- unsigned long long MGG_Profile_NowNs(void);
- void MGG_Profile_Add(int counter, unsigned long long value);
-+void MGG_Profile_AddTimer(int timer, unsigned long long ns);
- void MGG_Profile_AddWaitFence(unsigned long long ns);
--void MGG_Profile_Present(unsigned long long endCommandBufferNs, unsigned long long pendingFlushNs, unsigned long long queueSubmitNs, unsigned long long queuePresentNs);
-+void MGG_Profile_Present(unsigned long long endCommandBufferNs, unsigned long long pendingFlushNs, unsigned long long queueSubmitNs, unsigned long long queuePresentNs, unsigned long long presentTotalNs);
- 
- #ifdef __cplusplus
- }
+ enum MGGProfileCounter
 diff -ruN a/native/monogame/vulkan/MGG_Vulkan.cpp b/native/monogame/vulkan/MGG_Vulkan.cpp
---- a/native/monogame/vulkan/MGG_Vulkan.cpp	2026-12-26 16:18:16.403306000 +0200
-+++ b/native/monogame/vulkan/MGG_Vulkan.cpp	2026-12-26 16:18:16.449957100 +0200
+--- a/native/monogame/vulkan/MGG_Vulkan.cpp
++++ b/native/monogame/vulkan/MGG_Vulkan.cpp
 @@ -6,6 +6,8 @@
  
  #include "mg_common.h"
@@ -568,7 +522,7 @@ diff -ruN a/native/monogame/vulkan/MGG_Vulkan.cpp b/native/monogame/vulkan/MGG_V
  	if (surface_capabilities.maxImageCount > 0)
  		create_info.minImageCount = std::min(create_info.minImageCount, surface_capabilities.maxImageCount);
  
-@@ -2188,6 +2468,12 @@
+@@ -2188,6 +2468,13 @@
  	res = vkGetSwapchainImagesKHR(device->device, device->swapchain, &swapchainCount, NULL);
  	VK_CHECK_RESULT(res);
  
@@ -577,74 +531,23 @@ diff -ruN a/native/monogame/vulkan/MGG_Vulkan.cpp b/native/monogame/vulkan/MGG_V
 +		presentModeSource, supportedModes[0] ? supportedModes : "none",
 +		swapchainCount, create_info.minImageCount, device->syncInterval);
 +	fflush(stdout);
++	MGG_Profile_SetSwapchainImages((int)swapchainCount);
 +
  	// Do we need to change the number of swapchain images?  This can happen for various reasons
  	// including display changes and refresh rates.
  	if (swapchainCount != device->swapchainCount)
-@@ -2525,8 +2811,16 @@
- 	// Do we need to get the next swapchain image?
- 	if (device->swapchain != VK_NULL_HANDLE && frame.image_index == -1)
- 	{
-+#ifdef MGRUNTIME_PROFILE
-+		// StardewMAPI-nx (pacing profiler): vkAcquireNextImageKHR is where a FIFO
-+		// swapchain blocks the main thread until the next image is free (vsync).
-+		unsigned long long profAcquireStart = MGP_PROF_NOW();
-+#endif
- 		res = vkAcquireNextImageKHR(device->device, device->swapchain, UINT64_MAX,
- 			frame.imageAcquiredSemaphore, VK_NULL_HANDLE, &frame.image_index);
-+#ifdef MGRUNTIME_PROFILE
-+		MGG_Profile_AddTimer(MGP_TIMER_ACQUIRE, MGP_PROF_NOW() - profAcquireStart);
-+#endif
- 		VK_CHECK_RESULT(res);
- 	}
+@@ -2222,7 +2509,6 @@
  
-@@ -2537,6 +2831,9 @@
+ 		device->swapchainCount = swapchainCount;
+ 		device->freeFrames = device->swapchainCount + 1;
+-		MGG_Profile_SetSwapchainImages((int)swapchainCount);
  
- void MGVK_PrepareFrame(MGG_GraphicsDevice* device)
- {
-+#ifdef MGRUNTIME_PROFILE
-+	unsigned long long profPrepareStart = MGP_PROF_NOW();
-+#endif
- 	auto& frame = device->frames[device->frameIndex];
- 
- 	// This is only here for the first frame or for after the
-@@ -2575,6 +2872,10 @@
- 	//device->dynamicOffsets[1] = 0;
- 
- 	frame.is_recording = true;
-+#ifdef MGRUNTIME_PROFILE
-+	// wait fence + acquire + descriptor-cache housekeeping + command buffer reset/begin.
-+	MGG_Profile_AddTimer(MGP_TIMER_PREPARE, MGP_PROF_NOW() - profPrepareStart);
-+#endif
- }
- 
- mgint MGG_GraphicsDevice_BeginFrame(MGG_GraphicsDevice* device)
-@@ -2910,6 +3211,12 @@
- 	assert(currentFrame >= 0);
- 	assert((device->frame % device->swapchainCount) == currentFrame);
- 
-+#ifdef MGRUNTIME_PROFILE
-+	// Whole MGG_GraphicsDevice_Present wall time up to the profile point (see
-+	// MGG_Profile.cpp): separates the CPU cost of ending/recording/submitting the
-+	// frame from the trailing MGVK_PrepareFrame (fence wait + vblank acquire).
-+	unsigned long long profPresentStart = MGP_PROF_NOW();
-+#endif
- 
- 	auto frameIndex = currentFrame % device->swapchainCount;
- 
-@@ -2967,7 +3274,7 @@
- 		res = vkQueuePresentKHR(device->queue, &presentInfo);
- #ifdef MGRUNTIME_PROFILE
- 		unsigned long long profT4 = MGP_PROF_NOW();
--		MGG_Profile_Present(profT1 - profT0, profT3 - profT2, profT4 - profT3, 0);
-+		MGG_Profile_Present(profT1 - profT0, profT2 - profT1, profT3 - profT2, profT4 - profT3, profT4 - profPresentStart);
- #endif
- #if defined(__SWITCH__)
- 		// StardewMAPI-nx: publish this frame to the SaltyNX NX-FPS shared block so
-@@ -3048,6 +3355,10 @@
- 		// waiting for the GPU to finish occurs during Present.
- 		MGVK_PrepareFrame(device);
- 	}
+ 		VkCommandBufferAllocateInfo comBufferInfo =
+ 		{
+@@ -3062,6 +3348,10 @@
+ 	// profiler is off, so the differences are 0 and nothing is printed.
+ 	unsigned long long profPresentEnd = MGP_PROF_NOW();
+ 	MGG_Profile_Present(profEndCbNs, profFlushNs, profSubmitNs, profPresentNs, profPresentEnd - profPresentStart);
 +
 +	// StardewMAPI-nx (pipeline cache persistence): persist newly compiled pipelines
 +	// (no-op unless a pipeline was created; writes are throttled inside).
@@ -652,17 +555,8 @@ diff -ruN a/native/monogame/vulkan/MGG_Vulkan.cpp b/native/monogame/vulkan/MGG_V
  }
  
  void MGG_GraphicsDevice_SetBlendState(MGG_GraphicsDevice* device, MGG_BlendState* state, mgfloat factorR, mgfloat factorG, mgfloat factorB, mgfloat factorA)
-@@ -4260,9 +4571,18 @@
- 	MGVK_PipelineCache pipeline;
- 	pipeline.state = device->pipelineState;
- 
-+#ifdef MGRUNTIME_PROFILE
-+	unsigned long long profPipelineStart = MGP_PROF_NOW();
-+#endif
- 	VkResult res = vkCreateGraphicsPipelines(device->device, device->pipelineCache, 1, &pipelineInfo, nullptr, &pipeline.cache);
-+#ifdef MGRUNTIME_PROFILE
-+	MGG_Profile_AddTimer(MGP_TIMER_PIPE_CREATE, MGP_PROF_NOW() - profPipelineStart);
-+#endif
+@@ -4279,6 +4569,9 @@
+ 	MGP_PROF_TIME(MGP_TIMER_PIPELINE_CREATE, profPipeStart);
  	VK_CHECK_RESULT(res);
  	MGP_PROF_ADD(MGP_CTR_PIPELINES_CREATED, 1);
 +	// StardewMAPI-nx (pipeline cache persistence): a new pipeline (possibly compiled
