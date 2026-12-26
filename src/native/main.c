@@ -1011,7 +1011,8 @@ static void launcher_set_managed_env(void)
      * in aot_config.ini is applied later and takes precedence; remove the flag
      * (or set MGRUNTIME_PROFILE=0) to turn it off again.
      */
-    if (access(LAUNCHER_SD_ROOT_DIR "/mgruntime-profile.flag", F_OK) == 0)
+    if (access(LAUNCHER_SD_ROOT_DIR "/mgruntime-profile.flag", F_OK) == 0
+        || access("sdmc:" LAUNCHER_SD_ROOT_DIR "/mgruntime-profile.flag", F_OK) == 0)
     {
         (void)setenv("MGRUNTIME_PROFILE", "1", 1);
         io_debugf("stardewmapi-nx: " LAUNCHER_SD_ROOT_DIR "/mgruntime-profile.flag present, MGRUNTIME_PROFILE=1 (mg-profile enabled)");

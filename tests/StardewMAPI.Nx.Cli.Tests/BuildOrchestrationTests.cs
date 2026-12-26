@@ -106,7 +106,11 @@ public sealed class BuildOrchestrationTests
         Assert.Equal(h.PatcherDll, ArgAfter(patch.Arguments, "--patcher-dll"));
         Assert.Equal(h.NativeStubsDll, ArgAfter(patch.Arguments, "--nativestubs-dll"));
         Assert.Equal(h.MonogameDll, ArgAfter(patch.Arguments, "--monogame-dll"));
+        // Both Switch system hooks and the diagnostics are unconditional in CLI/GUI
+        // builds (no GUI toggle): system OSK pass + fps-profile/save-timing log lines.
         Assert.Contains("--switch-osk", patch.Arguments);
+        Assert.Contains("--fps-profile", patch.Arguments);
+        Assert.Contains("--save-timing", patch.Arguments);
         Assert.DoesNotContain("--content-readers", patch.Arguments);
 
         var bake = h.Scripts.Find("bake")!;

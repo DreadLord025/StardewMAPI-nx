@@ -257,6 +257,12 @@ Files changed/added:
    client (same ones the overlay uses).
 5. **Cost**: one 4 KB shared-memory mapping, one handle copy, no allocations, a few stores
    per frame in `MGG_GraphicsDevice_Present` (only when a block exists).
+6. **Diagnostic log line (`monogame-salty-fps-log.patch`)**: the first successful attach prints
+   `mg-display: SaltyNX NX-FPS block attached (API=3 Vulkan)` to the launcher log; when SaltyNX
+   is absent the first failure prints `mg-display: SaltyNX NX-FPS not available ...` once.
+   `scripts/stage_link.sh` fails the link if the ELF lacks `MGG_SwitchFps_OnPresent` (stale
+   `libmgruntime.a`) or, when `patch.json` enables the `switch-osk` pass, `stmapi_show_keyboard`
+   (system keyboard), so CLI/GUI builds cannot silently ship without the system FPS hook/OSK.
 
 NPDM/NACP, launcher (`src/native`), SD layout and frame pacing are unchanged.
 

@@ -698,6 +698,28 @@ if [[ ! -f "$ELF_PATH" && -f "$NATIVE_DIR/StardewMAPI-nx.elf" ]]; then
     cp "$NATIVE_DIR/StardewMAPI-nx.elf" "$ELF_PATH"
 fi
 
+# --- Mandatory Switch hooks (system OSK + SaltyNX NX-FPS publisher) -----------
+# Both features are automatic in every CLI/GUI build, without toggles:
+#   * switch-osk GamePatcher pass -> OskBridge -> stmapi_show_keyboard in
+#     src/native/switch_osk.c (libnx swkbd = Nintendo Switch system keyboard);
+#   * MGG_SwitchFps_OnPresent in libmgruntime.a (monogame-salty-fps.patch)
+#     publishes every presented frame to the SaltyNX NX-FPS shared block read
+#     by Status Monitor / FPS overlays (system FPS counter).
+# Fail the link when a stale libmgruntime.a or a missing launcher object drops
+# either symbol, so GUI/release payloads cannot silently ship without them.
+if [[ -f "$ELF_PATH" ]] && command -v "${CROSS_PREFIX}nm" >/dev/null 2>&1; then
+    _defined_syms="$("${CROSS_PREFIX}nm" --defined-only "$ELF_PATH" 2>/dev/null | awk 'NF >= 3 { print $3 }')"
+    if [[ -n "${MGRUNTIME_LIB_DIR:-}" ]] && ! printf '%s\n' "$_defined_syms" | grep -qx 'MGG_SwitchFps_OnPresent'; then
+        error "linked ELF lacks MGG_SwitchFps_OnPresent: libmgruntime.a was built without monogame-salty-fps.patch (SaltyNX system FPS counter would be missing)"
+        exit 1
+    fi
+    if [[ -f "$PATCH_DIR/patch.json" ]] && grep -q '"pass": "switch-osk"' "$PATCH_DIR/patch.json" 2>/dev/null \
+        && ! printf '%s\n' "$_defined_syms" | grep -qx 'stmapi_show_keyboard'; then
+        error "linked ELF lacks stmapi_show_keyboard although patch.json enables switch-osk: src/native/switch_osk.c is not linked (Switch system keyboard would be missing)"
+        exit 1
+    fi
+fi
+
 # --- CALL26 layout (measured from the linked ELF) ----------------------------
 # Mono AOT method tables hold one R_AARCH64_CALL26 branch word per method
 # (method_addresses .. method_addresses_end, one table per module).

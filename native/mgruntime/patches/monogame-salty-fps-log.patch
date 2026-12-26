@@ -1,0 +1,27 @@
+--- a/native/monogame/vulkan/MGG_SwitchFps.cpp
++++ b/native/monogame/vulkan/MGG_SwitchFps.cpp
+@@ -18,6 +18,7 @@
+ #include <switch/sf/cmif.h>
+ #include <stddef.h>
+ #include <stdint.h>
++#include <stdio.h>
+ #include <string.h>
+ 
+ namespace {
+@@ -202,7 +203,16 @@
+ 		g_lastAttachTick = now;
+ 		g_block = attach();
+ 		if (g_block == nullptr)
++		{
++			static bool loggedAbsent = false;
++			if (!loggedAbsent)
++			{
++				loggedAbsent = true;
++				printf("mg-display: SaltyNX NX-FPS not available (SaltySD named port not found); system FPS counter disabled\n");
++			}
+ 			return;
++		}
++		printf("mg-display: SaltyNX NX-FPS block attached (API=3 Vulkan)\n");
+ 		g_frameEndTick = 0;
+ 		g_windowStartTick = now;
+ 		g_framesInWindow = 0;

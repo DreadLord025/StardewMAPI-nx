@@ -122,7 +122,9 @@ from the rung-1 build and is not rebuilt by the current scripts.
 2. Stages `build/src/` and applies the patches in the order listed in `build.sh`
    (`sdl2-vulkan`, `sdl2-audio`, `sdl2-rumble`, `monogame-switch`, `monogame-buffer-sync`,
    `monogame-vma-errors`, `monogame-faudio-xact`, `monogame-rumble`, `monogame-salty-fps`,
-   `monogame-hotpath-perf`, `monogame-vorbis-and-depth-clear`, `monogame-profile-pacing`).
+   `monogame-salty-fps-log`, `monogame-hotpath-perf`, `monogame-vorbis-and-depth-clear`,
+   `monogame-profile-pacing`). `monogame-salty-fps-log` adds one-time launcher-log lines
+   `mg-display: SaltyNX NX-FPS block attached ...` / `... not available ...`.
    The staged trees are stamped with the patch hashes, so changing a patch
    re-stages (and drops `build/sdl2-install` so SDL2 rebuilds) without manual
    clean-up.
