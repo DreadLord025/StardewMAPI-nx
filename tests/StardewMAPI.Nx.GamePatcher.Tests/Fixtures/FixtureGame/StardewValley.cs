@@ -88,6 +88,36 @@ public class InstanceGame
 public class GameLocation
 {
     public object map;
+
+    // Shapes used by the npc-update-lod pass (GameLocation.updateCharacters -> Character.update).
+    public Event currentEvent;
+    public bool IsTemporary { get; set; }
+    public FarmerCollection farmers = new FarmerCollection();
+    public List<NPC> characters = new List<NPC>();
+    public int UpdateTicks;
+
+    protected virtual void updateCharacters(Microsoft.Xna.Framework.GameTime time)
+    {
+        bool flag = Game1.shouldTimePass();
+        for (int num = characters.Count - 1; num >= 0; num--)
+        {
+            NPC nPC = characters[num];
+            if (nPC != null && (flag || nPC is Characters.Horse || nPC.forceUpdateTimer > 0))
+            {
+                nPC.currentLocation = this;
+                nPC.update(time, this);
+            }
+            else if (nPC != null)
+            {
+                if (nPC.hasJustStartedFacingPlayer)
+                {
+                    nPC.updateFaceTowardsFarmer(time, this);
+                }
+
+                nPC.updateEmote(time);
+            }
+        }
+    }
 }
 
 public class GameWindow
@@ -107,6 +137,16 @@ public class Game1 : InstanceGame
     public static object mapDisplayDevice;
     public static object content;
     public static byte gameMode { get; set; }
+
+    // Shapes used by the npc-update-lod pass helper.
+    public static int ticks;
+    public static bool eventUp;
+    public static bool timePasses = true;
+    public static bool festival;
+
+    public static bool shouldTimePass(bool ignorePauseMenu = false) => timePasses;
+
+    public static bool isFestival() => festival;
 
     public bool Initialized { get; private set; }
 

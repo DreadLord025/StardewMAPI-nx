@@ -1,0 +1,95 @@
+diff --git a/MonoGame.Framework/Game.cs b/MonoGame.Framework/Game.cs
+--- a/MonoGame.Framework/Game.cs
++++ b/MonoGame.Framework/Game.cs
+@@ -504,6 +504,53 @@
+         private long _previousTicks = 0;
+         private int _updateFrameLag;
+ 
++        // StardewMAPI-nx: bounded fixed-step catch-up. When an Update is expensive, catching up on
++        // every accumulated fixed step turns a late frame into more Updates, which makes the next
++        // frame even later (render rate collapses to 15-20 FPS). Run catch-up Updates only while the
++        // time spent inside DoUpdate this Tick stays under a small budget (and below a hard step
++        // cap); afterwards drop the remaining whole-step backlog to < TargetElapsedTime so the next
++        // Tick starts fresh and Draw gets a chance to present. Cheap Updates (e.g. loading coroutines)
++        // still catch up. Runtime knobs (read once): STARDEWMAPI_MG_CATCHUP=0 disables the safeguard
++        // (upstream MonoGame behaviour), STARDEWMAPI_MG_CATCHUP_BUDGET_MS sets the DoUpdate budget
++        // (default 8 ms), STARDEWMAPI_MG_CATCHUP_MAX sets the per-Tick step cap (default 32).
++        private static bool _catchupConfigured;
++        private static bool _catchupEnabled;
++        private static double _catchupBudgetMs;
++        private static int _catchupMaxSteps;
++
++        private static void ConfigureCatchup()
++        {
++            _catchupConfigured = true;
++            string disabled = System.Environment.GetEnvironmentVariable("STARDEWMAPI_MG_CATCHUP");
++            _catchupEnabled = string.IsNullOrEmpty(disabled)
++                || (!disabled.Equals("0", StringComparison.OrdinalIgnoreCase)
++                    && !disabled.Equals("off", StringComparison.OrdinalIgnoreCase)
++                    && !disabled.Equals("false", StringComparison.OrdinalIgnoreCase));
++
++            double budgetMs = 8.0;
++            string budgetText = System.Environment.GetEnvironmentVariable("STARDEWMAPI_MG_CATCHUP_BUDGET_MS");
++            if (!string.IsNullOrEmpty(budgetText)
++                && double.TryParse(budgetText, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double parsedBudget)
++                && parsedBudget > 0.0
++                && !double.IsNaN(parsedBudget)
++                && !double.IsInfinity(parsedBudget))
++            {
++                budgetMs = parsedBudget;
++            }
++
++            int maxSteps = 32;
++            string maxText = System.Environment.GetEnvironmentVariable("STARDEWMAPI_MG_CATCHUP_MAX");
++            if (!string.IsNullOrEmpty(maxText)
++                && int.TryParse(maxText, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int parsedMax)
++                && parsedMax > 0)
++            {
++                maxSteps = parsedMax;
++            }
++
++            _catchupBudgetMs = budgetMs;
++            _catchupMaxSteps = maxSteps;
++        }
++
+         /// <summary>
+         /// Run one iteration of the game loop.
+         ///
+@@ -560,7 +607,14 @@
+                 _gameTime.ElapsedGameTime = TargetElapsedTime;
+                 var stepCount = 0;
+ 
+-                // Perform as many full fixed length time steps as we can.
++                // StardewMAPI-nx: bounded catch-up (see ConfigureCatchup above).
++                if (!_catchupConfigured)
++                    ConfigureCatchup();
++                long catchupStart = _catchupEnabled ? _gameTimer.ElapsedTicks : 0L;
++                double catchupBudgetTicks = _catchupEnabled ? _catchupBudgetMs * (Stopwatch.Frequency / 1000.0) : 0.0;
++
++                // Perform as many full fixed length time steps as we can, but stop catching up
++                // once this Tick has spent its DoUpdate budget (or hit the hard step cap).
+                 while (_accumulatedElapsedTime >= TargetElapsedTime && !_shouldExit)
+                 {
+                     _gameTime.TotalGameTime += TargetElapsedTime;
+@@ -568,6 +622,21 @@
+                     ++stepCount;
+ 
+                     DoUpdate(_gameTime);
++
++                    if (_catchupEnabled && _accumulatedElapsedTime >= TargetElapsedTime && !_shouldExit
++                        && (stepCount >= _catchupMaxSteps || _gameTimer.ElapsedTicks - catchupStart >= catchupBudgetTicks))
++                    {
++                        break;
++                    }
++                }
++
++                if (_catchupEnabled && _accumulatedElapsedTime >= TargetElapsedTime && !_shouldExit)
++                {
++                    // Drop the unsimulated whole-step backlog so the next Tick starts with less than
++                    // one step pending; otherwise the leftover keeps every following Tick in catch-up.
++                    _accumulatedElapsedTime = TargetElapsedTime.Ticks > 0
++                        ? TimeSpan.FromTicks(_accumulatedElapsedTime.Ticks % TargetElapsedTime.Ticks)
++                        : TimeSpan.Zero;
+                 }
+ 
+                 //Every update after the first accumulates lag

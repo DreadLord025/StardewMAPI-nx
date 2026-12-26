@@ -29,6 +29,7 @@ public sealed class CatalogAndJsonTests
         "switch-osk",
         "xtile-draw-cache",
         "content-cache",
+        "npc-update-lod",
         "aot-jit-shim",
     ];
 
@@ -138,7 +139,7 @@ public sealed class CatalogAndJsonTests
         Assert.Equal(3, roundTripped.Summary.AssembliesTargeted);
         Assert.Equal(2, roundTripped.Summary.AssembliesPresent);
         Assert.Equal(0, roundTripped.Summary.AssembliesWritten);
-        Assert.Equal(13, roundTripped.Summary.PassesAvailable);
+        Assert.Equal(14, roundTripped.Summary.PassesAvailable);
         Assert.Equal(1, roundTripped.Summary.PassesSkipped);
         Assert.True(roundTripped.Succeeded);
         Assert.DoesNotContain("\"succeeded\"", json, StringComparison.Ordinal);
@@ -159,6 +160,6 @@ public sealed class CatalogAndJsonTests
         GamePatchReport? loaded = GamePatcherJson.Deserialize<GamePatchReport>(File.ReadAllText(path));
         Assert.NotNull(loaded);
         Assert.Equal("scan", loaded.Operation);
-        Assert.Equal(12, loaded.Passes.Count);
+        Assert.Equal(13, loaded.Passes.Count);
     }
 }

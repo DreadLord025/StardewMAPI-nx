@@ -46,6 +46,7 @@ public static class GamePatcher
         new SwitchOskPass(),
         new XtileDrawCachePass(),
         new ContentCachePass(),
+        new NpcUpdateLodPass(),
         new AotJitShimPass(),
     ];
 
