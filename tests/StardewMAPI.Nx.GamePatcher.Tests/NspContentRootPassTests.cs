@@ -140,18 +140,18 @@ public sealed class NspContentRootPassTests
 
         GamePatchReport scan = GamePatcher.Scan(input);
         Assert.Empty(scan.Errors);
-        Assert.Equal(11, scan.Passes.Count);
+        Assert.Equal(12, scan.Passes.Count);
         Assert.DoesNotContain(scan.Passes, pass => pass.Id == PassId);
 
         GamePatchReport defaultApply = GamePatcher.Apply(input, workspace.PathOf("out-default"));
         Assert.Empty(defaultApply.Errors);
-        Assert.Equal(11, defaultApply.Passes.Count);
+        Assert.Equal(12, defaultApply.Passes.Count);
         Assert.DoesNotContain(defaultApply.Passes, pass => pass.Id == PassId);
         Assert.All(defaultApply.Passes, pass => Assert.Equal(GamePatchStatus.Applied, pass.Status));
 
         GamePatchReport withOption = GamePatcher.Apply(input, workspace.PathOf("out-option"), new GamePatcherApplyOptions { ContentRoot = "romfs:/Content" });
         Assert.Empty(withOption.Errors);
-        Assert.Equal(12, withOption.Passes.Count);
+        Assert.Equal(13, withOption.Passes.Count);
         Assert.Equal(GamePatchStatus.Applied, TestAssert.Pass(withOption, PassId).Status);
         Assert.All(withOption.Passes, pass => Assert.Equal(GamePatchStatus.Applied, pass.Status));
     }

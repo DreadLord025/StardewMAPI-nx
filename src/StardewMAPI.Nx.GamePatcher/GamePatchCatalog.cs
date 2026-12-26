@@ -104,8 +104,17 @@ public static class GamePatchCatalog
     /// <summary>Simple name of the xTile map renderer assembly targeted by <see cref="XtileDrawCacheId"/>.</summary>
     public const string XtileAssemblyName = "xTile";
 
-    /// <summary>Caches the per-tile TileSheet-&gt;Texture2D lookup in <c>xTile.Display.XnaDisplayDevice.DrawTile</c> (reads TileSheet/TileIndex once; cache cleared by LoadTileSheet/DisposeTileSheet).</summary>
+    /// <summary>Caches the per-tile TileSheet-&gt;Texture2D lookup in <c>xTile.Display.XnaDisplayDevice.DrawTile</c> (reads TileSheet/TileIndex once; cache cleared by LoadTileSheet/DisposeTileSheet) and makes tilesheet loading lazy (LoadTileSheet no longer calls ContentManager.Load; DrawTile loads on demand; adds PreloadTileSheets/GetLoadedTileSheets helpers).</summary>
     public const string XtileDrawCacheId = "xtile-draw-cache";
+
+    /// <summary>Hooks <c>Game1.Draw</c> to <c>StardewMAPI.Nx.ModContent.ContentCacheTuning.Tick</c> (tilesheet eviction on map changes + pressure/release-triggered idle texture eviction from the content cache).</summary>
+    public const string ContentCacheId = "content-cache";
+
+    /// <summary>Full type name of the content-cache hook helper added to Stardew Valley.dll by <see cref="ContentCacheId"/>.</summary>
+    public const string ContentCacheHookTypeName = "StardewMAPI.Nx.Diagnostics.ContentCacheHook";
+
+    /// <summary>Full type name of the runtime content-cache tuning helper in <c>StardewMAPI.Nx.ModContent</c>.</summary>
+    public const string ContentCacheTuningTypeName = "StardewMAPI.Nx.ModContent.ContentCacheTuning";
 
     /// <summary>Shows an in-game loading status screen by calling <c>StardewMAPI.Nx.ModContent.LoadingScreen.Show</c> at the entry of Game1.LoadContent()/loadForNewGame(bool).</summary>
     public const string LoadingScreenId = "loading-screen";

@@ -87,6 +87,7 @@ public class InstanceGame
 
 public class GameLocation
 {
+    public object map;
 }
 
 public class GameWindow
@@ -100,6 +101,12 @@ public class Game1 : InstanceGame
     public static GraphicsDeviceManager graphics = new GraphicsDeviceManager();
     public static int TakeMapScreenshotCalls;
     public static int TakeMapScreenshotCoreCalls;
+
+    // Shapes used by the content-cache pass hook (Game1.currentLocation.map / mapDisplayDevice / content / gameMode).
+    public static GameLocation currentLocation { get; set; }
+    public static object mapDisplayDevice;
+    public static object content;
+    public static byte gameMode { get; set; }
 
     public bool Initialized { get; private set; }
 

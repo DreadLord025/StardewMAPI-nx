@@ -19,7 +19,7 @@ public sealed class ApplyTests
         Assert.Equal("apply", report.Operation);
         Assert.Empty(report.Errors);
         Assert.Empty(report.Warnings);
-        Assert.Equal(11, report.Passes.Count);
+        Assert.Equal(12, report.Passes.Count);
         Assert.All(report.Passes, pass =>
         {
             Assert.Equal(GamePatchStatus.Applied, pass.Status);
@@ -235,7 +235,7 @@ public sealed class ApplyTests
         GamePatchReport second = GamePatcher.Apply(first.Output!.AssemblyPath, workspace.PathOf("out2"));
 
         Assert.Empty(second.Errors);
-        Assert.Equal(11, second.Passes.Count);
+        Assert.Equal(12, second.Passes.Count);
         Assert.All(second.Passes, pass =>
         {
             Assert.Equal(GamePatchStatus.Skipped, pass.Status);
@@ -346,7 +346,7 @@ public sealed class ApplyTests
             new GamePatcherApplyOptions { PassIds = [] });
 
         Assert.Empty(report.Errors);
-        Assert.Equal(11, report.Passes.Count);
+        Assert.Equal(12, report.Passes.Count);
         Assert.All(report.Passes, pass => Assert.Equal(GamePatchStatus.Applied, pass.Status));
     }
 

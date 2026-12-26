@@ -1,0 +1,331 @@
+diff --git a/MonoGame.Framework/Content/ContentEviction.cs b/MonoGame.Framework/Content/ContentEviction.cs
+new file mode 100644
+index 0000000..f186b1b
+--- /dev/null
++++ b/MonoGame.Framework/Content/ContentEviction.cs
+@@ -0,0 +1,89 @@
++// MonoGame - Copyright (C) MonoGame Foundation, Inc
++// This file is subject to the terms and conditions defined in
++// file 'LICENSE.txt', which is part of this source code package.
++
++using System;
++using System.Collections.Generic;
++using System.Threading;
++
++namespace Microsoft.Xna.Framework.Content
++{
++    /// <summary>
++    /// StardewMAPI-nx: main-thread disposal queue for graphics textures finalized by the GC.
++    /// <para>
++    /// The Switch (native/Vulkan) backend destroys textures through <c>MGG_Texture_Destroy</c>,
++    /// which appends to the graphics device's deferred-destroy queue. That queue is only
++    /// serviced by the render thread and is not thread-safe, so the GC finalizer thread must
++    /// not call into it. <see cref="Graphics.Texture.Dispose(bool)"/> therefore queues a
++    /// texture whose finalizer ran here instead of releasing it on the finalizer thread;
++    /// <see cref="Pump"/> runs <see cref="IDisposable.Dispose"/> on the main thread.
++    /// </para>
++    /// <para>
++    /// Explicit <c>Dispose()</c> calls keep releasing resources immediately and never pass
++    /// through this queue.
++    /// </para>
++    /// </summary>
++    public static class ContentEviction
++    {
++        private static readonly object PendingLock = new object();
++        private static readonly List<IDisposable> PendingDisposals = new List<IDisposable>();
++        private static int _pendingCount;
++
++        /// <summary>Gets whether at least one finalized resource is waiting for main-thread disposal.</summary>
++        public static bool HasPendingDisposals
++        {
++            get { return Volatile.Read(ref _pendingCount) > 0; }
++        }
++
++        /// <summary>Queues a resource whose finalizer ran on the GC finalizer thread (thread-safe, called from the finalizer).</summary>
++        /// <param name="resource">The finalized resource; ignored when <see langword="null"/>.</param>
++        public static void EnqueueFinalized(IDisposable resource)
++        {
++            if (resource == null)
++                return;
++
++            lock (PendingLock)
++            {
++                PendingDisposals.Add(resource);
++            }
++            Interlocked.Increment(ref _pendingCount);
++        }
++
++        /// <summary>Disposes every finalized resource queued since the last pump on the calling (main) thread.</summary>
++        /// <returns>The number of resources disposed.</returns>
++        public static int Pump()
++        {
++            if (Volatile.Read(ref _pendingCount) == 0)
++                return 0;
++
++            int disposed = 0;
++            while (true)
++            {
++                IDisposable[] batch;
++                lock (PendingLock)
++                {
++                    if (PendingDisposals.Count == 0)
++                        break;
++                    batch = PendingDisposals.ToArray();
++                    PendingDisposals.Clear();
++                }
++
++                foreach (IDisposable resource in batch)
++                {
++                    try
++                    {
++                        resource.Dispose();
++                    }
++                    catch
++                    {
++                        // A finalized resource that fails to dispose must not break the pump for the others.
++                    }
++                    disposed++;
++                }
++            }
++
++            Interlocked.Exchange(ref _pendingCount, 0);
++            return disposed;
++        }
++    }
++}
+diff --git a/MonoGame.Framework/Content/ContentManager.Eviction.cs b/MonoGame.Framework/Content/ContentManager.Eviction.cs
+new file mode 100644
+index 0000000..08a779f
+--- /dev/null
++++ b/MonoGame.Framework/Content/ContentManager.Eviction.cs
+@@ -0,0 +1,210 @@
++// MonoGame - Copyright (C) MonoGame Foundation, Inc
++// This file is subject to the terms and conditions defined in
++// file 'LICENSE.txt', which is part of this source code package.
++
++using System;
++using System.Collections.Generic;
++using System.Runtime.CompilerServices;
++
++namespace Microsoft.Xna.Framework.Content
++{
++    /// <summary>
++    /// StardewMAPI-nx: cache-size introspection and safe, opt-in idle-asset eviction for
++    /// <see cref="ContentManager"/> (see <see cref="SelectIdleAssets"/> and
++    /// <see cref="EvictUnreferencedAssets"/>).
++    /// </summary>
++    public partial class ContentManager
++    {
++        /// <summary>Asset keys observed by the previous idle sweep (a key becomes an idle candidate on the sweep after it was first seen).</summary>
++        private HashSet<string> _evictionSweepSeen;
++
++        /// <summary>Keys that survived the last weak-reference test (still referenced elsewhere); the next idle selection skips them so they cannot starve other candidates.</summary>
++        private HashSet<string> _evictionReferenced;
++
++        /// <summary>Gets the number of entries in the loaded-asset cache.</summary>
++        public int LoadedAssetCount
++        {
++            get { return loadedAssets.Count; }
++        }
++
++        /// <summary>
++        /// Selects the candidate keys for an idle-asset sweep without removing or testing anything yet:
++        /// first the explicit <paramref name="extraCandidates"/>, then up to <paramref name="maxCandidates"/>
++        /// idle cache entries of <paramref name="assetType"/> that are not in <paramref name="protectedNames"/>
++        /// and were already cached during the previous call. Pass the returned list to
++        /// <see cref="EvictUnreferencedAssets"/> to run the weak-reference test (one blocking GC); keeping the
++        /// selection and the collection in separate calls keeps this frame's cache values out of the GC roots.
++        /// </summary>
++        /// <param name="assetType">The asset runtime type to consider (for example <c>typeof(Texture2D)</c>).</param>
++        /// <param name="protectedNames">Normalized asset keys that must never be considered (for example the tilesheets of the current location); may be <see langword="null"/>.</param>
++        /// <param name="extraCandidates">Normalized asset keys to test first (for example tilesheets released by a location change); may be <see langword="null"/>.</param>
++        /// <param name="maxCandidates">The maximum number of idle cache entries added.</param>
++        /// <param name="scanned">The number of cache entries inspected.</param>
++        /// <returns>Normalized asset keys to test with <see cref="EvictUnreferencedAssets"/>.</returns>
++        public List<string> SelectIdleAssets(Type assetType, ICollection<string> protectedNames, IList<string> extraCandidates, int maxCandidates, out int scanned)
++        {
++            scanned = 0;
++            var candidates = new List<string>();
++            if (disposed || assetType == null)
++            {
++                return candidates;
++            }
++
++            HashSet<string> seen = _evictionSweepSeen;
++            var candidateSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
++
++            if (extraCandidates != null)
++            {
++                for (int i = 0; i < extraCandidates.Count; i++)
++                {
++                    string assetName = extraCandidates[i];
++                    if (string.IsNullOrEmpty(assetName))
++                        continue;
++                    string key = assetName.Replace('\\', '/');
++                    if (protectedNames != null && protectedNames.Contains(key))
++                        continue;
++                    if (candidateSet.Add(key))
++                        candidates.Add(key);
++                }
++            }
++
++            HashSet<string> referenced = _evictionReferenced;
++            var currentKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
++            int idleAdded = 0;
++            bool skippedReferenced = false;
++            foreach (KeyValuePair<string, object> entry in loadedAssets)
++            {
++                currentKeys.Add(entry.Key);
++                scanned++;
++                if (idleAdded >= maxCandidates)
++                    continue;
++                if (entry.Value == null || !assetType.IsInstanceOfType(entry.Value))
++                    continue;
++                if (protectedNames != null && protectedNames.Contains(entry.Key))
++                    continue;
++                if (seen == null || !seen.Contains(entry.Key))
++                    continue;
++                if (referenced != null && referenced.Contains(entry.Key))
++                {
++                    // Still referenced during the previous weak-reference test: do not let it consume a
++                    // candidate slot again before the other idle entries had their turn.
++                    skippedReferenced = true;
++                    continue;
++                }
++                if (candidateSet.Add(entry.Key))
++                {
++                    candidates.Add(entry.Key);
++                    idleAdded++;
++                }
++            }
++
++            _evictionSweepSeen = currentKeys;
++            if (idleAdded == 0 && skippedReferenced)
++            {
++                // Everything idle was just proven referenced: retest those entries on the next sweep.
++                _evictionReferenced = null;
++            }
++            return candidates;
++        }
++
++        /// <summary>
++        /// Drops the given cached assets from the loaded-asset cache only when no code outside the cache
++        /// still references them.
++        /// </summary>
++        /// <remarks>
++        /// <para>
++        /// For every key the entry is removed from <c>loadedAssets</c> (and the disposable list) and tracked
++        /// through a weak reference. After a full GC a still-alive object proves an external strong reference
++        /// (game state, a mod field, a local on the stack, ...): the entry is restored unchanged. An
++        /// unreferenced object stays removed; a later cache miss reloads it through the normal content
++        /// pipeline. For <see cref="Graphics.Texture2D"/> the native GPU resource is released by the deferred
++        /// main-thread finalizer pump (<see cref="ContentEviction.Pump"/>), never on the GC finalizer thread.
++        /// </para>
++        /// <para>
++        /// Call from the main thread. The callers must not hold references to candidate assets in their own
++        /// frames (cache values, locals) while this method runs its GC; the selection step
++        /// (<see cref="SelectIdleAssets"/>) is therefore a separate call.
++        /// </para>
++        /// </remarks>
++        /// <param name="assetKeys">Asset names to consider (path separators are normalized like <see cref="Load{T}(string)"/>).</param>
++        /// <param name="assetType">The asset runtime type to consider.</param>
++        /// <returns>The number of entries evicted from the cache.</returns>
++        public int EvictUnreferencedAssets(IList<string> assetKeys, Type assetType)
++        {
++            if (disposed || assetKeys == null || assetKeys.Count == 0 || assetType == null)
++                return 0;
++
++            var keys = new List<string>(assetKeys.Count);
++            var weak = new List<WeakReference>(assetKeys.Count);
++            PrepareEviction(assetKeys, assetType, keys, weak);
++            if (keys.Count == 0)
++                return 0;
++            return FinishEviction(weak, keys);
++        }
++
++        /// <summary>Removes the candidate entries from the cache and records weak references (this frame is gone before the GC runs).</summary>
++        [MethodImpl(MethodImplOptions.NoInlining)]
++        private void PrepareEviction(IList<string> assetKeys, Type assetType, List<string> keys, List<WeakReference> weak)
++        {
++            for (int i = 0; i < assetKeys.Count; i++)
++            {
++                string assetName = assetKeys[i];
++                if (string.IsNullOrEmpty(assetName))
++                    continue;
++
++                string key = assetName.Replace('\\', '/');
++                object asset;
++                if (!loadedAssets.TryGetValue(key, out asset) || asset == null || !assetType.IsInstanceOfType(asset))
++                    continue;
++
++                loadedAssets.Remove(key);
++                var disposable = asset as IDisposable;
++                if (disposable != null)
++                    disposableAssets.Remove(disposable);
++                keys.Add(key);
++                weak.Add(new WeakReference(asset));
++            }
++        }
++
++        /// <summary>Runs the weak-reference test and restores entries that are still referenced elsewhere.</summary>
++        [MethodImpl(MethodImplOptions.NoInlining)]
++        private int FinishEviction(List<WeakReference> weak, List<string> keys)
++        {
++            CollectForEviction();
++
++            int evicted = 0;
++            HashSet<string> referenced = null;
++            for (int i = 0; i < weak.Count; i++)
++            {
++                object target = weak[i].Target;
++                if (target != null)
++                {
++                    // Somebody outside the cache still uses this asset: restore the entry, never dispose it.
++                    loadedAssets[keys[i]] = target;
++                    if (referenced == null)
++                        referenced = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
++                    referenced.Add(keys[i]);
++                }
++                else
++                {
++                    evicted++;
++                }
++            }
++            _evictionReferenced = referenced;
++
++            if (evicted > 0)
++            {
++                GC.WaitForPendingFinalizers();
++                ContentEviction.Pump();
++            }
++            return evicted;
++        }
++
++        /// <summary>Blocking collection from a frame that holds no strong references to the candidates.</summary>
++        [MethodImpl(MethodImplOptions.NoInlining)]
++        private static void CollectForEviction()
++        {
++            GC.Collect();
++        }
++    }
++}
+diff --git a/MonoGame.Framework/Platform/Native/Texture.Native.cs b/MonoGame.Framework/Platform/Native/Texture.Native.cs
+index 6ae52b5..dcf3cc3 100644
+--- a/MonoGame.Framework/Platform/Native/Texture.Native.cs
++++ b/MonoGame.Framework/Platform/Native/Texture.Native.cs
+@@ -21,6 +21,15 @@ public abstract partial class Texture
+ 
+     protected unsafe override void Dispose(bool disposing)
+     {
++        // StardewMAPI-nx: the GC finalizer must not call MGG_Texture_Destroy (its deferred-destroy queue is
++        // owned by the render thread). A finalized texture is queued here and disposed on the main thread by
++        // Microsoft.Xna.Framework.Content.ContentEviction.Pump(); an explicit Dispose() releases immediately.
++        if (!disposing)
++        {
++            Microsoft.Xna.Framework.Content.ContentEviction.EnqueueFinalized(this);
++            return;
++        }
++
+         PlatformGraphicsDeviceResetting();
+ 
+         base.Dispose(disposing);
