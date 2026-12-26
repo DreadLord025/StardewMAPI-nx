@@ -516,6 +516,18 @@ internal static class NspSupport
         arguments.AddRange(["--title-id", titleId]);
         arguments.AddRange(["--key-generation", keyGenValid ? keyGen.ToString(CultureInfo.InvariantCulture) : keyGenText]);
 
+        // Opt-in XNB LZX -> raw LZ4 transcode for the embedded NSP Content (same flag as
+        // stage_package.sh). Without this the GUI/CLI --lz4-xnb checkbox was silently ignored
+        // for build --nsp.
+        if (options.Lz4Xnb)
+        {
+            arguments.Add("--lz4-xnb");
+            if (!string.IsNullOrWhiteSpace(options.Lz4XnbCategories))
+            {
+                arguments.AddRange(["--lz4-xnb-categories", options.Lz4XnbCategories.Trim()]);
+            }
+        }
+
         if (hacbrewpack is not null)
         {
             AddPathArgument("--hacbrewpack", hacbrewpack, "/nsp-input/hacbrewpack", readOnly: true);
