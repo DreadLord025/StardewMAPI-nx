@@ -140,7 +140,7 @@ public sealed class JsonSavesPassTests
 
         (int listExit, string listOut, _) = RunCli("list");
         Assert.Equal(0, listExit);
-        Assert.Contains("Available game patch passes (22):", listOut, StringComparison.Ordinal);
+        Assert.Contains("Available game patch passes (23):", listOut, StringComparison.Ordinal);
         Assert.Contains(PassId, listOut, StringComparison.Ordinal);
 
         (int bothExit, _, string bothErr) = RunCli("apply", "--game-dir", input, "--output-dir", workspace.PathOf("out-both"), "--json-saves", "--zlib-saves");

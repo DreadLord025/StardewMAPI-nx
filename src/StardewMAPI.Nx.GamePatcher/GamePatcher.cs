@@ -45,6 +45,7 @@ public static class GamePatcher
         new FpsProfilePass(),
         new SwitchOskPass(),
         new XtileDrawCachePass(),
+        new ContentCachePass(),
         new AotJitShimPass(),
     ];
 

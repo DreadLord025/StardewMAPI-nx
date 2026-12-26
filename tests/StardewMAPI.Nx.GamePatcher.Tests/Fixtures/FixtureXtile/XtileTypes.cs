@@ -1,8 +1,12 @@
-// Synthetic mirror of the xTile.dll types touched by xTile.Display.XnaDisplayDevice.DrawTile
-// (minimal MonoGame value types, tile sheet / tile classes and the display device itself).
-// Used by XtileDrawCachePassTests: the GamePatcher rewrites DrawTile here and the test then
-// executes the patched DrawTile to verify bounds, texture cache, cache invalidation and
-// single TileSheet/TileIndex reads.
+// Synthetic mirror of the xTile.dll types touched by xTile.Display.XnaDisplayDevice
+// (minimal MonoGame value types / ContentManager / Texture2D, xTile Map / TileSheet / tile classes
+// and the display device itself). Used by XtileDrawCachePassTests: the GamePatcher rewrites
+// DrawTile/LoadTileSheet/DisposeTileSheet here and the test then executes the patched IL to verify
+// bounds, texture cache, lazy loading, seasonal fallback, eviction helpers and single
+// TileSheet/TileIndex reads.
+
+using System.Collections.Generic;
+using System.Collections.ObjectModel;
 
 namespace Microsoft.Xna.Framework
 {
@@ -31,6 +35,43 @@ namespace Microsoft.Xna.Framework
             Y = y;
             Width = width;
             Height = height;
+        }
+    }
+}
+
+namespace Microsoft.Xna.Framework.Content
+{
+    /// <summary>Mirror of MonoGame's ContentManager.Load&lt;T&gt;(string): counts loads and fails configured asset names.</summary>
+    public class ContentManager
+    {
+        public static int LoadCalls;
+        public static List<string> Requested = new List<string>();
+        public static HashSet<string> Missing = new HashSet<string>();
+
+        public virtual T Load<T>(string assetName) where T : class
+        {
+            // Same trust-boundary contract as MonoGame's ContentManager.Load: null/empty names throw
+            // ArgumentNullException before anything is opened (the lazy loader relies on the catch).
+            if (string.IsNullOrEmpty(assetName))
+            {
+                throw new System.ArgumentNullException(nameof(assetName));
+            }
+
+            LoadCalls++;
+            Requested.Add(assetName);
+            if (Missing.Contains(assetName))
+            {
+                throw new System.Exception("missing asset: " + assetName);
+            }
+
+            return (T)(object)new Microsoft.Xna.Framework.Graphics.Texture2D(assetName);
+        }
+
+        public static void Reset()
+        {
+            LoadCalls = 0;
+            Requested = new List<string>();
+            Missing = new HashSet<string>();
         }
     }
 }
@@ -90,16 +131,25 @@ namespace xTile.Dimensions
 namespace xTile.Tiles
 {
     using xTile.Dimensions;
+    using xTile;
 
     public class TileSheet
     {
         public TileSheet(string imageSource, int sheetWidth)
+            : this(null, imageSource, sheetWidth)
         {
+        }
+
+        public TileSheet(Map map, string imageSource, int sheetWidth)
+        {
+            Map = map;
             ImageSource = imageSource;
             SheetWidth = sheetWidth;
         }
 
-        public string ImageSource { get; }
+        public Map Map { get; }
+
+        public string ImageSource { get; set; }
 
         public int SheetWidth { get; }
 
@@ -174,18 +224,38 @@ namespace xTile.Tiles
     }
 }
 
+namespace xTile
+{
+    using xTile.Tiles;
+
+    /// <summary>Mirror of the xTile.Map members the lazy tilesheet helpers use.</summary>
+    public class Map
+    {
+        private readonly List<TileSheet> m_tileSheets = new List<TileSheet>();
+
+        public ReadOnlyCollection<TileSheet> TileSheets => m_tileSheets.AsReadOnly();
+
+        public void AddTileSheet(TileSheet tileSheet)
+        {
+            m_tileSheets.Add(tileSheet);
+        }
+    }
+}
+
 namespace xTile.Display
 {
     using System.Collections.Generic;
     using Microsoft.Xna.Framework;
+    using Microsoft.Xna.Framework.Content;
     using Microsoft.Xna.Framework.Graphics;
     using xTile.Dimensions;
     using xTile.Tiles;
 
     /// <summary>
-    /// Synthetic mirror of xTile.Display.XnaDisplayDevice: same DrawTile shape as xTile 1.0.0.0
-    /// (TileSheet/TileIndex getters, GetTileImageBounds, dictionary TryGetValue/LoadTileSheet/indexer,
-    /// IsDisposed check, m_tilePosition/m_sourceRectangle assignments, virtual DrawImpl call).
+    /// Synthetic mirror of xTile.Display.XnaDisplayDevice: same DrawTile/LoadTileSheet/DisposeTileSheet
+    /// shape as xTile 1.0.0.0 (TileSheet/TileIndex getters, GetTileImageBounds, dictionary
+    /// TryGetValue/LoadTileSheet/indexer, IsDisposed check, m_tilePosition/m_sourceRectangle stores,
+    /// virtual DrawImpl call; LoadTileSheet loads through m_contentManager).
     /// </summary>
     public class XnaDisplayDevice
     {
@@ -198,19 +268,26 @@ namespace xTile.Display
         public static Microsoft.Xna.Framework.Rectangle LastSourceRectangle;
         public static Vector2 LastTilePosition;
 
+        protected ContentManager m_contentManager;
         protected Dictionary<TileSheet, Texture2D> m_tileSheetTextures;
         protected Vector2 m_tilePosition;
         protected Microsoft.Xna.Framework.Rectangle m_sourceRectangle;
 
         public XnaDisplayDevice()
+            : this(new ContentManager())
         {
+        }
+
+        public XnaDisplayDevice(ContentManager contentManager)
+        {
+            m_contentManager = contentManager;
             m_tileSheetTextures = new Dictionary<TileSheet, Texture2D>();
         }
 
         public virtual void LoadTileSheet(TileSheet tileSheet)
         {
             LoadTileSheetCalls++;
-            m_tileSheetTextures[tileSheet] = new Texture2D(tileSheet.ImageSource);
+            m_tileSheetTextures[tileSheet] = m_contentManager.Load<Texture2D>(tileSheet.ImageSource);
         }
 
         public virtual void DisposeTileSheet(TileSheet tileSheet)

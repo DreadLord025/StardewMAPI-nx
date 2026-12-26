@@ -434,6 +434,24 @@ explicit `--nativestubs-policy` is used, keep `mgruntime` in `realLibraries`
 (or add `stmapi_show_keyboard` to `excludeSymbols`). Full design, coverage and
 hardware test steps: `docs/research/switch-osk.md`.
 
+### Managed-callable newlib heap probe (`stmapi_mem_newlib_used_mb` / `stmapi_mem_newlib_total_mb`)
+
+`main.c` also exports two direct-P/Invoke symbols for the content-cache tuner
+(`StardewMAPI.Nx.ModContent.ContentCacheTuning`, GamePatcher `content-cache` pass):
+
+* `int stmapi_mem_newlib_used_mb(void)` — `mallinfo().uordblks >> 20` (same
+  source as the launcher's `mem:` monitor line above);
+* `int stmapi_mem_newlib_total_mb(void)` — the libnx heap region handed to
+  newlib (`fake_heap_end - fake_heap_start` in `shared/heap.c`, 1490 MB at the
+  47 % split), 0 when the pointers are unset.
+
+The managed side declares `[DllImport("mgruntime", EntryPoint = "stmapi_mem_newlib_used_mb" / "..._total_mb")]`
+and treats a missing symbol (desktop host, emulator without the launcher, or a
+native-stubs policy that stubs `mgruntime`) as "pressure probe unavailable":
+the sweep then only runs on the released-sheet-count trigger. Link notes are the
+same as `stmapi_show_keyboard` above: `main.o` must be linked and `mgruntime`
+kept real-linked. Design and test steps: `docs/research/memory-content-cache.md`.
+
 ### Optional link hooks (MonoGame / SDL2 / FAudio / Vulkan)
 
 Pass as make variables or environment variables; `stage_link.sh` forwards the

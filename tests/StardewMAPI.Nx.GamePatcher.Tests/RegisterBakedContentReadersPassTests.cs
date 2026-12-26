@@ -66,8 +66,8 @@ public sealed class RegisterBakedContentReadersPassTests
             new GamePatcherApplyOptions { ContentReadersPath = TestWorkspace.ContentReadersFixtureAssemblyPath });
 
         Assert.Empty(report.Errors);
-        Assert.Equal(12, report.Passes.Count);
-        Assert.Equal(PassId, report.Passes[^1].Id);
+        Assert.Equal(13, report.Passes.Count);
+        TestAssert.Pass(report, PassId);
         Assert.All(report.Passes, pass => Assert.Equal(GamePatchStatus.Applied, pass.Status));
         string outputPath = report.Output!.AssemblyPath;
         Assert.Contains(
@@ -174,9 +174,9 @@ public sealed class RegisterBakedContentReadersPassTests
             new GamePatcherApplyOptions { ContentReadersPath = TestWorkspace.ContentReadersFixtureAssemblyPath });
 
         Assert.Empty(report.Errors);
-        Assert.Equal(12, report.Assemblies[0].Report.Passes.Count);
+        Assert.Equal(13, report.Assemblies[0].Report.Passes.Count);
         Assert.Equal(GamePatchStatus.Applied, TestAssert.Pass(report.Assemblies[0].Report, PassId).Status);
-        Assert.Equal(new GamePatchSummary(3, 2, 2, 0, 13, 1, 0), report.Summary);
+        Assert.Equal(new GamePatchSummary(3, 2, 2, 0, 14, 1, 0), report.Summary);
     }
 
     [Fact]
@@ -188,7 +188,7 @@ public sealed class RegisterBakedContentReadersPassTests
         GamePatchSetReport report = GamePatcher.ScanAssemblies(workspace.PathOf("game"));
 
         Assert.Empty(report.Errors);
-        Assert.Equal(11, report.Assemblies[0].Report.Passes.Count);
+        Assert.Equal(12, report.Assemblies[0].Report.Passes.Count);
         Assert.DoesNotContain(report.Assemblies[0].Report.Passes, pass => pass.Id == PassId);
     }
 }

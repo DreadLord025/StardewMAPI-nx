@@ -25,13 +25,13 @@ public sealed class SaveTimingPassTests
 
         GamePatchReport without = GamePatcher.Scan(input);
         Assert.Empty(without.Errors);
-        Assert.Equal(11, without.Passes.Count);
+        Assert.Equal(12, without.Passes.Count);
         Assert.DoesNotContain(without.Passes, pass => pass.Id == PassId);
 
         // The zlib option must not pull in the diagnostic pass (each opt-in pass has its own switch).
         GamePatchReport withZlib = GamePatcher.Scan(input, new GamePatcherApplyOptions { ZlibSaves = true });
         Assert.Empty(withZlib.Errors);
-        Assert.Equal(12, withZlib.Passes.Count);
+        Assert.Equal(13, withZlib.Passes.Count);
         Assert.Contains(withZlib.Passes, pass => pass.Id == GamePatchCatalog.CompressSavesZlibId);
         Assert.DoesNotContain(withZlib.Passes, pass => pass.Id == PassId);
 
@@ -39,7 +39,7 @@ public sealed class SaveTimingPassTests
         // so the pass reports Unsupported (its targets are validated before any edit).
         GamePatchReport withTiming = GamePatcher.Scan(input, new GamePatcherApplyOptions { SaveTiming = true });
         Assert.Empty(withTiming.Errors);
-        Assert.Equal(12, withTiming.Passes.Count);
+        Assert.Equal(13, withTiming.Passes.Count);
         Assert.DoesNotContain(withTiming.Passes, pass => pass.Id == GamePatchCatalog.CompressSavesZlibId);
         GamePatchResult timing = TestAssert.Pass(withTiming, PassId);
         Assert.Equal(GamePatchStatus.Unsupported, timing.Status);
@@ -47,7 +47,7 @@ public sealed class SaveTimingPassTests
 
         GamePatchReport withBoth = GamePatcher.Scan(input, new GamePatcherApplyOptions { ZlibSaves = true, SaveTiming = true });
         Assert.Empty(withBoth.Errors);
-        Assert.Equal(13, withBoth.Passes.Count);
+        Assert.Equal(14, withBoth.Passes.Count);
         Assert.Contains(withBoth.Passes, pass => pass.Id == GamePatchCatalog.CompressSavesZlibId);
         Assert.Contains(withBoth.Passes, pass => pass.Id == PassId);
     }

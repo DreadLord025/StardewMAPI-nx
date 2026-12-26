@@ -4,56 +4,41 @@ using Mono.Cecil.Cil;
 namespace StardewMAPI.Nx.GamePatcher.Patching.Passes;
 
 /// <summary>
-/// Pass 20 (target assembly <c>xTile</c>): caches the per-tile Texture2D lookup in
-/// <c>xTile.Display.XnaDisplayDevice.DrawTile</c> so drawing a tile no longer evaluates the
-/// <c>Tile.TileSheet</c> / <c>Tile.TileIndex</c> getters three to five times and hashes the tile sheet
-/// into <c>Dictionary&lt;TileSheet, Texture2D&gt;.TryGetValue</c> on every tile.
+/// Pass (target assembly <c>xTile</c>): lazy tilesheet textures + last-lookup draw cache in
+/// <c>xTile.Display.XnaDisplayDevice</c>.
 /// <para>
-/// Original <c>DrawTile(Tile tile, Location location, float layerDepth)</c>:
+/// Part 1 - draw cache (unchanged from the original pass): <c>DrawTile</c> reads
+/// <c>Tile.TileSheet</c>/<c>Tile.TileIndex</c> once per tile and caches the last
+/// <c>TileSheet -&gt; Texture2D</c> lookup in two private fields (<c>_lastTileSheet</c>/<c>_lastTexture</c>)
+/// so repeated tiles of the same sheet skip the dictionary hash/Equals; <c>LoadTileSheet</c> and
+/// <c>DisposeTileSheet</c> clear that cache.
 /// </para>
-/// <code>
-/// if (tile != null) {
-///     Rectangle r = tile.TileSheet.GetTileImageBounds(tile.TileIndex);          // 1 read of each getter
-///     if (!m_tileSheetTextures.TryGetValue(tile.TileSheet, out var tex)) {      // 2nd read of TileSheet
-///         LoadTileSheet(tile.TileSheet);                                        // 3rd
-///         tex = m_tileSheetTextures[tile.TileSheet];                            // 4th
-///     }
-///     if (!tex.IsDisposed) { ... m_tilePosition / m_sourceRectangle ...; DrawImpl(tile, location, layerDepth, tex); }
-/// }
-/// </code>
 /// <para>
-/// Patched:
+/// Part 2 - lazy tilesheet loading: the original <c>LoadTileSheet(TileSheet)</c> eagerly called
+/// <c>m_contentManager.Load&lt;Texture2D&gt;(tileSheet.ImageSource)</c>, so <c>GameLocation.loadMap</c> /
+/// <c>updateSeasonalTileSheets</c> / <c>Map.LoadTileSheets</c> uploaded the tilesheet textures of every
+/// location in the world during new-game creation. The rewritten <c>LoadTileSheet</c> only drops any
+/// existing binding for the sheet (<c>m_tileSheetTextures.Remove(sheet)</c> + cache clear); the texture is
+/// loaded on demand by <c>DrawTile</c> through the new private helper <c>LoadTileSheetTexture(sheet)</c>,
+/// which calls <c>m_contentManager.Load&lt;Texture2D&gt;</c> through <c>TryLoadTexture(string)</c> (swallows
+/// load failures) and, when the sheet's <c>ImageSource</c> fails, retries the same file name with the other
+/// seasonal prefixes (<c>spring_</c>/<c>summer_</c>/<c>fall_</c>/<c>winter_</c>) - the deferred equivalent of
+/// the <c>updateSeasonalTileSheets</c> try/catch fallback - keeping the prefix that loaded and rewriting
+/// <c>sheet.ImageSource</c>. When no candidate loads, the tile is skipped (drawn like a disposed texture)
+/// instead of throwing inside the render loop.
 /// </para>
-/// <code>
-/// if (tile != null) {
-///     TileSheet sheet = tile.TileSheet;   // read once
-///     int tileIndex = tile.TileIndex;     // read once
-///     Texture2D tex;
-///     if (sheet == _lastTileSheet) {      // reference compare, no hash/Equals/virtual calls
-///         tex = _lastTexture;
-///     } else {
-///         if (!m_tileSheetTextures.TryGetValue(sheet, out tex)) {
-///             LoadTileSheet(sheet);
-///             tex = m_tileSheetTextures[sheet];
-///         }
-///         _lastTileSheet = sheet;
-///         _lastTexture = tex;
-///     }
-///     if (!tex.IsDisposed) {
-///         Rectangle r = sheet.GetTileImageBounds(tileIndex);
-///         ... same m_tilePosition / m_sourceRectangle stores ...
-///         DrawImpl(tile, location, layerDepth, tex);
-///     }
-/// }
-/// </code>
 /// <para>
-/// <c>LoadTileSheet(TileSheet)</c> and <c>DisposeTileSheet(TileSheet)</c> clear the cache
-/// (<c>_lastTileSheet = null</c>) as their first statement, so a reloaded or re-registered sheet
-/// texture is picked up on the next draw. Both fields are private on <c>XnaDisplayDevice</c>
-/// (<c>_lastTileSheet</c> of type <c>TileSheet</c>, <c>_lastTexture</c> of type <c>Texture2D</c>).
-/// The public/virtual surface, the DrawImpl call (same arguments, same order), the source rectangle,
-/// the tile position, the IsDisposed check and the exception behavior are unchanged; animated tiles
-/// still advance one frame per DrawTile call because TileSheet/TileIndex are read exactly once per call.
+/// Part 3 - eviction helpers for the generic content cache tuning: <c>PreloadTileSheets(Map)</c> loads all
+/// tilesheets of a map that are not bound yet (called for the current location's map when it changes, so
+/// the current location's sheets are ready before the first draw), <c>GetLoadedTileSheets()</c> returns the
+/// sheets currently bound by this device and <c>DisposeTileSheet</c> drops them. The content-cache helper
+/// (<c>StardewMAPI.Nx.ModContent.ContentCacheTuning</c>) uses those to release non-current locations.
+/// </para>
+/// <para>
+/// The public/virtual surface of <c>DrawTile</c> (same signature, same arguments/order of
+/// <c>DrawImpl</c>, same bounds/position stores), the <c>IsDisposed</c> skip and the exception behavior of
+/// <c>LoadTileSheet</c> (now never loads, so never throws) are preserved; <c>GetSeasonalTilesheetName</c>
+/// is unaffected.
 /// </para>
 /// </summary>
 internal sealed class XtileDrawCachePass : IGamePatchPass
@@ -61,16 +46,28 @@ internal sealed class XtileDrawCachePass : IGamePatchPass
     internal const string DeviceTypeName = "xTile.Display.XnaDisplayDevice";
     internal const string LastTileSheetFieldName = "_lastTileSheet";
     internal const string LastTextureFieldName = "_lastTexture";
+    internal const string LoadTileSheetTextureMethodName = "LoadTileSheetTexture";
+    internal const string TryLoadTextureMethodName = "TryLoadTexture";
+    internal const string GetSeasonalAlternativeMethodName = "GetSeasonalAlternative";
+    internal const string PreloadTileSheetsMethodName = "PreloadTileSheets";
+    internal const string GetLoadedTileSheetsMethodName = "GetLoadedTileSheets";
+
+    /// <summary>Seasonal file-name prefixes tried, in order, when a tilesheet's own ImageSource fails to load.</summary>
+    internal static readonly string[] SeasonPrefixes = ["spring_", "summer_", "fall_", "winter_"];
+
     private const string TileSheetParameterType = "xTile.Tiles.TileSheet";
     private const string TextureTypeName = "Microsoft.Xna.Framework.Graphics.Texture2D";
+    private const string ContentManagerTypeName = "Microsoft.Xna.Framework.Content.ContentManager";
+    private const string MapTypeName = "xTile.Map";
+    private const string ContentManagerFieldName = "m_contentManager";
 
     public GamePatchDefinition Definition { get; } = new(
         GamePatchCatalog.XtileDrawCacheId,
-        "Cache xTile per-tile tile-sheet lookup",
-        "Rewrites xTile.Display.XnaDisplayDevice.DrawTile to read Tile.TileSheet and Tile.TileIndex once per tile (instead of 3-5 getter calls, each of which does animation-frame arithmetic on animated tiles), cache the last TileSheet->Texture2D lookup in two new private fields (_lastTileSheet/_lastTexture) so repeated tiles of the same sheet skip the Dictionary<TileSheet,Texture2D> hash/Equals/virtual get_Equals in TryGetValue, and compares reference equality with the cached sheet first; LoadTileSheet and DisposeTileSheet clear the cache. Bounds, source rectangle, position, IsDisposed check, LoadTileSheet-on-miss and the virtual DrawImpl call are preserved.",
-        "xTile.dll: xTile.Display.XnaDisplayDevice.DrawTile(Tile, Location, Single); LoadTileSheet(TileSheet); DisposeTileSheet(TileSheet)",
+        "Cache xTile per-tile tile-sheet lookup + lazy tilesheet loading",
+        "Rewrites xTile.Display.XnaDisplayDevice.DrawTile to cache the last TileSheet->Texture2D lookup (reads Tile.TileSheet and Tile.TileIndex once per tile instead of 3-5 getter calls, compares the sheet by reference against _lastTileSheet and reuses _lastTexture, cleared by LoadTileSheet/DisposeTileSheet) and to load tilesheet textures lazily: LoadTileSheet(TileSheet) no longer calls ContentManager.Load<Texture2D> (it only drops an existing binding for the sheet), so GameLocation.loadMap/updateSeasonalTileSheets/Map.LoadTileSheets stop uploading the tilesheets of every location in the world during new-game creation; DrawTile loads the texture on first use through the new private LoadTileSheetTexture(TileSheet) helper (ContentManager.Load<Texture2D> via TryLoadTexture(string), which swallows failures, then retries the other seasonal prefixes spring_/summer_/fall_/winter_ and keeps the ImageSource that loaded, the deferred equivalent of the updateSeasonalTileSheets catch/revert; a sheet whose every candidate fails is skipped like a disposed texture instead of throwing in the render loop). Adds public helpers PreloadTileSheets(Map) (load the current map's unbound sheets) and GetLoadedTileSheets() (snapshot of bound sheets) used by the generic content-cache tuning helper to release tilesheets of non-current locations and evict idle unreferenced textures from the content cache.",
+        "xTile.dll: xTile.Display.XnaDisplayDevice.DrawTile(Tile, Location, Single); LoadTileSheet(TileSheet); DisposeTileSheet(TileSheet). Adds LoadTileSheetTexture(TileSheet), TryLoadTexture(string), GetSeasonalAlternative(string, int), PreloadTileSheets(Map) and GetLoadedTileSheets().",
         GamePatchRisk.Low,
-        "Behaviour-preserving cache: the only observable differences are that Tile.TileSheet/Tile.TileIndex getters are called once per DrawTile (was 3-5 times; animated-tile frame math was previously evaluated redundantly, with the same result because the frame depends only on TileSheet.ElapsedTime, which does not change inside DrawTile unless a custom Tile/DisplayDevice subclass mutates it) and that the last Texture2D is kept in a field until the next cache miss (a second field reference, not a new object). Requires the xTile 1.0.0.0 shape shipped with Stardew Valley 1.6.15; other shapes are reported Unsupported. The xTile pass lives in the xTile target slot (--pass xtile-draw-cache can also patch a single xTile.dll).",
+        "DrawTile keeps its signature, bounds/position stores, IsDisposed skip, virtual DrawImpl call and source rectangle; it only reads TileSheet/TileIndex once and loads a sheet's texture on a dictionary miss. LoadTileSheet(TileSheet) becomes a lazy invalidation (drops the sheet's binding and clears the one-entry cache) instead of an eager ContentManager.Load<Texture2D>; LoadTileSheets(Map) stays a loop of LoadTileSheet calls and is therefore cheap, and the first DrawTile of a sheet performs the load. Seasonal fallback: when a tilesheet's ImageSource fails to load, the other season prefixes of the same file name are tried (the authored spring_/summer_/fall_/winter_ name keeps working when a seasonal variant is missing, matching the original updateSeasonalTileSheets catch/revert); a sheet that cannot be loaded at all is skipped tile-by-tile (drawn like a disposed texture, no exception inside DrawWorld). Current-location textures are kept; non-current sheets are released by StardewMAPI.Nx.ModContent.ContentCacheTuning and reloaded from the content cache (or repacked from disk on a cache miss) on the next visit. Requires the xTile 1.0.0.0 shape shipped with Stardew Valley 1.6.15 (Texture2D/ContentManager field m_contentManager, TileSheet.ImageSource, Generic Dictionary<TileSheet,Texture2D> m_tileSheetTextures); other shapes are reported Unsupported. The xTile pass lives in the xTile target slot (--pass xtile-draw-cache can also patch a single xTile.dll).",
         GamePatchCatalog.XtileAssemblyName);
 
     public GamePatchResult Execute(GamePatchExecution execution)
@@ -103,20 +100,21 @@ internal sealed class XtileDrawCachePass : IGamePatchPass
         }
 
         List<Instruction> original = drawTile.Body.Instructions.ToList();
+        List<Instruction> originalLoad = loadTileSheet.Body.Instructions.ToList();
+        List<Instruction> originalDispose = disposeTileSheet.Body.Instructions.ToList();
         MethodReference? getTileSheet = FindCall(original, "get_TileSheet");
         MethodReference? getTileIndex = FindCall(original, "get_TileIndex");
         MethodReference? getTileImageBounds = FindCall(original, "GetTileImageBounds");
         MethodReference? tryGetValue = FindCall(original, "TryGetValue");
-        MethodReference? getItem = FindCall(original, "get_Item");
         MethodReference? getIsDisposed = FindCall(original, "get_IsDisposed");
         FieldReference? dictionary = original
             .Select(static instruction => instruction.Operand)
             .OfType<FieldReference>()
             .FirstOrDefault(static field => field.Name == "m_tileSheetTextures" && field.FieldType.IsGenericInstance);
 
-        if (getTileSheet is null || getTileIndex is null || getTileImageBounds is null || tryGetValue is null || getItem is null || getIsDisposed is null || dictionary is null)
+        if (getTileSheet is null || getTileIndex is null || getTileImageBounds is null || tryGetValue is null || getIsDisposed is null || dictionary is null)
         {
-            return execution.Unsupported("XnaDisplayDevice.DrawTile does not have the expected xTile 1.0.0.0 shape (tile getters, GetTileImageBounds, m_tileSheetTextures.TryGetValue/get_Item, GraphicsResource.IsDisposed); refusing to patch.");
+            return execution.Unsupported("XnaDisplayDevice.DrawTile does not have the expected xTile 1.0.0.0 shape (tile getters, GetTileImageBounds, m_tileSheetTextures.TryGetValue, GraphicsResource.IsDisposed); refusing to patch.");
         }
 
         int isDisposedIndex = original.FindIndex(instruction => ReferenceEquals(instruction.Operand, getIsDisposed));
@@ -175,10 +173,34 @@ internal sealed class XtileDrawCachePass : IGamePatchPass
             }
         }
 
+        // Refs the lazy loader needs from the original code.
+        FieldDefinition? contentManagerField = device.Fields.FirstOrDefault(field => field.Name == ContentManagerFieldName && field.FieldType.FullName == ContentManagerTypeName);
+        MethodReference? loadTexture = originalLoad
+            .Select(static instruction => instruction.Operand)
+            .OfType<MethodReference>()
+            .FirstOrDefault(static method => method.Name == "Load" && method is GenericInstanceMethod generic && generic.GenericArguments.Count == 1 && generic.GenericArguments[0].FullName == TextureTypeName);
+        MethodReference? removeFromDictionary = originalLoad.Select(static instruction => instruction.Operand).OfType<MethodReference>().FirstOrDefault(static method => method.Name == "Remove")
+            ?? originalDispose.Select(static instruction => instruction.Operand).OfType<MethodReference>().FirstOrDefault(static method => method.Name == "Remove");
+        MethodReference? setDictionaryItem = originalLoad.Select(static instruction => instruction.Operand).OfType<MethodReference>().FirstOrDefault(static method => method.Name == "set_Item");
+        TypeReference tileSheetType = getTileSheet.ReturnType;
+        TypeDefinition? tileSheetDefinition = tileSheetType.Resolve();
+        MethodReference? getImageSource = tileSheetDefinition?.Methods.FirstOrDefault(static method => method.Name == "get_ImageSource" && method.Parameters.Count == 0);
+        MethodReference? setImageSource = tileSheetDefinition?.Methods.FirstOrDefault(static method => method.Name == "set_ImageSource" && method.Parameters.Count == 1);
+        TypeDefinition? mapType = module.GetType(MapTypeName);
+        MethodReference? getTileSheets = mapType?.Methods.FirstOrDefault(static method => method.Name == "get_TileSheets" && method.Parameters.Count == 0 && method.HasBody);
+        TypeReference textureType = textureVariable.VariableType;
+
+        if (contentManagerField is null || loadTexture is null || removeFromDictionary is null || setDictionaryItem is null
+            || getImageSource is null || setImageSource is null || getTileSheets is null || getTileSheets.ReturnType is not GenericInstanceType)
+        {
+            return execution.Unsupported(
+                "XnaDisplayDevice does not have the expected lazy-loading shape (m_contentManager ContentManager field, LoadTileSheet calling ContentManager.Load<Texture2D>/Dictionary set_Item/Remove, TileSheet.ImageSource, Map.TileSheets); refusing to patch.");
+        }
+
+        TypeReference exceptionType = FindOrAddType(module, "System", "Exception");
+
         // New private fields must be attached to the type before the emitted IL is formatted/verified
         // (IlFormatting resolves FieldDefinition.DeclaringType).
-        TypeReference tileSheetType = getTileSheet.ReturnType;
-        TypeReference textureType = textureVariable.VariableType;
         var lastTileSheetField = new FieldDefinition(LastTileSheetFieldName, FieldAttributes.Private, tileSheetType);
         var lastTextureField = new FieldDefinition(LastTextureFieldName, FieldAttributes.Private, textureType);
         device.Fields.Add(lastTileSheetField);
@@ -189,7 +211,15 @@ internal sealed class XtileDrawCachePass : IGamePatchPass
         drawTile.Body.Variables.Add(tileSheetVariable);
         drawTile.Body.Variables.Add(tileIndexVariable);
 
-        execution.CommitEdit(drawTile, "read TileSheet/TileIndex once and cache the last TileSheet->Texture2D lookup (cleared by LoadTileSheet/DisposeTileSheet)", editor =>
+        // New helper methods (attached to the device type before the rewritten DrawTile references them).
+        var refs = new LoaderReferences(module, dictionary, contentManagerField, loadTexture, removeFromDictionary, setDictionaryItem, (GenericInstanceMethod)loadTexture, textureType, tileSheetType, getImageSource, setImageSource, getTileSheets, (GenericInstanceType)getTileSheets.ReturnType, exceptionType);
+        MethodDefinition tryLoadTexture = AddTryLoadTexture(module, device, refs);
+        MethodDefinition getSeasonalAlternative = AddGetSeasonalAlternative(module, device);
+        MethodDefinition loadTileSheetTexture = AddLoadTileSheetTexture(module, device, refs, tryLoadTexture, getSeasonalAlternative);
+        MethodDefinition preloadTileSheets = AddPreloadTileSheets(module, device, refs, loadTileSheetTexture);
+        MethodDefinition getLoadedTileSheets = AddGetLoadedTileSheets(module, device, refs);
+
+        execution.CommitEdit(drawTile, "read TileSheet/TileIndex once and cache the last TileSheet->Texture2D lookup; on a dictionary miss load the texture lazily via LoadTileSheetTexture(sheet) (cleared by LoadTileSheet/DisposeTileSheet)", editor =>
         {
             IList<Instruction> live = editor.Instructions;
             live.Clear();
@@ -239,7 +269,7 @@ internal sealed class XtileDrawCachePass : IGamePatchPass
             Emit(OpCodes.Stloc, textureVariable);
             Emit(OpCodes.Br, afterLookup);
 
-            // lookup: if (!m_tileSheetTextures.TryGetValue(sheet, out tex)) { LoadTileSheet(sheet); tex = m_tileSheetTextures[sheet]; }
+            // lookup: if (!m_tileSheetTextures.TryGetValue(sheet, out tex)) { tex = LoadTileSheetTexture(sheet); }
             live.Add(lookup);
             Emit(OpCodes.Ldfld, dictionary);
             Emit(OpCodes.Ldloc, tileSheetVariable);
@@ -248,11 +278,7 @@ internal sealed class XtileDrawCachePass : IGamePatchPass
             Emit(OpCodes.Brtrue, cacheStore);
             Emit(OpCodes.Ldarg_0);
             Emit(OpCodes.Ldloc, tileSheetVariable);
-            Emit(OpCodes.Call, loadTileSheet);
-            Emit(OpCodes.Ldarg_0);
-            Emit(OpCodes.Ldfld, dictionary);
-            Emit(OpCodes.Ldloc, tileSheetVariable);
-            Emit(OpCodes.Callvirt, getItem);
+            Emit(OpCodes.Call, loadTileSheetTexture);
             Emit(OpCodes.Stloc, textureVariable);
 
             // cacheStore: _lastTileSheet = sheet; _lastTexture = tex;
@@ -263,11 +289,14 @@ internal sealed class XtileDrawCachePass : IGamePatchPass
             Emit(OpCodes.Ldloc, textureVariable);
             Emit(OpCodes.Stfld, lastTextureField);
 
-            // afterLookup: if (!tex.IsDisposed) { bounds = sheet.GetTileImageBounds(tileIndex); ...original stores + DrawImpl... }
+            // afterLookup: if (tex != null && !tex.IsDisposed) { bounds = sheet.GetTileImageBounds(tileIndex); ...original stores + DrawImpl... }
             live.Add(afterLookup);
+            Instruction boundsStart = Instruction.Create(OpCodes.Ldloc, tileSheetVariable);
+            Emit(OpCodes.Brfalse, exit);
+            Emit(OpCodes.Ldloc, textureVariable);
             Emit(OpCodes.Callvirt, getIsDisposed);
             Emit(OpCodes.Brtrue, exit);
-            Emit(OpCodes.Ldloc, tileSheetVariable);
+            live.Add(boundsStart);
             Emit(OpCodes.Ldloc, tileIndexVariable);
             Emit(OpCodes.Callvirt, getTileImageBounds);
             Emit(OpCodes.Stloc, boundsVariable);
@@ -284,14 +313,33 @@ internal sealed class XtileDrawCachePass : IGamePatchPass
             }
         });
 
-        string clearEdit = $"clear the {LastTextureFieldName} cache ({LastTileSheetFieldName} = null) on entry";
-        execution.CommitEdit(loadTileSheet, clearEdit, editor => InsertCacheClear(loadTileSheet, lastTileSheetField));
-        execution.CommitEdit(disposeTileSheet, clearEdit, editor => InsertCacheClear(disposeTileSheet, lastTileSheetField));
+        // Lazy LoadTileSheet: drop any existing binding and clear the one-entry cache; the texture is
+        // loaded by DrawTile on demand (LoadTileSheetTexture).
+        execution.CommitEdit(loadTileSheet, "make LoadTileSheet lazy: drop the sheet's existing texture binding (m_tileSheetTextures.Remove) and clear the _lastTileSheet cache instead of calling ContentManager.Load<Texture2D>", editor =>
+        {
+            editor.ReplaceBody(
+                Instruction.Create(OpCodes.Ldarg_0),
+                Instruction.Create(OpCodes.Ldfld, dictionary),
+                Instruction.Create(OpCodes.Ldarg_1),
+                Instruction.Create(OpCodes.Callvirt, removeFromDictionary),
+                Instruction.Create(OpCodes.Pop),
+                Instruction.Create(OpCodes.Ldarg_0),
+                Instruction.Create(OpCodes.Ldnull),
+                Instruction.Create(OpCodes.Stfld, lastTileSheetField),
+                Instruction.Create(OpCodes.Ret));
+            loadTileSheet.Body.MaxStackSize = 4;
+        });
+
+        execution.CommitEdit(disposeTileSheet, $"clear the {LastTextureFieldName} cache ({LastTileSheetFieldName} = null) on entry", editor => InsertCacheClear(disposeTileSheet, lastTileSheetField));
 
         execution.AddDetail(
-            $"DrawTile: TileSheet/TileIndex are read once per call; repeated draws of the same TileSheet take a reference-equality fast path (sheet == {LastTileSheetFieldName}) and reuse {LastTextureFieldName} instead of Dictionary<TileSheet,Texture2D>.TryGetValue; a cache miss still calls LoadTileSheet(sheet) and looks the texture up if absent. LoadTileSheet and DisposeTileSheet set {LastTileSheetFieldName} = null first so a reloaded/removed sheet texture is never served stale.");
+            $"DrawTile: TileSheet/TileIndex are read once per call; repeated draws of the same TileSheet take a reference-equality fast path (sheet == {LastTileSheetFieldName}) and reuse {LastTextureFieldName} instead of Dictionary<TileSheet,Texture2D>.TryGetValue; a dictionary miss loads the texture lazily via '{LoadTileSheetTextureMethodName}(sheet)' and caches it in m_tileSheetTextures. LoadTileSheet(TileSheet) no longer calls ContentManager.Load<Texture2D>; it drops any existing binding for the sheet and clears {LastTileSheetFieldName}, so the next draw reloads it. DisposeTileSheet drops the binding and clears {LastTileSheetFieldName}.");
+        execution.AddDetail(
+            $"'{LoadTileSheetTextureMethodName}(TileSheet)': calls '{TryLoadTextureMethodName}(string)' (ContentManager.Load<Texture2D> in a try/catch returning null on failure); on failure retries '{GetSeasonalAlternativeMethodName}(string, int)' for seasons spring_/summer_/fall_/winter_, keeps the ImageSource that loaded in tileSheet.ImageSource, stores the texture in m_tileSheetTextures and returns it; when every candidate fails returns null without storing and DrawTile skips the tile (tex != null check).");
+        execution.AddDetail(
+            $"'{PreloadTileSheetsMethodName}(Map)': loads every tilesheet of the map that is not bound yet; '{GetLoadedTileSheetsMethodName}()': returns the TileSheets currently bound by this device (TileSheet[] snapshot).");
         return execution.Applied(
-            $"Rewrote '{DeviceTypeName}.DrawTile' to read TileSheet/TileIndex once per tile and cache the last TileSheet->Texture2D lookup (fields {LastTileSheetFieldName}/{LastTextureFieldName}); LoadTileSheet/DisposeTileSheet clear the cache.");
+            $"Rewrote '{DeviceTypeName}.DrawTile' to read TileSheet/TileIndex once per tile, cache the last TileSheet->Texture2D lookup (fields {LastTileSheetFieldName}/{LastTextureFieldName}) and load textures lazily on a miss; made LoadTileSheet lazy; added public helpers {PreloadTileSheetsMethodName}(Map) and {GetLoadedTileSheetsMethodName}().");
     }
 
     private static MethodDefinition? FindSingleMethod(TypeDefinition type, string name, Func<Mono.Collections.Generic.Collection<ParameterDefinition>, bool> predicate) =>
@@ -302,6 +350,19 @@ internal sealed class XtileDrawCachePass : IGamePatchPass
             .Select(static instruction => instruction.Operand)
             .OfType<MethodReference>()
             .FirstOrDefault(method => method.Name == name);
+
+    /// <summary>Finds a type reference in the module or adds one to the core library scope.</summary>
+    private static TypeReference FindOrAddType(ModuleDefinition module, string ns, string name)
+    {
+        string fullName = ns + "." + name;
+        TypeReference? existing = module.GetTypeReferences().FirstOrDefault(reference => reference.FullName == fullName);
+        if (existing is not null)
+        {
+            return existing;
+        }
+
+        return new TypeReference(ns, name, module, module.TypeSystem.CoreLibrary);
+    }
 
     /// <summary>Inserts <c>this._lastTileSheet = null;</c> at the start of the method, retargeting branch/EH boundaries that pointed at the old first instruction.</summary>
     private static void InsertCacheClear(MethodDefinition method, FieldDefinition lastTileSheetField)
@@ -370,5 +431,477 @@ internal sealed class XtileDrawCachePass : IGamePatchPass
         {
             method.Body.MaxStackSize = 8;
         }
+    }
+
+    /// <summary>Method references and types shared by the emitted lazy-loading helpers.</summary>
+    private sealed class LoaderReferences
+    {
+        public LoaderReferences(ModuleDefinition module, FieldReference dictionary, FieldReference contentManager, MethodReference loadTexture, MethodReference dictionaryRemove, MethodReference dictionarySetItem, GenericInstanceMethod loadTextureGeneric, TypeReference textureType, TypeReference tileSheetType, MethodReference getImageSource, MethodReference setImageSource, MethodReference getTileSheets, GenericInstanceType tileSheetsCollectionType, TypeReference exceptionType)
+        {
+            Module = module;
+            Dictionary = dictionary;
+            DictionaryType = dictionary.FieldType;
+            ContentManager = contentManager;
+            LoadTexture = loadTexture;
+            DictionaryRemove = dictionaryRemove;
+            DictionarySetItem = dictionarySetItem;
+            LoadTextureGeneric = loadTextureGeneric;
+            TextureType = textureType;
+            TileSheetType = tileSheetType;
+            GetImageSource = getImageSource;
+            SetImageSource = setImageSource;
+            GetTileSheets = getTileSheets;
+            TileSheetsCollectionType = tileSheetsCollectionType;
+            ExceptionType = exceptionType;
+
+            TypeReference intType = module.TypeSystem.Int32;
+            TypeReference stringType = module.TypeSystem.String;
+            TypeReference boolType = module.TypeSystem.Boolean;
+            TypeReference objectType = module.TypeSystem.Object;
+            TypeReference arrayType = new TypeReference("System", "Array", module, module.TypeSystem.CoreLibrary);
+
+            // Non-generic System.Collections interfaces (System.Runtime): used for generic collections so no
+            // MemberRef signature mentions a generic parameter (Cecil writes constructed signatures with the
+            // substituted types, which CoreCLR does not match against the generic method definition).
+            IListType = new TypeReference("System.Collections", "IList", module, module.TypeSystem.CoreLibrary);
+            ICollectionType = new TypeReference("System.Collections", "ICollection", module, module.TypeSystem.CoreLibrary);
+            IDictionaryType = new TypeReference("System.Collections", "IDictionary", module, module.TypeSystem.CoreLibrary);
+            ObjectType = objectType;
+
+            DictionaryCount = new MethodReference("get_Count", intType, DictionaryType) { HasThis = true };
+            IListCount = new MethodReference("get_Count", intType, ICollectionType) { HasThis = true };
+            IListGetItem = new MethodReference("get_Item", objectType, IListType) { HasThis = true };
+            IListGetItem.Parameters.Add(new ParameterDefinition(intType));
+            IDictionaryKeys = new MethodReference("get_Keys", ICollectionType, IDictionaryType) { HasThis = true };
+            ICollectionCopyTo = new MethodReference("CopyTo", module.TypeSystem.Void, ICollectionType) { HasThis = true };
+            ICollectionCopyTo.Parameters.Add(new ParameterDefinition(arrayType));
+            ICollectionCopyTo.Parameters.Add(new ParameterDefinition(intType));
+            ArrayType = arrayType;
+        }
+
+        public ModuleDefinition Module { get; }
+
+        public FieldReference Dictionary { get; }
+
+        public TypeReference DictionaryType { get; }
+
+        public FieldReference ContentManager { get; }
+
+        public MethodReference LoadTexture { get; }
+
+        public GenericInstanceMethod LoadTextureGeneric { get; }
+
+        public MethodReference DictionaryRemove { get; }
+
+        public MethodReference DictionarySetItem { get; }
+
+        public MethodReference DictionaryCount { get; }
+
+        public TypeReference ObjectType { get; }
+
+        public TypeReference IListType { get; }
+
+        public TypeReference ICollectionType { get; }
+
+        public TypeReference IDictionaryType { get; }
+
+        public MethodReference IListCount { get; }
+
+        public MethodReference IListGetItem { get; }
+
+        public MethodReference IDictionaryKeys { get; }
+
+        public MethodReference ICollectionCopyTo { get; }
+
+        public TypeReference ArrayType { get; }
+
+        public TypeReference TextureType { get; }
+
+        public TypeReference TileSheetType { get; }
+
+        public MethodReference GetImageSource { get; }
+
+        public MethodReference SetImageSource { get; }
+
+        public MethodReference GetTileSheets { get; }
+
+        public GenericInstanceType TileSheetsCollectionType { get; }
+
+        public TypeReference ExceptionType { get; }
+    }
+
+    /// <summary>
+    /// <c>private Texture2D TryLoadTexture(string source)</c>:
+    /// <code>
+    /// try { return m_contentManager.Load&lt;Texture2D&gt;(source); } catch (Exception) { return null; }
+    /// </code>
+    /// </summary>
+    private static MethodDefinition AddTryLoadTexture(ModuleDefinition module, TypeDefinition device, LoaderReferences refs)
+    {
+        var method = new MethodDefinition(TryLoadTextureMethodName, MethodAttributes.Private | MethodAttributes.HideBySig, refs.TextureType);
+        method.Parameters.Add(new ParameterDefinition("source", ParameterAttributes.None, module.TypeSystem.String));
+        method.Body = new MethodBody(method) { InitLocals = true, MaxStackSize = 4 };
+        var result = new VariableDefinition(refs.TextureType);
+        method.Body.Variables.Add(result);
+
+        Instruction loadResult = Instruction.Create(OpCodes.Ldloc, result);
+        Instruction leaveTry = Instruction.Create(OpCodes.Leave_S, loadResult);
+        Instruction leaveCatch = Instruction.Create(OpCodes.Leave_S, loadResult);
+        Instruction tryStart = Instruction.Create(OpCodes.Ldarg_0);
+        Instruction handlerStart = Instruction.Create(OpCodes.Pop);
+
+        method.Body.Instructions.Add(tryStart);
+        method.Body.Instructions.Add(Instruction.Create(OpCodes.Ldfld, refs.ContentManager));
+        method.Body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_1));
+        method.Body.Instructions.Add(Instruction.Create(OpCodes.Callvirt, refs.LoadTexture));
+        method.Body.Instructions.Add(Instruction.Create(OpCodes.Stloc, result));
+        method.Body.Instructions.Add(leaveTry);
+
+        method.Body.Instructions.Add(handlerStart);
+        method.Body.Instructions.Add(Instruction.Create(OpCodes.Ldnull));
+        method.Body.Instructions.Add(Instruction.Create(OpCodes.Stloc, result));
+        method.Body.Instructions.Add(leaveCatch);
+
+        // loadResult: return result;
+        method.Body.Instructions.Add(loadResult);
+        method.Body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+
+        // The leave instructions are part of their protected blocks: TryStart/TryEnd and
+        // HandlerStart/HandlerEnd delimit the regions, so TryEnd is the handler start and HandlerEnd the
+        // loadResult label.
+        method.Body.ExceptionHandlers.Add(new ExceptionHandler(ExceptionHandlerType.Catch)
+        {
+            CatchType = refs.ExceptionType,
+            TryStart = tryStart,
+            TryEnd = handlerStart,
+            HandlerStart = handlerStart,
+            HandlerEnd = loadResult,
+        });
+        device.Methods.Add(method);
+        return method;
+    }
+
+    /// <summary>
+    /// <c>private static string GetSeasonalAlternative(string source, int season)</c>: replaces the first
+    /// 7 characters of the file name of <paramref name="source"/> with the requested season prefix; returns
+    /// null when the source is null or its file name is shorter than 7 characters.
+    /// </summary>
+    private static MethodDefinition AddGetSeasonalAlternative(ModuleDefinition module, TypeDefinition device)
+    {
+        var method = new MethodDefinition(GetSeasonalAlternativeMethodName, MethodAttributes.Private | MethodAttributes.Static | MethodAttributes.HideBySig, module.TypeSystem.String);
+        method.Parameters.Add(new ParameterDefinition("source", ParameterAttributes.None, module.TypeSystem.String));
+        method.Parameters.Add(new ParameterDefinition("season", ParameterAttributes.None, module.TypeSystem.Int32));
+        method.Body = new MethodBody(method) { InitLocals = true, MaxStackSize = 8 };
+        var nameStart = new VariableDefinition(module.TypeSystem.Int32);
+        var prefix = new VariableDefinition(module.TypeSystem.String);
+        var head = new VariableDefinition(module.TypeSystem.String);
+        var tail = new VariableDefinition(module.TypeSystem.String);
+        method.Body.Variables.Add(nameStart);
+        method.Body.Variables.Add(prefix);
+        method.Body.Variables.Add(head);
+        method.Body.Variables.Add(tail);
+
+        Instruction notNull = Instruction.Create(OpCodes.Nop);
+        Instruction inRange = Instruction.Create(OpCodes.Nop);
+        Instruction season1 = Instruction.Create(OpCodes.Nop);
+        Instruction season2 = Instruction.Create(OpCodes.Nop);
+        Instruction season3 = Instruction.Create(OpCodes.Nop);
+        Instruction build = Instruction.Create(OpCodes.Nop);
+        ILProcessor il = method.Body.GetILProcessor();
+
+        // if (source == null) return null;
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Brtrue, notNull);
+        il.Emit(OpCodes.Ldnull);
+        il.Emit(OpCodes.Ret);
+
+        // nameStart = source.LastIndexOfAny(new[] { '/', '\\' }) + 1;
+        il.Append(notNull);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldc_I4_2);
+        il.Emit(OpCodes.Newarr, module.TypeSystem.Char);
+        il.Emit(OpCodes.Dup);
+        il.Emit(OpCodes.Ldc_I4_0);
+        il.Emit(OpCodes.Ldc_I4_S, (sbyte)'/');
+        il.Emit(OpCodes.Stelem_I2);
+        il.Emit(OpCodes.Dup);
+        il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Ldc_I4_S, (sbyte)'\\');
+        il.Emit(OpCodes.Stelem_I2);
+        il.Emit(OpCodes.Callvirt, new MethodReference("LastIndexOfAny", module.TypeSystem.Int32, module.TypeSystem.String) { HasThis = true, Parameters = { new ParameterDefinition(new ArrayType(module.TypeSystem.Char)) } });
+        il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Add);
+        il.Emit(OpCodes.Stloc, nameStart);
+
+        // if (nameStart + 7 > source.Length) return null;
+        il.Emit(OpCodes.Ldloc, nameStart);
+        il.Emit(OpCodes.Ldc_I4_7);
+        il.Emit(OpCodes.Add);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Callvirt, new MethodReference("get_Length", module.TypeSystem.Int32, module.TypeSystem.String) { HasThis = true });
+        il.Emit(OpCodes.Ble, inRange);
+        il.Emit(OpCodes.Ldnull);
+        il.Emit(OpCodes.Ret);
+
+        // prefix = season == 0 ? "spring_" : season == 1 ? "summer_" : season == 2 ? "fall_" : "winter_";
+        il.Append(inRange);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Brtrue, season1);
+        il.Emit(OpCodes.Ldstr, SeasonPrefixes[0]);
+        il.Emit(OpCodes.Stloc, prefix);
+        il.Emit(OpCodes.Br, build);
+
+        il.Append(season1);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Bne_Un, season2);
+        il.Emit(OpCodes.Ldstr, SeasonPrefixes[1]);
+        il.Emit(OpCodes.Stloc, prefix);
+        il.Emit(OpCodes.Br, build);
+
+        il.Append(season2);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Ldc_I4_2);
+        il.Emit(OpCodes.Bne_Un, season3);
+        il.Emit(OpCodes.Ldstr, SeasonPrefixes[2]);
+        il.Emit(OpCodes.Stloc, prefix);
+        il.Emit(OpCodes.Br, build);
+
+        il.Append(season3);
+        il.Emit(OpCodes.Ldstr, SeasonPrefixes[3]);
+        il.Emit(OpCodes.Stloc, prefix);
+
+        // head = source.Substring(0, nameStart); tail = source.Substring(nameStart + 7);
+        il.Append(build);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldc_I4_0);
+        il.Emit(OpCodes.Ldloc, nameStart);
+        il.Emit(OpCodes.Callvirt, new MethodReference("Substring", module.TypeSystem.String, module.TypeSystem.String) { HasThis = true, Parameters = { new ParameterDefinition(module.TypeSystem.Int32), new ParameterDefinition(module.TypeSystem.Int32) } });
+        il.Emit(OpCodes.Stloc, head);
+
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldloc, nameStart);
+        il.Emit(OpCodes.Ldc_I4_7);
+        il.Emit(OpCodes.Add);
+        il.Emit(OpCodes.Callvirt, new MethodReference("Substring", module.TypeSystem.String, module.TypeSystem.String) { HasThis = true, Parameters = { new ParameterDefinition(module.TypeSystem.Int32) } });
+        il.Emit(OpCodes.Stloc, tail);
+
+        // return string.Concat(string.Concat(head, prefix), tail);
+        il.Emit(OpCodes.Ldloc, head);
+        il.Emit(OpCodes.Ldloc, prefix);
+        il.Emit(OpCodes.Call, ConcatReference(module));
+        il.Emit(OpCodes.Ldloc, tail);
+        il.Emit(OpCodes.Call, ConcatReference(module));
+        il.Emit(OpCodes.Ret);
+
+        device.Methods.Add(method);
+        return method;
+    }
+
+    private static MethodReference ConcatReference(ModuleDefinition module)
+    {
+        var concat = new MethodReference("Concat", module.TypeSystem.String, module.TypeSystem.String) { HasThis = false };
+        concat.Parameters.Add(new ParameterDefinition(module.TypeSystem.String));
+        concat.Parameters.Add(new ParameterDefinition(module.TypeSystem.String));
+        return concat;
+    }
+
+    /// <summary>
+    /// <c>private Texture2D LoadTileSheetTexture(TileSheet tileSheet)</c>:
+    /// <code>
+    /// string source = tileSheet.ImageSource;
+    /// string loaded = source;
+    /// Texture2D tex = TryLoadTexture(source);
+    /// if (tex == null) {
+    ///     loaded = GetSeasonalAlternative(source, 0); tex = TryLoadTexture(loaded);
+    ///     if (tex == null) { loaded = GetSeasonalAlternative(source, 1); tex = TryLoadTexture(loaded); }
+    ///     if (tex == null) { loaded = GetSeasonalAlternative(source, 2); tex = TryLoadTexture(loaded); }
+    ///     if (tex == null) { loaded = GetSeasonalAlternative(source, 3); tex = TryLoadTexture(loaded); }
+    ///     if (tex == null) return null;
+    ///     tileSheet.ImageSource = loaded;
+    /// }
+    /// m_tileSheetTextures[tileSheet] = tex;
+    /// return tex;
+    /// </code>
+    /// </summary>
+    private static MethodDefinition AddLoadTileSheetTexture(ModuleDefinition module, TypeDefinition device, LoaderReferences refs, MethodDefinition tryLoadTexture, MethodDefinition getSeasonalAlternative)
+    {
+        var method = new MethodDefinition(LoadTileSheetTextureMethodName, MethodAttributes.Private | MethodAttributes.HideBySig, refs.TextureType);
+        method.Parameters.Add(new ParameterDefinition("tileSheet", ParameterAttributes.None, refs.TileSheetType));
+        method.Body = new MethodBody(method) { InitLocals = true, MaxStackSize = 8 };
+        var source = new VariableDefinition(module.TypeSystem.String);
+        var loaded = new VariableDefinition(module.TypeSystem.String);
+        var tex = new VariableDefinition(refs.TextureType);
+        method.Body.Variables.Add(source);
+        method.Body.Variables.Add(loaded);
+        method.Body.Variables.Add(tex);
+
+        ILProcessor il = method.Body.GetILProcessor();
+        Instruction store = Instruction.Create(OpCodes.Ldarg_0);
+
+        // string source = tileSheet.ImageSource; string loaded = source;
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Callvirt, refs.GetImageSource);
+        il.Emit(OpCodes.Stloc, source);
+        il.Emit(OpCodes.Ldloc, source);
+        il.Emit(OpCodes.Stloc, loaded);
+
+        // Texture2D tex = TryLoadTexture(source);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldloc, source);
+        il.Emit(OpCodes.Call, tryLoadTexture);
+        il.Emit(OpCodes.Stloc, tex);
+        il.Emit(OpCodes.Ldloc, tex);
+        il.Emit(OpCodes.Brtrue, store);
+
+        Instruction[] successLabels = [Instruction.Create(OpCodes.Ldarg_1), Instruction.Create(OpCodes.Ldarg_1), Instruction.Create(OpCodes.Ldarg_1), Instruction.Create(OpCodes.Ldarg_1)];
+        for (int season = 0; season < SeasonPrefixes.Length; season++)
+        {
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldloc, source);
+            il.Emit(OpCodes.Ldc_I4, season);
+            il.Emit(OpCodes.Call, getSeasonalAlternative);
+            il.Emit(OpCodes.Dup);
+            il.Emit(OpCodes.Stloc, loaded);
+            il.Emit(OpCodes.Call, tryLoadTexture);
+            il.Emit(OpCodes.Stloc, tex);
+            il.Emit(OpCodes.Ldloc, tex);
+            il.Emit(OpCodes.Brtrue, successLabels[season]);
+        }
+
+        // every candidate failed: return null (DrawTile skips the tile, the sheet stays unbound and is retried after invalidation).
+        il.Emit(OpCodes.Ldnull);
+        il.Emit(OpCodes.Ret);
+
+        for (int season = 0; season < SeasonPrefixes.Length; season++)
+        {
+            il.Append(successLabels[season]);
+            il.Emit(OpCodes.Ldloc, loaded);
+            il.Emit(OpCodes.Callvirt, refs.SetImageSource);
+            if (season == SeasonPrefixes.Length - 1)
+            {
+                // only the last success path falls through to the shared store block
+            }
+            else
+            {
+                il.Emit(OpCodes.Br, store);
+            }
+        }
+
+        // m_tileSheetTextures[tileSheet] = tex; return tex;
+        il.Append(store);
+        il.Emit(OpCodes.Ldfld, refs.Dictionary);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Ldloc, tex);
+        il.Emit(OpCodes.Callvirt, refs.DictionarySetItem);
+        il.Emit(OpCodes.Ldloc, tex);
+        il.Emit(OpCodes.Ret);
+
+        device.Methods.Add(method);
+        return method;
+    }
+
+    /// <summary>
+    /// <c>public void PreloadTileSheets(Map map)</c>: loads every tilesheet of <paramref name="map"/> that is
+    /// not bound yet via <c>LoadTileSheetTexture</c>.
+    /// </summary>
+    private static MethodDefinition AddPreloadTileSheets(ModuleDefinition module, TypeDefinition device, LoaderReferences refs, MethodDefinition loadTileSheetTexture)
+    {
+        var method = new MethodDefinition(PreloadTileSheetsMethodName, MethodAttributes.Public | MethodAttributes.HideBySig, module.TypeSystem.Void);
+        TypeReference mapType = module.GetType(MapTypeName)!;
+        method.Parameters.Add(new ParameterDefinition("map", ParameterAttributes.None, mapType));
+        method.Body = new MethodBody(method) { InitLocals = true, MaxStackSize = 4 };
+        var sheets = new VariableDefinition(refs.IListType);
+        var index = new VariableDefinition(module.TypeSystem.Int32);
+        var sheet = new VariableDefinition(refs.TileSheetType);
+        method.Body.Variables.Add(sheets);
+        method.Body.Variables.Add(index);
+        method.Body.Variables.Add(sheet);
+
+        Instruction check = Instruction.Create(OpCodes.Ldloc, index);
+        Instruction next = Instruction.Create(OpCodes.Ldloc, index);
+        Instruction ok = Instruction.Create(OpCodes.Nop);
+        Instruction body = Instruction.Create(OpCodes.Ldloc, sheets);
+        ILProcessor il = method.Body.GetILProcessor();
+
+        // if (map == null) return;
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Brtrue, ok);
+        il.Emit(OpCodes.Ret);
+
+        // IList sheets = (IList)map.TileSheets; for (int i = 0; i < sheets.Count; i++) { TileSheet sheet = (TileSheet)sheets[i]; LoadTileSheetTexture(sheet); }
+        // (LoadTileSheetTexture replaces an existing binding with the same cached texture, so no ContainsKey test is needed.)
+        il.Append(ok);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Callvirt, refs.GetTileSheets);
+        il.Emit(OpCodes.Castclass, refs.IListType);
+        il.Emit(OpCodes.Stloc, sheets);
+        il.Emit(OpCodes.Ldc_I4_0);
+        il.Emit(OpCodes.Stloc, index);
+        il.Emit(OpCodes.Br, check);
+
+        il.Append(body);
+        il.Emit(OpCodes.Ldloc, index);
+        il.Emit(OpCodes.Callvirt, refs.IListGetItem);
+        il.Emit(OpCodes.Castclass, refs.TileSheetType);
+        il.Emit(OpCodes.Stloc, sheet);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldloc, sheet);
+        il.Emit(OpCodes.Call, loadTileSheetTexture);
+        il.Emit(OpCodes.Pop);
+
+        il.Append(next);
+        il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Add);
+        il.Emit(OpCodes.Stloc, index);
+
+        il.Append(check);
+        il.Emit(OpCodes.Ldloc, sheets);
+        il.Emit(OpCodes.Callvirt, refs.IListCount);
+        il.Emit(OpCodes.Blt, body);
+        il.Emit(OpCodes.Ret);
+
+        device.Methods.Add(method);
+        return method;
+    }
+
+    /// <summary>
+    /// <c>public TileSheet[] GetLoadedTileSheets()</c>:
+    /// <code>
+    /// var keys = new TileSheet[m_tileSheetTextures.Count];
+    /// m_tileSheetTextures.Keys.CopyTo(keys, 0);
+    /// return keys;
+    /// </code>
+    /// </summary>
+    private static MethodDefinition AddGetLoadedTileSheets(ModuleDefinition module, TypeDefinition device, LoaderReferences refs)
+    {
+        var arrayType = new ArrayType(refs.TileSheetType);
+        var method = new MethodDefinition(GetLoadedTileSheetsMethodName, MethodAttributes.Public | MethodAttributes.HideBySig, arrayType);
+        method.Body = new MethodBody(method) { InitLocals = true, MaxStackSize = 8 };
+        var keys = new VariableDefinition(arrayType);
+        method.Body.Variables.Add(keys);
+
+        ILProcessor il = method.Body.GetILProcessor();
+
+        // TileSheet[] keys = new TileSheet[m_tileSheetTextures.Count];
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldfld, refs.Dictionary);
+        il.Emit(OpCodes.Callvirt, refs.DictionaryCount);
+        il.Emit(OpCodes.Newarr, refs.TileSheetType);
+        il.Emit(OpCodes.Stloc, keys);
+
+        // ((IDictionary)m_tileSheetTextures).Keys.CopyTo(keys, 0);  (non-generic interfaces: key snapshot without KeyCollection<TKey,TValue>)
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldfld, refs.Dictionary);
+        il.Emit(OpCodes.Castclass, refs.IDictionaryType);
+        il.Emit(OpCodes.Callvirt, refs.IDictionaryKeys);
+        il.Emit(OpCodes.Ldloc, keys);
+        il.Emit(OpCodes.Ldc_I4_0);
+        il.Emit(OpCodes.Callvirt, refs.ICollectionCopyTo);
+        il.Emit(OpCodes.Ldloc, keys);
+        il.Emit(OpCodes.Ret);
+
+        device.Methods.Add(method);
+        return method;
     }
 }

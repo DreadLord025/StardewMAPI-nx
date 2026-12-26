@@ -1051,6 +1051,30 @@ int stmapi_thread_info(int *out4)
     return 0;
 }
 
+/*
+ * Managed-callable newlib heap statistics for StardewMAPI.Nx.ModContent.ContentCacheTuning
+ * (direct P/Invoke: [DllImport("mgruntime", EntryPoint = "stmapi_mem_newlib_used_mb" / "..._total_mb")],
+ * resolved at link time to these launcher symbols like stmapi_thread_pin). mallinfo() reads the newlib
+ * arena (the same source as the launcher "mem:" monitor above); fake_heap_start/end delimit the libnx
+ * heap region handed to newlib by src/native/shared/heap.c. The content-cache sweep uses
+ * used*100 >= total*threshold to decide when newlib is under pressure.
+ */
+extern char *fake_heap_start;
+extern char *fake_heap_end;
+
+int stmapi_mem_newlib_used_mb(void)
+{
+    struct mallinfo mi = mallinfo();
+    return (int)(mi.uordblks >> 20);
+}
+
+int stmapi_mem_newlib_total_mb(void)
+{
+    if (fake_heap_end == NULL || fake_heap_start == NULL || fake_heap_end <= fake_heap_start)
+        return 0;
+    return (int)((size_t)(fake_heap_end - fake_heap_start) >> 20);
+}
+
 int main(int argc, char *argv[])
 {
     (void)argc;
