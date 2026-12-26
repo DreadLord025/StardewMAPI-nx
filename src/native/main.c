@@ -1145,7 +1145,26 @@ int main(int argc, char *argv[])
     /* Full AOT only: no JIT and no interpreter. */
     mono_jit_set_aot_mode(MONO_AOT_MODE_FULL);
 
+    /*
+     * Horizon starts the main thread with a single-core affinity mask (observed 0x1:
+     * core 0 only). Threads created later (Mono GC workers, SDL/mgruntime helpers,
+     * SMAPI threads) inherit that mask, leaving cores 1-2 idle while the game runs on
+     * one core. Widen the main thread to all application cores (0-2, mask 0x7) before
+     * mono_jit_init so the scheduler can spread work; dedicated helper threads
+     * (audio mixer, SaveSerialization workers, log writer) still pin themselves.
+     */
     application_configure_mono();
+
+    {
+        s32 cur_ideal = -1;
+        u64 cur_mask = 0;
+        if (R_SUCCEEDED(svcGetThreadCoreMask(&cur_ideal, &cur_mask, CUR_THREAD_HANDLE)) && cur_mask != 0x7)
+        {
+            Result set_rc = svcSetThreadCoreMask(CUR_THREAD_HANDLE, 0, 0x7);
+            io_debugf("stardewmapi-nx: main thread core mask 0x%llX -> 0x7 (rc=%08X)",
+                (unsigned long long)cur_mask, set_rc);
+        }
+    }
 
     {
         s32 prio = -1;
