@@ -18,43 +18,47 @@ namespace StardewMAPI.Nx.GamePatcher.Patching.Passes;
 /// </para>
 /// <list type="bullet">
 /// <item><description><c>Begin(int slot)</c> / <c>End(int slot)</c>: accumulates the elapsed
-/// <c>Stopwatch.GetTimestamp()</c> ticks of a named section into a fixed 21-slot table (20
-/// named slots plus the per-frame <c>gap</c> slot) and keeps the largest single occurrence of
-/// each slot (no allocation, no I/O per call);</description></item>
+/// <c>Stopwatch.GetTimestamp()</c> ticks of a named section into a fixed 22-slot table and keeps
+/// the largest single occurrence of each slot (no allocation, no I/O per call);</description></item>
 /// <item><description><c>Frame()</c>: called at the end of <c>Game1.Draw</c>; counts frames and
-/// the frame period (plus the largest frame period), and once per second prints an average line
-/// and a max line to stdout (the launcher log) and resets the window;</description></item>
+/// the frame period (plus the largest frame period), records the draw-end timestamp, and once per
+/// second prints an average line and a max line to stdout (the launcher log) and resets the window;</description></item>
+/// <item><description><c>gap</c>: time from the end of <c>Game1.Draw</c> (after <c>Frame()</c>) to
+/// the start of the next <c>Game1.Update</c> (recorded by <c>Begin(0)</c>): the part of the frame
+/// outside both game methods (rest of <c>GameRunner.Draw</c>, <c>EndDraw</c>/present, SDL event
+/// poll, fixed-timestep wait, <c>GameRunner.Update</c> head). The average line reports the mean gap
+/// per frame; the max line reports the worst single gap of the window, so vblank-multiple stalls
+/// outside Update/Draw show up directly as <c>gap=..us</c> on the max line. Compare it with
+/// <c>frame</c> and with the native <c>mg-profile:</c> pacing fields acquire/prepare/presentAll to
+/// tell present blocking from CPU gaps;</description></item>
+/// <item><description><c>updCalls</c> (at the end of the average line): number of <c>Game1.Update</c>
+/// calls in the window (counted by <c>End(0)</c>). With a fixed timestep the MonoGame catch-up loop
+/// runs two Updates for one Draw when a frame is late, which shows up as <c>updCalls &gt; frames</c>;</description></item>
+/// <item><description><c>gcDelta</c> (at the end of the max line): <c>GC.CollectionCount(0/1/2)</c>
+/// delta of the window, to correlate the worst frame/gap with collections.</description></item>
 /// </list>
 /// <para>
 /// Slots 0-14 are method entry/return timers (see <see cref="Targets"/>); slots 15-19 are
 /// call-site wrappers (see <see cref="CallSiteTargets"/>): the call site is redirected to a
 /// generated static wrapper that does <c>Begin(slot)</c>, calls the original method (same
-/// virtual dispatch), <c>End(slot)</c> and returns the original result.
+/// virtual dispatch), <c>End(slot)</c> and returns the original result. Slots 20-21 time
+/// <c>GameRunner.Update</c>/<c>GameRunner.Draw</c> (the MonoGame <c>Game</c> callbacks that wrap
+/// <c>Game1.Update</c>/<c>Game1.Draw</c>): <c>avg - runner.upd - runner.draw</c> is the time spent
+/// purely outside the game callbacks (present + event poll + fixed-timestep wait), and
+/// <c>(runner.upd - update) + (runner.draw - draw)</c> is the GameRunner wrapper overhead.
 /// </para>
 /// <code>
-/// fps-profile: frames=60 avg=16800us update=4300us draw=12100us ... tile=3100us obj.draw=900us
-///   tf.draw=1200us obj.upd=500us tf.upd=700us gc=3/0/0 allocDelta=123kB gap=400us updCalls=60
-/// fps-profile-max: frame=24000us update=9000us draw=15000us ... tile=4200us obj.draw=180us
-///   tf.draw=400us obj.upd=40us tf.upd=90us gap=15000us
+/// fps-profile: frames=60 avg=16800us gap=4200us update=4300us draw=12100us ... tile=3100us obj.draw=900us
+///   tf.draw=1200us obj.upd=500us tf.upd=700us runner.upd=4500us runner.draw=12300us gc=3/0/0 allocDelta=123kB updCalls=60
+/// fps-profile-max: frame=34000us gap=31000us update=9000us draw=15000us ... tile=4200us obj.draw=180us
+///   tf.draw=400us obj.upd=40us tf.upd=90us runner.upd=9100us runner.draw=15300us gcDelta=1/0/0
 /// </code>
-/// <para>
-/// <c>gap</c> is the part of the frame period that ran <b>outside</b> <c>Game1.Update</c> and
-/// <c>Game1.Draw</c> since the previous <c>Frame()</c> call (frame period minus the update and
-/// draw bodies accumulated between two frames): Present/vsync wait, fixed-timestep spin,
-/// SMAPI/mod per-frame handlers that wrap the methods, logging, GC pauses, scheduling. On the
-/// average line it is the mean per frame; on the max line it is the worst single-frame gap of
-/// the window (compare it with <c>frame</c> and with the native <c>mg-profile:</c> pacing
-/// fields acquire/prepare/presentAll to tell present blocking from CPU gaps). <c>updCalls</c> is
-/// the number of <c>Game1.Update</c> calls in the window: with a fixed timestep the MonoGame
-/// catch-up loop runs two Updates for one Draw when a frame is late, which shows up as
-/// <c>updCalls &gt; frames</c>.
-/// </para>
 /// <para>
 /// All time values are microseconds; slot values are totals over the printed window (divide
 /// by <c>frames</c> for a per-frame mean), <c>avg</c> is the mean interval between
-/// <c>Frame()</c> calls (the frame period, including the present), and <c>gap</c> is the part
-/// of the frame period spent outside <c>Game1.Update</c>/<c>Game1.Draw</c> (window total;
-/// the max line reports the worst single-frame gap). The second line is the largest value seen in the window for each
+/// <c>Frame()</c> calls (the frame period, including the present), and <c>gap</c> is the mean
+/// per-frame time spent outside <c>Game1.Update</c>/<c>Game1.Draw</c> (the max line reports the
+/// worst single-frame gap). The second line is the largest value seen in the window for each
 /// slot: for slots that run once per frame (update, draw, world, lighting, ...) that is the worst
 /// frame; for per-call slots (loc.draw, tile, obj.draw, tf.draw, obj.upd, tf.upd) it is the
 /// worst single call (e.g. one location draw or one layer draw), and <c>frame</c> is the worst
@@ -65,7 +69,8 @@ namespace StardewMAPI.Nx.GamePatcher.Patching.Passes;
 /// window and <c>allocDelta</c> is the total allocated bytes reported by
 /// <c>GC.GetTotalAllocatedBytes(false)</c> during the window in KiB (on Mono sgen that is an
 /// O(1) read of a counter cached at the last GC: it advances in windows with a collection and
-/// is 0 otherwise; <c>gc</c> shows the collections). It deliberately does not call
+/// is 0 otherwise; <c>gc</c> shows the collections; on the max line <c>gcDelta</c> is the
+/// collection-count delta of the window). It deliberately does not call
 /// <c>GC.GetTotalMemory</c> (major-heap walk under the GC lock, 60-75 ms once per second in world) and
 /// <c>GC.GetAllocatedBytesForCurrentThread</c> is not available in the trimmed BCL CoreLib used
 /// by the AOT build.
@@ -74,8 +79,9 @@ namespace StardewMAPI.Nx.GamePatcher.Patching.Passes;
 /// This pass changes no game logic, no save data and no rendering; it only inserts a few
 /// Stopwatch reads and integer adds per frame. Opt-in: <c>--fps-profile</c> (or
 /// <c>--pass fps-profile</c>); meant for a diagnostic NRO/NSP build, not for release builds.
-/// Combine with the native mgruntime profiler (<c>MGRUNTIME_PROFILE=1</c>, <c>mg-profile:</c>
-/// lines) for the draw-call / state-change / Vulkan CPU breakdown.
+/// Combine with the native mgruntime profiler (<c>MGRUNTIME_PROFILE=1</c>, or the runtime toggle
+/// file <c>/switch/StardewMAPI-nx/mgruntime-profile.flag</c>, <c>mg-profile:</c> lines) for the
+/// draw-call / state-change / Vulkan/present CPU breakdown.
 /// </para>
 /// </summary>
 internal sealed class FpsProfilePass : IOptInPatchPass
@@ -110,18 +116,11 @@ internal sealed class FpsProfilePass : IOptInPatchPass
         (17, "tf.draw"),
         (18, "obj.upd"),
         (19, "tf.upd"),
+        (20, "runner.upd"),
+        (21, "runner.draw"),
     ];
 
-    /// <summary>
-    /// Per-frame gap slot (printed at the end of both lines as <c>gap=..us</c>): frame period
-    /// minus the Update and Draw bodies that ran since the previous <c>Frame()</c> call, i.e.
-    /// everything outside <c>Game1.Update</c>/<c>Game1.Draw</c> (Present, vsync/present wait,
-    /// fixed-timestep spin, SMAPI/mod event handlers that wrap the methods, logging, GC, ...).
-    /// The max line reports the worst single-frame gap of the window.
-    /// </summary>
-    internal const int GapSlot = 20;
-
-    internal const int SlotCount = 21;
+    private const int SlotCount = 22;
 
     private sealed record SlotTarget(string TypeName, string MethodName, string[] ParameterTypes, int SlotId, bool FrameAfterEnd, bool Core);
 
@@ -142,6 +141,10 @@ internal sealed class FpsProfilePass : IOptInPatchPass
         new("StardewValley.GameLocation", "drawAboveAlwaysFrontLayer", ["Microsoft.Xna.Framework.Graphics.SpriteBatch"], 12, FrameAfterEnd: false, Core: false),
         new("StardewValley.GameLocation", "UpdateWhenCurrentLocation", ["Microsoft.Xna.Framework.GameTime"], 13, FrameAfterEnd: false, Core: false),
         new("StardewValley.GameLocation", "updateEvenIfFarmerIsntHere", ["Microsoft.Xna.Framework.GameTime", "System.Boolean"], 14, FrameAfterEnd: false, Core: false),
+        // MonoGame Game callbacks that wrap Game1.Update/Game1.Draw (same assembly): split the frame into
+        // inside-GameRunner time vs present/event-poll/fixed-timestep time.
+        new("StardewValley.GameRunner", "Update", ["Microsoft.Xna.Framework.GameTime"], 20, FrameAfterEnd: false, Core: true),
+        new("StardewValley.GameRunner", "Draw", ["Microsoft.Xna.Framework.GameTime"], 21, FrameAfterEnd: false, Core: true),
     ];
 
     /// <summary>
@@ -187,8 +190,8 @@ internal sealed class FpsProfilePass : IOptInPatchPass
     public GamePatchDefinition Definition { get; } = new(
         GamePatchCatalog.FpsProfileId,
         "Log per-frame CPU section timings (diagnostic, opt-in)",
-        "Adds a StardewMAPI.Nx.Diagnostics.FpsProfile helper type (Begin(int)/End(int) slot timers over Stopwatch.GetTimestamp(), Frame() prints one 'fps-profile: frames=.. avg=..us update=..us draw=..us ... loc.upd2=..us tile=..us obj.draw=..us tf.draw=..us obj.upd=..us tf.upd=..us gc=g0/g1/g2 allocDelta=..kB gap=..us updCalls=<n>' average line and one 'fps-profile-max: frame=..us update=..us ... tile=..us ... tf.upd=..us gap=..us' worst-case line per second to stdout -> launcher.log and resets the window). Times 15 game loop methods (Game1.Update, Draw (+Frame), DrawWorld, DrawLighting, DrawLightmapOnScreen, drawWeather, drawHUD, UpdateLocations; GameLocation.draw, drawWater, drawFloorDecorations, drawAboveFrontLayer, drawAboveAlwaysFrontLayer, UpdateWhenCurrentLocation, updateEvenIfFarmerIsntHere) and 5 hot call sites (xTile.Layer.Draw x4 in Game1.DrawWorld, Object.draw x2 in GameLocation.draw, TerrainFeature.draw x1 in drawAboveFrontLayer, Object.updateWhenCurrentLocation x2 and TerrainFeature.tickUpdate x2 in UpdateWhenCurrentLocation). Diagnostic build only; changes no game logic or rendering.",
-        "StardewValley.Game1::Update(GameTime), Draw(GameTime), DrawWorld(GameTime,RenderTarget2D), DrawLighting(GameTime,RenderTarget2D), DrawLightmapOnScreen(GameTime,RenderTarget2D), drawWeather(GameTime,RenderTarget2D), drawHUD(), UpdateLocations(GameTime); StardewValley.GameLocation::draw(SpriteBatch), drawWater(SpriteBatch), drawFloorDecorations(SpriteBatch), drawAboveFrontLayer(SpriteBatch), drawAboveAlwaysFrontLayer(SpriteBatch), UpdateWhenCurrentLocation(GameTime), updateEvenIfFarmerIsntHere(GameTime,bool); call sites: xTile.Layers.Layer::Draw in Game1.DrawWorld, StardewValley.Object::draw in GameLocation.draw, StardewValley.TerrainFeatures.TerrainFeature::draw in drawAboveFrontLayer, StardewValley.Object::updateWhenCurrentLocation and StardewValley.TerrainFeatures.TerrainFeature::tickUpdate in UpdateWhenCurrentLocation",
+        "Adds a StardewMAPI.Nx.Diagnostics.FpsProfile helper type (Begin(int)/End(int) slot timers over Stopwatch.GetTimestamp(), Frame() prints one 'fps-profile: frames=.. avg=..us gap=..us update=..us draw=..us ... loc.upd2=..us tile=..us obj.draw=..us tf.draw=..us obj.upd=..us tf.upd=..us runner.upd=..us runner.draw=..us gc=g0/g1/g2 allocDelta=..kB updCalls=<n>' average line and one 'fps-profile-max: frame=..us gap=..us update=..us ... runner.draw=..us gcDelta=g0/g1/g2' worst-case line per second to stdout -> launcher.log and resets the window). Times 17 game loop methods (Game1.Update, Draw (+Frame), DrawWorld, DrawLighting, DrawLightmapOnScreen, drawWeather, drawHUD, UpdateLocations; GameLocation.draw, drawWater, drawFloorDecorations, drawAboveFrontLayer, drawAboveAlwaysFrontLayer, UpdateWhenCurrentLocation, updateEvenIfFarmerIsntHere; GameRunner.Update, GameRunner.Draw) and 5 hot call sites (xTile.Layer.Draw x4 in Game1.DrawWorld, Object.draw x2 in GameLocation.draw, TerrainFeature.draw x1 in drawAboveFrontLayer, Object.updateWhenCurrentLocation x2 and TerrainFeature.tickUpdate x2 in UpdateWhenCurrentLocation). gap is the time from the end of Game1.Draw (after Frame()) to the next Game1.Update entry (rest of GameRunner.Draw, EndDraw/present, SDL event poll, fixed-timestep wait and the head of GameRunner.Update): mean per frame on the average line, worst single gap of the window on the max line (compare with frame and with the native mg-profile pacing fields acquire/prepare/presentAll). runner.upd/runner.draw wrap GameRunner.Update/GameRunner.Draw (which contain update/draw), so avg - runner.upd - runner.draw is the time outside the GameRunner callbacks. updCalls is the number of Game1.Update calls in the window (fixed-timestep catch-up runs 2 Updates for 1 Draw: updCalls > frames) and gcDelta is the GC collection count delta (gen0/gen1/gen2) of the window. Diagnostic build only; changes no game logic or rendering.",
+        "StardewValley.Game1::Update(GameTime), Draw(GameTime), DrawWorld(GameTime,RenderTarget2D), DrawLighting(GameTime,RenderTarget2D), DrawLightmapOnScreen(GameTime,RenderTarget2D), drawWeather(GameTime,RenderTarget2D), drawHUD(), UpdateLocations(GameTime); StardewValley.GameLocation::draw(SpriteBatch), drawWater(SpriteBatch), drawFloorDecorations(SpriteBatch), drawAboveFrontLayer(SpriteBatch), drawAboveAlwaysFrontLayer(SpriteBatch), UpdateWhenCurrentLocation(GameTime), updateEvenIfFarmerIsntHere(GameTime,bool); StardewValley.GameRunner::Update(GameTime), Draw(GameTime); call sites: xTile.Layers.Layer::Draw in Game1.DrawWorld, StardewValley.Object::draw in GameLocation.draw, StardewValley.TerrainFeatures.TerrainFeature::draw in drawAboveFrontLayer, StardewValley.Object::updateWhenCurrentLocation and StardewValley.TerrainFeatures.TerrainFeature::tickUpdate in UpdateWhenCurrentLocation",
         GamePatchRisk.Low,
         "Opt-in diagnostic: selected only with --fps-profile (or --pass fps-profile); never part of the default pass set. Adds one type to Stardew Valley.dll, a few Stopwatch reads/integer adds per frame and 5 tiny static call-site wrappers (no per-frame allocation or I/O; two Console.WriteLine per second; allocDelta uses GC.GetTotalAllocatedBytes(false), an O(1) cached counter, not GC.GetTotalMemory). For a diagnostic NRO/NSP build only: remove the flag for release builds.");
 
@@ -328,10 +331,10 @@ internal sealed class FpsProfilePass : IOptInPatchPass
         }
 
         var detail = new System.Text.StringBuilder();
-        detail.Append("Log lines (stdout -> launcher.log), one pair per second: 'fps-profile: frames=<n> avg=<us>us update=<us>us draw=<us>us world=<us>us lighting=<us>us lightmap=<us>us weather=<us>us hud=<us>us upd.loc=<us>us loc.draw=<us>us loc.water=<us>us loc.floor=<us>us loc.above=<us>us loc.front=<us>us loc.upd=<us>us loc.upd2=<us>us tile=<us>us obj.draw=<us>us tf.draw=<us>us obj.upd=<us>us tf.upd=<us>us gc=<gen0>/<gen1>/<gen2> allocDelta=<KiB>kB gap=<us>us updCalls=<n>' and 'fps-profile-max: frame=<us>us update=<us>us ... tf.upd=<us>us gap=<us>us'. ");
-        detail.Append("gap is the part of the frame period outside Game1.Update and Game1.Draw (frame period minus the update/draw bodies accumulated since the previous Frame() call: Present/vsync wait, fixed-timestep spin, SMAPI/mod handlers that wrap the methods, logging, GC, scheduling); avg line = window total (divide by frames for per frame), max line = worst single-frame gap. updCalls = Game1.Update calls in the window (fixed-timestep catch-up runs 2 Updates for 1 Draw: updCalls > frames). ");
-        detail.Append("allocDelta is the total allocated bytes during the window in KiB from GC.GetTotalAllocatedBytes(false) (O(1) read of the allocation counter cached at the last GC: advances in windows with a collection, 0 otherwise; gc shows the collections); it does not call GC.GetTotalMemory (major-heap walk under the GC lock, 60-75 ms once per second in world), and GC.GetAllocatedBytesForCurrentThread is absent from the trimmed BCL CoreLib used by the AOT build. ");
-        detail.Append("Average line: microseconds per frame (averaged over the window); 'avg' is the mean interval between Frame() calls (frame period incl. present). Max line: largest single value in the window ('frame' = worst frame period; once-per-frame slots = worst frame; per-call slots loc.draw/tile/obj.draw/tf.draw/obj.upd/tf.upd = worst single call). Slots are cumulative, so nested sections count in both parents and children (draw includes world and tile; update includes upd.loc). ");
+        detail.Append("Log lines (stdout -> launcher.log), one pair per second: 'fps-profile: frames=<n> avg=<us>us gap=<us>us update=<us>us draw=<us>us world=<us>us lighting=<us>us lightmap=<us>us weather=<us>us hud=<us>us upd.loc=<us>us loc.draw=<us>us loc.water=<us>us loc.floor=<us>us loc.above=<us>us loc.front=<us>us loc.upd=<us>us loc.upd2=<us>us tile=<us>us obj.draw=<us>us tf.draw=<us>us obj.upd=<us>us tf.upd=<us>us runner.upd=<us>us runner.draw=<us>us gc=<gen0>/<gen1>/<gen2> allocDelta=<KiB>kB updCalls=<n>' and 'fps-profile-max: frame=<us>us gap=<us>us update=<us>us ... runner.draw=<us>us gcDelta=<gen0>/<gen1>/<gen2>'. ");
+        detail.Append("gap (average line: mean per frame; max line: worst single gap in the window) is the time from the end of Game1.Draw (after Frame()) to the entry of the next Game1.Update, i.e. everything outside both Game1 methods: the rest of GameRunner.Draw, EndDraw/Present, SDL event poll, fixed-timestep wait and the head of GameRunner.Update. Compare gap with frame and with the native mg-profile: pacing fields acquire/prepare/presentAll to tell present blocking from CPU gaps. runner.upd/runner.draw wrap GameRunner.Update/GameRunner.Draw (which contain update/draw), so avg - runner.upd - runner.draw is the time outside the GameRunner callbacks (present + event poll + fixed-timestep wait) and (runner.upd - update) + (runner.draw - draw) is the GameRunner wrapper overhead. updCalls (end of the average line) is the number of Game1.Update calls in the window (End(0) calls): with a fixed timestep the MonoGame catch-up loop runs two Updates for one Draw when a frame is late, which shows up as updCalls > frames. gcDelta on the max line is the GC.CollectionCount delta (gen0/gen1/gen2) of the window, to correlate the worst frame/gap with collections. ");
+        detail.Append("allocDelta is the total allocated bytes during the window in KiB from GC.GetTotalAllocatedBytes(false) (O(1) read of the allocation counter cached at the last GC: advances in windows with a collection, 0 otherwise; gc shows the cumulative collections); it does not call GC.GetTotalMemory (major-heap walk under the GC lock, 60-75 ms once per second in world), and GC.GetAllocatedBytesForCurrentThread is absent from the trimmed BCL CoreLib used by the AOT build. ");
+        detail.Append("Average line: slot values are totals in microseconds over the printed window (divide by frames for a per-frame mean); 'avg' is the mean interval between Frame() calls (frame period incl. present) and 'gap' is the mean time outside Game1.Update/Game1.Draw per frame; 'updCalls' is the number of Game1.Update calls in the window. Max line: largest single value in the window ('frame' = worst frame period; 'gap' = worst single gap; once-per-frame slots = worst frame; per-call slots loc.draw/tile/obj.draw/tf.draw/obj.upd/tf.upd = worst single call). Slots are cumulative, so nested sections count in both parents and children (draw includes world and tile; update includes upd.loc). ");
         detail.Append($"Slots: {string.Join(", ", Slots.Select(s => $"{s.Id}={s.Label}"))}. ");
         detail.Append("Call-site wrappers: ");
         detail.Append(string.Join("; ", sitePlans.Select(p => $"{Slots[p.Target.SlotId].Label}={p.Calls.Count}x {p.Target.CalleeTypeName}::{p.Target.CalleeMethodName} in {p.Target.HostTypeName}::{p.Target.HostMethodName}")));
@@ -347,7 +350,7 @@ internal sealed class FpsProfilePass : IOptInPatchPass
             detail.Append($"Partially timed methods (returns on an exception-handler boundary are not counted): {string.Join("; ", partialSlots)}. ");
         }
 
-        detail.Append("Pair with the native mgruntime profiler (MGRUNTIME_PROFILE=1 -> 'mg-profile:' lines) for draw calls, state rebinds, descriptor updates and Vulkan CPU times.");
+        detail.Append("Pair with the native mgruntime profiler (MGRUNTIME_PROFILE=1 or the runtime toggle file /switch/StardewMAPI-nx/mgruntime-profile.flag -> 'mg-profile:' lines) for draw calls, state rebinds, descriptor updates, Vulkan CPU times and present pacing (acquire/prepare/presentAll).");
         execution.AddDetail(detail.ToString());
         int siteCount = sitePlans.Sum(plan => plan.Calls.Count);
         return execution.Applied(
@@ -777,12 +780,14 @@ internal sealed class FpsProfilePass : IOptInPatchPass
         FieldDefinition frameMax = AddStaticField(helperType, "frameMax", module.TypeSystem.Int64);
         FieldDefinition lastFrame = AddStaticField(helperType, "lastFrame", module.TypeSystem.Int64);
         FieldDefinition allocLast = AddStaticField(helperType, "allocLast", module.TypeSystem.Int64);
-        // Per-frame work accumulators for the gap slot: time spent in Game1.Update / Game1.Draw
-        // calls since the previous Frame() (reset by Frame()).
-        FieldDefinition workUpd = AddStaticField(helperType, "workUpd", module.TypeSystem.Int64);
-        FieldDefinition workDraw = AddStaticField(helperType, "workDraw", module.TypeSystem.Int64);
-        // Number of Game1.Update calls in the window (End(0) calls). With a fixed timestep
-        // the Tick catch-up loop can run two Updates for one Draw: updCalls > frames.
+        FieldDefinition gapAcc = AddStaticField(helperType, "gapAcc", module.TypeSystem.Int64);
+        FieldDefinition gapMax = AddStaticField(helperType, "gapMax", module.TypeSystem.Int64);
+        FieldDefinition lastDrawEnd = AddStaticField(helperType, "lastDrawEnd", module.TypeSystem.Int64);
+        FieldDefinition gcPrev0 = AddStaticField(helperType, "gcPrev0", module.TypeSystem.Int64);
+        FieldDefinition gcPrev1 = AddStaticField(helperType, "gcPrev1", module.TypeSystem.Int64);
+        FieldDefinition gcPrev2 = AddStaticField(helperType, "gcPrev2", module.TypeSystem.Int64);
+        // Number of Game1.Update calls completed in the window (End(0) calls). With a fixed
+        // timestep the Tick catch-up loop can run two Updates for one Draw: updCalls > frames.
         FieldDefinition updCalls = AddStaticField(helperType, "updCalls", module.TypeSystem.Int64);
 
         MethodDefinition init = AddStaticMethod(helperType, "Init", module.TypeSystem.Void);
@@ -792,12 +797,12 @@ internal sealed class FpsProfilePass : IOptInPatchPass
         end = AddStaticMethod(helperType, EndMethodName, module.TypeSystem.Void, ("id", module.TypeSystem.Int32));
         frame = AddStaticMethod(helperType, FrameMethodName, module.TypeSystem.Void);
 
-        EmitInit(init, module, refs, acc, beg, max, lastPrint, lastFrame, allocLast);
-        EmitBegin(begin, refs, acc, beg, init);
-        EmitEnd(end, module, refs, acc, beg, max, workUpd, workDraw, updCalls);
-        EmitFrame(frame, module, refs, acc, max, frameCount, frameTicks, frameMax, lastFrame, lastPrint, workUpd, workDraw, init, print);
+        EmitInit(init, module, refs, acc, beg, max, lastPrint, lastFrame, allocLast, gapAcc, gapMax, lastDrawEnd, gcPrev0, gcPrev1, gcPrev2);
+        EmitBegin(begin, module, refs, acc, beg, init, gapAcc, gapMax, lastDrawEnd);
+        EmitEnd(end, module, refs, acc, beg, max, updCalls);
+        EmitFrame(frame, module, refs, acc, frameCount, frameTicks, frameMax, lastFrame, lastPrint, lastDrawEnd, init, print);
         EmitScale(scale);
-        EmitPrint(print, module, refs, acc, max, lastPrint, frameCount, frameTicks, frameMax, allocLast, workUpd, workDraw, updCalls, scale);
+        EmitPrint(print, module, refs, acc, max, lastPrint, frameCount, frameTicks, frameMax, allocLast, gapAcc, gapMax, gcPrev0, gcPrev1, gcPrev2, updCalls, scale);
         return helperType;
     }
 
@@ -821,7 +826,7 @@ internal sealed class FpsProfilePass : IOptInPatchPass
         return method;
     }
 
-    private static void EmitInit(MethodDefinition method, ModuleDefinition module, ProfileReferences refs, FieldDefinition acc, FieldDefinition beg, FieldDefinition max, FieldDefinition lastPrint, FieldDefinition lastFrame, FieldDefinition allocLast)
+    private static void EmitInit(MethodDefinition method, ModuleDefinition module, ProfileReferences refs, FieldDefinition acc, FieldDefinition beg, FieldDefinition max, FieldDefinition lastPrint, FieldDefinition lastFrame, FieldDefinition allocLast, FieldDefinition gapAcc, FieldDefinition gapMax, FieldDefinition lastDrawEnd, FieldDefinition gcPrev0, FieldDefinition gcPrev1, FieldDefinition gcPrev2)
     {
         ILProcessor il = method.Body.GetILProcessor();
         VariableDefinition now = new(module.TypeSystem.Int64);
@@ -847,12 +852,35 @@ internal sealed class FpsProfilePass : IOptInPatchPass
         il.Emit(OpCodes.Ldc_I4_0);
         il.Emit(OpCodes.Call, refs.GcGetTotalAllocatedBytes);
         il.Emit(OpCodes.Stsfld, allocLast);
+
+        // gapAcc = 0; gapMax = 0; lastDrawEnd = 0;
+        foreach (FieldDefinition field in new[] { gapAcc, gapMax, lastDrawEnd })
+        {
+            il.Emit(OpCodes.Ldc_I8, 0L);
+            il.Emit(OpCodes.Stsfld, field);
+        }
+
+        // gcPrevN = (long)GC.CollectionCount(N);
+        foreach ((int generation, FieldDefinition field) in new[] { (0, gcPrev0), (1, gcPrev1), (2, gcPrev2) })
+        {
+            il.Emit(OpCodes.Ldc_I4, generation);
+            il.Emit(OpCodes.Call, refs.GcCollectionCount);
+            il.Emit(OpCodes.Conv_I8);
+            il.Emit(OpCodes.Stsfld, field);
+        }
+
         il.Emit(OpCodes.Ret);
     }
 
-    private static void EmitBegin(MethodDefinition method, ProfileReferences refs, FieldDefinition acc, FieldDefinition beg, MethodDefinition init)
+    private static void EmitBegin(MethodDefinition method, ModuleDefinition module, ProfileReferences refs, FieldDefinition acc, FieldDefinition beg, MethodDefinition init, FieldDefinition gapAcc, FieldDefinition gapMax, FieldDefinition lastDrawEnd)
     {
         ILProcessor il = method.Body.GetILProcessor();
+        VariableDefinition now = new(module.TypeSystem.Int64);
+        method.Body.Variables.Add(now);
+        VariableDefinition end = new(module.TypeSystem.Int64);
+        method.Body.Variables.Add(end);
+        VariableDefinition gap = new(module.TypeSystem.Int64);
+        method.Body.Variables.Add(gap);
 
         // if (acc == null) Init();
         Instruction afterInit = Instruction.Create(OpCodes.Nop);
@@ -861,15 +889,48 @@ internal sealed class FpsProfilePass : IOptInPatchPass
         il.Emit(OpCodes.Call, init);
         il.Append(afterInit);
 
-        // beg[id] = Stopwatch.GetTimestamp();
+        // long now = Stopwatch.GetTimestamp(); beg[id] = now;
+        il.Emit(OpCodes.Call, refs.StopwatchGetTimestamp);
+        il.Emit(OpCodes.Stloc, now);
         il.Emit(OpCodes.Ldsfld, beg);
         il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Call, refs.StopwatchGetTimestamp);
+        il.Emit(OpCodes.Ldloc, now);
         il.Emit(OpCodes.Stelem_I8);
-        il.Emit(OpCodes.Ret);
+
+        // if (id != 0) return;
+        Instruction done = Instruction.Create(OpCodes.Ret);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Brtrue, done);
+
+        // long end = lastDrawEnd; if (end == 0) return;
+        il.Emit(OpCodes.Ldsfld, lastDrawEnd);
+        il.Emit(OpCodes.Stloc, end);
+        il.Emit(OpCodes.Ldloc, end);
+        il.Emit(OpCodes.Brfalse, done);
+
+        // lastDrawEnd = 0; long gap = now - end; gapAcc += gap; if (gap > gapMax) gapMax = gap;
+        il.Emit(OpCodes.Ldc_I8, 0L);
+        il.Emit(OpCodes.Stsfld, lastDrawEnd);
+        il.Emit(OpCodes.Ldloc, now);
+        il.Emit(OpCodes.Ldloc, end);
+        il.Emit(OpCodes.Sub);
+        il.Emit(OpCodes.Stloc, gap);
+        il.Emit(OpCodes.Ldsfld, gapAcc);
+        il.Emit(OpCodes.Ldloc, gap);
+        il.Emit(OpCodes.Add);
+        il.Emit(OpCodes.Stsfld, gapAcc);
+
+        Instruction afterMax = Instruction.Create(OpCodes.Nop);
+        il.Emit(OpCodes.Ldloc, gap);
+        il.Emit(OpCodes.Ldsfld, gapMax);
+        il.Emit(OpCodes.Ble, afterMax);
+        il.Emit(OpCodes.Ldloc, gap);
+        il.Emit(OpCodes.Stsfld, gapMax);
+        il.Append(afterMax);
+        il.Append(done);
     }
 
-    private static void EmitEnd(MethodDefinition method, ModuleDefinition module, ProfileReferences refs, FieldDefinition acc, FieldDefinition beg, FieldDefinition max, FieldDefinition workUpd, FieldDefinition workDraw, FieldDefinition updCalls)
+    private static void EmitEnd(MethodDefinition method, ModuleDefinition module, ProfileReferences refs, FieldDefinition acc, FieldDefinition beg, FieldDefinition max, FieldDefinition updCalls)
     {
         ILProcessor il = method.Body.GetILProcessor();
         VariableDefinition elapsed = new(module.TypeSystem.Int64);
@@ -913,42 +974,24 @@ internal sealed class FpsProfilePass : IOptInPatchPass
         il.Emit(OpCodes.Stelem_I8);
         il.Append(afterMax);
 
-        // Gap accounting: workUpd += elapsed when id == 0 (Game1.Update), workDraw += elapsed
-        // when id == 1 (Game1.Draw); Frame() subtracts both from the frame period.
-        Instruction drawCheck = Instruction.Create(OpCodes.Ldarg_0);
+        // if (id == 0) updCalls++;  (one completed Game1.Update call in the window)
         Instruction endDone = Instruction.Create(OpCodes.Ret);
         il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldc_I4_0);
-        il.Emit(OpCodes.Bne_Un, drawCheck);
-        il.Emit(OpCodes.Ldsfld, workUpd);
-        il.Emit(OpCodes.Ldloc, elapsed);
-        il.Emit(OpCodes.Add);
-        il.Emit(OpCodes.Stsfld, workUpd);
-        // updCalls++ (one Game1.Update call completed)
+        il.Emit(OpCodes.Brtrue, endDone);
         il.Emit(OpCodes.Ldsfld, updCalls);
         il.Emit(OpCodes.Ldc_I8, 1L);
         il.Emit(OpCodes.Add);
         il.Emit(OpCodes.Stsfld, updCalls);
-        il.Emit(OpCodes.Br, endDone);
-        il.Append(drawCheck);
-        il.Emit(OpCodes.Ldc_I4_1);
-        il.Emit(OpCodes.Bne_Un, endDone);
-        il.Emit(OpCodes.Ldsfld, workDraw);
-        il.Emit(OpCodes.Ldloc, elapsed);
-        il.Emit(OpCodes.Add);
-        il.Emit(OpCodes.Stsfld, workDraw);
         il.Append(endDone);
     }
 
-    private static void EmitFrame(MethodDefinition method, ModuleDefinition module, ProfileReferences refs, FieldDefinition acc, FieldDefinition max, FieldDefinition frameCount, FieldDefinition frameTicks, FieldDefinition frameMax, FieldDefinition lastFrame, FieldDefinition lastPrint, FieldDefinition workUpd, FieldDefinition workDraw, MethodDefinition init, MethodDefinition print)
+    private static void EmitFrame(MethodDefinition method, ModuleDefinition module, ProfileReferences refs, FieldDefinition acc, FieldDefinition frameCount, FieldDefinition frameTicks, FieldDefinition frameMax, FieldDefinition lastFrame, FieldDefinition lastPrint, FieldDefinition lastDrawEnd, MethodDefinition init, MethodDefinition print)
     {
         ILProcessor il = method.Body.GetILProcessor();
         VariableDefinition now = new(module.TypeSystem.Int64);
         method.Body.Variables.Add(now);
         VariableDefinition delta = new(module.TypeSystem.Int64);
         method.Body.Variables.Add(delta);
-        VariableDefinition gap = new(module.TypeSystem.Int64);
-        method.Body.Variables.Add(gap);
 
         // if (acc == null) Init();
         Instruction afterInit = Instruction.Create(OpCodes.Nop);
@@ -992,55 +1035,21 @@ internal sealed class FpsProfilePass : IOptInPatchPass
         il.Emit(OpCodes.Ldloc, now);
         il.Emit(OpCodes.Stsfld, lastFrame);
 
-        // Gap slot: long gap = delta - workUpd - workDraw; workUpd = 0; workDraw = 0;
-        // Everything in the frame period that is not inside Game1.Update / Game1.Draw
-        // (Present, vsync wait, fixed-timestep spin, SMAPI/mod handlers outside the
-        // timed method bodies, logging, GC pauses, ...). Multiple updates before one
-        // draw are all accumulated in workUpd by End(0).
-        il.Emit(OpCodes.Ldloc, delta);
-        il.Emit(OpCodes.Ldsfld, workUpd);
-        il.Emit(OpCodes.Sub);
-        il.Emit(OpCodes.Ldsfld, workDraw);
-        il.Emit(OpCodes.Sub);
-        il.Emit(OpCodes.Stloc, gap);
-        il.Emit(OpCodes.Ldc_I8, 0L);
-        il.Emit(OpCodes.Stsfld, workUpd);
-        il.Emit(OpCodes.Ldc_I8, 0L);
-        il.Emit(OpCodes.Stsfld, workDraw);
-
-        // acc[GapSlot] += gap;
-        il.Emit(OpCodes.Ldsfld, acc);
-        il.Emit(OpCodes.Ldc_I4, GapSlot);
-        il.Emit(OpCodes.Ldsfld, acc);
-        il.Emit(OpCodes.Ldc_I4, GapSlot);
-        il.Emit(OpCodes.Ldelem_I8);
-        il.Emit(OpCodes.Ldloc, gap);
-        il.Emit(OpCodes.Add);
-        il.Emit(OpCodes.Stelem_I8);
-
-        // if (gap > max[GapSlot]) max[GapSlot] = gap;
-        Instruction afterGapMax = Instruction.Create(OpCodes.Nop);
-        il.Emit(OpCodes.Ldloc, gap);
-        il.Emit(OpCodes.Ldsfld, max);
-        il.Emit(OpCodes.Ldc_I4, GapSlot);
-        il.Emit(OpCodes.Ldelem_I8);
-        il.Emit(OpCodes.Ble, afterGapMax);
-        il.Emit(OpCodes.Ldsfld, max);
-        il.Emit(OpCodes.Ldc_I4, GapSlot);
-        il.Emit(OpCodes.Ldloc, gap);
-        il.Emit(OpCodes.Stelem_I8);
-        il.Append(afterGapMax);
-
         // if (now - lastPrint >= Stopwatch.Frequency) Print(now);
-        Instruction done = Instruction.Create(OpCodes.Ret);
+        Instruction afterPrint = Instruction.Create(OpCodes.Nop);
         il.Emit(OpCodes.Ldloc, now);
         il.Emit(OpCodes.Ldsfld, lastPrint);
         il.Emit(OpCodes.Sub);
         il.Emit(OpCodes.Ldsfld, refs.StopwatchFrequency);
-        il.Emit(OpCodes.Blt, done);
+        il.Emit(OpCodes.Blt, afterPrint);
         il.Emit(OpCodes.Ldloc, now);
         il.Emit(OpCodes.Call, print);
-        il.Append(done);
+        il.Append(afterPrint);
+
+        // lastDrawEnd = Stopwatch.GetTimestamp(); (after Print so the 1 Hz print time is not counted in gap)
+        il.Emit(OpCodes.Call, refs.StopwatchGetTimestamp);
+        il.Emit(OpCodes.Stsfld, lastDrawEnd);
+        il.Emit(OpCodes.Ret);
     }
 
     private static void EmitScale(MethodDefinition method)
@@ -1056,7 +1065,7 @@ internal sealed class FpsProfilePass : IOptInPatchPass
         il.Emit(OpCodes.Ret);
     }
 
-    private static void EmitPrint(MethodDefinition method, ModuleDefinition module, ProfileReferences refs, FieldDefinition acc, FieldDefinition max, FieldDefinition lastPrint, FieldDefinition frameCount, FieldDefinition frameTicks, FieldDefinition frameMax, FieldDefinition allocLast, FieldDefinition workUpd, FieldDefinition workDraw, FieldDefinition updCalls, MethodDefinition scale)
+    private static void EmitPrint(MethodDefinition method, ModuleDefinition module, ProfileReferences refs, FieldDefinition acc, FieldDefinition max, FieldDefinition lastPrint, FieldDefinition frameCount, FieldDefinition frameTicks, FieldDefinition frameMax, FieldDefinition allocLast, FieldDefinition gapAcc, FieldDefinition gapMax, FieldDefinition gcPrev0, FieldDefinition gcPrev1, FieldDefinition gcPrev2, FieldDefinition updCalls, MethodDefinition scale)
     {
         ILProcessor il = method.Body.GetILProcessor();
         TypeSystem ts = module.TypeSystem;
@@ -1093,9 +1102,10 @@ internal sealed class FpsProfilePass : IOptInPatchPass
             il.Emit(OpCodes.Stloc, line);
         }
 
-        void AppendSlotValue(FieldDefinition array, int slot)
+        void AppendSlot(FieldDefinition array, int slot, string label)
         {
-            // tmp = Scale(array[slot], freq); line += tmp.ToString()
+            // line += " label=" + Scale(array[slot], freq) + "us"
+            AppendText(" " + label + "=");
             il.Emit(OpCodes.Ldsfld, array);
             il.Emit(OpCodes.Ldc_I4, slot);
             il.Emit(OpCodes.Ldelem_I8);
@@ -1103,21 +1113,6 @@ internal sealed class FpsProfilePass : IOptInPatchPass
             il.Emit(OpCodes.Call, scale);
             il.Emit(OpCodes.Stloc, tmp);
             AppendTmp();
-        }
-
-        void AppendSlot(FieldDefinition array, int slot, string label)
-        {
-            // line += " label=" + Scale(array[slot], freq) + "us"
-            AppendText(" " + label + "=");
-            AppendSlotValue(array, slot);
-            AppendText("us");
-        }
-
-        void AppendGap(FieldDefinition array)
-        {
-            // line += " gap=" + Scale(array[GapSlot], freq) + "us"
-            AppendText(" gap=");
-            AppendSlotValue(array, GapSlot);
             AppendText("us");
         }
 
@@ -1139,6 +1134,20 @@ internal sealed class FpsProfilePass : IOptInPatchPass
             il.Emit(OpCodes.Call, refs.GcCollectionCount);
             il.Emit(OpCodes.Conv_I8);
             il.Emit(OpCodes.Stloc, tmp);
+            AppendTmp();
+        }
+
+        void AppendGcDelta(int generation, FieldDefinition prev)
+        {
+            // tmp = (long)GC.CollectionCount(generation) - prev; prev = tmp; line += tmp.ToString();
+            il.Emit(OpCodes.Ldc_I4, generation);
+            il.Emit(OpCodes.Call, refs.GcCollectionCount);
+            il.Emit(OpCodes.Conv_I8);
+            il.Emit(OpCodes.Ldsfld, prev);
+            il.Emit(OpCodes.Sub);
+            il.Emit(OpCodes.Stloc, tmp);
+            il.Emit(OpCodes.Ldloc, tmp);
+            il.Emit(OpCodes.Stsfld, prev);
             AppendTmp();
         }
 
@@ -1193,6 +1202,19 @@ internal sealed class FpsProfilePass : IOptInPatchPass
         AppendTmp();
         AppendText("us");
 
+        // line += " gap=" + (gapAcc * 1000000L / freq / frames) + "us";
+        AppendText(" gap=");
+        il.Emit(OpCodes.Ldsfld, gapAcc);
+        il.Emit(OpCodes.Ldc_I8, 1000000L);
+        il.Emit(OpCodes.Mul);
+        il.Emit(OpCodes.Ldloc, freq);
+        il.Emit(OpCodes.Div);
+        il.Emit(OpCodes.Ldloc, frames);
+        il.Emit(OpCodes.Div);
+        il.Emit(OpCodes.Stloc, tmp);
+        AppendTmp();
+        AppendText("us");
+
         foreach ((int id, string label) in Slots)
         {
             AppendSlot(acc, id, label);
@@ -1211,8 +1233,7 @@ internal sealed class FpsProfilePass : IOptInPatchPass
         AppendTmp();
         AppendText("kB");
 
-        // gap= (average per frame outside Update/Draw) + updCalls= (Game1.Update calls in window)
-        AppendGap(acc);
+        // updCalls= (Game1.Update calls in window)
         AppendText(" updCalls=");
         il.Emit(OpCodes.Ldsfld, updCalls);
         il.Emit(OpCodes.Stloc, tmp);
@@ -1227,13 +1248,27 @@ internal sealed class FpsProfilePass : IOptInPatchPass
         il.Emit(OpCodes.Ldstr, MaxLogPrefix + "frame=");
         il.Emit(OpCodes.Stloc, line);
         AppendTicks(frameMax);
+
+        // line += " gap=" + Scale(gapMax, freq) + "us";
+        AppendText(" gap=");
+        il.Emit(OpCodes.Ldsfld, gapMax);
+        il.Emit(OpCodes.Ldloc, freq);
+        il.Emit(OpCodes.Call, scale);
+        il.Emit(OpCodes.Stloc, tmp);
+        AppendTmp();
+        AppendText("us");
+
         foreach ((int id, string label) in Slots)
         {
             AppendSlot(max, id, label);
         }
 
-        // gap= (worst single-frame gap outside Update/Draw)
-        AppendGap(max);
+        AppendText(" gcDelta=");
+        AppendGcDelta(0, gcPrev0);
+        AppendText("/");
+        AppendGcDelta(1, gcPrev1);
+        AppendText("/");
+        AppendGcDelta(2, gcPrev2);
 
         // Console.WriteLine(line);
         il.Emit(OpCodes.Ldloc, line);
@@ -1245,7 +1280,7 @@ internal sealed class FpsProfilePass : IOptInPatchPass
         il.Emit(OpCodes.Call, refs.GcGetTotalAllocatedBytes);
         il.Emit(OpCodes.Stsfld, allocLast);
 
-        // Reset the window: acc[0..SlotCount-1] = 0; max[0..SlotCount-1] = 0; frameCount = 0; frameTicks = 0; frameMax = 0; lastPrint = now;
+        // Reset the window: acc[0..SlotCount-1] = 0; max[0..SlotCount-1] = 0; frameCount = 0; frameTicks = 0; frameMax = 0; gapAcc = 0; gapMax = 0; updCalls = 0; lastPrint = now.
         for (int slot = 0; slot < SlotCount; slot++)
         {
             foreach (FieldDefinition array in new[] { acc, max })
@@ -1258,18 +1293,12 @@ internal sealed class FpsProfilePass : IOptInPatchPass
             }
         }
 
-        il.Emit(OpCodes.Ldc_I8, 0L);
-        il.Emit(OpCodes.Stsfld, frameCount);
-        il.Emit(OpCodes.Ldc_I8, 0L);
-        il.Emit(OpCodes.Stsfld, frameTicks);
-        il.Emit(OpCodes.Ldc_I8, 0L);
-        il.Emit(OpCodes.Stsfld, frameMax);
-        il.Emit(OpCodes.Ldc_I8, 0L);
-        il.Emit(OpCodes.Stsfld, workUpd);
-        il.Emit(OpCodes.Ldc_I8, 0L);
-        il.Emit(OpCodes.Stsfld, workDraw);
-        il.Emit(OpCodes.Ldc_I8, 0L);
-        il.Emit(OpCodes.Stsfld, updCalls);
+        foreach (FieldDefinition field in new[] { frameCount, frameTicks, frameMax, gapAcc, gapMax, updCalls })
+        {
+            il.Emit(OpCodes.Ldc_I8, 0L);
+            il.Emit(OpCodes.Stsfld, field);
+        }
+
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Stsfld, lastPrint);
         il.Emit(OpCodes.Ret);

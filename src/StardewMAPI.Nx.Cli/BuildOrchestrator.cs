@@ -193,6 +193,7 @@ internal static class BuildOrchestrator
     private static readonly string[] DockerForwardedVariables =
     [
         "AOT_FLAGS",
+        "MONO_INLINELIMIT",
         "AOT_TRAMPOLINES",
         "AOT_TRAMPOLINE_OPTIONS",
         "AOT_ASSEMBLIES",

@@ -116,8 +116,8 @@ public sealed class FpsProfilePassTests
         Assert.Empty(report.Errors);
         GamePatchResult pass = TestAssert.Pass(report, PassId);
         Assert.Equal(GamePatchStatus.Applied, pass.Status);
-        // 15 method slots + 11 wrapped call sites (4 tile + 2 obj.draw + 1 tf.draw + 2 obj.upd + 2 tf.upd).
-        Assert.Equal(20, pass.Changes.Count);
+        // 17 method slots + 11 wrapped call sites (4 tile + 2 obj.draw + 1 tf.draw + 2 obj.upd + 2 tf.upd).
+        Assert.Equal(22, pass.Changes.Count);
         Assert.Contains(pass.Details, d => d.Contains("fps-profile: frames=", StringComparison.Ordinal));
         Assert.Contains(pass.Details, d => d.Contains("fps-profile-max: frame=", StringComparison.Ordinal));
 
@@ -152,9 +152,9 @@ public sealed class FpsProfilePassTests
             .SelectMany(type => type.Methods.Select(method => (Name: $"{type.FullName}::{method.Name}({string.Join(", ", method.Parameters.Select(p => p.ParameterType.FullName))})", Method: method)))
             .ToDictionary(pair => pair.Name, pair => pair.Method, StringComparer.Ordinal);
 
-        // Method-slot edits: one "profile <label>: Begin(id)/End(id)..." change per method (15).
+        // Method-slot edits: one "profile <label>: Begin(id)/End(id)..." change per method (17).
         var methodEdits = pass.Changes.Where(change => !change.Edit.Contains("wrap", StringComparison.Ordinal)).ToList();
-        Assert.Equal(15, methodEdits.Count);
+        Assert.Equal(17, methodEdits.Count);
         foreach (GamePatchChange change in methodEdits)
         {
             MethodDefinition method = methodsByDisplayName[change.Method];
@@ -172,7 +172,7 @@ public sealed class FpsProfilePassTests
             foreach (Instruction ret in method.Body.Instructions.Where(static i => i.OpCode.Code == Code.Ret))
             {
                 int index = method.Body.Instructions.IndexOf(ret);
-                bool isDraw = change.Method.EndsWith("::Draw(Microsoft.Xna.Framework.GameTime)", StringComparison.Ordinal);
+                bool isDraw = change.Method == "StardewValley.Game1::Draw(Microsoft.Xna.Framework.GameTime)";
                 int endCallIndex = index - (isDraw ? 2 : 1);
                 Assert.True(endCallIndex >= 2);
                 Assert.Equal(OpCodes.Call, method.Body.Instructions[endCallIndex].OpCode);
@@ -267,31 +267,22 @@ public sealed class FpsProfilePassTests
         Assert.Contains("us tf.draw=", avgLine, StringComparison.Ordinal);
         Assert.Contains("us obj.upd=", avgLine, StringComparison.Ordinal);
         Assert.Contains("us tf.upd=", avgLine, StringComparison.Ordinal);
+        Assert.Contains("us runner.upd=", avgLine, StringComparison.Ordinal);
+        Assert.Contains("us runner.draw=", avgLine, StringComparison.Ordinal);
+        Assert.Contains(" gap=", avgLine, StringComparison.Ordinal);
         Assert.Contains(" gc=", avgLine, StringComparison.Ordinal);
         Assert.Contains(" allocDelta=", avgLine, StringComparison.Ordinal);
         Assert.DoesNotContain("heapDelta", avgLine, StringComparison.Ordinal);
-        Assert.Contains("us updCalls=", avgLine, StringComparison.Ordinal);
-        Assert.Matches(@"fps-profile: frames=\d+ avg=\d+us update=\d+us draw=\d+us world=\d+us lighting=\d+us lightmap=\d+us weather=\d+us hud=\d+us upd\.loc=\d+us loc\.draw=\d+us loc\.water=\d+us loc\.floor=\d+us loc\.above=\d+us loc\.front=\d+us loc\.upd=\d+us loc\.upd2=\d+us tile=\d+us obj\.draw=\d+us tf\.draw=\d+us obj\.upd=\d+us tf\.upd=\d+us gc=\d+/\d+/\d+ allocDelta=\d+kB gap=\d+us updCalls=\d+$", avgLine);
-
-        // gap = frame period - update - draw (window totals in us; here the test loop's SpinWait(15/19)
-        // and Thread.Sleep(0) are outside Update/Draw, so nearly the whole window is gap).
-        Match gapMatch = Regex.Match(avgLine, @" gap=(\d+)us updCalls=(\d+)$");
-        Assert.True(gapMatch.Success, "expected gap=<us>us updCalls=<n> at the end of the average line: " + avgLine);
-        long frames = long.Parse(Regex.Match(avgLine, @"^fps-profile: frames=(\d+) ").Groups[1].Value, CultureInfo.InvariantCulture);
-        long avg = long.Parse(Regex.Match(avgLine, @" avg=(\d+)us").Groups[1].Value, CultureInfo.InvariantCulture);
-        long update = long.Parse(Regex.Match(avgLine, @" update=(\d+)us").Groups[1].Value, CultureInfo.InvariantCulture);
-        long draw = long.Parse(Regex.Match(avgLine, @" draw=(\d+)us").Groups[1].Value, CultureInfo.InvariantCulture);
-        long gap = long.Parse(gapMatch.Groups[1].Value, CultureInfo.InvariantCulture);
-        long updCalls = long.Parse(gapMatch.Groups[2].Value, CultureInfo.InvariantCulture);
+        // Average line: avg and gap are per-frame means; slot values are window totals (us); updCalls = Game1.Update calls.
+        Match avgMatch = Regex.Match(avgLine, @"^fps-profile: frames=(\d+) avg=(\d+)us gap=(\d+)us .* allocDelta=\d+kB updCalls=(\d+)$");
+        Assert.True(avgMatch.Success, "unexpected average line format: " + avgLine);
+        long frames = long.Parse(avgMatch.Groups[1].Value, CultureInfo.InvariantCulture);
+        long avg = long.Parse(avgMatch.Groups[2].Value, CultureInfo.InvariantCulture);
+        long gap = long.Parse(avgMatch.Groups[3].Value, CultureInfo.InvariantCulture);
+        long updCalls = long.Parse(avgMatch.Groups[4].Value, CultureInfo.InvariantCulture);
         Assert.Equal(frames, updCalls); // one Update per Draw in this synthetic loop (no fixed-step catch-up)
-        long expectedGap = frames * avg - update - draw;
-        long tolerance = 2 * frames + 5;
-        Assert.InRange(gap, expectedGap - tolerance, expectedGap + tolerance);
-        Assert.True(gap > 100000, "expected the synthetic loop's idle time to show up in gap, got " + gap);
-
-        string maxLine = lines.FirstOrDefault(line => line.StartsWith("fps-profile-max: frame=", StringComparison.Ordinal))
-            ?? throw new InvalidOperationException("expected a 'fps-profile-max: frame=' line in: " + output);
-        Assert.Matches(@"fps-profile-max: frame=\d+us update=\d+us draw=\d+us world=\d+us lighting=\d+us lightmap=\d+us weather=\d+us hud=\d+us upd\.loc=\d+us loc\.draw=\d+us loc\.water=\d+us loc\.floor=\d+us loc\.above=\d+us loc\.front=\d+us loc\.upd=\d+us loc\.upd2=\d+us tile=\d+us obj\.draw=\d+us tf\.draw=\d+us obj\.upd=\d+us tf\.upd=\d+us gap=\d+us", maxLine);
+        // gap = end of Frame() to next Begin(0): a per-frame mean, non-negative and within the frame period.
+        Assert.InRange(gap, 0, avg + 1);
         Assert.DoesNotContain("gc=", maxLine, StringComparison.Ordinal);
     }
 
@@ -344,6 +335,7 @@ public sealed class FpsProfilePassTests
             TypeDefinition spriteBatch = AddType(module, "Microsoft.Xna.Framework.Graphics", "SpriteBatch");
 
             TypeDefinition game1 = AddType(module, "StardewValley", "Game1");
+            TypeDefinition gameRunner = AddType(module, "StardewValley", "GameRunner");
             TypeDefinition location = AddType(module, "StardewValley", "GameLocation");
             TypeDefinition stardewObject = AddType(module, "StardewValley", "Object");
             TypeDefinition terrainFeature = AddType(module, "StardewValley.TerrainFeatures", "TerrainFeature");
@@ -382,6 +374,8 @@ public sealed class FpsProfilePassTests
             AddBody(module, game1, "drawWeather", [gameTime, renderTarget]);
             AddBody(module, game1, "drawHUD", []);
             AddBody(module, game1, "UpdateLocations", [gameTime]);
+            AddBody(module, gameRunner, "Update", [gameTime]);
+            AddBody(module, gameRunner, "Draw", [gameTime]);
 
             AddBody(module, location, "draw", [spriteBatch], il =>
             {

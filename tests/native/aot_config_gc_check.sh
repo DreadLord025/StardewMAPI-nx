@@ -78,19 +78,94 @@ cc -std=gnu17 -Wall -Wextra -Wpedantic -Werror -I "$SHARED" -I "$SHARED/third_pa
     || fail "cannot compile inih harness"
 "$SCRATCH/harness" "$INI" > "$SCRATCH/env.tsv" || fail "ini parse / env split failed (see above)"
 
+validate_gc_params() {
+    local gc_params="$1" label="$2"
+    local mode="" major="" minor="" nursery=""
+    local -a opts
+    IFS=',' read -r -a opts <<< "$gc_params"
+    for opt in "${opts[@]}"; do
+        case "$opt" in
+            major=*)
+                major="${opt#major=}"
+                case "$major" in marksweep|marksweep-conc|marksweep-conc-par) ;; *) fail "$label: unsupported major collector '$major'" ;; esac ;;
+            minor=*)
+                minor="${opt#minor=}"
+                case "$minor" in simple|simple-par|split) ;; *) fail "$label: unsupported minor collector '$minor'" ;; esac ;;
+            mode=*)
+                mode="${opt#mode=}"
+                case "$mode" in balanced|throughput|pause|pause:*) ;; *) fail "$label: unsupported mode '$mode'" ;; esac ;;
+            nursery-size=*)
+                raw="${opt#nursery-size=}"
+                n="${raw%[kKmMgG]}"; mult=1
+                case "${raw: -1}" in
+                    k|K) mult=1024 ;;
+                    m|M) mult=1048576 ;;
+                    g|G) mult=1073741824 ;;
+                esac
+                case "$n" in ''|*[!0-9]*) fail "$label: nursery-size '$raw' is not a number with k/m/g suffix" ;; esac
+                nursery=$(( n * mult ))
+                if [ "$nursery" -lt 512 ]; then fail "$label: nursery-size must be >= 512"; fi
+                if [ "$nursery" -gt 34359738368 ]; then fail "$label: nursery-size must be <= 32 GiB"; fi
+                if [ $(( nursery & (nursery - 1) )) -ne 0 ]; then fail "$label: nursery-size $raw is not a power of two"; fi ;;
+            max-heap-size=*|soft-heap-limit=*) [ -n "${opt#*=}" ] || fail "$label: $opt needs a value" ;;
+            save-target-ratio=*|default-allowance-ratio=*|evacuation-threshold=*|alloc-ratio=*|promotion-age=*) [ -n "${opt#*=}" ] || fail "$label: $opt needs a value" ;;
+            stack-mark=*)
+                case "${opt#stack-mark=}" in precise|conservative) ;; *) fail "$label: bad stack-mark" ;; esac ;;
+            cementing|no-cementing|precleaning|no-precleaning|dynamic-nursery|no-dynamic-nursery|\
+            remset-copy-clear-par|lazy-sweep|no-lazy-sweep|concurrent-sweep|no-concurrent-sweep) ;;
+            *) fail "$label: unknown/unsupported MONO_GC_PARAMS option '$opt'" ;;
+        esac
+    done
+    if [ -n "$mode" ] && { [ -n "$major" ] || [ -n "$minor" ]; }; then
+        fail "$label: mode= cannot be combined with major=/minor= (sgen-gc.c:3544-3547)"
+    fi
+    if [ -n "$minor" ] && [ "$minor" = "simple-par" ]; then
+        case "$mode" in
+            throughput|pause|pause:*) ;;   # presets set simple-par + dynamic nursery (may grow >= 16m at runtime)
+            *) [ -n "$nursery" ] && [ "$nursery" -ge 16777216 ] \
+                   || fail "$label: minor=simple-par needs nursery-size >= 16m (SGEN_PARALLEL_MINOR_MIN_NURSERY_SIZE)" ;;
+        esac
+    fi
+    # remset-copy-clear-par is only legal with minor=simple-par (sgen-gc.c handle_gc_param).
+    case ",$gc_params," in
+        *,remset-copy-clear-par,*) [ "$minor" = "simple-par" ] || fail "$label: remset-copy-clear-par needs minor=simple-par" ;;
+    esac
+    # no-lazy-sweep / concurrent-sweep are major-collector options (sgen-marksweep.c handle_gc_param).
+    case ",$gc_params," in
+        *,no-lazy-sweep,*|*,lazy-sweep,*|*,no-concurrent-sweep,*|*,concurrent-sweep,*)
+            case "$major" in marksweep|marksweep-conc|marksweep-conc-par|"") ;; esac ;;
+    esac
+}
+
+# Validates a ';'-separated KEY=VALUE env string (the same split core.c does).
+validate_env_string() {
+    local envstr="$1" label="$2"
+    local -a items
+    local item key val
+    IFS=';' read -r -a items <<< "$envstr"
+    for item in "${items[@]}"; do
+        [ -n "$item" ] || fail "$label: empty env item"
+        case "$item" in *=*) ;; *) fail "$label: env item is not KEY=VALUE: $item" ;; esac
+        key="${item%%=*}"; val="${item#*=}"
+        [[ "$key" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || fail "$label: bad env key '$key'"
+        [ -n "$val" ] || fail "$label: env key '$key' has an empty value"
+        if [ "$key" = "MONO_GC_PARAMS" ]; then
+            validate_gc_params "$val" "$label"
+        fi
+    done
+}
+
 gc_params="$(awk -F'\t' '$1=="ENV" && $2=="MONO_GC_PARAMS" {print $3}' "$SCRATCH/env.tsv")"
-dbg="$(awk -F'\t' '$1=="ENV" && $2=="MONO_GC_DEBUG" {print $3}' "$SCRATCH/env.tsv")"
-if ! awk -F'\t' '$1=="ENV" { if ($2 !~ /^[A-Za-z_][A-Za-z0-9_]*$/) exit 1; if ($3 == "") exit 1 }' "$SCRATCH/env.tsv"; then
-    fail "env item is not KEY=VALUE"
-fi
 # inih treats "; " or " ;" at whitespace as an inline comment: a space before ';'
 # would truncate every variable after it (shared/third_party/ini/ini.c:67-72).
 if grep -m1 '^[[:space:]]*env[[:space:]]*=' "$INI" | tr -d '\r' | grep -q '[[:space:]];'; then
-    fail "whitespace before ';' in the env line: inih would cut the line into an inline comment"
+    fail "the env line contains whitespace before ';': inih would cut the line into an inline comment"
 fi
+while IFS=$'\t' read -r _ key val; do
+    [[ "$key" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || fail "env item is not KEY=VALUE"
+    [ -n "$val" ] || fail "env $key has an empty value"
+done < "$SCRATCH/env.tsv"
 
-# 2. Validate the MONO_GC_PARAMS value against sgen-gc.c / sgen-marksweep.c.
-mode=""; major=""; minor=""; nursery=""
 if [ -z "$gc_params" ]; then
     if [ -s "$SCRATCH/env.tsv" ]; then
         echo "PASS aot_config env: no MONO_GC_PARAMS (other env vars only)"
@@ -98,52 +173,25 @@ if [ -z "$gc_params" ]; then
         echo "PASS aot_config env: baseline (no active [mono] env line)"
     fi
 else
-IFS=',' read -r -a opts <<< "$gc_params"
-for opt in "${opts[@]}"; do
-    case "$opt" in
-        major=*)
-            major="${opt#major=}"
-            case "$major" in marksweep|marksweep-conc|marksweep-conc-par) ;; *) fail "unsupported major collector '$major'" ;; esac ;;
-        minor=*)
-            minor="${opt#minor=}"
-            case "$minor" in simple|simple-par|split) ;; *) fail "unsupported minor collector '$minor'" ;; esac ;;
-        mode=*)
-            mode="${opt#mode=}"
-            case "$mode" in balanced|throughput|pause|pause:*) ;; *) fail "unsupported mode '$mode'" ;; esac ;;
-        nursery-size=*)
-            raw="${opt#nursery-size=}"
-            n="${raw%[kKmMgG]}"; mult=1
-            case "${raw: -1}" in
-                k|K) mult=1024 ;;
-                m|M) mult=1048576 ;;
-                g|G) mult=1073741824 ;;
-            esac
-            case "$n" in ''|*[!0-9]*) fail "nursery-size '$raw' is not a number with k/m/g suffix" ;; esac
-            nursery=$(( n * mult ))
-            if [ "$nursery" -lt 512 ]; then fail "nursery-size must be >= 512"; fi
-            if [ "$nursery" -gt 34359738368 ]; then fail "nursery-size must be <= 32 GiB"; fi
-            if [ $(( nursery & (nursery - 1) )) -ne 0 ]; then fail "nursery-size $raw is not a power of two"; fi ;;
-        max-heap-size=*|soft-heap-limit=*) [ -n "${opt#*=}" ] || fail "$opt needs a value" ;;
-        save-target-ratio=*|default-allowance-ratio=*|evacuation-threshold=*|alloc-ratio=*|promotion-age=*) [ -n "${opt#*=}" ] || fail "$opt needs a value" ;;
-        stack-mark=*)
-            case "${opt#stack-mark=}" in precise|conservative) ;; *) fail "bad stack-mark" ;; esac ;;
-        cementing|no-cementing|precleaning|no-precleaning|dynamic-nursery|no-dynamic-nursery|\
-        remset-copy-clear-par|lazy-sweep|no-lazy-sweep|concurrent-sweep|no-concurrent-sweep) ;;
-        *) fail "unknown/unsupported MONO_GC_PARAMS option '$opt'" ;;
-    esac
-done
-if [ -n "$mode" ] && { [ -n "$major" ] || [ -n "$minor" ]; }; then
-    fail "mode= cannot be combined with major=/minor= (sgen-gc.c:3544-3547)"
+    echo "PASS aot_config env: MONO_GC_PARAMS=$gc_params"
 fi
-if [ "$minor" = "simple-par" ]; then
-    case "$mode" in
-        throughput|pause|pause:*) ;;   # presets set simple-par + dynamic nursery (may grow >= 16m at runtime)
-        *) [ -n "$nursery" ] && [ "$nursery" -ge 16777216 ] \
-               || fail "minor=simple-par needs nursery-size >= 16m (SGEN_PARALLEL_MINOR_MIN_NURSERY_SIZE)" ;;
-    esac
-fi
-echo "PASS aot_config env: MONO_GC_PARAMS=$gc_params${dbg:+ (MONO_GC_DEBUG=$dbg)}"
-fi
+
+# 2b. Validate every documented A/B matrix / diagnostic line in the comments
+#     (";   candidate: env = ..." / ";   diagnostic: env = ..."): each must be a
+#     valid ';'-separated env string with valid SGen options, and there must be
+#     exactly one active (uncommented) 'env =' line.
+active_env_lines="$(grep -c '^[[:space:]]*env[[:space:]]*=' "$INI" || true)"
+[ "$active_env_lines" = "1" ] || fail "expected exactly one active 'env =' line, found $active_env_lines"
+candidate_count=0
+while IFS= read -r rawline; do
+    envpart="$(printf '%s' "$rawline" | tr -d '\r' | sed -E 's/^;[[:space:]]*(candidate|diagnostic):[[:space:]]*env[[:space:]]*=[[:space:]]*//')"
+    label="$(printf '%s' "$rawline" | tr -d '\r' | sed -E 's/^;[[:space:]]*(candidate|diagnostic):.*/\1/')"
+    # Diagnostic lines after the first ';' item are KEY=VALUE pairs, validated as an env string.
+    validate_env_string "$envpart" "$label[$((candidate_count + 1))]"
+    candidate_count=$((candidate_count + 1))
+done < <(grep -E '^;[[:space:]]*(candidate|diagnostic):[[:space:]]*env[[:space:]]*=' "$INI" || true)
+[ "$candidate_count" -ge 5 ] || fail "expected the documented candidate/diagnostic env lines, found $candidate_count"
+echo "PASS aot_config comment matrix: $candidate_count candidate/diagnostic env lines validate"
 
 # 3. Makefile sed simulation (src/native/Makefile:342-347): both override lines
 #    are rewritten, every other line (the env line) is unchanged.

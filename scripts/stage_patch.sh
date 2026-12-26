@@ -72,19 +72,21 @@
 #
 #   2f. Optional diagnostic per-frame CPU profiling (--fps-profile): enables the
 #      GamePatcher fps-profile pass, which injects
-#      StardewMAPI.Nx.Diagnostics.FpsProfile.Begin/End(int) slot timers (15
-#      game-loop methods + 5 wrapped hot call sites: xTile Layer.Draw,
-#      Object.draw, TerrainFeature.draw, Object.updateWhenCurrentLocation,
-#      TerrainFeature.tickUpdate) and a Frame() call that print two lines per
-#      second to stdout (launcher.log): 'fps-profile: frames=.. avg=..us
-#      update=..us draw=..us ... tile=..us obj.draw=..us tf.draw=..us
-#      obj.upd=..us tf.upd=..us gc=g0/g1/g2 allocDelta=..kB gap=..us' (slot
-#      values are window totals in us; avg is the mean frame period; gap is
-#      the part of the frame period outside Update/Draw: Present/vsync wait,
-#      timestep spin, SMAPI/mod handlers, logging, GC) and
-#      'fps-profile-max: frame=..us update=..us ... tf.upd=..us gap=..us'
-#      (worst frame / worst single call per slot, worst single-frame gap).
-#      Diagnostic builds only; recorded as fpsProfile in patch.json.
+#      StardewMAPI.Nx.Diagnostics.FpsProfile.Begin/End(int) slot timers (17
+#      game-loop methods incl. GameRunner.Update/Draw + 5 wrapped hot call
+#      sites: xTile Layer.Draw, Object.draw, TerrainFeature.draw,
+#      Object.updateWhenCurrentLocation, TerrainFeature.tickUpdate) and a Frame()
+#      call that print two lines per second to stdout (launcher.log):
+#      'fps-profile: frames=.. avg=..us gap=..us update=..us draw=..us ...
+#      tile=..us obj.draw=..us tf.draw=..us obj.upd=..us tf.upd=..us
+#      runner.upd=..us runner.draw=..us gc=g0/g1/g2 allocDelta=..kB updCalls=..'
+#      (avg and gap are per-frame means; slot values are window totals) and
+#      'fps-profile-max: frame=..us gap=..us update=..us ... runner.draw=..us
+#      gcDelta=g0/g1/g2' (worst frame / worst single gap / worst single call per
+#      slot + GC collections of the window). gap = time from the end of
+#      Game1.Draw to the next Game1.Update entry; updCalls > frames exposes
+#      fixed-timestep catch-up (2 Updates for 1 Draw). Diagnostic builds only;
+#      recorded as fpsProfile in patch.json.
 #
 #   2g. Optional system on-screen keyboard (--switch-osk): enables the
 #      GamePatcher switch-osk pass, which adds
@@ -227,21 +229,25 @@ Options:
                         saveTiming in patch.json.
   --fps-profile         Enable the diagnostic GamePatcher fps-profile pass:
                         adds StardewMAPI.Nx.Diagnostics.FpsProfile.Begin/End(int)
-                        slot timers (15 game-loop methods + 5 wrapped hot call
-                        sites: xTile Layer.Draw, Object.draw,
-                        TerrainFeature.draw, Object.updateWhenCurrentLocation,
+                        slot timers (17 game-loop methods incl. GameRunner.Update/Draw
+                        + 5 wrapped hot call sites: xTile Layer.Draw,
+                        Object.draw, TerrainFeature.draw,
+                        Object.updateWhenCurrentLocation,
                         TerrainFeature.tickUpdate) and a Frame() call that print
                         two lines per second to stdout (launcher.log):
-                        'fps-profile: frames=.. avg=..us update=..us draw=..us
-                        world=..us ... tile=..us obj.draw=..us tf.draw=..us
-                        obj.upd=..us tf.upd=..us gc=g0/g1/g2 allocDelta=..kB gap=..us'
-                        (window totals; avg = mean frame period; gap = frame
-                        period minus Update/Draw) and 'fps-profile-max:
-                        frame=..us ... tf.upd=..us gap=..us' (worst frame /
-                        worst single call per slot, worst single-frame gap).
-                        Diagnostic
-                        builds only; off by default; recorded as fpsProfile in
-                        patch.json.
+                        'fps-profile: frames=.. avg=..us gap=..us update=..us
+                        draw=..us world=..us ... tile=..us obj.draw=..us
+                        tf.draw=..us obj.upd=..us tf.upd=..us runner.upd=..us
+                        runner.draw=..us gc=g0/g1/g2 allocDelta=..kB updCalls=..'
+                        (avg and gap are per-frame means; slot values are window
+                        totals) and 'fps-profile-max: frame=..us gap=..us ...
+                        runner.draw=..us gcDelta=g0/g1/g2' (worst frame / worst
+                        single gap / worst single call per slot + GC collections
+                        of the window). gap = time from the end of Game1.Draw to
+                        the next Game1.Update entry (rest of GameRunner.Draw,
+                        present, event poll, fixed-timestep wait); updCalls =
+                        Game1.Update calls in the window. Diagnostic builds only;
+                        off by default; recorded as fpsProfile in patch.json.
   --switch-osk          Enable the GamePatcher switch-osk pass: adds
                         StardewMAPI.Nx.Diagnostics.OskBridge (P/Invoke
                         mgruntime::stmapi_show_keyboard -> libnx swkbdShow) and

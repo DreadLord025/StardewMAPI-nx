@@ -71,8 +71,8 @@ public sealed record GamePatcherApplyOptions
     /// Gets a value indicating whether the opt-in diagnostic <c>fps-profile</c> pass is included in the default pass
     /// set for <see cref="GamePatcher.Scan"/>, <see cref="GamePatcher.Apply"/> and the assembly-set variants. The pass
     /// adds <c>StardewMAPI.Nx.Diagnostics.FpsProfile.Begin/End(int)</c> slot timers and a <c>Frame()</c> call that
-    /// prints one <c>fps-profile: frames=.. avg=..us update=..us draw=..us ... gc=../../.. allocDelta=..kB gap=..us</c> line per
-    /// second to stdout (the launcher log; <c>gap</c> is the frame period outside Update/Draw). Diagnostic builds only; the default is <see langword="false"/>.
+    /// prints one <c>fps-profile: frames=.. avg=..us gap=..us update=..us draw=..us ... runner.upd=..us runner.draw=..us gc=../../.. allocDelta=..kB updCalls=..</c> line and one <c>fps-profile-max: frame=..us gap=..us ... gcDelta=../../..</c> line per
+    /// second to stdout (the launcher log; <c>gap</c> is the time from the end of Game1.Draw to the next Game1.Update entry). Diagnostic builds only; the default is <see langword="false"/>.
     /// </summary>
     public bool FpsProfile { get; init; }
 

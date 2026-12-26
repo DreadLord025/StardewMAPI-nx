@@ -90,7 +90,7 @@ public static class GamePatchCatalog
     /// <summary>Diagnostic: logs save/load phase timings (<c>save-timing: &lt;label&gt; t=&lt;ms&gt;ms</c>) to stdout (launcher log); opt-in.</summary>
     public const string SaveTimingId = "save-timing";
 
-    /// <summary>Diagnostic: logs per-frame CPU section timings + GC counts (<c>fps-profile: frames=.. avg=..us update=..us draw=..us ... gc=../../.. allocDelta=..kB gap=..us</c>; <c>gap</c> is the frame period outside Update/Draw) to stdout (launcher log); opt-in.</summary>
+    /// <summary>Diagnostic: logs per-frame CPU section timings + frame gap + GC counts (<c>fps-profile: frames=.. avg=..us gap=..us update=..us draw=..us ... runner.upd=..us runner.draw=..us gc=../../.. allocDelta=..kB updCalls=..</c> and <c>fps-profile-max: frame=..us gap=..us ... gcDelta=../../..</c>; <c>gap</c> is the time from the end of Game1.Draw to the next Game1.Update entry) to stdout (launcher log); opt-in.</summary>
     public const string FpsProfileId = "fps-profile";
 
     /// <summary>Library name of the launcher's direct P/Invoke symbols (resolved at link time from the launcher objects, like <c>stmapi_thread_pin</c>).</summary>
