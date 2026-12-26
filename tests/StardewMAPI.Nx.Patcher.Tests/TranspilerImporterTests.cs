@@ -181,6 +181,104 @@ public sealed class TranspilerImporterTests
     }
 
     [Test]
+    public void Import_IntTimesFloat_InsertsConversionAndExecutes()
+    {
+        using var target = LoadTarget("IntTimesFloat");
+        var result = Result(
+            Op(OpCodes.Ldarg_1),   // int32 value
+            Op(OpCodes.Ldarg_2),   // float32 scale
+            Op(OpCodes.Mul),
+            Op(OpCodes.Ret));
+
+        TranspilerImportResult import = TranspilerIlImporter.Import(target.Method, target.Module, result, target.Resolver);
+
+        Assert.That(import.Success, Is.True, import.Error);
+        Assert.That(import.RepairedConversions, Is.EqualTo(1));
+        Assert.That(StardewMAPI.Nx.CecilIl.IlVerifier.Verify(target.Method), Is.Empty);
+        Assert.That(StardewMAPI.Nx.CecilIl.IlTypeVerifier.Verify(target.Method), Is.Empty);
+        Assert.That(target.Method.Body.Instructions.Select(i => i.OpCode.Code), Does.Contain(Code.Conv_R4));
+        Assert.That(Execute<float>(target.Assembly, "IntTimesFloat", 3, 2.5f), Is.EqualTo(7.5f));
+    }
+
+    [Test]
+    public void Import_FloatTimesInt_InsertsConversionAndExecutes()
+    {
+        using var target = LoadTarget("FloatTimesInt");
+        var result = Result(
+            Op(OpCodes.Ldarg_1),   // float32 scale
+            Op(OpCodes.Ldarg_2),   // int32 value
+            Op(OpCodes.Mul),
+            Op(OpCodes.Ret));
+
+        TranspilerImportResult import = TranspilerIlImporter.Import(target.Method, target.Module, result, target.Resolver);
+
+        Assert.That(import.Success, Is.True, import.Error);
+        Assert.That(import.RepairedConversions, Is.EqualTo(1));
+        Assert.That(StardewMAPI.Nx.CecilIl.IlVerifier.Verify(target.Method), Is.Empty);
+        Assert.That(StardewMAPI.Nx.CecilIl.IlTypeVerifier.Verify(target.Method), Is.Empty);
+        Assert.That(Execute<float>(target.Assembly, "FloatTimesInt", 2.5f, 3), Is.EqualTo(7.5f));
+    }
+
+    [Test]
+    public void Import_CallArgumentsWithFloats_InsertsConversionsAndExecutes()
+    {
+        using var target = LoadTarget("CallWithFloats");
+        var sum4 = new TranspilerOperand
+        {
+            Kind = "method",
+            Type = "FixtureTargetTranspiler.TranspilerHelpers",
+            Assembly = "FixtureTargetTranspiler",
+            Name = "Sum4",
+            ReturnType = "System.Int32",
+            Parameters = ["System.Int32", "System.Int32", "System.Int32", "System.Int32"],
+        };
+        var result = Result(
+            Op(OpCodes.Ldarg_1),
+            Op(OpCodes.Ldarg_2),
+            Op(OpCodes.Ldarg_3),
+            Op(OpCodes.Ldarg, new TranspilerOperand { Kind = "arg", Int = 4 }),
+            Op(OpCodes.Call, sum4),
+            Op(OpCodes.Ret));
+
+        TranspilerImportResult import = TranspilerIlImporter.Import(target.Method, target.Module, result, target.Resolver);
+
+        Assert.That(import.Success, Is.True, import.Error);
+        Assert.That(import.RepairedConversions, Is.EqualTo(4));
+        Assert.That(StardewMAPI.Nx.CecilIl.IlVerifier.Verify(target.Method), Is.Empty);
+        Assert.That(StardewMAPI.Nx.CecilIl.IlTypeVerifier.Verify(target.Method), Is.Empty);
+        Assert.That(Execute<int>(target.Assembly, "CallWithFloats", 1.9f, 2.1f, 3.7f, 4.5f), Is.EqualTo(10));
+    }
+
+    [Test]
+    public void Import_IncompatibleThisCall_IsRejectedAndRestored()
+    {
+        using var target = LoadTarget("Scale");
+        var originalOpcodes = target.Method.Body.Instructions.Select(i => i.OpCode.Code).ToArray();
+        var toString = new TranspilerOperand
+        {
+            Kind = "method",
+            Type = "System.Object",
+            Assembly = "System.Private.CoreLib",
+            Name = "ToString",
+            ReturnType = "System.String",
+            Parameters = [],
+        };
+        // ldarg.1 (int32) used as 'this' of object.ToString(); stack depth is consistent but the type is invalid.
+        var result = Result(
+            Op(OpCodes.Ldarg_1),
+            Op(OpCodes.Callvirt, toString),
+            Op(OpCodes.Ret));
+
+        TranspilerImportResult import = TranspilerIlImporter.Import(target.Method, target.Module, result, target.Resolver);
+
+        Assert.That(import.Success, Is.False);
+        Assert.That(import.Error, Does.Contain("failed type verification").IgnoreCase);
+        Assert.That(import.Error, Does.Contain("this"));
+        Assert.That(target.Method.Body.Instructions.Select(i => i.OpCode.Code), Is.EqualTo(originalOpcodes));
+        Assert.That(StardewMAPI.Nx.CecilIl.IlTypeVerifier.Verify(target.Method), Is.Empty);
+    }
+
+    [Test]
     public void Import_Failures_RejectAndRestoreSnapshot()
     {
         foreach (var (name, result, expectedError) in InvalidResults())

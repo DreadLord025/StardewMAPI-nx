@@ -40,6 +40,58 @@ internal static class PatchForwarders
         return targetModule.ImportReference(forwarder);
     }
 
+    /// <summary>
+    /// Removes stale or invalid generated forwarders from a mod assembly that was already patched by
+    /// an earlier Patcher run (for example a forwarder for an instance method generated without its
+    /// <c>this</c> parameter, or a forwarder whose token no longer names the same method). Returns
+    /// true when the assembly was modified.
+    /// </summary>
+    public static bool SanitizeForwarders(AssemblyDefinition assembly)
+    {
+        ModuleDefinition module = assembly.MainModule;
+        TypeDefinition? forwarderType = module.Types.FirstOrDefault(t => t.Namespace == ForwarderNamespace && t.Name == ForwarderTypeName);
+        if (forwarderType is null)
+            return false;
+
+        var methodsByToken = new Dictionary<int, MethodDefinition>();
+        foreach (TypeDefinition type in EnumerateTypes(module.Types))
+        {
+            foreach (MethodDefinition method in type.Methods)
+            {
+                methodsByToken[method.MetadataToken.ToInt32()] = method;
+            }
+        }
+
+        bool changed = false;
+        for (int i = forwarderType.Methods.Count - 1; i >= 0; i--)
+        {
+            MethodDefinition forwarder = forwarderType.Methods[i];
+            bool valid = false;
+            if (forwarder.Name.StartsWith("F_", StringComparison.Ordinal)
+                && int.TryParse(forwarder.Name.AsSpan(2), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out int token)
+                && methodsByToken.TryGetValue(token, out MethodDefinition? target)
+                && !ReferenceEquals(target, forwarder))
+            {
+                valid = IsForwarderFor(forwarder, target);
+            }
+
+            if (!valid)
+            {
+                forwarderType.Methods.RemoveAt(i);
+                changed = true;
+            }
+        }
+
+        if (!changed)
+            return false;
+
+        if (forwarderType.Methods.Count == 0)
+            module.Types.Remove(forwarderType);
+        if (!_modifiedAssemblies.Contains(assembly))
+            _modifiedAssemblies.Add(assembly);
+        return true;
+    }
+
     /// <summary>Create (or return an existing) public static forwarder for <paramref name="patchMethod"/>
     /// in its own module. The forwarder name is derived from the patch method's metadata token, which is
     /// stable while the method exists, so repeated apply runs reuse the same forwarder.</summary>
@@ -87,12 +139,13 @@ internal static class PatchForwarders
         }
         else
         {
-            MethodDefinition? existing = forwarderType.Methods.FirstOrDefault(m => m.Name == methodName && m.Parameters.Count == patchMethod.Parameters.Count);
+            MethodDefinition? existing = forwarderType.Methods.FirstOrDefault(m => m.Name == methodName);
             if (existing is not null)
             {
                 // A reused/modified mod assembly can carry a stale forwarder with the same token-derived
-                // name that forwards to a different patch method (tokens shift after a rewrite). Only
-                // reuse the forwarder when it still targets this patch method with the same signature.
+                // name that forwards to a different patch method or has an outdated signature (for example
+                // an instance method forwarder generated without its 'this' parameter). Only reuse the
+                // forwarder when it still targets this patch method with the same signature.
                 if (IsForwarderFor(existing, patchMethod))
                 {
                     if (visibilityChanged && !_modifiedAssemblies.Contains(assembly))
@@ -109,6 +162,17 @@ internal static class PatchForwarders
             MethodAttributes.Public | MethodAttributes.Static | MethodAttributes.HideBySig,
             module.ImportReference(patchMethod.ReturnType));
         PromoteSignatureType(module, patchMethod.ReturnType);
+        bool hasThis = patchMethod.HasThis;
+        if (hasThis)
+        {
+            TypeReference declaringType = patchMethod.DeclaringType;
+            PromoteSignatureType(module, declaringType);
+            TypeReference thisParameterType = module.ImportReference(declaringType);
+            if (IsValueTypeReference(declaringType))
+                thisParameterType = new ByReferenceType(thisParameterType);
+            forwarder.Parameters.Add(new ParameterDefinition("this", ParameterAttributes.None, thisParameterType));
+        }
+
         foreach (ParameterDefinition parameter in patchMethod.Parameters)
         {
             PromoteSignatureType(module, parameter.ParameterType);
@@ -119,12 +183,26 @@ internal static class PatchForwarders
         ILProcessor il = forwarder.Body.GetILProcessor();
         for (int i = 0; i < forwarder.Parameters.Count; i++)
             il.Append(Instruction.Create(OpCodes.Ldarg, forwarder.Parameters[i]));
-        il.Append(Instruction.Create(OpCodes.Call, patchMethod));
+        il.Append(Instruction.Create(hasThis && patchMethod.IsVirtual && !patchMethod.IsFinal ? OpCodes.Callvirt : OpCodes.Call, patchMethod));
         il.Append(Instruction.Create(OpCodes.Ret));
         forwarder.Body.MaxStackSize = (short)Math.Max(1, forwarder.Parameters.Count);
         if (!_modifiedAssemblies.Contains(assembly))
             _modifiedAssemblies.Add(assembly);
         return forwarder;
+    }
+
+    private static bool IsValueTypeReference(TypeReference type)
+    {
+        if (type is TypeDefinition definition)
+            return definition.IsValueType;
+        try
+        {
+            return type.Resolve()?.IsValueType ?? type.IsValueType;
+        }
+        catch (Exception)
+        {
+            return type.IsValueType;
+        }
     }
 
     /// <summary>Redirect direct IL calls in a patched target assembly to non-public members of mod
@@ -170,9 +248,15 @@ internal static class PatchForwarders
                         continue;
                     if (definition.IsPublic && IsEffectivelyPublic(definition.DeclaringType))
                         continue;
+                    // ldftn on an instance method produces a method pointer with the instance signature;
+                    // a static forwarder with an explicit 'this' parameter would change that signature.
+                    if (instruction.OpCode.Code == Code.Ldftn && definition.HasThis)
+                        continue;
 
                     MethodDefinition forwarder = EnsureForwarder(definition);
                     instruction.Operand = targetModule.ImportReference(forwarder);
+                    if (instruction.OpCode.Code == Code.Callvirt)
+                        instruction.OpCode = OpCodes.Call;
                 }
             }
         }
@@ -237,16 +321,29 @@ internal static class PatchForwarders
 
     private static bool IsForwarderFor(MethodDefinition forwarder, MethodDefinition patchMethod)
     {
+        int expectedParameters = patchMethod.Parameters.Count + (patchMethod.HasThis ? 1 : 0);
         if (!forwarder.HasBody ||
+            !forwarder.IsStatic ||
             forwarder.ReturnType.FullName != patchMethod.ReturnType.FullName ||
-            forwarder.Parameters.Count != patchMethod.Parameters.Count)
+            forwarder.Parameters.Count != expectedParameters)
         {
             return false;
         }
 
-        for (int i = 0; i < forwarder.Parameters.Count; i++)
+        int offset = 0;
+        if (patchMethod.HasThis)
         {
-            if (forwarder.Parameters[i].ParameterType.FullName != patchMethod.Parameters[i].ParameterType.FullName)
+            string expectedThis = patchMethod.DeclaringType.FullName;
+            if (IsValueTypeReference(patchMethod.DeclaringType))
+                expectedThis += "&";
+            if (forwarder.Parameters[0].ParameterType.FullName != expectedThis)
+                return false;
+            offset = 1;
+        }
+
+        for (int i = 0; i < patchMethod.Parameters.Count; i++)
+        {
+            if (forwarder.Parameters[i + offset].ParameterType.FullName != patchMethod.Parameters[i].ParameterType.FullName)
                 return false;
         }
 
@@ -257,7 +354,8 @@ internal static class PatchForwarders
             if (instruction.Operand is not MethodReference target)
                 continue;
             return target.Name == patchMethod.Name &&
-                   target.DeclaringType.FullName == patchMethod.DeclaringType.FullName;
+                   target.DeclaringType.FullName == patchMethod.DeclaringType.FullName &&
+                   target.HasThis == patchMethod.HasThis;
         }
 
         return false;

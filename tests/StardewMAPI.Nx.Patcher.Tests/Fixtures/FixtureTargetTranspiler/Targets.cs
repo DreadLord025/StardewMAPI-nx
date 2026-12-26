@@ -34,6 +34,12 @@ public class TranspilerTargets
 
     public int Chain(int value) => value + 1;
 
+    public float IntTimesFloat(int value, float scale) => value * scale;
+
+    public float FloatTimesInt(float scale, int value) => scale * value;
+
+    public int CallWithFloats(float a, float b, float c, float d) => 0;
+
     public int NullTranspilerTarget(int value) => value + 5;
 
     public int ThrowMe(int value) => value;
@@ -90,4 +96,6 @@ public static class TranspilerHelpers
     public static int Bonus = 5;
 
     public static int Twice(int value) => value * 2;
+
+    public static int Sum4(int a, int b, int c, int d) => a + b + c + d;
 }
