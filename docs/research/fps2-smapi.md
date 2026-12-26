@@ -1,7 +1,8 @@
 # SMAPI per-Update overhead: instrumentation + fast update paths (`feat/fps2-smapi`)
 
 Date: 2026-12-26. Branch `feat/fps2-smapi` from `main` `9904248`.
-Submodule `external/Switch-Smapi`: branch `feat/fps2-smapi`, commit `58d4864` (parent `a17b9d6`).
+Submodule `external/Switch-Smapi`: branch `feat/fps2-smapi`, commits `58d4864` + `8a47d9f`
+(parent `a17b9d6`; `8a47d9f` charges `runner.pre` only to the first split-screen instance).
 No hardware run was available to this agent: the per-Update split is delivered as a runtime-gated
 profiler in the SMAPI fork (enabled on bp42 with a flag file), and the optimizations below target
 the concrete costs found by reading the hot path. Exact ms saved must be read from bp42's
@@ -146,7 +147,7 @@ outside `base.Update` and therefore in the fps-profile `gap`). `update` should m
 
 ## 4. Changes
 
-Submodule `external/Switch-Smapi` (`58d4864`, 21 files):
+Submodule `external/Switch-Smapi` (`58d4864` + `8a47d9f`, 21 files):
 
 * `Framework/UpdateProfiler.cs` (new): slots, `RunnerEnter/SGameEnter/SGameExit/RunnerExit`,
   `MeasureGamePads`, `EndEvent`, one-second window print + top-16 event line, `gc` delta.
@@ -244,7 +245,7 @@ docker run --rm \
 (Windows local build works too: `dotnet build ... -p:GamePath="C:\Program Files (x86)\Steam\steamapps\common\Stardew Valley" -p:CopyToGameFolder=false -p:SMAPI_NO_JIT=true -p:StardewMapiModContentPath="<repo>\src\StardewMAPI.Nx.ModContent\bin\Release\net6.0\StardewMAPI.Nx.ModContent.dll" -t:Rebuild`; its embedded PDB differs in size from the Linux build, IL is the same. The worktree needs `native/monogame-compat/out/MonoGame.Framework.dll` copied from main for the solution build.)
 
 Built here (Docker): `external/Switch-Smapi/upstream/SMAPI/src/SMAPI/bin/Release/StardewModdingAPI.dll`
-1,054,208 B, SHA-256 `90f4b207f0d816abd9dead044c3a8e9b80ce7452fabed759c8b4393257266fea`
+1,054,208 B, SHA-256 `b22ac90beb36e2a6739b403e01f373a38378bcdee8ca598f26a0fd8b75ea2790`
 (0 errors, 13 baseline warnings; the pre-existing CS8604 warning in `ManagedEvent.cs` is gone).
 `SMAPI.Toolkit.dll` / `SMAPI.Toolkit.CoreInterfaces.dll` unchanged.
 
@@ -256,9 +257,9 @@ Patcher 66, Cli 214).
 
 ### What the coordinator must copy/rebuild for bp42
 
-1. Submodule commit `58d4864` is already fetched into the main checkout's submodule repo as branch
-   `feat/fps2-smapi` (`git -C external/Switch-Smapi checkout feat/fps2-smapi` or merge it into the
-   submodule `main`), and the parent branch's gitlink points at it.
+1. Submodule commit `8a47d9f` (with `58d4864`) is already fetched into the main checkout's
+   submodule repo as branch `feat/fps2-smapi` (`git -C external/Switch-Smapi checkout feat/fps2-smapi`
+   or merge it into the submodule `main`), and the parent branch's gitlink points at it.
 2. Rebuild `StardewModdingAPI.dll` with the command above (the DLL is git-ignored; the build in this
    worktree is at `external/Switch-Smapi/upstream/SMAPI/src/SMAPI/bin/Release/`). `stage_bake.sh`
    picks it from that default path (or `--smapi-dir`), patches it into `aot-inputs`, and
