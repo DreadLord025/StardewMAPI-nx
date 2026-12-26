@@ -1017,6 +1017,35 @@ static void launcher_set_managed_env(void)
         (void)setenv("MGRUNTIME_PROFILE", "1", 1);
         io_debugf("stardewmapi-nx: " LAUNCHER_SD_ROOT_DIR "/mgruntime-profile.flag present, MGRUNTIME_PROFILE=1 (mg-profile enabled)");
     }
+
+    /*
+     * Diagnostic toggle: a file at /switch/StardewMAPI-nx/smapi-profile.flag
+     * enables the managed SMAPI per-update profiler (StardewModdingAPI
+     * Framework.UpdateProfiler, runtime-gated by STARDEWMAPI_SMAPI_PROFILE):
+     * one 'smapi-profile:' line and one 'smapi-profile-events:' line per second
+     * in the launcher log. A '[mono] env = STARDEWMAPI_SMAPI_PROFILE=...' in
+     * aot_config.ini is applied later and takes precedence; remove the flag
+     * (or set the env var to 0) to turn it off again.
+     */
+    if (access(LAUNCHER_SD_ROOT_DIR "/smapi-profile.flag", F_OK) == 0
+        || access("sdmc:" LAUNCHER_SD_ROOT_DIR "/smapi-profile.flag", F_OK) == 0)
+    {
+        (void)setenv("STARDEWMAPI_SMAPI_PROFILE", "1", 1);
+        io_debugf("stardewmapi-nx: " LAUNCHER_SD_ROOT_DIR "/smapi-profile.flag present, STARDEWMAPI_SMAPI_PROFILE=1 (smapi-profile enabled)");
+    }
+
+    /*
+     * A/B kill switch: a file at /switch/StardewMAPI-nx/smapi-legacy-update.flag
+     * restores the legacy allocating SMAPI update paths (same effect as
+     * STARDEWMAPI_SMAPI_FAST_UPDATE=0 in aot_config.ini) without rebuilding, so
+     * the fast-update optimizations can be compared on the same NRO.
+     */
+    if (access(LAUNCHER_SD_ROOT_DIR "/smapi-legacy-update.flag", F_OK) == 0
+        || access("sdmc:" LAUNCHER_SD_ROOT_DIR "/smapi-legacy-update.flag", F_OK) == 0)
+    {
+        (void)setenv("STARDEWMAPI_SMAPI_FAST_UPDATE", "0", 1);
+        io_debugf("stardewmapi-nx: " LAUNCHER_SD_ROOT_DIR "/smapi-legacy-update.flag present, STARDEWMAPI_SMAPI_FAST_UPDATE=0 (legacy SMAPI update paths)");
+    }
 }
 
 /*
