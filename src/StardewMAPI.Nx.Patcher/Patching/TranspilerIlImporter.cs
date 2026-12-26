@@ -3,6 +3,7 @@ using System.Reflection;
 using Mono.Cecil;
 using Mono.Cecil.Cil;
 using CecilIlVerifier = StardewMAPI.Nx.CecilIl.IlVerifier;
+using CecilIlTypeVerifier = StardewMAPI.Nx.CecilIl.IlTypeVerifier;
 using MethodBody = Mono.Cecil.Cil.MethodBody;
 
 namespace StardewMAPI.Nx.Patcher;
@@ -18,6 +19,8 @@ internal sealed class TranspilerImportResult
     public int ExceptionHandlers { get; init; }
 
     public int NewLocals { get; init; }
+
+    public int RepairedConversions { get; init; }
 }
 
 /// <summary>Snapshot of a method body taken before a transpiler import so a failed import can be rolled back.</summary>
@@ -287,12 +290,47 @@ internal static class TranspilerIlImporter
             return Fail($"transpiled IL failed verification: {details}");
         }
 
+        IReadOnlyList<StardewMAPI.Nx.CecilIl.IlTypeIssue> typeIssues = CecilIlTypeVerifier.Verify(method);
+        int repairedConversions = 0;
+        if (typeIssues.Count > 0)
+        {
+            repairedConversions = TranspilerIlRepair.RepairNumericConversions(method, typeIssues);
+            if (repairedConversions > 0)
+            {
+                verificationErrors = CecilIlVerifier.Verify(method);
+                if (verificationErrors.Count > 0)
+                {
+                    string details = string.Join("; ", verificationErrors.Take(3));
+                    if (verificationErrors.Count > 3)
+                    {
+                        details += $"; (+{verificationErrors.Count - 3} more)";
+                    }
+
+                    return Fail($"transpiled IL failed verification after conversion repair: {details}");
+                }
+
+                typeIssues = CecilIlTypeVerifier.Verify(method);
+            }
+
+            if (typeIssues.Count > 0)
+            {
+                string details = string.Join("; ", typeIssues.Take(3).Select(issue => issue.Message));
+                if (typeIssues.Count > 3)
+                {
+                    details += $"; (+{typeIssues.Count - 3} more)";
+                }
+
+                return Fail($"transpiled IL failed type verification: {details}");
+            }
+        }
+
         return new TranspilerImportResult
         {
             Success = true,
-            Instructions = instructions.Count,
+            Instructions = body.Instructions.Count,
             ExceptionHandlers = handlers.Count,
             NewLocals = newLocals.Count,
+            RepairedConversions = repairedConversions,
         };
     }
 

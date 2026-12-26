@@ -1204,6 +1204,12 @@ if [[ -f "$REPORT_PATH" ]]; then
     if [[ -n "$transpiler_applied" ]]; then
         log "Transpiler patches: applied=$transpiler_applied skipped=${transpiler_skipped:-0} unsupported=${transpiler_unsupported:-0}"
     fi
+    if [[ -f "$PATCH_LOG" ]]; then
+        _transpiler_warning_count="$(grep -c '^warning: transpiler ' "$PATCH_LOG" 2>/dev/null || true)"
+        if [[ "$_transpiler_warning_count" =~ ^[1-9][0-9]*$ ]]; then
+            warn "Transpiler output was skipped for ${_transpiler_warning_count} patch(es) (invalid/incompatible IL is rejected so the original method stays AOT-compilable); see $PATCH_LOG"
+        fi
+    fi
 fi
 
 if [[ -d "$PREPARE_DIR/overlay/managed" ]]; then

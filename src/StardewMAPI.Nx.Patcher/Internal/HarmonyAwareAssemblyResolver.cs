@@ -15,6 +15,15 @@ internal sealed class HarmonyAwareAssemblyResolver : DefaultAssemblyResolver
     private readonly Dictionary<string, AssemblyDefinition> _resolvedCache = new(StringComparer.Ordinal);
     private AssemblyDefinition? _harmonyStub;
 
+    public HarmonyAwareAssemblyResolver()
+    {
+        // Cecil's BaseAssemblyResolver starts with the process-relative "." and "bin" directories;
+        // callers add explicit target/mod/runtime directories instead, so resolution does not depend
+        // on the current working directory (which may contain unrelated stand-in assemblies).
+        RemoveSearchDirectory(".");
+        RemoveSearchDirectory("bin");
+    }
+
     public override AssemblyDefinition Resolve(AssemblyNameReference name, ReaderParameters parameters)
     {
         // Read resolved dependencies in memory: Cecil's default file-backed reader keeps the dependency

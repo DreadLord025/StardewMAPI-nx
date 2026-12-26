@@ -199,13 +199,9 @@ public sealed class PatchApplier
 
         private void ConfigureResolver()
         {
-            AddSearchDirectory(AppContext.BaseDirectory);
-            var runtimeDirectory = Path.GetDirectoryName(typeof(object).Assembly.Location);
-            if (!string.IsNullOrEmpty(runtimeDirectory))
-            {
-                AddSearchDirectory(runtimeDirectory);
-            }
-
+            // Prefer target and mod directories over the tool's own directory: the Patcher assembly
+            // directory can contain fixture stand-ins (for example a stub StardewModdingAPI.dll in the
+            // test runner) that must not shadow the real dependency next to a target or mod.
             foreach (var modPath in _options.ModAssemblyPaths)
             {
                 var fullPath = Path.GetFullPath(modPath);
@@ -216,7 +212,15 @@ public sealed class PatchApplier
                 }
             }
 
-            foreach (var directory in _searchDirectories)
+            var runtimeDirectory = Path.GetDirectoryName(typeof(object).Assembly.Location);
+            if (!string.IsNullOrEmpty(runtimeDirectory))
+            {
+                AddSearchDirectory(runtimeDirectory);
+            }
+
+            AddSearchDirectory(AppContext.BaseDirectory);
+
+            foreach (var directory in _searchDirectories.ToList())
             {
                 _resolver.AddSearchDirectory(directory);
             }
@@ -261,6 +265,7 @@ public sealed class PatchApplier
 
                 _modAssemblies.Add(assembly);
                 _modAssemblyPaths[assembly] = fullPath;
+                PatchForwarders.SanitizeForwarders(assembly);
                 try
                 {
                     var scan = _scanner.ScanLoadedAssembly(assembly, fullPath);
@@ -901,6 +906,9 @@ public sealed class PatchApplier
                         entry.Reason = failureReason;
                         entry.OutputAssemblyPath = null;
                         _report.Unsupported.Add(entry);
+                        _report.Warnings.Add(
+                            $"transpiler '{item.Resolved.Info.SourceType}:{item.Resolved.Info.SourceMethod}' on " +
+                            $"'{method.DeclaringType.FullName}::{method.Name}' was skipped (original method kept): {failureReason}");
                     }
                 }
             }
@@ -1148,6 +1156,7 @@ public sealed class PatchApplier
                 InstructionsAfter = import.Instructions,
                 ExceptionHandlers = import.ExceptionHandlers,
                 NewLocals = import.NewLocals,
+                RepairedConversions = import.RepairedConversions,
                 DurationMs = hostResult.DurationMs,
                 Steps = result.Steps
                     .Select(step => new TranspilerStepInfo { Transpiler = step.Transpiler, Before = step.Before, After = step.After, ReturnedNull = step.ReturnedNull })
@@ -1179,7 +1188,10 @@ public sealed class PatchApplier
         {
             string steps = string.Join(" -> ", run.Steps.Select(step =>
                 $"{step.Transpiler} ({step.Before}->{step.After}{(step.ReturnedNull ? ", returned null" : "")})"));
-            return $"transpiler chain applied by {run.Host} on .NET {run.Runtime}: {steps}; " +
+            string repaired = run.RepairedConversions > 0
+                ? $"; repaired {run.RepairedConversions} mixed-type numeric conversion(s)"
+                : "";
+            return $"transpiler chain applied by {run.Host} on .NET {run.Runtime}: {steps}{repaired}; " +
                    $"{run.InstructionsAfter} instruction(s), {run.ExceptionHandlers} exception handler(s), {run.NewLocals} new local(s)";
         }
 

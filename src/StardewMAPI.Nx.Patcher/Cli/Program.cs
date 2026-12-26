@@ -473,6 +473,11 @@ public static class Program
             }
         }
 
+        foreach (var warning in report.Warnings)
+        {
+            Console.Error.WriteLine($"warning: {warning}");
+        }
+
         if (report.Errors.Count > 0)
         {
             foreach (var error in report.Errors)

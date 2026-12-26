@@ -2945,6 +2945,59 @@ if (( AOT_DEDUP_ENABLED )); then
     fi
 fi
 
+# --- AOT compile-failure guard ----------------------------------------------
+# mono-aot-cross exits 0 even when individual methods fail to verify/compile;
+# the failure is only recorded in the log as "Unable to compile method ..."
+# (e.g. "Invalid IL code ... mul", "Invalid IL code ... brtrue", or a missing
+# member). A method with no AOT code throws ExecutionEngineException at runtime
+# in a no-JIT build, so game-method failures and any "Invalid IL code" are
+# fatal by default; failures inside third-party mod methods are reported as a
+# warning (set AOT_ALLOW_COMPILE_FAILURES=1 to downgrade fatal ones too).
+AOT_GAME_COMPILE_FAILURES=0
+AOT_OTHER_COMPILE_FAILURES=0
+AOT_COMPILE_FAILURE_REPORT="$AOT_LOG_DIR/compile-failures.log"
+: > "$AOT_COMPILE_FAILURE_REPORT"
+shopt -s nullglob
+for _failure_log in "$AOT_LOG_DIR"/*.log; do
+    _failure_base="$(basename "$_failure_log")"
+    [[ "$_failure_base" == "illink.log" || "$_failure_base" == "$(basename "$AOT_COMPILE_FAILURE_REPORT")" ]] && continue
+    while IFS= read -r _failure_line; do
+        [[ -n "$_failure_line" ]] || continue
+        printf '%s: %s\n' "$_failure_base" "$_failure_line" >> "$AOT_COMPILE_FAILURE_REPORT"
+        # Extract the declaring type of the failing method from
+        # "Unable to compile method '<return> <Type>:<Method> (<params>)' ..." so parameter
+        # type names containing "StardewValley." do not misclassify a mod method.
+        _failure_method="${_failure_line#*Unable to compile method }"
+        _failure_method="${_failure_method#\'}"
+        _failure_method="${_failure_method%%(*}"
+        _failure_method="${_failure_method##* }"
+        _failure_type="${_failure_method%%:*}"
+        if [[ "$_failure_line" == *"Invalid IL code"* \
+            || "$_failure_base" == "Stardew_Valley.log" \
+            || "$_failure_type" == StardewValley.* \
+            || "$_failure_type" == StardewMAPI.* ]]; then
+            AOT_GAME_COMPILE_FAILURES=$((AOT_GAME_COMPILE_FAILURES + 1))
+        else
+            AOT_OTHER_COMPILE_FAILURES=$((AOT_OTHER_COMPILE_FAILURES + 1))
+        fi
+    done < <(grep -E "Unable to compile method|Invalid IL code" "$_failure_log" 2>/dev/null || true)
+done
+shopt -u nullglob
+if (( AOT_GAME_COMPILE_FAILURES > 0 )); then
+    if [[ "${AOT_ALLOW_COMPILE_FAILURES:-0}" == "1" ]]; then
+        warn "AOT compile-failure guard: ${AOT_GAME_COMPILE_FAILURES} game/Invalid-IL method compile failure(s) found in AOT logs (report: $AOT_COMPILE_FAILURE_REPORT); continuing because AOT_ALLOW_COMPILE_FAILURES=1"
+    else
+        error "AOT compile-failure guard: ${AOT_GAME_COMPILE_FAILURES} game/Invalid-IL method compile failure(s) found in AOT logs (report: $AOT_COMPILE_FAILURE_REPORT); these methods would throw ExecutionEngineException at runtime. Set AOT_ALLOW_COMPILE_FAILURES=1 to continue anyway."
+        head -n 20 "$AOT_COMPILE_FAILURE_REPORT" >&2 || true
+        exit 1
+    fi
+elif (( AOT_OTHER_COMPILE_FAILURES > 0 )); then
+    warn "AOT compile-failure guard: ${AOT_OTHER_COMPILE_FAILURES} mod-method compile failure(s) found in AOT logs (report: $AOT_COMPILE_FAILURE_REPORT)"
+fi
+if (( AOT_OTHER_COMPILE_FAILURES > 0 )) && (( AOT_GAME_COMPILE_FAILURES > 0 )); then
+    warn "AOT compile-failure guard: additionally ${AOT_OTHER_COMPILE_FAILURES} mod-method compile failure(s) found (report: $AOT_COMPILE_FAILURE_REPORT)"
+fi
+
 # --- Symbols and registration header (CoreLib first) ------------------------
 SYMBOLS_TXT="$AOT_DIR/aot-modules.txt"
 declare -A SEEN_SYMBOLS=()

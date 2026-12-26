@@ -69,6 +69,9 @@ public sealed class TranspilerRunInfo
 
     public int NewLocals { get; set; }
 
+    /// <summary>Mixed int/float arithmetic conversions inserted to make the transpiled IL verifiable.</summary>
+    public int RepairedConversions { get; set; }
+
     public long DurationMs { get; set; }
 
     public List<TranspilerStepInfo> Steps { get; set; } = [];
