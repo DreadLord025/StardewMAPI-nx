@@ -123,8 +123,9 @@ from the rung-1 build and is not rebuilt by the current scripts.
    (`sdl2-vulkan`, `sdl2-audio`, `sdl2-rumble`, `monogame-switch`, `monogame-buffer-sync`,
    `monogame-vma-errors`, `monogame-faudio-xact`, `monogame-rumble`, `monogame-salty-fps`,
    `monogame-hotpath-perf`, `monogame-vorbis-and-depth-clear`, `monogame-profile-pacing`).
-   `monogame-salty-fps` adds the background NX-FPS publisher and one-time launcher-log
-   lines `mg-display: SaltyNX ...` (attach result or the failing step/rc).
+   `monogame-salty-fps` adds the NX-FPS publisher (locates the shared block that SaltyNX
+   Core maps into the process; no SaltySD IPC) and one-time launcher-log lines
+   `mg-display: SaltyNX ...` (attach result or not-found notice).
    The staged trees are stamped with the patch hashes, so changing a patch
    re-stages (and drops `build/sdl2-install` so SDL2 rebuilds) without manual
    clean-up.
