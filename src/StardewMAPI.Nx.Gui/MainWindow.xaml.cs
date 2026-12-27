@@ -217,6 +217,7 @@ public partial class MainWindow : Window
             JsonSavesCheck.IsChecked = settings.JsonSaves;
             FreshCheck.IsChecked = settings.Fresh;
             Lz4XnbCheck.IsChecked = settings.Lz4Xnb;
+            PerfLoggingCheck.IsChecked = settings.PerformanceLogging;
         }
         finally
         {
@@ -257,6 +258,7 @@ public partial class MainWindow : Window
         _settings.JsonSaves = JsonSavesCheck.IsChecked == true;
         _settings.Fresh = FreshCheck.IsChecked == true;
         _settings.Lz4Xnb = Lz4XnbCheck.IsChecked == true;
+        _settings.PerformanceLogging = PerfLoggingCheck.IsChecked == true;
         return _settings;
     }
 

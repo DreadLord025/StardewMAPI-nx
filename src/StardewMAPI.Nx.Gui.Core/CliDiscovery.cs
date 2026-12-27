@@ -23,7 +23,8 @@ public sealed record CliCapabilities(
     bool SupportsMinimalModAot = false,
     bool SupportsJsonSaves = false,
     bool SupportsAotMode = false,
-    bool SupportsLz4Xnb = false)
+    bool SupportsLz4Xnb = false,
+    bool SupportsPerfLogging = false)
 {
     public static CliCapabilities None { get; } = new();
 
@@ -47,7 +48,8 @@ public sealed record CliCapabilities(
             SupportsMinimalModAot: HasFlag(text, "--minimal-aot-inputs"),
             SupportsJsonSaves: HasFlag(text, "--json-saves"),
             SupportsAotMode: HasFlag(text, "--aot-mode"),
-            SupportsLz4Xnb: HasFlag(text, "--lz4-xnb"));
+            SupportsLz4Xnb: HasFlag(text, "--lz4-xnb"),
+            SupportsPerfLogging: HasFlag(text, "--perf-logging") && HasFlag(text, "--no-perf-logging"));
     }
 
     public static bool HasFlag(string text, string flag)

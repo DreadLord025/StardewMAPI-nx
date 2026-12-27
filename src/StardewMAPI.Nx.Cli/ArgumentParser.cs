@@ -84,6 +84,12 @@ internal sealed record CommandOptions
     /// <summary>Optional comma-separated Content folder list for <c>--lz4-xnb</c> (empty = all; passed through verbatim).</summary>
     public string? Lz4XnbCategories { get; init; }
 
+    /// <summary>Force the stage_patch performance diagnostics (<c>--fps-profile</c> + <c>--save-timing</c>); default on for direct CLI builds.</summary>
+    public bool PerfLogging { get; init; }
+
+    /// <summary>Disable the stage_patch performance diagnostics (<c>--fps-profile</c> + <c>--save-timing</c>; GUI builds pass this by default).</summary>
+    public bool NoPerfLogging { get; init; }
+
     public string? ContentRoot { get; init; }
 
     public bool NoContentRoot { get; init; }
@@ -321,6 +327,8 @@ internal static class ArgumentParser
             ["no-mod-data"] = "no-mod-data",
             ["no-bake"] = "no-bake",
             ["lz4-xnb"] = "lz4-xnb",
+            ["perf-logging"] = "perf-logging",
+            ["no-perf-logging"] = "no-perf-logging",
             ["full-aot-inputs"] = "full-aot-inputs",
             ["minimal-aot-inputs"] = "minimal-aot-inputs",
             ["build-harmony"] = "build-harmony",
@@ -919,6 +927,13 @@ internal static class ArgumentParser
             return Result<CommandOptions>.Fail("Option '--lz4-xnb-categories' requires '--lz4-xnb'.");
         }
 
+        var perfLogging = raw.Flags.Contains("perf-logging");
+        var noPerfLogging = raw.Flags.Contains("no-perf-logging");
+        if (perfLogging && noPerfLogging)
+        {
+            return Result<CommandOptions>.Fail("Options '--perf-logging' and '--no-perf-logging' are mutually exclusive.");
+        }
+
         var noContentRoot = raw.Flags.Contains("no-content-root");
         if (noContentRoot && (contentRootFlag || contentRootValue is not null))
         {
@@ -1012,6 +1027,8 @@ internal static class ArgumentParser
             Nsp = raw.Flags.Contains("nsp"),
             Lz4Xnb = raw.Flags.Contains("lz4-xnb"),
             Lz4XnbCategories = lz4XnbCategories,
+            PerfLogging = perfLogging,
+            NoPerfLogging = noPerfLogging,
             ContentRoot = contentRootValue ?? (contentRootFlag ? NspSupport.DefaultContentRoot : null),
             NoContentRoot = noContentRoot,
             KeysPath = keys,

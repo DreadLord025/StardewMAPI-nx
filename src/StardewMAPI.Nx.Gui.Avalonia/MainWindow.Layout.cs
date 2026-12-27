@@ -30,6 +30,8 @@ public sealed partial class MainWindow
     private CheckBox _contentReadersCheck = null!;
     private CheckBox _freshCheck = null!;
     private CheckBox _lz4XnbCheck = null!;
+
+    private CheckBox _perfLoggingCheck = null!;
     private ComboBox _dockerBox = null!;
     private TextBox _contentRootBox = null!;
     private TextBox _keysFileBox = null!;
@@ -425,6 +427,11 @@ public sealed partial class MainWindow
             "Offline-transcode LZX-compressed XNB content to raw LZ4 at package/NSP time (stage_package.sh / stage_nsp.sh). Faster asset decoding on the Switch, larger NSP. Off by default.", onDiscrete);
         sheet.Children.Add(CheckField(_lz4XnbCheck,
             "Opt-in: rewrites LZX XNB payloads as raw LZ4 during package/NSP staging (faster asset decoding, larger NSP). Off by default."));
+
+        _perfLoggingCheck = MakeCheck("Performance logging (--perf-logging)",
+            "Enable stage_patch performance diagnostics: --fps-profile (1 Hz fps-profile/fps-profile-max lines in the launcher log) and --save-timing (save/load marks). Off by default: these lines bloat the hardware log.", onDiscrete);
+        sheet.Children.Add(CheckField(_perfLoggingCheck,
+            "Off by default: enables --fps-profile (1 Hz frame-profile lines) and --save-timing (load/save marks) in the launcher log. Unchecked passes --no-perf-logging."));
 
         _dockerBox = MakeCombo(["Auto (Docker on Windows/macOS)", "Force Docker (--docker)", "Disable Docker (--no-docker)"],
             "Auto uses Docker on Windows/macOS; Force adds --docker; Disable adds --no-docker and uses the host bash + devkitPro toolchain.", onDiscrete);

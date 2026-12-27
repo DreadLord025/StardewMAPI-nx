@@ -49,6 +49,8 @@ internal static class HelpText
           --lz4-xnb                    Opt-in: transcode XNB payloads LZX -> raw LZ4 at package/NSP time (faster asset decoding
                                        on the Switch, larger NSP; default off; forwarded to stage_package.sh/stage_nsp.sh)
           --lz4-xnb-categories <list>  With --lz4-xnb: comma-separated top-level Content folders to transcode (default: all)
+          --perf-logging               Force stage_patch performance diagnostics (--fps-profile + --save-timing); default on for CLI builds
+          --no-perf-logging            Disable stage_patch performance diagnostics (fps-profile/save-timing log lines); GUI builds pass this by default
           --full-aot-inputs            Bake: include all optional SMAPI dependencies in aot-inputs (default: minimal)
           --minimal-aot-inputs         Bake: only the minimal runtime set in aot-inputs (default)
           --fresh                      Re-run stage_prepare.sh with --clean
@@ -350,6 +352,8 @@ internal static class HelpText
           --no-content-root             Disable the stage_patch.sh content-root pass even with --nsp
           --lz4-xnb                     Forward --lz4-xnb to the planned package stage (opt-in, default off)
           --lz4-xnb-categories <list>   Comma-separated Content folders for --lz4-xnb (default: all)
+          --perf-logging                Force stage_patch performance diagnostics (--fps-profile + --save-timing; default on)
+          --no-perf-logging             Disable stage_patch performance diagnostics (fps-profile/save-timing log lines)
           --renderer <vulkan|gl>        Renderer backend (default: vulkan)
           --switch-smapi-root <dir>     Override external/Switch-Smapi location
           --switch-smapi-bin <dir>      Directory with prebuilt Switch-SMAPI assemblies
@@ -429,6 +433,9 @@ internal static class HelpText
           --no-bake                     Skip stage_bake.sh and the AOT extra assemblies even when mods are present
           --full-aot-inputs             Bake: include all optional SMAPI dependencies in aot-inputs
           --minimal-aot-inputs          Bake: only the minimal runtime set in aot-inputs (default; mutually exclusive with --full-aot-inputs)
+          --perf-logging                Force stage_patch performance diagnostics: --fps-profile (1 Hz fps-profile/fps-profile-max lines) +
+                                        --save-timing (save/load marks) in the launcher log; default on for direct CLI builds
+          --no-perf-logging             Disable --fps-profile and --save-timing (used by GUI builds unless "Performance logging" is enabled)
           --fresh                       Re-run stage_prepare.sh with --clean
           --aot-mode <fast|optimized>   AOT profile: fast (default) = standard Mono AOT; optimized = LLVM AOT +
                                         generic-instance dedup (stage_aot.sh --llvm --aot-dedup; slower AOT compile,

@@ -54,6 +54,8 @@ public sealed class BuildArgumentsTests
 
         public bool Lz4Xnb { get; set; }
 
+        public bool PerformanceLogging { get; set; }
+
         public bool Fresh { get; set; }
 
         public DockerMode Docker { get; set; } = DockerMode.Auto;
@@ -82,6 +84,7 @@ public sealed class BuildArgumentsTests
             GenerateContentReaders = GenerateContentReaders,
             JsonSaves = JsonSaves,
             Lz4Xnb = Lz4Xnb,
+            PerformanceLogging = PerformanceLogging,
             Fresh = Fresh,
             Docker = Docker,
             DockerImage = DockerImage,
@@ -500,6 +503,32 @@ public sealed class BuildArgumentsTests
     }
 
     [Fact]
+    public void PerformanceLogging_DefaultOff_PassesNoPerfLogging_AndOptInPassesPerfLogging()
+    {
+        var caps = FullNspCapabilities with { SupportsPerfLogging = true };
+
+        var off = BuildArguments.Build(Request(b => b.OutputKind = OutputKind.SdPackage), caps);
+        Assert.True(off.IsValid, string.Join("; ", off.Errors));
+        Assert.Contains("--no-perf-logging", off.Arguments);
+        Assert.DoesNotContain("--perf-logging", off.Arguments);
+
+        var on = BuildArguments.Build(Request(b =>
+        {
+            b.OutputKind = OutputKind.SdPackage;
+            b.PerformanceLogging = true;
+        }), caps);
+        Assert.True(on.IsValid, string.Join("; ", on.Errors));
+        Assert.Contains("--perf-logging", on.Arguments);
+        Assert.DoesNotContain("--no-perf-logging", on.Arguments);
+
+        // Older CLIs without --perf-logging/--no-perf-logging get neither flag (their default stays).
+        var legacy = BuildArguments.Build(Request(b => b.OutputKind = OutputKind.SdPackage), FullNspCapabilities);
+        Assert.True(legacy.IsValid, string.Join("; ", legacy.Errors));
+        Assert.DoesNotContain("--perf-logging", legacy.Arguments);
+        Assert.DoesNotContain("--no-perf-logging", legacy.Arguments);
+    }
+
+    [Fact]
     public void AllControls_SupportedCli_MapsEveryOptionToCliArguments()
     {
         var caps = new CliCapabilities(
@@ -513,7 +542,8 @@ public sealed class BuildArgumentsTests
             SupportsMinimalModAot: true,
             SupportsJsonSaves: true,
             SupportsAotMode: true,
-            SupportsLz4Xnb: true);
+            SupportsLz4Xnb: true,
+            SupportsPerfLogging: true);
         var result = BuildArguments.Build(Request(b =>
         {
             b.GameDir = @"C:\game";
@@ -531,6 +561,7 @@ public sealed class BuildArgumentsTests
             b.GenerateContentReaders = false;
             b.JsonSaves = true;
             b.Lz4Xnb = true;
+            b.PerformanceLogging = true;
             b.Fresh = true;
             b.Docker = DockerMode.Force;
             b.DockerImage = "custom-image:1";
@@ -552,6 +583,8 @@ public sealed class BuildArgumentsTests
         Assert.Equal("optimized", ArgAfter(args, "--aot-mode"));
         Assert.Contains("--json-saves", args);
         Assert.Contains("--lz4-xnb", args);
+        Assert.Contains("--perf-logging", args);
+        Assert.DoesNotContain("--no-perf-logging", args);
         Assert.Contains("--full-aot-inputs", args);
         Assert.DoesNotContain("--minimal-aot-inputs", args);
         Assert.Contains("--fresh", args);

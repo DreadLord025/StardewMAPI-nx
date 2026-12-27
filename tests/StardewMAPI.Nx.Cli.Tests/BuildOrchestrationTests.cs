@@ -345,6 +345,30 @@ public sealed class BuildOrchestrationTests
     }
 
     [Fact]
+    public async Task Build_PerfLoggingFlags_ControlFpsProfileAndSaveTiming()
+    {
+        using var h = CreateHarness(withMods: false);
+
+        var off = await CliRunner.RunAsync(BuildArgs(h, "--no-perf-logging"));
+        Assert.Equal(0, off.ExitCode);
+        var offPatch = h.Scripts.Find("patch")!;
+        Assert.DoesNotContain("--fps-profile", offPatch.Arguments);
+        Assert.DoesNotContain("--save-timing", offPatch.Arguments);
+
+        using var h2 = CreateHarness(withMods: false);
+        var on = await CliRunner.RunAsync(BuildArgs(h2, "--perf-logging"));
+        Assert.Equal(0, on.ExitCode);
+        var onPatch = h2.Scripts.Find("patch")!;
+        Assert.Contains("--fps-profile", onPatch.Arguments);
+        Assert.Contains("--save-timing", onPatch.Arguments);
+
+        var conflict = await CliRunner.RunAsync("build", "--perf-logging", "--no-perf-logging");
+        Assert.Equal(2, conflict.ExitCode);
+        Assert.Contains("--perf-logging", conflict.StdErr);
+        Assert.Contains("--no-perf-logging", conflict.StdErr);
+    }
+
+    [Fact]
     public async Task Build_DryRun_WithOptimizedAot_PlansLlvmAndDedupInAotCommand()
     {
         using var h = CreateHarness(withMods: false);

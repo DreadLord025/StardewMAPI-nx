@@ -38,6 +38,9 @@ public sealed record BuildRequest
     /// <summary>Opt-in XNB LZX -> raw LZ4 transcode (<c>--lz4-xnb</c>); default off.</summary>
     public bool Lz4Xnb { get; init; }
 
+    /// <summary>Opt-in stage_patch performance diagnostics (<c>--fps-profile</c> + <c>--save-timing</c>); default off (GUI passes <c>--no-perf-logging</c>).</summary>
+    public bool PerformanceLogging { get; init; }
+
     public bool Fresh { get; init; }
 
     public DockerMode Docker { get; init; } = DockerMode.Auto;
@@ -69,6 +72,7 @@ public sealed record BuildRequest
             GenerateContentReaders = settings.GenerateContentReaders,
             JsonSaves = settings.JsonSaves,
             Lz4Xnb = settings.Lz4Xnb,
+            PerformanceLogging = settings.PerformanceLogging,
             Fresh = settings.Fresh,
             Docker = settings.Docker,
             DockerImage = settings.DockerImage.Trim(),
@@ -240,6 +244,14 @@ public static class BuildArguments
             {
                 errors.Add("XNB LZ4 transcode (--lz4-xnb) is not supported by the current CLI. Update/rebuild the CLI or uncheck 'Transcode XNB LZX → LZ4'.");
             }
+        }
+
+        // Performance diagnostics (fps-profile/save-timing log lines) are opt-in for GUI
+        // builds: pass --no-perf-logging unless the user enabled "Performance logging" so
+        // default hardware logs stay small. Older CLIs without the flag keep their default.
+        if (capabilities.SupportsPerfLogging)
+        {
+            args.Add(request.PerformanceLogging ? "--perf-logging" : "--no-perf-logging");
         }
 
         if (hasMods)

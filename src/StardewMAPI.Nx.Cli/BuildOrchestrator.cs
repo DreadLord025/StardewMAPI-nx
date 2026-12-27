@@ -469,11 +469,15 @@ internal static class BuildOrchestrator
         // without the opt-in switch-osk pass Game1.showTextEntry keeps showing the
         // desktop-style in-game TextEntryMenu instead of the Switch OSK.
         patchArgs.Add("--switch-osk");
-        // Diagnostics are always on in CLI/GUI builds too: fps-profile prints
-        // fps-profile/fps-profile-max lines to the launcher log and save-timing marks
-        // save/load phases, so hardware logs can be analyzed without custom flags.
-        patchArgs.Add("--fps-profile");
-        patchArgs.Add("--save-timing");
+        // Performance diagnostics (fps-profile prints fps-profile/fps-profile-max lines to the
+        // launcher log and save-timing marks save/load phases) are on by default for direct CLI
+        // builds; GUI builds pass --no-perf-logging unless the user enables "Performance logging",
+        // and --perf-logging forces them back on. They bloat hardware logs substantially.
+        if (!options.NoPerfLogging)
+        {
+            patchArgs.Add("--fps-profile");
+            patchArgs.Add("--save-timing");
+        }
 
         if (monogameDll is null)
         {

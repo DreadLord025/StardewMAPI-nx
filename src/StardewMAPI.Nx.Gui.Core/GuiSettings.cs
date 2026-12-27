@@ -105,6 +105,9 @@ public sealed class GuiSettings
     /// <summary>Opt-in XNB LZX -> raw LZ4 transcode (<c>--lz4-xnb</c>); default off, persisted; absent in older settings files = false.</summary>
     public bool Lz4Xnb { get; set; }
 
+    /// <summary>Enable stage_patch performance diagnostics (<c>--fps-profile</c> + <c>--save-timing</c>); default off because the per-second/per-save marks bloat the hardware log. The GUI passes <c>--no-perf-logging</c> unless checked.</summary>
+    public bool PerformanceLogging { get; set; }
+
     public bool Fresh { get; set; }
 
     public AppTheme Theme { get; set; } = AppTheme.System;

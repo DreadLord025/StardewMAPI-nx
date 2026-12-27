@@ -231,4 +231,17 @@ public sealed class CliDiscoveryTests
         var categoriesOnly = CliCapabilities.ParseBuildHelp("--lz4-xnb-categories <list>  Content folders for the transcode");
         Assert.False(categoriesOnly.SupportsLz4Xnb);
     }
+
+    [Fact]
+    public void ParseBuildHelp_DetectsPerfLoggingFlags()
+    {
+        var withBoth = CliCapabilities.ParseBuildHelp("""
+              --perf-logging    Force stage_patch performance diagnostics
+              --no-perf-logging Disable stage_patch performance diagnostics
+            """);
+        Assert.True(withBoth.SupportsPerfLogging);
+
+        var onlyOn = CliCapabilities.ParseBuildHelp("--perf-logging    Force stage_patch performance diagnostics");
+        Assert.False(onlyOn.SupportsPerfLogging);
+    }
 }
