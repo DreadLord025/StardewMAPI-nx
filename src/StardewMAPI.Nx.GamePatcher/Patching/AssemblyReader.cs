@@ -23,18 +23,12 @@ internal static class AssemblyReader
         ArgumentException.ThrowIfNullOrWhiteSpace(sourcePath);
         string fullPath = Path.GetFullPath(sourcePath);
         string? directory = Path.GetDirectoryName(fullPath);
-        var resolver = new SourceFirstResolver(directory);
-        resolver.AddSearchDirectory(AppContext.BaseDirectory);
-        if (referenceDirectories is not null)
-        {
-            foreach (string referenceDirectory in referenceDirectories)
-            {
-                if (!string.IsNullOrWhiteSpace(referenceDirectory) && Directory.Exists(referenceDirectory))
-                {
-                    resolver.AddSearchDirectory(Path.GetFullPath(referenceDirectory));
-                }
-            }
-        }
+        // Resolution order: source assembly directory, explicit reference directories (in the order
+        // given), AppContext.BaseDirectory, then Cecil's own fallback. Explicit reference directories
+        // must win over AppContext.BaseDirectory: test hosts keep fixture stubs (for example a minimal
+        // MonoGame.Framework.dll without PlayerIndex) next to the test assembly, while the real reference
+        // directory (Steam game dir) carries the full dependency.
+        var resolver = new SourceFirstResolver(directory, referenceDirectories);
         // Cecil keeps a reference to the stream for the lifetime of the module even with InMemory = true,
         // so the MemoryStream is intentionally not disposed here (it only wraps a managed byte array).
         var stream = new MemoryStream(bytes, writable: false);
@@ -54,30 +48,50 @@ internal static class AssemblyReader
     /// </summary>
     private sealed class SourceFirstResolver : DefaultAssemblyResolver
     {
-        private readonly string? _sourceDirectory;
+        private readonly List<string> _orderedDirectories = new();
 
-        public SourceFirstResolver(string? sourceDirectory)
+        public SourceFirstResolver(string? sourceDirectory, IReadOnlyList<string>? referenceDirectories)
         {
-            _sourceDirectory = sourceDirectory;
+            if (!string.IsNullOrEmpty(sourceDirectory))
+            {
+                _orderedDirectories.Add(sourceDirectory);
+            }
+
+            if (referenceDirectories is not null)
+            {
+                foreach (string referenceDirectory in referenceDirectories)
+                {
+                    if (!string.IsNullOrWhiteSpace(referenceDirectory) && Directory.Exists(referenceDirectory))
+                    {
+                        string fullPath = Path.GetFullPath(referenceDirectory);
+                        if (!_orderedDirectories.Contains(fullPath))
+                        {
+                            _orderedDirectories.Add(fullPath);
+                        }
+                    }
+                }
+            }
+
+            string appDirectory = AppContext.BaseDirectory;
+            if (!_orderedDirectories.Contains(appDirectory))
+            {
+                _orderedDirectories.Add(appDirectory);
+            }
+
+            foreach (string directory in _orderedDirectories)
+            {
+                AddSearchDirectory(directory);
+            }
         }
 
         public override AssemblyDefinition Resolve(AssemblyNameReference name, ReaderParameters parameters)
         {
-            if (!string.IsNullOrEmpty(_sourceDirectory))
-            {
-                string candidate = Path.Combine(_sourceDirectory, name.Name + ".dll");
-                if (File.Exists(candidate))
-                {
-                    parameters.AssemblyResolver ??= this;
-                    return ModuleDefinition.ReadModule(candidate, parameters).Assembly;
-                }
-            }
-
             // Mod assemblies reference older SMAPI/0Harmony/library versions than the one staged for the build
             // (for example StardewModdingAPI 4.2.1.0 vs 4.5.2.0). Cecil's default resolver rejects the version
-            // mismatch; accept a same-simple-name match from the search directories so passes can rewrite type
-            // references in mod assemblies.
-            foreach (string searchDirectory in GetSearchDirectories())
+            // mismatch; accept a same-simple-name match from the ordered directories so passes can rewrite type
+            // references in mod assemblies. The order is explicit because Cecil's internal search-directory
+            // ordering does not guarantee that reference directories win over the test output stubs.
+            foreach (string searchDirectory in _orderedDirectories)
             {
                 string candidate = Path.Combine(searchDirectory, name.Name + ".dll");
                 if (File.Exists(candidate))
