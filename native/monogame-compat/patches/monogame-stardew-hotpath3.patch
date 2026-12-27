@@ -1,0 +1,460 @@
+diff --git a/MonoGame.Framework/Graphics/Effect/EffectPass.cs b/MonoGame.Framework/Graphics/Effect/EffectPass.cs
+index 393a593..5319a7e 100644
+--- a/MonoGame.Framework/Graphics/Effect/EffectPass.cs
++++ b/MonoGame.Framework/Graphics/Effect/EffectPass.cs
+@@ -17,6 +17,12 @@ namespace Microsoft.Xna.Framework.Graphics
+         private readonly DepthStencilState _depthStencilState;
+         private readonly RasterizerState _rasterizerState;
+ 
++        // StardewMAPI-nx hot-path perf (hotpath3): sampler parameter lookups resolved once per pass
++        // instead of an EffectParameterCollection string-keyed dictionary lookup on every Apply
++        // (every SpriteBatch Begin/End pair runs Apply).
++        private EffectParameter[] _vertexSamplerParams;
++        private EffectParameter[] _pixelSamplerParams;
++
+         /// <summary>
+         /// Gets the name of this pass.
+         /// </summary>
+@@ -92,7 +98,7 @@ namespace Microsoft.Xna.Framework.Graphics
+                 device.VertexShader = _vertexShader;
+ 
+ 				// Update the texture parameters.
+-                SetShaderSamplers(_vertexShader, device.VertexTextures, device.VertexSamplerStates);
++                SetShaderSamplers(_vertexShader, ref _vertexSamplerParams, device.VertexTextures, device.VertexSamplerStates);
+ 
+                 // Update the constant buffers.
+                 for (var c = 0; c < _vertexShader.CBuffers.Length; c++)
+@@ -108,7 +114,7 @@ namespace Microsoft.Xna.Framework.Graphics
+                 device.PixelShader = _pixelShader;
+ 
+                 // Update the texture parameters.
+-                SetShaderSamplers(_pixelShader, device.Textures, device.SamplerStates);
++                SetShaderSamplers(_pixelShader, ref _pixelSamplerParams, device.Textures, device.SamplerStates);
+                 
+                 // Update the constant buffers.
+                 for (var c = 0; c < _pixelShader.CBuffers.Length; c++)
+@@ -128,12 +134,23 @@ namespace Microsoft.Xna.Framework.Graphics
+                 device.DepthStencilState = _depthStencilState;
+         }
+ 
+-        private void SetShaderSamplers(Shader shader, TextureCollection textures, SamplerStateCollection samplerStates)
++        private void SetShaderSamplers(Shader shader, ref EffectParameter[] samplerParams, TextureCollection textures, SamplerStateCollection samplerStates)
+         {
+-            foreach (var sampler in shader.Samplers)
++            var samplers = shader.Samplers;
++            var parameters = samplerParams;
++            if (parameters == null)
++            {
++                parameters = new EffectParameter[samplers.Length];
++                for (var i = 0; i < samplers.Length; i++)
++                    parameters[i] = _effect.Parameters[samplers[i].parameter];
++                samplerParams = parameters;
++            }
++
++            for (var i = 0; i < samplers.Length; i++)
+             {
+-                var param = _effect.Parameters[sampler.parameter];
+-                var texture = param.Data as Texture;
++                var sampler = samplers[i];
++                var param = parameters[i];
++                var texture = param != null ? param.Data as Texture : null;
+ 
+                 textures[sampler.textureSlot] = texture;
+ 
+diff --git a/MonoGame.Framework/Graphics/Effect/SpriteEffect.cs b/MonoGame.Framework/Graphics/Effect/SpriteEffect.cs
+index 5bb0554..daa840d 100644
+--- a/MonoGame.Framework/Graphics/Effect/SpriteEffect.cs
++++ b/MonoGame.Framework/Graphics/Effect/SpriteEffect.cs
+@@ -23,6 +23,12 @@ namespace Microsoft.Xna.Framework.Graphics
+         private Matrix _lastMatrix;
+         private bool _hasLastMatrix;
+ 
++        // StardewMAPI-nx hot-path perf (hotpath3): remember the TransformMatrix value that produced
++        // _lastMatrix so a per-frame Apply with the same transform (e.g. the lightmap batch, which
++        // passes a transformMatrix to Begin) does not redo a 4x4 matrix multiply.
++        private Matrix _lastTransform;
++        private bool _hasLastTransform;
++
+         /// <summary>
+         /// Creates a new SpriteEffect.
+         /// </summary>
+@@ -70,6 +76,7 @@ namespace Microsoft.Xna.Framework.Graphics
+         protected internal override void OnApply()
+         {
+             var vp = GraphicsDevice.Viewport;
++            bool projectionChanged = false;
+             if ((vp.Width != _lastViewport.Width) || (vp.Height != _lastViewport.Height))
+             {
+                 // Normal 3D cameras look into the -z direction (z = 1 is in front of z = 0). The
+@@ -84,11 +91,18 @@ namespace Microsoft.Xna.Framework.Graphics
+                 }
+ 
+                 _lastViewport = vp;
++                projectionChanged = true;
+             }
+ 
+             if (TransformMatrix.HasValue)
+             {
+-                Matrix matrix = TransformMatrix.GetValueOrDefault() * _projection;
++                Matrix transform = TransformMatrix.GetValueOrDefault();
++                if (_hasLastMatrix && !projectionChanged && _hasLastTransform && transform.Equals(_lastTransform))
++                    return;
++
++                _lastTransform = transform;
++                _hasLastTransform = true;
++                Matrix matrix = transform * _projection;
+                 if (!_hasLastMatrix || !matrix.Equals(_lastMatrix))
+                 {
+                     _lastMatrix = matrix;
+diff --git a/MonoGame.Framework/Graphics/Shader/ConstantBuffer.cs b/MonoGame.Framework/Graphics/Shader/ConstantBuffer.cs
+index 78dd448..209e943 100644
+--- a/MonoGame.Framework/Graphics/Shader/ConstantBuffer.cs
++++ b/MonoGame.Framework/Graphics/Shader/ConstantBuffer.cs
+@@ -19,7 +19,7 @@ namespace Microsoft.Xna.Framework.Graphics
+         private ulong _stateKey;
+ 
+         private bool _dirty;
+-        private bool Dirty
++        internal bool Dirty
+         {
+             get { return _dirty; }
+         }
+diff --git a/MonoGame.Framework/Graphics/Shader/ConstantBufferCollection.cs b/MonoGame.Framework/Graphics/Shader/ConstantBufferCollection.cs
+index efe1a27..5cf4e0e 100644
+--- a/MonoGame.Framework/Graphics/Shader/ConstantBufferCollection.cs
++++ b/MonoGame.Framework/Graphics/Shader/ConstantBufferCollection.cs
+@@ -8,6 +8,13 @@ namespace Microsoft.Xna.Framework.Graphics
+     {
+         private readonly ConstantBuffer[] _buffers;
+ 
++        // StardewMAPI-nx hot-path perf (hotpath3): the buffer last sent to the native device for
++        // this stage. The native side keeps one uniform buffer per stage (SetConstantBuffer stores
++        // uniforms[stage]); re-sending the same clean buffer only re-marks uniforms dirty / bumps
++        // the uniform generation, so SetConstantBuffers skips it until the buffer's bytes change
++        // (ConstantBuffer.Dirty) or another buffer is bound.
++        private ConstantBuffer _applied;
++
+         private ShaderStage _stage;
+         private ShaderStage Stage { get { return this._stage; } }
+ 
+@@ -17,6 +24,7 @@ namespace Microsoft.Xna.Framework.Graphics
+         {
+             _stage = stage;
+             _buffers = new ConstantBuffer[maxBuffers];
++            _applied = null;
+             _valid = 0;
+         }
+ 
+@@ -46,6 +54,7 @@ namespace Microsoft.Xna.Framework.Graphics
+             for (var i = 0; i < _buffers.Length; i++)
+                 _buffers[i] = null;
+ 
++            _applied = null;
+             _valid = 0;
+         }
+ 
+@@ -68,11 +77,18 @@ namespace Microsoft.Xna.Framework.Graphics
+                 var buffer = _buffers[i];
+                 if (buffer != null && !buffer.IsDisposed)
+                 {
++                    // StardewMAPI-nx hotpath3: skip the native SetConstantBuffer P/Invoke when the
++                    // same buffer is already bound for this stage and its bytes did not change
++                    // since the last upload (the common case for every SpriteBatch flush).
++                    if (!ReferenceEquals(_applied, buffer) || buffer.Dirty)
++                    {
+ #if OPENGL || WEB
+-                    buffer.PlatformApply(device, shaderProgram);
++                        buffer.PlatformApply(device, shaderProgram);
+ #else
+-                    buffer.PlatformApply(device, _stage, i);
++                        buffer.PlatformApply(device, _stage, i);
+ #endif
++                        _applied = buffer;
++                    }
+                 }
+ 
+                 // Early out if this is the last one.
+diff --git a/MonoGame.Framework/Graphics/SpriteBatchItem.cs b/MonoGame.Framework/Graphics/SpriteBatchItem.cs
+index 6a3f700..8e5ba31 100644
+--- a/MonoGame.Framework/Graphics/SpriteBatchItem.cs
++++ b/MonoGame.Framework/Graphics/SpriteBatchItem.cs
+@@ -91,7 +91,16 @@ namespace Microsoft.Xna.Framework.Graphics
+         #region Implement IComparable
+         public int CompareTo(SpriteBatchItem other)
+         {
+-            return SortKey.CompareTo(other.SortKey);
++            // StardewMAPI-nx hot-path perf (hotpath3): compare the float keys directly instead of
++            // calling float.CompareTo (an extra call per comparison in Array.Sort); SortKey is a
++            // layer depth / texture key and is never NaN, so the ordering is identical.
++            float a = SortKey;
++            float b = other.SortKey;
++            if (a < b)
++                return -1;
++            if (a > b)
++                return 1;
++            return 0;
+         }
+         #endregion
+     }
+diff --git a/MonoGame.Framework/Graphics/SpriteBatcher.cs b/MonoGame.Framework/Graphics/SpriteBatcher.cs
+index 374ebda..70c8899 100644
+--- a/MonoGame.Framework/Graphics/SpriteBatcher.cs
++++ b/MonoGame.Framework/Graphics/SpriteBatcher.cs
+@@ -161,10 +161,16 @@ namespace Microsoft.Xna.Framework.Graphics
+ 			// sort the batch items
+ 			switch ( sortMode )
+ 			{
+-			case SpriteSortMode.Texture :                
++			case SpriteSortMode.Texture :
+ 			case SpriteSortMode.FrontToBack :
+ 			case SpriteSortMode.BackToFront :
+-                Array.Sort(_batchItemList, 0, _batchItemCount);
++                // StardewMAPI-nx hot-path perf (hotpath3): inline sort with direct float key
++                // comparisons instead of Array.Sort<T> -> Comparer<T>.Default -> CompareTo.
++                // STARDEWMAPI_MG_FASTSORT=0 restores the upstream Array.Sort.
++                if (FastSortEnabled())
++                    SortBatchItems(_batchItemList, _batchItemCount);
++                else
++                    Array.Sort(_batchItemList, 0, _batchItemCount);
+ 				break;
+ 			}
+ 
+@@ -232,6 +238,146 @@ namespace Microsoft.Xna.Framework.Graphics
+             _batchItemCount = 0;
+ 		}
+ 
++        // StardewMAPI-nx hot-path perf (hotpath3): in-place introspective sort of the batch items by
++        // SortKey. Array.Sort<T>(T[], int, int) dispatches every comparison through
++        // Comparer<T>.Default -> IComparable<SpriteBatchItem>.CompareTo -> float.CompareTo; the big
++        // FrontToBack world batch does thousands of comparisons per frame. This sort reads the float
++        // key directly (quicksort with median-of-three, insertion sort for partitions <= 16, heapsort
++        // fallback at 2*log2(n) depth so the worst case stays O(n log n)). Tie order between equal keys
++        // is unspecified, exactly like Array.Sort's unstable introsort. Runtime knob (read once):
++        // STARDEWMAPI_MG_FASTSORT=0|off|false restores the upstream Array.Sort.
++        private static int _fastSortState; // 0 = not read yet, 1 = enabled, 2 = disabled
++
++        private static bool FastSortEnabled()
++        {
++            int state = _fastSortState;
++            if (state == 0)
++            {
++                string disabled = System.Environment.GetEnvironmentVariable("STARDEWMAPI_MG_FASTSORT");
++                bool enabled = string.IsNullOrEmpty(disabled)
++                    || (!disabled.Equals("0", StringComparison.OrdinalIgnoreCase)
++                        && !disabled.Equals("off", StringComparison.OrdinalIgnoreCase)
++                        && !disabled.Equals("false", StringComparison.OrdinalIgnoreCase));
++                state = enabled ? 1 : 2;
++                _fastSortState = state;
++            }
++            return state == 1;
++        }
++
++        private static void SortBatchItems(SpriteBatchItem[] items, int count)
++        {
++            if (count < 2)
++                return;
++            int depthLimit = 0;
++            for (int n = count; n > 1; n >>= 1)
++                depthLimit += 2;
++            IntroSort(items, 0, count - 1, depthLimit);
++        }
++
++        private static void IntroSort(SpriteBatchItem[] items, int lo, int hi, int depthLimit)
++        {
++            while (hi > lo)
++            {
++                int size = hi - lo + 1;
++                if (size <= 16)
++                {
++                    InsertionSort(items, lo, hi);
++                    return;
++                }
++                if (depthLimit == 0)
++                {
++                    HeapSort(items, lo, hi);
++                    return;
++                }
++                depthLimit--;
++                int pivot = Partition(items, lo, hi);
++                IntroSort(items, pivot + 1, hi, depthLimit);
++                hi = pivot - 1;
++            }
++        }
++
++        private static void InsertionSort(SpriteBatchItem[] items, int lo, int hi)
++        {
++            for (int i = lo + 1; i <= hi; i++)
++            {
++                SpriteBatchItem item = items[i];
++                float key = item.SortKey;
++                int j = i - 1;
++                while (j >= lo && items[j].SortKey > key)
++                {
++                    items[j + 1] = items[j];
++                    j--;
++                }
++                items[j + 1] = item;
++            }
++        }
++
++        private static int Partition(SpriteBatchItem[] items, int lo, int hi)
++        {
++            int mid = lo + ((hi - lo) >> 1);
++            if (items[mid].SortKey < items[lo].SortKey)
++                Swap(items, lo, mid);
++            if (items[hi].SortKey < items[lo].SortKey)
++                Swap(items, lo, hi);
++            if (items[hi].SortKey < items[mid].SortKey)
++                Swap(items, mid, hi);
++            float pivot = items[mid].SortKey;
++            Swap(items, mid, hi - 1);
++            int i = lo;
++            int j = hi - 1;
++            while (true)
++            {
++                while (items[++i].SortKey < pivot)
++                {
++                }
++                while (items[--j].SortKey > pivot)
++                {
++                }
++                if (i >= j)
++                    break;
++                Swap(items, i, j);
++            }
++            Swap(items, i, hi - 1);
++            return i;
++        }
++
++        private static void Swap(SpriteBatchItem[] items, int a, int b)
++        {
++            SpriteBatchItem temp = items[a];
++            items[a] = items[b];
++            items[b] = temp;
++        }
++
++        private static void HeapSort(SpriteBatchItem[] items, int lo, int hi)
++        {
++            int count = hi - lo + 1;
++            for (int i = count >> 1; i >= 1; i--)
++                SiftDown(items, lo, i, count);
++            for (int i = count; i > 1; i--)
++            {
++                Swap(items, lo, lo + i - 1);
++                SiftDown(items, lo, 1, i - 1);
++            }
++        }
++
++        private static void SiftDown(SpriteBatchItem[] items, int lo, int root, int count)
++        {
++            SpriteBatchItem item = items[lo + root - 1];
++            float key = item.SortKey;
++            int i = root;
++            while (i <= count >> 1)
++            {
++                int child = i << 1;
++                if (child < count && items[lo + child - 1].SortKey < items[lo + child].SortKey)
++                    child++;
++                if (key >= items[lo + child - 1].SortKey)
++                    break;
++                items[lo + i - 1] = items[lo + child - 1];
++                i = child;
++            }
++            items[lo + i - 1] = item;
++        }
++
+         /// <summary>
+         /// Sends the triangle list to the graphics device. Here is where the actual drawing starts.
+         /// </summary>
+diff --git a/MonoGame.Framework/Platform/Native/GraphicsDevice.Native.cs b/MonoGame.Framework/Platform/Native/GraphicsDevice.Native.cs
+index 1da87ec..f81053d 100644
+--- a/MonoGame.Framework/Platform/Native/GraphicsDevice.Native.cs
++++ b/MonoGame.Framework/Platform/Native/GraphicsDevice.Native.cs
+@@ -31,6 +31,11 @@ public partial class GraphicsDevice
+     // flushes (0,1,2, 1,3,2, ...), uploaded once per device.
+     private IndexBuffer _spriteIndexBuffer;
+ 
++    // StardewMAPI-nx hot-path perf (hotpath3): dedicated dynamic vertex buffer for SpriteBatch
++    // flushes, so the per-flush upload does not hash the vertex declaration and probe the
++    // _userVertexBuffers dictionary.
++    private DynamicVertexBuffer _spriteVertexBuffer;
++
+     internal static int ShaderProfile
+     {
+         get; private set;
+@@ -292,6 +297,12 @@ public partial class GraphicsDevice
+             _spriteIndexBuffer = null;
+         }
+ 
++        if (_spriteVertexBuffer != null)
++        {
++            _spriteVertexBuffer.Dispose();
++            _spriteVertexBuffer = null;
++        }
++
+         DefaultTexture.Dispose();
+ 
+         if (Handle != null)
+@@ -589,7 +600,37 @@ public partial class GraphicsDevice
+ 
+     internal unsafe void DrawSpriteBatch(VertexPositionColorTexture[] vertexData, int vertexCount)
+     {
+-        var startVertex = SetUserVertexBuffer(vertexData, 0, vertexCount, VertexPositionColorTexture.VertexDeclaration);
++        // StardewMAPI-nx hot-path perf (hotpath3): same streaming-buffer contract as
++        // SetUserVertexBuffer, but on a dedicated buffer with an unvalidated upload (the vertex
++        // count is bounded by SpriteBatcher.MaxBatchSize and the stride is the 24-byte
++        // VertexPositionColorTexture layout). Saves the declaration hash + dictionary probe, the
++        // generic SetData validation/FastSizeOf and the virtual DynamicVertexBuffer.SetData hop
++        // on every SpriteBatch texture flush.
++        const int vertexStride = 24;
++        var buffer = _spriteVertexBuffer;
++        if (buffer == null || buffer.VertexCount < vertexCount)
++        {
++            if (buffer != null)
++                buffer.Dispose();
++            buffer = new DynamicVertexBuffer(this, VertexPositionColorTexture.VertexDeclaration, Math.Max(vertexCount, 2000), BufferUsage.WriteOnly);
++            _spriteVertexBuffer = buffer;
++        }
++
++        int startVertex;
++        if ((vertexCount + buffer.UserOffset) < buffer.VertexCount)
++        {
++            startVertex = buffer.UserOffset;
++            buffer.UserOffset += vertexCount;
++            buffer.SetSpriteBatchData(startVertex * vertexStride, vertexData, vertexCount, vertexStride, SetDataOptions.NoOverwrite);
++        }
++        else
++        {
++            buffer.UserOffset = vertexCount;
++            buffer.SetSpriteBatchData(0, vertexData, vertexCount, vertexStride, SetDataOptions.Discard);
++            startVertex = 0;
++        }
++
++        SetVertexBuffer(buffer);
+ 
+         if (_spriteIndexBuffer == null)
+         {
+diff --git a/MonoGame.Framework/Platform/Native/VertexBuffer.Native.cs b/MonoGame.Framework/Platform/Native/VertexBuffer.Native.cs
+index 2da4993..1399d8f 100644
+--- a/MonoGame.Framework/Platform/Native/VertexBuffer.Native.cs
++++ b/MonoGame.Framework/Platform/Native/VertexBuffer.Native.cs
+@@ -117,6 +117,19 @@ public partial class VertexBuffer
+         }
+     }
+ 
++    // StardewMAPI-nx hot-path perf (hotpath3): unvalidated upload for the SpriteBatch hot path.
++    // The caller (GraphicsDevice.DrawSpriteBatch) already bounds-checks the vertex count and uses
++    // the fixed 24-byte VertexPositionColorTexture layout, so the generic validation, FastSizeOf
++    // and the pin in the generic PlatformSetData are skipped; the same bytes reach MGG.Buffer_SetData.
++    internal unsafe void SetSpriteBatchData(int offsetInBytes, VertexPositionColorTexture[] data, int elementCount, int vertexStride, SetDataOptions options)
++    {
++        var discard = _isDynamic && options != SetDataOptions.NoOverwrite;
++        fixed (VertexPositionColorTexture* dataPtr = data)
++        {
++            MGG.Buffer_SetData(GraphicsDevice.Handle, ref Handle, offsetInBytes, (byte*)dataPtr, elementCount, vertexStride, 24, discard);
++        }
++    }
++
+     private unsafe void PlatformSetData<T>(int offsetInBytes, Span<T> data, int elementCount, int vertexStride, SetDataOptions options, int bufferSize, int elementSizeInBytes)
+     {
+         var dataBytes = elementCount * elementSizeInBytes;

@@ -51,11 +51,17 @@ internal sealed class XtileDrawCachePass : IGamePatchPass
     internal const string GetSeasonalAlternativeMethodName = "GetSeasonalAlternative";
     internal const string PreloadTileSheetsMethodName = "PreloadTileSheets";
     internal const string GetLoadedTileSheetsMethodName = "GetLoadedTileSheets";
+    internal const string TileBoundsCacheFieldName = "_tileBoundsCache";
+    internal const string RowDepthLocalName = "rowDepth";
+    internal const int TileBoundsCacheMaxEntries = 16384;
 
     /// <summary>Seasonal file-name prefixes tried, in order, when a tilesheet's own ImageSource fails to load.</summary>
     internal static readonly string[] SeasonPrefixes = ["spring_", "summer_", "fall_", "winter_"];
 
     private const string TileSheetParameterType = "xTile.Tiles.TileSheet";
+    private const string TileSheetTypeName = "xTile.Tiles.TileSheet";
+    private const string LayerTypeName = "xTile.Layers.Layer";
+    private const string XTileRectangleTypeName = "xTile.Dimensions.Rectangle";
     private const string TextureTypeName = "Microsoft.Xna.Framework.Graphics.Texture2D";
     private const string ContentManagerTypeName = "Microsoft.Xna.Framework.Content.ContentManager";
     private const string MapTypeName = "xTile.Map";
@@ -64,8 +70,8 @@ internal sealed class XtileDrawCachePass : IGamePatchPass
     public GamePatchDefinition Definition { get; } = new(
         GamePatchCatalog.XtileDrawCacheId,
         "Cache xTile per-tile tile-sheet lookup + lazy tilesheet loading",
-        "Rewrites xTile.Display.XnaDisplayDevice.DrawTile to cache the last TileSheet->Texture2D lookup (reads Tile.TileSheet and Tile.TileIndex once per tile instead of 3-5 getter calls, compares the sheet by reference against _lastTileSheet and reuses _lastTexture, cleared by LoadTileSheet/DisposeTileSheet) and to load tilesheet textures lazily: LoadTileSheet(TileSheet) no longer calls ContentManager.Load<Texture2D> (it only drops an existing binding for the sheet), so GameLocation.loadMap/updateSeasonalTileSheets/Map.LoadTileSheets stop uploading the tilesheets of every location in the world during new-game creation; DrawTile loads the texture on first use through the new private LoadTileSheetTexture(TileSheet) helper (ContentManager.Load<Texture2D> via TryLoadTexture(string), which swallows failures, then retries the other seasonal prefixes spring_/summer_/fall_/winter_ and keeps the ImageSource that loaded, the deferred equivalent of the updateSeasonalTileSheets catch/revert; a sheet whose every candidate fails is skipped like a disposed texture instead of throwing in the render loop). Adds public helpers PreloadTileSheets(Map) (load the current map's unbound sheets) and GetLoadedTileSheets() (snapshot of bound sheets) used by the generic content-cache tuning helper to release tilesheets of non-current locations and evict idle unreferenced textures from the content cache.",
-        "xTile.dll: xTile.Display.XnaDisplayDevice.DrawTile(Tile, Location, Single); LoadTileSheet(TileSheet); DisposeTileSheet(TileSheet). Adds LoadTileSheetTexture(TileSheet), TryLoadTexture(string), GetSeasonalAlternative(string, int), PreloadTileSheets(Map) and GetLoadedTileSheets().",
+        "Rewrites xTile.Display.XnaDisplayDevice.DrawTile to cache the last TileSheet->Texture2D lookup (reads Tile.TileSheet and Tile.TileIndex once per tile instead of 3-5 getter calls, compares the sheet by reference against _lastTileSheet and reuses _lastTexture, cleared by LoadTileSheet/DisposeTileSheet), caches TileSheet.GetTileImageBounds(int) in a lazily built Rectangle[] bounds table (cleared by the SheetSize/SheetWidth/SheetHeight setters; out-of-range indices and oversized/empty sheets keep the original modulo/division arithmetic) and hoists the Layer.DrawNormal per-tile layerDepth computation (row index, pixelZoom and sort_offset) into a per-row local, and to load tilesheet textures lazily: LoadTileSheet(TileSheet) no longer calls ContentManager.Load<Texture2D> (it only drops an existing binding for the sheet), so GameLocation.loadMap/updateSeasonalTileSheets/Map.LoadTileSheets stop uploading the tilesheets of every location in the world during new-game creation; DrawTile loads the texture on first use through the new private LoadTileSheetTexture(TileSheet) helper (ContentManager.Load<Texture2D> via TryLoadTexture(string), which swallows failures, then retries the other seasonal prefixes spring_/summer_/fall_/winter_ and keeps the ImageSource that loaded, the deferred equivalent of the updateSeasonalTileSheets catch/revert; a sheet whose every candidate fails is skipped like a disposed texture instead of throwing in the render loop). Adds public helpers PreloadTileSheets(Map) (load the current map's unbound sheets) and GetLoadedTileSheets() (snapshot of bound sheets) used by the generic content-cache tuning helper to release tilesheets of non-current locations and evict idle unreferenced textures from the content cache.",
+        "xTile.dll: xTile.Display.XnaDisplayDevice.DrawTile(Tile, Location, Single); LoadTileSheet(TileSheet); DisposeTileSheet(TileSheet); xTile.Tiles.TileSheet.GetTileImageBounds(Int32) + SheetSize/SheetWidth/SheetHeight setters; xTile.Layers.Layer.DrawNormal(...). Adds LoadTileSheetTexture(TileSheet), TryLoadTexture(string), GetSeasonalAlternative(string, int), PreloadTileSheets(Map), GetLoadedTileSheets() and TileSheet._tileBoundsCache; hoists the Layer.DrawNormal row depth into a new rowDepth local.",
         GamePatchRisk.Low,
         "DrawTile keeps its signature, bounds/position stores, IsDisposed skip, virtual DrawImpl call and source rectangle; it only reads TileSheet/TileIndex once and loads a sheet's texture on a dictionary miss. LoadTileSheet(TileSheet) becomes a lazy invalidation (drops the sheet's binding and clears the one-entry cache) instead of an eager ContentManager.Load<Texture2D>; LoadTileSheets(Map) stays a loop of LoadTileSheet calls and is therefore cheap, and the first DrawTile of a sheet performs the load. Seasonal fallback: when a tilesheet's ImageSource fails to load, the other season prefixes of the same file name are tried (the authored spring_/summer_/fall_/winter_ name keeps working when a seasonal variant is missing, matching the original updateSeasonalTileSheets catch/revert); a sheet that cannot be loaded at all is skipped tile-by-tile (drawn like a disposed texture, no exception inside DrawWorld). Current-location textures are kept; non-current sheets are released by StardewMAPI.Nx.ModContent.ContentCacheTuning and reloaded from the content cache (or repacked from disk on a cache miss) on the next visit. Requires the xTile 1.0.0.0 shape shipped with Stardew Valley 1.6.15 (Texture2D/ContentManager field m_contentManager, TileSheet.ImageSource, Generic Dictionary<TileSheet,Texture2D> m_tileSheetTextures); other shapes are reported Unsupported. The xTile pass lives in the xTile target slot (--pass xtile-draw-cache can also patch a single xTile.dll).",
         GamePatchCatalog.XtileAssemblyName);
@@ -338,6 +344,20 @@ internal sealed class XtileDrawCachePass : IGamePatchPass
             $"'{LoadTileSheetTextureMethodName}(TileSheet)': calls '{TryLoadTextureMethodName}(string)' (ContentManager.Load<Texture2D> in a try/catch returning null on failure); on failure retries '{GetSeasonalAlternativeMethodName}(string, int)' for seasons spring_/summer_/fall_/winter_, keeps the ImageSource that loaded in tileSheet.ImageSource, stores the texture in m_tileSheetTextures and returns it; when every candidate fails returns null without storing and DrawTile skips the tile (tex != null check).");
         execution.AddDetail(
             $"'{PreloadTileSheetsMethodName}(Map)': loads every tilesheet of the map that is not bound yet; '{GetLoadedTileSheetsMethodName}()': returns the TileSheets currently bound by this device (TileSheet[] snapshot).");
+        // Part 4 (optional, best effort): cache the TileSheet.GetTileImageBounds(tileIndex) lookup table so
+        // the per-tile 16*(idx % SheetWidth) / 16*(idx / SheetWidth) integer divisions become one array load.
+        if (TryAddTileSheetBoundsCache(module, execution, out string boundsDetail))
+        {
+            execution.AddDetail(boundsDetail);
+        }
+
+        // Part 5 (optional, best effort): hoist the per-tile layerDepth computation of Layer.DrawNormal out of
+        // the inner tile loop (the depth only depends on the row index and sort_offset).
+        if (TryHoistLayerDrawRowDepth(module, execution, out string rowDepthDetail))
+        {
+            execution.AddDetail(rowDepthDetail);
+        }
+
         return execution.Applied(
             $"Rewrote '{DeviceTypeName}.DrawTile' to read TileSheet/TileIndex once per tile, cache the last TileSheet->Texture2D lookup (fields {LastTileSheetFieldName}/{LastTextureFieldName}) and load textures lazily on a miss; made LoadTileSheet lazy; added public helpers {PreloadTileSheetsMethodName}(Map) and {GetLoadedTileSheetsMethodName}().");
     }
@@ -903,5 +923,492 @@ internal sealed class XtileDrawCachePass : IGamePatchPass
 
         device.Methods.Add(method);
         return method;
+    }
+
+    /// <summary>
+    /// Part 4 (optional, best effort): adds <c>private Rectangle[] _tileBoundsCache</c> to
+    /// <c>xTile.Tiles.TileSheet</c>, rewrites <c>GetTileImageBounds(int)</c> to build the bounds table once
+    /// (per sheet size, up to <see cref="TileBoundsCacheMaxEntries"/> entries) and return
+    /// <c>cache[tileIndex]</c> for in-range indices, keeping the original
+    /// <c>16 * (idx % SheetWidth), 16 * (idx / SheetWidth)</c> arithmetic as the fallback for out-of-range
+    /// indices or oversized/empty sheets, and clears the cache in the SheetSize/SheetWidth/SheetHeight
+    /// setters. Returns false (no edit) when the xTile shape does not match exactly.
+    /// </summary>
+    private static bool TryAddTileSheetBoundsCache(ModuleDefinition module, GamePatchExecution execution, out string detail)
+    {
+        detail = string.Empty;
+        TypeDefinition? tileSheet = module.GetType(TileSheetTypeName);
+        if (tileSheet is null || tileSheet.Fields.Any(field => field.Name == TileBoundsCacheFieldName))
+        {
+            return false;
+        }
+
+        MethodDefinition? getBounds = tileSheet.Methods.FirstOrDefault(method => method.Name == "GetTileImageBounds"
+            && method.HasBody && method.Parameters.Count == 1 && method.Parameters[0].ParameterType.FullName == "System.Int32"
+            && method.ReturnType.FullName == XTileRectangleTypeName);
+        MethodDefinition? setSheetSize = tileSheet.Methods.FirstOrDefault(method => method.Name == "set_SheetSize" && method.HasBody && method.Parameters.Count == 1);
+        MethodDefinition? setSheetWidth = tileSheet.Methods.FirstOrDefault(method => method.Name == "set_SheetWidth" && method.HasBody && method.Parameters.Count == 1);
+        MethodDefinition? setSheetHeight = tileSheet.Methods.FirstOrDefault(method => method.Name == "set_SheetHeight" && method.HasBody && method.Parameters.Count == 1);
+        if (getBounds is null || setSheetSize is null || setSheetWidth is null || setSheetHeight is null)
+        {
+            return false;
+        }
+
+        if (getBounds.Body.ExceptionHandlers.Count > 0 || setSheetSize.Body.ExceptionHandlers.Count > 0
+            || setSheetWidth.Body.ExceptionHandlers.Count > 0 || setSheetHeight.Body.ExceptionHandlers.Count > 0)
+        {
+            return false;
+        }
+
+        List<Instruction> original = getBounds.Body.Instructions.ToList();
+        FieldReference? sheetSizeField = original.Select(static instruction => instruction.Operand).OfType<FieldReference>().FirstOrDefault(static field => field.Name == "m_sheetSize" && field.DeclaringType.FullName == TileSheetTypeName);
+        FieldReference? widthField = original.Select(static instruction => instruction.Operand).OfType<FieldReference>().FirstOrDefault(static field => field.Name == "Width" && field.DeclaringType.FullName == "xTile.Dimensions.Size");
+        FieldReference? heightField = original.Select(static instruction => instruction.Operand).OfType<FieldReference>().FirstOrDefault(static field => field.Name == "Height" && field.DeclaringType.FullName == "xTile.Dimensions.Size")
+            ?? module.GetType("xTile.Dimensions.Size")?.Fields.FirstOrDefault(static field => field.Name == "Height");
+        MethodReference? rectCtor = original.Select(static instruction => instruction.Operand).OfType<MethodReference>().FirstOrDefault(static method => method.Name == ".ctor" && method.DeclaringType.FullName == XTileRectangleTypeName && method.Parameters.Count == 4);
+        bool hasRem = original.Any(static instruction => instruction.OpCode.Code == Code.Rem);
+        bool hasDiv = original.Any(static instruction => instruction.OpCode.Code == Code.Div);
+        if (sheetSizeField is null || widthField is null || heightField is null || rectCtor is null || !hasRem || !hasDiv)
+        {
+            return false;
+        }
+
+        // The setters must write m_sheetSize (whole struct, Width or Height) and end in a single ret.
+        static bool SetterShape(MethodDefinition setter, FieldReference sheetSize, string? member) => setter.Body.Instructions.Count >= 2
+            && setter.Body.Instructions[^1].OpCode.Code == Code.Ret
+            && setter.Body.Instructions.Any(instruction => instruction.Operand is FieldReference field
+                && field.Name == (member ?? "m_sheetSize")
+                && (member is null ? field.DeclaringType.FullName == TileSheetTypeName : field.DeclaringType.FullName == "xTile.Dimensions.Size"));
+        if (!SetterShape(setSheetSize, sheetSizeField, null) || !SetterShape(setSheetWidth, sheetSizeField, "Width") || !SetterShape(setSheetHeight, sheetSizeField, "Height"))
+        {
+            return false;
+        }
+
+        TypeReference boundsType = getBounds.ReturnType;
+        var arrayType = new ArrayType(boundsType);
+        var cacheField = new FieldDefinition(TileBoundsCacheFieldName, FieldAttributes.Private, arrayType);
+        tileSheet.Fields.Add(cacheField);
+
+        var cache = new VariableDefinition(arrayType);
+        var width = new VariableDefinition(module.TypeSystem.Int32);
+        var height = new VariableDefinition(module.TypeSystem.Int32);
+        var y = new VariableDefinition(module.TypeSystem.Int32);
+        var x = new VariableDefinition(module.TypeSystem.Int32);
+        var index = new VariableDefinition(module.TypeSystem.Int32);
+        getBounds.Body.Variables.Add(cache);
+        getBounds.Body.Variables.Add(width);
+        getBounds.Body.Variables.Add(height);
+        getBounds.Body.Variables.Add(y);
+        getBounds.Body.Variables.Add(x);
+        getBounds.Body.Variables.Add(index);
+
+        execution.CommitEdit(getBounds, $"cache the tile bounds table in {TileBoundsCacheFieldName} (bounds-table lookup for in-range indices, original modulo/division arithmetic as fallback) and clear it in the SheetSize/SheetWidth/SheetHeight setters", editor =>
+        {
+            IList<Instruction> live = editor.Instructions;
+            live.Clear();
+
+            void Emit(OpCode opCode, object? operand = null)
+            {
+                Instruction created = operand switch
+                {
+                    null => Instruction.Create(opCode),
+                    Instruction instruction => Instruction.Create(opCode, instruction),
+                    MethodReference method => Instruction.Create(opCode, method),
+                    FieldReference field => Instruction.Create(opCode, field),
+                    VariableDefinition variable => Instruction.Create(opCode, variable),
+                    TypeReference type => Instruction.Create(opCode, type),
+                    int value => Instruction.Create(opCode, value),
+                    sbyte value => Instruction.Create(opCode, value),
+                    float value => Instruction.Create(opCode, value),
+                    _ => throw new InvalidOperationException($"Unsupported operand '{operand}' for {opCode}."),
+                };
+                live.Add(created);
+            }
+
+            Instruction haveCache = Instruction.Create(OpCodes.Ldloc, cache);
+            Instruction notCacheable = Instruction.Create(OpCodes.Nop);
+            Instruction yBody = Instruction.Create(OpCodes.Ldc_I4_0);
+            Instruction xBody = Instruction.Create(OpCodes.Ldloc, cache);
+            Instruction xCheck = Instruction.Create(OpCodes.Ldloc, x);
+            Instruction yCheck = Instruction.Create(OpCodes.Ldloc, y);
+            Instruction hit = Instruction.Create(OpCodes.Ldloc, cache);
+            Instruction fallback = Instruction.Create(OpCodes.Ldc_I4_S, (sbyte)16);
+
+            // Rectangle[] cache = this._tileBoundsCache;
+            Emit(OpCodes.Ldarg_0);
+            Emit(OpCodes.Ldfld, cacheField);
+            Emit(OpCodes.Stloc, cache);
+            Emit(OpCodes.Ldloc, cache);
+            Emit(OpCodes.Brtrue, haveCache);
+
+            // int width = m_sheetSize.Width; int height = m_sheetSize.Height;
+            Emit(OpCodes.Ldarg_0);
+            Emit(OpCodes.Ldflda, sheetSizeField);
+            Emit(OpCodes.Ldfld, widthField);
+            Emit(OpCodes.Stloc, width);
+            Emit(OpCodes.Ldarg_0);
+            Emit(OpCodes.Ldflda, sheetSizeField);
+            Emit(OpCodes.Ldfld, heightField);
+            Emit(OpCodes.Stloc, height);
+
+            // if (width < 1 || height < 1 || width > Max || height > Max || width * height > Max) skip building.
+            Emit(OpCodes.Ldloc, width);
+            Emit(OpCodes.Ldc_I4_1);
+            Emit(OpCodes.Blt, notCacheable);
+            Emit(OpCodes.Ldloc, height);
+            Emit(OpCodes.Ldc_I4_1);
+            Emit(OpCodes.Blt, notCacheable);
+            Emit(OpCodes.Ldloc, width);
+            Emit(OpCodes.Ldc_I4, TileBoundsCacheMaxEntries);
+            Emit(OpCodes.Bgt, notCacheable);
+            Emit(OpCodes.Ldloc, height);
+            Emit(OpCodes.Ldc_I4, TileBoundsCacheMaxEntries);
+            Emit(OpCodes.Bgt, notCacheable);
+            Emit(OpCodes.Ldloc, width);
+            Emit(OpCodes.Ldloc, height);
+            Emit(OpCodes.Mul);
+            Emit(OpCodes.Ldc_I4, TileBoundsCacheMaxEntries);
+            Emit(OpCodes.Bgt, notCacheable);
+
+            // cache = new Rectangle[width * height]; index = 0;
+            Emit(OpCodes.Ldloc, width);
+            Emit(OpCodes.Ldloc, height);
+            Emit(OpCodes.Mul);
+            Emit(OpCodes.Newarr, boundsType);
+            Emit(OpCodes.Stloc, cache);
+            Emit(OpCodes.Ldc_I4_0);
+            Emit(OpCodes.Stloc, index);
+            Emit(OpCodes.Ldc_I4_0);
+            Emit(OpCodes.Stloc, y);
+            Emit(OpCodes.Br, yCheck);
+
+            // for (int y = 0; y < height; y++) for (int x = 0; x < width; x++) cache[index++] = new Rectangle(16 * x, 16 * y, 16, 16);
+            live.Add(yBody);
+            Emit(OpCodes.Stloc, x);
+            Emit(OpCodes.Br, xCheck);
+            live.Add(xBody);
+            Emit(OpCodes.Ldloc, index);
+            Emit(OpCodes.Ldc_I4_S, (sbyte)16);
+            Emit(OpCodes.Ldloc, x);
+            Emit(OpCodes.Mul);
+            Emit(OpCodes.Ldc_I4_S, (sbyte)16);
+            Emit(OpCodes.Ldloc, y);
+            Emit(OpCodes.Mul);
+            Emit(OpCodes.Ldc_I4_S, (sbyte)16);
+            Emit(OpCodes.Ldc_I4_S, (sbyte)16);
+            Emit(OpCodes.Newobj, rectCtor);
+            Emit(OpCodes.Stelem_Any, boundsType);
+            Emit(OpCodes.Ldloc, index);
+            Emit(OpCodes.Ldc_I4_1);
+            Emit(OpCodes.Add);
+            Emit(OpCodes.Stloc, index);
+            Emit(OpCodes.Ldloc, x);
+            Emit(OpCodes.Ldc_I4_1);
+            Emit(OpCodes.Add);
+            Emit(OpCodes.Stloc, x);
+            live.Add(xCheck);
+            Emit(OpCodes.Ldloc, width);
+            Emit(OpCodes.Blt, xBody);
+            Emit(OpCodes.Ldloc, y);
+            Emit(OpCodes.Ldc_I4_1);
+            Emit(OpCodes.Add);
+            Emit(OpCodes.Stloc, y);
+            live.Add(yCheck);
+            Emit(OpCodes.Ldloc, height);
+            Emit(OpCodes.Blt, yBody);
+            Emit(OpCodes.Ldarg_0);
+            Emit(OpCodes.Ldloc, cache);
+            Emit(OpCodes.Stfld, cacheField);
+            Emit(OpCodes.Br, haveCache);
+
+            live.Add(notCacheable);
+            live.Add(haveCache);
+            Emit(OpCodes.Brfalse, fallback);
+
+            // if ((uint)tileIndex < (uint)cache.Length) return cache[tileIndex];
+            Emit(OpCodes.Ldarg_1);
+            Emit(OpCodes.Ldloc, cache);
+            Emit(OpCodes.Ldlen);
+            Emit(OpCodes.Conv_I4);
+            Emit(OpCodes.Blt_Un, hit);
+            Emit(OpCodes.Br, fallback);
+
+            live.Add(hit);
+            Emit(OpCodes.Ldarg_1);
+            Emit(OpCodes.Ldelem_Any, boundsType);
+            Emit(OpCodes.Ret);
+
+            // fallback: return new Rectangle(16 * (tileIndex % m_sheetSize.Width), 16 * (tileIndex / m_sheetSize.Width), 16, 16);
+            live.Add(fallback);
+            Emit(OpCodes.Ldarg_1);
+            Emit(OpCodes.Ldarg_0);
+            Emit(OpCodes.Ldflda, sheetSizeField);
+            Emit(OpCodes.Ldfld, widthField);
+            Emit(OpCodes.Rem);
+            Emit(OpCodes.Mul);
+            Emit(OpCodes.Ldc_I4_S, (sbyte)16);
+            Emit(OpCodes.Ldarg_1);
+            Emit(OpCodes.Ldarg_0);
+            Emit(OpCodes.Ldflda, sheetSizeField);
+            Emit(OpCodes.Ldfld, widthField);
+            Emit(OpCodes.Div);
+            Emit(OpCodes.Mul);
+            Emit(OpCodes.Ldc_I4_S, (sbyte)16);
+            Emit(OpCodes.Ldc_I4_S, (sbyte)16);
+            Emit(OpCodes.Newobj, rectCtor);
+            Emit(OpCodes.Ret);
+            getBounds.Body.MaxStackSize = 8;
+        });
+
+        foreach (MethodDefinition setter in new[] { setSheetSize, setSheetWidth, setSheetHeight })
+        {
+            execution.CommitEdit(setter, $"clear {TileBoundsCacheFieldName} (this.{TileBoundsCacheFieldName} = null) before returning", editor =>
+            {
+                IList<Instruction> live = editor.Instructions;
+                live.Insert(live.Count - 1, Instruction.Create(OpCodes.Ldarg_0));
+                live.Insert(live.Count - 1, Instruction.Create(OpCodes.Ldnull));
+                live.Insert(live.Count - 1, Instruction.Create(OpCodes.Stfld, cacheField));
+            });
+        }
+
+        detail = $"TileSheet.GetTileImageBounds(int): caches a Rectangle[] bounds table ({TileBoundsCacheFieldName}, built lazily up to {TileBoundsCacheMaxEntries} tiles) and returns cache[tileIndex] for in-range indices instead of computing 16*(idx % SheetWidth) / 16*(idx / SheetWidth) on every tile; out-of-range indices and oversized/empty sheets keep the original arithmetic; SheetSize/SheetWidth/SheetHeight setters clear the cache.";
+        return true;
+    }
+
+    /// <summary>
+    /// Part 5 (optional, best effort): hoists the per-tile <c>layerDepth</c> computation of
+    /// <c>xTile.Layers.Layer.DrawNormal</c> out of the inner tile loop. The depth only depends on the row
+    /// index <c>j</c>, <c>pixelZoom</c> and <c>sort_offset</c>, so it is computed once per row into a new
+    /// float local and copied to the original <c>layerDepth</c> local inside the loop. The original IL
+    /// sequence is matched instruction by instruction and replaced with nops; anything unexpected leaves the
+    /// method untouched and returns false.
+    /// </summary>
+    private static bool TryHoistLayerDrawRowDepth(ModuleDefinition module, GamePatchExecution execution, out string detail)
+    {
+        detail = string.Empty;
+        TypeDefinition? layer = module.GetType(LayerTypeName);
+        MethodDefinition? drawNormal = layer?.Methods.FirstOrDefault(method => method.Name == "DrawNormal" && method.HasBody
+            && method.Parameters.Count == 5
+            && method.Parameters[0].ParameterType.FullName == "xTile.Display.IDisplayDevice"
+            && method.Parameters[1].ParameterType.FullName == XTileRectangleTypeName
+            && method.Parameters[2].ParameterType.FullName == "xTile.Dimensions.Location"
+            && method.Parameters[3].ParameterType.FullName == "System.Int32"
+            && method.Parameters[4].ParameterType.FullName == "System.Single");
+        if (drawNormal is null)
+        {
+            return false;
+        }
+
+        List<Instruction> ins = drawNormal.Body.Instructions.ToList();
+        ParameterDefinition displayDevice = drawNormal.Parameters[1];
+        ParameterDefinition pixelZoom = drawNormal.Parameters[3];
+        ParameterDefinition sortOffset = drawNormal.Parameters[4];
+        int blockStart = -1;
+        int blockEnd = -1;
+        VariableDefinition? rowLocal = null;
+        VariableDefinition? layerDepthLocal = null;
+
+        for (int i = 1; i + 20 < ins.Count; i++)
+        {
+            if (ins[i].OpCode.Code != Code.Ldc_R4 || ins[i].Operand is not float zero || zero != 0f
+                || !IsStloc(ins[i + 1], out VariableDefinition ld) || ld.VariableType.FullName != "System.Single"
+                || !IsLdarg(ins[i + 2], sortOffset) || ins[i + 3].OpCode.Code != Code.Ldc_R4 || ins[i + 3].Operand is not float zero2 || zero2 != 0f
+                || ins[i + 4].OpCode.Code is not (Code.Blt_Un or Code.Blt_Un_S)
+                || !IsLdloc(ins[i + 5], out VariableDefinition row) || row.VariableType.FullName != "System.Int32"
+                || ins[i + 6].OpCode.Code != Code.Ldc_I4_S || ins[i + 6].Operand is not sbyte sixteen || sixteen != 16
+                || !IsLdarg(ins[i + 7], pixelZoom) || ins[i + 8].OpCode.Code != Code.Mul || ins[i + 9].OpCode.Code != Code.Mul
+                || ins[i + 10].OpCode.Code != Code.Ldc_I4_S || ins[i + 10].Operand is not sbyte sixteen2 || sixteen2 != 16
+                || !IsLdarg(ins[i + 11], pixelZoom) || ins[i + 12].OpCode.Code != Code.Mul || ins[i + 13].OpCode.Code != Code.Add
+                || ins[i + 14].OpCode.Code != Code.Conv_R4 || !IsLdarg(ins[i + 15], sortOffset) || ins[i + 16].OpCode.Code != Code.Add)
+            {
+                continue;
+            }
+
+            // ((float)(...)) + sort_offset [/ 10000f]: the redundant conv.r4 after the float add is emitted by
+            // some compilers (xTile 1.0.0.0) and omitted by others (Roslyn net11 fixture); accept both.
+            int p = i + 17;
+            if (p < ins.Count && ins[p].OpCode.Code == Code.Conv_R4)
+            {
+                p++;
+            }
+
+            if (p + 6 >= ins.Count
+                || ins[p].OpCode.Code != Code.Ldc_R4 || ins[p].Operand is not float tenThousand || tenThousand != 10000f
+                || ins[p + 1].OpCode.Code != Code.Div || !IsStloc(ins[p + 2], out VariableDefinition ld2) || !ReferenceEquals(ld2, ld))
+            {
+                continue;
+            }
+
+            int end = p + 2;
+            // ...ldloc tile; brfalse afterDraw; <depth block>; ldarg displayDevice; ldloc tile; ldloc location; ldloc layerDepth; callvirt DrawTile; afterDraw:
+            Instruction afterBlock = ins[end + 1];
+            if (ins[i - 1].OpCode.Code is not (Code.Brfalse or Code.Brfalse_S) || !ReferenceEquals(ins[i - 1].Operand, ins[end + 6])
+                || !ReferenceEquals(ins[i + 4].Operand, afterBlock)
+                || !IsLdarg(ins[end + 1], displayDevice)
+                || !IsLdloc(ins[end + 2], out _) || !IsLdloc(ins[end + 3], out _)
+                || !IsLdloc(ins[end + 4], out VariableDefinition ld3) || !ReferenceEquals(ld3, ld)
+                || ins[end + 5].OpCode.Code != Code.Callvirt || ins[end + 5].Operand is not MethodReference drawTile || drawTile.Name != "DrawTile")
+            {
+                continue;
+            }
+
+            blockStart = i;
+            blockEnd = end;
+            rowLocal = row;
+            layerDepthLocal = ld;
+            break;
+        }
+
+        if (blockStart < 0 || blockEnd < 0 || rowLocal is null || layerDepthLocal is null)
+        {
+            return false;
+        }
+
+        // Inner tile loop init: ldloc startColumn; stloc innerColumn; br innerHead, where innerHead is a
+        // ldloc innerColumn after the layerDepth block. The inner column local is not the row local.
+        int hoistAfter = -1;
+        for (int k = blockStart - 1; k >= 2; k--)
+        {
+            if (ins[k].OpCode.Code is not (Code.Br or Code.Br_S) || ins[k].Operand is not Instruction head
+                || !IsStloc(ins[k - 1], out VariableDefinition inner) || inner.VariableType.FullName != "System.Int32"
+                || ReferenceEquals(inner, rowLocal)
+                || !IsAnyLdloc(ins[k - 2])
+                || !IsLdloc(head, out VariableDefinition headLocal) || !ReferenceEquals(headLocal, inner))
+            {
+                continue;
+            }
+
+            int headIndex = ins.IndexOf(head);
+            if (headIndex <= blockStart)
+            {
+                continue;
+            }
+
+            hoistAfter = k;
+            break;
+        }
+
+        if (hoistAfter < 0)
+        {
+            return false;
+        }
+
+        // The hoist goes right before the inner-loop init branch (after "stloc inner"), so it runs once
+        // per outer (row) iteration; nothing may branch to the init branch itself.
+        Instruction insertBefore = ins[hoistAfter];
+        if (ins.Any(instruction => !ReferenceEquals(instruction, insertBefore) && ReferenceEquals(instruction.Operand, insertBefore))
+            || drawNormal.Body.ExceptionHandlers.Any(handler => ReferenceEquals(handler.TryStart, insertBefore) || ReferenceEquals(handler.TryEnd, insertBefore)
+                || ReferenceEquals(handler.HandlerStart, insertBefore) || ReferenceEquals(handler.HandlerEnd, insertBefore) || ReferenceEquals(handler.FilterStart, insertBefore)))
+        {
+            return false;
+        }
+
+        var rowDepth = new VariableDefinition(module.TypeSystem.Single);
+        drawNormal.Body.Variables.Add(rowDepth);
+
+        execution.CommitEdit(drawNormal, $"hoist the row layerDepth computation out of the inner tile loop into a new float local ({RowDepthLocalName}) and copy it to the original layerDepth local per tile", editor =>
+        {
+            IList<Instruction> live = editor.Instructions;
+
+            // Replace the per-tile depth block with ldloc rowDepth / stloc layerDepth + nops.
+            live[blockStart].OpCode = OpCodes.Ldloc;
+            live[blockStart].Operand = rowDepth;
+            live[blockStart + 1].OpCode = OpCodes.Stloc;
+            live[blockStart + 1].Operand = layerDepthLocal;
+            for (int k = blockStart + 2; k <= blockEnd; k++)
+            {
+                live[k].OpCode = OpCodes.Nop;
+                live[k].Operand = null;
+            }
+
+            Instruction zero = Instruction.Create(OpCodes.Ldc_R4, 0f);
+            Instruction done = Instruction.Create(OpCodes.Stloc, rowDepth);
+            Instruction brDone = Instruction.Create(OpCodes.Br, done);
+
+            var hoist = new List<Instruction>
+            {
+                Instruction.Create(OpCodes.Ldarg_S, sortOffset),
+                Instruction.Create(OpCodes.Ldc_R4, 0f),
+                Instruction.Create(OpCodes.Blt_Un, zero),
+                Instruction.Create(OpCodes.Ldloc, rowLocal),
+                Instruction.Create(OpCodes.Ldc_I4_S, (sbyte)16),
+                Instruction.Create(OpCodes.Ldarg_S, pixelZoom),
+                Instruction.Create(OpCodes.Mul),
+                Instruction.Create(OpCodes.Mul),
+                Instruction.Create(OpCodes.Ldc_I4_S, (sbyte)16),
+                Instruction.Create(OpCodes.Ldarg_S, pixelZoom),
+                Instruction.Create(OpCodes.Mul),
+                Instruction.Create(OpCodes.Add),
+                Instruction.Create(OpCodes.Conv_R4),
+                Instruction.Create(OpCodes.Ldarg_S, sortOffset),
+                Instruction.Create(OpCodes.Add),
+                Instruction.Create(OpCodes.Ldc_R4, 10000f),
+                Instruction.Create(OpCodes.Div),
+                brDone,
+                zero,
+                done,
+            };
+
+            // live[hoistAfter] is the inner-loop init br; insert the hoist right before it.
+            for (int k = 0; k < hoist.Count; k++)
+            {
+                live.Insert(hoistAfter + k, hoist[k]);
+            }
+
+            if (drawNormal.Body.MaxStackSize < 6)
+            {
+                drawNormal.Body.MaxStackSize = 6;
+            }
+        });
+
+        detail = "Layer.DrawNormal: the per-tile layerDepth computation (j * 16 * pixelZoom + 16 * pixelZoom + sort_offset) / 10000f and its sort_offset >= 0 branch are hoisted out of the inner tile loop and computed once per row (new float local rowDepth); each drawn tile loads the precomputed depth instead of repeating the integer multiplies, branch and float division.";
+        return true;
+    }
+
+    private static bool IsLdarg(Instruction instruction, ParameterDefinition parameter)
+    {
+        switch (instruction.OpCode.Code)
+        {
+            case Code.Ldarg_0:
+                return parameter.Index == 0;
+            case Code.Ldarg_1:
+                return parameter.Index == 1;
+            case Code.Ldarg_2:
+                return parameter.Index == 2;
+            case Code.Ldarg_3:
+                return parameter.Index == 3;
+            case Code.Ldarg:
+            case Code.Ldarg_S:
+                return ReferenceEquals(instruction.Operand, parameter);
+            default:
+                return false;
+        }
+    }
+
+    private static bool IsAnyLdloc(Instruction instruction) =>
+        instruction.OpCode.Code is Code.Ldloc or Code.Ldloc_S or Code.Ldloc_0 or Code.Ldloc_1 or Code.Ldloc_2 or Code.Ldloc_3;
+
+    private static bool IsLdloc(Instruction instruction, out VariableDefinition variable)
+    {
+        if (instruction.OpCode.Code is Code.Ldloc or Code.Ldloc_S && instruction.Operand is VariableDefinition local)
+        {
+            variable = local;
+            return true;
+        }
+
+        variable = null!;
+        return false;
+    }
+
+    private static bool IsStloc(Instruction instruction, out VariableDefinition variable)
+    {
+        if (instruction.OpCode.Code is Code.Stloc or Code.Stloc_S && instruction.Operand is VariableDefinition local)
+        {
+            variable = local;
+            return true;
+        }
+
+        variable = null!;
+        return false;
     }
 }

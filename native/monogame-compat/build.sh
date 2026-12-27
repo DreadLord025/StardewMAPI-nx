@@ -27,6 +27,12 @@
 #      Game.Tick: stop catch-up Updates once this Tick spent its DoUpdate
 #      budget / step cap, then drop the leftover whole-step backlog;
 #      STARDEWMAPI_MG_CATCHUP=0 disables, *_BUDGET_MS default 8, *_MAX default 32)
+#      and patches/monogame-stardew-hotpath3.patch (draw hot-path: inline
+#      SpriteBatcher sort over float SortKeys, dedicated sprite vertex buffer
+#      with unvalidated upload, skip redundant native SetConstantBuffer calls
+#      for an unchanged constant buffer, cached EffectPass sampler parameters,
+#      cached SpriteEffect transform matrix; STARDEWMAPI_MG_FASTSORT=0 restores
+#      the upstream Array.Sort)
 #   3. dotnet build MonoGame.Framework/MonoGame.Framework.Native.csproj -c Release
 #      -> out/MonoGame.Framework.dll (+ out/MonoGame.Framework.dll.sha256)
 #
@@ -179,13 +185,14 @@ VORBIS_PATCH="$PATCHES/monogame-vorbis-audio.patch"
 LAZY_PATCH="$PATCHES/monogame-audio-lazy.patch"
 EVICTION_PATCH="$PATCHES/monogame-content-eviction.patch"
 CATCHUP_PATCH="$PATCHES/monogame-stardew-catchup.patch"
-for p in "$SWITCH_PATCH" "$COMPAT_PATCH" "$HOTPATH_PATCH" "$HOTPATH2_PATCH" "$ASSET_LOAD_PATCH" "$VORBIS_PATCH" "$LAZY_PATCH" "$EVICTION_PATCH" "$CATCHUP_PATCH"; do
+HOTPATH3_PATCH="$PATCHES/monogame-stardew-hotpath3.patch"
+for p in "$SWITCH_PATCH" "$COMPAT_PATCH" "$HOTPATH_PATCH" "$HOTPATH2_PATCH" "$ASSET_LOAD_PATCH" "$VORBIS_PATCH" "$LAZY_PATCH" "$EVICTION_PATCH" "$CATCHUP_PATCH" "$HOTPATH3_PATCH"; do
     if [ ! -f "$p" ]; then
         echo "[monogame-compat] ERROR: missing patch: $p" >&2
         exit 2
     fi
 done
-PATCH_HASH="$(cat "$SWITCH_PATCH" "$COMPAT_PATCH" "$HOTPATH_PATCH" "$HOTPATH2_PATCH" "$ASSET_LOAD_PATCH" "$VORBIS_PATCH" "$LAZY_PATCH" "$EVICTION_PATCH" "$CATCHUP_PATCH" | sha256sum | awk '{print $1}')"
+PATCH_HASH="$(cat "$SWITCH_PATCH" "$COMPAT_PATCH" "$HOTPATH_PATCH" "$HOTPATH2_PATCH" "$ASSET_LOAD_PATCH" "$VORBIS_PATCH" "$LAZY_PATCH" "$EVICTION_PATCH" "$CATCHUP_PATCH" "$HOTPATH3_PATCH" | sha256sum | awk '{print $1}')"
 if [ "${MONOGAME_COMPAT_CLEAN_SRC:-0}" = "1" ] || [ ! -f "$STAGE/MonoGame.Framework/MonoGame.Framework.Native.csproj" ] \
     || [ "$(cat "$STAGE/.monogame-compat-patch" 2>/dev/null || true)" != "$PATCH_HASH" ]; then
     rm -rf "$STAGE"
@@ -213,6 +220,8 @@ if [ "${MONOGAME_COMPAT_CLEAN_SRC:-0}" = "1" ] || [ ! -f "$STAGE/MonoGame.Framew
     ( cd "$STAGE" && patch -p1 --no-backup-if-mismatch < "$EVICTION_PATCH" )
     echo "[monogame-compat] patching MonoGame (patches/monogame-stardew-catchup.patch)"
     ( cd "$STAGE" && patch -p1 --no-backup-if-mismatch < "$CATCHUP_PATCH" )
+    echo "[monogame-compat] patching MonoGame (patches/monogame-stardew-hotpath3.patch)"
+    ( cd "$STAGE" && patch -p1 --no-backup-if-mismatch < "$HOTPATH3_PATCH" )
     if find "$STAGE" -name '*.rej' | grep -q .; then
         echo "[monogame-compat] ERROR: patch left reject files:" >&2
         find "$STAGE" -name '*.rej' >&2

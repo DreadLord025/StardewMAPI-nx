@@ -126,6 +126,18 @@ namespace xTile.Dimensions
 
         public int Height { get; set; }
     }
+
+    public struct Size
+    {
+        public int Width;
+        public int Height;
+
+        public Size(int width, int height)
+        {
+            Width = width;
+            Height = height;
+        }
+    }
 }
 
 namespace xTile.Tiles
@@ -135,6 +147,8 @@ namespace xTile.Tiles
 
     public class TileSheet
     {
+        private Size m_sheetSize;
+
         public TileSheet(string imageSource, int sheetWidth)
             : this(null, imageSource, sheetWidth)
         {
@@ -144,18 +158,34 @@ namespace xTile.Tiles
         {
             Map = map;
             ImageSource = imageSource;
-            SheetWidth = sheetWidth;
+            m_sheetSize = new Size(sheetWidth, 1);
         }
 
         public Map Map { get; }
 
         public string ImageSource { get; set; }
 
-        public int SheetWidth { get; }
+        public Size SheetSize
+        {
+            get => m_sheetSize;
+            set => m_sheetSize = value;
+        }
+
+        public int SheetWidth
+        {
+            get => m_sheetSize.Width;
+            set => m_sheetSize.Width = value;
+        }
+
+        public int SheetHeight
+        {
+            get => m_sheetSize.Height;
+            set => m_sheetSize.Height = value;
+        }
 
         public Rectangle GetTileImageBounds(int tileIndex)
         {
-            return new Rectangle(16 * (tileIndex % SheetWidth), 16 * (tileIndex / SheetWidth), 16, 16);
+            return new Rectangle(16 * (tileIndex % m_sheetSize.Width), 16 * (tileIndex / m_sheetSize.Width), 16, 16);
         }
     }
 
@@ -328,6 +358,240 @@ namespace xTile.Display
             LastTexture = tileSheetTexture;
             LastSourceRectangle = m_sourceRectangle;
             LastTilePosition = m_tilePosition;
+        }
+    }
+
+    /// <summary>Mirror of the xTile.Display.IDisplayDevice members Layer.DrawNormal uses.</summary>
+    public interface IDisplayDevice
+    {
+        void DrawTile(Tile tile, Location location, float layerDepth);
+    }
+
+    /// <summary>Recording display device for the Layer.DrawNormal row-depth hoist behaviour test.</summary>
+    public class RecordingDisplayDevice : IDisplayDevice
+    {
+        public static readonly List<(int Index, int X, int Y, float Depth)> Calls = new List<(int, int, int, float)>();
+
+        public static void Reset()
+        {
+            Calls.Clear();
+        }
+
+        public void DrawTile(Tile tile, Location location, float layerDepth)
+        {
+            Calls.Add((tile.TileIndex, location.X, location.Y, layerDepth));
+        }
+    }
+}
+
+namespace xTile.Layers
+{
+    using System;
+    using System.Collections.Generic;
+    using xTile.Dimensions;
+    using xTile.Display;
+    using xTile.Tiles;
+
+    public class LayerEventArgs : EventArgs
+    {
+        public LayerEventArgs(Layer layer, Rectangle viewport)
+        {
+            Layer = layer;
+            Viewport = viewport;
+        }
+
+        public Layer Layer { get; }
+
+        public Rectangle Viewport { get; }
+    }
+
+    public delegate void LayerEventHandler(object sender, LayerEventArgs args);
+
+    /// <summary>
+    /// Mirror of xTile.Layers.Layer.Draw/DrawNormal (same algorithm and statement order as xTile 1.0.0.0)
+    /// so the GamePatcher xtile-draw-cache pass can rewrite the per-tile layerDepth block into a per-row
+    /// hoist and the patched IL can be executed by the fixture behaviour test.
+    /// </summary>
+    public class Layer
+    {
+        public static int zoom = 4;
+
+        private Map m_map;
+
+        private Size m_layerSize;
+
+        public static Size m_tileSize;
+
+        private Tile[,] m_tiles;
+
+        protected HashSet<int> _dirtyRows;
+
+        protected int[,] _skipMap;
+
+        private bool m_visible;
+
+        public event LayerEventHandler BeforeDraw;
+
+        public event LayerEventHandler AfterDraw;
+
+        public Layer(string id, Map map, Size layerSize, Size tileSize)
+        {
+            m_map = map;
+            m_layerSize = layerSize;
+            m_tileSize = tileSize;
+            m_tiles = new Tile[layerSize.Width, layerSize.Height];
+            m_visible = true;
+            _dirtyRows = new HashSet<int>();
+        }
+
+        public Map Map => m_map;
+
+        public Size LayerSize => m_layerSize;
+
+        public int LayerWidth => m_layerSize.Width;
+
+        public int LayerHeight => m_layerSize.Height;
+
+        public bool Visible
+        {
+            get => m_visible;
+            set => m_visible = value;
+        }
+
+        public Tile this[int x, int y]
+        {
+            get => m_tiles[x, y];
+            set
+            {
+                m_tiles[x, y] = value;
+                MarkRowDirty(y);
+            }
+        }
+
+        public void MarkRowDirty(int y)
+        {
+            _dirtyRows.Add(y);
+        }
+
+        public void Draw(IDisplayDevice displayDevice, Rectangle mapViewport, Location displayOffset, bool wrapAround, int pixelZoom, float sort_offset = 0f)
+        {
+            zoom = pixelZoom;
+            if (wrapAround)
+            {
+                return;
+            }
+
+            DrawNormal(displayDevice, mapViewport, displayOffset, pixelZoom, sort_offset);
+        }
+
+        private int Wrap(int value, int span)
+        {
+            value %= span;
+            if (value < 0)
+            {
+                value += span;
+            }
+            return value;
+        }
+
+        protected void _RebakeRow(int y)
+        {
+            int num = -1;
+            for (int num2 = LayerWidth - 1; num2 >= 0; num2--)
+            {
+                if (num >= 0)
+                {
+                    num++;
+                }
+                _skipMap[num2, y] = num;
+                if (m_tiles[num2, y] != null)
+                {
+                    num = 0;
+                }
+            }
+        }
+
+        private void DrawNormal(IDisplayDevice displayDevice, Rectangle mapViewport, Location displayOffset, int pixelZoom, float sort_offset = 0f)
+        {
+            if (BeforeDraw != null)
+            {
+                BeforeDraw(this, new LayerEventArgs(this, mapViewport));
+            }
+            int num = pixelZoom * 16;
+            int num2 = pixelZoom * 16;
+            Location location = new Location(Wrap(mapViewport.X, num), Wrap(mapViewport.Y, num2));
+            int num3 = ((mapViewport.X >= 0) ? (mapViewport.X / num) : ((mapViewport.X - num + 1) / num));
+            int num4 = ((mapViewport.Y >= 0) ? (mapViewport.Y / num2) : ((mapViewport.Y - num2 + 1) / num2));
+            if (num3 < 0)
+            {
+                displayOffset.X -= num3 * num;
+                num3 = 0;
+            }
+            if (num4 < 0)
+            {
+                displayOffset.Y -= num4 * num2;
+                num4 = 0;
+            }
+            int num5 = 1 + (mapViewport.Width - 1) / num;
+            int num6 = 1 + (mapViewport.Height - 1) / num2;
+            if (location.X != 0)
+            {
+                num5++;
+            }
+            if (location.Y != 0)
+            {
+                num6++;
+            }
+            int num7 = Math.Min(num3 + num5, m_layerSize.Width);
+            int num8 = Math.Min(num4 + num6, m_layerSize.Height);
+            Location location2 = new Location(displayOffset.X - location.X, displayOffset.Y - location.Y);
+            if (_skipMap == null)
+            {
+                _dirtyRows.Clear();
+                _skipMap = new int[LayerWidth, LayerHeight];
+                for (int i = 0; i < LayerHeight; i++)
+                {
+                    _RebakeRow(i);
+                }
+            }
+            else
+            {
+                foreach (int dirtyRow in _dirtyRows)
+                {
+                    _RebakeRow(dirtyRow);
+                }
+                _dirtyRows.Clear();
+            }
+            for (int j = num4; j < num8; j++)
+            {
+                location2.X = displayOffset.X - location.X;
+                int num9;
+                for (int k = num3; k < num7; k += num9)
+                {
+                    num9 = 1;
+                    num9 = _skipMap[k, j];
+                    Tile tile = m_tiles[k, j];
+                    if (tile != null)
+                    {
+                        float layerDepth = 0f;
+                        if (sort_offset >= 0f)
+                        {
+                            layerDepth = ((float)(j * (16 * pixelZoom) + 16 * pixelZoom) + sort_offset) / 10000f;
+                        }
+                        displayDevice.DrawTile(tile, location2, layerDepth);
+                    }
+                    location2.X += num * num9;
+                    if (num9 == -1)
+                    {
+                        break;
+                    }
+                }
+                location2.Y += num2;
+            }
+            if (AfterDraw != null)
+            {
+                AfterDraw(this, new LayerEventArgs(this, mapViewport));
+            }
         }
     }
 }
