@@ -24,7 +24,7 @@
  	// Cleanup any finished transfers as they may be
 --- /dev/null
 +++ b/native/monogame/vulkan/MGG_SwitchFps.cpp
-@@ -0,0 +1,280 @@
+@@ -0,0 +1,364 @@
 +// StardewMAPI-nx: SaltyNX NX-FPS publisher for the Vulkan (MonoGame DesktopVK) runtime.
 +//
 +// Status Monitor Overlay / Status Monitor Deux / the HorizonOC status monitor read the
@@ -39,12 +39,15 @@
 +// connect to SaltyNX's "SaltySD" named port, map its shared memory, find (or allocate
 +// through the service) the block carrying the 0x465053 magic, and update FPS, FPSavg,
 +// FPSticks, frameNumber and pluginActive from the Vulkan present cadence. When SaltyNX
-+// is not running the publisher is inert (one failed named-port lookup per second).
++// is not running the publisher is inert and keeps retrying on a background thread
++// (SaltyNX's service takes ~1 s per command, so attaching on the render thread would
++// stall the first frames).
 +
 +#include <switch.h>
 +#include <switch/sf/cmif.h>
 +#include <stddef.h>
 +#include <stdint.h>
++#include <stdio.h>
 +#include <string.h>
 +
 +namespace {
@@ -56,6 +59,7 @@
 +constexpr size_t   kNxFpsLegacySize = 174;            // fields Status Monitor actually reads
 +constexpr size_t   kNxFpsTicks = 10;                  // size of NxFpsSharedBlock::FPSticks
 +constexpr uint64_t kMaxFrameDelta = kSystemTickFrequency * 2; // clamp a long load hitch
++constexpr int64_t  kAttachRetryNs = 2000000000LL;     // retry every 2 s while SaltyNX is absent
 +
 +// SaltyNX "SaltySD" service command ids (saltysd_proc/source/service.c handleService).
 +constexpr uint32_t kCmdEndSession = 0;
@@ -110,15 +114,26 @@
 +static_assert(offsetof(NxFpsSharedBlock, frameNumber) == 165, "NX-FPS frameNumber offset");
 +static_assert(offsetof(NxFpsSharedBlock, expectedSetBuffers) == 173, "NX-FPS expectedSetBuffers offset");
 +
-+// Publisher state. Only touched from the render thread (MGG_GraphicsDevice_Present).
-+NxFpsSharedBlock* g_block = nullptr;        // mapped NX-FPS block, null until attached
-+uint64_t g_lastAttachTick = 0;              // rate limit for attach retries
++// Publisher state. g_block is published by the attach thread and read by the render thread;
++// the frame pacing fields below are only touched from the render thread.
++NxFpsSharedBlock* g_block = nullptr;
++Thread g_attachThread = {};
++alignas(0x1000) uint8_t g_attachStack[0x8000];
++bool g_attachStarted = false;
 +uint64_t g_frameEndTick = 0;                // end tick of the previous frame (0 = none yet)
 +uint64_t g_windowStartTick = 0;             // start of the current 1 s PFPS window
 +uint32_t g_framesInWindow = 0;              // frames counted in the PFPS window
 +uint64_t g_frameAvgTicks = 0;               // EMA of the frame delta (same as NX-FPS frameavg)
 +uint32_t g_tickItr = 0;                     // next FPSticks slot
 +bool g_ticksPrimed = false;                 // all FPSticks slots filled at least once
++
++struct AttachOutcome
++{
++	NxFpsSharedBlock* block;
++	int stage;      // 0 = existing block, 6 = allocated here; 1..5 = failed at that step
++	Result rc;
++	uint32_t offset;
++};
 +
 +Result saltyDispatch(Service* srv, uint32_t cmd, const void* in, uint32_t inSize, void* out, uint32_t outSize, Handle* outHandle)
 +{
@@ -140,7 +155,7 @@
 +// Returns the last NX-FPS block in shared memory. SaltyNX never clears the magic
 +// when a game exits, so an older stale block can sit at a lower offset; the live
 +// block is always at the highest offset (Core reserves its SMO byte first).
-+NxFpsSharedBlock* findBlock(uint8_t* base, size_t minSize)
++NxFpsSharedBlock* findBlock(uint8_t* base, size_t minSize, uint32_t* outOffset)
 +{
 +	NxFpsSharedBlock* found = nullptr;
 +	for (size_t offset = 0; offset + minSize <= kSharedMemSize; offset += 4)
@@ -148,28 +163,40 @@
 +		uint32_t magic = 0;
 +		memcpy(&magic, base + offset, sizeof(magic));
 +		if (magic == kNxFpsMagic)
++		{
 +			found = reinterpret_cast<NxFpsSharedBlock*>(base + offset);
++			*outOffset = static_cast<uint32_t>(offset);
++		}
 +	}
 +	return found;
 +}
 +
 +// Connects to the SaltyNX sysmodule, maps its shared memory and locates (or allocates
-+// through the service) the NX-FPS block. Returns nullptr when SaltyNX is not running.
-+NxFpsSharedBlock* attach()
++// through the service) the NX-FPS block. Never prints; the caller reports the outcome.
++AttachOutcome attach()
 +{
++	AttachOutcome outcome = {};
++
 +	Handle port = INVALID_HANDLE;
-+	if (R_FAILED(svcConnectToNamedPort(&port, "SaltySD")))
-+		return nullptr;
++	Result rc = svcConnectToNamedPort(&port, "SaltySD");
++	if (R_FAILED(rc))
++	{
++		outcome.stage = 1;
++		outcome.rc = rc;
++		return outcome;
++	}
 +
 +	Service srv = {};
 +	srv.session = port;
 +
 +	Handle remote = INVALID_HANDLE;
-+	Result rc = saltyDispatch(&srv, kCmdGetSharedMemoryHandle, nullptr, 0, nullptr, 0, &remote);
++	rc = saltyDispatch(&srv, kCmdGetSharedMemoryHandle, nullptr, 0, nullptr, 0, &remote);
 +	if (R_FAILED(rc) || remote == INVALID_HANDLE)
 +	{
 +		saltyEndSession(&srv);
-+		return nullptr;
++		outcome.stage = 2;
++		outcome.rc = rc;
++		return outcome;
 +	}
 +
 +	SharedMemory sm = {};
@@ -179,11 +206,14 @@
 +	{
 +		svcCloseHandle(remote);
 +		saltyEndSession(&srv);
-+		return nullptr;
++		outcome.stage = 3;
++		outcome.rc = rc;
++		return outcome;
 +	}
 +
 +	uint8_t* base = reinterpret_cast<uint8_t*>(shmemGetAddr(&sm));
-+	NxFpsSharedBlock* block = findBlock(base, kNxFpsLegacySize);
++	uint32_t foundOffset = 0;
++	NxFpsSharedBlock* block = findBlock(base, kNxFpsLegacySize, &foundOffset);
 +
 +	if (block == nullptr)
 +	{
@@ -201,19 +231,76 @@
 +			memset(block, 0, kNxFpsBlockSize);
 +			block->magic = kNxFpsMagic;
 +			block->expectedSetBuffers = -1;
++			block->api = 3;
++			saltyEndSession(&srv);
++			outcome.block = block;
++			outcome.stage = 6;
++			outcome.offset = static_cast<uint32_t>(offset);
++			return outcome;
 +		}
++
++		saltyEndSession(&srv);
++		shmemUnmap(&sm);
++		svcCloseHandle(remote);
++		outcome.stage = 5;
++		outcome.rc = rc;
++		outcome.offset = static_cast<uint32_t>(offset);
++		return outcome;
 +	}
 +
 +	saltyEndSession(&srv);
-+	if (block == nullptr)
-+	{
-+		shmemUnmap(&sm);
-+		svcCloseHandle(remote);
-+		return nullptr;
-+	}
-+
 +	block->api = 3; // Vulkan
-+	return block;
++	outcome.block = block;
++	outcome.stage = 0;
++	outcome.offset = foundOffset;
++	return outcome;
++}
++
++// Background attach loop: SaltyNX's SaltySD service takes ~1 s per command and may not be
++// running yet, so the render thread only ever reads the published g_block pointer.
++void attachThreadMain(void*)
++{
++	int lastStage = -1;
++	Result lastRc = 0;
++	uint32_t lastOffset = 0xFFFFFFFFu;
++
++	for (;;)
++	{
++		AttachOutcome outcome = attach();
++		if (outcome.block != nullptr)
++		{
++			__atomic_store_n(&g_block, outcome.block, __ATOMIC_RELEASE);
++			if (outcome.stage == 6)
++				printf("mg-display: SaltyNX NX-FPS block attached (API=3 Vulkan, allocated block at offset 0x%x)\n", (unsigned)outcome.offset);
++			else
++				printf("mg-display: SaltyNX NX-FPS block attached (API=3 Vulkan, existing block at offset 0x%x)\n", (unsigned)outcome.offset);
++			break;
++		}
++
++		if (outcome.stage != lastStage || outcome.rc != lastRc || outcome.offset != lastOffset)
++		{
++			lastStage = outcome.stage;
++			lastRc = outcome.rc;
++			lastOffset = outcome.offset;
++			switch (outcome.stage)
++			{
++				case 1:
++					printf("mg-display: SaltyNX unavailable (SaltySD named port connect rc=0x%x); system FPS counter disabled, retrying in background\n", (unsigned)outcome.rc);
++					break;
++				case 2:
++					printf("mg-display: SaltyNX SaltySD service GetSharedMemoryHandle failed (rc=0x%x); retrying in background\n", (unsigned)outcome.rc);
++					break;
++				case 3:
++					printf("mg-display: SaltyNX shared memory map failed (rc=0x%x); retrying in background\n", (unsigned)outcome.rc);
++					break;
++				default:
++					printf("mg-display: SaltyNX shared memory mapped but NX-FPS block missing and allocation failed (rc=0x%x offset=0x%x); retrying in background\n", (unsigned)outcome.rc, (unsigned)outcome.offset);
++					break;
++			}
++		}
++
++		svcSleepThread(kAttachRetryNs);
++	}
 +}
 +
 +} // namespace
@@ -222,23 +309,20 @@
 +{
 +	const uint64_t now = armGetSystemTick();
 +
-+	if (g_block == nullptr)
++	NxFpsSharedBlock* block = __atomic_load_n(&g_block, __ATOMIC_ACQUIRE);
++	if (block == nullptr)
 +	{
-+		if (g_lastAttachTick != 0 && now - g_lastAttachTick < kSystemTickFrequency)
-+			return;
-+		g_lastAttachTick = now;
-+		g_block = attach();
-+		if (g_block == nullptr)
-+			return;
-+		g_frameEndTick = 0;
-+		g_windowStartTick = now;
-+		g_framesInWindow = 0;
-+		g_frameAvgTicks = 0;
-+		g_tickItr = 0;
-+		g_ticksPrimed = false;
++		if (!g_attachStarted)
++		{
++			g_attachStarted = true;
++			Result rc = threadCreate(&g_attachThread, attachThreadMain, nullptr, g_attachStack, sizeof(g_attachStack), 0x2C, -2);
++			if (R_SUCCEEDED(rc))
++				rc = threadStart(&g_attachThread);
++			if (R_FAILED(rc))
++				printf("mg-display: SaltyNX attach thread failed to start (rc=0x%x)\n", (unsigned)rc);
++		}
++		return;
 +	}
-+
-+	NxFpsSharedBlock* block = g_block;
 +
 +	if (g_frameEndTick == 0)
 +	{
