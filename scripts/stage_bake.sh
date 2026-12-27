@@ -141,10 +141,14 @@ Options:
                           Compiled managed PNG decode helper (assembly
                           StardewMAPI.Nx.ModContent). Copied into aot-inputs and
                           passed to GamePatcher --mod-content-images so
-                          aot-inputs/StardewModdingAPI.dll is patched with pass
+                          aot-inputs/StardewModdingAPI.dll is patched with passes
                           use-managed-mod-content-images (ModContentManager
                           PNG decoding uses the managed helper instead of
-                          SkiaSharp/libSkiaSharp). Default:
+                          SkiaSharp/libSkiaSharp) and smapi-lazy-tilesheet-probe
+                          (ModContentManager.FixTilesheetPaths probes tilesheet
+                          existence with DoesAssetExist instead of loading the
+                          texture; runtime kill switch
+                          STARDEWMAPI_SMAPI_LAZY_TILESHEETS=0). Default:
                           $STARDEWMAPI_NX_MOD_CONTENT_IMAGES, then
                           src/StardewMAPI.Nx.ModContent/bin/{Release,Debug}/net8.0/
                           StardewMAPI.Nx.ModContent.dll. When missing, SMAPI is
@@ -284,6 +288,7 @@ MODCONTENT_PATCH_OUTPUT_BYTES=""
 MODCONTENT_PATCH_VERIFIED=""
 MODCONTENT_PATCH_REASON=""
 MODCONTENT_PATCH_PASS="use-managed-mod-content-images"
+SMAPI_TILESHEET_PATCH_PASS="smapi-lazy-tilesheet-probe"
 BUILD_HARMONY=0
 DRY_RUN=0
 CLEAN=0
@@ -1922,7 +1927,7 @@ if (( DRY_RUN )); then
         log "dry-run: Newtonsoft patch disabled (--no-patch-newtonsoft); aot-inputs/Newtonsoft.Json.dll would stay as staged"
     fi
     if [[ -n "$MOD_CONTENT_IMAGES_DLL" && -n "$RESOLVED_GAMEPATCHER" ]]; then
-        log "dry-run: would copy StardewMAPI.Nx.ModContent.dll -> aot-inputs and patch aot-inputs/StardewModdingAPI.dll with GamePatcher ($MODCONTENT_PATCH_PASS --mod-content-images ... --reference-dir <aotGameDir> [--reference-dir <monogame-dir>])"
+        log "dry-run: would copy StardewMAPI.Nx.ModContent.dll -> aot-inputs and patch aot-inputs/StardewModdingAPI.dll with GamePatcher ($MODCONTENT_PATCH_PASS $SMAPI_TILESHEET_PATCH_PASS --mod-content-images ... --reference-dir <aotGameDir> [--reference-dir <monogame-dir>])"
     else
         log "dry-run: managed mod-content PNG helper or GamePatcher CLI missing; aot-inputs/StardewModdingAPI.dll would stay unpatched"
     fi
@@ -2502,7 +2507,7 @@ apply_modcontent_patch() {
         "$DOTNET_BIN" "$RESOLVED_GAMEPATCHER" apply
         --game-dir "$AOT_INPUTS_DIR/StardewModdingAPI.dll"
         --output-dir "$outdir"
-        --pass "$MODCONTENT_PATCH_PASS"
+        --pass "$MODCONTENT_PATCH_PASS" "$SMAPI_TILESHEET_PATCH_PASS"
         --mod-content-images "$AOT_INPUTS_DIR/StardewMAPI.Nx.ModContent.dll"
         --reference-dir "$AOT_GAME_DIR"
         --json "$report"
@@ -2510,7 +2515,7 @@ apply_modcontent_patch() {
     if [[ -n "$MONOGAME_DLL" ]]; then
         patch_cmd+=(--reference-dir "$(dirname "$MONOGAME_DLL")")
     fi
-    log "Patching aot-inputs/StardewModdingAPI.dll with GamePatcher ($MODCONTENT_PATCH_PASS)..."
+    log "Patching aot-inputs/StardewModdingAPI.dll with GamePatcher ($MODCONTENT_PATCH_PASS $SMAPI_TILESHEET_PATCH_PASS)..."
     local patch_status
     set +e
     DOTNET_NOLOGO=1 DOTNET_CLI_TELEMETRY_OPTOUT=1 "${patch_cmd[@]}" >"$patch_log" 2>&1
@@ -2523,13 +2528,13 @@ apply_modcontent_patch() {
     fi
 
     local parsed
-    parsed="$(python3 - "$report" "$outdir/StardewModdingAPI.dll" "$MODCONTENT_PATCH_PASS" <<'PY'
+    parsed="$(python3 - "$report" "$outdir/StardewModdingAPI.dll" "$MODCONTENT_PATCH_PASS" "$SMAPI_TILESHEET_PATCH_PASS" <<'PY'
 import hashlib
 import json
 import os
 import sys
 
-report_path, out_path, pass_id = sys.argv[1], sys.argv[2], sys.argv[3]
+report_path, out_path, pass_id, tilesheet_pass_id = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 try:
     with open(report_path, "r", encoding="utf-8-sig") as handle:
         report = json.load(handle)
@@ -2540,22 +2545,28 @@ errors = report.get("errors") or []
 if errors:
     print("ERROR\t" + "; ".join(str(item) for item in errors))
     sys.exit(0)
-passes = [p for p in (report.get("passes") or []) if isinstance(p, dict) and p.get("id") == pass_id]
-if not passes:
-    print("ERROR\tpass %s is not in the GamePatcher report" % pass_id)
-    sys.exit(0)
+reported = [p for p in (report.get("passes") or []) if isinstance(p, dict)]
+for wanted in (pass_id, tilesheet_pass_id):
+    passes = [p for p in reported if p.get("id") == wanted]
+    if not passes:
+        print("ERROR\tpass %s is not in the GamePatcher report" % wanted)
+        sys.exit(0)
+    result = passes[0]
+    status = str(result.get("status") or "")
+    reason = str(result.get("reason") or "")
+    if status == "Applied":
+        if not (result.get("changes") or []):
+            print("ERROR\tpass %s reported Applied with no changes" % wanted)
+            sys.exit(0)
+    elif not (status == "Skipped" and reason.startswith("Already patched")):
+        print("ERROR\tpass %s status %s: %s" % (wanted, status, reason))
+        sys.exit(0)
+passes = [p for p in reported if p.get("id") == pass_id]
 result = passes[0]
 status = str(result.get("status") or "")
 reason = str(result.get("reason") or "")
 output = report.get("output") or {}
 verified = bool(output.get("verified"))
-if status == "Applied":
-    if not (result.get("changes") or []):
-        print("ERROR\tpass reported Applied with no changes")
-        sys.exit(0)
-elif not (status == "Skipped" and reason.startswith("Already patched")):
-    print("ERROR\tpass status %s: %s" % (status, reason))
-    sys.exit(0)
 if not verified or not os.path.isfile(out_path):
     print("ERROR\tGamePatcher output missing or not verified (verified=%s, exists=%s)" % (verified, os.path.isfile(out_path)))
     sys.exit(0)
@@ -3506,7 +3517,7 @@ elif env("BAKE_NS_PATCH_MODE") == "skipped":
 elif env("BAKE_NS_PATCH_MODE") == "disabled":
     notes.append("aot-inputs/Newtonsoft.Json.dll was left unpatched (--no-patch-newtonsoft).")
 elif env("BAKE_MODCONTENT_PATCH_MODE") == "applied":
-    notes.append("aot-inputs/StardewModdingAPI.dll is patched with GamePatcher pass %s (verified output, SHA-256 %s): ModContentManager.LoadRawImageData decodes PNG mod content (IModContentHelper.Load<Texture2D>/<IRawTextureData>) through the managed StardewMAPI.Nx.ModContent.dll helper staged in aot-inputs, without SkiaSharp/libSkiaSharp. Pass the helper and StardewModdingAPI.dll to stage_aot (--extra-assemblies-dir aot-inputs); with --extra-library-trim the helper is listed in scripts/aot-trim/mod-extras-library.txt and kept by reachability." % (env("BAKE_MODCONTENT_PATCH_PASS"), env("BAKE_MODCONTENT_PATCH_OUTPUT_SHA")))
+    notes.append("aot-inputs/StardewModdingAPI.dll is patched with GamePatcher passes %s + %s (verified output, SHA-256 %s): ModContentManager.LoadRawImageData decodes PNG mod content (IModContentHelper.Load<Texture2D>/<IRawTextureData>) through the managed StardewMAPI.Nx.ModContent.dll helper staged in aot-inputs, without SkiaSharp/libSkiaSharp; ModContentManager.TryGetTilesheetAssetName probes tilesheet existence with GameContentManager.DoesAssetExist<Texture2D> instead of LoadLocalized<Texture2D> (no eager tilesheet decode/upload for mod maps; kill switch STARDEWMAPI_SMAPI_LAZY_TILESHEETS=0). Pass the helper and StardewModdingAPI.dll to stage_aot (--extra-assemblies-dir aot-inputs); with --extra-library-trim the helper is listed in scripts/aot-trim/mod-extras-library.txt and kept by reachability." % (env("BAKE_MODCONTENT_PATCH_PASS"), env("BAKE_SMAPI_TILESHEET_PATCH_PASS", "smapi-lazy-tilesheet-probe"), env("BAKE_MODCONTENT_PATCH_OUTPUT_SHA")))
 elif env("BAKE_MODCONTENT_PATCH_MODE") == "skipped":
     notes.append("aot-inputs/StardewModdingAPI.dll was left unpatched: %s. Build src/StardewMAPI.Nx.ModContent and rebuild the bake stage so GamePatcher pass %s can wire the managed PNG decoder; otherwise mod PNG content calls stubbed libSkiaSharp at runtime." % (env("BAKE_MODCONTENT_PATCH_REASON") or "unknown reason", env("BAKE_MODCONTENT_PATCH_PASS")))
 if env("BAKE_SMAPI_INTERNAL_STATUS") != "staged":

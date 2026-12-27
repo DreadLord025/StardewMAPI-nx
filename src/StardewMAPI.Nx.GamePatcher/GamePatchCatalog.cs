@@ -72,6 +72,15 @@ public static class GamePatchCatalog
     /// <summary>Replaces <c>ModContentManager.LoadRawImageData</c>'s SkiaSharp decode with the managed <c>ModContentImages</c> helper.</summary>
     public const string UseManagedModContentImagesId = "use-managed-mod-content-images";
 
+    /// <summary>Opt-in pass on no-JIT <c>StardewModdingAPI.dll</c>: probes map tilesheet existence with <c>DoesAssetExist</c> instead of loading the texture.</summary>
+    public const string SmapiLazyTilesheetProbeId = "smapi-lazy-tilesheet-probe";
+
+    /// <summary>Full type name of the tilesheet-probe switch helper inside <see cref="ModContentImagesAssemblyName"/>.</summary>
+    public const string TilesheetLookupTypeName = "StardewMAPI.Nx.ModContent.TilesheetLookup";
+
+    /// <summary>Method on <see cref="TilesheetLookupTypeName"/> returning whether the lazy tilesheet existence probe is enabled.</summary>
+    public const string TilesheetLookupMethodName = "LazyExistsEnabled";
+
     /// <summary>Compresses the main save file (<c>SaveGame.getSaveEnumerator</c>) with the game's own <c>Ionic.Zlib.ZlibStream.CompressBuffer</c> (official Switch save format); opt-in.</summary>
     public const string CompressSavesZlibId = "compress-saves-zlib";
 

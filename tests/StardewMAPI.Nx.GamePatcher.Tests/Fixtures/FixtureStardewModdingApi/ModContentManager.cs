@@ -9,7 +9,7 @@ namespace StardewModdingAPI.Framework.ContentManagers;
 /// Stub mirror of SMAPI 4.5.2's <c>ModContentManager.LoadRawImageData(FileInfo, bool)</c> body (SkiaSharp decode +
 /// premultiply + RawTextureData construction) plus a public test entry point.
 /// </summary>
-public sealed class ModContentManager
+public sealed partial class ModContentManager : BaseContentManager
 {
     /// <summary>Unrelated method that must survive the patch untouched.</summary>
     public static int Ping() => 42;
