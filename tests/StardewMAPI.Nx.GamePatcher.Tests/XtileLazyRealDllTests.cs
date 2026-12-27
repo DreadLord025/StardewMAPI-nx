@@ -97,6 +97,30 @@ public sealed class XtileLazyRealDllTests
             Assert.Contains(getLoadedTileSheets.Body.Instructions, instruction => instruction.Operand is MethodReference method && method.Name == "get_Keys" && method.DeclaringType.FullName == "System.Collections.IDictionary");
             Assert.Contains(getLoadedTileSheets.Body.Instructions, instruction => instruction.Operand is MethodReference method && method.Name == "CopyTo" && method.DeclaringType.FullName == "System.Collections.ICollection");
             Assert.Equal("xTile.Tiles.TileSheet[]", getLoadedTileSheets.ReturnType.FullName);
+
+            // Hotpath part 4: TileSheet bounds table + invalidation in the SheetSize/SheetWidth/SheetHeight setters.
+            TypeDefinition tileSheet = patched.MainModule.GetType("xTile.Tiles.TileSheet")!;
+            Assert.NotNull(tileSheet.Fields.SingleOrDefault(field => field.Name == "_tileBoundsCache" && field.FieldType.FullName == "xTile.Dimensions.Rectangle[]"));
+            MethodDefinition getBounds = tileSheet.Methods.Single(method => method.Name == "GetTileImageBounds" && method.Parameters.Count == 1);
+            Assert.Contains(getBounds.Body.Instructions, instruction => instruction.Operand is FieldReference field && field.Name == "_tileBoundsCache");
+            Assert.Contains(getBounds.Body.Instructions, instruction => instruction.OpCode.Code == Code.Newarr);
+            Assert.Contains(getBounds.Body.Instructions, instruction => instruction.OpCode.Code == Code.Rem);
+            Assert.Contains(getBounds.Body.Instructions, instruction => instruction.OpCode.Code == Code.Div);
+            foreach (string setterName in new[] { "set_SheetSize", "set_SheetWidth", "set_SheetHeight" })
+            {
+                MethodDefinition setter = tileSheet.Methods.Single(method => method.Name == setterName);
+                Assert.Contains(setter.Body.Instructions, instruction => instruction.Operand is FieldReference field && field.Name == "_tileBoundsCache");
+            }
+
+            // Hotpath part 5: Layer.DrawNormal row-depth hoist (extra float local, single /10000f, per-tile block nops).
+            TypeDefinition layer = patched.MainModule.GetType("xTile.Layers.Layer")!;
+            MethodDefinition drawNormal = layer.Methods.Single(method => method.Name == "DrawNormal");
+            Assert.Equal(19, drawNormal.Body.Variables.Count);
+            Assert.Equal("System.Single", drawNormal.Body.Variables[18].VariableType.FullName);
+            Assert.Equal(1, drawNormal.Body.Instructions.Count(instruction => instruction.OpCode.Code == Code.Ldc_R4 && instruction.Operand is float value && value == 10000f));
+            Assert.Contains(drawNormal.Body.Instructions, instruction => instruction.OpCode.Code == Code.Nop);
+            Assert.Equal(1, drawNormal.Body.Instructions.Count(instruction => instruction.OpCode.Code == Code.Stloc && ReferenceEquals(instruction.Operand, drawNormal.Body.Variables[17])));
+            Assert.Equal(1, drawNormal.Body.Instructions.Count(instruction => instruction.OpCode.Code == Code.Ldloc && ReferenceEquals(instruction.Operand, drawNormal.Body.Variables[18])));
         }
 
         // Second apply on the already-patched output: pass skipped, output copied bit-identically.
