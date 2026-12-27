@@ -23,6 +23,7 @@
 #include "overlay.h"
 #include "sd_names.h"
 #include "content_case.h"
+#include "managed_env.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -978,6 +979,44 @@ static void launcher_mirror_romfs_mod_data(void)
  * the persistent home/.cache tree: nothing in the managed runtime used the
  * old sdmc:/switch/StardewMAPI-nx/tmp folder, so it is no longer created.
  */
+static int launcher_managed_env_setenv(const char *key, const char *value, void *ctx)
+{
+    (void)ctx;
+    return setenv(key, value, 1) == 0 ? 0 : -1;
+}
+
+/*
+ * Optional SD-card environment overrides: /switch/StardewMAPI-nx/managed.env
+ * (also tried as sdmc:/switch/StardewMAPI-nx/managed.env), one KEY=VALUE per
+ * line, blank lines and '#' comments ignored. Applied last inside
+ * launcher_set_managed_env (after built-in defaults and the *.flag toggles) so
+ * STARDEWMAPI_NPC_LOD*, STARDEWMAPI_MG_*, STARDEWMAPI_SMAPI_*,
+ * STARDEWMAPI_CONTENT_CACHE*, MGRUNTIME_PROFILE, ... can be A/B toggled on the
+ * SD card without rebuilding. aot_config.ini [mono] env is applied later by
+ * mono and still takes precedence. A missing file is silently skipped.
+ */
+static void launcher_apply_managed_env(void)
+{
+    static const char *const paths[] = {
+        LAUNCHER_SD_ROOT_DIR "/managed.env",
+        LAUNCHER_SD_PREFIX LAUNCHER_SD_ROOT_DIR "/managed.env",
+    };
+
+    for (size_t i = 0; i < sizeof(paths) / sizeof(paths[0]); i++)
+    {
+        managed_env_result result;
+        if (managed_env_apply_file(paths[i], launcher_managed_env_setenv, NULL, &result) == 0)
+        {
+            if (result.invalid > 0)
+                io_debugf("stardewmapi-nx: managed.env: applied %d override(s), ignored %d invalid line(s)",
+                    result.applied, result.invalid);
+            else
+                io_debugf("stardewmapi-nx: managed.env: applied %d override(s)", result.applied);
+            return;
+        }
+    }
+}
+
 static void launcher_set_managed_env(void)
 {
     static const struct
@@ -1046,6 +1085,9 @@ static void launcher_set_managed_env(void)
         (void)setenv("STARDEWMAPI_SMAPI_FAST_UPDATE", "0", 1);
         io_debugf("stardewmapi-nx: " LAUNCHER_SD_ROOT_DIR "/smapi-legacy-update.flag present, STARDEWMAPI_SMAPI_FAST_UPDATE=0 (legacy SMAPI update paths)");
     }
+
+    /* SD-card KEY=VALUE overrides last; aot_config.ini [mono] env is applied later by mono and wins. */
+    launcher_apply_managed_env();
 }
 
 /*

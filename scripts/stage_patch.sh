@@ -8,9 +8,11 @@
 #        apply --game-dir <prepare>/game/managed \
 #              --output-dir <patch>/gamepatcher-output \
 #              --json <patch>/game-patch-report.json
-#      Patches Stardew Valley.dll (11 passes, incl. npc-update-lod: idle NPCs of
-#      non-current locations update every Nth game tick with scaled elapsed time;
-#      kill switch STARDEWMAPI_NPC_LOD=0) and, when present, the companion
+#      Patches Stardew Valley.dll (11 passes, incl. npc-update-lod v2: non-current-
+#      location NPCs/monsters incl. walkers update every Nth game tick with scaled
+#      elapsed time and temporarily scaled Character.speed; kill switches
+#      STARDEWMAPI_NPC_LOD=0, STARDEWMAPI_NPC_LOD_MOVING=0; readable from
+#      /switch/StardewMAPI-nx/managed.env) and, when present, the companion
 #      assemblies Newtonsoft.Json.dll (absent companion = skipped pass, not an
 #      error) and xTile.dll (xtile-draw-cache: per-tile TileSheet->Texture2D
 #      lookup cache in XnaDisplayDevice.DrawTile).

@@ -86,7 +86,7 @@ dotnet run --project src/StardewMAPI.Nx.Cli -- build \
 - `stardewmapi-nx doctor` checks that the host is ready, and `--help` lists every option.
 - Cross-platform GUI: download `stardewmapi-nx-linux-x64` or `stardewmapi-nx-macos-arm64`/`-x64` and run it with no arguments to open the Builder window; run the same binary with a subcommand (`doctor`, `build ...`, `provision`) for the CLI.
 - Windows GUI: build `src/StardewMAPI.Nx.Gui/StardewMAPI.Nx.Gui.csproj` (or `src/StardewMAPI.Nx.Gui.Avalonia/StardewMAPI.Nx.Gui.Avalonia.csproj` for the cross-platform GUI on any OS) and run `StardewMAPI.nx.Builder.exe` from the output folder.
-- Deploy: install the `.nsp` with DBI over MTP on a CFW console, or copy `sdcard/` (the NRO and the `/switch/StardewMAPI-nx/` folder) to the SD card and launch the NRO from hbmenu in full-memory/title-takeover mode. Runtime logs are written to `/switch/StardewMAPI-nx/logs/`.
+- Deploy: install the `.nsp` with DBI over MTP on a CFW console, or copy `sdcard/` (the NRO and the `/switch/StardewMAPI-nx/` folder) to the SD card and launch the NRO from hbmenu in full-memory/title-takeover mode. Runtime logs are written to `/switch/StardewMAPI-nx/logs/`. Optional runtime knobs can be toggled on the SD card with `/switch/StardewMAPI-nx/managed.env` (`KEY=VALUE` per line, `#` comments, e.g. `STARDEWMAPI_NPC_LOD_MOVING=0`, `STARDEWMAPI_NPC_LOD=0`, `STARDEWMAPI_MG_CATCHUP_BUDGET_MS=8`; see `src/native/README.md` and `docs/research/fps4-lod.md`): the launcher applies it after its built-in defaults without rebuilding, while `aot_config.ini` `[mono] env` is applied later and still wins.
 
 <a id="linux"></a>
 

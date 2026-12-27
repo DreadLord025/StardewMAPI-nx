@@ -45,6 +45,7 @@ namespace StardewValley
         public bool hasJustStartedFacingPlayer;
         public bool moving;
         public GameLocation currentLocation;
+        public int speed { get; set; } = 2;
         public int UpdateCalls;
 
         public virtual void update(GameTime time, GameLocation location)

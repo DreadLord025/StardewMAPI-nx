@@ -4,36 +4,51 @@ using Mono.Cecil.Cil;
 namespace StardewMAPI.Nx.GamePatcher.Patching.Passes;
 
 /// <summary>
-/// Generic, mod-agnostic update LOD for NPCs that are not in the player's current location.
+/// Generic, mod-agnostic update LOD (v2) for NPCs/monsters that are not in the player's current location.
 /// <para>
 /// <c>Game1.UpdateLocations</c> calls <c>GameLocation.updateEvenIfFarmerIsntHere</c> for every loaded
 /// location on every <c>Game1.Update</c>, and that method calls <c>updateCharacters(time)</c>, which runs
 /// <c>NPC.update(time, this)</c> for every NPC of every location while <c>Game1.shouldTimePass()</c> is true
-/// (hardware logs: <c>loc.upd2</c> ≈ 6.2 ms per Update on an SVE farm, ≈ 1.1 ms with the game paused, i.e.
-/// the time-passing-only NPC updates are the dominant part). An SVE/modded save can have well over a hundred
-/// NPCs; updating all of them at 60 Hz when the player cannot see them is wasted CPU.
+/// (hardware logs: <c>loc.upd2</c> ≈ 6.2 ms per Update on an SVE farm, ≈ 1.1 ms with the game paused).
+/// v1 only throttled idle NPCs and left walking NPCs (<c>controller != null</c>), monsters and moving NPCs at
+/// 60 Hz; bp42 showed <c>loc.upd2</c> still 8.1–8.5 ms during morning schedules when most remote NPCs walk,
+/// so v2 also time-slices them.
 /// </para>
 /// <para>
-/// This pass redirects the <c>callvirt Character.update(GameTime, GameLocation)</c> inside
+/// The pass redirects the <c>callvirt Character.update(GameTime, GameLocation)</c> inside
 /// <c>GameLocation.updateCharacters</c> to a generated static wrapper
 /// <c>StardewMAPI.Nx.Diagnostics.NpcUpdateLod.Update(Character, GameTime, GameLocation)</c> (no new assembly
-/// reference; the helper is AOT-compiled with the game assembly). The wrapper keeps full 60 Hz updates for:
-/// the current location, any location with farmers, the location of an active event, festivals/events
+/// reference; the helper is AOT-compiled with the game assembly). Always full 60 Hz: current location (or
+/// null current location), locations with farmers, active events/festivals
 /// (<c>Game1.eventUp</c>/<c>Game1.isFestival()</c>/<c>location.currentEvent != null</c>), temporary locations,
-/// monsters, horses, NPCs with a controller/temporary controller, walking-in-square/returning NPCs,
-/// pending schedule delays, <c>forceUpdateTimer</c> and moving NPCs. Only idle NPCs of non-current locations
-/// are time-sliced: every <c>period</c>-th game tick (default 3 ≈ 20 Hz) they receive
-/// <c>NPC.update</c> with a reused <c>GameTime</c> whose <c>ElapsedGameTime</c> is scaled by <c>period</c>,
-/// so timers (schedule delay, movement pause, emote/speech timers, animation clocks) advance at the same
-/// game-time rate while the call count drops by <c>period</c>x. Schedules/warps are untouched because every
-/// NPC that is actually walking (controller set by the global <c>checkSchedule</c> in <c>addMinute</c>/
-/// <c>addHour</c>) is updated every frame.
+/// <c>Horse</c>, <c>forceUpdateTimer &gt; 0</c>, <c>Npc.temporaryController != null</c> and
+/// <c>Npc.DirectionsToNewLocation != null</c> (pending cross-location warp). With the default moving LOD,
+/// every other non-current-location character — including <c>controller != null</c> walkers,
+/// <c>IsWalkingInSquare</c>, <c>currentScheduleDelay &gt; 0</c>, <c>isMoving()</c> NPCs and <c>Monster</c>s — is
+/// updated every <c>period</c>-th game tick (default 3 ≈ 20 Hz) and skipped on the other ticks.
 /// </para>
 /// <para>
-/// Knobs (read once): <c>STARDEWMAPI_NPC_LOD=0</c> (also <c>off</c>/<c>false</c>/<c>1</c>) disables the
-/// pass at runtime (original 60 Hz path); <c>STARDEWMAPI_NPC_LOD=N</c> (2..8) sets the idle cadence
-/// (default 3); <c>STARDEWMAPI_NPC_LOD_DIAG=1</c> prints one
-/// <c>npc-lod: ticks=.. full=.. lod=.. skipped=..</c> line every 300 game ticks to stdout (launcher log).
+/// Correct time scaling: <c>Character.MovePosition</c> adds <c>speed + addedSpeed</c> pixels per call (not
+/// elapsed-time based), while <c>PathFindController.update</c> and NPC timers use
+/// <c>ElapsedGameTime.Milliseconds/TotalSeconds</c>. The throttle branch therefore passes a reused
+/// <c>GameTime</c> with <c>ElapsedGameTime * period</c>, and temporarily sets <c>Character.speed</c>
+/// (<c>get_speed</c>/<c>set_speed</c>) to <c>min(old * period, 12)</c> around the call, restoring the old
+/// value immediately afterwards. A throttled walker thus moves ≈ period × its normal per-update step every
+/// period-th tick (same pixels/game-second; <c>nextPosition</c> look-ahead scales with the step too), while
+/// timers keep game-time pacing. Max scaled step 12 px is still small against 64 px tiles / 32 px character
+/// height so waypoint containment in <c>PathFindController.moveCharacter</c> still triggers. <c>addedSpeed</c>
+/// and velocity-driven (<c>xVelocity/yVelocity</c>) motion are not scaled: those are rare on remote NPCs and
+/// only advance 1/period as often.
+/// </para>
+/// <para>
+/// Knobs (read once): <c>STARDEWMAPI_NPC_LOD=0</c> (also <c>off</c>/<c>false</c>/<c>1</c>) disables the pass at
+/// runtime (original 60 Hz path); <c>STARDEWMAPI_NPC_LOD=N</c> (2..8) sets the cadence (default 3);
+/// <c>STARDEWMAPI_NPC_LOD_MOVING=0</c> (also <c>off</c>/<c>false</c>) restores the v1 policy (walking
+/// controller/square/scheduleDelay/moving NPCs and monsters stay full-rate, only idle NPCs are throttled);
+/// <c>STARDEWMAPI_NPC_LOD_DIAG=1</c> prints one
+/// <c>npc-lod: ticks=.. mode=.. moving=.. full=.. lod=.. lodMove=.. skipped=..</c> line every 300 game ticks to
+/// stdout (launcher log). All can be set in <c>/switch/StardewMAPI-nx/managed.env</c> on the SD card or in
+/// <c>aot_config.ini</c> <c>[mono] env</c>.
 /// </para>
 /// </summary>
 internal sealed class NpcUpdateLodPass : IGamePatchPass
@@ -49,18 +64,20 @@ internal sealed class NpcUpdateLodPass : IGamePatchPass
     internal const string HorseTypeName = "StardewValley.Characters.Horse";
     internal const string GameTimeTypeName = "Microsoft.Xna.Framework.GameTime";
     internal const string EnvVarName = "STARDEWMAPI_NPC_LOD";
+    internal const string MovingEnvVarName = "STARDEWMAPI_NPC_LOD_MOVING";
     internal const string DiagEnvVarName = "STARDEWMAPI_NPC_LOD_DIAG";
     internal const string DiagLogPrefix = "npc-lod: ";
     internal const int DefaultPeriod = 3;
     internal const int MaxPeriod = 8;
+    internal const int MaxScaledSpeed = 12;
 
     public GamePatchDefinition Definition { get; } = new(
         GamePatchCatalog.NpcUpdateLodId,
-        "Time-slice idle NPC updates in non-current locations (NPC update LOD)",
-        "Redirects the Character.update(GameTime, GameLocation) call inside GameLocation.updateCharacters(GameTime) to the generated static helper StardewMAPI.Nx.Diagnostics.NpcUpdateLod.Update(Character, GameTime, GameLocation). The helper leaves every NPC at full 60 Hz when the location is Game1.currentLocation, has farmers, has a currentEvent, is temporary, when Game1.eventUp/isFestival() is true, and for monsters, horses, NPCs with a controller or temporaryController, IsWalkingInSquare or DirectionsToNewLocation, currentScheduleDelay > 0, forceUpdateTimer > 0 and isMoving() NPCs; only idle NPCs of non-current locations are updated every Nth game tick (Game1.ticks, default 3 ~ 20 Hz) with a reused GameTime whose ElapsedGameTime is multiplied by N so their timers advance at the same game-time rate. Schedules/warps stay exact because checkSchedule sets a controller and walking NPCs are never throttled. Reads STARDEWMAPI_NPC_LOD once: STARDEWMAPI_NPC_LOD=0 (also off/false/1) disables (kill switch, original 60 Hz path), STARDEWMAPI_NPC_LOD=2..8 sets the idle cadence (default 3); STARDEWMAPI_NPC_LOD_DIAG=1 prints 'npc-lod: ticks=.. full=.. lod=.. skipped=..' every 300 game ticks to stdout (launcher log). No new assembly reference; helper is AOT-compiled with the game assembly. Knobs can also be set in aot_config.ini [mono] env.",
-        "StardewValley.GameLocation::updateCharacters(Microsoft.Xna.Framework.GameTime); adds StardewMAPI.Nx.Diagnostics.NpcUpdateLod (public static Update(Character, GameTime, GameLocation)); uses Game1.ticks, Game1.eventUp, Game1.currentLocation, Game1.shouldTimePass(bool), Game1.isFestival(), GameLocation.currentEvent/farmers/IsTemporary, Character.controller/forceUpdateTimer/isMoving, NPC.temporaryController/currentScheduleDelay/IsWalkingInSquare/DirectionsToNewLocation, Monster/Horse types",
-        GamePatchRisk.Low,
-        "Generic mod-agnostic LOD: full-rate updates for current location, events/festivals, temporary locations and every walking/scheduled/moving/forced NPC; idle NPCs of non-current locations are updated at 1/N game ticks with elapsed time scaled by N, so timers and animations stay game-time consistent and schedules/warps (driven by checkSchedule in addMinute/addHour plus controller.update) are unchanged. Harmless while paused (shouldTimePass false -> full path). Runtime kill switch STARDEWMAPI_NPC_LOD=0 restores the original 60 Hz behaviour without repatching. Risk: a mod NPC subclass that relies on its overridden update running every single frame for an idle non-current-location NPC (or reads GameTime reference identity) sees it at ~20 Hz with a scaled GameTime copy; Harmony patches on Character/NPC.update run for throttled NPCs at the lower cadence. No save data changes.",
+        "Time-slice non-current-location NPC updates (NPC update LOD, moving + monsters)",
+        "Redirects the Character.update(GameTime, GameLocation) call inside GameLocation.updateCharacters(GameTime) to the generated static helper StardewMAPI.Nx.Diagnostics.NpcUpdateLod.Update(Character, GameTime, GameLocation). Always full 60 Hz: current location (or null), locations with farmers, event/festival (Game1.eventUp, Game1.isFestival(), location.currentEvent), temporary locations, Horse, forceUpdateTimer > 0, NPC.temporaryController != null and NPC.DirectionsToNewLocation != null. With the default moving LOD (STARDEWMAPI_NPC_LOD_MOVING=1) every other non-current-location character is updated every Nth game tick (Game1.ticks + identity hash, default N=3 ~ 20 Hz) and skipped on the other ticks: idle NPCs, controller != null walkers, IsWalkingInSquare, currentScheduleDelay > 0, isMoving() and Monster NPCs. The throttled call gets a reused GameTime with ElapsedGameTime multiplied by N and a temporarily scaled Character.speed (get_speed/set_speed, min(old * N, 12), restored after the call) so Character.MovePosition's per-call speed+addedSpeed step keeps the same pixels/game-second while PathFindController/timers use the scaled elapsed time. Reads STARDEWMAPI_NPC_LOD once: STARDEWMAPI_NPC_LOD=0 (also off/false/1) disables (kill switch, original 60 Hz path), STARDEWMAPI_NPC_LOD=2..8 sets the cadence (default 3); STARDEWMAPI_NPC_LOD_MOVING=0 (also off/false) restores the v1 policy (walking/moving/monster NPCs full-rate, idle only); STARDEWMAPI_NPC_LOD_DIAG=1 prints 'npc-lod: ticks=.. mode=.. moving=.. full=.. lod=.. lodMove=.. skipped=..' every 300 game ticks to stdout (launcher log). No new assembly reference; helper is AOT-compiled with the game assembly. Knobs can be set in /switch/StardewMAPI-nx/managed.env on the SD card or in aot_config.ini [mono] env (aot_config.ini applied later wins).",
+        "StardewValley.GameLocation::updateCharacters(Microsoft.Xna.Framework.GameTime); adds StardewMAPI.Nx.Diagnostics.NpcUpdateLod (public static Update(Character, GameTime, GameLocation)); uses Game1.ticks, Game1.eventUp, Game1.currentLocation, Game1.shouldTimePass(bool), Game1.isFestival(), GameLocation.currentEvent/farmers/IsTemporary, Character.controller/forceUpdateTimer/isMoving/speed(get_speed,set_speed), NPC.temporaryController/currentScheduleDelay/IsWalkingInSquare/DirectionsToNewLocation, Monster/Horse types",
+        GamePatchRisk.Medium,
+        "Generic mod-agnostic LOD v2: full-rate updates for current location, farmers, events/festivals, temporary locations, Horse, forceUpdateTimer, temporaryController and pending cross-location warps (DirectionsToNewLocation). All other non-current-location NPCs/monsters, including walking controller paths and SVE monster NPCs, update at 1/N game ticks with elapsed time scaled by N and Character.speed temporarily multiplied by N (clamped 12) and restored right after the call, so MovePosition steps, waypoint arrival and timers stay game-time consistent. Schedules still fire globally (checkSchedule in addMinute/addHour) and warps happen via handleWarps on the scaled step; a walking NPC reaches its schedule destination in the same game time at 1/N update CPU. Risks: a mod NPC/monster override that moves by xVelocity/yVelocity, reads GameTime reference identity or depends on per-frame update side effects in a non-current location now sees 1/N updates and scaled speed/GameTime; addedSpeed is not scaled (bonus speed only); if Character.update throws, speed stays scaled (the exception aborts the update anyway). Harmless while paused (shouldTimePass false -> full path). Runtime switches STARDEWMAPI_NPC_LOD=0 (full original) and STARDEWMAPI_NPC_LOD_MOVING=0 (v1 idle-only policy) restore behaviour without repatching. No save data changes.",
         null);
 
     public GamePatchResult Execute(GamePatchExecution execution)
@@ -144,10 +161,12 @@ internal sealed class NpcUpdateLodPass : IGamePatchPass
 
         FieldDefinition configured = AddStaticField(helper, "_configured", module.TypeSystem.Int32);
         FieldDefinition modeField = AddStaticField(helper, "_mode", module.TypeSystem.Int32);
+        FieldDefinition movingField = AddStaticField(helper, "_moving", module.TypeSystem.Int32);
         FieldDefinition diagField = AddStaticField(helper, "_diag", module.TypeSystem.Int32);
         FieldDefinition lastLogField = AddStaticField(helper, "_lastLogTick", module.TypeSystem.Int32);
         FieldDefinition fullField = AddStaticField(helper, "_full", module.TypeSystem.Int32);
         FieldDefinition lodField = AddStaticField(helper, "_lod", module.TypeSystem.Int32);
+        FieldDefinition lodMoveField = AddStaticField(helper, "_lodMove", module.TypeSystem.Int32);
         FieldDefinition skipField = AddStaticField(helper, "_skip", module.TypeSystem.Int32);
         FieldDefinition scaledField = AddStaticField(helper, "_scaled", gameTimeType);
 
@@ -158,22 +177,26 @@ internal sealed class NpcUpdateLodPass : IGamePatchPass
             Refs = refs,
             Configured = configured,
             Mode = modeField,
+            Moving = movingField,
             Diag = diagField,
             LastLogTick = lastLogField,
             Full = fullField,
             Lod = lodField,
+            LodMove = lodMoveField,
             Skip = skipField,
             Scaled = scaledField,
         };
 
-        MethodDefinition configure = BuildConfigure(methods);
+        MethodDefinition isMovingDisabled = BuildIsMovingDisabled(methods);
+        MethodDefinition configure = BuildConfigure(methods, isMovingDisabled);
         MethodDefinition getMode = BuildGetMode(methods, configure);
-        MethodDefinition isFull = BuildIsFullUpdate(methods);
+        MethodDefinition isAlwaysFull = BuildIsAlwaysFull(methods);
+        MethodDefinition isClassicFull = BuildIsClassicFull(methods);
         MethodDefinition getScaled = BuildGetScaled(methods);
         MethodDefinition maybeLog = BuildMaybeLog(methods);
-        MethodDefinition update = BuildUpdate(methods, getMode, isFull, getScaled, maybeLog);
+        MethodDefinition update = BuildUpdate(methods, getMode, isAlwaysFull, isClassicFull, getScaled, maybeLog);
 
-        foreach (MethodDefinition helperMethod in new[] { configure, getMode, isFull, getScaled, maybeLog, update })
+        foreach (MethodDefinition helperMethod in new[] { isMovingDisabled, configure, getMode, isAlwaysFull, isClassicFull, getScaled, maybeLog, update })
         {
             helper.Methods.Add(helperMethod);
             IReadOnlyList<string> errors = IlVerifier.Verify(helperMethod);
@@ -189,7 +212,7 @@ internal sealed class NpcUpdateLodPass : IGamePatchPass
         foreach ((Instruction call, _) in callSites)
         {
             Instruction site = call;
-            execution.CommitEdit(updateCharacters, $"redirect {CharacterTypeName}::update(GameTime, GameLocation) to {HelperTypeName}::{UpdateMethodName} (idle non-current-location NPC LOD)", editor =>
+            execution.CommitEdit(updateCharacters, $"redirect {CharacterTypeName}::update(GameTime, GameLocation) to {HelperTypeName}::{UpdateMethodName} (non-current-location NPC LOD, moving + monsters)", editor =>
             {
                 site.OpCode = OpCodes.Call;
                 site.Operand = update;
@@ -197,11 +220,12 @@ internal sealed class NpcUpdateLodPass : IGamePatchPass
         }
 
         execution.AddDetail(
-            $"Added '{HelperTypeName}::{UpdateMethodName}({CharacterTypeName}, {GameTimeTypeName}, {GameLocationTypeName})' with Configure/GetMode/IsFullUpdate/GetScaled/MaybeLog helpers and static state (_configured, _mode, _diag, _lastLogTick, _full, _lod, _skip, _scaled). " +
-            $"Full 60 Hz updates are kept for: current location, locations with farmers, event/festival (Game1.eventUp, Game1.isFestival(), location.currentEvent), temporary locations, Monster/Horse, forceUpdateTimer > 0, controller != null, NPC.temporaryController != null, currentScheduleDelay > 0, IsWalkingInSquare, DirectionsToNewLocation != null, isMoving(). " +
-            $"Other NPCs (idle, non-current location) run every Nth Game1.ticks with a reused GameTime whose ElapsedGameTime is multiplied by N (N = {EnvVarName}, default {DefaultPeriod}, range 2..{MaxPeriod}; 0/off/false/1 disables). {DiagEnvVarName}=1 logs '{DiagLogPrefix}ticks=.. full=.. lod=.. skipped=..' every 300 game ticks.");
+            $"Added '{HelperTypeName}::{UpdateMethodName}({CharacterTypeName}, {GameTimeTypeName}, {GameLocationTypeName})' with Configure/GetMode/IsAlwaysFull/IsClassicFull/GetScaled/MaybeLog helpers and static state (_configured, _mode, _moving, _diag, _lastLogTick, _full, _lod, _lodMove, _skip, _scaled). " +
+            $"Always-full 60 Hz updates: current location (or null), locations with farmers, event/festival (Game1.eventUp, Game1.isFestival(), location.currentEvent), temporary locations, Horse, forceUpdateTimer > 0, NPC.temporaryController != null, DirectionsToNewLocation != null. " +
+            $"With {MovingEnvVarName}=1 (default), all other non-current-location characters (idle, controller != null walkers, IsWalkingInSquare, currentScheduleDelay > 0, isMoving(), Monster) run every Nth Game1.ticks with elapsed time * N and Character.speed temporarily set to min(old * N, {MaxScaledSpeed}) and restored after the call. " +
+            $"{MovingEnvVarName}=0 restores the v1 policy (Monster, controller != null, isMoving(), currentScheduleDelay > 0, IsWalkingInSquare stay full-rate). N = {EnvVarName}, default {DefaultPeriod}, range 2..{MaxPeriod}; 0/off/false/1 disables. {DiagEnvVarName}=1 logs '{DiagLogPrefix}ticks=.. mode=.. moving=.. full=.. lod=.. lodMove=.. skipped=..' every 300 game ticks.");
         return execution.Applied(
-            $"Redirected {callSites.Count} Character.update call in {GameLocationTypeName}::updateCharacters to {HelperTypeName}::{UpdateMethodName}: idle NPCs of non-current locations update every Nth game tick (default N={DefaultPeriod}, scaled elapsed time), walking/scheduled/current-location/event NPCs stay at 60 Hz. Kill switch {EnvVarName}=0.");
+            $"Redirected {callSites.Count} Character.update call in {GameLocationTypeName}::updateCharacters to {HelperTypeName}::{UpdateMethodName}: non-current-location NPCs (idle, walking, moving, monsters) update every Nth game tick (default N={DefaultPeriod}) with scaled elapsed time and temporarily scaled Character.speed (max {MaxScaledSpeed}); current-location/farmers/event/temporary/Horse/force-updated/temporaryController/pending-warp NPCs stay at 60 Hz. Kill switches {EnvVarName}=0 and {MovingEnvVarName}=0.");
     }
 
     // -----------------------------------------------------------------------------------------------
@@ -215,10 +239,12 @@ internal sealed class NpcUpdateLodPass : IGamePatchPass
         public required LodReferences Refs { get; init; }
         public required FieldDefinition Configured { get; init; }
         public required FieldDefinition Mode { get; init; }
+        public required FieldDefinition Moving { get; init; }
         public required FieldDefinition Diag { get; init; }
         public required FieldDefinition LastLogTick { get; init; }
         public required FieldDefinition Full { get; init; }
         public required FieldDefinition Lod { get; init; }
+        public required FieldDefinition LodMove { get; init; }
         public required FieldDefinition Skip { get; init; }
         public required FieldDefinition Scaled { get; init; }
     }
@@ -242,7 +268,41 @@ internal sealed class NpcUpdateLodPass : IGamePatchPass
         return method;
     }
 
-    private static MethodDefinition BuildConfigure(HelperState s)
+    /// <summary>bool IsMovingDisabled(string text): true when text is "0", "off" or "false" (null -> false).</summary>
+    private static MethodDefinition BuildIsMovingDisabled(HelperState s)
+    {
+        TypeSystem ts = s.Module.TypeSystem;
+        MethodDefinition method = NewMethod(s.Helper, "IsMovingDisabled", MethodAttributes.Private, ts.Boolean, ("text", ts.String));
+        ILProcessor il = method.Body.GetILProcessor();
+        string[] disabledValues = ["0", "off", "false"];
+        il.Append(Instruction.Create(OpCodes.Ldarg_0));
+        for (int i = 0; i < disabledValues.Length; i++)
+        {
+            il.Emit(OpCodes.Ldstr, disabledValues[i]);
+            il.Emit(OpCodes.Call, s.Refs.StringOpEquality);
+            if (i == disabledValues.Length - 1)
+            {
+                Instruction retZero = Instruction.Create(OpCodes.Ldc_I4_0);
+                il.Emit(OpCodes.Brfalse, retZero);
+                il.Emit(OpCodes.Ldc_I4_1);
+                il.Emit(OpCodes.Ret);
+                il.Append(retZero);
+                il.Emit(OpCodes.Ret);
+            }
+            else
+            {
+                Instruction next = Instruction.Create(OpCodes.Ldarg_0);
+                il.Emit(OpCodes.Brfalse, next);
+                il.Emit(OpCodes.Ldc_I4_1);
+                il.Emit(OpCodes.Ret);
+                il.Append(next);
+            }
+        }
+
+        return method;
+    }
+
+    private static MethodDefinition BuildConfigure(HelperState s, MethodDefinition isMovingDisabled)
     {
         ModuleDefinition module = s.Module;
         TypeSystem ts = module.TypeSystem;
@@ -252,17 +312,19 @@ internal sealed class NpcUpdateLodPass : IGamePatchPass
         VariableDefinition parsed = AddLocal(method, ts.Int32);
         ILProcessor il = method.Body.GetILProcessor();
 
-        // _mode = DefaultPeriod;
+        // _mode = DefaultPeriod; _moving = 1 (moving + monster throttling enabled, v2 default);
         il.Emit(OpCodes.Ldc_I4, DefaultPeriod);
         il.Emit(OpCodes.Stsfld, s.Mode);
+        il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Stsfld, s.Moving);
 
         // string text = Environment.GetEnvironmentVariable("STARDEWMAPI_NPC_LOD");
         il.Emit(OpCodes.Ldstr, EnvVarName);
         il.Emit(OpCodes.Call, s.Refs.EnvironmentGetVariable);
         il.Emit(OpCodes.Stloc, text);
-        Instruction diagCheck = Instruction.Create(OpCodes.Ldstr, DiagEnvVarName);
+        Instruction movingCheck = Instruction.Create(OpCodes.Ldstr, MovingEnvVarName);
         il.Emit(OpCodes.Ldloc, text);
-        il.Emit(OpCodes.Brfalse, diagCheck);
+        il.Emit(OpCodes.Brfalse, movingCheck);
 
         // if (!int.TryParse(text, out parsed)) _mode = 0; else ...
         il.Emit(OpCodes.Ldloc, text);
@@ -281,10 +343,24 @@ internal sealed class NpcUpdateLodPass : IGamePatchPass
         il.Emit(OpCodes.Stloc, parsed);
         il.Append(storeMode);
         il.Emit(OpCodes.Stsfld, s.Mode);
-        il.Emit(OpCodes.Br, diagCheck);
+        il.Emit(OpCodes.Br, movingCheck);
 
         il.Append(disable);
         il.Emit(OpCodes.Stsfld, s.Mode);
+
+        // string movingText = Environment.GetEnvironmentVariable("STARDEWMAPI_NPC_LOD_MOVING");
+        // if (movingText != null && IsMovingDisabled(movingText)) _moving = 0;
+        il.Append(movingCheck);
+        il.Emit(OpCodes.Call, s.Refs.EnvironmentGetVariable);
+        il.Emit(OpCodes.Stloc, diagText);
+        Instruction diagCheck = Instruction.Create(OpCodes.Ldstr, DiagEnvVarName);
+        il.Emit(OpCodes.Ldloc, diagText);
+        il.Emit(OpCodes.Brfalse, diagCheck);
+        il.Emit(OpCodes.Ldloc, diagText);
+        il.Emit(OpCodes.Call, isMovingDisabled);
+        il.Emit(OpCodes.Brfalse, diagCheck);
+        il.Emit(OpCodes.Ldc_I4_0);
+        il.Emit(OpCodes.Stsfld, s.Moving);
 
         il.Append(diagCheck);
         il.Emit(OpCodes.Call, s.Refs.EnvironmentGetVariable);
@@ -317,19 +393,18 @@ internal sealed class NpcUpdateLodPass : IGamePatchPass
         return method;
     }
 
-    private static MethodDefinition BuildIsFullUpdate(HelperState s)
+    private static MethodDefinition BuildIsAlwaysFull(HelperState s)
     {
         ModuleDefinition module = s.Module;
         TypeSystem ts = module.TypeSystem;
         LodReferences r = s.Refs;
-        MethodDefinition method = NewMethod(s.Helper, "IsFullUpdate", MethodAttributes.Private, ts.Boolean, ("npc", r.CharacterType), ("location", r.LocationType));
+        MethodDefinition method = NewMethod(s.Helper, "IsAlwaysFull", MethodAttributes.Private, ts.Boolean, ("npc", r.CharacterType), ("location", r.LocationType));
         VariableDefinition current = AddLocal(method, r.LocationType);
         VariableDefinition npc = AddLocal(method, r.NpcType);
         ILProcessor il = method.Body.GetILProcessor();
         Instruction retTrue = Instruction.Create(OpCodes.Ldc_I4_1);
         Instruction retFalse = Instruction.Create(OpCodes.Ldc_I4_0);
         Instruction ret = Instruction.Create(OpCodes.Ret);
-        Instruction afterNpcCast = Instruction.Create(OpCodes.Ldarg_0);
 
         // GameLocation current = Game1.currentLocation; if (current == null || location == current) return true;
         il.Emit(OpCodes.Call, r.Game1GetCurrentLocation);
@@ -361,10 +436,7 @@ internal sealed class NpcUpdateLodPass : IGamePatchPass
         il.Emit(OpCodes.Ldc_I4_0);
         il.Emit(OpCodes.Bgt, retTrue);
 
-        // if (npc is Monster || npc is Horse) return true;
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Isinst, r.MonsterType);
-        il.Emit(OpCodes.Brtrue, retTrue);
+        // if (npc is Horse) return true; (horses stay full-rate even with moving LOD)
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Isinst, r.HorseType);
         il.Emit(OpCodes.Brtrue, retTrue);
@@ -375,22 +447,68 @@ internal sealed class NpcUpdateLodPass : IGamePatchPass
         il.Emit(OpCodes.Ldc_I4_0);
         il.Emit(OpCodes.Bgt, retTrue);
 
-        // if (npc.controller != null) return true;
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldfld, r.CharacterController);
-        il.Emit(OpCodes.Brtrue, retTrue);
-
         // NPC n = npc as NPC; if (n != null) { ...NPC-only checks... }
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Isinst, r.NpcType);
         il.Emit(OpCodes.Stloc, npc);
         il.Emit(OpCodes.Ldloc, npc);
-        il.Emit(OpCodes.Brfalse, afterNpcCast);
+        il.Emit(OpCodes.Brfalse, retFalse);
 
         // if (n.temporaryController != null) return true;
         il.Emit(OpCodes.Ldloc, npc);
         il.Emit(OpCodes.Ldfld, r.NpcTemporaryController);
         il.Emit(OpCodes.Brtrue, retTrue);
+
+        // if (n.DirectionsToNewLocation != null) return true; (pending cross-location warp)
+        il.Emit(OpCodes.Ldloc, npc);
+        il.Emit(OpCodes.Callvirt, r.NpcGetDirectionsToNewLocation);
+        il.Emit(OpCodes.Brtrue, retTrue);
+
+        // return false;
+        il.Append(retFalse);
+        il.Emit(OpCodes.Br, ret);
+        il.Append(retTrue);
+        il.Append(ret);
+        return method;
+    }
+
+    /// <summary>
+    /// The v1 "legacy full" predicate: Monster, controller != null, isMoving(), currentScheduleDelay > 0,
+    /// IsWalkingInSquare. Used both for STARDEWMAPI_NPC_LOD_MOVING=0 (v1 policy) and as the "moving kind"
+    /// diagnostic counter classification (_lodMove).
+    /// </summary>
+    private static MethodDefinition BuildIsClassicFull(HelperState s)
+    {
+        TypeSystem ts = s.Module.TypeSystem;
+        LodReferences r = s.Refs;
+        MethodDefinition method = NewMethod(s.Helper, "IsClassicFull", MethodAttributes.Private, ts.Boolean, ("npc", r.CharacterType));
+        VariableDefinition npc = AddLocal(method, r.NpcType);
+        ILProcessor il = method.Body.GetILProcessor();
+        Instruction retTrue = Instruction.Create(OpCodes.Ldc_I4_1);
+        Instruction retFalse = Instruction.Create(OpCodes.Ldc_I4_0);
+        Instruction ret = Instruction.Create(OpCodes.Ret);
+
+        // if (npc is Monster) return true;
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Isinst, r.MonsterType);
+        il.Emit(OpCodes.Brtrue, retTrue);
+
+        // if (npc.controller != null) return true;
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldfld, r.CharacterController);
+        il.Emit(OpCodes.Brtrue, retTrue);
+
+        // if (npc.isMoving()) return true;
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Callvirt, r.CharacterIsMoving);
+        il.Emit(OpCodes.Brtrue, retTrue);
+
+        // NPC n = npc as NPC; if (n != null) { currentScheduleDelay > 0 || IsWalkingInSquare }
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Isinst, r.NpcType);
+        il.Emit(OpCodes.Stloc, npc);
+        il.Emit(OpCodes.Ldloc, npc);
+        il.Emit(OpCodes.Brfalse, retFalse);
 
         // if (n.currentScheduleDelay > 0f) return true;
         il.Emit(OpCodes.Ldloc, npc);
@@ -401,16 +519,6 @@ internal sealed class NpcUpdateLodPass : IGamePatchPass
         // if (n.IsWalkingInSquare) return true;
         il.Emit(OpCodes.Ldloc, npc);
         il.Emit(OpCodes.Callvirt, r.NpcGetIsWalkingInSquare);
-        il.Emit(OpCodes.Brtrue, retTrue);
-
-        // if (n.DirectionsToNewLocation != null) return true;
-        il.Emit(OpCodes.Ldloc, npc);
-        il.Emit(OpCodes.Callvirt, r.NpcGetDirectionsToNewLocation);
-        il.Emit(OpCodes.Brtrue, retTrue);
-
-        // if (npc.isMoving()) return true;
-        il.Append(afterNpcCast);
-        il.Emit(OpCodes.Callvirt, r.CharacterIsMoving);
         il.Emit(OpCodes.Brtrue, retTrue);
 
         // return false;
@@ -505,7 +613,8 @@ internal sealed class NpcUpdateLodPass : IGamePatchPass
         il.Emit(OpCodes.Ldc_I4, 300);
         il.Emit(OpCodes.Blt, ret);
 
-        // string text = "npc-lod: ticks=" + delta + " full=" + _full + " lod=" + _lod + " skipped=" + _skip;
+        // string text = "npc-lod: ticks=" + delta + " mode=" + _mode + " moving=" + _moving
+        //     + " full=" + _full + " lod=" + _lod + " lodMove=" + _lodMove + " skipped=" + _skip;
         // Int32.ToString() is an instance method on a value type, so its 'this' must be a managed
         // pointer (ldloca), not the int32 value itself (a direct ldloc/ldsfld is invalid IL that
         // Mono AOT rejects with "Invalid IL code ... call Int32::ToString").
@@ -513,7 +622,16 @@ internal sealed class NpcUpdateLodPass : IGamePatchPass
         il.Emit(OpCodes.Ldloca, delta);
         il.Emit(OpCodes.Call, r.Int32ToString);
         il.Emit(OpCodes.Call, r.StringConcat);
-        foreach ((string label, FieldDefinition field) in new[] { (" full=", s.Full), (" lod=", s.Lod), (" skipped=", s.Skip) })
+        var counters = new (string Label, FieldDefinition Field)[]
+        {
+            (" mode=", s.Mode),
+            (" moving=", s.Moving),
+            (" full=", s.Full),
+            (" lod=", s.Lod),
+            (" lodMove=", s.LodMove),
+            (" skipped=", s.Skip),
+        };
+        foreach ((string label, FieldDefinition field) in counters)
         {
             il.Emit(OpCodes.Ldstr, label);
             il.Emit(OpCodes.Call, r.StringConcat);
@@ -528,21 +646,20 @@ internal sealed class NpcUpdateLodPass : IGamePatchPass
         il.Emit(OpCodes.Ldloc, text);
         il.Emit(OpCodes.Call, r.ConsoleWriteLine);
 
-        // _lastLogTick = now; _full = _lod = _skip = 0;
+        // _lastLogTick = now; _full = _lod = _lodMove = _skip = 0; (_mode/_moving are configuration)
         il.Emit(OpCodes.Ldloc, now);
         il.Emit(OpCodes.Stsfld, s.LastLogTick);
-        il.Emit(OpCodes.Ldc_I4_0);
-        il.Emit(OpCodes.Stsfld, s.Full);
-        il.Emit(OpCodes.Ldc_I4_0);
-        il.Emit(OpCodes.Stsfld, s.Lod);
-        il.Emit(OpCodes.Ldc_I4_0);
-        il.Emit(OpCodes.Stsfld, s.Skip);
+        foreach (FieldDefinition counterField in new[] { s.Full, s.Lod, s.LodMove, s.Skip })
+        {
+            il.Emit(OpCodes.Ldc_I4_0);
+            il.Emit(OpCodes.Stsfld, counterField);
+        }
 
         il.Append(ret);
         return method;
     }
 
-    private static MethodDefinition BuildUpdate(HelperState s, MethodDefinition getMode, MethodDefinition isFull, MethodDefinition getScaled, MethodDefinition maybeLog)
+    private static MethodDefinition BuildUpdate(HelperState s, MethodDefinition getMode, MethodDefinition isAlwaysFull, MethodDefinition isClassicFull, MethodDefinition getScaled, MethodDefinition maybeLog)
     {
         TypeSystem ts = s.Module.TypeSystem;
         LodReferences r = s.Refs;
@@ -556,6 +673,8 @@ internal sealed class NpcUpdateLodPass : IGamePatchPass
             ("location", r.LocationType));
         VariableDefinition mode = AddLocal(method, ts.Int32);
         VariableDefinition phase = AddLocal(method, ts.Int32);
+        VariableDefinition oldSpeed = AddLocal(method, ts.Int32);
+        VariableDefinition scaledSpeed = AddLocal(method, ts.Int32);
         ILProcessor il = method.Body.GetILProcessor();
 
         // if (npc == null) return;
@@ -564,7 +683,7 @@ internal sealed class NpcUpdateLodPass : IGamePatchPass
         il.Emit(OpCodes.Brtrue, notNull);
         il.Emit(OpCodes.Ret);
 
-        // int mode = GetMode();
+        // int mode = GetMode(); if (mode <= 1) { npc.update(time, location); return; }
         il.Append(notNull);
         il.Emit(OpCodes.Stloc, mode);
         il.Emit(OpCodes.Ldloc, mode);
@@ -585,7 +704,7 @@ internal sealed class NpcUpdateLodPass : IGamePatchPass
         il.Emit(OpCodes.Bne_Un, noDiag);
         il.Emit(OpCodes.Call, maybeLog);
 
-        // if (location == null || !Game1.shouldTimePass(false) || IsFullUpdate(npc, location)) goto countFull;
+        // if (location == null || !Game1.shouldTimePass(false) || IsAlwaysFull(npc, location)) goto countFull;
         Instruction countFull = Instruction.Create(OpCodes.Ldsfld, s.Full);
         Instruction throttle = Instruction.Create(OpCodes.Ldsfld, r.Game1Ticks);
         il.Append(noDiag);
@@ -595,15 +714,15 @@ internal sealed class NpcUpdateLodPass : IGamePatchPass
         il.Emit(OpCodes.Brfalse, countFull);
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Ldarg_2);
-        il.Emit(OpCodes.Call, isFull);
-        il.Emit(OpCodes.Brfalse, throttle);
+        il.Emit(OpCodes.Call, isAlwaysFull);
+        il.Emit(OpCodes.Brtrue, countFull);
 
-        // countFull: _full++; goto fullUpdate;
-        il.Append(countFull);
-        il.Emit(OpCodes.Ldc_I4_1);
-        il.Emit(OpCodes.Add);
-        il.Emit(OpCodes.Stsfld, s.Full);
-        il.Emit(OpCodes.Br, fullUpdate);
+        // if (_moving == 0 && IsClassicFull(npc)) goto countFull; (v1 policy via STARDEWMAPI_NPC_LOD_MOVING=0)
+        il.Emit(OpCodes.Ldsfld, s.Moving);
+        il.Emit(OpCodes.Brtrue, throttle);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Call, isClassicFull);
+        il.Emit(OpCodes.Brtrue, countFull);
 
         // throttle: phase = (Game1.ticks + (npc.GetHashCode() & 0x7fffffff)) % mode;
         il.Append(throttle);
@@ -616,21 +735,65 @@ internal sealed class NpcUpdateLodPass : IGamePatchPass
         il.Emit(OpCodes.Rem);
         il.Emit(OpCodes.Stloc, phase);
 
-        // if (phase == 0) { _lod++; npc.update(GetScaled(time, mode), location); return; }
+        // if (phase != 0) goto skip;
         Instruction skip = Instruction.Create(OpCodes.Ldsfld, s.Skip);
         il.Emit(OpCodes.Ldloc, phase);
         il.Emit(OpCodes.Brtrue, skip);
+
+        // _lod++; if (IsClassicFull(npc)) _lodMove++; (diagnostic classification of moving/monster LOD calls)
         il.Emit(OpCodes.Ldsfld, s.Lod);
         il.Emit(OpCodes.Ldc_I4_1);
         il.Emit(OpCodes.Add);
         il.Emit(OpCodes.Stsfld, s.Lod);
+        Instruction afterMoveCount = Instruction.Create(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Call, isClassicFull);
+        il.Emit(OpCodes.Brfalse, afterMoveCount);
+        il.Emit(OpCodes.Ldsfld, s.LodMove);
+        il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Add);
+        il.Emit(OpCodes.Stsfld, s.LodMove);
+
+        // int oldSpeed = npc.get_speed(); int scaledSpeed = oldSpeed * mode; if (scaledSpeed > MaxScaledSpeed) scaledSpeed = MaxScaledSpeed; npc.set_speed(scaledSpeed);
+        // (Character.MovePosition adds speed + addedSpeed pixels per call, not per elapsed time: scale the
+        // per-call step by the same N as ElapsedGameTime so throttled walkers keep the same pixels/second.)
+        il.Append(afterMoveCount);
+        il.Emit(OpCodes.Call, r.CharacterGetSpeed);
+        il.Emit(OpCodes.Stloc, oldSpeed);
+        il.Emit(OpCodes.Ldloc, oldSpeed);
+        il.Emit(OpCodes.Ldloc, mode);
+        il.Emit(OpCodes.Mul);
+        il.Emit(OpCodes.Stloc, scaledSpeed);
+        il.Emit(OpCodes.Ldloc, scaledSpeed);
+        il.Emit(OpCodes.Ldc_I4, MaxScaledSpeed);
+        Instruction speedOk = Instruction.Create(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ble, speedOk);
+        il.Emit(OpCodes.Ldc_I4, MaxScaledSpeed);
+        il.Emit(OpCodes.Stloc, scaledSpeed);
+        il.Append(speedOk);
+        il.Emit(OpCodes.Ldloc, scaledSpeed);
+        il.Emit(OpCodes.Call, r.CharacterSetSpeed);
+
+        // npc.update(GetScaled(time, mode), location);
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Ldarg_1);
         il.Emit(OpCodes.Ldloc, mode);
         il.Emit(OpCodes.Call, getScaled);
         il.Emit(OpCodes.Ldarg_2);
         il.Emit(OpCodes.Callvirt, r.CharacterUpdate);
+
+        // npc.set_speed(oldSpeed); return;
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldloc, oldSpeed);
+        il.Emit(OpCodes.Call, r.CharacterSetSpeed);
         il.Emit(OpCodes.Ret);
+
+        // countFull: _full++; goto fullUpdate;
+        il.Append(countFull);
+        il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Add);
+        il.Emit(OpCodes.Stsfld, s.Full);
+        il.Emit(OpCodes.Br, fullUpdate);
 
         // skip: _skip++; return;
         il.Append(skip);
@@ -707,6 +870,8 @@ internal sealed class NpcUpdateLodPass : IGamePatchPass
             CharacterController = RequireField(character, "controller", isStatic: false);
             CharacterForceUpdateTimer = RequireField(character, "forceUpdateTimer", isStatic: false);
             CharacterIsMoving = RequireMethod(character, "isMoving", "System.Boolean", []);
+            CharacterGetSpeed = RequireMethod(character, "get_speed", "System.Int32", []);
+            CharacterSetSpeed = RequireMethod(character, "set_speed", "System.Void", [ts.Int32]);
 
             NpcTemporaryController = RequireField(npc, "temporaryController", isStatic: false);
             NpcCurrentScheduleDelay = RequireField(npc, "currentScheduleDelay", isStatic: false);
@@ -721,6 +886,12 @@ internal sealed class NpcUpdateLodPass : IGamePatchPass
                 ?? new MethodReference("Concat", ts.String, ts.String) { HasThis = false, Parameters = { new ParameterDefinition(ts.String), new ParameterDefinition(ts.String) } };
             StringOpInequality = FindExisting("System.String::op_Inequality(System.String,System.String)")
                 ?? new MethodReference("op_Inequality", ts.Boolean, ts.String)
+                {
+                    HasThis = false,
+                    Parameters = { new ParameterDefinition(ts.String), new ParameterDefinition(ts.String) },
+                };
+            StringOpEquality = FindExisting("System.String::op_Equality(System.String,System.String)")
+                ?? new MethodReference("op_Equality", ts.Boolean, ts.String)
                 {
                     HasThis = false,
                     Parameters = { new ParameterDefinition(ts.String), new ParameterDefinition(ts.String) },
@@ -786,6 +957,8 @@ internal sealed class NpcUpdateLodPass : IGamePatchPass
         public FieldReference CharacterController { get; }
         public FieldReference CharacterForceUpdateTimer { get; }
         public MethodReference CharacterIsMoving { get; }
+        public MethodReference CharacterGetSpeed { get; }
+        public MethodReference CharacterSetSpeed { get; }
         public FieldReference NpcTemporaryController { get; }
         public FieldReference NpcCurrentScheduleDelay { get; }
         public MethodReference NpcGetIsWalkingInSquare { get; }
@@ -795,6 +968,7 @@ internal sealed class NpcUpdateLodPass : IGamePatchPass
         public MethodReference ObjectGetHashCode { get; }
         public MethodReference StringConcat { get; }
         public MethodReference StringOpInequality { get; }
+        public MethodReference StringOpEquality { get; }
         public MethodReference Int32ToString { get; }
         public MethodReference Int32TryParse { get; }
         public MethodReference ConsoleWriteLine { get; }

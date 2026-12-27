@@ -125,7 +125,7 @@ public static class GamePatchCatalog
     /// <summary>Full type name of the runtime content-cache tuning helper in <c>StardewMAPI.Nx.ModContent</c>.</summary>
     public const string ContentCacheTuningTypeName = "StardewMAPI.Nx.ModContent.ContentCacheTuning";
 
-    /// <summary>Time-slices idle NPC updates in non-current locations (wraps Character.update in GameLocation.updateCharacters with StardewMAPI.Nx.Diagnostics.NpcUpdateLod; kill switch STARDEWMAPI_NPC_LOD=0).</summary>
+    /// <summary>Time-slices non-current-location NPC updates, including walkers and monsters (wraps Character.update in GameLocation.updateCharacters with StardewMAPI.Nx.Diagnostics.NpcUpdateLod; scaled elapsed time + temporarily scaled Character.speed; kill switches STARDEWMAPI_NPC_LOD=0, STARDEWMAPI_NPC_LOD_MOVING=0).</summary>
     public const string NpcUpdateLodId = "npc-update-lod";
 
     /// <summary>Shows an in-game loading status screen by calling <c>StardewMAPI.Nx.ModContent.LoadingScreen.Show</c> at the entry of Game1.LoadContent()/loadForNewGame(bool).</summary>
