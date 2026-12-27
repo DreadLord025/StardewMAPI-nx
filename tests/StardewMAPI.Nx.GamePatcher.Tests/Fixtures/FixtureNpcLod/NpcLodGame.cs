@@ -146,6 +146,20 @@ namespace StardewValley
         public long LastElapsedTicks;
         public long LastTotalTicks;
         public bool LastSlowly;
+        public int LastSpeedDuringUpdate;
+        public int SpeedSetCalls;
+
+        private int _speed = 2;
+
+        public int speed
+        {
+            get => _speed;
+            set
+            {
+                _speed = value;
+                SpeedSetCalls++;
+            }
+        }
 
         public virtual void update(GameTime time, GameLocation location)
         {
@@ -154,6 +168,7 @@ namespace StardewValley
             LastElapsedTicks = time.ElapsedGameTime.Ticks;
             LastTotalTicks = time.TotalGameTime.Ticks;
             LastSlowly = time.IsRunningSlowly;
+            LastSpeedDuringUpdate = _speed;
         }
 
         public virtual void updateFaceTowardsFarmer(GameTime time, GameLocation location)

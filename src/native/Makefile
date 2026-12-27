@@ -291,7 +291,7 @@ else
 BCL_NATIVE_STUBS_SOURCES := $(BCL_NATIVE_STUBS_SOURCE)
 endif
 
-LAUNCHER_SOURCES := main.c build_info.c overlay.c sd_names.c content_case.c staging_cleanup.c switch_saves.c switch_osk.c webp_bridge.c
+LAUNCHER_SOURCES := main.c build_info.c overlay.c sd_names.c content_case.c managed_env.c staging_cleanup.c switch_saves.c switch_osk.c webp_bridge.c
 SHARED_SOURCES := \
 	shared/core.c \
 	shared/heap.c \

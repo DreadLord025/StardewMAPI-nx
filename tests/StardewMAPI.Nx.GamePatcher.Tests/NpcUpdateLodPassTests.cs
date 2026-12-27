@@ -29,7 +29,7 @@ public sealed class NpcUpdateLodPassTests
         (int listExit, string listOut, _) = Run("list");
         Assert.Equal(0, listExit);
         Assert.Contains(PassId, listOut, StringComparison.Ordinal);
-        Assert.Contains("Time-slice idle NPC updates", listOut, StringComparison.Ordinal);
+        Assert.Contains("Time-slice non-current-location NPC updates", listOut, StringComparison.Ordinal);
 
         (int helpExit, string helpOut, string helpErr) = Run("--help");
         Assert.Equal(0, helpExit);
@@ -38,20 +38,22 @@ public sealed class NpcUpdateLodPassTests
     }
 
     [Fact]
-    public void Definition_IsDefaultLowRiskPass_WithKillSwitchDocumented()
+    public void Definition_IsDefaultPass_WithKillSwitchesAndMovingKnobDocumented()
     {
         GamePatchDefinition definition = GamePatcher.Passes.Single(pass => pass.Id == PassId);
-        Assert.Equal(GamePatchRisk.Low, definition.Risk);
+        Assert.Equal(GamePatchRisk.Medium, definition.Risk);
         Assert.Null(definition.TargetAssembly);
         Assert.Contains("STARDEWMAPI_NPC_LOD=0", definition.Description, StringComparison.Ordinal);
+        Assert.Contains("STARDEWMAPI_NPC_LOD_MOVING=0", definition.Description, StringComparison.Ordinal);
         Assert.Contains("STARDEWMAPI_NPC_LOD_DIAG=1", definition.Description, StringComparison.Ordinal);
+        Assert.Contains("get_speed", definition.Description, StringComparison.Ordinal);
         Assert.Contains("updateCharacters", definition.Target, StringComparison.Ordinal);
         Assert.Contains(PassId, GamePatcher.Passes.Select(pass => pass.Id));
         Assert.DoesNotContain("Opt-in", definition.Notes, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void Apply_OnFixture_RedirectsCharacterUpdateCallToHelper()
+    public void Apply_OnFixture_RedirectsCharacterUpdateCallToHelper_WithValidValueTypeCalls()
     {
         using var workspace = new TestWorkspace();
         string input = CopyNpcLodFixture(workspace);
@@ -76,24 +78,29 @@ public sealed class NpcUpdateLodPassTests
         Assert.Equal("StardewValley.Character", update.Parameters[0].ParameterType.FullName);
         Assert.Equal("Microsoft.Xna.Framework.GameTime", update.Parameters[1].ParameterType.FullName);
         Assert.Equal("StardewValley.GameLocation", update.Parameters[2].ParameterType.FullName);
-        foreach (string name in new[] { "Configure", "GetMode", "IsFullUpdate", "GetScaled", "MaybeLog" })
+        foreach (string name in new[] { "IsMovingDisabled", "Configure", "GetMode", "IsAlwaysFull", "IsClassicFull", "GetScaled", "MaybeLog" })
         {
             Assert.NotNull(helper.Methods.SingleOrDefault(m => m.Name == name));
         }
 
-        // Int32.ToString() is an instance method on a value type: its 'this' must be an address
-        // (ldloca), otherwise Mono AOT rejects the helper with "Invalid IL code ... call".
-        MethodDefinition maybeLog = helper.Methods.Single(m => m.Name == "MaybeLog");
-        for (int i = 1; i < maybeLog.Body.Instructions.Count; i++)
-        {
-            Instruction instruction = maybeLog.Body.Instructions[i];
-            if (instruction.OpCode.Code == Code.Call
-                && instruction.Operand is MethodReference { Name: "ToString", DeclaringType.FullName: "System.Int32" })
-            {
-                Code previous = maybeLog.Body.Instructions[i - 1].OpCode.Code;
-                Assert.True(previous is Code.Ldloca or Code.Ldloca_S, $"MaybeLog must pass an int address to Int32.ToString (found {previous} at index {i})");
-            }
-        }
+        // v2: the throttle branch reads Character.speed (get_speed), sets the scaled speed (set_speed),
+        // calls update, and restores the old speed (second set_speed).
+        List<Instruction> updateCalls = update.Body.Instructions
+            .Where(i => i.Operand is MethodReference m && m.DeclaringType.FullName == "StardewValley.Character")
+            .ToList();
+        Assert.Contains(updateCalls, i => i.Operand is MethodReference { Name: "get_speed" });
+        Assert.Equal(2, updateCalls.Count(i => i.Operand is MethodReference { Name: "set_speed" }));
+        Assert.Contains(updateCalls, i => i.Operand is MethodReference { Name: "update" });
+        int firstGetSpeed = update.Body.Instructions.ToList().FindIndex(i => i.Operand is MethodReference { Name: "get_speed" });
+        int firstSetSpeed = update.Body.Instructions.ToList().FindIndex(i => i.Operand is MethodReference { Name: "set_speed" });
+        // Last Character.update call is the throttled branch (the first one is the full-rate fast path).
+        int updateIndex = update.Body.Instructions.ToList().FindLastIndex(i => i.Operand is MethodReference { Name: "update", DeclaringType.FullName: "StardewValley.Character" });
+        int lastSetSpeed = update.Body.Instructions.ToList().FindLastIndex(i => i.Operand is MethodReference { Name: "set_speed" });
+        Assert.True(firstGetSpeed >= 0 && firstGetSpeed < firstSetSpeed && firstSetSpeed < updateIndex && updateIndex < lastSetSpeed);
+
+        // Value-type instance methods (Int32.ToString, TimeSpan.get_Ticks) must be called on a managed
+        // pointer (ldloca), otherwise mono-aot-cross rejects the helper with "Invalid IL code ... call".
+        AssertValueTypeInstanceCallsUseAddress(helper);
 
         TypeDefinition location = output.GetType("StardewValley.GameLocation")!;
         MethodDefinition updateCharacters = location.Methods.Single(m => m.Name == "updateCharacters");
@@ -119,9 +126,10 @@ public sealed class NpcUpdateLodPassTests
     }
 
     [Fact]
-    public void Patched_DefaultCadence_ThrottlesOnlyIdleNonCurrentNpcs_WithScaledTime()
+    public void Patched_DefaultCadence_ThrottlesAllNonCurrentNpcsIncludingWalkersAndMonsters_WithScaledTimeAndSpeed()
     {
         using var env = new EnvScope("STARDEWMAPI_NPC_LOD", null);
+        using var envMoving = new EnvScope("STARDEWMAPI_NPC_LOD_MOVING", null);
         using var envDiag = new EnvScope("STARDEWMAPI_NPC_LOD_DIAG", null);
         using var workspace = new TestWorkspace();
         using PatchedAssembly patched = ApplyAndLoad(workspace);
@@ -131,26 +139,15 @@ public sealed class NpcUpdateLodPassTests
         object other = patched.CreateInstance("StardewValley.GameLocation");
         SetCurrentLocation(patched, current);
 
-        // Current-location idle NPC: always full rate.
+        // Current-location NPC: always full rate, unscaled time, speed never touched.
         object currentIdle = AddNpc(patched, current, "StardewValley.NPC");
-        // Non-current idle NPC: throttled (default period 3).
-        object otherIdle = AddNpc(patched, other, "StardewValley.NPC");
-        // Non-current active NPCs: always full rate.
-        object otherWalking = AddNpc(patched, other, "StardewValley.NPC");
-        SetField(otherWalking, "controller", patched.CreateInstance("StardewValley.PathFindController"));
+        // Non-current location: still always full rate.
         object otherTemporaryController = AddNpc(patched, other, "StardewValley.NPC");
         SetField(otherTemporaryController, "temporaryController", patched.CreateInstance("StardewValley.PathFindController"));
-        object otherSquare = AddNpc(patched, other, "StardewValley.NPC");
-        SetProperty(otherSquare, "IsWalkingInSquare", true);
         object otherDirections = AddNpc(patched, other, "StardewValley.NPC");
         SetProperty(otherDirections, "DirectionsToNewLocation", new object());
-        object otherDelay = AddNpc(patched, other, "StardewValley.NPC");
-        SetField(otherDelay, "currentScheduleDelay", 0.5f);
         object otherForce = AddNpc(patched, other, "StardewValley.NPC");
         SetField(otherForce, "forceUpdateTimer", 10);
-        object otherMoving = AddNpc(patched, other, "StardewValley.NPC");
-        SetField(otherMoving, "moving", true);
-        object otherMonster = AddNpc(patched, other, "StardewValley.Monsters.Monster");
         object otherHorse = AddNpc(patched, other, "StardewValley.Characters.Horse");
         // Non-current location with a farmer: full rate.
         object occupied = patched.CreateInstance("StardewValley.GameLocation");
@@ -159,14 +156,27 @@ public sealed class NpcUpdateLodPassTests
         PatchedAssembly.InvokeMethod(farmers.GetType(), "Add", isStatic: false, instance: farmers, args: [farmer]);
         object occupiedIdle = AddNpc(patched, occupied, "StardewValley.NPC");
 
-        var active = new[]
-        {
-            currentIdle, otherWalking, otherTemporaryController, otherSquare, otherDirections, otherDelay, otherForce, otherMoving, otherMonster, otherHorse, occupiedIdle,
-        };
+        var alwaysFull = new[] { currentIdle, otherTemporaryController, otherDirections, otherForce, otherHorse, occupiedIdle };
+
+        // v2 default (STARDEWMAPI_NPC_LOD_MOVING unset -> 1): idle, walkers, square, schedule delay,
+        // isMoving() and Monster in non-current locations are all throttled at 1/3 with scaled time/speed.
+        object otherIdle = AddNpc(patched, other, "StardewValley.NPC");
+        object otherWalking = AddNpc(patched, other, "StardewValley.NPC");
+        SetField(otherWalking, "controller", patched.CreateInstance("StardewValley.PathFindController"));
+        object otherSquare = AddNpc(patched, other, "StardewValley.NPC");
+        SetProperty(otherSquare, "IsWalkingInSquare", true);
+        object otherDelay = AddNpc(patched, other, "StardewValley.NPC");
+        SetField(otherDelay, "currentScheduleDelay", 0.5f);
+        object otherMoving = AddNpc(patched, other, "StardewValley.NPC");
+        SetField(otherMoving, "moving", true);
+        object otherMonster = AddNpc(patched, other, "StardewValley.Monsters.Monster");
+
+        var throttled = new[] { otherIdle, otherWalking, otherSquare, otherDelay, otherMoving, otherMonster };
 
         const int ticks = 300;
-        int idleCallsBefore = 0;
-        long idleLastTotal = 0;
+        var lastTotals = new Dictionary<object, long>();
+        int[] callsBefore = throttled.Select(npc => GetInt(npc, "UpdateCalls")).ToArray();
+        var allNpcs = alwaysFull.Concat(throttled).ToArray();
         for (int tick = 1; tick <= ticks; tick++)
         {
             patched.SetStaticField("StardewValley.Game1", "ticks", tick);
@@ -175,29 +185,52 @@ public sealed class NpcUpdateLodPassTests
             patched.Invoke(other, "TickCharacters", time);
             patched.Invoke(occupied, "TickCharacters", time);
             Assert.Equal(BaseElapsedTicks, ((TimeSpan)GetProperty(time, "ElapsedGameTime")).Ticks); // original GameTime is never mutated
-            if (GetInt(otherIdle, "UpdateCalls") != idleCallsBefore)
+            for (int i = 0; i < throttled.Length; i++)
             {
-                idleCallsBefore = GetInt(otherIdle, "UpdateCalls");
-                idleLastTotal = ((TimeSpan)GetProperty(time, "TotalGameTime")).Ticks;
+                if (GetInt(throttled[i], "UpdateCalls") != callsBefore[i])
+                {
+                    callsBefore[i] = GetInt(throttled[i], "UpdateCalls");
+                    lastTotals[throttled[i]] = ((TimeSpan)GetProperty(time, "TotalGameTime")).Ticks;
+                }
+            }
+
+            foreach (object npc in allNpcs)
+            {
+                Assert.Equal(2, GetPropertyInt(npc, "speed")); // old speed restored after every call
             }
         }
 
-        foreach (object npc in active)
+        foreach (object npc in alwaysFull)
         {
             Assert.Equal(ticks, GetInt(npc, "UpdateCalls"));
+            Assert.Equal(BaseElapsedTicks, GetLong(npc, "LastElapsedTicks"));
+            Assert.Equal(2, GetInt(npc, "LastSpeedDuringUpdate"));
+            Assert.Equal(0, GetInt(npc, "SpeedSetCalls"));
         }
 
-        // Idle non-current NPC: exactly one in every 3 game ticks, with 3x scaled elapsed time.
-        Assert.Equal(ticks / 3, GetInt(otherIdle, "UpdateCalls"));
-        Assert.Equal(3 * BaseElapsedTicks, GetLong(otherIdle, "LastElapsedTicks"));
-        Assert.Equal(idleLastTotal, GetLong(otherIdle, "LastTotalTicks"));
-        Assert.NotSame(GetField(currentIdle, "LastTime"), GetField(otherIdle, "LastTime"));
+        foreach (object npc in throttled)
+        {
+            Assert.Equal(ticks / 3, GetInt(npc, "UpdateCalls"));
+            Assert.Equal(3 * BaseElapsedTicks, GetLong(npc, "LastElapsedTicks"));
+            Assert.Equal(lastTotals[npc], GetLong(npc, "LastTotalTicks"));
+            Assert.Equal(6, GetInt(npc, "LastSpeedDuringUpdate")); // speed 2 * period 3
+            Assert.Equal(2 * (ticks / 3), GetInt(npc, "SpeedSetCalls"));
+            Assert.NotSame(GetField(currentIdle, "LastTime"), GetField(npc, "LastTime"));
+        }
+
+        // Diagnostic counters (incremented even with DIAG off): 5 of the 6 throttled kinds are "classic
+        // moving" kinds (idle is not), so _lodMove = 5 kinds * 100 updates.
+        Assert.Equal(1800, patched.GetStaticInt(HelperTypeName, "_full")); // 6 always-full NPCs * 300
+        Assert.Equal(600, patched.GetStaticInt(HelperTypeName, "_lod")); // 6 throttled NPCs * 100
+        Assert.Equal(500, patched.GetStaticInt(HelperTypeName, "_lodMove"));
+        Assert.Equal(1200, patched.GetStaticInt(HelperTypeName, "_skip")); // 6 throttled NPCs * 200
     }
 
     [Fact]
-    public void Patched_EventFestivalPauseAndTemporaryLocation_KeepFullUpdates()
+    public void Patched_EventFestivalPauseAndTemporaryLocation_KeepFullUpdatesIncludingWalkers()
     {
         using var env = new EnvScope("STARDEWMAPI_NPC_LOD", null);
+        using var envMoving = new EnvScope("STARDEWMAPI_NPC_LOD_MOVING", null);
         using var envDiag = new EnvScope("STARDEWMAPI_NPC_LOD_DIAG", null);
         using var workspace = new TestWorkspace();
         using PatchedAssembly patched = ApplyAndLoad(workspace);
@@ -206,6 +239,10 @@ public sealed class NpcUpdateLodPassTests
         object other = patched.CreateInstance("StardewValley.GameLocation");
         SetCurrentLocation(patched, current);
         object idle = AddNpc(patched, other, "StardewValley.NPC");
+        object walker = AddNpc(patched, other, "StardewValley.NPC");
+        SetField(walker, "controller", patched.CreateInstance("StardewValley.PathFindController"));
+        object monster = AddNpc(patched, other, "StardewValley.Monsters.Monster");
+        object horse = AddNpc(patched, other, "StardewValley.Characters.Horse");
         object force = AddNpc(patched, other, "StardewValley.NPC");
         SetField(force, "forceUpdateTimer", 5);
 
@@ -223,54 +260,148 @@ public sealed class NpcUpdateLodPassTests
 
         RunTicks(30);
         Assert.Equal(10, GetInt(idle, "UpdateCalls"));
+        Assert.Equal(10, GetInt(walker, "UpdateCalls"));
+        Assert.Equal(10, GetInt(monster, "UpdateCalls"));
+        Assert.Equal(30, GetInt(horse, "UpdateCalls"));
+        Assert.Equal(30, GetInt(force, "UpdateCalls"));
+        Assert.Equal(6, GetInt(walker, "LastSpeedDuringUpdate"));
 
-        // Game1.eventUp -> full rate.
+        // Game1.eventUp -> full rate for every character, original unscaled GameTime and speed.
         patched.SetStaticField("StardewValley.Game1", "eventUp", true);
         RunTicks(30);
-        Assert.Equal(40, GetInt(idle, "UpdateCalls"));
+        foreach (object npc in new[] { idle, walker, monster })
+        {
+            Assert.Equal(40, GetInt(npc, "UpdateCalls"));
+            Assert.Equal(BaseElapsedTicks, GetLong(npc, "LastElapsedTicks"));
+            Assert.Equal(2, GetInt(npc, "LastSpeedDuringUpdate"));
+        }
+
+        Assert.Equal(60, GetInt(horse, "UpdateCalls"));
         Assert.Equal(60, GetInt(force, "UpdateCalls"));
-        Assert.Equal(BaseElapsedTicks, GetLong(idle, "LastElapsedTicks"));
         patched.SetStaticField("StardewValley.Game1", "eventUp", false);
 
         // Festival -> full rate.
         patched.SetStaticField("StardewValley.Game1", "festival", true);
         RunTicks(30);
         Assert.Equal(70, GetInt(idle, "UpdateCalls"));
+        Assert.Equal(70, GetInt(walker, "UpdateCalls"));
+        Assert.Equal(70, GetInt(monster, "UpdateCalls"));
         patched.SetStaticField("StardewValley.Game1", "festival", false);
 
         // location.currentEvent != null -> full rate.
         SetField(other, "currentEvent", patched.CreateInstance("StardewValley.Event"));
         RunTicks(30);
         Assert.Equal(100, GetInt(idle, "UpdateCalls"));
+        Assert.Equal(100, GetInt(walker, "UpdateCalls"));
+        Assert.Equal(100, GetInt(monster, "UpdateCalls"));
         SetField(other, "currentEvent", null);
 
         // Temporary location -> full rate.
         SetProperty(other, "IsTemporary", true);
         RunTicks(30);
         Assert.Equal(130, GetInt(idle, "UpdateCalls"));
+        Assert.Equal(130, GetInt(walker, "UpdateCalls"));
+        Assert.Equal(130, GetInt(monster, "UpdateCalls"));
         SetProperty(other, "IsTemporary", false);
 
         // Current location set to null -> full rate.
         SetCurrentLocation(patched, null);
         RunTicks(30);
         Assert.Equal(160, GetInt(idle, "UpdateCalls"));
+        Assert.Equal(160, GetInt(walker, "UpdateCalls"));
+        Assert.Equal(160, GetInt(monster, "UpdateCalls"));
         SetCurrentLocation(patched, current);
-        // Paused (shouldTimePass false): only forceUpdateTimer NPCs run, with the original unscaled time.
+
+        // Paused (shouldTimePass false): only forceUpdateTimer NPCs and Horse run, with the original unscaled time.
         patched.SetStaticField("StardewValley.Game1", "timePasses", false);
         int forceBefore = GetInt(force, "UpdateCalls");
         int idleBefore = GetInt(idle, "UpdateCalls");
+        int walkerBefore = GetInt(walker, "UpdateCalls");
+        int horseBefore = GetInt(horse, "UpdateCalls");
         RunTicks(9);
         Assert.Equal(forceBefore + 9, GetInt(force, "UpdateCalls"));
+        Assert.Equal(horseBefore + 9, GetInt(horse, "UpdateCalls"));
         Assert.Equal(idleBefore, GetInt(idle, "UpdateCalls"));
+        Assert.Equal(walkerBefore, GetInt(walker, "UpdateCalls"));
         Assert.Equal(BaseElapsedTicks, GetLong(force, "LastElapsedTicks"));
+        Assert.Equal(BaseElapsedTicks, GetLong(horse, "LastElapsedTicks"));
+        Assert.Equal(2, GetInt(walker, "LastSpeedDuringUpdate"));
         patched.SetStaticField("StardewValley.Game1", "timePasses", true);
     }
 
     [Fact]
-    public void Patched_KillSwitch_AndCustomPeriod_AndTimeReference()
+    public void Patched_MovingLodDisabled_RestoresV1Policy_OnlyIdleNpcsThrottled()
+    {
+        using var env = new EnvScope("STARDEWMAPI_NPC_LOD", null);
+        using var envMoving = new EnvScope("STARDEWMAPI_NPC_LOD_MOVING", "0");
+        using var envDiag = new EnvScope("STARDEWMAPI_NPC_LOD_DIAG", null);
+        using var workspace = new TestWorkspace();
+
+        foreach (string disabledValue in new[] { "0", "off", "false" })
+        {
+            envMoving.Value = disabledValue;
+            using PatchedAssembly patched = ApplyAndLoad(workspace, workspaceName: "v1-" + disabledValue);
+            patched.InvokeStatic("StardewValley.Game1", "Reset");
+            object current = patched.CreateInstance("StardewValley.GameLocation");
+            object other = patched.CreateInstance("StardewValley.GameLocation");
+            SetCurrentLocation(patched, current);
+
+            object idle = AddNpc(patched, other, "StardewValley.NPC");
+            object walking = AddNpc(patched, other, "StardewValley.NPC");
+            SetField(walking, "controller", patched.CreateInstance("StardewValley.PathFindController"));
+            object square = AddNpc(patched, other, "StardewValley.NPC");
+            SetProperty(square, "IsWalkingInSquare", true);
+            object delay = AddNpc(patched, other, "StardewValley.NPC");
+            SetField(delay, "currentScheduleDelay", 0.5f);
+            object moving = AddNpc(patched, other, "StardewValley.NPC");
+            SetField(moving, "moving", true);
+            object monster = AddNpc(patched, other, "StardewValley.Monsters.Monster");
+            object horse = AddNpc(patched, other, "StardewValley.Characters.Horse");
+            object temporaryController = AddNpc(patched, other, "StardewValley.NPC");
+            SetField(temporaryController, "temporaryController", patched.CreateInstance("StardewValley.PathFindController"));
+            object directions = AddNpc(patched, other, "StardewValley.NPC");
+            SetProperty(directions, "DirectionsToNewLocation", new object());
+            object force = AddNpc(patched, other, "StardewValley.NPC");
+            SetField(force, "forceUpdateTimer", 10);
+
+            var fullRate = new[] { walking, square, delay, moving, monster, horse, temporaryController, directions, force };
+            for (int tick = 1; tick <= 90; tick++)
+            {
+                patched.SetStaticField("StardewValley.Game1", "ticks", tick);
+                var time = patched.CreateInstance("Microsoft.Xna.Framework.GameTime", TimeSpan.FromTicks(BaseElapsedTicks * tick), TimeSpan.FromTicks(BaseElapsedTicks), false);
+                patched.Invoke(current, "TickCharacters", time);
+                patched.Invoke(other, "TickCharacters", time);
+                Assert.Equal(2, GetPropertyInt(idle, "speed"));
+                foreach (object npc in fullRate)
+                {
+                    Assert.Equal(2, GetPropertyInt(npc, "speed"));
+                }
+            }
+
+            foreach (object npc in fullRate)
+            {
+                Assert.Equal(90, GetInt(npc, "UpdateCalls"));
+                Assert.Equal(BaseElapsedTicks, GetLong(npc, "LastElapsedTicks"));
+                Assert.Equal(2, GetInt(npc, "LastSpeedDuringUpdate"));
+                Assert.Equal(0, GetInt(npc, "SpeedSetCalls"));
+            }
+
+            Assert.Equal(30, GetInt(idle, "UpdateCalls"));
+            Assert.Equal(3 * BaseElapsedTicks, GetLong(idle, "LastElapsedTicks"));
+            Assert.Equal(6, GetInt(idle, "LastSpeedDuringUpdate"));
+            Assert.Equal(810, patched.GetStaticInt(HelperTypeName, "_full")); // 9 always-full NPCs * 90
+            Assert.Equal(30, patched.GetStaticInt(HelperTypeName, "_lod"));
+            Assert.Equal(0, patched.GetStaticInt(HelperTypeName, "_lodMove"));
+            Assert.Equal(60, patched.GetStaticInt(HelperTypeName, "_skip"));
+        }
+    }
+
+    [Fact]
+    public void Patched_KillSwitch_CustomPeriod_AndTimeReference()
     {
         using var workspace = new TestWorkspace();
         using var env = new EnvScope("STARDEWMAPI_NPC_LOD", "0");
+        using var envMoving = new EnvScope("STARDEWMAPI_NPC_LOD_MOVING", null);
         using var envDiag = new EnvScope("STARDEWMAPI_NPC_LOD_DIAG", null);
         using (PatchedAssembly off = ApplyAndLoad(workspace, workspaceName: "off"))
         {
@@ -279,16 +410,25 @@ public sealed class NpcUpdateLodPassTests
             object other = off.CreateInstance("StardewValley.GameLocation");
             SetCurrentLocation(off, current);
             object idle = AddNpc(off, other, "StardewValley.NPC");
+            object walking = AddNpc(off, other, "StardewValley.NPC");
+            SetField(walking, "controller", off.CreateInstance("StardewValley.PathFindController"));
+            object monster = AddNpc(off, other, "StardewValley.Monsters.Monster");
             for (int tick = 1; tick <= 30; tick++)
             {
                 off.SetStaticField("StardewValley.Game1", "ticks", tick);
                 var time = off.CreateInstance("Microsoft.Xna.Framework.GameTime", TimeSpan.FromTicks(BaseElapsedTicks * tick), TimeSpan.FromTicks(BaseElapsedTicks), false);
                 off.Invoke(other, "TickCharacters", time);
                 Assert.Same(time, GetField(idle, "LastTime"));
+                Assert.Same(time, GetField(walking, "LastTime"));
+                Assert.Same(time, GetField(monster, "LastTime"));
             }
 
-            Assert.Equal(30, GetInt(idle, "UpdateCalls"));
-            Assert.Equal(BaseElapsedTicks, GetLong(idle, "LastElapsedTicks"));
+            foreach (object npc in new[] { idle, walking, monster })
+            {
+                Assert.Equal(30, GetInt(npc, "UpdateCalls"));
+                Assert.Equal(BaseElapsedTicks, GetLong(npc, "LastElapsedTicks"));
+                Assert.Equal(0, GetInt(npc, "SpeedSetCalls"));
+            }
         }
 
         env.Value = "2";
@@ -299,6 +439,8 @@ public sealed class NpcUpdateLodPassTests
             object other = period2.CreateInstance("StardewValley.GameLocation");
             SetCurrentLocation(period2, current);
             object idle = AddNpc(period2, other, "StardewValley.NPC");
+            object walking = AddNpc(period2, other, "StardewValley.NPC");
+            SetField(walking, "controller", period2.CreateInstance("StardewValley.PathFindController"));
             for (int tick = 1; tick <= 40; tick++)
             {
                 period2.SetStaticField("StardewValley.Game1", "ticks", tick);
@@ -308,6 +450,11 @@ public sealed class NpcUpdateLodPassTests
 
             Assert.Equal(20, GetInt(idle, "UpdateCalls"));
             Assert.Equal(2 * BaseElapsedTicks, GetLong(idle, "LastElapsedTicks"));
+            Assert.Equal(4, GetInt(idle, "LastSpeedDuringUpdate")); // speed 2 * period 2
+            Assert.Equal(20, GetInt(walking, "UpdateCalls"));
+            Assert.Equal(2 * BaseElapsedTicks, GetLong(walking, "LastElapsedTicks"));
+            Assert.Equal(4, GetInt(walking, "LastSpeedDuringUpdate"));
+            Assert.Equal(2, GetPropertyInt(walking, "speed"));
         }
 
         env.Value = "off";
@@ -327,11 +474,52 @@ public sealed class NpcUpdateLodPassTests
 
             Assert.Equal(12, GetInt(idle, "UpdateCalls"));
             Assert.Equal(BaseElapsedTicks, GetLong(idle, "LastElapsedTicks"));
+            Assert.Equal(0, GetInt(idle, "SpeedSetCalls"));
         }
     }
 
     [Fact]
-    public void RealGameDll_WhenPresent_AppliesPassAndFullDefaultSetVerified()
+    public void Patched_SpeedScaling_ClampsAt12_AndRestoresOldValue()
+    {
+        using var env = new EnvScope("STARDEWMAPI_NPC_LOD", null);
+        using var envMoving = new EnvScope("STARDEWMAPI_NPC_LOD_MOVING", null);
+        using var envDiag = new EnvScope("STARDEWMAPI_NPC_LOD_DIAG", null);
+        using var workspace = new TestWorkspace();
+        using PatchedAssembly patched = ApplyAndLoad(workspace);
+        patched.InvokeStatic("StardewValley.Game1", "Reset");
+        object current = patched.CreateInstance("StardewValley.GameLocation");
+        object other = patched.CreateInstance("StardewValley.GameLocation");
+        SetCurrentLocation(patched, current);
+
+        object slowWalker = AddNpc(patched, other, "StardewValley.NPC");
+        SetField(slowWalker, "controller", patched.CreateInstance("StardewValley.PathFindController"));
+        SetProperty(slowWalker, "speed", 5); // 5 * 3 = 15 -> clamped 12
+        object fastMonster = AddNpc(patched, other, "StardewValley.Monsters.Monster");
+        SetProperty(fastMonster, "speed", 4); // 4 * 3 = 12 (exact boundary)
+        object zeroSpeedNpc = AddNpc(patched, other, "StardewValley.NPC");
+        SetField(zeroSpeedNpc, "controller", patched.CreateInstance("StardewValley.PathFindController"));
+        SetProperty(zeroSpeedNpc, "speed", 0); // 0 * 3 = 0
+
+        for (int tick = 1; tick <= 30; tick++)
+        {
+            patched.SetStaticField("StardewValley.Game1", "ticks", tick);
+            var time = patched.CreateInstance("Microsoft.Xna.Framework.GameTime", TimeSpan.FromTicks(BaseElapsedTicks * tick), TimeSpan.FromTicks(BaseElapsedTicks), false);
+            patched.Invoke(other, "TickCharacters", time);
+            Assert.Equal(5, GetPropertyInt(slowWalker, "speed"));
+            Assert.Equal(4, GetPropertyInt(fastMonster, "speed"));
+            Assert.Equal(0, GetPropertyInt(zeroSpeedNpc, "speed"));
+        }
+
+        Assert.Equal(10, GetInt(slowWalker, "UpdateCalls"));
+        Assert.Equal(12, GetInt(slowWalker, "LastSpeedDuringUpdate"));
+        Assert.Equal(10, GetInt(fastMonster, "UpdateCalls"));
+        Assert.Equal(12, GetInt(fastMonster, "LastSpeedDuringUpdate"));
+        Assert.Equal(10, GetInt(zeroSpeedNpc, "UpdateCalls"));
+        Assert.Equal(0, GetInt(zeroSpeedNpc, "LastSpeedDuringUpdate"));
+    }
+
+    [Fact]
+    public void RealGameDll_WhenPresent_AppliesPassWithSpeedScalingAndVerifies()
     {
         const string steam = @"C:\Program Files (x86)\Steam\steamapps\common\Stardew Valley\Stardew Valley.dll";
         if (!File.Exists(steam))
@@ -348,6 +536,46 @@ public sealed class NpcUpdateLodPassTests
         Assert.Equal(GamePatchStatus.Applied, pass.Status);
         Assert.True(report.Output!.Verified);
         Assert.Contains(pass.Changes, c => c.Method.StartsWith("StardewValley.GameLocation::updateCharacters", StringComparison.Ordinal));
+
+        using ModuleDefinition output = ModuleDefinition.ReadModule(report.Output.AssemblyPath);
+        TypeDefinition helper = output.GetType(HelperTypeName) ?? throw new InvalidOperationException("helper type missing");
+        MethodDefinition update = helper.Methods.Single(m => m.Name == "Update");
+        Assert.Contains(update.Body.Instructions, i => i.Operand is MethodReference { Name: "get_speed", DeclaringType.FullName: "StardewValley.Character" });
+        Assert.Equal(2, update.Body.Instructions.Count(i => i.Operand is MethodReference { Name: "set_speed", DeclaringType.FullName: "StardewValley.Character" }));
+        AssertValueTypeInstanceCallsUseAddress(helper);
+    }
+
+    /// <summary>
+    /// Every call to an instance method declared on a value type (System.Int32, System.TimeSpan) in the
+    /// generated helper must load its 'this' as a managed pointer (ldloca), not the value (ldloc/ldsfld/ldc):
+    /// desktop JIT tolerates the value form, mono-aot-cross rejects it with "Invalid IL code ... call".
+    /// </summary>
+    private static void AssertValueTypeInstanceCallsUseAddress(TypeDefinition helper)
+    {
+        foreach (MethodDefinition method in helper.Methods.Where(m => m.HasBody))
+        {
+            IList<Instruction> instructions = method.Body.Instructions;
+            for (int i = 0; i < instructions.Count; i++)
+            {
+                Instruction instruction = instructions[i];
+                if (instruction.OpCode.Code != Code.Call || instruction.Operand is not MethodReference callee)
+                {
+                    continue;
+                }
+
+                bool valueTypeInstance = callee.DeclaringType.FullName is "System.Int32" or "System.TimeSpan" && callee.HasThis;
+                if (!valueTypeInstance)
+                {
+                    continue;
+                }
+
+                Assert.True(i > 0, $"{method.Name}: value-type call {callee.FullName} at index 0 has no 'this' load");
+                Code previous = instructions[i - 1].OpCode.Code;
+                Assert.True(
+                    previous is Code.Ldloca or Code.Ldloca_S,
+                    $"{method.Name}: call to value-type instance method {callee.FullName} at index {i} must take its 'this' from ldloca, found {previous}");
+            }
+        }
     }
 
     private static string CopyNpcLodFixture(TestWorkspace workspace)
@@ -433,6 +661,8 @@ public sealed class NpcUpdateLodPassTests
             ?? throw new InvalidOperationException($"Property {instance.GetType().FullName}.{name} not found");
         property.SetValue(instance, value);
     }
+
+    private static int GetPropertyInt(object instance, string name) => (int)GetProperty(instance, name);
 
     private static int GetInt(object instance, string name) => (int)GetField(instance, name);
 

@@ -1,5 +1,11 @@
 # fps2: NPC update LOD + bounded fixed-step catch-up (gameplay Update / render FPS)
 
+> **Superseded for the NPC LOD policy by `docs/research/fps4-lod.md` (pass v2):** bp42 showed v1's
+> idle-only throttling left walking NPCs/monsters at 60 Hz (`loc.upd2` still 8.1 ms). v2 throttles all
+> non-current-location NPCs/monsters with scaled elapsed time + temporarily scaled `Character.speed`, adds
+> `STARDEWMAPI_NPC_LOD_MOVING=0` (old v1 policy) and SD-card `/switch/StardewMAPI-nx/managed.env` overrides.
+> The bounded fixed-step catch-up section (§3) is unchanged.
+
 Hardware context (bp41, `launcher-20261226-215329.log`, SVE Grandpa's Farm new save): per `Game1.Update`
 `update` ≈ 7.8–9.5 ms of which `loc.upd2` (`GameLocation.updateEvenIfFarmerIsntHere`) = 6.2–6.4 ms;
 `runner.upd - update` (SMAPI Harmony wrapper around `Game1.Update`) = 5.6–6.1 ms. Frame avg 52–82 ms

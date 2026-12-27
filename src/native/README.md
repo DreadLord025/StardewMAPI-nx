@@ -42,7 +42,11 @@ src/native/
    `XDG_CONFIG_HOME=/switch/StardewMAPI-nx/home/.config`,
    `XDG_CACHE_HOME=/switch/StardewMAPI-nx/home/.cache`,
    `TMPDIR=/switch/StardewMAPI-nx/home/.cache` (the old `.../tmp` folder is
-   unused; a legacy one is removed by the staging cleanup).
+   unused; a legacy one is removed by the staging cleanup). Then applies the
+   `*.flag` diagnostic toggles and finally `/switch/StardewMAPI-nx/managed.env`
+   (SD-card `KEY=VALUE` overrides for `STARDEWMAPI_*` / `MGRUNTIME_*` knobs,
+   see "SD-card `managed.env`" below); `aot_config.ini` `[mono] env` is applied
+   later by mono and still wins.
 3. `romfsInit()`, `chdir("romfs:/")` (Mono rejects `:` in paths),
    `application_initialize("romfs:/aot_config.ini")`: INI config, libnx/mono
    heap split logging, stdio redirection (file/svc/UDP), ICU data from
@@ -90,6 +94,29 @@ Every runtime file lives under one SD folder, `sdmc:/switch/StardewMAPI-nx/`
 | `sdmc:/switch/StardewMAPI-nx/home/.config/StardewValley/Saves` | imported/game saves (`XDG_CONFIG_HOME`, `SwitchHostPaths.SavesPath`) |
 | `sdmc:/switch/StardewMAPI-nx/home/.local/share/StardewValley` | `ErrorLogs` and SMAPI data (`XDG_DATA_HOME`, `SwitchHostPaths.DataPath`) |
 | `sdmc:/switch/StardewMAPI-nx/home/.cache` | `XDG_CACHE_HOME` and `TMPDIR` |
+| `sdmc:/switch/StardewMAPI-nx/managed.env` | optional launcher env overrides (`KEY=VALUE` per line, `#` comments) applied after built-in defaults and flag files; read-only, never created by the launcher |
+
+### SD-card `managed.env` runtime overrides
+
+For A/B toggling runtime knobs without editing `aot_config.ini` or rebuilding, create
+`/switch/StardewMAPI-nx/managed.env` (the launcher also tries `sdmc:/switch/StardewMAPI-nx/managed.env`):
+
+```
+# one KEY=VALUE per line; blank lines and '#' comments are ignored
+STARDEWMAPI_NPC_LOD_DIAG=1
+STARDEWMAPI_NPC_LOD_MOVING=0
+STARDEWMAPI_MG_CATCHUP_BUDGET_MS=8
+MGRUNTIME_PROFILE=1
+```
+
+`launcher_set_managed_env()` applies it with `setenv(KEY, VALUE, 1)` after the built-in defaults
+(`HOME`, XDG dirs, `TMPDIR`, `MESA_SHADER_CACHE_DISABLE`) and after the `*.flag` toggles, and logs
+`stardewmapi-nx: managed.env: applied N override(s)` (plus `, ignored M invalid line(s)` if any). Keys must
+match `[A-Za-z_][A-Za-z0-9_]*`; values are taken verbatim (trimmed of surrounding whitespace); a leading
+UTF-8 BOM and CRLF line endings are accepted; malformed/overlong (>1023 byte) lines are skipped. A missing
+file is silently ignored. Precedence: built-in defaults < `*.flag` files < `managed.env` <
+`aot_config.ini [mono] env` (applied later by mono). Parser: `src/native/managed_env.{c,h}`; host check:
+`bash tests/native/managed_env_check.sh`.
 
 Nothing is read from or written under `sdmc:/stardew/` any more. There is no
 legacy-data migration: the official console save data is imported read-only
