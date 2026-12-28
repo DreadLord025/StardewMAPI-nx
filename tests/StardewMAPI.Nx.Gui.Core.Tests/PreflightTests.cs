@@ -153,6 +153,22 @@ public sealed class PreflightTests
     }
 
     [Fact]
+    public void Mods_SingleModFolderAtRoot_IsOk()
+    {
+        using var temp = new TemporaryDirectory();
+        var repo = FakeRepo.Create(temp, FakeRepo.NspHelp);
+        var singleMod = temp.Combine("NPCMapLocations");
+        repo.Probe.AddDirectory(singleMod);
+        repo.Probe.AddFile(Path.Combine(singleMod, "manifest.json"), "{}");
+
+        var report = PreflightChecker.Check(repo.Request() with { ModsDir = singleMod }, repo.Probe);
+
+        var mods = Find(report, "mods");
+        Assert.Equal(CheckStatus.Ok, mods.Status);
+        Assert.Contains("Single mod folder", mods.Detail);
+    }
+
+    [Fact]
     public void Mods_EmptyDirectoryWarns_MissingDirectoryFails()
     {
         using var temp = new TemporaryDirectory();

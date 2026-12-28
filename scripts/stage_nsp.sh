@@ -389,16 +389,22 @@ missing_toolchain() {
 }
 
 # copy_mod_data_dir <src> <dest>: copy mod folders/files without compiled
-# assemblies or debug symbols (same rule as scripts/stage_package.sh).
+# assemblies or debug symbols (same rule as scripts/stage_package.sh). If src
+# itself is a single mod folder (manifest.json at its root), nest it under its
+# folder name so the destination layout is Mods/<folder>/... like SMAPI expects.
 copy_mod_data_dir() {
     local src="${1:?copy_mod_data_dir: source required}"
     local dest="${2:?copy_mod_data_dir: destination required}"
+    local target="$dest"
+    if [[ -f "$src/manifest.json" ]]; then
+        target="$dest/$(basename "$src")"
+    fi
     local rel
-    mkdir -p "$dest"
+    mkdir -p "$target"
     while IFS= read -r -d '' rel; do
         rel="${rel#./}"
-        mkdir -p "$dest/$(dirname "$rel")"
-        cp -p "$src/$rel" "$dest/$rel"
+        mkdir -p "$target/$(dirname "$rel")"
+        cp -p "$src/$rel" "$target/$rel"
     done < <(cd "$src" && find . -type f ! -iname '*.dll' ! -iname '*.pdb' -print0)
 }
 

@@ -2004,7 +2004,10 @@ internal static class BuildOrchestrator
         {
             try
             {
-                if (Directory.Exists(root) && Directory.EnumerateDirectories(root).Any())
+                // A single mod folder selected directly (manifest.json at the root) is a mod
+                // even when the mod has no subdirectories (for example just manifest.json + DLL).
+                if (Directory.Exists(root) &&
+                    (File.Exists(Path.Combine(root, "manifest.json")) || Directory.EnumerateDirectories(root).Any()))
                 {
                     return true;
                 }

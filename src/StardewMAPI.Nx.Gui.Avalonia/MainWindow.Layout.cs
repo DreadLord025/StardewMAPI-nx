@@ -353,7 +353,7 @@ public sealed partial class MainWindow
             PathRow(_gameDirBox, MakeBrowseButton(() => _ = PickFolderAsync(_gameDirBox), "Browse for the Stardew Valley game folder")),
             "PC install folder with Stardew Valley.exe, Stardew Valley.dll and Content/."));
 
-        _modsDirBox = MakeTextBox("Folder whose subfolders are SMAPI mods (each with a manifest.json). Leave empty for a build without mods. Selecting a folder scans the mods and logs a summary.", () => OnModsDirChanged());
+        _modsDirBox = MakeTextBox("Folder whose subfolders are SMAPI mods (each with a manifest.json), or a single mod folder itself. Leave empty for a build without mods. Selecting a folder scans the mods and logs a summary.", () => OnModsDirChanged());
         sheet.Children.Add(Field("Mods folder (optional)",
             PathRow(_modsDirBox, MakeBrowseButton(() => _ = PickFolderAsync(_modsDirBox), "Browse for the mods folder")),
             "Subfolders are SMAPI mods (each with manifest.json). Choosing a folder scans it and writes the result to the build log. Leave empty to skip mod baking."));

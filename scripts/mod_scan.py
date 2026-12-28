@@ -59,10 +59,20 @@ def _split_relevant(directory):
 
 
 def discover_mod_manifests(mods_dir):
-    """Return [(mod_dir, manifest_path)] using SMAPI's search-folder rule."""
+    """Return [(mod_dir, manifest_path)] using SMAPI's search-folder rule.
+
+    A root that itself contains manifest.json is a single mod folder (same as C#
+    ModDiscovery): return it as the one mod instead of treating its assets/i18n
+    subfolders as search folders.
+    """
     found = []
     if not os.path.isdir(mods_dir):
         return found
+
+    root_files, _ = _split_relevant(mods_dir)
+    root_manifest = next((path for name, path in root_files if name.lower() == "manifest.json"), None)
+    if root_manifest is not None:
+        return [(mods_dir, root_manifest)]
 
     def scan(directory, is_root):
         if not is_root and os.path.basename(os.path.normpath(directory)).startswith("."):

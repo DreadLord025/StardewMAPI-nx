@@ -103,6 +103,26 @@ public sealed class ModScanTests
     }
 
     [Fact]
+    public void Scan_SingleModFolderWithRootManifest_ReportsOneMod()
+    {
+        using var temp = new TemporaryDirectory();
+        var single = temp.Combine("NPCMapLocations");
+        Directory.CreateDirectory(single);
+        File.WriteAllText(
+            Path.Combine(single, "manifest.json"),
+            """{ "Name": "NPC Map Locations", "Author": "Bouhm", "Version": "3.5.2", "UniqueID": "Bouhm.NPCMapLocations", "EntryDll": "NPCMapLocations.dll" }""",
+            Encoding.UTF8);
+        File.WriteAllText(Path.Combine(single, "NPCMapLocations.dll"), "dll", Encoding.UTF8);
+
+        var result = ModScanner.Scan(single, new SystemProbe());
+
+        Assert.Null(result.Error);
+        var mod = Assert.Single(result.Mods);
+        Assert.Equal("NPC Map Locations", mod.Name);
+        Assert.Equal(ModVerdict.Pass, mod.Verdict);
+    }
+
+    [Fact]
     public void Scan_EmptyFolder_ReportsNoMods()
     {
         using var temp = new TemporaryDirectory();

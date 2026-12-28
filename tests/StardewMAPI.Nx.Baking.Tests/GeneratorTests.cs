@@ -92,6 +92,31 @@ public sealed class GeneratorTests
     }
 
     [Fact]
+    public void Generate_SingleModFolderAsRoot_AssignsHostDirectoryUnderItsFolderName()
+    {
+        using var temp = new TempDirectory("single-root");
+        string modDirectory = temp.CreateDirectory("NPCMapLocations");
+        temp.CreateFile(
+            "NPCMapLocations/manifest.json",
+            BakingTestData.SourceManifest("Bouhm.NPCMapLocations", version: "3.5.2", entryDll: "FixtureModAlpha.dll"));
+        File.Copy(
+            BakingTestData.FixtureAssemblyPath("FixtureModAlpha.dll"),
+            Path.Combine(modDirectory, "FixtureModAlpha.dll"));
+
+        BakedCatalogGenerationResult result = BakedModCatalogGenerator.Generate(new BakingOptions
+        {
+            ModRoots = [modDirectory],
+            OutputDirectory = temp.PathOf("out"),
+            SmapiAssemblyPath = BakingTestData.StubSmapiPath,
+        });
+
+        Assert.True(result.Success, string.Join("\n", result.Diagnostics));
+        BakedCatalogModRecord mod = Assert.Single(result.Manifest!.Mods);
+        Assert.Equal("Bouhm.NPCMapLocations", mod.UniqueID);
+        Assert.Equal("/switch/StardewMAPI-nx/Mods/NPCMapLocations", mod.HostDirectory);
+    }
+
+    [Fact]
     public void Generate_WithExplicitMods_PreservesOrderAndExplicitEntryType()
     {
         using var temp = new TempDirectory("explicit");

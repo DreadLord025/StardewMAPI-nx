@@ -101,17 +101,36 @@ USER_MODS_DIRS=()
 USER_MODS_DATA_DIRS=()
 
 # copy_mod_data_dir <src> <dest>: copy mod folders/files without compiled
-# assemblies or debug symbols (they live in the AOT RomFS).
+# assemblies or debug symbols (they live in the AOT RomFS). A single mod folder
+# passed directly (manifest.json at src root) is nested under its basename so
+# the result is Mods/<folder>/... matching BakedModCatalog DirectoryPath values.
 copy_mod_data_dir() {
     local src="${1:?copy_mod_data_dir: source required}"
     local dest="${2:?copy_mod_data_dir: destination required}"
+    local target="$dest"
+    if [[ -f "$src/manifest.json" ]]; then
+        target="$dest/$(basename "$src")"
+    fi
     local rel
-    mkdir -p "$dest"
+    mkdir -p "$target"
     while IFS= read -r -d '' rel; do
         rel="${rel#./}"
-        mkdir -p "$dest/$(dirname "$rel")"
-        cp -p "$src/$rel" "$dest/$rel"
+        mkdir -p "$target/$(dirname "$rel")"
+        cp -p "$src/$rel" "$target/$rel"
     done < <(cd "$src" && find . -type f ! -iname '*.dll' ! -iname '*.pdb' -print0)
+}
+
+# copy_mod_full_dir <src> <dest>: copy all files (including DLLs); nests a single
+# mod folder under its basename, otherwise merges the tree into dest.
+copy_mod_full_dir() {
+    local src="${1:?copy_mod_full_dir: source required}"
+    local dest="${2:?copy_mod_full_dir: destination required}"
+    local target="$dest"
+    if [[ -f "$src/manifest.json" ]]; then
+        target="$dest/$(basename "$src")"
+    fi
+    mkdir -p "$target"
+    cp -a "$src/." "$target/"
 }
 
 while [[ $# -gt 0 ]]; do
@@ -367,8 +386,7 @@ if (( BAKED )); then
 else
     if [[ -d "$PREPARE_DIR/mods" && "$(dir_file_count "$PREPARE_DIR/mods")" != "0" ]]; then
         log "Copying staged mods into switch/StardewMAPI-nx/Mods..."
-        mkdir -p "$SD_ROOT/switch/StardewMAPI-nx/Mods"
-        cp -a "$PREPARE_DIR/mods/." "$SD_ROOT/switch/StardewMAPI-nx/Mods/"
+        copy_mod_full_dir "$PREPARE_DIR/mods" "$SD_ROOT/switch/StardewMAPI-nx/Mods"
     fi
     for _dir in "${resolved_user_mods_data[@]}"; do
         log "Staging mod data (no *.dll/*.pdb) from $_dir into switch/StardewMAPI-nx/Mods..."
@@ -377,8 +395,7 @@ else
 fi
 for _dir in "${resolved_user_mods[@]}"; do
     log "Merging user mods from $_dir into switch/StardewMAPI-nx/Mods..."
-    mkdir -p "$SD_ROOT/switch/StardewMAPI-nx/Mods"
-    cp -a "$_dir/." "$SD_ROOT/switch/StardewMAPI-nx/Mods/"
+    copy_mod_full_dir "$_dir" "$SD_ROOT/switch/StardewMAPI-nx/Mods"
 done
 
 # 4b. SMAPI internal files (config.json, metadata.json, blacklist.json, i18n/*.json).

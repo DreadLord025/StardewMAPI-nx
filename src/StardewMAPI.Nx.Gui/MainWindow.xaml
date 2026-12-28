@@ -82,7 +82,7 @@
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <TextBox x:Name="ModsDirBox" Grid.Column="0" TextChanged="ModsDir_TextChanged" AutomationProperties.AutomationId="ModsDirBox" AutomationProperties.Name="Mods folder"
-                                         ToolTip="Folder whose subfolders are SMAPI mods (each with a manifest.json). Leave empty for a build without mods. Selecting a folder scans the mods and logs a summary."/>
+                                         ToolTip="Folder whose subfolders are SMAPI mods (each with a manifest.json), or a single mod folder itself. Leave empty for a build without mods. Selecting a folder scans the mods and logs a summary."/>
                                 <Button Grid.Column="1" Style="{StaticResource BrowseButton}" Tag="ModsDirBox" Click="BrowseFolder_Click" ToolTip="Browse for the mods folder" AutomationProperties.AutomationId="BrowseModsDirButton"/>
                             </Grid>
                             <TextBlock Style="{StaticResource Hint}" Text="Subfolders are SMAPI mods (each with manifest.json). Choosing a folder scans it and writes the result to the build log. Leave empty to skip mod baking."/>

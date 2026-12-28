@@ -37,14 +37,23 @@ public sealed class BuildOrchestrationTests
         public void Dispose() => Temp.Dispose();
     }
 
-    private static Harness CreateHarness(bool withMods)
+    private static Harness CreateHarness(bool withMods, bool singleModRoot = false)
     {
         var temp = new TemporaryDirectory();
         var game = TestFixtures.CreateGameInstall(temp, version: "1.6.15");
         var modsRoot = temp.CreateDirectory("Mods");
         if (withMods)
         {
-            TestFixtures.CreateCleanMod(modsRoot, "CleanMod", "Test.Clean", name: "Clean Mod");
+            if (singleModRoot)
+            {
+                // A single mod folder selected directly: manifest.json at the root and no
+                // subdirectories, so HasMods must recognise the root itself as a mod.
+                temp.CreateFile("Mods/manifest.json", "{}");
+            }
+            else
+            {
+                TestFixtures.CreateCleanMod(modsRoot, "CleanMod", "Test.Clean", name: "Clean Mod");
+            }
         }
 
         var workdir = Path.GetFullPath(temp.PathOf("work"));
@@ -81,6 +90,22 @@ public sealed class BuildOrchestrationTests
             BakingDll = baking,
             Scripts = scripts,
         };
+    }
+
+    [Fact]
+    public async Task Build_WithSingleModFolderAtRoot_TreatsItAsModsAndRunsBake()
+    {
+        using var h = CreateHarness(withMods: true, singleModRoot: true);
+
+        var result = await CliRunner.RunAsync(BuildArgs(h));
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(["prepare", "patch", "bake", "aot", "link", "package"], h.Scripts.RunOrder.ToArray());
+        Assert.Equal(h.ModsRoot, ArgAfter(h.Scripts.Find("prepare")!.Arguments, "--mods-dir"));
+        var manifestPath = Path.Combine(h.OutputDir, "build-manifest.json");
+        using var document = JsonDocument.Parse(File.ReadAllText(manifestPath));
+        Assert.True(document.RootElement.GetProperty("ModsPresent").GetBoolean());
+        Assert.True(document.RootElement.GetProperty("Bake").GetBoolean());
     }
 
     [Fact]

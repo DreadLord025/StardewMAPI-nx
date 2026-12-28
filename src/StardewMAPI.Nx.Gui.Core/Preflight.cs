@@ -656,12 +656,18 @@ public static class PreflightChecker
                 "Browse to your mods folder (each mod in its own subfolder with a manifest.json) or clear the field for a vanilla build.");
         }
 
+        if (probe.FileExists(Path.Combine(modsDir, "manifest.json")))
+        {
+            return new PreflightCheck("mods", title, CheckStatus.Ok,
+                $"Single mod folder selected ('{modsDir}' contains manifest.json); it will be staged under its own folder name.");
+        }
+
         var modCount = probe.GetDirectories(modsDir).Count(dir => probe.FileExists(Path.Combine(dir, "manifest.json")));
         if (modCount == 0)
         {
             return new PreflightCheck("mods", title, CheckStatus.Warn,
                 $"No <mod>/manifest.json found directly under '{modsDir}' (empty folder or mods nested deeper).",
-                "Point the mods folder at the folder whose direct subfolders are the mods.");
+                "Point the mods folder at the folder whose direct subfolders are the mods, or at a single mod folder itself (with manifest.json).");
         }
 
         return new PreflightCheck("mods", title, CheckStatus.Ok, $"{modCount} mod folder(s) with manifest.json under '{modsDir}'.");
