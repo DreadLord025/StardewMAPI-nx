@@ -84,7 +84,7 @@ the credits/upstream links.
   - **not yet run:** full Stardew/SMAPI/ModContent ILLink → AOT → link → NRO build and NeXium boot on net10, real Switch
     hardware, interpreter/Mono JIT, ILLink Release on game roots, LLVM sidecar link/boot, custom-ALC
     (`mono-aot-alc-resolve` is reverted on `libnx-net10`). Consumer path changes are listed in the research doc §6
-    (`stage_aot.sh`, `src/native/Makefile`, `Containerfile.toolchain`, `native/hello`).
+    (`stage_aot.sh`, `src/native/Makefile`, `Containerfile.toolchain`, `native/mgruntime/smoke`).
 
 ### `DreadLord025/mono-nx` — fork of `exelix11/mono-nx`
 

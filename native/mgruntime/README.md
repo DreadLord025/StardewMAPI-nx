@@ -279,7 +279,7 @@ and their licenses (for `THIRD_PARTY_NOTICES.md`, updated by the coordinator):
 | VulkanMemoryAllocator (VMA) | `0e89587db3ebee4d463f191bd296374c5fafc8ea` | MIT |
 | stb (`stb_image.h`, `stb_image_write.h`) | `f58f558c120e9b32c217290b80bad1a0729fbb2c` | MIT / public domain |
 | StbImageSharp, StbImageWriteSharp (managed, csproj only) | `0ec6394b…`, `c14f96af…` | MIT |
-| exelix11/mono-nx `native/shared` (copied into `smoke/shared/`, MIT — see `smoke/shared/LICENSE`, `native/hello/shared/README.md`) | `285b277de16711344126cd90c2a21cfbd0d5d714` | MIT |
+| exelix11/mono-nx `native/shared` (copied into `smoke/shared/`, MIT - see `smoke/shared/LICENSE`, `smoke/shared/README.md`) | `285b277de16711344126cd90c2a21cfbd0d5d714` | MIT |
 | inih (`smoke/shared/third_party/ini`, BSD-3-Clause) | via mono-nx | BSD-3-Clause |
 | `smoke/nx_audio_wrap.c` (minimal original implementation of the SDL audio workaround; same technique as johnuzoka/terrabuilder-nx `native/shared/nx_audio.c`, no license file there — nothing copied) | — | original |
 

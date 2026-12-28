@@ -183,7 +183,7 @@ internal static class HelpText
         key NAMES only; values are never logged), NSP Content dir (ContentHashes.json and
         file count, 3,561 expected), NSP content-root (patch.json contentRoot.mode == romfs)
         and NSP output dir writability,
-        native/hello/out/hello.nro and native/vk-smoke/out/vk-smoke.nro, tools/mtp-tool,
+        tools/mtp-tool,
         and Docker image presence for stardewmapi-nx-toolchain:20260219-rel3-sdk-net10 and
         devkitpro/devkita64:latest (only when docker is on PATH, 5 s timeout each).
 

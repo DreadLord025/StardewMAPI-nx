@@ -55,26 +55,6 @@ public sealed class DoctorTests
     }
 
     [Fact]
-    public void CheckNativeTestNros_Present_ReturnsOk_Absent_ReturnsSkipped()
-    {
-        using var temp = new TemporaryDirectory();
-        temp.CreateFile("native/hello/out/hello.nro", "fake");
-        temp.CreateFile("native/vk-smoke/out/vk-smoke.nro", "fake");
-
-        var ok = DoctorCommand.CheckNativeTestNros(temp.Path);
-
-        Assert.Equal("native-test-nros", ok.Id);
-        Assert.Equal("ok", ok.Status);
-        Assert.Contains("hello.nro", ok.Details);
-        Assert.Contains("vk-smoke.nro", ok.Details);
-
-        using var empty = new TemporaryDirectory();
-        var skipped = DoctorCommand.CheckNativeTestNros(empty.Path);
-
-        Assert.Equal("skipped", skipped.Status);
-    }
-
-    [Fact]
     public void CheckMtpTool_BuiltExe_ReturnsOk_Absent_ReturnsSkipped()
     {
         using var temp = new TemporaryDirectory();
@@ -132,7 +112,7 @@ public sealed class DoctorTests
         using var document = result.ParseJson();
         var root = document.RootElement;
         var checks = root.GetProperty("Checks").EnumerateArray().ToArray();
-        var newCheckIds = new[] { "nexium", "stage-scripts", "native-test-nros", "mtp-tool", "docker-images" };
+        var newCheckIds = new[] { "nexium", "stage-scripts", "mtp-tool", "docker-images" };
         foreach (var id in newCheckIds)
         {
             var check = checks.Single(candidate => candidate.GetProperty("Id").GetString() == id);
@@ -156,7 +136,6 @@ public sealed class DoctorTests
 
         Assert.Contains("NeXium emulator", result.StdOut);
         Assert.Contains("Canonical stage scripts", result.StdOut);
-        Assert.Contains("Native test NROs", result.StdOut);
         Assert.Contains("mtp-tool", result.StdOut);
         Assert.Contains("Docker toolchain images", result.StdOut);
         Assert.Contains("Summary", result.StdOut);

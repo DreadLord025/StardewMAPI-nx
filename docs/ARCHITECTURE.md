@@ -1,10 +1,12 @@
 # StardewMAPI-nx — Architecture
 
-**Status:** early preview — SMAPI-only NSP hardware-validated (LLVM AOT + dedup, JSON saves, FPS counter); load/CPU optimisation in progress
-**Last updated:** 2026-12-22 (`main` @ `473d980`)
+**Status:** stable - v1.1.0 (SMAPI-only NSP hardware-validated: LLVM AOT + dedup, JSON saves, system OSK, NX-FPS system FPS counter, optimised framerate/loading)
+**Last updated:** 2026-12-28 (`main` @ `a73fded`, release v1.1.0)
 **Related documents:** [README](../README.md) · [Initial plan](plans/2026-12-19-initial-plan.md) · [System design](superpowers/specs/2026-12-19-stardewmapi-nx-design.md) · [Third-party notices](../THIRD_PARTY_NOTICES.md) · [Research notes](research/)
 
 > **Read this first.** *Historical (2026-12-21) summary:* the host tooling, pipeline, CLI, WPF GUI, analyzer gates, display Design C v2, BCL save fix/perf, zlib writer, timing pass, rumble, managed PNG decoder, Harmony M0 and `/switch/StardewMAPI-nx/` SD layout landed by `eb12b2f`. See the update below for the current state.
+
+> **Update 2026-12-28 (v1.1.0, stable):** performance pass landed and verified on hardware (28-mod pack, stock CPU clocks): NPC update LOD v2 (walkers/monsters in non-current locations update at 20 Hz with scaled speed), dirty-tracked SMAPI watchers, incremental inventory/chest snapshots and leaner event raising, lazy tilesheet existence probes + generic content-cache eviction, fast SpriteBatch sort/flush + xTile draw caches; farm gameplay ~58-60 FPS (was ~38), farm load ~24 s (was ~45 s), lower memory use. System FPS counter fixed: SaltyNX Core maps the NX-FPS shared block into the game process and `MGG_SwitchFps` writes FPS/PFPS/Avg directly through that mapping (no SaltySD named-port session; Atmosphère grants applications a single raw session which Core uses). SMAPI now throttles identical repeated mod event errors (full trace once per 10 s + suppressed count). Switch system OSK and NX-FPS publisher are always on. GUI performance logging (`fps-profile` + `save-timing`) is opt-in (default off, `--no-perf-logging`); CLI has `--perf-logging`/`--no-perf-logging`. Obsolete bring-up probes removed (`native/hello`, `native/smoke`, `native/vk-smoke`, `native/xml-probe`); `native/` keeps `mgruntime` and `monogame-compat` (patch sources/build scripts) only.
 
 > **Update 2026-12-23:** the default toolchain is now the **.NET 10 LTS** Release mono-nx SDK (`sdk-release-net10`, image `stardewmapi-nx-toolchain:20260219-rel3-sdk-net10`, bundled LLVM 19.1); the `.NET 9` v9.0.23 SDK (`sdk-release-v9023`) is the legacy opt-in (`build_release_sdk_image.sh --release v9023`). The 2026-12-22 update below described the state when the LLVM AOT + dedup build was validated on v9.0.23.
 >
@@ -155,7 +157,7 @@ StardewMAPI-nx/
 ├── tests/                               # 14 xUnit test projects (fixtures only, no game files)
 ├── scripts/                             # stage_{prepare,patch,bake,aot,link,package,nsp}.sh, build_hacbrewpack.sh,
 │                                        # common.sh, aot-trim/, nsp/, docker/Containerfile.toolchain
-├── native/                              # mgruntime, monogame-compat, hello, smoke, vk-smoke, xml-probe
+├── native/                              # mgruntime (libmgruntime.a/SDL2/FAudio patches) + monogame-compat (MonoGame.Framework.dll patches/effects)
 ├── external/Switch-Smapi/               # git submodule - SMAPI 4.5.2 no-JIT fork + 0Harmony facade (c3eaa12)
 ├── tools/                               # stardewmapi-nx.{sh,ps1} wrappers, mtp-tool (Windows MTP helper)
 ├── docs/
@@ -187,9 +189,9 @@ StardewMAPI-nx/
 | **`StardewMAPI.Nx.Gui.Core`** | Headless GUI logic: CLI discovery/capability detection, build argument builder, 15-check preflight with fix hints, process runner with cancel/kill tree, stage-progress parser, manifest reader, settings; cross-platform path handling fixed in `d87f750` (Windows paths on Linux CI, segment-built repo paths). | Implemented (180 tests; 93 `LogClassifier` tests in `c19f680`) |
 | **`StardewMAPI.Nx.Plugins.*`** | `IGameBuildPlugin` host contract, plugin registration/probing; `SwitchSmapi` adapter over the submodule, marking Atmosphere-only pieces inactive. | Implemented |
 | **`StardewMAPI.Nx.Host`** | `SwitchPlatformHost : IPlatformHost` with POSIX-rooted `/switch/StardewMAPI-nx/...` paths, ContentRomFS probe/`STARDEWMAPI_NX_CONTENT_ROOT`, console log sink, exit capture; optional gamepad/rumble hooks left null. Compiled into tests via embedded sources; standalone build needs real no-JIT SMAPI DLL (outside `.sln`). | Implemented |
-| **`external/Switch-Smapi`** | Git submodule pinned to `DreadLord025/Switch-Smapi` `c3eaa12`: SMAPI 4.5.2 no-JIT engine slice (`IPlatformHost`, `IBakedModCatalog`/`EmbeddedEntry.Run`, `SMAPI_NO_JIT`, `HarmonyPlanRegistry`), AOT-safe `0Harmony` stub facade, compat shim and tooling. | Submodule |
+| **`external/Switch-Smapi`** | Git submodule pinned to `DreadLord025/Switch-Smapi` `52781dd`: SMAPI 4.5.2 no-JIT engine slice (`IPlatformHost`, `IBakedModCatalog`/`EmbeddedEntry.Run`, `SMAPI_NO_JIT`, `HarmonyPlanRegistry`), AOT-safe `0Harmony` stub facade, compat shim and tooling. | Submodule |
 | **`scripts/`** | Stage scripts, pinned toolchain container, hacbrewpack build, NSP templates, ILLink trim roots/substitutions/library list. | Implemented; `stage_nsp.sh` host-verified + CLI-wired; NSP with embedded Content built (final rebuild pending) |
-| **`src/native/` + `native/`** | Product launcher (`main.c`, `build_info.c`, `staging_cleanup.c`, `switch_saves.c`, `shared/`, `stubs/bcl_native_stubs.c`, linker scripts) and native bring-up components (`mgruntime`, `monogame-compat`, `hello`, `smoke`, `vk-smoke`, `xml-probe`). | Working on hardware (vanilla) |
+| **`src/native/` + `native/`** | Product launcher (`main.c`, `build_info.c`, `staging_cleanup.c`, `switch_saves.c`, `shared/`, `stubs/bcl_native_stubs.c`, linker scripts) and native build sources (`mgruntime`, `monogame-compat`) for `libmgruntime.a` and the compat `MonoGame.Framework.dll`. | Working on hardware (vanilla) |
 | **`tests/`** | 15 xUnit projects covering libraries, CLIs, GUI Core, ModContent, SaveSerialization, generated code/runtime probes and fixtures; latest per-project counts: Core 98, Analyzer 47, Packaging 31, SwitchAssets 65, Patcher 51, GamePatcher 194, Baking 78, ContentReaders 64, ModContent 312, NativeStubs 70, Xnb 89, Proxies 53, CLI 128, Gui.Core 202, SaveSerialization 5 (1,487 total) plus the native host checks in `tests/native/` (`aot_dedup_check.sh`, `harmony_llvm_fallback_check.sh`, `switch_display_policy_check.sh`, `log_path_test.c`, `launcher_buildinfo_cleanup_check.sh` / `build_info_test.c` / `staging_cleanup_test.c`). | 15 test projects in `.sln` |
 
 ---

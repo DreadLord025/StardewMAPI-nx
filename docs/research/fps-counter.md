@@ -1,5 +1,18 @@
 # HorizonOC Status Monitor FPS counter: how it works and why our NSP shows no FPS
 
+> **Update 2026-12-28 (v1.1.0, stable): the FPS counter is fixed and verified on hardware.** The final
+> publisher (`MGG_SwitchFps.cpp` in `native/mgruntime/patches/monogame-salty-fps.patch`) no longer opens a
+> `SaltySD` session at all: SaltyNX Core already maps the 0x1000 shared-memory page (NX-FPS block at offset 4)
+> into the game process and never unmaps it, so the publisher scans the process's `MemType_SharedMem` mappings
+> for magic `0x465053` and writes FPS / FPSavg / FPSticks / frameNumber / pluginActive directly. Calling
+> `svcConnectToNamedPort("SaltySD")` from the game fails with `0x10801` (Kernel/LimitReached) because
+> Atmosphère's shared Application resource-limit group grants a single raw kernel session
+> (`SessionCountMax = 1`), which SaltyNX Core's injection session consumes; the named-port design described
+> below is kept as historical context. Verified on real Switch V2 (HOS 23.6.0): the launcher log prints
+> `mg-display: SaltyNX NX-FPS block attached (API=3 Vulkan, mapped block at ... offset 0x4)` and Horizon OC /
+> Status Monitor shows the game's FPS (~58-60 in farm gameplay).
+
+
 Date: 2026-12-21
 Author: research subagent (Tier C)
 Scope: Horizon OC's status monitor (ppkantorski's `Status-Monitor-Overlay` fork, plus the

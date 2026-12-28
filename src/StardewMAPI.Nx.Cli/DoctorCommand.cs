@@ -32,12 +32,6 @@ internal static class DoctorCommand
         "stage_package.sh",
     ];
 
-    private static readonly (string RelativePath, string Label)[] NativeTestNros =
-    [
-        ("native/hello/out/hello.nro", "hello.nro"),
-        ("native/vk-smoke/out/vk-smoke.nro", "vk-smoke.nro"),
-    ];
-
     private static readonly string[] NspFiles =
     [
         "scripts/stage_nsp.sh",
@@ -106,7 +100,6 @@ internal static class DoctorCommand
             CheckNspContent(options, paths.Workdir, repositoryRoot),
             CheckNspContentRoot(paths.Workdir),
             CheckNspOutput(options, paths.Workdir, repositoryRoot),
-            CheckNativeTestNros(repositoryRoot),
             CheckMtpTool(repositoryRoot),
         };
 
@@ -1026,39 +1019,6 @@ internal static class DoctorCommand
 
             return Make("nsp-output", Title, "warn", $"{outputDir} is not writable: {ex.Message}", "Choose a writable --output directory outside the repository.");
         }
-    }
-
-    /// <summary>Informational check for the native test NROs; skipped when absent.</summary>
-    internal static DoctorCheck CheckNativeTestNros(string? repositoryRoot)
-    {
-        const string Title = "Native test NROs";
-        if (repositoryRoot is null)
-        {
-            return Make("native-test-nros", Title, "skipped", "Repository root not found; native test NROs were not checked.");
-        }
-
-        var present = new List<string>();
-        var missing = new List<string>();
-        foreach (var (relativePath, label) in NativeTestNros)
-        {
-            var fullPath = Path.Combine(repositoryRoot, relativePath.Replace('/', Path.DirectorySeparatorChar));
-            if (File.Exists(fullPath))
-            {
-                present.Add(label);
-            }
-            else
-            {
-                missing.Add(label);
-            }
-        }
-
-        if (present.Count == 0)
-        {
-            return Make("native-test-nros", Title, "skipped", $"Not built: {string.Join(", ", missing)} (informational).");
-        }
-
-        var suffix = missing.Count == 0 ? string.Empty : $"; missing: {string.Join(", ", missing)} (informational)";
-        return Make("native-test-nros", Title, "ok", $"{present.Count}/{NativeTestNros.Length} present: {string.Join(", ", present)}{suffix}");
     }
 
     /// <summary>Informational check for the built prompt-free MTP transfer tool.</summary>
