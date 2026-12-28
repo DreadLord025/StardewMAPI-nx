@@ -229,9 +229,11 @@ ifneq ($(strip $(VULKAN_LIB_DIR)),)
 CONDITIONAL_LDFLAGS += -L$(VULKAN_LIB_DIR)
 CONDITIONAL_LIBS += -lvulkan -lexpat -lzstd
 endif
-# WebP decode bridge (src/native/webp_bridge.c) for ModContentImages: libwebp
-# from devkitPro portlibs, linked statically into the launcher/NRO.
-CONDITIONAL_LIBS += -lwebp
+# Native image codec bridges for ModContentImages (src/native/webp_bridge.c,
+# png_bridge.c): libwebp and libpng16 from devkitPro portlibs, linked statically
+# into the launcher/NRO; libpng uses the portlibs zlib (PORTLIB_ZLIB) linked in
+# the same group.
+CONDITIONAL_LIBS += -lwebp -lpng16
 
 # AOT method tables: mono-aot-cross encodes method addresses as CALL26
 # displacements. libnx switch.ld puts the AOT objects' .data.rel.ro (the
@@ -291,7 +293,7 @@ else
 BCL_NATIVE_STUBS_SOURCES := $(BCL_NATIVE_STUBS_SOURCE)
 endif
 
-LAUNCHER_SOURCES := main.c build_info.c overlay.c sd_names.c content_case.c managed_env.c staging_cleanup.c switch_saves.c switch_osk.c webp_bridge.c
+LAUNCHER_SOURCES := main.c build_info.c overlay.c sd_names.c content_case.c managed_env.c staging_cleanup.c switch_saves.c switch_osk.c webp_bridge.c png_bridge.c zlib_bridge.c
 SHARED_SOURCES := \
 	shared/core.c \
 	shared/heap.c \

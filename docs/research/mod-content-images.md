@@ -3,6 +3,8 @@
 **Date:** 2026-12-21
 **Status:** Implemented and verified against the real desktop `Stardew Valley.dll` / no-JIT `StardewModdingAPI.dll` (4.5.2) / `SkiaSharp.dll` 2.80.0.0 / `libSkiaSharp.dll`, and ILLink + `mono-aot-cross` (mono-nx SDK net9.0-libnx) in the toolchain container. Not yet run on Switch hardware / NeXium in a full NRO (no full AOT/NRO rebuild was performed in this task; integration steps in §8).
 
+**Update 2026-12-28:** the Switch runtime now decodes PNG through the native libpng bridge (`src/native/png_bridge.c`, linked into the launcher with `-lpng16` + portlibs zlib) straight into the pinned `Color[]`; the managed `PngDecoder` stays as the desktop/fallback decoder and for detailed malformed-input errors. Host parity: 267/267 fixture PNGs (all 22 color/depth families × filters × interlace, real `buildings.png`, trailing garbage) byte-identical to the managed decoder; 4/4 invalid fixtures rejected; the WebP bridge now also decodes straight into `Color[]` (`src/native/webp_bridge.c`). Self-check: `tests/native/content_bridges_test.c`.
+
 Related: [`analyzer-gates.md`](analyzer-gates.md) (`MOD_CONTENT_PNG_UNSUPPORTED`), [`real-mod-test-subject.md`](real-mod-test-subject.md), [`game-patcher-v2.md`](game-patcher-v2.md), [`content-readers.md`](content-readers.md), [`native-stubs.md`](native-stubs.md), [`smapi-nojit-implementation.md`](smapi-nojit-implementation.md) §5 item 3, [`mod-bake-stage.md`](mod-bake-stage.md), [`mods-link-budget.md`](mods-link-budget.md).
 
 ---

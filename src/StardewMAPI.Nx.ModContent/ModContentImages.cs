@@ -52,41 +52,113 @@ public static class ModContentImages
 
     /// <summary>
     /// Decodes WebP (VP8/VP8L/VP8X) via the native libwebp bridge linked into the
-    /// Switch runtime (src/native/webp_bridge.c).
+    /// Switch runtime (src/native/webp_bridge.c). Decodes directly into the final
+    /// pinned <see cref="Color"/> array and premultiplies in native code.
     /// </summary>
     public static Color[] DecodeWebp(byte[] webp, out int width, out int height)
     {
-        GCHandle pin = GCHandle.Alloc(webp, GCHandleType.Pinned);
+        GCHandle srcPin = GCHandle.Alloc(webp, GCHandleType.Pinned);
+        GCHandle dstPin = default;
         try
         {
-            if (NativeWebpDecode(pin.AddrOfPinnedObject(), (UIntPtr)webp.Length, out IntPtr pixels, out width, out height) == 0 ||
-                pixels == IntPtr.Zero || width <= 0 || height <= 0)
+            if (NativeWebpInfo(srcPin.AddrOfPinnedObject(), (UIntPtr)webp.Length, out int w, out int h) == 0 ||
+                w <= 0 || h <= 0 || (long)w * h > PngDecoder.MaxPixels)
             {
+                width = 0;
+                height = 0;
                 throw new InvalidDataException("The data is not a valid or supported WebP image.");
             }
 
-            try
+            Color[] pixels = GC.AllocateUninitializedArray<Color>(checked(w * h));
+            dstPin = GCHandle.Alloc(pixels, GCHandleType.Pinned);
+            if (NativeWebpDecodeInto(srcPin.AddrOfPinnedObject(), (UIntPtr)webp.Length, dstPin.AddrOfPinnedObject(), (UIntPtr)pixels.Length, out width, out height) == 0)
             {
-                byte[] rgba = GC.AllocateUninitializedArray<byte>(checked(width * height * 4));
-                Marshal.Copy(pixels, rgba, 0, rgba.Length);
-                return ToPremultipliedColors(rgba);
+                width = 0;
+                height = 0;
+                throw new InvalidDataException("The data is not a valid or supported WebP image.");
             }
-            finally
-            {
-                NativeWebpFree(pixels);
-            }
+
+            return pixels;
         }
         finally
         {
-            pin.Free();
+            if (dstPin.IsAllocated)
+            {
+                dstPin.Free();
+            }
+
+            srcPin.Free();
         }
     }
 
-    [DllImport("mgruntime", EntryPoint = "stmapi_webp_decode", CallingConvention = CallingConvention.Cdecl)]
-    private static extern int NativeWebpDecode(IntPtr data, UIntPtr length, out IntPtr pixels, out int width, out int height);
+    [DllImport("mgruntime", EntryPoint = "stmapi_webp_info", CallingConvention = CallingConvention.Cdecl)]
+    private static extern int NativeWebpInfo(IntPtr data, UIntPtr length, out int width, out int height);
 
-    [DllImport("mgruntime", EntryPoint = "stmapi_webp_free", CallingConvention = CallingConvention.Cdecl)]
-    private static extern void NativeWebpFree(IntPtr pixels);
+    [DllImport("mgruntime", EntryPoint = "stmapi_webp_decode_into", CallingConvention = CallingConvention.Cdecl)]
+    private static extern int NativeWebpDecodeInto(IntPtr data, UIntPtr length, IntPtr pixels, UIntPtr capacityPixels, out int width, out int height);
+
+    [DllImport("mgruntime", EntryPoint = "stmapi_png_info", CallingConvention = CallingConvention.Cdecl)]
+    private static extern int NativePngInfo(IntPtr data, UIntPtr length, out int width, out int height);
+
+    [DllImport("mgruntime", EntryPoint = "stmapi_png_decode_into", CallingConvention = CallingConvention.Cdecl)]
+    private static extern int NativePngDecodeInto(IntPtr data, UIntPtr length, IntPtr pixels, UIntPtr capacityPixels, out int width, out int height);
+
+    // 0 = untried, 1 = native bridge answered, -1 = unavailable (desktop hosts have no mgruntime symbols).
+    private static int s_NativePngState;
+
+    /// <summary>
+    /// Tries the native libpng bridge (src/native/png_bridge.c) when the Switch runtime is
+    /// present. Returns false on non-Switch hosts or when the native decoder rejects the
+    /// image, so the managed decoder can produce the exact result or detailed error.
+    /// </summary>
+    private static unsafe bool TryDecodeNativePng(ReadOnlySpan<byte> png, out Color[]? pixels, out int width, out int height)
+    {
+        pixels = null;
+        width = 0;
+        height = 0;
+        if (Volatile.Read(ref s_NativePngState) < 0 || png.IsEmpty)
+        {
+            return false;
+        }
+
+        try
+        {
+            fixed (byte* source = png)
+            {
+                IntPtr data = (IntPtr)source;
+                if (NativePngInfo(data, (UIntPtr)png.Length, out int w, out int h) == 0 ||
+                    w <= 0 || h <= 0 || (long)w * h > PngDecoder.MaxPixels)
+                {
+                    Volatile.Write(ref s_NativePngState, 1);
+                    return false;
+                }
+
+                Color[] decoded = GC.AllocateUninitializedArray<Color>(checked(w * h));
+                fixed (Color* target = decoded)
+                {
+                    if (NativePngDecodeInto(data, (UIntPtr)png.Length, (IntPtr)target, (UIntPtr)decoded.Length, out int dw, out int dh) != 0 &&
+                        dw == w && dh == h)
+                    {
+                        Volatile.Write(ref s_NativePngState, 1);
+                        pixels = decoded;
+                        width = w;
+                        height = h;
+                        return true;
+                    }
+                }
+            }
+
+            // Native bridge answered but rejected the PNG: fall back to the managed decoder for its
+            // exact validation/error semantics (all valid PNGs are supported by both).
+            Volatile.Write(ref s_NativePngState, 1);
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
+        {
+            Volatile.Write(ref s_NativePngState, -1);
+        }
+
+        return false;
+    }
 
     /// <summary>
     /// Decodes PNG bytes into premultiplied, row-major pixels. Supports 8-bit RGB/RGBA/gray/gray+alpha,
@@ -100,6 +172,11 @@ public static class ModContentImages
     /// <exception cref="InvalidDataException">The data is not a valid or supported PNG image.</exception>
     public static Color[] DecodePng(ReadOnlySpan<byte> png, out int width, out int height)
     {
+        if (TryDecodeNativePng(png, out Color[]? nativePixels, out width, out height))
+        {
+            return nativePixels!;
+        }
+
         byte[] rgba = PngDecoder.DecodeRgba(png, out width, out height);
         return ToPremultipliedColors(rgba);
     }

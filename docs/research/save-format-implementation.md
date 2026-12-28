@@ -37,7 +37,7 @@ Generated against the vanilla 1.6.15 DLL: **282 types / 7,781 members**, `SaveSe
 ## 2. On-disk format
 
 - Main save file: container `"SJ01"` (4 bytes) + flags byte (bit 0 = zlib) + payload.
-  - flags=1: `Ionic.Zlib.ZlibStream.CompressBuffer(json)` (level 9, pure managed DotNetZip already in `Stardew Valley.dll`)
+  - flags=1: zlib-compressed JSON; the Switch runtime uses the native portlibs zlib bridge (`src/native/zlib_bridge.c`: `stmapi_zlib_compress` / `stmapi_zlib_decompress`), falling back to `Ionic.Zlib.ZlibStream.CompressBuffer/UncompressBuffer` (level 9, pure managed DotNetZip already in `Stardew Valley.dll`) on desktop hosts
   - flags=0: raw UTF-8 JSON (for debugging / tests)
   - JSON document: `{"$type":"StardewValley.SaveGame","player":{"$type":"StardewValley.Farmer",...}}` — every struct
     object carries `$type` = CLR full type name (polymorphic dispatch, mod-removal detection), member keys = serialized

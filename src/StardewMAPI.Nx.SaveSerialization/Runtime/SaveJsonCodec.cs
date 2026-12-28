@@ -3,6 +3,8 @@
 // Compiled into the generated SaveSerialization helper assembly.
 using System;
 using System.IO;
+using System.Runtime.InteropServices;
+using System.Threading;
 
 namespace StardewMAPI.Nx.SaveSerialization
 {
@@ -32,7 +34,7 @@ namespace StardewMAPI.Nx.SaveSerialization
             var writer = new JsonOut(1 << 21);
             Generated.SaveJsonGenerated.Write(writer, save);
             byte[] json = writer.ToArray();
-            byte[] payload = compress ? Ionic.Zlib.ZlibStream.CompressBuffer(json) : json;
+            byte[] payload = compress ? CompressJson(json) : json;
             var output = new byte[5 + payload.Length];
             output[0] = (byte)'S';
             output[1] = (byte)'J';
@@ -54,11 +56,15 @@ namespace StardewMAPI.Nx.SaveSerialization
             if (IsJsonSave(data))
             {
                 byte flags = data[4];
-                byte[] payload = new byte[data.Length - 5];
-                Buffer.BlockCopy(data, 5, payload, 0, payload.Length);
+                byte[] payload;
                 if ((flags & FlagZlib) != 0)
                 {
-                    payload = Ionic.Zlib.ZlibStream.UncompressBuffer(payload);
+                    payload = DecompressJson(data, 5, data.Length - 5);
+                }
+                else
+                {
+                    payload = new byte[data.Length - 5];
+                    Buffer.BlockCopy(data, 5, payload, 0, payload.Length);
                 }
 
                 var reader = new JsonIn(payload, 0, payload.Length);
@@ -74,6 +80,106 @@ namespace StardewMAPI.Nx.SaveSerialization
             StardewValley.SaveGame legacy = StardewValley.SaveSerialization.SaveSerializer.Deserialize<StardewValley.SaveGame>(new MemoryStream(data, writable: false));
             ResetCachedDisplayNames(legacy);
             return legacy;
+        }
+
+        // Native zlib bridge (src/native/zlib_bridge.c, linked into the Switch launcher): avoids the managed
+        // Ionic.Zlib stream for the SJ01 payload. On non-Switch hosts the symbols are absent and the code
+        // falls back to Ionic.Zlib (which remains referenced in Stardew Valley.dll).
+        private static int s_NativeZlibState; // 0 untried, 1 available, -1 unavailable
+
+        [DllImport("mgruntime", EntryPoint = "stmapi_zlib_compress", CallingConvention = CallingConvention.Cdecl)]
+        private static extern int NativeZlibCompress(IntPtr source, UIntPtr sourceLength, out IntPtr output, out UIntPtr outputLength);
+
+        [DllImport("mgruntime", EntryPoint = "stmapi_zlib_decompress", CallingConvention = CallingConvention.Cdecl)]
+        private static extern int NativeZlibDecompress(IntPtr source, UIntPtr sourceLength, out IntPtr output, out UIntPtr outputLength);
+
+        [DllImport("mgruntime", EntryPoint = "stmapi_zlib_free", CallingConvention = CallingConvention.Cdecl)]
+        private static extern void NativeZlibFree(IntPtr buffer);
+
+        private static byte[] CompressJson(byte[] json)
+        {
+            if (TryNativeZlib(json, 0, json.Length, compress: true, out byte[]? compressed))
+            {
+                return compressed!;
+            }
+
+            return Ionic.Zlib.ZlibStream.CompressBuffer(json);
+        }
+
+        private static byte[] DecompressJson(byte[] container, int offset, int length)
+        {
+            if (TryNativeZlib(container, offset, length, compress: false, out byte[]? decompressed))
+            {
+                return decompressed!;
+            }
+
+            byte[] payload = new byte[length];
+            Buffer.BlockCopy(container, offset, payload, 0, length);
+            return Ionic.Zlib.ZlibStream.UncompressBuffer(payload);
+        }
+
+        private static bool TryNativeZlib(byte[] data, int offset, int length, bool compress, out byte[]? result)
+        {
+            result = null;
+            if (Volatile.Read(ref s_NativeZlibState) < 0 || length <= 0 || offset < 0 || offset > data.Length - length)
+            {
+                return false;
+            }
+
+            GCHandle pin = default;
+            IntPtr buffer = IntPtr.Zero;
+            try
+            {
+                pin = GCHandle.Alloc(data, GCHandleType.Pinned);
+                IntPtr source = IntPtr.Add(pin.AddrOfPinnedObject(), offset);
+                UIntPtr outputLength;
+                int status;
+                if (compress)
+                {
+                    status = NativeZlibCompress(source, (UIntPtr)length, out buffer, out outputLength);
+                }
+                else
+                {
+                    status = NativeZlibDecompress(source, (UIntPtr)length, out buffer, out outputLength);
+                }
+
+                if (status == 0 || buffer == IntPtr.Zero)
+                {
+                    return false;
+                }
+
+                if (outputLength.ToUInt64() > int.MaxValue)
+                {
+                    return false;
+                }
+
+                byte[] bytes = GC.AllocateUninitializedArray<byte>((int)outputLength.ToUInt64());
+                if (bytes.Length != 0)
+                {
+                    Marshal.Copy(buffer, bytes, 0, bytes.Length);
+                }
+
+                Volatile.Write(ref s_NativeZlibState, 1);
+                result = bytes;
+                return true;
+            }
+            catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
+            {
+                Volatile.Write(ref s_NativeZlibState, -1);
+                return false;
+            }
+            finally
+            {
+                if (buffer != IntPtr.Zero)
+                {
+                    NativeZlibFree(buffer);
+                }
+
+                if (pin.IsAllocated)
+                {
+                    pin.Free();
+                }
+            }
         }
 
         /// <summary>

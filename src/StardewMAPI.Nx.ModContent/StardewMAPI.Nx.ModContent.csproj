@@ -22,6 +22,7 @@
     <Deterministic>true</Deterministic>
     <DebugType>none</DebugType>
     <DebugSymbols>false</DebugSymbols>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <MonoGameDll Condition="'$(MonoGameDll)' == '' and Exists('$(MSBuildThisFileDirectory)..\..\native\monogame-compat\out\MonoGame.Framework.dll')">$(MSBuildThisFileDirectory)..\..\native\monogame-compat\out\MonoGame.Framework.dll</MonoGameDll>
   </PropertyGroup>
 

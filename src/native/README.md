@@ -16,6 +16,13 @@ src/native/
   switch_saves.c/.h    read-only import of the official Switch save data into the desktop saves folder
   switch_osk.c/.h      system on-screen keyboard bridge: stmapi_show_keyboard() over libnx swkbdShow
                        (direct P/Invoke target of the switch-osk GamePatcher pass; see "System keyboard helper" below)
+  webp_bridge.c        libwebp decode bridge for ModContentImages: stmapi_webp_info / stmapi_webp_decode_into
+                       (decodes straight into a pinned Color[]; linked with -lwebp from devkitPro portlibs)
+  png_bridge.c         libpng decode bridge for ModContentImages: stmapi_png_info / stmapi_png_decode_into
+                       + shared stmapi_premultiply_rgba (SkiaSharp formula); linked with -lpng16 + portlibs zlib;
+                       managed PngDecoder remains the desktop fallback
+  zlib_bridge.c        zlib SJ01 save payload bridge for SaveJsonCodec: stmapi_zlib_compress /
+                       stmapi_zlib_decompress / stmapi_zlib_free (portlibs zlib, already linked)
   aot_config.ini       default launcher config installed into RomFS when no overlay provides one
   aot-method-tables.ld augmenting GNU ld script: AOT method tables before .rodata (READONLY)
   aot-method-tables.specs  -specs wrapper template (Makefile substitutes the absolute .ld path)
