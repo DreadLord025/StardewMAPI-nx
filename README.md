@@ -7,7 +7,7 @@
 **An offline homebrew builder that turns your own desktop copy of Stardew Valley and your SMAPI mods into a self-contained Nintendo Switch application — compiled ahead of time, no JIT required.**
 
 [![Status](https://img.shields.io/badge/status-stable-22C55E?style=for-the-badge)](#roadmap)
-[![Version](https://img.shields.io/badge/version-1.1.0-3B82F6?style=for-the-badge)](https://github.com/DreadLord025/StardewMAPI-nx/releases/tag/v1.1.0)
+[![Version](https://img.shields.io/badge/version-1.1.1-hotfix-3B82F6?style=for-the-badge)](https://github.com/DreadLord025/StardewMAPI-nx/releases/tag/v1.1.1-hotfix)
 [![License](https://img.shields.io/badge/license-MIT-22C55E?style=for-the-badge)](LICENSE)
 [![Host](https://img.shields.io/badge/host-Windows%20%7C%20Linux%20%7C%20macOS-3B82F6?style=for-the-badge)](#quick-start)
 [![Target](https://img.shields.io/badge/target-Switch%20homebrew-E11D48?style=for-the-badge)](#how-it-works)
@@ -16,7 +16,7 @@
 
 StardewMAPI-nx is an independent homebrew project for personal use. It never touches the official eShop title and ships no game files, mod binaries or console keys: you point it at your own Stardew Valley 1.6.x install, your mods and (for NSP output) your `prod.keys`.
 
-> **Status: stable, v1.1.0.** Verified on a real Switch V2 (HOS 23.6.0, Atmosphère/UltraNX) with a 28-mod pack — including SMAPI, Content Patcher, Harmony mods, SVE, FTM, JSON saves and the system FPS counter.
+> **Status: stable, v1.1.1-hotfix.** Verified on a real Switch V2 (HOS 23.6.0, Atmosphère/UltraNX) with a 28-mod pack — including SMAPI, Content Patcher, Harmony mods, SVE, FTM, JSON saves and the system FPS counter.
 
 <a id="features"></a>
 
@@ -30,7 +30,7 @@ StardewMAPI-nx is an independent homebrew project for personal use. It never tou
 - **Switch integration:** the real system on-screen keyboard for every text field, Switch controller glyphs, system FPS counter in Status Monitor / Horizon OC (via SaltyNX NX-FPS), and an optional SD file `managed.env` for runtime tuning without rebuilding.
 - **GUI and CLI everywhere.** Single-file releases for Windows (WPF Builder), Linux and macOS (Avalonia Builder + the same binary as CLI) with embedded runtime payload and automatic provisioning of missing host tools.
 
-### Performance and loading highlights (1.1.0)
+### Performance and loading highlights (1.1.1-hotfix)
 
 - **LLVM AOT + generic deduplication** on .NET 10 LTS: smaller and faster compiled code.
 - **NPC update LOD:** NPCs, monsters and other characters in locations you are not currently in update at a reduced rate with scaled movement speed.
@@ -91,7 +91,7 @@ Or download a release binary for your OS and use the Builder GUI (or run the sam
 
 ## Roadmap
 
-The project is stable at 1.1.0. Future work is incremental: larger mod packs and more dynamic Harmony/transpiler patterns, further loading and frame-time tuning, and general polish.
+The project is stable at 1.1.1-hotfix. Future work is incremental: larger mod packs and more dynamic Harmony/transpiler patterns, further loading and frame-time tuning, and general polish.
 
 <a id="credits"></a>
 

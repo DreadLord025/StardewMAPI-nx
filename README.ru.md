@@ -7,7 +7,7 @@
 **Офлайн-сборщик homebrew-приложений: превращает вашу собственную десктопную копию Stardew Valley и SMAPI-моды в самодостаточное приложение для Nintendo Switch, скомпилированное заранее — без JIT.**
 
 [![Status](https://img.shields.io/badge/status-stable-22C55E?style=for-the-badge)](#roadmap)
-[![Version](https://img.shields.io/badge/version-1.1.0-3B82F6?style=for-the-badge)](https://github.com/DreadLord025/StardewMAPI-nx/releases/tag/v1.1.0)
+[![Version](https://img.shields.io/badge/version-1.1.1-hotfix-3B82F6?style=for-the-badge)](https://github.com/DreadLord025/StardewMAPI-nx/releases/tag/v1.1.1-hotfix)
 [![License](https://img.shields.io/badge/license-MIT-22C55E?style=for-the-badge)](LICENSE)
 [![Host](https://img.shields.io/badge/host-Windows%20%7C%20Linux%20%7C%20macOS-3B82F6?style=for-the-badge)](#quick-start)
 [![Target](https://img.shields.io/badge/target-Switch%20homebrew-E11D48?style=for-the-badge)](#how-it-works)
@@ -16,7 +16,7 @@
 
 StardewMAPI-nx — независимый homebrew-проект для личного использования. Он не трогает официальную eShop-версию и не содержит игровых файлов, бинарников модов или ключей консоли: вы указываете собственную установку Stardew Valley 1.6.x, свои моды и (для NSP) свой `prod.keys`.
 
-> **Статус: stable, версия 1.1.0.** Проверено на реальной Switch V2 (HOS 23.6.0, Atmosphère/UltraNX) с набором из 28 модов — включая SMAPI, Content Patcher, Harmony-моды, SVE, FTM, JSON-сохранения и системный FPS-счётчик.
+> **Статус: stable, версия 1.1.1-hotfix.** Проверено на реальной Switch V2 (HOS 23.6.0, Atmosphère/UltraNX) с набором из 28 модов — включая SMAPI, Content Patcher, Harmony-моды, SVE, FTM, JSON-сохранения и системный FPS-счётчик.
 
 <a id="features"></a>
 
@@ -30,7 +30,7 @@ StardewMAPI-nx — независимый homebrew-проект для личн�
 - **Интеграция со Switch:** настоящая системная экранная клавиатура для всех текстовых полей, глифы кнопок Switch, системный FPS-счётчик в Status Monitor / Horizon OC (через NX-FPS от SaltyNX) и необязательный файл `managed.env` на SD для настройки без пересборки.
 - **GUI и CLI на всех ОС.** Однофайловые сборки для Windows (WPF Builder), Linux и macOS (Avalonia Builder + тот же бинарник как CLI) со встроенным runtime-payload и автодоустановкой недостающих инструментов.
 
-### Оптимизации и ускорение загрузки (1.1.0)
+### Оптимизации и ускорение загрузки (1.1.1-hotfix)
 
 - **LLVM AOT + дедупликация generic-кода** на .NET 10 LTS: компактнее и быстрее скомпилированный код.
 - **NPC update LOD:** NPC, монстры и другие персонажи в локациях, где вас нет, обновляются реже с масштабированной скоростью движения.
@@ -91,7 +91,7 @@ dotnet run --project src/StardewMAPI.Nx.Cli -- build \
 
 ## Планы
 
-Проект стабилен в версии 1.1.0. Дальше — постепенные улучшения: большие наборы модов и больше паттернов динамических Harmony/транспайлеров, дальнейшая оптимизация загрузки и времени кадра, общая полировка.
+Проект стабилен в версии 1.1.1-hotfix. Дальше — постепенные улучшения: большие наборы модов и больше паттернов динамических Harmony/транспайлеров, дальнейшая оптимизация загрузки и времени кадра, общая полировка.
 
 <a id="credits"></a>
 
