@@ -241,8 +241,18 @@ dll_count="$(find "$STAGE_DIR/game/managed" -maxdepth 1 -type f -name '*.dll' | 
 log "Copied $dll_count managed .dll files and $(( ${#assembly_files[@]} - dll_count )) runtime/config files"
 
 if [[ -n "$MODS_SOURCE" ]]; then
-    log "Copying mods from $MODS_SOURCE..."
-    cp -a "$MODS_SOURCE/." "$STAGE_DIR/mods/"
+    if [[ -f "$MODS_SOURCE/manifest.json" ]]; then
+        # The user pointed --mods-dir directly at a single mod folder (for example
+        # ".../NPCMapLocations"). Stage it under its own folder name so the baked catalog's
+        # host DirectoryPath (<hostModsPath>/<folder>) matches the mirrored romfs Mods tree.
+        single_mod_name="$(basename "$MODS_SOURCE")"
+        log "Copying single mod folder from $MODS_SOURCE as mods/$single_mod_name..."
+        mkdir -p "$STAGE_DIR/mods/$single_mod_name"
+        cp -a "$MODS_SOURCE/." "$STAGE_DIR/mods/$single_mod_name/"
+    else
+        log "Copying mods from $MODS_SOURCE..."
+        cp -a "$MODS_SOURCE/." "$STAGE_DIR/mods/"
+    fi
 else
     log "No mods directory supplied; staged mods/ is empty"
 fi
