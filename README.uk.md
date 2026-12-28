@@ -7,7 +7,6 @@
 **Офлайн-збирач homebrew-застосунків: перетворює вашу власну десктопну копію Stardew Valley та SMAPI-моди на самодостатній застосунок для Nintendo Switch, скомпільований заздалегідь — без JIT.**
 
 [![Status](https://img.shields.io/badge/status-stable-22C55E?style=for-the-badge)](#roadmap)
-[![Version](https://img.shields.io/badge/version-1.1.1-hotfix-3B82F6?style=for-the-badge)](https://github.com/DreadLord025/StardewMAPI-nx/releases/tag/v1.1.1-hotfix)
 [![License](https://img.shields.io/badge/license-MIT-22C55E?style=for-the-badge)](LICENSE)
 [![Host](https://img.shields.io/badge/host-Windows%20%7C%20Linux%20%7C%20macOS-3B82F6?style=for-the-badge)](#quick-start)
 [![Target](https://img.shields.io/badge/target-Switch%20homebrew-E11D48?style=for-the-badge)](#how-it-works)
