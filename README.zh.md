@@ -7,7 +7,6 @@
 **离线 Homebrew 构建器：将你自己的桌面版 Stardew Valley 与 SMAPI 模组打包成自包含的 Nintendo Switch 应用——全程序提前编译，无需 JIT。**
 
 [![Status](https://img.shields.io/badge/status-stable-22C55E?style=for-the-badge)](#roadmap)
-[![Version](https://img.shields.io/badge/version-1.1.1-hotfix-3B82F6?style=for-the-badge)](https://github.com/DreadLord025/StardewMAPI-nx/releases/tag/v1.1.1-hotfix)
 [![License](https://img.shields.io/badge/license-MIT-22C55E?style=for-the-badge)](LICENSE)
 [![Host](https://img.shields.io/badge/host-Windows%20%7C%20Linux%20%7C%20macOS-3B82F6?style=for-the-badge)](#quick-start)
 [![Target](https://img.shields.io/badge/target-Switch%20homebrew-E11D48?style=for-the-badge)](#how-it-works)
