@@ -596,11 +596,49 @@ public sealed class BuildOrchestrationTests
         var genArgs = ParseAngleArguments(File.ReadAllLines(genLog).Single());
         var modsIndex = genArgs.ToList().IndexOf("--mods-dir");
         Assert.True(modsIndex >= 0);
-        Assert.Equal(h.ModsRoot, genArgs[modsIndex + 1]);
+        var preparedMods = Path.Combine(h.Workdir, "build", "prepare", "mods");
+        Assert.Equal(preparedMods, genArgs[modsIndex + 1]);
         using var document = ReadManifest(h);
         var saveSerialization = document.RootElement.GetProperty("SaveSerialization");
         Assert.Equal("generated", saveSerialization.GetProperty("Mode").GetString());
-        Assert.Equal([h.ModsRoot], saveSerialization.GetProperty("ModsDirs").EnumerateArray().Select(static e => e.GetString()!).ToArray());
+        Assert.Equal([preparedMods], saveSerialization.GetProperty("ModsDirs").EnumerateArray().Select(static e => e.GetString()!).ToArray());
+    }
+
+    [Fact]
+    public async Task Build_JsonSaves_WithStalePreparedMods_GeneratesAfterPrepareFromFreshPreparedMods()
+    {
+        using var h = CreateHarness(withMods: true);
+        // Simulate an earlier build in the same workdir whose prepared mods contain a different mod set.
+        h.Temp.CreateFile("work/build/prepare/mods/StaleMod/manifest.json", "{}");
+        var genLog = Path.Combine(h.Temp.Path, "save-json-fresh.log");
+        var fakeLog = FakeStageScripts.ToBashPath(h.Scripts.LogPath);
+        var stub = h.Temp.CreateFile(
+            "tools/save-json-order-stub.sh",
+            ("#!/usr/bin/env bash\n"
+             + "set -euo pipefail\n"
+             + "grep -q '^stage=prepare$' '" + fakeLog + "' || { echo 'prepare did not run first' >&2; exit 7; }\n"
+             + "{ printf 'sj.args='; for arg in \"$@\"; do printf '<%s>' \"$arg\"; done; printf '\\n'; } >> '" + FakeStageScripts.ToBashPath(genLog) + "'\n"
+             + "args=(\"$@\")\n"
+             + "out=\"\"\n"
+             + "for ((i=0; i<${#args[@]}; i++)); do\n"
+             + "  if [[ \"${args[$i]}\" == \"--out\" ]]; then out=\"${args[$((i+1))]}\"; fi\n"
+             + "done\n"
+             + "mkdir -p \"$out\"\n"
+             + "printf 'fake-save-serialization' > \"$out/SaveSerialization.dll\"\n"));
+
+        var result = await CliRunner.RunAsync(BuildArgs(h, "--json-saves", "--save-json-cli", stub));
+
+        Assert.Equal(0, result.ExitCode);
+        var genArgs = ParseAngleArguments(File.ReadAllLines(genLog).Single());
+        var modsIndex = genArgs.ToList().IndexOf("--mods-dir");
+        Assert.True(modsIndex >= 0);
+        var preparedMods = Path.Combine(h.Workdir, "build", "prepare", "mods");
+        Assert.Equal(preparedMods, genArgs[modsIndex + 1]);
+        Assert.DoesNotContain(h.ModsRoot, genArgs);
+        using var document = ReadManifest(h);
+        var saveSerialization = document.RootElement.GetProperty("SaveSerialization");
+        Assert.Equal("generated", saveSerialization.GetProperty("Mode").GetString());
+        Assert.Equal([preparedMods], saveSerialization.GetProperty("ModsDirs").EnumerateArray().Select(static e => e.GetString()!).ToArray());
     }
 
     [Fact]
@@ -624,7 +662,7 @@ public sealed class BuildOrchestrationTests
     }
 
     [Fact]
-    public async Task Build_JsonSaves_GenerationFailure_StopsBeforeStages()
+    public async Task Build_JsonSaves_GenerationFailure_StopsAfterPrepareBeforePatch()
     {
         using var h = CreateHarness(withMods: false);
         var stub = h.Temp.CreateFile(
@@ -634,13 +672,16 @@ public sealed class BuildOrchestrationTests
         var result = await CliRunner.RunAsync(BuildArgs(h, "--json-saves", "--save-json-cli", stub));
 
         Assert.Equal(4, result.ExitCode);
-        Assert.Empty(h.Scripts.RunOrder);
+        Assert.Equal(["prepare"], h.Scripts.RunOrder);
         using var document = ReadManifest(h);
         Assert.False(document.RootElement.GetProperty("Success").GetBoolean());
         var saveSerialization = document.RootElement.GetProperty("SaveSerialization");
         Assert.Equal("generated", saveSerialization.GetProperty("Mode").GetString());
         Assert.Contains("failed with exit code 4", saveSerialization.GetProperty("Error").GetString(), StringComparison.Ordinal);
-        Assert.All(document.RootElement.GetProperty("Stages").EnumerateArray(), static stage => Assert.Equal("skipped", stage.GetProperty("Status").GetString()));
+        var stages = document.RootElement.GetProperty("Stages").EnumerateArray()
+            .ToDictionary(static stage => stage.GetProperty("Name").GetString()!, StringComparer.Ordinal);
+        Assert.Equal("completed", stages["prepare"].GetProperty("Status").GetString());
+        Assert.All(stages.Where(static pair => pair.Key != "prepare"), static pair => Assert.Equal("skipped", pair.Value.GetProperty("Status").GetString()));
     }
 
     [Fact]

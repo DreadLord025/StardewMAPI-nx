@@ -38,7 +38,16 @@
  * pressure on hardware. Only newlib's mallinfo is read here: calling Mono GC
  * APIs (mono_gc_get_used_size) from a plain pthread crashes Mono's coop mutex
  * on a foreign thread with a small newlib stack.
+ * Runs only while the native frame profiler is enabled (MGRUNTIME_PROFILE=1,
+ * set by aot_config.ini / managed.env / mgruntime-profile.flag); default runs
+ * keep the launcher log free of per-second profiling and memory spam.
  */
+static int launcher_profile_enabled(void)
+{
+    const char *value = getenv("MGRUNTIME_PROFILE");
+    return value != NULL && value[0] != '\0' && !(value[0] == '0' && value[1] == '\0');
+}
+
 static void *launcher_mem_monitor(void *arg)
 {
     (void)arg;
@@ -54,6 +63,8 @@ static void *launcher_mem_monitor(void *arg)
 
 static void launcher_start_mem_monitor(void)
 {
+    if (!launcher_profile_enabled())
+        return;
     pthread_t thread;
     if (pthread_create(&thread, NULL, launcher_mem_monitor, NULL) == 0)
         (void)pthread_detach(thread);

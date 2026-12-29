@@ -2969,11 +2969,15 @@ for _failure_log in "$AOT_LOG_DIR"/*.log; do
         # type names containing "StardewValley." do not misclassify a mod method.
         _failure_method="${_failure_line#*Unable to compile method }"
         _failure_method="${_failure_method#\'}"
-        _failure_method="${_failure_method%%(*}"
+        # "void Type:Method (Param,...)" -> "Type:Method" -> "Type". The space before "(" is
+        # required: a bare "(" starts a bash extglob pattern and made the old pattern match
+        # everything, misclassifying StardewMAPI.* failures as third-party mod failures.
+        _failure_method="${_failure_method%% (*}"
         _failure_method="${_failure_method##* }"
         _failure_type="${_failure_method%%:*}"
         if [[ "$_failure_line" == *"Invalid IL code"* \
             || "$_failure_base" == "Stardew_Valley.log" \
+            || "$_failure_base" == "SaveSerialization.log" \
             || "$_failure_type" == StardewValley.* \
             || "$_failure_type" == StardewMAPI.* ]]; then
             AOT_GAME_COMPILE_FAILURES=$((AOT_GAME_COMPILE_FAILURES + 1))
@@ -2987,7 +2991,7 @@ if (( AOT_GAME_COMPILE_FAILURES > 0 )); then
     if [[ "${AOT_ALLOW_COMPILE_FAILURES:-0}" == "1" ]]; then
         warn "AOT compile-failure guard: ${AOT_GAME_COMPILE_FAILURES} game/Invalid-IL method compile failure(s) found in AOT logs (report: $AOT_COMPILE_FAILURE_REPORT); continuing because AOT_ALLOW_COMPILE_FAILURES=1"
     else
-        error "AOT compile-failure guard: ${AOT_GAME_COMPILE_FAILURES} game/Invalid-IL method compile failure(s) found in AOT logs (report: $AOT_COMPILE_FAILURE_REPORT); these methods would throw ExecutionEngineException at runtime. Set AOT_ALLOW_COMPILE_FAILURES=1 to continue anyway."
+        error "AOT compile-failure guard: ${AOT_GAME_COMPILE_FAILURES} game/Invalid-IL/SaveSerialization method compile failure(s) found in AOT logs (report: $AOT_COMPILE_FAILURE_REPORT); these methods would throw ExecutionEngineException at runtime. If SaveSerialization.log is listed, the generated serializer references a mod assembly missing from the AOT input set (rebuild with --fresh). Set AOT_ALLOW_COMPILE_FAILURES=1 to continue anyway."
         head -n 20 "$AOT_COMPILE_FAILURE_REPORT" >&2 || true
         exit 1
     fi

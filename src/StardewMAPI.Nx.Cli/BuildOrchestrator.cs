@@ -331,7 +331,7 @@ internal static class BuildOrchestrator
         else
         {
             var saveJsonCli = tools.SaveJsonCli;
-            var (saveGameAssembly, saveModsDir) = ResolveSaveSerializationInputs(layout, gameDir, modsRoots);
+            var (saveGameAssembly, saveModsDir) = ResolveSaveSerializationInputs(layout, gameDir, modsRoots, prepareWillRun: prepareSkip is null);
             if (saveGameAssembly is null)
             {
                 if (validate)
@@ -902,8 +902,13 @@ internal static class BuildOrchestrator
             };
         }
 
-        // Optional preparatory step: generate SaveSerialization.dll before the patch stage (--json-saves).
-        if (state.SaveSerialization.Mode == "generated" && state.SaveSerialization.Command.Length > 0)
+        // Optional preparatory step: generate SaveSerialization.dll after the prepare stage (--json-saves).
+        // Prepare stages the current game/mod set into build/prepare/{game/managed,mods}; generating after
+        // prepare guarantees the generated serializer contains only types from the same mod set that bake
+        // and AOT compile next. Running it before prepare could reuse stale prepared mods from an earlier
+        // build in the same workdir and leave generated writers for mods absent from AOT inputs (runtime
+        // ExecutionEngineException on save in AOT-only mode).
+        async Task<BuildManifestDto?> GenerateSaveSerializationAsync(int prepareOrder)
         {
             var saveSerializationLog = Path.Combine(state.Layout.LogsDir, "save-serialization.log");
             if (!quiet)
@@ -917,54 +922,58 @@ internal static class BuildOrchestrator
                 state.RepoRoot ?? state.Layout.Workdir,
                 saveSerializationLog,
                 ct).ConfigureAwait(false);
+
+            string? error = null;
+            var failureExitCode = 1;
             if (!run.Started || run.ExitCode != 0)
             {
-                var message = run.Started
+                error = run.Started
                     ? $"SaveSerialization generation failed with exit code {run.ExitCode} (log: {saveSerializationLog})."
                     : $"Failed to start SaveSerialization generation: {run.Error}";
-                state.SaveSerialization = state.SaveSerialization with { Error = message, Log = saveSerializationLog };
-                ui.Error(message);
-                if (!quiet)
+                failureExitCode = run.Started ? (run.ExitCode == 0 ? 1 : run.ExitCode) : 3;
+            }
+            else
+            {
+                var generatedSaveDll = state.SaveSerialization.Path;
+                if (generatedSaveDll is null || !File.Exists(generatedSaveDll))
                 {
-                    PrintTail(ui, run.Tail);
+                    error = $"SaveSerialization generation exited 0 but '{generatedSaveDll}' was not produced (log: {saveSerializationLog}).";
                 }
-
-                exitCodeResult = run.Started ? run.ExitCode : 3;
-                stageDtos.AddRange(state.Stages.Select(static stage => ToStageDto(stage, status: "skipped", skipReason: stage.SkipReason ?? "not run: save-serialization generation failed")));
-                var failedManifest = ToManifest(state, plan, success: false, dryRun: false, stages: [.. stageDtos], contentReaders: contentReadersDto, artifacts: CollectArtifacts(state, plan, outputDir)) with
+                else
                 {
-                    Errors = [message],
-                    StartedAt = overallStart.ToString("O"),
-                    FinishedAt = DateTimeOffset.UtcNow.ToString("O"),
-                    DurationMs = overallStopwatch.ElapsedMilliseconds,
-                };
-                await TryWriteManifestAsync(outputDir, failedManifest, ct).ConfigureAwait(false);
-                return (failedManifest, exitCodeResult);
+                    state.SaveSerialization = state.SaveSerialization with
+                    {
+                        Log = saveSerializationLog,
+                        Bytes = new FileInfo(generatedSaveDll).Length,
+                        Sha256 = ComputeSha256(generatedSaveDll),
+                    };
+                }
             }
 
-            var generatedSaveDll = state.SaveSerialization.Path;
-            if (generatedSaveDll is null || !File.Exists(generatedSaveDll))
+            if (error is null)
             {
-                var message = $"SaveSerialization generation exited 0 but '{generatedSaveDll}' was not produced (log: {saveSerializationLog}).";
-                state.SaveSerialization = state.SaveSerialization with { Error = message, Log = saveSerializationLog };
-                ui.Error(message);
-                var failedManifest = ToManifest(state, plan, success: false, dryRun: false, stages: state.Stages.Select(static stage => ToStageDto(stage, status: "skipped", skipReason: stage.SkipReason ?? "not run: save-serialization assembly missing")).ToArray(), contentReaders: contentReadersDto, artifacts: CollectArtifacts(state, plan, outputDir)) with
-                {
-                    Errors = [message],
-                    StartedAt = overallStart.ToString("O"),
-                    FinishedAt = DateTimeOffset.UtcNow.ToString("O"),
-                    DurationMs = overallStopwatch.ElapsedMilliseconds,
-                };
-                await TryWriteManifestAsync(outputDir, failedManifest, ct).ConfigureAwait(false);
-                return (failedManifest, 1);
+                return null;
             }
 
-            state.SaveSerialization = state.SaveSerialization with
+            state.SaveSerialization = state.SaveSerialization with { Error = error, Log = saveSerializationLog };
+            ui.Error(error);
+            if (!quiet)
             {
-                Log = saveSerializationLog,
-                Bytes = new FileInfo(generatedSaveDll).Length,
-                Sha256 = ComputeSha256(generatedSaveDll),
+                PrintTail(ui, run.Tail);
+            }
+
+            exitCodeResult = failureExitCode;
+            stageDtos.AddRange(state.Stages.Where(remaining => remaining.Order > prepareOrder).Select(static stage =>
+                ToStageDto(stage, status: "skipped", skipReason: stage.SkipReason ?? "not run: save-serialization generation failed")));
+            var failedManifest = ToManifest(state, plan, success: false, dryRun: false, stages: [.. stageDtos], contentReaders: contentReadersDto, artifacts: CollectArtifacts(state, plan, outputDir)) with
+            {
+                Errors = [error],
+                StartedAt = overallStart.ToString("O"),
+                FinishedAt = DateTimeOffset.UtcNow.ToString("O"),
+                DurationMs = overallStopwatch.ElapsedMilliseconds,
             };
+            await TryWriteManifestAsync(outputDir, failedManifest, ct).ConfigureAwait(false);
+            return failedManifest;
         }
 
         var workingDirectory = state.RepoRoot is not null && Directory.Exists(state.RepoRoot)
@@ -977,6 +986,15 @@ internal static class BuildOrchestrator
             if (stage.SkipReason is not null)
             {
                 stageDtos.Add(ToStageDto(stage, status: "skipped"));
+                if (stage.Name == "prepare" && state.SaveSerialization.Mode == "generated" && state.SaveSerialization.Command.Length > 0)
+                {
+                    var failed = await GenerateSaveSerializationAsync(stage.Order).ConfigureAwait(false);
+                    if (failed is not null)
+                    {
+                        return (failed, exitCodeResult);
+                    }
+                }
+
                 continue;
             }
 
@@ -1027,6 +1045,15 @@ internal static class BuildOrchestrator
                 StartedAt = run.StartedAt,
                 FinishedAt = run.FinishedAt,
             });
+
+            if (stage.Name == "prepare" && state.SaveSerialization.Mode == "generated" && state.SaveSerialization.Command.Length > 0)
+            {
+                var failed = await GenerateSaveSerializationAsync(stage.Order).ConfigureAwait(false);
+                if (failed is not null)
+                {
+                    return (failed, exitCodeResult);
+                }
+            }
         }
 
         // Any stage after the loop that never got a record (cancellation-free normal path) is already handled.
@@ -1810,42 +1837,48 @@ internal static class BuildOrchestrator
         return [cli, .. generate];
     }
 
-    private static (string? GameAssembly, string? ModsDir) ResolveSaveSerializationInputs(BuildLayout layout, string? gameDir, string[] modsRoots)
+    private static (string? GameAssembly, string? ModsDir) ResolveSaveSerializationInputs(BuildLayout layout, string? gameDir, string[] modsRoots, bool prepareWillRun)
     {
-        string? gameAssembly = null;
         string preparedGame = Path.Combine(layout.PrepareDir, "game", "managed", "Stardew Valley.dll");
-        if (File.Exists(preparedGame))
+        string preparedMods = Path.Combine(layout.PrepareDir, "mods");
+
+        if (prepareWillRun)
         {
-            gameAssembly = preparedGame;
+            // stage_prepare refreshes prepare/game/managed and prepare/mods from the current inputs
+            // before SaveSerialization generation runs. Use the deterministic prepared paths so a
+            // previous build's prepared mods (or game assembly) in the same workdir are never scanned.
+            string? gameAssembly = null;
+            if (!string.IsNullOrWhiteSpace(gameDir))
+            {
+                string candidate = Path.Combine(gameDir, "Stardew Valley.dll");
+                if (File.Exists(candidate))
+                {
+                    gameAssembly = candidate;
+                }
+            }
+
+            bool modsRequested = modsRoots.Any(root => !string.IsNullOrWhiteSpace(root) && Directory.Exists(root))
+                || (!string.IsNullOrWhiteSpace(gameDir) && Directory.Exists(Path.Combine(gameDir, "Mods")));
+            return (gameAssembly, modsRequested ? preparedMods : null);
         }
-        else if (!string.IsNullOrWhiteSpace(gameDir))
+
+        string? existingGame = File.Exists(preparedGame) ? preparedGame : null;
+        if (existingGame is null && !string.IsNullOrWhiteSpace(gameDir))
         {
             string candidate = Path.Combine(gameDir, "Stardew Valley.dll");
             if (File.Exists(candidate))
             {
-                gameAssembly = candidate;
+                existingGame = candidate;
             }
         }
 
-        string? modsDir = null;
-        string preparedMods = Path.Combine(layout.PrepareDir, "mods");
+        string? existingMods = null;
         if (Directory.Exists(preparedMods) && Directory.EnumerateFiles(preparedMods, "manifest.json", SearchOption.AllDirectories).Any())
         {
-            modsDir = preparedMods;
-        }
-        else
-        {
-            foreach (string root in modsRoots)
-            {
-                if (!string.IsNullOrWhiteSpace(root) && Directory.Exists(root))
-                {
-                    modsDir = root;
-                    break;
-                }
-            }
+            existingMods = preparedMods;
         }
 
-        return (gameAssembly, modsDir);
+        return (existingGame, existingMods);
     }
 
     /// <summary>

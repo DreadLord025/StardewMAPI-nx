@@ -1,0 +1,13 @@
+diff -ruN a/native/monogame/vulkan/MGG_Profile.cpp b/native/monogame/vulkan/MGG_Profile.cpp
+--- a/native/monogame/vulkan/MGG_Profile.cpp
++++ b/native/monogame/vulkan/MGG_Profile.cpp
+@@ -94,6 +94,9 @@
+ 
+ extern "C" void MGG_Profile_Present(unsigned long long endCommandBufferNs, unsigned long long pendingFlushNs, unsigned long long queueSubmitNs, unsigned long long queuePresentNs, unsigned long long presentTotalNs)
+ {
++	if (!MGG_Profile_Enabled())
++		return;
++
+ 	const unsigned long long nowTicks = MGG_Profile_Ticks();
+ 	if (!g_windowInit)
+ 	{

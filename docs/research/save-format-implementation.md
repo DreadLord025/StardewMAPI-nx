@@ -31,6 +31,8 @@ Deliverables on branch:
 | `src/StardewMAPI.Nx.SaveSerialization/Cli/` | CLI `stardewmapi-nx-save-json generate --game <Stardew Valley.dll> --out <dir> [--ref-dir <managed dir>] [--mod <mod dll>...] [--tfm net9.0] [--no-compile]` (generates + `dotnet build`s `SaveSerialization.dll`) |
 | `tools/save-format-bench/roundtrip/` | host round-trip/benchmark harness (not built in CI) |
 
+- **Build ordering (1.1.2-hotfix):** `SaveJsonCodec`/`SaveSerialization.dll` generation runs after `prepare`, using `prepare/mods` from the current mod set (not stale prepared mods from an earlier workdir build). `stage_aot.sh`'s compile-failure guard classifies `StardewMAPI.*` methods correctly and treats `SaveSerialization.log` failures as fatal, so a serializer generated for a different mod set cannot ship (it would throw `ExecutionEngineException` on save in AOT-only mode).
+
 Generated against the vanilla 1.6.15 DLL: **282 types / 7,781 members**, `SaveSerialization.dll` **1.30 MB IL**
 (generated file 3.3+ MB C#, `GeneratedSaveJson.g.cs`), 0 compile errors/warnings with `TreatWarningsAsErrors`.
 
