@@ -15,7 +15,7 @@
 
 StardewMAPI-nx — незалежний homebrew-проєкт для особистого використання. Він не чіпає офіційну eShop-версію і не містить ігрових файлів, бінарників модів чи ключів консолі: ви вказуєте власну установку Stardew Valley 1.6.x, свої моди та (для NSP) свій `prod.keys`.
 
-> **Статус: stable, версія 1.1.1-hotfix.** Перевірено на реальній Switch V2 (HOS 23.6.0, Atmosphère/UltraNX) з набором із 28 модів — включно зі SMAPI, Content Patcher, Harmony-модами, SVE, FTM, JSON-збереженнями та системним FPS-лічильником.
+> **Статус: stable, версія 1.1.1-hotfix.** Перевірено на реальній Switch V2 (HOS 23.6.0, Atmosphère/UltraNX) зі SMAPI, Content Patcher, Harmony-модами, SVE, FTM, JSON-збереженнями та системним FPS-лічильником.
 
 <a id="features"></a>
 
@@ -36,7 +36,6 @@ StardewMAPI-nx — незалежний homebrew-проєкт для особи�
 - **Гарячі шляхи SMAPI:** dirty-tracked watchers, інкрементальні снепшоти інвентарів/скринь, легше підняття подій і тротлінг однакових повторюваних помилок модів — застарілий мод більше не заливає лог і не гальмує кадри.
 - **Завантаження:** фоновий prefetch XNB і кеш payload, лінива перевірка існування тайлшитів (без повного завантаження текстур під час збирання карт), витіснення простоюючих ресурсів із кешу контенту, опційна транскодировка LZX→LZ4 та типізовані JSON-збереження.
 - **Рендеринг:** швидке сортування/скидання SpriteBatch, окремий вершинний буфер спрайтів, кеш сэмплерів/матриць, кеші малювання та меж тайлів xTile.
-- **Результат на наборі з 28 модів (штатні частоти):** гра на фермі ~58–60 FPS (було ~38), завантаження ферми ~24 с (було ~45 с), помітно менше споживання пам'яті.
 
 ### GUI та CLI
 
@@ -61,36 +60,252 @@ StardewMAPI-nx — незалежний homebrew-проєкт для особи�
 5. **Link** — лінкування нативного лаунчера, рантайму Mono, графічних/аудіо-бібліотек і скомпільованих об'єктів у homebrew NRO.
 6. **Package** — збирання SD-пакета (NRO + дані) або непідписаного homebrew NSP із вбудованим контентом і модами.
 
-Важкі стадії виконуються в контейнеризованому тулчейні, тому на хості потрібні лише CLI та Docker. На консолі невеликий нативний лаунчер готує оточення, дзеркалить вбудовані дані на SC і запускає керовану гру.
+Важкі стадії виконуються в контейнеризованому тулчейні, тому на хості потрібні лише CLI та Docker. На консолі невеликий нативний лаунчер готує оточення, дзеркалить вбудовані дані на SD і запускає керовану гру.
 
 <a id="quick-start"></a>
 
-## Швидкий старт
+## Швидкий старт: крок за кроком
 
-**Вимоги:** Windows, Linux або macOS (Docker для Linux-тулчейну), Git із сабмодулями, ваша десктопна копія Stardew Valley 1.6.x, ваші моди та `prod.keys` для NSP (ніколи не копіюється до репозиторію чи логів).
+### Що потрібно на всіх платформах
 
-```bash
-# Збирання модифікованого NSP (приберіть --nsp/--keys для SD-пакета NRO)
-bash scripts/docker/build_release_sdk_image.sh
-dotnet run --project src/StardewMAPI.Nx.Cli -- build \
-  --game-dir "/path/to/Stardew Valley" \
-  --mods-dir "/path/to/Mods" \
-  --workdir "$HOME/.cache/stardewmapi-nx" \
-  --out-dir "$HOME/.cache/stardewmapi-nx/out" \
-  --nsp --keys "/path/to/prod.keys"
+- **ОС хоста:** Windows 10/11 x64, Linux x64 або macOS arm64 (Apple Silicon) / x64 (Intel).
+- **Власна десктопна копія Stardew Valley 1.6.x:** тека встановлення з `Stardew Valley.dll`, `MonoGame.Framework.dll` і `Content/` (у повному встановленні Windows є також `Stardew Valley.exe`; якщо його немає, preflight лише попереджає). Ігрові файли нікуди не вбудовуються й не завантажуються.
+- **SMAPI-моди (опційно):** тека, підтеки якої — моди з `manifest.json` (можна вказати й одну теку мода). Залиште теку Mods порожньою, щоб зібрати збірку без модів. Підтримується: **SMAPI, Content Patcher, Harmony-моди, SVE, FTM, JSON-збереження та системний FPS-лічильник**.
+- **`prod.keys` (лише для NSP):** ваші власні ключі консолі, зберігайте їх поза репозиторієм. Запам'ятовується лише шлях; файл читається лише для читання, а його вміст ніколи не показується, не логується, не копіюється й не зберігається.
+- **Інструменти хоста:** `bash` (Git Bash у Windows), container runtime (Docker або Podman) з образом тулчейну `stardewmapi-nx-toolchain:20260219-rel3-sdk-net10`, Python 3.12 і .NET SDK 11.0.101. **Run preflight** у GUI або `provision` у CLI самі завантажують і налаштовують відсутні портативні інструменти (.NET SDK, Python, container runtime де можливо та образ тулчейну через `scripts/docker/build_release_sdk_image.sh`). У Windows Git Bash — єдиний інструмент хоста, який `provision` не може встановити; він пише в лог, як встановити Git for Windows.
+- **Релізні бінарники:** <https://github.com/DreadLord025/StardewMAPI-nx/releases>.
+- **Перший запуск:** бінарник розпаковує вбудований runtime-payload у теку даних користувача й далі використовує його повторно: `%LOCALAPPDATA%\StardewMAPI-nx\runtime\<hash>` у Windows, `$XDG_DATA_HOME/StardewMAPI-nx/runtime/<hash>` (враховується лише абсолютний `XDG_DATA_HOME`) або `~/.local/share/StardewMAPI-nx/runtime/<hash>` у Linux, `~/Library/Application Support/StardewMAPI-nx/runtime/<hash>` у macOS. Видаліть цю теку, щоб скасувати зміни; старі теки з іншими хешами автоматично не чистяться.
+
+### Windows
+
+#### Windows — GUI (рекомендовано)
+
+1. **Завантажте** `StardewMAPI.nx.Builder.exe` зі [сторінки релізів](https://github.com/DreadLord025/StardewMAPI-nx/releases) у будь-яку теку.
+2. **Запустіть** подвійним клацанням. Exe не підписаний, тому під час першого запуску SmartScreen може показати попередження. Без аргументів відкривається вікно Builder, а вбудований runtime розпаковується в `%LOCALAPPDATA%\StardewMAPI-nx\runtime\<hash>`.
+3. **Заповніть ліву панель налаштувань:**
+   - **Folders:** *Stardew Valley game folder* — десктопне встановлення з `Stardew Valley.exe`, `Stardew Valley.dll`, `MonoGame.Framework.dll` і `Content/`; *Mods folder (optional)* — підтеки це SMAPI-моди з `manifest.json`; вибір теки запускає сканування модів і пише результат у лог збирання, залиште поле порожнім для збирання без модів; *Output folder* і *Work / cache folder* — тримайте обидві поза репозиторієм (робоча тека використовується повторно між збираннями, якщо не позначено *Fresh prepare*).
+   - **Output:** *Output type* — `Single-file NSP (install from the home menu)` або `SD package (NRO + sdcard/ layout)`; *Version string* — типово `1.00`, потрапляє в маніфести, ім'я файлу та NACP.
+   - **Build profile:** *AOT mode* — `Fast` (типово, стандартний Mono AOT, збирання швидше) або `Optimized` (LLVM AOT + дедуплікація generic-коду: стадія AOT триває помітно довше, код менший і швидший); *Fast JSON saves* (`--json-saves`) — **увімкнено типово** (типізоване JSON-збереження `SJ01` + zlib; старі XML/zlib-збереження й далі завантажуються, `SaveGameInfo` лишається XML).
+   - **Mods** (активується після вибору теки Mods): *Mod AOT inputs* — `Full` (типово, всі збірки модів) або `Minimal` (урізаний набір).
+   - **Build options:** *Generate ContentReaders.dll automatically*; *Fresh prepare* (перезапуск prepare з нуля, `--fresh`); *Transcode XNB LZX → LZ4* (типово вимкнено; швидше декодування ассетів на Switch, NSP більший); *Performance logging* (типово вимкнено; вмикає рядки `--fps-profile` і `--save-timing` у лозі лаунчера); *Docker (aot / link / nsp stages)* — `Auto`, `Force Docker`, `Disable Docker`; *Content root* (опційно, наприклад `romfs:/Content`; NSP-збірки вже використовують його типово).
+   - **NSP metadata** (лише для NSP): *prod.keys* — лише шлях, вміст ніколи не показується, не логується, не копіюється й не зберігається; *Title ID* — типово `0100535444570000` (діапазон homebrew); *Title name*; *Icon* — JPEG 256×256 (типово вбудований `scripts/nsp/icon-256.jpg`). Автор завжди `DreadLord025` (поля автора немає).
+   - **Advanced** (під *Show advanced options*): *Link inputs folder*, *Docker image*, *CLI DLL override*, *Repository root override*.
+4. **Натисніть Run preflight.** Якщо інструментів бракує, спершу запускається автозавантаження, потім перевірки виводять рядки OK / WARN / FAIL / SKIP із підказками `Fix:`; виправте FAIL-рядки й повторіть запуск. У Windows:
+   - .NET SDK 11.0.101 і Python 3.12.16 портативно встановлюються в `%LOCALAPPDATA%\StardewMAPI-nx\tools`.
+   - Якщо Docker немає, інсталятор Docker Desktop завантажується в `%LOCALAPPDATA%\StardewMAPI-nx\downloads` і запускається з `install --quiet --accept-license` — для цього потрібні права адміністратора. Після встановлення запустіть Docker Desktop (іноді потрібно вийти з сеансу або перезавантажитися). Без прав адміністратора в лог виводяться шлях до інсталятора та ручні кроки.
+   - Коли Docker доступний, а образу немає, `bash scripts/docker/build_release_sdk_image.sh` збирає `stardewmapi-nx-toolchain:20260219-rel3-sdk-net10` (потрібен `bash` із Git Bash у `PATH`).
+5. **Натисніть Build.** Праворуч видно чипи стадій (`prepare → patch → [bake] → aot → link → package [→ nsp]`; `bake` з'являється, коли вибрано теку Mods) і живий лог. Кнопки: **Cancel build**, **Open output folder**, **Open stage logs**, **Copy output path**.
+6. **Заберіть результат:** NSP-збирання пише `<output>\StardewMAPI-nx-<version>.nsp` і `nsp-manifest.json`; SD-збирання — `<output>\sdcard\`; в обох випадках створюється `<output>\build-manifest.json` (і лишається `build-plan.json`). Логи стадій лежать у `<workdir>\logs\<stage>.log`.
+7. **Встановлення на Switch** — див. [Встановлення на Switch](#install-switch).
+
+#### Windows — CLI
+
+`StardewMAPI.nx.Builder.exe` — це GUI; CLI-бінарник `stardewmapi-nx.exe` лежить усередині його вбудованого runtime-payload. Розпакуйте його один раз і викликайте з PowerShell:
+
+```powershell
+# Розпакувати runtime-payload; runtime опиниться в <dir>\<hash12>\
+.\StardewMAPI.nx.Builder.exe --extract-runtime "$env:LOCALAPPDATA\StardewMAPI-nx\runtime-manual"
+
+# Знайти вбудований CLI: <dir>\<hash12>\bin\stardewmapi-nx.exe
+$cli = Get-ChildItem "$env:LOCALAPPDATA\StardewMAPI-nx\runtime-manual" -Directory |
+  ForEach-Object { Join-Path $_.FullName "bin\stardewmapi-nx.exe" } |
+  Select-Object -First 1
+& $cli --version
 ```
 
-Або завантажте релізний бінарник для вашої ОС і використовуйте Builder GUI (чи той самий бінарник з аргументами CLI).
+Далі запускайте CLI через `& $cli ...`. Команда `provision` працює напряму; задайте `STARDEWMAPI_NX_PROVISION=1`, якщо хочете, щоб `doctor`/`build` теж автоматично встановлювали інструменти, як GUI:
 
-- `stardewmapi-nx doctor` перевіряє готовність хоста; `--help` перелічує всі опції.
-- Встановіть NSP через DBI over MTP на CFW-консолі або скопіюйте `sdcard/` (NRO та `/switch/StardewMAPI-nx/`) на SD і запустіть із домашнього меню / hbmenu.
-- Релізні бінарники та нотатки: <https://github.com/DreadLord025/StardewMAPI-nx/releases>.
+```powershell
+$env:STARDEWMAPI_NX_PROVISION = "1"   # опційно: автозавантаження перед doctor/build
+& $cli provision --dry-run            # показати, чого бракує / що буде встановлено, нічого не змінюючи
+& $cli provision                      # завантажити й налаштувати відсутні інструменти + зібрати образ тулчейну
+
+& $cli doctor --game "C:\Program Files (x86)\Steam\steamapps\common\Stardew Valley" --mods "C:\Mods"
+& $cli game inspect --path "C:\Program Files (x86)\Steam\steamapps\common\Stardew Valley" --mods "C:\Mods"
+& $cli mods validate --mods "C:\Mods" --json -
+
+# Збирання модифікованого NSP (приберіть --nsp --keys для SD-пакета)
+& $cli build `
+  --game-dir "C:\Program Files (x86)\Steam\steamapps\common\Stardew Valley" `
+  --mods-dir "C:\Mods" `
+  --workdir "$env:USERPROFILE\.cache\stardewmapi-nx" `
+  --out-dir "$env:USERPROFILE\.cache\stardewmapi-nx\out" `
+  --json-saves --nsp --keys "$env:USERPROFILE\.switch\prod.keys" --aot-mode optimized
+```
+
+Із вихідного коду натомість використовуйте PowerShell-обгортку або `dotnet run`:
+
+```powershell
+.\tools\stardewmapi-nx.ps1 build --game-dir "..." --mods-dir "..." --workdir "..." --out-dir "..." --json-saves --dry-run
+dotnet run --project src\StardewMAPI.Nx.Cli -- build --game-dir "..." --mods-dir "..." --workdir "..." --out-dir "..."
+```
+
+Для запуску з вихідного коду потрібні .NET 11 SDK та інструменти хоста (`bash`, Python, Docker + образ тулчейну); автозавантаження увімкнене в релізних бінарниках і може бути увімкнене для вихідного коду через `STARDEWMAPI_NX_PROVISION=1`.
+
+### Linux
+
+#### Linux — GUI
+
+1. **Завантажте** `stardewmapi-nx-linux-x64` зі [сторінки релізів](https://github.com/DreadLord025/StardewMAPI-nx/releases).
+2. **Зробіть файл виконуваним і запустіть:**
+   ```bash
+   chmod +x stardewmapi-nx-linux-x64
+   ./stardewmapi-nx-linux-x64
+   ```
+   Без аргументів відкривається вікно Builder (Avalonia), а вбудований runtime розпаковується в `$XDG_DATA_HOME/StardewMAPI-nx/runtime/<hash>` (враховується лише абсолютний `XDG_DATA_HOME`) або `~/.local/share/StardewMAPI-nx/runtime/<hash>`.
+3. **Заповніть ліву панель налаштувань:**
+   - **Folders:** *Stardew Valley game folder* — десктопне встановлення з `Stardew Valley.dll`, `MonoGame.Framework.dll` і `Content/`; *Mods folder (optional)* — підтеки це SMAPI-моди з `manifest.json`; вибір теки запускає сканування модів і пише результат у лог збирання, залиште поле порожнім для збирання без модів; *Output folder* і *Work / cache folder* — тримайте обидві поза репозиторієм (робоча тека використовується повторно між збираннями, якщо не позначено *Fresh prepare*).
+   - **Output:** *Output type* — `Single-file NSP (install from the home menu)` або `SD package (NRO + sdcard/ layout)`; *Version string* — типово `1.00`, потрапляє в маніфести, ім'я файлу та NACP.
+   - **Build profile:** *AOT mode* — `Fast` (типово, стандартний Mono AOT, збирання швидше) або `Optimized` (LLVM AOT + дедуплікація generic-коду: стадія AOT триває помітно довше, код менший і швидший); *Fast JSON saves* (`--json-saves`) — **увімкнено типово** (типізоване JSON-збереження `SJ01` + zlib; старі XML/zlib-збереження й далі завантажуються, `SaveGameInfo` лишається XML).
+   - **Mods** (активується після вибору теки Mods): *Mod AOT inputs* — `Full` (типово, всі збірки модів) або `Minimal` (урізаний набір).
+   - **Build options:** *Generate ContentReaders.dll automatically*; *Fresh prepare* (перезапуск prepare з нуля, `--fresh`); *Transcode XNB LZX → LZ4* (типово вимкнено; швидше декодування ассетів на Switch, NSP більший); *Performance logging* (типово вимкнено; вмикає рядки `--fps-profile` і `--save-timing` у лозі лаунчера); *Docker (aot / link / nsp stages)* — `Auto`, `Force Docker`, `Disable Docker`; *Content root* (опційно, наприклад `romfs:/Content`; NSP-збірки вже використовують його типово).
+   - **NSP metadata** (лише для NSP): *prod.keys* — лише шлях, вміст ніколи не показується, не логується, не копіюється й не зберігається; *Title ID* — типово `0100535444570000` (діапазон homebrew); *Title name*; *Icon* — JPEG 256×256 (типово вбудований `scripts/nsp/icon-256.jpg`). Автор завжди `DreadLord025` (поля автора немає).
+   - **Advanced** (під *Show advanced options*): *Link inputs folder*, *Docker image*, *CLI DLL override*, *Repository root override*.
+4. **Натисніть Run preflight.** Якщо інструментів бракує, спершу запускається автозавантаження, потім перевірки виводять рядки OK / WARN / FAIL / SKIP із підказками `Fix:`; виправте FAIL-рядки й повторіть запуск. У Linux:
+   - .NET SDK 11.0.101 і Python 3.12.16 портативно встановлюються в `$XDG_DATA_HOME/StardewMAPI-nx/tools` (або `~/.local/share/StardewMAPI-nx/tools`).
+   - Використовується наявний Docker або Podman; якщо немає ні того, ні іншого, портативний rootless Podman 6.2.1 встановлюється в `<data>/tools/podman` без sudo. Якщо він не може працювати на машині, в лог виводяться ручні кроки, а preflight показує помилку.
+   - Образ тулчейну `stardewmapi-nx-toolchain:20260219-rel3-sdk-net10` за відсутності збирається через `scripts/docker/build_release_sdk_image.sh`.
+5. **Натисніть Build.** Праворуч видно чипи стадій (`prepare → patch → [bake] → aot → link → package [→ nsp]`; `bake` з'являється, коли вибрано теку Mods) і живий лог. Кнопки: **Cancel build**, **Open output folder**, **Open stage logs**, **Copy output path**.
+6. **Заберіть результат:** NSP-збирання пише `<output>/StardewMAPI-nx-<version>.nsp` і `nsp-manifest.json`; SD-збирання — `<output>/sdcard/`; в обох випадках створюється `<output>/build-manifest.json` (і лишається `build-plan.json`). Логи стадій лежать у `<workdir>/logs/<stage>.log`.
+7. **Встановлення на Switch** — див. [Встановлення на Switch](#install-switch).
+
+#### Linux — CLI
+
+Той самий бінарник — і GUI, і CLI: без аргументів відкривається Builder, з аргументами запускається CLI (делегується вбудованому `bin/stardewmapi-nx`). `--help` і `--version` обробляються на місці, без розпакування runtime.
+
+```bash
+chmod +x stardewmapi-nx-linux-x64
+./stardewmapi-nx-linux-x64 --version
+./stardewmapi-nx-linux-x64 provision --dry-run     # показати, чого бракує / що буде встановлено
+./stardewmapi-nx-linux-x64 provision               # завантажити/налаштувати інструменти + зібрати образ тулчейну
+
+./stardewmapi-nx-linux-x64 doctor --game "$HOME/Stardew Valley" --mods "$HOME/Stardew Mods"
+./stardewmapi-nx-linux-x64 game inspect --path "$HOME/Stardew Valley" --mods "$HOME/Stardew Mods"
+./stardewmapi-nx-linux-x64 mods validate --mods "$HOME/Stardew Mods" --json -
+
+# Модифікований NSP
+./stardewmapi-nx-linux-x64 build \
+  --game-dir "$HOME/Stardew Valley" \
+  --mods-dir "$HOME/Stardew Mods" \
+  --workdir "$HOME/.cache/stardewmapi-nx" \
+  --out-dir "$HOME/.cache/stardewmapi-nx/out" \
+  --json-saves --nsp --keys "$HOME/.switch/prod.keys" --aot-mode optimized
+
+# SD-пакет: та сама команда без --nsp --keys
+./stardewmapi-nx-linux-x64 build \
+  --game-dir "$HOME/Stardew Valley" \
+  --mods-dir "$HOME/Stardew Mods" \
+  --workdir "$HOME/.cache/stardewmapi-nx" \
+  --out-dir "$HOME/.cache/stardewmapi-nx/out" \
+  --json-saves --aot-mode optimized
+```
+
+Додайте `--dry-run`, щоб надрукувати план стадій без запису файлів; `--help` або `build --help` перелічує всі опції. Із вихідного коду використовуйте `tools/stardewmapi-nx.sh` або `dotnet run --project src/StardewMAPI.Nx.Cli -- ...`.
+
+### macOS
+
+#### macOS — GUI
+
+1. **Завантажте** `stardewmapi-nx-macos-arm64` (Apple Silicon) або `stardewmapi-nx-macos-x64` (Intel) зі [сторінки релізів](https://github.com/DreadLord025/StardewMAPI-nx/releases).
+2. **Зробіть файл виконуваним і запустіть:**
+   ```bash
+   chmod +x stardewmapi-nx-macos-arm64
+   ./stardewmapi-nx-macos-arm64
+   ```
+   Реліз підписаний ad-hoc. Якщо Gatekeeper його блокує, клацніть по бінарнику правою кнопкою → **Open** (підтвердіть один раз) або зніміть атрибут карантину: `xattr -dr com.apple.quarantine stardewmapi-nx-macos-arm64`. Без аргументів відкривається вікно Builder (Avalonia), а вбудований runtime розпаковується в `~/Library/Application Support/StardewMAPI-nx/runtime/<hash>`.
+3. **Заповніть ліву панель налаштувань:**
+   - **Folders:** *Stardew Valley game folder* — десктопне встановлення з `Stardew Valley.dll`, `MonoGame.Framework.dll` і `Content/`; *Mods folder (optional)* — підтеки це SMAPI-моди з `manifest.json`; вибір теки запускає сканування модів і пише результат у лог збирання, залиште поле порожнім для збирання без модів; *Output folder* і *Work / cache folder* — тримайте обидві поза репозиторієм і всередині `/Users`, щоб Docker Desktop / Colima могли їх монтувати (робоча тека використовується повторно між збираннями, якщо не позначено *Fresh prepare*).
+   - **Output:** *Output type* — `Single-file NSP (install from the home menu)` або `SD package (NRO + sdcard/ layout)`; *Version string* — типово `1.00`, потрапляє в маніфести, ім'я файлу та NACP.
+   - **Build profile:** *AOT mode* — `Fast` (типово, стандартний Mono AOT, збирання швидше) або `Optimized` (LLVM AOT + дедуплікація generic-коду: стадія AOT триває помітно довше, код менший і швидший); *Fast JSON saves* (`--json-saves`) — **увімкнено типово** (типізоване JSON-збереження `SJ01` + zlib; старі XML/zlib-збереження й далі завантажуються, `SaveGameInfo` лишається XML).
+   - **Mods** (активується після вибору теки Mods): *Mod AOT inputs* — `Full` (типово, всі збірки модів) або `Minimal` (урізаний набір).
+   - **Build options:** *Generate ContentReaders.dll automatically*; *Fresh prepare* (перезапуск prepare з нуля, `--fresh`); *Transcode XNB LZX → LZ4* (типово вимкнено; швидше декодування ассетів на Switch, NSP більший); *Performance logging* (типово вимкнено; вмикає рядки `--fps-profile` і `--save-timing` у лозі лаунчера); *Docker (aot / link / nsp stages)* — `Auto`, `Force Docker`, `Disable Docker`; *Content root* (опційно, наприклад `romfs:/Content`; NSP-збірки вже використовують його типово).
+   - **NSP metadata** (лише для NSP): *prod.keys* — лише шлях, вміст ніколи не показується, не логується, не копіюється й не зберігається; *Title ID* — типово `0100535444570000` (діапазон homebrew); *Title name*; *Icon* — JPEG 256×256 (типово вбудований `scripts/nsp/icon-256.jpg`). Автор завжди `DreadLord025` (поля автора немає).
+   - **Advanced** (під *Show advanced options*): *Link inputs folder*, *Docker image*, *CLI DLL override*, *Repository root override*.
+4. **Натисніть Run preflight.** Якщо інструментів бракує, спершу запускається автозавантаження, потім перевірки виводять рядки OK / WARN / FAIL / SKIP із підказками `Fix:`; виправте FAIL-рядки й повторіть запуск. У macOS:
+   - .NET SDK 11.0.101 і Python 3.12.16 портативно встановлюються в `~/Library/Application Support/StardewMAPI-nx/tools`.
+   - Використовується наявний `docker`, `podman` або `colima`. Якщо є Homebrew, відсутні `docker`/`colima` встановлюються через `brew install docker colima` і запускаються через `colima start --cpu 4 --memory 8`. Без Homebrew в лог виводяться команда Homebrew і посилання на `.dmg` Docker Desktop (автоматичного встановлення з правами адміністратора немає). Перед збиранням запустіть container runtime.
+   - Образ тулчейну `stardewmapi-nx-toolchain:20260219-rel3-sdk-net10` за відсутності збирається через `scripts/docker/build_release_sdk_image.sh`.
+5. **Натисніть Build.** Праворуч видно чипи стадій (`prepare → patch → [bake] → aot → link → package [→ nsp]`; `bake` з'являється, коли вибрано теку Mods) і живий лог. Кнопки: **Cancel build**, **Open output folder**, **Open stage logs**, **Copy output path**.
+6. **Заберіть результат:** NSP-збирання пише `<output>/StardewMAPI-nx-<version>.nsp` і `nsp-manifest.json`; SD-збирання — `<output>/sdcard/`; в обох випадках створюється `<output>/build-manifest.json` (і лишається `build-plan.json`). Логи стадій лежать у `<workdir>/logs/<stage>.log`.
+7. **Встановлення на Switch** — див. [Встановлення на Switch](#install-switch).
+
+#### macOS — CLI
+
+Той самий бінарник — і GUI, і CLI: без аргументів відкривається Builder, з аргументами запускається CLI (делегується вбудованому `bin/stardewmapi-nx`). Використовуйте `stardewmapi-nx-macos-arm64` на Apple Silicon або `stardewmapi-nx-macos-x64` на Intel; `--help` і `--version` обробляються на місці, без розпакування runtime.
+
+```bash
+chmod +x stardewmapi-nx-macos-arm64
+./stardewmapi-nx-macos-arm64 --version
+./stardewmapi-nx-macos-arm64 provision --dry-run     # показати, чого бракує / що буде встановлено
+./stardewmapi-nx-macos-arm64 provision               # завантажити/налаштувати інструменти + зібрати образ тулчейну
+
+./stardewmapi-nx-macos-arm64 doctor --game "$HOME/Stardew Valley" --mods "$HOME/Stardew Mods"
+./stardewmapi-nx-macos-arm64 game inspect --path "$HOME/Stardew Valley" --mods "$HOME/Stardew Mods"
+./stardewmapi-nx-macos-arm64 mods validate --mods "$HOME/Stardew Mods" --json -
+
+# Модифікований NSP
+./stardewmapi-nx-macos-arm64 build \
+  --game-dir "$HOME/Stardew Valley" \
+  --mods-dir "$HOME/Stardew Mods" \
+  --workdir "$HOME/.cache/stardewmapi-nx" \
+  --out-dir "$HOME/.cache/stardewmapi-nx/out" \
+  --json-saves --nsp --keys "$HOME/.switch/prod.keys" --aot-mode optimized
+
+# SD-пакет: та сама команда без --nsp --keys
+./stardewmapi-nx-macos-arm64 build \
+  --game-dir "$HOME/Stardew Valley" \
+  --mods-dir "$HOME/Stardew Mods" \
+  --workdir "$HOME/.cache/stardewmapi-nx" \
+  --out-dir "$HOME/.cache/stardewmapi-nx/out" \
+  --json-saves --aot-mode optimized
+```
+
+Додайте `--dry-run`, щоб надрукувати план стадій без запису файлів; `--help` або `build --help` перелічує всі опції. Із вихідного коду використовуйте `tools/stardewmapi-nx.sh` або `dotnet run --project src/StardewMAPI.Nx.Cli -- ...`.
+
+### Опції CLI, результати та коди виходу (усі платформи)
+
+Повний довідник — довідка CLI (`--help`, `build --help`, `provision --help`, ...). Основні опції:
+
+| Опція | Призначення |
+| --- | --- |
+| `--game-dir <dir>` (аліаси `--game`, `--path`) | Тека встановлення Stardew Valley. |
+| `--mods-dir <dir>` (аліас `--mods`, можна повторювати) | Кореневі теки модів; за наявності моди запікаються. |
+| `--workdir <dir>` | Робоча/кеш-тека стадій (типово `~/.cache/stardewmapi-nx`). |
+| `--out-dir <dir>` (аліаси `--output`, `-o`) | Тека результатів: `build-manifest.json`, `nsp-manifest.json`, `.nsp` або `sdcard/`. |
+| `--nsp` / `--keys <path>` | Запустити стадію пакування NSP; шлях до `prod.keys` (лише читання, ніколи не копіюється й не друкується). |
+| `--json-saves` | Згенерувати `SaveSerialization.dll` і перевести основне збереження на типізований JSON (`SJ01` + zlib). |
+| `--no-bake` | Пропустити стадію bake, навіть якщо моди є. |
+| `--aot-mode fast\|optimized` | Профіль AOT: `fast` (типово) або `optimized` (LLVM AOT + дедуплікація generic-коду; збирання довше, код менший і швидший). |
+| `--lz4-xnb` | Транскодувати XNB LZX → чистий LZ4 на стадії package/NSP (типово вимкнено). |
+| `--perf-logging` / `--no-perf-logging` | Примусово увімкнути або вимкнути діагностику продуктивності stage_patch (`--fps-profile` + `--save-timing`); у довідці CLI зазначено, що для прямих CLI-збірок вони увімкнені типово, а GUI-збірки передають `--no-perf-logging`, якщо не позначено *Performance logging*. |
+| `--docker` / `--no-docker` | Примусово увімкнути або вимкнути запуск стадій aot/link/nsp у Docker (типово auto на не-Linux хостах). |
+| `--fresh` | Перезапустити prepare з нуля (`stage_prepare.sh --clean`). |
+| `--json`, `--dry-run`, `--help`, `--version` | JSON-вивід, друк плану без запису файлів, довідка, версія. |
+
+**Результати:** `<output>/StardewMAPI-nx-<version>.nsp` + `nsp-manifest.json` або `<output>/sdcard/`; `<output>/build-manifest.json` і `build-plan.json`; логи стадій у `<workdir>/logs/<stage>.log`.
+
+**Коди виходу:** `0` успіх; `1` помилка / невірний ввід (включно з помилкою завантаження, перевірки контрольної суми, розпакування чи збирання образу та провалом валідації); `2` помилка використання (невірні аргументи або невідома команда); `3` відсутня передумова або потрібна ручна дія (наприклад, Docker-демон не запущено); стадія збирання, що впала, передає власний ненульовий код виходу.
+
+<a id="install-switch"></a>
+
+### Встановлення на Switch (усі платформи)
+
+**Варіант A — однофайловий NSP.** На CFW-консолі із signature-патчами (sys-patch/sigpatches) встановіть `<output>/StardewMAPI-nx-<version>.nsp` через DBI over MTP і запустіть новий homebrew-застосунок із домашнього меню. NSP встановлюється як звичайний homebrew-застосунок і містить Content, Mods і `smapi-internal` у своєму RomFS.
+
+**Варіант B — SD-пакет.** Скопіюйте вміст `<output>/sdcard/` у корінь SD-карти, щоб вийшли `/switch/StardewMAPI-nx.nro` і `/switch/StardewMAPI-nx/...`, потім запустіть `/switch/StardewMAPI-nx.nro` із hbmenu.
+
+**Перший запуск і runtime-дані (обидва варіанти):**
+
+- Під час першого запуску лаунчер дзеркалить вбудовані дані в `/switch/StardewMAPI-nx/` за потребою: для NSP-збірок вбудовані `Mods/` і `smapi-internal/` копіюються з RomFS NSP на SD-карту (під час наступних запусків копіювання пропускається, якщо вбудоване дерево не змінилося), а `Content/ContentHashes.json` дзеркалиться в `/switch/StardewMAPI-nx/Content/`, тоді як сам Content читається з RomFS. SD-пакети вже містять `Content/`, `Mods/` і `smapi-internal/` у `/switch/StardewMAPI-nx/`.
+- Наявні збереження Switch з офіційних даних збережень консолі імпортуються під час першого запуску.
+- Дані та збереження лежать у `/switch/StardewMAPI-nx/home/`; логи — у `/switch/StardewMAPI-nx/logs/`, по одному логу лаунчера на запуск у `logs/launcher/launcher-*.log`; бекапи збережень SMAPI — у `/switch/StardewMAPI-nx/save-backups/`.
+- Опційний `/switch/StardewMAPI-nx/managed.env` (по одному рядку `KEY=VALUE`) перевизначає параметри рантайму без перезбирання.
 
 <a id="roadmap"></a>
 
 ## Плани
 
-Проєкт стабільний у версії 1.1.1-hotfix. Далі — поступові покращення: більші набори модів і більше патернів динамічних Harmony/транспайлерів, подальша оптимізація завантаження й часу кадру, загальне полірування.
+Проєкт стабільний у версії 1.1.1-hotfix. Далі — поступові покращення: більші колекції модів і більше патернів динамічних Harmony/транспайлерів, подальша оптимізація завантаження й часу кадру, загальне полірування.
 
 <a id="credits"></a>
 

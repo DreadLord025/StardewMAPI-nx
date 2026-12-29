@@ -15,7 +15,7 @@
 
 StardewMAPI-nx 是一个面向个人使用的独立 Homebrew 项目。它不会修改官方 eShop 版本，也不包含任何游戏文件、模组二进制或主机密钥：你需要提供自己的 Stardew Valley 1.6.x 安装、模组，以及（构建 NSP 时的）`prod.keys`。
 
-> **状态：stable，版本 1.1.1-hotfix。** 已在真实 Switch V2（HOS 23.6.0，Atmosphère/UltraNX）上用 28 个模组的整合包验证通过——包括 SMAPI、Content Patcher、Harmony 模组、SVE、FTM、JSON 存档和系统 FPS 计数器。
+> **状态：stable，版本 1.1.1-hotfix。** 已在真实 Switch V2（HOS 23.6.0，Atmosphère/UltraNX）上验证通过，覆盖 SMAPI、Content Patcher、Harmony 模组、SVE、FTM、JSON 存档和系统 FPS 计数器。
 
 <a id="features"></a>
 
@@ -36,7 +36,6 @@ StardewMAPI-nx 是一个面向个人使用的独立 Homebrew 项目。它不会�
 - **SMAPI 热路径：** 脏跟踪 watchers、增量背包/箱子快照、更轻量的事件触发，以及对相同重复模组错误的节流——过时的模组不再刷屏日志或拖慢帧率。
 - **加载：** 后台 XNB 预取与载荷缓存、惰性图块表存在性探测（建图时不加载完整纹理）、通用空闲内容缓存淘汰、可选 LZX→LZ4 转码，以及强类型 JSON 存档。
 - **渲染：** 更快的 SpriteBatch 排序/刷新、独立精灵顶点缓冲、采样器/矩阵缓存、xTile 绘制与图块边界缓存。
-- **28 模组整合包实测（默认频率）：** 农场约 58–60 FPS（此前约 38），农场加载约 24 秒（此前约 45 秒），内存占用明显降低。
 
 ### GUI 与 CLI
 
@@ -65,32 +64,248 @@ StardewMAPI-nx 是一个面向个人使用的独立 Homebrew 项目。它不会�
 
 <a id="quick-start"></a>
 
-## 快速开始
+## 快速开始：分步指南
 
-**要求：** Windows、Linux 或 macOS 宿主机（Linux 工具链需要 Docker）、带子模块的 Git、你自己的桌面版 Stardew Valley 1.6.x 副本、你的模组，以及用于 NSP 的 `prod.keys`（绝不会复制到仓库或日志中）。
+### 所有平台的共同前提
 
-```bash
-# 构建带模组的 NSP（去掉 --nsp/--keys 得到 SD 卡 NRO 包）
-bash scripts/docker/build_release_sdk_image.sh
-dotnet run --project src/StardewMAPI.Nx.Cli -- build \
-  --game-dir "/path/to/Stardew Valley" \
-  --mods-dir "/path/to/Mods" \
-  --workdir "$HOME/.cache/stardewmapi-nx" \
-  --out-dir "$HOME/.cache/stardewmapi-nx/out" \
-  --nsp --keys "/path/to/prod.keys"
+- **宿主系统：** Windows 10/11 x64、Linux x64，或 macOS arm64（Apple Silicon）/ x64（Intel）。
+- **你自己的桌面版 Stardew Valley 1.6.x：** 安装目录需包含 `Stardew Valley.dll`、`MonoGame.Framework.dll` 和 `Content/`（完整的 Windows 安装还包含 `Stardew Valley.exe`；缺少它时 preflight 只会给出警告）。不会打包或下载任何游戏文件。
+- **SMAPI 模组（可选）：** 一个文件夹，其子文件夹是模组，每个模组带 `manifest.json`（也可以直接选择单个模组文件夹）。Mods 文件夹留空则构建无模组版本。支持：**SMAPI、Content Patcher、Harmony 模组、SVE、FTM、JSON 存档和系统 FPS 计数器**。
+- **`prod.keys`（仅 NSP 输出需要）：** 你自己的主机密钥，请放在仓库之外。只会记住路径；文件以只读方式访问，内容永远不会显示、写入日志、复制或保存。
+- **宿主工具：** `bash`（Windows 上为 Git Bash）、容器运行时（Docker 或 Podman）及工具链镜像 `stardewmapi-nx-toolchain:20260219-rel3-sdk-net10`、Python 3.12 和 .NET SDK 11.0.101。GUI 中的 **Run preflight** 或 CLI 中的 `provision` 会自动下载并配置缺失的便携工具（.NET SDK、Python、尽可能的容器运行时，以及通过 `scripts/docker/build_release_sdk_image.sh` 构建工具链镜像）。在 Windows 上，Git Bash 是 `provision` 唯一无法安装的宿主工具，它会输出如何安装 Git for Windows。
+- **发布二进制：** <https://github.com/DreadLord025/StardewMAPI-nx/releases>。
+- **首次运行：** 二进制会把内置运行时载荷解压到每用户数据目录，并在之后复用：Windows 为 `%LOCALAPPDATA%\StardewMAPI-nx\runtime\<hash>`，Linux 为 `$XDG_DATA_HOME/StardewMAPI-nx/runtime/<hash>`（仅支持绝对路径的 `XDG_DATA_HOME`）或 `~/.local/share/StardewMAPI-nx/runtime/<hash>`，macOS 为 `~/Library/Application Support/StardewMAPI-nx/runtime/<hash>`。删除该文件夹即可撤销；旧的哈希目录不会自动清理。
+
+### Windows
+
+#### Windows — GUI（推荐）
+
+1. **下载** [发布页](https://github.com/DreadLord025/StardewMAPI-nx/releases) 中的 `StardewMAPI.nx.Builder.exe` 到任意文件夹。
+2. **双击启动。** exe 未签名，因此首次启动时 SmartScreen 可能给出警告。不带参数启动会打开 Builder 窗口，并把内置运行时载荷解压到 `%LOCALAPPDATA%\StardewMAPI-nx\runtime\<hash>`。
+3. **填写左侧设置面板：**
+   - **Folders：** *Stardew Valley game folder* —— 含 `Stardew Valley.exe`、`Stardew Valley.dll`、`MonoGame.Framework.dll` 和 `Content/` 的桌面安装目录；*Mods folder (optional)* —— 子文件夹是带 `manifest.json` 的 SMAPI 模组；选择文件夹会扫描模组并把结果写入构建日志，留空则不构建模组；*Output folder* 和 *Work / cache folder* —— 两者都放在仓库之外（除非勾选 *Fresh prepare*，否则工作文件夹会在多次构建间复用）。
+   - **Output：** *Output type* —— `Single-file NSP (install from the home menu)` 或 `SD package (NRO + sdcard/ layout)`；*Version string* —— 默认 `1.00`，会写入清单、文件名和 NACP。
+   - **Build profile：** *AOT mode* —— `Fast`（默认，标准 Mono AOT，构建更快）或 `Optimized`（LLVM AOT + 泛型去重：AOT 阶段明显更久，代码更小更快）；*Fast JSON saves*（`--json-saves`）—— **默认开启**（强类型 `SJ01` + zlib JSON 主存档；旧 XML/zlib 存档仍可读取，`SaveGameInfo` 保持 XML）。
+   - **Mods**（选择 Mods 文件夹后启用）：*Mod AOT inputs* —— `Full`（默认，全部模组程序集）或 `Minimal`（精简集合）。
+   - **Build options：** *Generate ContentReaders.dll automatically*；*Fresh prepare*（从头重跑 prepare，`--fresh`）；*Transcode XNB LZX → LZ4*（默认关闭；Switch 上资源解码更快，NSP 更大）；*Performance logging*（默认关闭；在 launcher 日志中启用 `--fps-profile` 和 `--save-timing`）；*Docker (aot / link / nsp stages)* —— `Auto`、`Force Docker`、`Disable Docker`；*Content root*（可选，例如 `romfs:/Content`；NSP 构建已默认使用它）。
+   - **NSP metadata**（仅 NSP 输出）：*prod.keys* —— 只保存路径，内容永远不会显示、写入日志、复制或保存；*Title ID* —— 默认 `0100535444570000`（Homebrew 范围）；*Title name*；*Icon* —— 256×256 JPEG（默认使用内置的 `scripts/nsp/icon-256.jpg`）。作者始终为 `DreadLord025`（没有作者输入框）。
+   - **Advanced**（位于 *Show advanced options* 下）：*Link inputs folder*、*Docker image*、*CLI DLL override*、*Repository root override*。
+4. **点击 Run preflight。** 缺少工具时会先自动运行 provision，然后检查所有项目并以 OK / WARN / FAIL / SKIP 行和 `Fix:` 提示列出；按提示修复 FAIL 行后重跑。在 Windows 上：
+   - .NET SDK 11.0.101 和 Python 3.12.16 会便携安装到 `%LOCALAPPDATA%\StardewMAPI-nx\tools`。
+   - 如果没有 Docker，会把 Docker Desktop 安装程序下载到 `%LOCALAPPDATA%\StardewMAPI-nx\downloads` 并以 `install --quiet --accept-license` 运行 —— 这一步需要管理员权限。安装完成后启动 Docker Desktop（有时需要注销或重启）。没有管理员权限时，日志会输出安装程序路径和手动步骤。
+   - Docker 可用但镜像缺失时，会通过 `bash scripts/docker/build_release_sdk_image.sh` 构建 `stardewmapi-nx-toolchain:20260219-rel3-sdk-net10`（需要 `PATH` 中有 Git Bash 的 `bash`）。
+5. **点击 Build。** 右侧显示阶段标签（`prepare → patch → [bake] → aot → link → package [→ nsp]`；设置 Mods 文件夹后会出现 `bake`）并实时输出日志。可使用 **Cancel build**、**Open output folder**、**Open stage logs**、**Copy output path**。
+6. **获取结果：** NSP 构建输出 `<output>\StardewMAPI-nx-<version>.nsp` 和 `nsp-manifest.json`；SD 构建输出 `<output>\sdcard\`；两者都会生成 `<output>\build-manifest.json`（并保留 `build-plan.json`）。各阶段日志在 `<workdir>\logs\<stage>.log`。
+7. **在 Switch 上安装** —— 见 [在 Switch 上安装](#install-switch)。
+
+#### Windows — CLI
+
+`StardewMAPI.nx.Builder.exe` 是 GUI；CLI 二进制 `stardewmapi-nx.exe` 位于其内置运行时载荷中。解压一次后即可在 PowerShell 中调用：
+
+```powershell
+# 解压运行时载荷；运行时位于 <dir>\<hash12>\
+.\StardewMAPI.nx.Builder.exe --extract-runtime "$env:LOCALAPPDATA\StardewMAPI-nx\runtime-manual"
+
+# 找到内置 CLI：<dir>\<hash12>\bin\stardewmapi-nx.exe
+$cli = Get-ChildItem "$env:LOCALAPPDATA\StardewMAPI-nx\runtime-manual" -Directory |
+  ForEach-Object { Join-Path $_.FullName "bin\stardewmapi-nx.exe" } |
+  Select-Object -First 1
+& $cli --version
 ```
 
-或者下载对应系统的发布二进制并使用 Builder GUI（或以 CLI 参数运行同一二进制）。
+然后用 `& $cli ...` 运行 CLI。`provision` 可直接使用；如果希望 `doctor`/`build` 也像 GUI 一样自动补装工具，请设置 `STARDEWMAPI_NX_PROVISION=1`：
 
-- `stardewmapi-nx doctor` 检查宿主机是否就绪；`--help` 列出所有选项。
-- 在 CFW 主机上通过 DBI over MTP 安装 NSP，或把 `sdcard/`（NRO 与 `/switch/StardewMAPI-nx/`）复制到 SD 卡，然后从主菜单 / hbmenu 启动。
-- 发布二进制与说明：<https://github.com/DreadLord025/StardewMAPI-nx/releases>。
+```powershell
+$env:STARDEWMAPI_NX_PROVISION = "1"   # 可选：doctor/build 前自动补装
+& $cli provision --dry-run            # 只显示缺少什么 / 将安装什么，不做任何更改
+& $cli provision                      # 下载并配置缺失工具 + 构建工具链镜像
+
+& $cli doctor --game "C:\Program Files (x86)\Steam\steamapps\common\Stardew Valley" --mods "C:\Mods"
+& $cli game inspect --path "C:\Program Files (x86)\Steam\steamapps\common\Stardew Valley" --mods "C:\Mods"
+& $cli mods validate --mods "C:\Mods" --json -
+
+# 构建带模组的 NSP（去掉 --nsp --keys 即为 SD 卡包）
+& $cli build `
+  --game-dir "C:\Program Files (x86)\Steam\steamapps\common\Stardew Valley" `
+  --mods-dir "C:\Mods" `
+  --workdir "$env:USERPROFILE\.cache\stardewmapi-nx" `
+  --out-dir "$env:USERPROFILE\.cache\stardewmapi-nx\out" `
+  --json-saves --nsp --keys "$env:USERPROFILE\.switch\prod.keys" --aot-mode optimized
+```
+
+从源码运行时，改用 PowerShell 包装脚本或 `dotnet run`：
+
+```powershell
+.\tools\stardewmapi-nx.ps1 build --game-dir "..." --mods-dir "..." --workdir "..." --out-dir "..." --json-saves --dry-run
+dotnet run --project src\StardewMAPI.Nx.Cli -- build --game-dir "..." --mods-dir "..." --workdir "..." --out-dir "..."
+```
+
+从源码运行需要 .NET 11 SDK 及宿主工具（`bash`、Python、Docker + 工具链镜像）；自动补装对发布二进制默认开启，对源码检出可通过 `STARDEWMAPI_NX_PROVISION=1` 开启。
+
+### Linux
+
+#### Linux — GUI
+
+1. **下载** [发布页](https://github.com/DreadLord025/StardewMAPI-nx/releases) 中的 `stardewmapi-nx-linux-x64`。
+2. **赋予执行权限并启动：**
+   ```bash
+   chmod +x stardewmapi-nx-linux-x64
+   ./stardewmapi-nx-linux-x64
+   ```
+   不带参数启动会打开 Builder 窗口（Avalonia），并把内置运行时载荷解压到 `$XDG_DATA_HOME/StardewMAPI-nx/runtime/<hash>`（仅支持绝对路径的 `XDG_DATA_HOME`）或 `~/.local/share/StardewMAPI-nx/runtime/<hash>`。
+3. **填写左侧设置面板：**
+   - **Folders：** *Stardew Valley game folder* —— 含 `Stardew Valley.dll`、`MonoGame.Framework.dll` 和 `Content/` 的桌面安装目录；*Mods folder (optional)* —— 子文件夹是带 `manifest.json` 的 SMAPI 模组；选择文件夹会扫描模组并把结果写入构建日志，留空则不构建模组；*Output folder* 和 *Work / cache folder* —— 两者都放在仓库之外（除非勾选 *Fresh prepare*，否则工作文件夹会在多次构建间复用）。
+   - **Output：** *Output type* —— `Single-file NSP (install from the home menu)` 或 `SD package (NRO + sdcard/ layout)`；*Version string* —— 默认 `1.00`，会写入清单、文件名和 NACP。
+   - **Build profile：** *AOT mode* —— `Fast`（默认，标准 Mono AOT，构建更快）或 `Optimized`（LLVM AOT + 泛型去重：AOT 阶段明显更久，代码更小更快）；*Fast JSON saves*（`--json-saves`）—— **默认开启**（强类型 `SJ01` + zlib JSON 主存档；旧 XML/zlib 存档仍可读取，`SaveGameInfo` 保持 XML）。
+   - **Mods**（选择 Mods 文件夹后启用）：*Mod AOT inputs* —— `Full`（默认，全部模组程序集）或 `Minimal`（精简集合）。
+   - **Build options：** *Generate ContentReaders.dll automatically*；*Fresh prepare*（从头重跑 prepare，`--fresh`）；*Transcode XNB LZX → LZ4*（默认关闭；Switch 上资源解码更快，NSP 更大）；*Performance logging*（默认关闭；在 launcher 日志中启用 `--fps-profile` 和 `--save-timing`）；*Docker (aot / link / nsp stages)* —— `Auto`、`Force Docker`、`Disable Docker`；*Content root*（可选，例如 `romfs:/Content`；NSP 构建已默认使用它）。
+   - **NSP metadata**（仅 NSP 输出）：*prod.keys* —— 只保存路径，内容永远不会显示、写入日志、复制或保存；*Title ID* —— 默认 `0100535444570000`（Homebrew 范围）；*Title name*；*Icon* —— 256×256 JPEG（默认使用内置的 `scripts/nsp/icon-256.jpg`）。作者始终为 `DreadLord025`（没有作者输入框）。
+   - **Advanced**（位于 *Show advanced options* 下）：*Link inputs folder*、*Docker image*、*CLI DLL override*、*Repository root override*。
+4. **点击 Run preflight。** 缺少工具时会先自动运行 provision，然后检查所有项目并以 OK / WARN / FAIL / SKIP 行和 `Fix:` 提示列出；按提示修复 FAIL 行后重跑。在 Linux 上：
+   - .NET SDK 11.0.101 和 Python 3.12.16 会便携安装到 `$XDG_DATA_HOME/StardewMAPI-nx/tools`（或 `~/.local/share/StardewMAPI-nx/tools`）。
+   - 会使用已有的 Docker 或 Podman；两者都没有时，会把便携版 rootless Podman 6.2.1 安装到 `<data>/tools/podman`，无需 sudo。如果它无法在该机器上运行，日志会输出手动步骤，preflight 会报告失败。
+   - 工具链镜像 `stardewmapi-nx-toolchain:20260219-rel3-sdk-net10` 缺失时通过 `scripts/docker/build_release_sdk_image.sh` 构建。
+5. **点击 Build。** 右侧显示阶段标签（`prepare → patch → [bake] → aot → link → package [→ nsp]`；设置 Mods 文件夹后会出现 `bake`）并实时输出日志。可使用 **Cancel build**、**Open output folder**、**Open stage logs**、**Copy output path**。
+6. **获取结果：** NSP 构建输出 `<output>/StardewMAPI-nx-<version>.nsp` 和 `nsp-manifest.json`；SD 构建输出 `<output>/sdcard/`；两者都会生成 `<output>/build-manifest.json`（并保留 `build-plan.json`）。各阶段日志在 `<workdir>/logs/<stage>.log`。
+7. **在 Switch 上安装** —— 见 [在 Switch 上安装](#install-switch)。
+
+#### Linux — CLI
+
+同一个二进制既是 GUI 也是 CLI：不带参数打开 Builder，带参数则运行 CLI（委托给内置的 `bin/stardewmapi-nx`）。`--help` 和 `--version` 在进程内直接响应，不会解压运行时。
+
+```bash
+chmod +x stardewmapi-nx-linux-x64
+./stardewmapi-nx-linux-x64 --version
+./stardewmapi-nx-linux-x64 provision --dry-run     # 显示缺少什么 / 将安装什么
+./stardewmapi-nx-linux-x64 provision               # 下载/配置缺失工具 + 构建工具链镜像
+
+./stardewmapi-nx-linux-x64 doctor --game "$HOME/Stardew Valley" --mods "$HOME/Stardew Mods"
+./stardewmapi-nx-linux-x64 game inspect --path "$HOME/Stardew Valley" --mods "$HOME/Stardew Mods"
+./stardewmapi-nx-linux-x64 mods validate --mods "$HOME/Stardew Mods" --json -
+
+# 带模组的 NSP
+./stardewmapi-nx-linux-x64 build \
+  --game-dir "$HOME/Stardew Valley" \
+  --mods-dir "$HOME/Stardew Mods" \
+  --workdir "$HOME/.cache/stardewmapi-nx" \
+  --out-dir "$HOME/.cache/stardewmapi-nx/out" \
+  --json-saves --nsp --keys "$HOME/.switch/prod.keys" --aot-mode optimized
+
+# SD 卡包：同一条命令去掉 --nsp --keys
+./stardewmapi-nx-linux-x64 build \
+  --game-dir "$HOME/Stardew Valley" \
+  --mods-dir "$HOME/Stardew Mods" \
+  --workdir "$HOME/.cache/stardewmapi-nx" \
+  --out-dir "$HOME/.cache/stardewmapi-nx/out" \
+  --json-saves --aot-mode optimized
+```
+
+加上 `--dry-run` 可只打印计划阶段而不写入任何文件；`--help` 或 `build --help` 列出全部选项。从源码运行时使用 `tools/stardewmapi-nx.sh` 或 `dotnet run --project src/StardewMAPI.Nx.Cli -- ...`。
+
+### macOS
+
+#### macOS — GUI
+
+1. **下载** [发布页](https://github.com/DreadLord025/StardewMAPI-nx/releases) 中的 `stardewmapi-nx-macos-arm64`（Apple Silicon）或 `stardewmapi-nx-macos-x64`（Intel）。
+2. **赋予执行权限并启动：**
+   ```bash
+   chmod +x stardewmapi-nx-macos-arm64
+   ./stardewmapi-nx-macos-arm64
+   ```
+   发布版使用 ad-hoc 签名。如果 Gatekeeper 阻止运行，请右键点击二进制 → **Open**（确认一次），或移除隔离属性：`xattr -dr com.apple.quarantine stardewmapi-nx-macos-arm64`。不带参数启动会打开 Builder 窗口（Avalonia），并把内置运行时载荷解压到 `~/Library/Application Support/StardewMAPI-nx/runtime/<hash>`。
+3. **填写左侧设置面板：**
+   - **Folders：** *Stardew Valley game folder* —— 含 `Stardew Valley.dll`、`MonoGame.Framework.dll` 和 `Content/` 的桌面安装目录；*Mods folder (optional)* —— 子文件夹是带 `manifest.json` 的 SMAPI 模组；选择文件夹会扫描模组并把结果写入构建日志，留空则不构建模组；*Output folder* 和 *Work / cache folder* —— 两者都放在仓库之外并位于 `/Users` 下，以便 Docker Desktop / Colima 挂载（除非勾选 *Fresh prepare*，否则工作文件夹会在多次构建间复用）。
+   - **Output：** *Output type* —— `Single-file NSP (install from the home menu)` 或 `SD package (NRO + sdcard/ layout)`；*Version string* —— 默认 `1.00`，会写入清单、文件名和 NACP。
+   - **Build profile：** *AOT mode* —— `Fast`（默认，标准 Mono AOT，构建更快）或 `Optimized`（LLVM AOT + 泛型去重：AOT 阶段明显更久，代码更小更快）；*Fast JSON saves*（`--json-saves`）—— **默认开启**（强类型 `SJ01` + zlib JSON 主存档；旧 XML/zlib 存档仍可读取，`SaveGameInfo` 保持 XML）。
+   - **Mods**（选择 Mods 文件夹后启用）：*Mod AOT inputs* —— `Full`（默认，全部模组程序集）或 `Minimal`（精简集合）。
+   - **Build options：** *Generate ContentReaders.dll automatically*；*Fresh prepare*（从头重跑 prepare，`--fresh`）；*Transcode XNB LZX → LZ4*（默认关闭；Switch 上资源解码更快，NSP 更大）；*Performance logging*（默认关闭；在 launcher 日志中启用 `--fps-profile` 和 `--save-timing`）；*Docker (aot / link / nsp stages)* —— `Auto`、`Force Docker`、`Disable Docker`；*Content root*（可选，例如 `romfs:/Content`；NSP 构建已默认使用它）。
+   - **NSP metadata**（仅 NSP 输出）：*prod.keys* —— 只保存路径，内容永远不会显示、写入日志、复制或保存；*Title ID* —— 默认 `0100535444570000`（Homebrew 范围）；*Title name*；*Icon* —— 256×256 JPEG（默认使用内置的 `scripts/nsp/icon-256.jpg`）。作者始终为 `DreadLord025`（没有作者输入框）。
+   - **Advanced**（位于 *Show advanced options* 下）：*Link inputs folder*、*Docker image*、*CLI DLL override*、*Repository root override*。
+4. **点击 Run preflight。** 缺少工具时会先自动运行 provision，然后检查所有项目并以 OK / WARN / FAIL / SKIP 行和 `Fix:` 提示列出；按提示修复 FAIL 行后重跑。在 macOS 上：
+   - .NET SDK 11.0.101 和 Python 3.12.16 会便携安装到 `~/Library/Application Support/StardewMAPI-nx/tools`。
+   - 会使用已有的 `docker`、`podman` 或 `colima`。如果装有 Homebrew，缺失的 `docker`/`colima` 会通过 `brew install docker colima` 安装并以 `colima start --cpu 4 --memory 8` 启动。没有 Homebrew 时，日志会输出 Homebrew 命令和 Docker Desktop 的 `.dmg` 链接（不会自动以管理员权限安装）。构建前请先启动容器运行时。
+   - 工具链镜像 `stardewmapi-nx-toolchain:20260219-rel3-sdk-net10` 缺失时通过 `scripts/docker/build_release_sdk_image.sh` 构建。
+5. **点击 Build。** 右侧显示阶段标签（`prepare → patch → [bake] → aot → link → package [→ nsp]`；设置 Mods 文件夹后会出现 `bake`）并实时输出日志。可使用 **Cancel build**、**Open output folder**、**Open stage logs**、**Copy output path**。
+6. **获取结果：** NSP 构建输出 `<output>/StardewMAPI-nx-<version>.nsp` 和 `nsp-manifest.json`；SD 构建输出 `<output>/sdcard/`；两者都会生成 `<output>/build-manifest.json`（并保留 `build-plan.json`）。各阶段日志在 `<workdir>/logs/<stage>.log`。
+7. **在 Switch 上安装** —— 见 [在 Switch 上安装](#install-switch)。
+
+#### macOS — CLI
+
+同一个二进制既是 GUI 也是 CLI：不带参数打开 Builder，带参数则运行 CLI（委托给内置的 `bin/stardewmapi-nx`）。Apple Silicon 使用 `stardewmapi-nx-macos-arm64`，Intel 使用 `stardewmapi-nx-macos-x64`；`--help` 和 `--version` 在进程内直接响应，不会解压运行时。
+
+```bash
+chmod +x stardewmapi-nx-macos-arm64
+./stardewmapi-nx-macos-arm64 --version
+./stardewmapi-nx-macos-arm64 provision --dry-run     # 显示缺少什么 / 将安装什么
+./stardewmapi-nx-macos-arm64 provision               # 下载/配置缺失工具 + 构建工具链镜像
+
+./stardewmapi-nx-macos-arm64 doctor --game "$HOME/Stardew Valley" --mods "$HOME/Stardew Mods"
+./stardewmapi-nx-macos-arm64 game inspect --path "$HOME/Stardew Valley" --mods "$HOME/Stardew Mods"
+./stardewmapi-nx-macos-arm64 mods validate --mods "$HOME/Stardew Mods" --json -
+
+# 带模组的 NSP
+./stardewmapi-nx-macos-arm64 build \
+  --game-dir "$HOME/Stardew Valley" \
+  --mods-dir "$HOME/Stardew Mods" \
+  --workdir "$HOME/.cache/stardewmapi-nx" \
+  --out-dir "$HOME/.cache/stardewmapi-nx/out" \
+  --json-saves --nsp --keys "$HOME/.switch/prod.keys" --aot-mode optimized
+
+# SD 卡包：同一条命令去掉 --nsp --keys
+./stardewmapi-nx-macos-arm64 build \
+  --game-dir "$HOME/Stardew Valley" \
+  --mods-dir "$HOME/Stardew Mods" \
+  --workdir "$HOME/.cache/stardewmapi-nx" \
+  --out-dir "$HOME/.cache/stardewmapi-nx/out" \
+  --json-saves --aot-mode optimized
+```
+
+加上 `--dry-run` 可只打印计划阶段而不写入任何文件；`--help` 或 `build --help` 列出全部选项。从源码运行时使用 `tools/stardewmapi-nx.sh` 或 `dotnet run --project src/StardewMAPI.Nx.Cli -- ...`。
+
+### CLI 选项、输出与退出码（所有平台）
+
+完整参考见 CLI 帮助（`--help`、`build --help`、`provision --help` 等）。常用选项：
+
+| 选项 | 含义 |
+| --- | --- |
+| `--game-dir <dir>`（别名 `--game`、`--path`） | Stardew Valley 安装目录。 |
+| `--mods-dir <dir>`（别名 `--mods`，可重复） | 模组根目录；存在时会被烘焙。 |
+| `--workdir <dir>` | 各阶段的工作/缓存目录（默认 `~/.cache/stardewmapi-nx`）。 |
+| `--out-dir <dir>`（别名 `--output`、`-o`） | 输出目录：`build-manifest.json`、`nsp-manifest.json`、`.nsp` 或 `sdcard/`。 |
+| `--nsp` / `--keys <path>` | 运行 NSP 打包阶段；`prod.keys` 路径（只读，永不复制或打印）。 |
+| `--json-saves` | 生成 `SaveSerialization.dll`，并将主存档切换为强类型 JSON（`SJ01` + zlib）。 |
+| `--no-bake` | 即使存在模组也跳过 bake 阶段。 |
+| `--aot-mode fast\|optimized` | AOT 配置：`fast`（默认）或 `optimized`（LLVM AOT + 泛型去重；构建更久，代码更小更快）。 |
+| `--lz4-xnb` | 在 package/NSP 阶段将 XNB 的 LZX 转码为原始 LZ4（默认关闭）。 |
+| `--perf-logging` / `--no-perf-logging` | 强制开启或关闭 stage_patch 性能诊断（`--fps-profile` + `--save-timing`）；CLI 帮助说明直接 CLI 构建默认开启，而 GUI 构建在未勾选 *Performance logging* 时会传入 `--no-perf-logging`。 |
+| `--docker` / `--no-docker` | 强制开启或关闭 aot/link/nsp 阶段的 Docker 包装（非 Linux 宿主默认 auto）。 |
+| `--fresh` | 从头重跑 prepare（`stage_prepare.sh --clean`）。 |
+| `--json`、`--dry-run`、`--help`、`--version` | JSON 输出、只打印计划不写文件、帮助、版本。 |
+
+**输出：** `<output>/StardewMAPI-nx-<version>.nsp` + `nsp-manifest.json`，或 `<output>/sdcard/`；`<output>/build-manifest.json` 和 `build-plan.json`；各阶段日志在 `<workdir>/logs/<stage>.log`。
+
+**退出码：** `0` 成功；`1` 错误 / 无效输入（包括下载、校验和、解压或镜像构建失败以及验证失败）；`2` 用法错误（参数错误或未知命令）；`3` 缺少前提或需要手动操作（例如 Docker 守护进程未运行）；构建阶段失败时会传播该阶段自己的非零退出码。
+
+<a id="install-switch"></a>
+
+### 在 Switch 上安装（所有平台）
+
+**方式 A —— 单文件 NSP。** 在带签名补丁（sys-patch/sigpatches）的 CFW 主机上，通过 DBI over MTP 安装 `<output>/StardewMAPI-nx-<version>.nsp`，然后从主菜单启动新的 Homebrew 应用。NSP 会作为普通 Homebrew 应用安装，并在其 RomFS 中嵌入 Content、Mods 和 `smapi-internal`。
+
+**方式 B —— SD 卡包。** 将 `<output>/sdcard/` 的内容复制到 SD 卡根目录，得到 `/switch/StardewMAPI-nx.nro` 和 `/switch/StardewMAPI-nx/...`，然后从 hbmenu 启动 `/switch/StardewMAPI-nx.nro`。
+
+**首次启动与运行时数据（两种方式相同）：**
+
+- 首次启动时，启动器会按需把内置数据镜像到 `/switch/StardewMAPI-nx/`：对于 NSP 构建，内置的 `Mods/` 和 `smapi-internal/` 会从 NSP 的 RomFS 复制到 SD 卡（内置目录树未变化时，后续启动会跳过复制），`Content/ContentHashes.json` 会镜像到 `/switch/StardewMAPI-nx/Content/`，而 Content 本身从 RomFS 读取。SD 卡包已经在 `/switch/StardewMAPI-nx/` 下包含 `Content/`、`Mods/` 和 `smapi-internal/`。
+- 首次启动时会从主机的官方存档数据中导入现有的 Switch 存档。
+- 数据与存档位于 `/switch/StardewMAPI-nx/home/`；日志位于 `/switch/StardewMAPI-nx/logs/`，每次运行一个启动器日志，路径为 `logs/launcher/launcher-*.log`；SMAPI 存档备份位于 `/switch/StardewMAPI-nx/save-backups/`。
+- 可选的 `/switch/StardewMAPI-nx/managed.env`（每行一个 `KEY=VALUE`）无需重新构建即可覆盖运行时调优参数。
 
 <a id="roadmap"></a>
 
 ## 路线图
 
-项目在 1.1.1-hotfix 版本进入稳定状态。后续为渐进式改进：更大的模组包与更多动态 Harmony/转译器模式、进一步优化加载与帧时间，以及整体打磨。
+项目在 1.1.1-hotfix 版本进入稳定状态。后续为渐进式改进：更大的模组集合与更多动态 Harmony/转译器模式、进一步优化加载与帧时间，以及整体打磨。
 
 <a id="credits"></a>
 
