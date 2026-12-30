@@ -63,7 +63,14 @@ internal static partial class ToolProvisioner
     internal static async Task<ProvisionProbe> ProbeWindowsAsync(string toolsRoot, string downloadsRoot, bool needContainer, CancellationToken ct)
     {
         var platform = ProvisionCatalog.CurrentPlatform();
-        var bash = FindExecutableOnPath("bash") is not null;
+        // Use the same Git Bash resolution rules as the build stages: reject the WSL launcher
+        // stubs in System32/WindowsApps instead of reporting any "bash.exe" as usable.
+        var resolvedBash = BuildOrchestrator.ResolveBash();
+        var bash = !string.IsNullOrWhiteSpace(resolvedBash) &&
+                   !resolvedBash.Equals("bash", StringComparison.OrdinalIgnoreCase) &&
+                   !resolvedBash.Contains("System32", StringComparison.OrdinalIgnoreCase) &&
+                   !resolvedBash.Contains("WindowsApps", StringComparison.OrdinalIgnoreCase) &&
+                   File.Exists(resolvedBash);
 
         string? dotNetExecutable = null;
         string? dotNetVersion = null;
@@ -209,7 +216,8 @@ internal static partial class ToolProvisioner
         }
 
         var engineReady = !string.IsNullOrWhiteSpace(probe.EngineKind) && probe.EngineDaemonReady && !string.IsNullOrWhiteSpace(probe.EngineExecutable);
-        var dockerExecutable = engineReady && probe.EngineKind == "docker" ? probe.EngineExecutable : FindWindowsDockerExecutable();
+        var engineKind = engineReady ? probe.EngineKind! : "docker";
+        var dockerExecutable = engineReady ? probe.EngineExecutable : FindWindowsDockerExecutable();
 
         foreach (var step in plan.Steps)
         {
@@ -300,7 +308,7 @@ internal static partial class ToolProvisioner
                         break;
                     }
 
-                    var built = await BuildImageAsync("docker", dockerExecutable, repositoryRoot, log, ct).ConfigureAwait(false);
+                    var built = await BuildImageAsync(engineKind, dockerExecutable, repositoryRoot, log, ct).ConfigureAwait(false);
                     if (!built)
                     {
                         failed = true;
@@ -352,15 +360,19 @@ internal static partial class ToolProvisioner
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeoutCts.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
         var tempDownload = installerPath + ".part-" + Guid.NewGuid().ToString("N");
+        var promoted = false;
         try
         {
             log.WriteLine($"{Prefix}downloading: {ProvisionCatalog.DockerDesktopWindowsInstaller}");
             log.WriteLine($"{Prefix}save to: {installerPath} (delete it to force a fresh download)");
             var lastPercent = -10L;
             var nextUnboundedReport = 0L;
-            await downloader.DownloadAsync(
+            await DownloadWithRetriesAsync(
+                downloader,
                 new Uri(ProvisionCatalog.DockerDesktopWindowsInstaller),
                 tempDownload,
+                "Docker Desktop",
+                log,
                 (received, total) =>
                 {
                     if (total is > 0)
@@ -380,22 +392,28 @@ internal static partial class ToolProvisioner
                 },
                 timeoutCts.Token).ConfigureAwait(false);
             File.Move(tempDownload, installerPath, overwrite: true);
+            promoted = true;
             log.WriteLine($"{Prefix}downloaded: {installerPath} ({new FileInfo(installerPath).Length} bytes)");
             await LogFileSha256Async(installerPath, log, ct).ConfigureAwait(false);
             return installerPath;
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
-            TryDeleteFile(tempDownload);
             log.WriteLine($"{Prefix}error: downloading Docker Desktop timed out after {timeoutSeconds}s ({ProvisionCatalog.DockerDesktopWindowsInstaller})");
             log.WriteLine($"{Prefix}check your network connection/proxy and re-run");
             return null;
         }
         catch (Exception ex) when (ex is HttpRequestException or IOException or UnauthorizedAccessException or InvalidOperationException or NotSupportedException)
         {
-            TryDeleteFile(tempDownload);
             log.WriteLine($"{Prefix}error: downloading Docker Desktop failed: {ex.Message} ({ProvisionCatalog.DockerDesktopWindowsInstaller})");
             return null;
+        }
+        finally
+        {
+            if (!promoted)
+            {
+                TryDeleteFile(tempDownload);
+            }
         }
     }
 
@@ -411,6 +429,18 @@ internal static partial class ToolProvisioner
     /// </summary>
     internal static async Task<bool> RunDockerDesktopInstallerAsync(string installerPath, TextWriter log, CancellationToken ct)
     {
+        // Authenticate the executable before running it: an unverified/stale cached installer must
+        // never be executed with the user's (possibly elevated) privileges.
+        var signatureProblem = await VerifyAuthenticodeAsync(installerPath, ct).ConfigureAwait(false);
+        if (signatureProblem is not null)
+        {
+            log.WriteLine($"{Prefix}error: Docker Desktop installer failed signature verification: {signatureProblem}");
+            log.WriteLine($"{Prefix}the unverified file was not executed: {installerPath}");
+            log.WriteLine($"{Prefix}delete it to re-download, or install Docker Desktop manually from https://www.docker.com/products/docker-desktop/");
+            TryDeleteFile(installerPath);
+            return false;
+        }
+
         var timeoutSeconds = ReadTimeout(DockerDesktopTimeoutEnvironmentVariable, DefaultDockerInstallTimeoutSeconds);
         log.WriteLine($"{Prefix}running: \"{installerPath}\" {string.Join(' ', DockerDesktopInstallArguments)}");
         log.WriteLine($"{Prefix}installing Docker Desktop silently (needs administrator rights; timeout {timeoutSeconds}s)");
@@ -487,6 +517,17 @@ internal static partial class ToolProvisioner
 
         if (ct.IsCancellationRequested)
         {
+            try
+            {
+                if (!process.HasExited)
+                {
+                    process.Kill(entireProcessTree: true);
+                }
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or Win32Exception or NotSupportedException)
+            {
+            }
+
             ct.ThrowIfCancellationRequested();
         }
 
@@ -505,6 +546,41 @@ internal static partial class ToolProvisioner
 
         log.WriteLine($"{Prefix}installed: Docker Desktop (installer exit code 0)");
         return true;
+    }
+
+    private static async Task<string?> VerifyAuthenticodeAsync(string path, CancellationToken ct)
+    {
+        if (!OperatingSystem.IsWindows() || !File.Exists(path))
+        {
+            return OperatingSystem.IsWindows() ? "file not found" : null;
+        }
+
+        // Query PowerShell's Authenticode verifier (no extra dependencies; works on Windows PowerShell 5.1+).
+        var script = "$s = Get-AuthenticodeSignature -LiteralPath $env:STARDEWMAPI_NX_VERIFY_FILE; " +
+                     "if ($s.Status -eq 'Valid') { $s.SignerCertificate.Subject } else { 'INVALID:' + $s.Status }";
+        var result = await ProcessRunner.RunAsync(
+            "powershell.exe",
+            ["-NoProfile", "-NonInteractive", "-Command", script],
+            TimeSpan.FromSeconds(30),
+            ct,
+            environment: new Dictionary<string, string> { ["STARDEWMAPI_NX_VERIFY_FILE"] = path }).ConfigureAwait(false);
+        if (!result.Started || result.TimedOut || result.ExitCode != 0)
+        {
+            return $"Authenticode check could not run ({ProcessRunner.FirstMeaningfulLine(result.StandardError.Length > 0 ? result.StandardError : result.Error ?? "exit " + result.ExitCode, 160)})";
+        }
+
+        var output = ProcessRunner.FirstMeaningfulLine(result.StandardOutput.Length > 0 ? result.StandardOutput : result.StandardError, 300);
+        if (output.StartsWith("INVALID:", StringComparison.OrdinalIgnoreCase))
+        {
+            return output;
+        }
+
+        if (output.IndexOf("Docker", StringComparison.OrdinalIgnoreCase) < 0)
+        {
+            return $"unexpected signer '{output}' (expected Docker Inc.)";
+        }
+
+        return null;
     }
 
     private static string? FindWindowsDockerExecutable()

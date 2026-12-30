@@ -24,49 +24,90 @@ static int hex_val(char c)
     return -1;
 }
 
-/* Map a UTF-8/arbitrary path to the ASCII-only name Horizon FS accepts:
- * printable ASCII except '%' is kept, other bytes become "%XX" (% -> %25). */
-static const char *sd_encode(struct _reent *r, const char *path, char *out, size_t cap)
+
+static int sd_enoent(struct _reent *r)
+{
+    return (r != NULL ? r->_errno : errno) == ENOENT;
+}
+
+static bool sd_is_fat_illegal(unsigned char c)
+{
+    return c == ':' || c == '*' || c == '?' || c == '"'
+        || c == '<' || c == '>' || c == '|';
+}
+
+/*
+ * Map a UTF-8/arbitrary path to the ASCII-only name Horizon FS accepts:
+ *  - printable ASCII except '%', FAT-illegal characters and a trailing
+ *    '.'/space inside a component is kept;
+ *  - '\' becomes '/';
+ *  - everything else (including '%' and bytes <0x20 / >=0x7F) becomes "%XX".
+ * Escaping '%' keeps the mapping injective: every encoded name is decoded back
+ * by sd_decode_in_place(), and raw on-disk names that were not produced by this
+ * encoder are detected by the round-trip check in w_dirnext() and left as-is.
+ */
+static bool sd_encode_path(const char *path, char *out, size_t cap)
 {
     static const char hex[] = "0123456789ABCDEF";
-    if (path == NULL)
-        return NULL;
+    if (path == NULL || out == NULL || cap == 0)
+        return false;
     size_t o = 0;
     const unsigned char *p = (const unsigned char *)path;
+    const unsigned char *comp_start = p;
     while (*p != 0)
     {
-        unsigned char c = *p++;
-        if (c == '\\')
+        unsigned char c = *p;
+        const unsigned char *next = p + 1;
+        if (c == '\\' || c == '/')
         {
-            /* Windows-style separators from mod code become POSIX path separators;
-             * '\' is not a legal FAT/Horizon filename character. */
-            c = '/';
+            if (o + 1 >= cap)
+                return false;
+            out[o++] = '/';
+            p = next;
+            comp_start = p;
+            continue;
         }
-        if (c == '%' || c < 0x20 || c >= 0x7F)
+        bool escape = c == '%' || c < 0x20 || c >= 0x7F || sd_is_fat_illegal(c);
+        if (!escape && (c == '.' || c == ' ') && (*next == 0 || *next == '/' || *next == '\\'))
+        {
+            /* FAT/Horizon rejects trailing dots and spaces; keep "." and ".." untouched. */
+            size_t clen = (size_t)(p - comp_start);
+            bool dot_component = c == '.' && clen <= 2;
+            for (size_t i = 0; i < clen && dot_component; i++)
+            {
+                if (comp_start[i] != '.')
+                    dot_component = false;
+            }
+            if (!dot_component)
+                escape = true;
+        }
+        if (escape)
         {
             if (o + 3 >= cap)
-            {
-                if (r != NULL)
-                    r->_errno = ENAMETOOLONG;
-                return NULL;
-            }
+                return false;
             out[o++] = '%';
-            out[o++] = hex[c >> 4];
+            out[o++] = hex[(c >> 4) & 15];
             out[o++] = hex[c & 15];
         }
         else
         {
             if (o + 1 >= cap)
-            {
-                if (r != NULL)
-                    r->_errno = ENAMETOOLONG;
-                return NULL;
-            }
+                return false;
             out[o++] = (char)c;
         }
+        p = next;
     }
     out[o] = '\0';
-    return out;
+    return true;
+}
+
+static const char *sd_encode(struct _reent *r, const char *path, char *out, size_t cap)
+{
+    if (sd_encode_path(path, out, cap))
+        return out;
+    if (r != NULL)
+        r->_errno = ENAMETOOLONG;
+    return NULL;
 }
 
 static void sd_decode_in_place(char *s)
@@ -91,13 +132,30 @@ static void sd_decode_in_place(char *s)
     *w = '\0';
 }
 
+/* True when path contains bytes the encoder would rewrite; such a name may be a
+ * raw on-disk name coming straight from readdir() (e.g. "report%20final.txt" or
+ * a raw UTF-8 name), so wrappers retry the unencoded path when the encoded one
+ * is not found. */
+static bool sd_needs_raw_fallback(const char *path)
+{
+    for (const unsigned char *p = (const unsigned char *)path; *p != 0; p++)
+    {
+        if (*p == '%' || *p < 0x20 || *p >= 0x7F || sd_is_fat_illegal(*p))
+            return true;
+    }
+    return false;
+}
+
 static int w_open(struct _reent *r, void *fileStruct, const char *path, int flags, int mode)
 {
     char buf[SD_NAME_PATH_MAX];
     const char *enc = sd_encode(r, path, buf, sizeof(buf));
     if (enc == NULL)
         return -1;
-    return g_orig->open_r(r, fileStruct, enc, flags, mode);
+    int ret = g_orig->open_r(r, fileStruct, enc, flags, mode);
+    if (ret < 0 && sd_enoent(r) && sd_needs_raw_fallback(path))
+        ret = g_orig->open_r(r, fileStruct, path, flags, mode);
+    return ret;
 }
 
 static int w_stat(struct _reent *r, const char *file, struct stat *st)
@@ -106,7 +164,10 @@ static int w_stat(struct _reent *r, const char *file, struct stat *st)
     const char *enc = sd_encode(r, file, buf, sizeof(buf));
     if (enc == NULL)
         return -1;
-    return g_orig->stat_r(r, enc, st);
+    int ret = g_orig->stat_r(r, enc, st);
+    if (ret < 0 && sd_enoent(r) && sd_needs_raw_fallback(file))
+        ret = g_orig->stat_r(r, file, st);
+    return ret;
 }
 
 static int w_lstat(struct _reent *r, const char *file, struct stat *st)
@@ -115,9 +176,11 @@ static int w_lstat(struct _reent *r, const char *file, struct stat *st)
     const char *enc = sd_encode(r, file, buf, sizeof(buf));
     if (enc == NULL)
         return -1;
-    if (g_orig->lstat_r != NULL)
-        return g_orig->lstat_r(r, enc, st);
-    return g_orig->stat_r(r, enc, st);
+    int (*target)(struct _reent *, const char *, struct stat *) = g_orig->lstat_r != NULL ? g_orig->lstat_r : g_orig->stat_r;
+    int ret = target(r, enc, st);
+    if (ret < 0 && sd_enoent(r) && sd_needs_raw_fallback(file))
+        ret = target(r, file, st);
+    return ret;
 }
 
 static int w_unlink(struct _reent *r, const char *name)
@@ -126,7 +189,10 @@ static int w_unlink(struct _reent *r, const char *name)
     const char *enc = sd_encode(r, name, buf, sizeof(buf));
     if (enc == NULL)
         return -1;
-    return g_orig->unlink_r(r, enc);
+    int ret = g_orig->unlink_r(r, enc);
+    if (ret < 0 && sd_enoent(r) && sd_needs_raw_fallback(name))
+        ret = g_orig->unlink_r(r, name);
+    return ret;
 }
 
 static int w_chdir(struct _reent *r, const char *name)
@@ -135,7 +201,10 @@ static int w_chdir(struct _reent *r, const char *name)
     const char *enc = sd_encode(r, name, buf, sizeof(buf));
     if (enc == NULL)
         return -1;
-    return g_orig->chdir_r(r, enc);
+    int ret = g_orig->chdir_r(r, enc);
+    if (ret < 0 && sd_enoent(r) && sd_needs_raw_fallback(name))
+        ret = g_orig->chdir_r(r, name);
+    return ret;
 }
 
 static int w_rename(struct _reent *r, const char *oldName, const char *newName)
@@ -146,7 +215,17 @@ static int w_rename(struct _reent *r, const char *oldName, const char *newName)
     const char *newEnc = sd_encode(r, newName, newBuf, sizeof(newBuf));
     if (oldEnc == NULL || newEnc == NULL)
         return -1;
-    return g_orig->rename_r(r, oldEnc, newEnc);
+    int ret = g_orig->rename_r(r, oldEnc, newEnc);
+    if (ret < 0 && sd_enoent(r))
+    {
+        if (sd_needs_raw_fallback(oldName) && sd_needs_raw_fallback(newName))
+            ret = g_orig->rename_r(r, oldName, newName);
+        else if (sd_needs_raw_fallback(oldName))
+            ret = g_orig->rename_r(r, oldName, newEnc);
+        else if (sd_needs_raw_fallback(newName))
+            ret = g_orig->rename_r(r, oldEnc, newName);
+    }
+    return ret;
 }
 
 static int w_mkdir(struct _reent *r, const char *path, int mode)
@@ -164,7 +243,10 @@ static int w_rmdir(struct _reent *r, const char *path)
     const char *enc = sd_encode(r, path, buf, sizeof(buf));
     if (enc == NULL)
         return -1;
-    return g_orig->rmdir_r(r, enc);
+    int ret = g_orig->rmdir_r(r, enc);
+    if (ret < 0 && sd_enoent(r) && sd_needs_raw_fallback(path))
+        ret = g_orig->rmdir_r(r, path);
+    return ret;
 }
 
 static DIR_ITER *w_diropen(struct _reent *r, DIR_ITER *dirState, const char *path)
@@ -173,14 +255,36 @@ static DIR_ITER *w_diropen(struct _reent *r, DIR_ITER *dirState, const char *pat
     const char *enc = sd_encode(r, path, buf, sizeof(buf));
     if (enc == NULL)
         return NULL;
-    return g_orig->diropen_r(r, dirState, enc);
+    DIR_ITER *ret = g_orig->diropen_r(r, dirState, enc);
+    if (ret == NULL && sd_enoent(r) && sd_needs_raw_fallback(path))
+        ret = g_orig->diropen_r(r, dirState, path);
+    return ret;
 }
 
 static int w_dirnext(struct _reent *r, DIR_ITER *dirState, char *filename, struct stat *filestat)
 {
     int ret = g_orig->dirnext_r(r, dirState, filename, filestat);
     if (ret == 0 && filename != NULL && strchr(filename, '%') != NULL)
-        sd_decode_in_place(filename);
+    {
+        /* Only decode names produced by sd_encode_path(): the decoded name must
+         * re-encode to the exact on-disk name. Raw external names such as
+         * "report%20final.txt" stay verbatim and are reachable via the raw
+         * fallback in the wrappers above. */
+        char decoded[SD_NAME_PATH_MAX];
+        char reencoded[SD_NAME_PATH_MAX];
+        size_t len = strlen(filename);
+        if (len < sizeof(decoded))
+        {
+            memcpy(decoded, filename, len + 1);
+            sd_decode_in_place(decoded);
+            if (sd_encode_path(decoded, reencoded, sizeof(reencoded))
+                && strcmp(reencoded, filename) == 0)
+            {
+                /* decoded is never longer than the original entry. */
+                memcpy(filename, decoded, strlen(decoded) + 1);
+            }
+        }
+    }
     return ret;
 }
 
@@ -191,7 +295,12 @@ static int w_statvfs(struct _reent *r, const char *path, struct statvfs *buf)
     if (enc == NULL)
         return -1;
     if (g_orig->statvfs_r != NULL)
-        return g_orig->statvfs_r(r, enc, buf);
+    {
+        int ret = g_orig->statvfs_r(r, enc, buf);
+        if (ret < 0 && sd_enoent(r) && sd_needs_raw_fallback(path))
+            ret = g_orig->statvfs_r(r, path, buf);
+        return ret;
+    }
     r->_errno = ENOSYS;
     return -1;
 }
@@ -203,7 +312,12 @@ static int w_chmod(struct _reent *r, const char *path, mode_t mode)
     if (enc == NULL)
         return -1;
     if (g_orig->chmod_r != NULL)
-        return g_orig->chmod_r(r, enc, mode);
+    {
+        int ret = g_orig->chmod_r(r, enc, mode);
+        if (ret < 0 && sd_enoent(r) && sd_needs_raw_fallback(path))
+            ret = g_orig->chmod_r(r, path, mode);
+        return ret;
+    }
     r->_errno = ENOSYS;
     return -1;
 }
@@ -217,7 +331,12 @@ static int w_link(struct _reent *r, const char *existing, const char *newLink)
     if (oldEnc == NULL || newEnc == NULL)
         return -1;
     if (g_orig->link_r != NULL)
-        return g_orig->link_r(r, oldEnc, newEnc);
+    {
+        int ret = g_orig->link_r(r, oldEnc, newEnc);
+        if (ret < 0 && sd_enoent(r) && sd_needs_raw_fallback(existing))
+            ret = g_orig->link_r(r, existing, newEnc);
+        return ret;
+    }
     r->_errno = ENOSYS;
     return -1;
 }
@@ -243,7 +362,12 @@ static ssize_t w_readlink(struct _reent *r, const char *path, char *buf, size_t 
     if (enc == NULL)
         return -1;
     if (g_orig->readlink_r != NULL)
-        return g_orig->readlink_r(r, enc, buf, bufsiz);
+    {
+        ssize_t ret = g_orig->readlink_r(r, enc, buf, bufsiz);
+        if (ret < 0 && sd_enoent(r) && sd_needs_raw_fallback(path))
+            ret = g_orig->readlink_r(r, path, buf, bufsiz);
+        return ret;
+    }
     r->_errno = ENOSYS;
     return -1;
 }
@@ -267,7 +391,12 @@ static int w_utimes(struct _reent *r, const char *path, const struct timeval tim
     if (enc == NULL)
         return -1;
     if (g_orig->utimes_r != NULL)
-        return g_orig->utimes_r(r, enc, times);
+    {
+        int ret = g_orig->utimes_r(r, enc, times);
+        if (ret < 0 && sd_enoent(r) && sd_needs_raw_fallback(path))
+            ret = g_orig->utimes_r(r, path, times);
+        return ret;
+    }
     r->_errno = ENOSYS;
     return -1;
 }

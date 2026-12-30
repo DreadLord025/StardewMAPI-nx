@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <AssemblyName>HelperConsumerMod</AssemblyName>
+    <RootNamespace>FixtureHelperConsumer</RootNamespace>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\StubSmapi\StubSmapi.csproj" />
+    <ProjectReference Include="..\GenericHelperLib\GenericHelperLib.csproj" />
+  </ItemGroup>
+
+</Project>

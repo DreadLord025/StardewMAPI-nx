@@ -120,6 +120,9 @@ public sealed class PatchApplicationReport
 
     public List<string> TargetAssembliesWritten { get; set; } = [];
 
+    /// <summary>Patched copies of mod assemblies (with generated forwarders) written under <c>&lt;output-dir&gt;/mods</c>; input mod DLLs are never modified.</summary>
+    public List<string> ModAssembliesWritten { get; set; } = [];
+
     public List<string> Warnings { get; set; } = [];
 
     public List<string> Errors { get; set; } = [];

@@ -257,6 +257,10 @@ public sealed class EntryTypeResolutionTests
         });
 
         Assert.False(result.Success);
-        Assert.Contains(result.Diagnostics, diagnostic => diagnostic.Code == "ENTRY_DLL_OUTSIDE_MOD");
+        Assert.Contains(
+            result.Diagnostics,
+            diagnostic => diagnostic.Severity == BakingSeverity.Error
+                && diagnostic.ModId == "bad.outside"
+                && (diagnostic.Code == "MOD_INVALID" || diagnostic.Code == "ENTRY_DLL_OUTSIDE_MOD"));
     }
 }

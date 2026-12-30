@@ -155,41 +155,73 @@ namespace StardewMAPI.Nx.SaveSerialization
 
                 var threads = new Thread[helpers];
                 var errors = new Exception?[helpers];
-                for (int w = 0; w < helpers; w++)
+                int started = 0;
+                int cancel = 0;
+                Exception? mainError = null;
+                try
                 {
-                    int bin = w + 1;
-                    int wi = w;
-                    threads[w] = new Thread(() =>
+                    for (int w = 0; w < helpers; w++)
                     {
-                        PinWorker(wi);
+                        int bin = w + 1;
+                        int wi = w;
+                        threads[w] = new Thread(() =>
+                        {
+                            PinWorker(wi);
+                            try
+                            {
+                                for (int idx = heads[bin]; idx != -1; idx = next[idx])
+                                {
+                                    if (Volatile.Read(ref cancel) != 0)
+                                    {
+                                        break;
+                                    }
+
+                                    var slice = new JsonIn(buffer, starts[idx], ends[idx] - starts[idx]);
+                                    results[idx] = readOne(slice);
+                                }
+                            }
+                            catch (Exception ex)
+                            {
+                                errors[wi] = ex;
+                            }
+                        });
+                        threads[w].IsBackground = true;
+                        threads[w].Name = "SaveJson worker " + bin;
+                        threads[w].Start();
+                        started++;
+                    }
+
+                    // The calling thread parses bin 0 while the helpers run.
+                    for (int idx = heads[0]; idx != -1; idx = next[idx])
+                    {
+                        var slice = new JsonIn(buffer, starts[idx], ends[idx] - starts[idx]);
+                        results[idx] = readOne(slice);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    mainError = ex;
+                    Volatile.Write(ref cancel, 1);
+                }
+                finally
+                {
+                    // Never leave helper threads parsing the shared buffer after we return or throw.
+                    for (int w = 0; w < started; w++)
+                    {
                         try
                         {
-                            for (int idx = heads[bin]; idx != -1; idx = next[idx])
-                            {
-                                var slice = new JsonIn(buffer, starts[idx], ends[idx] - starts[idx]);
-                                results[idx] = readOne(slice);
-                            }
+                            threads[w].Join();
                         }
-                        catch (Exception ex)
+                        catch (Exception)
                         {
-                            errors[wi] = ex;
+                            // best effort: the worker's own exception is reported through errors[]
                         }
-                    });
-                    threads[w].IsBackground = true;
-                    threads[w].Name = "SaveJson worker " + bin;
-                    threads[w].Start();
+                    }
                 }
 
-                // The calling thread parses bin 0 while the helpers run.
-                for (int idx = heads[0]; idx != -1; idx = next[idx])
+                if (mainError is not null)
                 {
-                    var slice = new JsonIn(buffer, starts[idx], ends[idx] - starts[idx]);
-                    results[idx] = readOne(slice);
-                }
-
-                for (int w = 0; w < helpers; w++)
-                {
-                    threads[w].Join();
+                    ExceptionDispatchInfo.Capture(mainError).Throw();
                 }
 
                 for (int w = 0; w < helpers; w++)
@@ -204,7 +236,11 @@ namespace StardewMAPI.Nx.SaveSerialization
             var list = new List<StardewValley.GameLocation>(count);
             for (int i = 0; i < count; i++)
             {
-                list.Add(results[i]!);
+                // Unknown/removed $type (or an explicit null location) returns null: drop it instead of adding a hole.
+                if (results[i] is not null)
+                {
+                    list.Add(results[i]!);
+                }
             }
 
             return list;

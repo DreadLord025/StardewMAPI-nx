@@ -1,6 +1,9 @@
 #include "core.h"
 #include "log_path.h"
 #include "dl_shim.h"
+#include "overlay.h"
+#include <ctype.h>
+#include <errno.h>
 #include <unistd.h>
 #include <pthread.h>
 
@@ -107,15 +110,39 @@ static bool try_show_error_applet(const char* title, const char* message)
     return true;
 }
 
+/* Copy at most cap-1 bytes, never splitting a UTF-8 sequence, with an ellipsis on truncation. */
+static void fatal_limited_copy(char *dst, size_t cap, const char *src)
+{
+    if (cap == 0)
+        return;
+    if (src == NULL)
+        src = "Unknown fatal error";
+    size_t len = strlen(src);
+    if (len >= cap)
+    {
+        len = cap - 4;
+        while (len > 0 && ((unsigned char)src[len] & 0xC0) == 0x80)
+            len--;
+        memcpy(dst, src, len);
+        memcpy(dst + len, "...", 4);
+        return;
+    }
+    memcpy(dst, src, len + 1);
+}
+
 void fatal_error(const char *message)
 {
-    // Happy code path: print to debugger and show fatal error applet. This doesn't seem to work in applet mode.
+    char shown[384];
+    fatal_limited_copy(shown, sizeof(shown), message);
+
+    io_debugf("--- Fatal error ---");
+    if (message)
+        io_debugf("%s", message);
+
+    // Full-application mode: system error applet (survives a dead SDL/Vulkan/console state).
     if (!is_applet)
     {
-        if (message && io_has_stdio_redirection())
-            io_debugf("%s", message);
-
-        if (try_show_error_applet("Fatal error occurred in mono-nx, open details for more information.", message))
+        if (try_show_error_applet("StardewMAPI-nx: fatal error", shown))
         {
             io_debugf("Fatal error applet shown");
             application_force_exit();
@@ -123,28 +150,39 @@ void fatal_error(const char *message)
         }
     }
 
-    // In case the error applet failed try to print to the console and wait for user input to exit, in practice this might not work nicely:
-    // If the guest app was using SDL or OpenGL console init will fail and vice versa.
-    // In case of a fatal error we might get stuck on a black screen.
-    console_ensure_init();
+    // Applet mode / error applet unavailable: draw the message on the framebuffer overlay.
+    // overlay_error saves/restores the stdio devoptabs, so it works with redirected stdio.
+    if (overlay_error("Fatal error", shown, "Press + to exit (details in the launcher log)"))
+    {
+        input_ensure_init();
+        while (appletMainLoop())
+        {
+            padUpdate(&pad);
+            u64 kDown = padGetButtonsDown(&pad);
+            if (kDown & (HidNpadButton_Plus | HidNpadButton_Minus))
+                break;
+            svcSleepThread(16000000ULL);
+        }
+        overlay_end();
+        application_force_exit();
+        svcExitProcess();
+    }
 
-    io_debugf("--- Fatal error ---");
-
-    if (message)
-        io_debugf("%s", message);
-
+    // Last resort: print to the console when stdio is not redirected, and wait a bounded
+    // time for + / - so a failed overlay never leaves the user on an endless black screen.
+    if (!io_has_stdio_redirection())
+        console_ensure_init();
     io_debugf("Press + to exit");
-
     input_ensure_init();
 
-    while (appletMainLoop())
+    u64 start = svcGetSystemTick();
+    const u64 timeout_ticks = 19200ULL * 15000ULL; // 15 s
+    while (appletMainLoop() && svcGetSystemTick() - start < timeout_ticks)
     {
         padUpdate(&pad);
         u64 kDown = padGetButtonsDown(&pad);
-
         if (kDown & (HidNpadButton_Plus | HidNpadButton_Minus))
             break;
-
         if (using_console)
             consoleUpdate(NULL);
         else
@@ -199,48 +237,176 @@ static char *inf_dup_unquote(const char *input)
     return res;
 }
 
+static const char *ini_skip_ws(const char *s)
+{
+    while (s != NULL && isspace((unsigned char)*s))
+        s++;
+    return s;
+}
+
+/* Parse the common boolean spellings: true/1/yes/on vs false/0/no/off/empty,
+ * case-insensitive, whitespace and surrounding quotes ignored. */
+static bool ini_bool(const char *value)
+{
+    if (value == NULL)
+        return false;
+    const char *start = ini_skip_ws(value);
+    size_t len = strlen(start);
+    while (len > 0 && isspace((unsigned char)start[len - 1]))
+        len--;
+    if (len >= 2 && (start[0] == '"' || start[0] == '\'') && start[len - 1] == start[0])
+    {
+        start++;
+        len -= 2;
+        while (len > 0 && isspace((unsigned char)start[len - 1]))
+            len--;
+    }
+    char tmp[16];
+    if (len >= sizeof(tmp))
+        return false;
+    for (size_t i = 0; i < len; i++)
+        tmp[i] = (char)tolower((unsigned char)start[i]);
+    tmp[len] = '\0';
+    return strcmp(tmp, "true") == 0 || strcmp(tmp, "1") == 0
+        || strcmp(tmp, "yes") == 0 || strcmp(tmp, "on") == 0;
+}
+
+static bool ini_names_equal(const char *a, const char *b)
+{
+    if (a == NULL || b == NULL)
+        return false;
+    while (*a != '\0' && *b != '\0')
+    {
+        if (tolower((unsigned char)*a++) != tolower((unsigned char)*b++))
+            return false;
+    }
+    return *a == '\0' && *b == '\0';
+}
+
+/* Replace *dst with a fresh copy of value (freeing a previous duplicate key's value). */
+static int ini_set_string(char **dst, const char *value)
+{
+    char *copy = inf_dup_unquote(value);
+    if (copy == NULL)
+        return 0;
+    free(*dst);
+    *dst = copy;
+    return 1;
+}
+
 static int handle_ini_line(void *user, const char *section, const char *name, const char *value)
 {
     struct AppConfiguration *pconfig = (struct AppConfiguration *)user;
 
-#define MATCH(s, n) strcmp(section, s) == 0 && strcmp(name, n) == 0
+#define MATCH(s, n) (ini_names_equal(section, s) && ini_names_equal(name, n))
 
     if (MATCH("mono", "runtime_logging"))
-        pconfig->mono_runtime_logging = (strcmp(value, "true") == 0);
-    if (MATCH("mono", "logging"))
-        pconfig->mononx_logging = (strcmp(value, "true") == 0);
+        pconfig->mono_runtime_logging = ini_bool(value);
+    else if (MATCH("mono", "logging"))
+        pconfig->mononx_logging = ini_bool(value);
     else if (MATCH("mono", "icu"))
-        pconfig->icudata_path = inf_dup_unquote(value);
+        return ini_set_string(&pconfig->icudata_path, value);
     else if (MATCH("mono", "assembly_dir"))
-        pconfig->assembly_dir = inf_dup_unquote(value);
+        return ini_set_string(&pconfig->assembly_dir, value);
     else if (MATCH("mono", "config_dir"))
-        pconfig->config_dir = inf_dup_unquote(value);
+        return ini_set_string(&pconfig->config_dir, value);
     else if (MATCH("mono", "default_assembly"))
-        pconfig->default_assembly = inf_dup_unquote(value);
+        return ini_set_string(&pconfig->default_assembly, value);
     else if (MATCH("mono", "enable_debug_server"))
-        pconfig->enable_debug_server = inf_dup_unquote(value);
+        pconfig->enable_debug_server = ini_bool(value);
     else if (MATCH("mono", "env"))
-        pconfig->mono_env = inf_dup_unquote(value);
+        return ini_set_string(&pconfig->mono_env, value);
     else if (MATCH("nx", "svc_io_redirect"))
-        pconfig->svc_io_redirect = (strcmp(value, "true") == 0);
+        pconfig->svc_io_redirect = ini_bool(value);
     else if (MATCH("nx", "udp_io_redirect"))
-        pconfig->udp_io_redirect = inf_dup_unquote(value);
+        return ini_set_string(&pconfig->udp_io_redirect, value);
     else if (MATCH("nx", "file_io_redirect"))
-        pconfig->file_io_redirect = inf_dup_unquote(value);
+        return ini_set_string(&pconfig->file_io_redirect, value);
     else if (MATCH("nx", "force_console_init"))
-        pconfig->force_console_init = (strcmp(value, "true") == 0);
+        pconfig->force_console_init = ini_bool(value);
     else if (MATCH("nx", "exit_process_on_end"))
-        pconfig->exit_process_on_end = (strcmp(value, "true") == 0);
+        pconfig->exit_process_on_end = ini_bool(value);
     else if (MATCH("nx", "force_full_application"))
-        pconfig->force_full_application = (strcmp(value, "true") == 0);
+        pconfig->force_full_application = ini_bool(value);
     else
     {
-        return 0; /* unknown section/name, error */
+        return 0; /* unknown section/name, error (logged by application_initialize) */
     }
 
 #undef MATCH
 
     return 1;
+}
+
+static char *env_trim(char *s)
+{
+    while (*s != '\0' && isspace((unsigned char)*s))
+        s++;
+    size_t len = strlen(s);
+    while (len > 0 && isspace((unsigned char)s[len - 1]))
+        s[--len] = '\0';
+    return s;
+}
+
+static bool env_key_valid(const char *key)
+{
+    if (key == NULL || key[0] == '\0')
+        return false;
+    unsigned char c = (unsigned char)key[0];
+    if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_'))
+        return false;
+    for (const char *p = key + 1; *p != '\0'; p++)
+    {
+        c = (unsigned char)*p;
+        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_'))
+            return false;
+    }
+    return true;
+}
+
+/* Export [mono] env = KEY=VALUE;KEY2=VALUE2 before any native consumer (ICU, content case
+ * index, managed host) reads the environment. Whitespace around items/key/value is ignored,
+ * keys are validated, and values are never written to the SD launcher log. */
+static void application_apply_mono_env(void)
+{
+    if (g_config.mono_env == NULL || g_config.mono_env[0] == '\0')
+        return;
+    char *copy = io_strdup(g_config.mono_env);
+    if (copy == NULL)
+    {
+        io_debugf("stardewmapi-nx: env: out of memory parsing [mono] env");
+        return;
+    }
+    char *item = copy;
+    while (item != NULL && *item != '\0')
+    {
+        char *next = strchr(item, ';');
+        if (next != NULL)
+            *next++ = '\0';
+        char *entry = env_trim(item);
+        if (*entry != '\0')
+        {
+            char *eq = strchr(entry, '=');
+            if (eq == NULL || eq == entry)
+            {
+                io_debugf("stardewmapi-nx: env: ignored item without KEY=VALUE");
+            }
+            else
+            {
+                *eq = '\0';
+                char *key = env_trim(entry);
+                char *val = env_trim(eq + 1);
+                if (!env_key_valid(key))
+                    io_debugf("stardewmapi-nx: env: ignored invalid variable name '%s'", key);
+                else if (setenv(key, val, 1) != 0)
+                    io_debugf("stardewmapi-nx: env %s: setenv failed (errno=%d)", key, errno);
+                else
+                    io_debugf("stardewmapi-nx: env %s=<set>", key);
+            }
+        }
+        item = next;
+    }
+    free(copy);
 }
 
 // heap.c
@@ -250,7 +416,8 @@ bool application_initialize(const char* configFile)
 {
     memset(&g_config, 0, sizeof(struct AppConfiguration));
 
-    if (ini_parse(configFile, handle_ini_line, &g_config) < 0)
+    int parse_rc = ini_parse(configFile, handle_ini_line, &g_config);
+    if (parse_rc < 0)
     {
         io_debugf("Can't load app config from %s", configFile);
         fatal_error("Can't load app config");
@@ -290,24 +457,27 @@ bool application_initialize(const char* configFile)
         char log_path[LOG_PATH_MAX];
         if (log_path_resolve(g_config.file_io_redirect, time(NULL), log_path, sizeof(log_path)) < 0)
         {
-            io_debugf("Failed to expand file_io_redirect path: %s", g_config.file_io_redirect);
-            fatal_error("Failed to expand file_io_redirect path");
-            return false;
+            io_debugf("Failed to expand file_io_redirect path: %s; logging to svc/debug output instead", g_config.file_io_redirect);
+            (void)io_stdio_to_svc();
         }
-        if (io_stdio_to_file(log_path) < 0)
+        else if (io_stdio_to_file(log_path) < 0)
         {
-            fatal_error("Failed to redirect stdio to file");
-            return false;
+            // Logging is diagnostic only: a full/read-only SD card must not block the game.
+            io_debugf("Failed to redirect stdio to %s (errno=%d); logging to svc/debug output instead", log_path, errno);
+            (void)io_stdio_to_svc();
         }
-        io_debugf("stardewmapi-nx: log file %s", log_path);
+        else
+        {
+            io_debugf("stardewmapi-nx: log file %s", log_path);
+        }
     }
     else if (g_config.udp_io_redirect)
     {
         socket_esnure_init_thread_safe();
         if (io_stdio_to_udp(g_config.udp_io_redirect, 9999) < 0)
         {
-            fatal_error("Failed to redirect stdio to udp");
-            return false;
+            io_debugf("Failed to redirect stdio to udp; continuing without redirection");
+            (void)io_stdio_to_svc();
         }
     }
     else if (g_config.svc_io_redirect)
@@ -319,6 +489,9 @@ bool application_initialize(const char* configFile)
         }
     }
 
+    if (parse_rc > 0)
+        io_debugf("stardewmapi-nx: aot_config.ini: ignored or invalid line(s) (first at line %d); check key names and line length", parse_rc);
+
     heap_debug();
 
     if (!g_config.config_dir || !g_config.assembly_dir || !g_config.icudata_path)
@@ -326,6 +499,10 @@ bool application_initialize(const char* configFile)
         fatal_error("Some paths are missing from the config file");
         return false;
     }
+
+    // Export [mono] env before ICU init / content case index / mono_jit_init so native and
+    // managed consumers all see the same values ([mono] env overrides managed.env and defaults).
+    application_apply_mono_env();
 
     if (!io_init_libicu(g_config.icudata_path, g_config.mononx_logging))
     {
@@ -354,31 +531,8 @@ bool application_initialize(const char* configFile)
 
 void application_configure_mono()
 {
-    // [mono] env = KEY=VALUE;KEY2=VALUE2 from aot_config.ini: set before mono_jit_init so mono_gc_params_set /
-    // SGen (MONO_GC_PARAMS), the Vulkan driver (MESA_VK_*, NVK_*) and managed knobs (STARDEWMAPI_*) see them.
-    if (g_config.mono_env != NULL && g_config.mono_env[0] != '\0')
-    {
-        char *copy = io_strdup(g_config.mono_env);
-        if (copy != NULL)
-        {
-            char *item = copy;
-            while (item != NULL && *item != '\0')
-            {
-                char *next = strchr(item, ';');
-                if (next != NULL)
-                    *next++ = '\0';
-                char *eq = strchr(item, '=');
-                if (eq != NULL && eq != item)
-                {
-                    *eq = '\0';
-                    (void)setenv(item, eq + 1, 1);
-                    io_debugf("stardewmapi-nx: env %s=%s", item, eq + 1);
-                }
-                item = next;
-            }
-            free(copy);
-        }
-    }
+    // [mono] env was already exported by application_apply_mono_env() during
+    // application_initialize() (before ICU / content index / managed host consumers).
 
     if (g_config.mono_runtime_logging)
     {
@@ -436,18 +590,23 @@ u32 __nx_applet_exit_mode = 0;
 
 void application_force_exit()
 {
+    application_force_exit_code(0);
+}
+
+void application_force_exit_code(int code)
+{
     // This forces libnx to always use applet exit + svcExitProcess
     // Just calling svcExitProcess() will show an application error message while this exits "cleanly"
     __nx_applet_exit_mode = 1;
-    // Terminate cleanly-enough
-    exit(0);
+    // Terminate cleanly-enough, propagating a failure exit code to the caller
+    exit(code);
 }
 
 // Required by our mono build and called by System.Environment.Exit() in C#
 void mono_nx_exit(int code)
 {
     io_debugf("mono_nx_exit(%d)", code);
-    application_force_exit();
+    application_force_exit_code(code);
 }
 
 void application_chdir_to_assembly(const char* path)

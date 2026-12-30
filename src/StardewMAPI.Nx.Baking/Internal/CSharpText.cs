@@ -18,14 +18,14 @@ internal static class CSharpText
         "void", "volatile", "while",
     };
 
-    /// <summary>Whether <paramref name="value"/> is a valid non-keyword C# identifier.</summary>
+    /// <summary>Whether <paramref name="value"/> is a valid non-keyword C# identifier without a leading <c>@</c>.</summary>
     public static bool IsValidIdentifier(string? value)
+        => IsIdentifierSyntax(value) && !Keywords.Contains(value!);
+
+    private static bool IsIdentifierSyntax(string? value)
     {
         if (string.IsNullOrEmpty(value))
             return false;
-
-        if (value[0] == '@')
-            return value.Length > 1 && IsValidIdentifier(value[1..]);
 
         if (!IsIdentifierStart(value[0]))
             return false;
@@ -49,13 +49,30 @@ internal static class CSharpText
         if (trimmed[0] == '@')
         {
             string inner = trimmed[1..];
-            return IsValidIdentifier(inner) ? "@" + inner : null;
+            return IsIdentifierSyntax(inner) ? "@" + inner : null;
         }
 
-        if (!IsValidIdentifier(trimmed))
+        if (!IsIdentifierSyntax(trimmed))
             return null;
 
         return Keywords.Contains(trimmed) ? "@" + trimmed : trimmed;
+    }
+
+    /// <summary>Canonical identifier for collision checks (a leading <c>@</c> escape is ignored).</summary>
+    public static string CanonicalIdentifier(string? renderedOrRaw)
+    {
+        if (string.IsNullOrEmpty(renderedOrRaw))
+            return string.Empty;
+        string trimmed = renderedOrRaw.Trim();
+        return trimmed.StartsWith('@') ? trimmed[1..] : trimmed;
+    }
+
+    /// <summary>Canonical dot-separated namespace for collision checks (each segment's <c>@</c> escape is ignored).</summary>
+    public static string CanonicalNamespace(string? renderedNamespace)
+    {
+        if (string.IsNullOrEmpty(renderedNamespace))
+            return string.Empty;
+        return string.Join(".", renderedNamespace.Trim().Split('.').Select(CanonicalIdentifier));
     }
 
     /// <summary>Render a dot-separated namespace with keyword escaping, or return <c>null</c> when invalid.</summary>

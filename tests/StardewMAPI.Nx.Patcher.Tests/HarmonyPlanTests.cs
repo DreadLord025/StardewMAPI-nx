@@ -150,8 +150,8 @@ public sealed class HarmonyPlanTests
         Assert.That(plan.Entries, Has.Count.EqualTo(46));
         Assert.That(plan.DynamicCalls, Has.Count.EqualTo(3));
         Assert.That(plan.Entries.Count(e => e.Status == HarmonyPlanPatchStatus.Applied), Is.EqualTo(0));
-        Assert.That(plan.Entries.Count(e => e.Status == HarmonyPlanPatchStatus.Unsupported), Is.EqualTo(3));
-        Assert.That(plan.Entries.Count(e => e.Status == HarmonyPlanPatchStatus.Skipped), Is.EqualTo(43));
+        Assert.That(plan.Entries.Count(e => e.Status == HarmonyPlanPatchStatus.Unsupported), Is.EqualTo(4));
+        Assert.That(plan.Entries.Count(e => e.Status == HarmonyPlanPatchStatus.Skipped), Is.EqualTo(42));
 
         Assert.That(
             plan.Entries.Single(e => e.PatchMethod == "FixtureMod.SubtractTranspilerPatch:Transpiler").Status,
@@ -225,8 +225,8 @@ public sealed class HarmonyPlanTests
         Assert.That(contractEntries, Is.Not.Null);
         var parsedContracts = contractEntries!;
         Assert.That(parsedContracts, Has.Count.EqualTo(46));
-        Assert.That(parsedContracts.Count(e => e.Status == ContractPatchStatus.Skipped), Is.EqualTo(43));
-        Assert.That(parsedContracts.Count(e => e.Status == ContractPatchStatus.Unsupported), Is.EqualTo(3));
+        Assert.That(parsedContracts.Count(e => e.Status == ContractPatchStatus.Skipped), Is.EqualTo(42));
+        Assert.That(parsedContracts.Count(e => e.Status == ContractPatchStatus.Unsupported), Is.EqualTo(4));
         var contractAdd = parsedContracts.Single(e => e.PatchMethod == "FixtureMod.AddPrefixPatch:Prefix");
         Assert.That(contractAdd.Kind, Is.EqualTo(ContractPatchKind.Prefix));
         Assert.That(contractAdd.Target, Is.EqualTo("FixtureTarget.Calculator::Add()"));

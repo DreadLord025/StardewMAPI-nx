@@ -482,6 +482,12 @@ namespace StardewMAPI.Nx.SaveSerialization
 
         public static object? ReadDynamicValue(JsonIn r) => ReadValue(r, null);
 
+        /// <summary>Writes a value whose declared type is only known at runtime through a type spec (reflective members/elements).</summary>
+        public static void WriteTypedValue(JsonOut w, object? value, SaveJsonTypeSpec declaredType) => WriteValue(w, value, declaredType.Resolve());
+
+        /// <summary>Reads a value whose declared type is only known at runtime through a type spec (reflective members/elements).</summary>
+        public static object? ReadTypedValue(JsonIn r, SaveJsonTypeSpec declaredType) => ReadValue(r, declaredType.Resolve());
+
         /// <summary>Writes the object with its registered plan if its runtime type has one; returns false otherwise.</summary>
         public static bool WritePlannedValue(JsonOut w, object? o)
         {
@@ -506,11 +512,52 @@ namespace StardewMAPI.Nx.SaveSerialization
             SaveJsonTypePlan? plan = FindPlan(wireFullName, null);
             if (plan == null)
             {
-                r.CaptureRawObject();
-                return null;
+                // Preserve the raw JSON instead of consuming and discarding it (callers decide whether to drop it).
+                return new SaveJsonRaw(r.CaptureRawObject());
             }
 
             return ReadPlanBody(r, plan);
+        }
+
+        /// <summary>
+        /// Best-effort warmup for collection/dictionary/wrapper types referenced by registered reflective plans: runs
+        /// their static constructors on the caller thread before parallel location parsing starts.
+        /// </summary>
+        public static void WarmupDynamicTypes()
+        {
+            SaveJsonTypePlan[] plans;
+            lock (Sync)
+            {
+                if (PlansByWire.Count == 0) return;
+                plans = new SaveJsonTypePlan[PlansByWire.Count];
+                PlansByWire.Values.CopyTo(plans, 0);
+            }
+
+            foreach (SaveJsonTypePlan plan in plans)
+            {
+                foreach (SaveJsonMemberSpec ms in plan.Members)
+                {
+                    Type? t = ms.DeclaredType?.Resolve();
+                    if (t == null) continue;
+                    try
+                    {
+                        if (IsWrapperType(t))
+                        {
+                            Type? inner = GetWrapperValueType(t);
+                            RuntimeHelpers.RunClassConstructor(t.TypeHandle);
+                            if (inner != null) RuntimeHelpers.RunClassConstructor(inner.TypeHandle);
+                        }
+                        else if (TryGetDictionaryTypes(t, out _, out _) || GetCollectionElementType(t) != null)
+                        {
+                            RuntimeHelpers.RunClassConstructor(t.TypeHandle);
+                        }
+                    }
+                    catch
+                    {
+                        // best effort: a failing cctor surfaces again on the actual member read
+                    }
+                }
+            }
         }
 
         // --- generated reflective member access (typed model with a non-public member type) ---------------
@@ -621,10 +668,10 @@ namespace StardewMAPI.Nx.SaveSerialization
 
             Type t = o.GetType();
             // Native JSON scalars: compatible with the existing wire format (and old saves).
+            // double is tagged ($type/$v) so an integral double (2.0, written as "2") keeps its runtime type.
             if (t == typeof(string)) { w.Str((string)o); return; }
             if (t == typeof(bool)) { w.Bool((bool)o); return; }
             if (t == typeof(int)) { w.Int64((int)o); return; }
-            if (t == typeof(double)) { w.Double((double)o); return; }
 
             if (t.IsEnum || IsDeclaredScalarType(t))
             {
@@ -703,6 +750,12 @@ namespace StardewMAPI.Nx.SaveSerialization
             if (t == typeof(Guid)) { w.Guid((Guid)o); return; }
             if (t == typeof(DateTime)) { w.Str(((DateTime)o).ToString("O", CultureInfo.InvariantCulture)); return; }
             if (t == typeof(TimeSpan)) { w.Str(((TimeSpan)o).ToString(null, CultureInfo.InvariantCulture)); return; }
+            if (t == typeof(DateTimeOffset)) { w.Str(((DateTimeOffset)o).ToString("O", CultureInfo.InvariantCulture)); return; }
+            if (t == typeof(DateOnly)) { w.Str(((DateOnly)o).ToString("O", CultureInfo.InvariantCulture)); return; }
+            if (t == typeof(TimeOnly)) { w.Str(((TimeOnly)o).ToString("O", CultureInfo.InvariantCulture)); return; }
+            if (t == typeof(Half)) { w.Float((float)(Half)o); return; }
+            if (t == typeof(Int128)) { w.Str(((Int128)o).ToString(CultureInfo.InvariantCulture)); return; }
+            if (t == typeof(UInt128)) { w.Str(((UInt128)o).ToString(CultureInfo.InvariantCulture)); return; }
             if (t == typeof(float)) { w.Float(Convert.ToSingle(o, CultureInfo.InvariantCulture)); return; }
             if (t == typeof(double)) { w.Double(Convert.ToDouble(o, CultureInfo.InvariantCulture)); return; }
             if (t == typeof(sbyte) || t == typeof(short) || t == typeof(int) || t == typeof(long))
@@ -736,31 +789,101 @@ namespace StardewMAPI.Nx.SaveSerialization
             w.BeginArr();
             if (o is IEnumerable enumerable)
             {
-                foreach (object? item in enumerable)
+                if (IsStackType(declaredType))
                 {
-                    WriteValue(w, item, elem);
+                    // Stack<T> enumerates top -> bottom; write bottom -> top so pushing in order rebuilds the same stack.
+                    var stackItems = new List<object?>();
+                    foreach (object? item in enumerable)
+                    {
+                        stackItems.Add(item);
+                    }
+
+                    for (int i = stackItems.Count - 1; i >= 0; i--)
+                    {
+                        WriteValue(w, stackItems[i], elem);
+                    }
+                }
+                else
+                {
+                    foreach (object? item in enumerable)
+                    {
+                        WriteValue(w, item, elem);
+                    }
                 }
             }
 
             w.EndArr();
         }
 
+        private static bool IsStackType(Type t)
+        {
+            for (Type? cur = t; cur != null && cur != typeof(object); cur = cur.BaseType)
+            {
+                if (cur.IsGenericType && cur.GetGenericTypeDefinition().FullName == "System.Collections.Generic.Stack`1")
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private static string CollectionTag(Type t)
+        {
+            if (t.IsArray)
+            {
+                return "$array";
+            }
+
+            string? def = t.IsGenericType ? t.GetGenericTypeDefinition().FullName : null;
+            return def switch
+            {
+                "System.Collections.Generic.HashSet`1" => "$hashset",
+                "System.Collections.Generic.Queue`1" => "$queue",
+                "System.Collections.Generic.Stack`1" => "$stack",
+                "System.Collections.Generic.LinkedList`1" => "$linkedlist",
+                "System.Collections.Generic.SortedSet`1" => "$sortedset",
+                "System.Collections.ObjectModel.Collection`1" => "$collection",
+                "System.Collections.ObjectModel.ObservableCollection`1" => "$observable",
+                _ => "$list",
+            };
+        }
+
+        private static bool IsCollectionTag(string tag) =>
+            tag is "$array" or "$list" or "$hashset" or "$queue" or "$stack" or "$linkedlist" or "$sortedset" or "$collection" or "$observable";
+
         private static void WriteTaggedCollection(JsonOut w, object o, Type t)
         {
-            bool isArray = t.IsArray;
-            Type? elem = isArray ? t.GetElementType() : GetCollectionElementType(t);
+            string tag = CollectionTag(t);
+            Type? elem = t.IsArray ? t.GetElementType() : GetCollectionElementType(t);
             w.BeginObj();
             w.Key("$type");
-            w.Str(isArray ? "$array" : "$list");
+            w.Str(tag);
             w.Key("$elem");
             w.Str(elem == null || elem == typeof(object) ? string.Empty : (elem.AssemblyQualifiedName ?? string.Empty));
             w.Key("$v");
             w.BeginArr();
             if (o is IEnumerable enumerable)
             {
-                foreach (object? item in enumerable)
+                if (tag == "$stack")
                 {
-                    WriteValue(w, item, elem);
+                    var stackItems = new List<object?>();
+                    foreach (object? item in enumerable)
+                    {
+                        stackItems.Add(item);
+                    }
+
+                    for (int i = stackItems.Count - 1; i >= 0; i--)
+                    {
+                        WriteValue(w, stackItems[i], elem);
+                    }
+                }
+                else
+                {
+                    foreach (object? item in enumerable)
+                    {
+                        WriteValue(w, item, elem);
+                    }
                 }
             }
 
@@ -1008,6 +1131,28 @@ namespace StardewMAPI.Nx.SaveSerialization
                 return TimeSpan.Parse(r.ReadString() ?? "00:00:00", CultureInfo.InvariantCulture);
             }
 
+            if (t == typeof(DateTimeOffset))
+            {
+                string? s = r.ReadString();
+                return string.IsNullOrEmpty(s) ? default(DateTimeOffset) : DateTimeOffset.Parse(s, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind);
+            }
+
+            if (t == typeof(DateOnly))
+            {
+                string? s = r.ReadString();
+                return string.IsNullOrEmpty(s) ? default(DateOnly) : DateOnly.Parse(s, CultureInfo.InvariantCulture);
+            }
+
+            if (t == typeof(TimeOnly))
+            {
+                string? s = r.ReadString();
+                return string.IsNullOrEmpty(s) ? default(TimeOnly) : TimeOnly.Parse(s, CultureInfo.InvariantCulture);
+            }
+
+            if (t == typeof(Half)) { return (Half)r.ReadSingle(); }
+            if (t == typeof(Int128)) { return Int128.Parse(r.ReadString() ?? "0", NumberStyles.Integer, CultureInfo.InvariantCulture); }
+            if (t == typeof(UInt128)) { return UInt128.Parse(r.ReadString() ?? "0", NumberStyles.Integer, CultureInfo.InvariantCulture); }
+
             if (t == typeof(float)) { return r.ReadSingle(); }
             if (t == typeof(double)) { return r.ReadDouble(); }
             if (t == typeof(int)) { return (int)r.ReadInt64(); }
@@ -1051,7 +1196,7 @@ namespace StardewMAPI.Nx.SaveSerialization
             string? typeName = r.LastTypeName();
             if (typeName != null)
             {
-                if (typeName == "$array" || typeName == "$list")
+                if (IsCollectionTag(typeName))
                 {
                     return ReadDynamicList(r, typeName, declaredType);
                 }
@@ -1094,8 +1239,9 @@ namespace StardewMAPI.Nx.SaveSerialization
                     return new SaveJsonRaw(r.CaptureRawObject());
                 }
 
-                // Legacy robustness for typed slots: skip an object of an unknown (removed) type.
+                // Typed slot: skip an object of an unknown (removed) type; collection readers drop it (LastDropped).
                 r.SkipObjectBody();
+                r.LastDropped = true;
                 return null;
             }
 
@@ -1146,9 +1292,8 @@ namespace StardewMAPI.Nx.SaveSerialization
                 }
 
                 Type? declared = ms.DeclaredType?.Resolve();
-                object? value = ReadValue(r, declared);
                 MemberInfo mi = ResolveMember(ms.DeclaringType.Resolve() ?? type, ms.Name, ms.IsField);
-                SetMemberValue(instance, mi, ms.Name, value);
+                ReadMemberTolerant(r, instance, mi, ms.Name, declared);
             }
 
             return instance;
@@ -1156,6 +1301,11 @@ namespace StardewMAPI.Nx.SaveSerialization
 
         private static object? ReadUnplannedObjectBody(JsonIn r, Type type)
         {
+            if (type.IsGenericType && type.GetGenericTypeDefinition() == typeof(KeyValuePair<,>))
+            {
+                return ReadKeyValuePairBody(r, type);
+            }
+
             RuntimeTypeInfo info = GetRuntimeTypeInfo(type);
             object instance = CreateInstance(type);
             string? key;
@@ -1167,11 +1317,82 @@ namespace StardewMAPI.Nx.SaveSerialization
                     continue;
                 }
 
-                object? value = ReadValue(r, rm.Type);
-                SetMemberValue(instance, rm.Member, rm.Member.Name, value);
+                ReadMemberTolerant(r, instance, rm.Member, rm.Member.Name, rm.Type);
             }
 
             return instance;
+        }
+
+        private static object ReadKeyValuePairBody(JsonIn r, Type type)
+        {
+            // KeyValuePair<TKey,TValue> is immutable (get-only properties without settable backing fields): read
+            // Key/Value and construct it through its public constructor instead of the generic property setter path.
+            Type[] args = type.GetGenericArguments();
+            object? key = null;
+            object? value = null;
+            string? member;
+            while ((member = r.NextKey()) != null)
+            {
+                int index = member == "Key" ? 0 : member == "Value" ? 1 : -1;
+                if (index < 0)
+                {
+                    r.SkipValue();
+                    continue;
+                }
+
+                JsonIn.Mark mark = r.Save();
+                try
+                {
+                    object? read = ReadValue(r, args[index]);
+                    if (index == 0) key = read;
+                    else value = read;
+                }
+                catch (Exception ex) when (JsonIn.IsRecoverableValueError(ex))
+                {
+                    r.Restore(mark);
+                    r.SkipValue();
+                }
+            }
+
+            if (key == null && args[0].IsValueType && Nullable.GetUnderlyingType(args[0]) == null) key = Activator.CreateInstance(args[0]);
+            if (value == null && args[1].IsValueType && Nullable.GetUnderlyingType(args[1]) == null) value = Activator.CreateInstance(args[1]);
+            return Activator.CreateInstance(type, key, value)!;
+        }
+
+        private static Type MemberType(MemberInfo mi) => mi is FieldInfo fi ? fi.FieldType : ((PropertyInfo)mi).PropertyType;
+
+        /// <summary>
+        /// Reads one member value and assigns it; a single incompatible value (wrong JSON kind, unparsable scalar,
+        /// unknown enum name, null for a non-nullable value member) is rewound/skipped and leaves the member default.
+        /// </summary>
+        private static void ReadMemberTolerant(JsonIn r, object instance, MemberInfo mi, string name, Type? declared)
+        {
+            JsonIn.Mark mark = r.Save();
+            r.LastDropped = false;
+            try
+            {
+                object? value = ReadValue(r, declared);
+                if (value is SaveJsonRaw && MemberType(mi) != typeof(object))
+                {
+                    // Unknown $type in a typed slot: drop the value and keep the member default.
+                    r.Restore(mark);
+                    r.SkipValue();
+                    return;
+                }
+
+                Type mt = MemberType(mi);
+                if (value == null && mt.IsValueType && Nullable.GetUnderlyingType(mt) == null)
+                {
+                    return;
+                }
+
+                SetMemberValue(instance, mi, name, value);
+            }
+            catch (Exception ex) when (JsonIn.IsRecoverableValueError(ex))
+            {
+                r.Restore(mark);
+                r.SkipValue();
+            }
         }
 
         private static object? ReadWrapper(JsonIn r, Type wrapperType)
@@ -1235,7 +1456,12 @@ namespace StardewMAPI.Nx.SaveSerialization
                     {
                         do
                         {
-                            items.Add(ReadValue(r, elemType));
+                            r.LastDropped = false;
+                            object? item = ReadValue(r, elemType);
+                            if (item != null || !r.LastDropped)
+                            {
+                                items.Add(item);
+                            }
                         }
                         while (r.NextItem());
                     }
@@ -1259,15 +1485,78 @@ namespace StardewMAPI.Nx.SaveSerialization
                 return arr;
             }
 
-            Type listType = typeof(List<>).MakeGenericType(element);
-            var list = (IList)Activator.CreateInstance(listType)!;
-            foreach (object? item in items)
+            return CreateDynamicCollection(tag, element, items);
+        }
+
+        private static object CreateDynamicCollection(string tag, Type element, List<object?> items)
+        {
+            if (element == typeof(object))
             {
-                list.Add(item);
+                switch (tag)
+                {
+                    case "$hashset": return FillCollection(new HashSet<object?>(), element, items);
+                    case "$queue": return FillCollection(new Queue<object?>(), element, items);
+                    case "$stack": return FillCollection(new Stack<object?>(), element, items);
+                    case "$linkedlist": return FillCollection(new LinkedList<object?>(), element, items);
+                    case "$sortedset": return FillCollection(new SortedSet<object?>(), element, items);
+                    case "$collection": return FillCollection(new System.Collections.ObjectModel.Collection<object?>(), element, items);
+                    case "$observable": return FillCollection(new System.Collections.ObjectModel.ObservableCollection<object?>(), element, items);
+                    default: return new List<object?>(items);
+                }
             }
 
-            return list;
+            Type open = tag switch
+            {
+                "$hashset" => typeof(HashSet<>),
+                "$queue" => typeof(Queue<>),
+                "$stack" => typeof(Stack<>),
+                "$linkedlist" => typeof(LinkedList<>),
+                "$sortedset" => typeof(SortedSet<>),
+                "$collection" => typeof(System.Collections.ObjectModel.Collection<>),
+                "$observable" => typeof(System.Collections.ObjectModel.ObservableCollection<>),
+                _ => typeof(List<>),
+            };
+            object target = CreateGenericInstance(open, element);
+            return FillCollection(target, element, items);
         }
+
+        private static object FillCollection(object target, Type element, List<object?> items)
+        {
+            if (target is IList list)
+            {
+                foreach (object? item in items)
+                {
+                    list.Add(item);
+                }
+
+                return target;
+            }
+
+            foreach (object? item in items)
+            {
+                AddToCollection(target, element, item);
+            }
+
+            return target;
+        }
+
+        private static object CreateGenericInstance(Type openDefinition, params Type[] arguments)
+        {
+            try
+            {
+                return Activator.CreateInstance(openDefinition.MakeGenericType(arguments))!;
+            }
+            catch (Exception ex) when (IsGenericConstructionFailure(ex))
+            {
+                // Full AOT may not have the closed instantiation compiled: fail as a load error (member readers
+                // rewind/skip it) instead of leaking an ExecutionEngineException past the save codec.
+                throw new SaveJsonFormatException("Cannot construct '" + openDefinition.Name + "' for dynamic element types: " + ex.Message);
+            }
+        }
+
+        private static bool IsGenericConstructionFailure(Exception ex) =>
+            ex is NotSupportedException or TypeLoadException or ArgumentException or MemberAccessException
+            || ex.GetType().FullName == "System.ExecutionEngineException";
 
         private static object? ReadDynamicDictionary(JsonIn r)
         {
@@ -1308,13 +1597,26 @@ namespace StardewMAPI.Nx.SaveSerialization
                 }
             }
 
-            Type dictType = typeof(Dictionary<,>).MakeGenericType(keyType, valType);
-            var dict = (IDictionary)Activator.CreateInstance(dictType)!;
+            if (keyType == typeof(object) && valType == typeof(object))
+            {
+                var loose = new Dictionary<object, object?>();
+                if (entries != null)
+                {
+                    foreach ((object? k, object? v) in entries)
+                    {
+                        if (k != null) loose[k] = v;
+                    }
+                }
+
+                return loose;
+            }
+
+            object dict = CreateGenericInstance(typeof(Dictionary<,>), keyType, valType);
             if (entries != null)
             {
                 foreach ((object? k, object? v) in entries)
                 {
-                    dict[k!] = v;
+                    if (k != null) AddToDictionary(dict, keyType, k, v);
                 }
             }
 
@@ -1331,7 +1633,7 @@ namespace StardewMAPI.Nx.SaveSerialization
             }
             catch
             {
-                dict = Activator.CreateInstance(typeof(Dictionary<,>).MakeGenericType(keyType, valType))!;
+                dict = CreateGenericInstance(typeof(Dictionary<,>), keyType, valType);
             }
 
             if (stringKey)
@@ -1398,7 +1700,12 @@ namespace StardewMAPI.Nx.SaveSerialization
                 {
                     do
                     {
-                        loose.Add(ReadValue(r, null));
+                        r.LastDropped = false;
+                        object? item = ReadValue(r, null);
+                        if (item != null || !r.LastDropped)
+                        {
+                            loose.Add(item);
+                        }
                     }
                     while (r.NextItem());
                 }
@@ -1419,7 +1726,12 @@ namespace StardewMAPI.Nx.SaveSerialization
                 {
                     do
                     {
-                        items.Add(ReadValue(r, e));
+                        r.LastDropped = false;
+                        object? item = ReadValue(r, e);
+                        if (item != null || !r.LastDropped)
+                        {
+                            items.Add(item);
+                        }
                     }
                     while (r.NextItem());
                 }
@@ -1441,14 +1753,23 @@ namespace StardewMAPI.Nx.SaveSerialization
             }
             catch
             {
-                target = Activator.CreateInstance(typeof(List<>).MakeGenericType(elementType))!;
+                Type? declaredDef = declaredType!.IsGenericType ? declaredType.GetGenericTypeDefinition() : null;
+                target = declaredDef == typeof(ISet<>)
+                    ? CreateGenericInstance(typeof(HashSet<>), elementType)
+                    : CreateGenericInstance(typeof(List<>), elementType);
             }
 
             if (r.BeginArr())
             {
                 do
                 {
+                    r.LastDropped = false;
                     object? item = ReadValue(r, elementType);
+                    if (item == null && r.LastDropped)
+                    {
+                        continue;
+                    }
+
                     AddToCollection(target, elementType, item);
                 }
                 while (r.NextItem());
@@ -1462,6 +1783,8 @@ namespace StardewMAPI.Nx.SaveSerialization
         private static bool IsDeclaredScalarType(Type t) =>
             t == typeof(string) || t == typeof(bool) || t == typeof(char) || t == typeof(decimal) || t == typeof(Guid)
             || t == typeof(DateTime) || t == typeof(TimeSpan)
+            || t == typeof(DateTimeOffset) || t == typeof(DateOnly) || t == typeof(TimeOnly) || t == typeof(Half)
+            || t == typeof(Int128) || t == typeof(UInt128)
             || t == typeof(sbyte) || t == typeof(byte) || t == typeof(short) || t == typeof(ushort) || t == typeof(int)
             || t == typeof(uint) || t == typeof(long) || t == typeof(ulong) || t == typeof(float) || t == typeof(double);
 
@@ -1808,11 +2131,11 @@ namespace StardewMAPI.Nx.SaveSerialization
                 {
                     foreach (MethodInfo m in t.GetMethods(BindingFlags.Public | BindingFlags.Instance))
                     {
-                        if (m.Name == "Add" && m.GetParameters().Length == 1 && m.GetParameters()[0].ParameterType.IsAssignableFrom(elemType))
-                        {
-                            found = m;
-                            break;
-                        }
+                        if (m.GetParameters().Length != 1) continue;
+                        if (m.Name is not ("Add" or "Enqueue" or "Push" or "AddLast")) continue;
+                        if (!m.GetParameters()[0].ParameterType.IsAssignableFrom(elemType)) continue;
+                        found = m;
+                        break;
                     }
                 }
 
@@ -1864,13 +2187,26 @@ namespace StardewMAPI.Nx.SaveSerialization
                 {
                     return ctor.Invoke(null);
                 }
-                catch
+                catch (Exception ex) when (!IsTypeInitializationFailure(ex))
                 {
                     // fall back to an uninitialized instance (custom ctor side effects unavailable under AOT)
                 }
             }
 
             return RuntimeHelpers.GetUninitializedObject(t);
+        }
+
+        private static bool IsTypeInitializationFailure(Exception ex)
+        {
+            for (Exception? cur = ex; cur != null; cur = cur.InnerException)
+            {
+                if (cur is TypeInitializationException or TypeLoadException)
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         private static MemberInfo ResolveMember(Type? declaredType, string name, bool isField)

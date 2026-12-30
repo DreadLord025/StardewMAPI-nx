@@ -315,7 +315,7 @@ internal static class TranspilerRunner
                     $"target type '{job.TargetType}' was not found in assembly '{targetAssembly.GetName().Name}'");
             }
 
-            MethodInfo targetMethod = ResolveTargetMethod(targetType, job);
+            MethodBase targetMethod = ResolveTargetMethod(targetType, job);
 
             var modAssemblies = new Dictionary<string, Assembly>(StringComparer.OrdinalIgnoreCase);
             var transpilers = new List<ResolvedTranspiler>();
@@ -469,46 +469,62 @@ internal static class TranspilerRunner
     private static object CreateMonitorProxy(Type monitorInterface) =>
         DispatchProxy.Create(monitorInterface, typeof(NoOpMonitorProxy));
 
-    private static MethodInfo ResolveTargetMethod(Type targetType, TranspilerJob job)
+    private static MethodBase ResolveTargetMethod(Type targetType, TranspilerJob job)
     {
-        const BindingFlags Flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly;
-        string name = job.TargetMethod ?? "";
-        List<string> expectedParameters = job.TargetParameters ?? [];
-        List<MethodInfo> candidates = targetType.GetMethods(Flags).Where(method => method.Name == name).ToList();
-        List<MethodInfo> matches = candidates.Where(method => ParametersMatch(method, expectedParameters)).ToList();
-        if (matches.Count == 0 && job.TargetMetadataToken != 0)
-        {
-            matches = candidates.Where(method => SafeToken(method) == job.TargetMetadataToken).ToList();
-        }
+            const BindingFlags Flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly;
+            string name = job.TargetMethod ?? "";
+            List<string> expectedParameters = job.TargetParameters ?? [];
+            // Constructor targets (.ctor/.cctor) are supported by the Patcher (MethodType.Constructor /
+            // StaticConstructor); Type.GetMethods never returns constructors, so resolve them explicitly.
+            List<MethodBase> candidates;
+            if (name == ".ctor")
+            {
+                candidates = targetType.GetConstructors(Flags).Cast<MethodBase>().ToList();
+            }
+            else if (name == ".cctor")
+            {
+                ConstructorInfo? staticConstructor = targetType.TypeInitializer;
+                candidates = staticConstructor is null ? [] : [staticConstructor];
+            }
+            else
+            {
+                candidates = targetType.GetMethods(Flags).Where(method => method.Name == name).Cast<MethodBase>().ToList();
+            }
 
-        if (matches.Count > 1 && job.TargetMetadataToken != 0)
-        {
-            matches = matches.Where(method => SafeToken(method) == job.TargetMetadataToken).ToList();
-        }
+            List<MethodBase> matches = candidates.Where(method => ParametersMatch(method, expectedParameters)).ToList();
+            if (matches.Count == 0 && job.TargetMetadataToken != 0)
+            {
+                matches = candidates.Where(method => SafeToken(method) == job.TargetMetadataToken).ToList();
+            }
 
-        string signature = $"{targetType.FullName}::{name}({string.Join(",", expectedParameters)})";
-        if (matches.Count == 0)
-        {
-            throw new TranspilerHostException(
-                "resolve-target",
-                $"target method '{signature}' was not found in '{targetType.Assembly.GetName().Name}' ({candidates.Count} overload(s) with that name)");
-        }
+            if (matches.Count > 1 && job.TargetMetadataToken != 0)
+            {
+                matches = matches.Where(method => SafeToken(method) == job.TargetMetadataToken).ToList();
+            }
 
-        if (matches.Count > 1)
-        {
-            throw new TranspilerHostException(
-                "resolve-target",
-                $"target method '{signature}' is ambiguous ({matches.Count} overloads match)");
-        }
+            string signature = $"{targetType.FullName}::{name}({string.Join(",", expectedParameters)})";
+            if (matches.Count == 0)
+            {
+                throw new TranspilerHostException(
+                    "resolve-target",
+                    $"target method '{signature}' was not found in '{targetType.Assembly.GetName().Name}' ({candidates.Count} overload(s) with that name)");
+            }
 
-        MethodInfo method = matches[0];
-        if (method.GetMethodBody() is null)
-        {
-            throw new TranspilerHostException("resolve-target", $"target method '{signature}' has no IL body");
-        }
+            if (matches.Count > 1)
+            {
+                throw new TranspilerHostException(
+                    "resolve-target",
+                    $"target method '{signature}' is ambiguous ({matches.Count} overloads match)");
+            }
 
-        return method;
-    }
+            MethodBase method = matches[0];
+            if (method.GetMethodBody() is null)
+            {
+                throw new TranspilerHostException("resolve-target", $"target method '{signature}' has no IL body");
+            }
+
+            return method;
+        }
 
     private static MethodInfo ResolveTranspiler(TranspilerJobLoadContext context, Assembly assembly, TranspilerJobItem item)
     {

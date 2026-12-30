@@ -461,10 +461,22 @@ internal sealed class AotJitShimPass : IOptInPatchPass
         TypeReference declaring = mr.DeclaringType;
         if (declaring is GenericInstanceType git && git.ElementType.FullName == ExpressionOfTType)
         {
-            return mr.Parameters.Count <= 1;
+            // Only Expression<TDelegate>.Compile() has a matching typed shim entry. The
+            // Compile(bool)/Compile(DebugInfoGenerator) overloads return TDelegate while
+            // ExprShim.CompileUntyped returns Delegate (and the DebugInfoGenerator argument is not
+            // a bool); leave those overloads untouched instead of emitting invalid/mistyped IL.
+            return mr.Parameters.Count == 0;
         }
 
-        return declaring.FullName == LambdaExpressionType;
+        if (declaring.FullName != LambdaExpressionType)
+        {
+            return false;
+        }
+
+        // LambdaExpression.Compile() returns Delegate and Compile(bool) matches
+        // CompileUntyped(LambdaExpression, bool); Compile(DebugInfoGenerator) is left untouched.
+        return mr.Parameters.Count == 0
+            || (mr.Parameters.Count == 1 && mr.Parameters[0].ParameterType.FullName == "System.Boolean");
     }
 
     private static void RewriteTypeSignature(TypeDefinition type, ShimRefs refs, List<Action> actions, List<string> notes)
@@ -772,20 +784,16 @@ internal sealed class AotJitShimPass : IOptInPatchPass
         if (declaring is GenericInstanceType git && git.ElementType.FullName == ExpressionOfTType)
         {
             TypeReference delegateType = git.GenericArguments[0];
-            if (mr.Parameters.Count == 0)
+            // Only zero-parameter Compile() reaches this branch (see IsExpressionCompile).
+            if (TryMapDelegateShape(delegateType, out bool isAction, out string methodName, out TypeReference[] genericArgs))
             {
-                if (TryMapDelegateShape(delegateType, out bool isAction, out string methodName, out TypeReference[] genericArgs))
-                {
-                    string compileName = isAction ? "CompileAction" : "CompileFunc";
-                    _ = methodName;
-                    return refs.MakeDelegateBinderReference(exprShim, compileName, CleanType(delegateType, refs), CleanTypes(genericArgs, refs), [lambda], useFirstGenericAsReturn: false);
-                }
-
-                TypeReference genericReturn = CleanType(delegateType, refs);
-                return refs.MakeDelegateBinderReference(exprShim, "Compile", refs.GetSystemType("Delegate"), [genericReturn], [lambda], useFirstGenericAsReturn: true);
+                string compileName = isAction ? "CompileAction" : "CompileFunc";
+                _ = methodName;
+                return refs.MakeDelegateBinderReference(exprShim, compileName, CleanType(delegateType, refs), CleanTypes(genericArgs, refs), [lambda], useFirstGenericAsReturn: false);
             }
 
-            return refs.MakeMethodReference(exprShim, "CompileUntyped", refs.GetSystemType("Delegate"), [lambda, refs.Module.TypeSystem.Boolean], null, isStatic: true);
+            TypeReference genericReturn = CleanType(delegateType, refs);
+            return refs.MakeDelegateBinderReference(exprShim, "Compile", refs.GetSystemType("Delegate"), [genericReturn], [lambda], useFirstGenericAsReturn: true);
         }
 
         return mr.Parameters.Count == 0

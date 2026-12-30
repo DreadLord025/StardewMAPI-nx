@@ -127,9 +127,16 @@ sha256() {
     fi
 }
 
-# abspath <path> -> absolute path without requiring the final component to exist.
+# Normalize a path into the host's canonical namespace. On MSYS/Git Bash native
+# Windows paths (C:/...) and POSIX paths (/c/...) must compare identically.
 abspath() {
     local p="${1:?abspath: path required}"
+    if command -v cygpath >/dev/null 2>&1; then
+        if cygpath -m -- "$p" >/dev/null 2>&1; then
+            cygpath -m -- "$p"
+            return 0
+        fi
+    fi
     if command -v realpath >/dev/null 2>&1 && realpath -m -- "$p" >/dev/null 2>&1; then
         realpath -m -- "$p"
     elif command -v python3 >/dev/null 2>&1; then
@@ -137,7 +144,7 @@ abspath() {
 import os
 import sys
 
-print(os.path.abspath(os.path.expanduser(sys.argv[1])))
+print(os.path.realpath(os.path.abspath(os.path.expanduser(sys.argv[1]))))
 PY
     else
         case "$p" in
@@ -152,6 +159,14 @@ path_is_within() {
     local child parent
     child="$(abspath "$1")"
     parent="$(abspath "$2")"
+    # Case-insensitive comparison on Windows/macOS where the filesystem is usually so.
+    if [[ "$(uname -s 2>/dev/null || true)" == MINGW* || "$(uname -s 2>/dev/null || true)" == MSYS* || "$(uname -s 2>/dev/null || true)" == CYGWIN* || "$(uname -s 2>/dev/null || true)" == Darwin ]]; then
+        local child_lc parent_lc
+        child_lc="$(printf '%s' "$child" | tr '[:upper:]' '[:lower:]')"
+        parent_lc="$(printf '%s' "$parent" | tr '[:upper:]' '[:lower:]')"
+        [[ "$child_lc" == "$parent_lc" || "$child_lc" == "$parent_lc/"* ]]
+        return
+    fi
     [[ "$child" == "$parent" || "$child" == "$parent/"* ]]
 }
 
@@ -224,6 +239,35 @@ json_escape() {
     s="${s//$'\r'/\\r}"
     s="${s//$'\t'/\\t}"
     printf '%s' "$s"
+}
+
+# safe_version <version> -> NSP/package filename-safe version string. Mirrors
+# NspSupport.SafeVersion in the CLI (ASCII letters/digits/._- kept, any other UTF-16
+# code unit replaced by '_', so non-BMP characters produce two underscores).
+safe_version() {
+    local version="${1-}"
+    if command -v python3 >/dev/null 2>&1; then
+        python3 -c 'import sys
+s = sys.argv[1]
+out = []
+for ch in s:
+    o = ord(ch)
+    if o > 0xFFFF:
+        out.append("__")
+    elif o < 128 and (chr(o).isalnum() or ch in "._-"):
+        out.append(ch)
+    else:
+        out.append("_")
+sys.stdout.write("".join(out))' "$version"
+    else
+        printf '%s' "$version" | LC_ALL=C sed 's/[^A-Za-z0-9._-]/_/g'
+    fi
+}
+
+# manifest_file_in <dir> -> prints the first case-insensitive manifest.json file in <dir>.
+manifest_file_in() {
+    local dir="${1:?manifest_file_in: directory required}"
+    find "$dir" -maxdepth 1 -type f -iname 'manifest.json' -print -quit 2>/dev/null || true
 }
 
 # Work-directory layout helpers. All stage directories live under

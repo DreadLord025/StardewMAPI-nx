@@ -102,28 +102,29 @@ public static class SystemReflectionMetadataBclPatch
 
             if (edits.Count == 0)
             {
-                // Marker: no _useMemoryMap load remains in the method; copy and verify.
-                Directory.CreateDirectory(Path.GetDirectoryName(outputPath)!);
-                File.WriteAllBytes(outputPath, inputBytes);
-                IReadOnlyList<string> alreadyErrors = Verify(outputPath);
+                // Marker: no _useMemoryMap load remains in the method; copy and verify atomically.
+                IReadOnlyList<string> alreadyErrors = BclAtomicOutput.WriteVerifiedAtomically(
+                    outputPath,
+                    temp => File.WriteAllBytes(temp, inputBytes),
+                    Verify,
+                    out byte[]? alreadyBytes);
                 if (alreadyErrors.Count > 0)
                 {
-                    File.Delete(outputPath);
                     return Failed(inputPath, [.. alreadyErrors]);
                 }
-                return new BclPatchReport(inputPath, outputPath, BclPatchStatus.AlreadyPatched, Verified: true, ComputeSha256(inputBytes), inputBytes.LongLength, [], []);
+                return new BclPatchReport(inputPath, outputPath, BclPatchStatus.AlreadyPatched, Verified: true, ComputeSha256(alreadyBytes!), alreadyBytes!.LongLength, [], []);
             }
 
-            Directory.CreateDirectory(Path.GetDirectoryName(outputPath)!);
             using var buffer = new MemoryStream();
             assembly.Write(buffer, new WriterParameters { WriteSymbols = false });
             byte[] patchedBytes = buffer.ToArray();
-            File.WriteAllBytes(outputPath, patchedBytes);
-
-            IReadOnlyList<string> verifyErrors = Verify(outputPath);
+            IReadOnlyList<string> verifyErrors = BclAtomicOutput.WriteVerifiedAtomically(
+                outputPath,
+                temp => File.WriteAllBytes(temp, patchedBytes),
+                Verify,
+                out byte[]? patchedOutputBytes);
             if (verifyErrors.Count > 0)
             {
-                File.Delete(outputPath);
                 return Failed(inputPath, [.. verifyErrors]);
             }
 
@@ -132,8 +133,8 @@ public static class SystemReflectionMetadataBclPatch
                 outputPath,
                 BclPatchStatus.Applied,
                 Verified: true,
-                ComputeSha256(patchedBytes),
-                patchedBytes.LongLength,
+                ComputeSha256(patchedOutputBytes!),
+                patchedOutputBytes!.LongLength,
                 edits,
                 []);
         }

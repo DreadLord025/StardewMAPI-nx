@@ -792,18 +792,42 @@ internal sealed class FpsProfilePass : IOptInPatchPass
 
         MethodDefinition init = AddStaticMethod(helperType, "Init", module.TypeSystem.Void);
         MethodDefinition print = AddStaticMethod(helperType, "Print", module.TypeSystem.Void, ("now", module.TypeSystem.Int64));
+        MethodDefinition safeWrite = AddStaticMethod(helperType, "SafeWriteLine", module.TypeSystem.Void, ("line", module.TypeSystem.String));
         MethodDefinition scale = AddStaticMethod(helperType, "Scale", module.TypeSystem.Int64, ("ticks", module.TypeSystem.Int64), ("freq", module.TypeSystem.Int64));
         begin = AddStaticMethod(helperType, BeginMethodName, module.TypeSystem.Void, ("id", module.TypeSystem.Int32));
         end = AddStaticMethod(helperType, EndMethodName, module.TypeSystem.Void, ("id", module.TypeSystem.Int32));
         frame = AddStaticMethod(helperType, FrameMethodName, module.TypeSystem.Void);
 
+        EmitSafeWriteLine(safeWrite, module, refs);
         EmitInit(init, module, refs, acc, beg, max, lastPrint, lastFrame, allocLast, gapAcc, gapMax, lastDrawEnd, gcPrev0, gcPrev1, gcPrev2);
         EmitBegin(begin, module, refs, acc, beg, init, gapAcc, gapMax, lastDrawEnd);
         EmitEnd(end, module, refs, acc, beg, max, updCalls);
         EmitFrame(frame, module, refs, acc, frameCount, frameTicks, frameMax, lastFrame, lastPrint, lastDrawEnd, init, print);
         EmitScale(scale);
-        EmitPrint(print, module, refs, acc, max, lastPrint, frameCount, frameTicks, frameMax, allocLast, gapAcc, gapMax, gcPrev0, gcPrev1, gcPrev2, updCalls, scale);
+        EmitPrint(print, module, refs, acc, max, lastPrint, frameCount, frameTicks, frameMax, allocLast, gapAcc, gapMax, gcPrev0, gcPrev1, gcPrev2, updCalls, scale, safeWrite);
         return helperType;
+    }
+
+    private static void EmitSafeWriteLine(MethodDefinition method, ModuleDefinition module, ProfileReferences refs)
+    {
+        ILProcessor il = method.Body.GetILProcessor();
+        Instruction tryStart = Instruction.Create(OpCodes.Ldarg_0);
+        il.Append(tryStart);
+        il.Emit(OpCodes.Call, refs.ConsoleWriteLine);
+        Instruction after = Instruction.Create(OpCodes.Ret);
+        il.Emit(OpCodes.Leave, after);
+        Instruction handlerStart = Instruction.Create(OpCodes.Pop);
+        il.Append(handlerStart);
+        il.Emit(OpCodes.Leave, after);
+        il.Append(after);
+        method.Body.ExceptionHandlers.Add(new ExceptionHandler(ExceptionHandlerType.Catch)
+        {
+            CatchType = new TypeReference("System", "Exception", module, module.TypeSystem.CoreLibrary),
+            TryStart = tryStart,
+            TryEnd = handlerStart,
+            HandlerStart = handlerStart,
+            HandlerEnd = after,
+        });
     }
 
     private static FieldDefinition AddStaticField(TypeDefinition type, string name, TypeReference fieldType)
@@ -1065,7 +1089,7 @@ internal sealed class FpsProfilePass : IOptInPatchPass
         il.Emit(OpCodes.Ret);
     }
 
-    private static void EmitPrint(MethodDefinition method, ModuleDefinition module, ProfileReferences refs, FieldDefinition acc, FieldDefinition max, FieldDefinition lastPrint, FieldDefinition frameCount, FieldDefinition frameTicks, FieldDefinition frameMax, FieldDefinition allocLast, FieldDefinition gapAcc, FieldDefinition gapMax, FieldDefinition gcPrev0, FieldDefinition gcPrev1, FieldDefinition gcPrev2, FieldDefinition updCalls, MethodDefinition scale)
+    private static void EmitPrint(MethodDefinition method, ModuleDefinition module, ProfileReferences refs, FieldDefinition acc, FieldDefinition max, FieldDefinition lastPrint, FieldDefinition frameCount, FieldDefinition frameTicks, FieldDefinition frameMax, FieldDefinition allocLast, FieldDefinition gapAcc, FieldDefinition gapMax, FieldDefinition gcPrev0, FieldDefinition gcPrev1, FieldDefinition gcPrev2, FieldDefinition updCalls, MethodDefinition scale, MethodDefinition safeWrite)
     {
         ILProcessor il = method.Body.GetILProcessor();
         TypeSystem ts = module.TypeSystem;
@@ -1239,9 +1263,9 @@ internal sealed class FpsProfilePass : IOptInPatchPass
         il.Emit(OpCodes.Stloc, tmp);
         AppendTmp();
 
-        // Console.WriteLine(line);
+        // SafeWriteLine(line);
         il.Emit(OpCodes.Ldloc, line);
-        il.Emit(OpCodes.Call, refs.ConsoleWriteLine);
+        il.Emit(OpCodes.Call, safeWrite);
 
         // ---- max line ----
         // line = "fps-profile-max: frame=";
@@ -1270,9 +1294,9 @@ internal sealed class FpsProfilePass : IOptInPatchPass
         AppendText("/");
         AppendGcDelta(2, gcPrev2);
 
-        // Console.WriteLine(line);
+        // SafeWriteLine(line);
         il.Emit(OpCodes.Ldloc, line);
-        il.Emit(OpCodes.Call, refs.ConsoleWriteLine);
+        il.Emit(OpCodes.Call, safeWrite);
 
         // allocLast = GC.GetTotalAllocatedBytes(false); sampled after printing so this
         // helper's own line-building strings are not counted in the next window's allocDelta.

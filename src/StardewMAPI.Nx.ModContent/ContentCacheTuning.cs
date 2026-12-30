@@ -84,8 +84,11 @@ public static class ContentCacheTuning
             if (currentMap == null || content == null)
             {
                 // Title screen / between locations: forget the previous map so the next location re-runs the
-                // map-change eviction/preload even when it is the same Map instance as before.
+                // map-change eviction/preload even when it is the same Map instance as before, and drop the
+                // per-session release/backoff state so a new save does not inherit it.
                 _lastMap = null;
+                if (_initialized)
+                    ResetSessionState();
                 return;
             }
 
@@ -96,8 +99,19 @@ public static class ContentCacheTuning
 
             if (!ReferenceEquals(currentMap, _lastMap))
             {
-                _lastMap = currentMap;
-                OnMapChanged(currentMap, device);
+                try
+                {
+                    OnMapChanged(currentMap, device);
+                    _lastMap = currentMap;
+                }
+                catch (Exception ex)
+                {
+                    // Do not latch _lastMap: retry the release/preload on the next frame.
+                    _lastMap = null;
+                    if (_log)
+                        Log($"content-cache: map-change failed: {ex.GetType().Name}: {ex.Message}");
+                    return;
+                }
             }
 
             if (gameMode != PlayingGameMode)
@@ -114,10 +128,27 @@ public static class ContentCacheTuning
 
             Sweep(currentMap, content, pressure, now);
         }
-        catch
+        catch (Exception ex)
         {
-            // Content-cache tuning must never disturb the game loop.
+            // Content-cache tuning must never disturb the game loop, but failures should be visible.
+            _lastMap = null;
+            if (_log)
+            {
+                try { Log($"content-cache: tick failed: {ex.GetType().Name}: {ex.Message}"); }
+                catch { }
+            }
         }
+    }
+
+    private static void ResetSessionState()
+    {
+        _lastMap = null;
+        KeepSheets.Clear();
+        ProtectedNames.Clear();
+        ReleasedNames.Clear();
+        ReleasedSet.Clear();
+        _sweepIntervalMs = _baseIntervalMs;
+        _nextSweepAt = Environment.TickCount64 + _baseIntervalMs;
     }
 
     private static void Initialize()
@@ -169,11 +200,16 @@ public static class ContentCacheTuning
                 string name = Normalize(source);
                 if (ProtectedNames.Contains(name))
                     continue;
+                if (ReleasedNames.Count >= MaxPendingReleasedNames)
+                {
+                    if (_log)
+                        Log($"content-cache: released-name queue full ({MaxPendingReleasedNames}); dropping '{name}'");
+                    continue;
+                }
                 if (ReleasedSet.Add(name))
                 {
                     newCandidates++;
-                    if (ReleasedNames.Count < MaxPendingReleasedNames)
-                        ReleasedNames.Add(name);
+                    ReleasedNames.Add(name);
                 }
             }
         }
@@ -229,26 +265,48 @@ public static class ContentCacheTuning
         // Selection and weak-reference eviction are separate calls: SelectIdleAssets' frame (which reads cache
         // values) is gone before EvictUnreferencedAssets runs its GC, so only real external references keep a
         // candidate alive (no stale stack slot of the selection loop can pin a texture).
-        List<string> candidates = content.SelectIdleAssets(typeof(Texture2D), ProtectedNames, ReleasedNames, _maxCandidates, out int scanned);
-        int evictedNow = candidates.Count == 0 ? 0 : content.EvictUnreferencedAssets(candidates, typeof(Texture2D));
-        long elapsedMs = Environment.TickCount64 - start;
-
-        ReleasedNames.Clear();
-        ReleasedSet.Clear();
-        _sweeps++;
-        _evicted += evictedNow;
-
-        if (evictedNow > 0)
-            _sweepIntervalMs = _baseIntervalMs;
-        else
-            _sweepIntervalMs = Math.Min(_sweepIntervalMs * 2, MaxSweepIntervalMs);
-        _nextSweepAt = now + _sweepIntervalMs;
-
-        if (_log)
+        // Only a bounded slice of the released names is offered per sweep: SelectIdleAssets enforces the
+        // combined maxCandidates cap too, and any names not offered here stay queued for the next sweep.
+        List<string> offered = new();
+        for (int i = 0; i < ReleasedNames.Count && offered.Count < _maxCandidates; i++)
+            offered.Add(ReleasedNames[i]);
+        int evictedNow = 0;
+        int scanned = 0;
+        try
         {
-            int usedPct = _lastTotalMb > 0 ? (int)((long)_lastUsedMb * 100 / _lastTotalMb) : 0;
-            string probe = _probeState > 0 ? $"{_lastUsedMb}/{_lastTotalMb}MB ({usedPct}%)" : "n/a";
-            Log($"content-cache: sweep trigger={(pressure ? "pressure" : "released")} newlib={probe} threshold={_pressurePct}% evicted={evictedNow} scanned={scanned} cached={content.LoadedAssetCount} ms={elapsedMs} nextMs={_sweepIntervalMs} totalEvicted={_evicted}");
+            List<string> candidates = content.SelectIdleAssets(typeof(Texture2D), ProtectedNames, offered, _maxCandidates, out scanned);
+            evictedNow = candidates.Count == 0 ? 0 : content.EvictUnreferencedAssets(candidates, typeof(Texture2D));
+            for (int i = 0; i < offered.Count; i++)
+            {
+                ReleasedNames.Remove(offered[i]);
+                ReleasedSet.Remove(offered[i]);
+            }
+        }
+        catch (Exception ex)
+        {
+            if (_log)
+                Log($"content-cache: sweep failed: {ex.GetType().Name}: {ex.Message}");
+        }
+        finally
+        {
+            if (ReleasedNames.Count == 0)
+                ReleasedSet.Clear();
+            long elapsedMs = Environment.TickCount64 - start;
+            _sweeps++;
+            _evicted += evictedNow;
+
+            if (evictedNow > 0)
+                _sweepIntervalMs = _baseIntervalMs;
+            else
+                _sweepIntervalMs = Math.Min(_sweepIntervalMs * 2, MaxSweepIntervalMs);
+            _nextSweepAt = now + _sweepIntervalMs;
+
+            if (_log)
+            {
+                int usedPct = _lastTotalMb > 0 ? (int)((long)_lastUsedMb * 100 / _lastTotalMb) : 0;
+                string probe = _probeState > 0 ? $"{_lastUsedMb}/{_lastTotalMb}MB ({usedPct}%)" : "n/a";
+                Log($"content-cache: sweep trigger={(pressure ? "pressure" : "released")} newlib={probe} threshold={_pressurePct}% evicted={evictedNow} scanned={scanned} cached={content.LoadedAssetCount} ms={elapsedMs} nextMs={_sweepIntervalMs} totalEvicted={_evicted}");
+            }
         }
     }
 

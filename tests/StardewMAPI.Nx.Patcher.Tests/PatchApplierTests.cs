@@ -24,6 +24,8 @@ public sealed class PatchApplierTests
         public void Dispose() => TestPaths.TryDeleteDirectory(Workspace);
     }
 
+    private static string? _patchedFixtureModPath;
+
     private static ApplyFixtureResult ApplyFixture()
     {
         string workspace = TestPaths.CreateTempWorkspace();
@@ -38,6 +40,7 @@ public sealed class PatchApplierTests
             TargetDirectories = [targetDirectory],
             OutputDirectory = outputDirectory,
         });
+        _patchedFixtureModPath = Path.Combine(outputDirectory, "mods", "FixtureMod.dll");
 
         return new ApplyFixtureResult
         {
@@ -210,7 +213,7 @@ public sealed class PatchApplierTests
         var forwarderRef = (MethodReference)resetInstruction.Operand;
         Assert.That(forwarderRef.DeclaringType.FullName, Is.EqualTo("StardewMAPI.Nx.PatchForwarders"));
         Assert.That(forwarderRef.Name, Does.StartWith("F_"));
-        using (var modAssembly = AssemblyDefinition.ReadAssembly(TestPaths.FixtureModAssembly))
+        using (var modAssembly = AssemblyDefinition.ReadAssembly(_patchedFixtureModPath ?? TestPaths.FixtureModAssembly))
         {
             var forwarder = modAssembly.MainModule.Types
                 .Single(t => t.FullName == "StardewMAPI.Nx.PatchForwarders").Methods
@@ -328,7 +331,7 @@ public sealed class PatchApplierTests
         Assert.That(fixture.Report.Errors, Is.Empty);
 
         string modCopy = Path.Combine(fixture.OutputDirectory, "FixtureMod.dll");
-        File.Copy(TestPaths.FixtureModAssembly, modCopy, overwrite: true);
+        File.Copy(Path.Combine(fixture.OutputDirectory, "mods", "FixtureMod.dll"), modCopy, overwrite: true);
 
         var loadContext = new PatchedAssemblyLoadContext();
         try
@@ -407,8 +410,12 @@ public sealed class PatchApplierTests
             Assert.That(replaced!.InnerException, Is.InstanceOf<InvalidOperationException>());
             Assert.That(replaced.InnerException!.Message, Is.EqualTo("replaced:original:7"));
 
-            // Void finalizer swallows.
-            Assert.That(probeType.GetMethod("FinalizerVoid", [typeof(int)])!.Invoke(probe, [7]), Is.EqualTo(0));
+            // Plain void finalizer runs cleanup and leaves the original exception in place (Harmony semantics on
+            // plain and EH-containing targets alike).
+            var voidFinalized = Assert.Throws<TargetInvocationException>(
+                () => probeType.GetMethod("FinalizerVoid", [typeof(int)])!.Invoke(probe, [7]));
+            Assert.That(voidFinalized!.InnerException, Is.InstanceOf<InvalidOperationException>());
+            Assert.That(voidFinalized.InnerException!.Message, Is.EqualTo("void:7"));
 
             // Finalizer receives __state written by the prefix.
             var stateFinalized = Assert.Throws<TargetInvocationException>(
@@ -622,7 +629,10 @@ public sealed class PatchApplierTests
     private static readonly Lazy<Dictionary<string, (string Type, string Method)>> ForwarderTargets = new(() =>
     {
         var map = new Dictionary<string, (string Type, string Method)>(StringComparer.Ordinal);
-        using var assembly = AssemblyDefinition.ReadAssembly(TestPaths.FixtureModAssembly);
+        string path = _patchedFixtureModPath is not null && File.Exists(_patchedFixtureModPath)
+            ? _patchedFixtureModPath
+            : TestPaths.FixtureModAssembly;
+        using var assembly = AssemblyDefinition.ReadAssembly(path);
         var forwarderType = assembly.MainModule.Types.FirstOrDefault(t => t.FullName == "StardewMAPI.Nx.PatchForwarders");
         if (forwarderType is null)
             return map;

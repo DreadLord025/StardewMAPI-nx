@@ -81,8 +81,28 @@ void __libnx_initheap(void)
 	// against the 1320 MB newlib cap while the 1816 MB Mono heap had not failed.
 	// Split 47/53: ~1474 MB newlib (+154 MB for farm textures) / ~1662 MB Mono.
 	size_t newlib_size = (size * 47) / 100;
-	mono_heap_start = (((intptr_t)addr + newlib_size) + (0x400000 - 1)) & ~(0x400000 - 1);
-	mono_heap_end   = (intptr_t)addr + size;
+	intptr_t split = (((intptr_t)addr + (intptr_t)newlib_size) + (0x400000 - 1)) & ~(0x400000 - 1);
+	intptr_t end = (intptr_t)addr + (intptr_t)size;
+	const intptr_t min_mono_size = 0x400000; /* 4 MiB */
+
+	// Small heap overrides (or unlucky alignment) can push the aligned split past
+	// the end of the heap: never invert the ranges or let newlib claim memory
+	// that was not allocated to this process.
+	if (split > end || end - split < min_mono_size)
+	{
+		intptr_t aligned_end = end & ~(0x400000 - 1);
+		if (aligned_end > (intptr_t)addr && end - aligned_end >= min_mono_size)
+			split = aligned_end;
+		else
+			split = end; /* too small for Mono: all memory to newlib, empty Mono range */
+	}
+	if (split < (intptr_t)addr)
+		split = (intptr_t)addr;
+	if (split > end)
+		split = end;
+
+	mono_heap_start = split;
+	mono_heap_end   = end;
 
     libnx_heap_start = (intptr_t)addr;
     libnx_heap_end = mono_heap_start;

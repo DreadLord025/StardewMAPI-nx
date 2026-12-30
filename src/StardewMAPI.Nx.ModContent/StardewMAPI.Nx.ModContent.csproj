@@ -41,6 +41,10 @@
   <!-- Compile-time stub of xTile 1.0.0.0 (Map/TileSheet/XnaDisplayDevice) used by ContentCacheTuning.
        At AOT/runtime the patched game xTile.dll (same assembly identity, xtile-draw-cache pass) is linked. -->
   <ItemGroup>
+    <InternalsVisibleTo Include="StardewMAPI.Nx.ModContent.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\xTile.Reference\xTile.Reference.csproj" />
   </ItemGroup>
 

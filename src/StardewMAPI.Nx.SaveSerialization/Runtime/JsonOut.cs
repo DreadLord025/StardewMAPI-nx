@@ -14,7 +14,7 @@ namespace StardewMAPI.Nx.SaveSerialization
         private byte[] _buf;
         private int _len;
         private int _depth;
-        private readonly int[] _counts = new int[128];
+        private readonly int[] _counts = new int[JsonIn.MaxNesting + 1];
         private bool _afterKey;
 
         public JsonOut(int capacity = 1 << 16)
@@ -74,6 +74,7 @@ namespace StardewMAPI.Nx.SaveSerialization
 
         public void BeginObj()
         {
+            if (_depth >= JsonIn.MaxNesting) throw new SaveJsonFormatException("JSON nesting too deep.");
             BeforeValue();
             Raw((byte)'{');
             _depth++;
@@ -88,6 +89,7 @@ namespace StardewMAPI.Nx.SaveSerialization
 
         public void BeginArr()
         {
+            if (_depth >= JsonIn.MaxNesting) throw new SaveJsonFormatException("JSON nesting too deep.");
             BeforeValue();
             Raw((byte)'[');
             _depth++;

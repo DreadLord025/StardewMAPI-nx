@@ -79,31 +79,78 @@ internal static class TypeCompat
             return false;
         }
 
-        string destinationName = Normalize(destination.FullName);
-        var current = Resolve(source);
-        int guard = 0;
-        while (current is not null && guard++ < 64)
+        return ImplementsOrDerives(source, Normalize(destination.FullName), depth: 0);
+    }
+
+    private static bool ImplementsOrDerives(TypeReference source, string destinationName, int depth)
+    {
+        if (depth > 64)
         {
-            if (string.Equals(Normalize(current.FullName), destinationName, StringComparison.Ordinal))
+            return false;
+        }
+
+        if (string.Equals(Normalize(source.FullName), destinationName, StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        TypeDefinition? definition = Resolve(source);
+        if (definition is null)
+        {
+            return false;
+        }
+
+        IList<TypeReference>? genericArguments = source is GenericInstanceType genericSource ? genericSource.GenericArguments : null;
+
+        foreach (var implementation in definition.Interfaces)
+        {
+            TypeReference interfaceType = SubstituteTypeParameters(implementation.InterfaceType, genericArguments);
+            if (string.Equals(Normalize(interfaceType.FullName), destinationName, StringComparison.Ordinal)
+                || ImplementsOrDerives(interfaceType, destinationName, depth + 1))
             {
                 return true;
             }
+        }
 
-            var baseReference = current.BaseType;
-            if (baseReference is null)
-            {
-                break;
-            }
-
-            if (string.Equals(Normalize(baseReference.FullName), destinationName, StringComparison.Ordinal))
+        if (definition.BaseType is not null)
+        {
+            TypeReference baseType = SubstituteTypeParameters(definition.BaseType, genericArguments);
+            if (string.Equals(Normalize(baseType.FullName), destinationName, StringComparison.Ordinal)
+                || ImplementsOrDerives(baseType, destinationName, depth + 1))
             {
                 return true;
             }
-
-            current = Resolve(baseReference);
         }
 
         return false;
+    }
+
+    private static TypeReference SubstituteTypeParameters(TypeReference type, IList<TypeReference>? arguments)
+    {
+        if (arguments is null || arguments.Count == 0)
+        {
+            return type;
+        }
+
+        switch (type)
+        {
+            case GenericParameter parameter:
+                return parameter.Position >= 0 && parameter.Position < arguments.Count ? arguments[parameter.Position] : type;
+            case GenericInstanceType generic:
+                var substituted = new GenericInstanceType(generic.ElementType);
+                foreach (TypeReference argument in generic.GenericArguments)
+                {
+                    substituted.GenericArguments.Add(SubstituteTypeParameters(argument, arguments));
+                }
+
+                return substituted;
+            case ArrayType array:
+                return new ArrayType(SubstituteTypeParameters(array.ElementType, arguments), array.Rank);
+            case ByReferenceType byReference:
+                return new ByReferenceType(SubstituteTypeParameters(byReference.ElementType, arguments));
+            default:
+                return type;
+        }
     }
 
     public static bool IsInstanceCompatible(TypeDefinition targetType, TypeReference patchParameterType)

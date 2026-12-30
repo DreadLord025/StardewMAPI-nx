@@ -186,22 +186,41 @@ internal sealed class LzxDecoder
                             state.AlignedLen[i] = (byte)j;
                         }
 
-                        MakeDecodeTable(LzxConstants.AlignedMaxSymbols, LzxConstants.AlignedTableBits, state.AlignedLen, state.AlignedTable);
+                        if (MakeDecodeTable(LzxConstants.AlignedMaxSymbols, LzxConstants.AlignedTableBits, state.AlignedLen, state.AlignedTable) != 0)
+                        {
+                            return -1;
+                        }
 
                         /* rest of aligned header is same as verbatim */
                         goto case LzxConstants.BlockType.Verbatim;
 
                     case LzxConstants.BlockType.Verbatim:
-                        ReadLengths(state.MainTreeLen, 0, 256, bitbuf);
-                        ReadLengths(state.MainTreeLen, 256, state.MainElements, bitbuf);
-                        MakeDecodeTable(LzxConstants.MainTreeMaxSymbols, LzxConstants.MainTreeTableBits, state.MainTreeLen, state.MainTreeTable);
+                        if (!ReadLengths(state.MainTreeLen, 0, 256, bitbuf)
+                            || !ReadLengths(state.MainTreeLen, 256, state.MainElements, bitbuf))
+                        {
+                            return -1;
+                        }
+
+                        if (MakeDecodeTable(LzxConstants.MainTreeMaxSymbols, LzxConstants.MainTreeTableBits, state.MainTreeLen, state.MainTreeTable) != 0)
+                        {
+                            return -1;
+                        }
+
                         if (state.MainTreeLen[0xE8] != 0)
                         {
                             state.IntelStarted = 1;
                         }
 
-                        ReadLengths(state.LengthLen, 0, LzxConstants.NumSecondaryLengths, bitbuf);
-                        MakeDecodeTable(LzxConstants.LengthMaxSymbols, LzxConstants.LengthTableBits, state.LengthLen, state.LengthTable);
+                        if (!ReadLengths(state.LengthLen, 0, LzxConstants.NumSecondaryLengths, bitbuf))
+                        {
+                            return -1;
+                        }
+
+                        if (MakeDecodeTable(LzxConstants.LengthMaxSymbols, LzxConstants.LengthTableBits, state.LengthLen, state.LengthTable) != 0)
+                        {
+                            return -1;
+                        }
+
                         break;
 
                     case LzxConstants.BlockType.Uncompressed:
@@ -522,6 +541,11 @@ internal sealed class LzxDecoder
         }
 
         startWindowPos -= outLen;
+        if (startWindowPos < 0 || outLen > (int)windowSize)
+        {
+            return -1;
+        }
+
         outData.Write(window, startWindowPos, outLen);
 
         state.WindowPosn = windowPosn;
@@ -529,30 +553,11 @@ internal sealed class LzxDecoder
         state.R1 = r1;
         state.R2 = r2;
 
-        /* intel E8 decoding */
-        if ((state.FramesRead++ < 32768) && state.IntelFilesize != 0)
+        /* Intel E8 translation is a post-pass that MonoGame's decoder never implemented (the frame is already
+         * decoded). The runtime LzxDecoderStream ignores the returned rc, so accept the frame like it does. */
+        if (state.FramesRead++ < 32768 && state.IntelFilesize != 0)
         {
-            if (outLen <= 6 || state.IntelStarted == 0)
-            {
-                state.IntelCurpos += outLen;
-            }
-            else
-            {
-                int dataend = outLen - 10;
-                uint curpos = (uint)state.IntelCurpos;
-
-                state.IntelCurpos = (int)curpos + outLen;
-
-                while (outData.Position < dataend)
-                {
-                    if (outData.ReadByte() != 0xE8)
-                    {
-                        curpos++;
-                    }
-                }
-            }
-
-            return -1;
+            state.IntelCurpos += outLen;
         }
 
         return 0;
@@ -595,6 +600,8 @@ internal sealed class LzxDecoder
         uint tableMask = 1u << (int)nbits;
         uint bitMask = tableMask >> 1; /* don't do 0 length codes */
         uint nextSymbol = bitMask; /* base of allocation for long codes */
+
+        Array.Clear(table, 0, table.Length);
 
         /* fill entries for codes short enough for a direct mapping */
         while (bitNum <= nbits)
@@ -646,11 +653,22 @@ internal sealed class LzxDecoder
                         leaf = pos >> 16;
                         for (fill = 0; fill < bitNum - nbits; fill++)
                         {
+                            if (leaf >= (uint)table.Length)
+                            {
+                                return 1;
+                            }
+
                             /* if this path hasn't been taken yet, 'allocate' two entries */
                             if (table[leaf] == 0)
                             {
-                                table[nextSymbol << 1] = 0;
-                                table[(nextSymbol << 1) + 1] = 0;
+                                uint next = nextSymbol << 1;
+                                if (next + 1 >= (uint)table.Length)
+                                {
+                                    return 1;
+                                }
+
+                                table[next] = 0;
+                                table[next + 1] = 0;
                                 table[leaf] = (ushort)(nextSymbol++);
                             }
 
@@ -660,6 +678,11 @@ internal sealed class LzxDecoder
                             {
                                 leaf++;
                             }
+                        }
+
+                        if (leaf >= (uint)table.Length)
+                        {
+                            return 1;
                         }
 
                         table[leaf] = sym;
@@ -694,7 +717,7 @@ internal sealed class LzxDecoder
         return 0;
     }
 
-    private void ReadLengths(byte[] lens, uint first, uint last, BitBuffer bitbuf)
+    private bool ReadLengths(byte[] lens, uint first, uint last, BitBuffer bitbuf)
     {
         LzxState state = _state;
         uint x;
@@ -707,7 +730,10 @@ internal sealed class LzxDecoder
             state.PreTreeLen[x] = (byte)y;
         }
 
-        MakeDecodeTable(LzxConstants.PreTreeMaxSymbols, LzxConstants.PreTreeTableBits, state.PreTreeLen, state.PreTreeTable);
+        if (MakeDecodeTable(LzxConstants.PreTreeMaxSymbols, LzxConstants.PreTreeTableBits, state.PreTreeLen, state.PreTreeTable) != 0)
+        {
+            return false;
+        }
 
         for (x = first; x < last;)
         {
@@ -757,6 +783,8 @@ internal sealed class LzxDecoder
                 lens[x++] = (byte)z;
             }
         }
+
+        return true;
     }
 
     private static uint ReadHuffSym(ushort[] table, byte[] lengths, uint nsyms, uint nbits, BitBuffer bitbuf)
@@ -768,10 +796,15 @@ internal sealed class LzxDecoder
             j = 1u << (int)((sizeof(uint) * 8) - nbits);
             do
             {
+                if (i >= (uint)table.Length)
+                {
+                    return 0;
+                }
+
                 j >>= 1;
                 i <<= 1;
                 i |= (bitbuf.GetBuffer() & j) != 0 ? 1u : 0u;
-                if (j == 0)
+                if (j == 0 || i >= (uint)table.Length)
                 {
                     return 0;
                 }

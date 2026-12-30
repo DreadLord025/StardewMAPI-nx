@@ -42,6 +42,7 @@ public sealed class StageProgressParser
     private static readonly Regex StartRegex = new(@"stage '(?<stage>[a-z]+)'\s*:", RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
     private static readonly Regex FailRegex = new(@"stage '(?<stage>[a-z]+)'\s+(?:failed\b|could not be started\b)", RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
     private static readonly Regex CompleteRegex = new(@"stage '(?<stage>[a-z]+)'\s+(?:completed\b|succeeded\b)", RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+    private static readonly Regex AuxiliaryFailureRegex = new(@"^\s*error:\s", RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
 
     private readonly List<BuildStage> _stages;
     private readonly Dictionary<BuildStage, StageStatus> _statuses = [];
@@ -61,6 +62,16 @@ public sealed class StageProgressParser
     public bool NspMode { get; }
 
     public IReadOnlyList<BuildStage> Stages => _stages;
+
+    /// <summary>
+    /// True when the CLI printed a non-stage <c>error:</c> line (e.g. SaveSerialization generation
+    /// failed after prepare). The last Running stage completed in that case and must not be
+    /// mislabeled as failed.
+    /// </summary>
+    public bool HadAuxiliaryFailure { get; private set; }
+
+    /// <summary>Last non-stage error line seen, if any.</summary>
+    public string? AuxiliaryFailureLine { get; private set; }
 
     public StageStatus this[BuildStage stage] => _statuses.TryGetValue(stage, out var status) ? status : StageStatus.Skipped;
 
@@ -104,6 +115,14 @@ public sealed class StageProgressParser
             {
                 Set(startedStage, StageStatus.Running, updates);
             }
+
+            return updates;
+        }
+
+        if (AuxiliaryFailureRegex.IsMatch(text))
+        {
+            HadAuxiliaryFailure = true;
+            AuxiliaryFailureLine = text.Trim();
         }
 
         return updates;
@@ -132,12 +151,15 @@ public sealed class StageProgressParser
 
         var anyFailed = _statuses.Values.Contains(StageStatus.Failed);
         var success = exitCode == 0 && !anyFailed;
+        var auxiliaryFailure = exitCode != 0 && !anyFailed && HadAuxiliaryFailure;
         foreach (var stage in _stages)
         {
             var status = _statuses[stage];
             if (status == StageStatus.Running)
             {
-                Set(stage, success ? StageStatus.Completed : StageStatus.Failed, updates);
+                // A non-stage error (e.g. SaveSerialization after prepare) means the stage itself
+                // completed; do not label the previous stage as failed.
+                Set(stage, success || auxiliaryFailure ? StageStatus.Completed : StageStatus.Failed, updates);
             }
             else if (status == StageStatus.Pending)
             {

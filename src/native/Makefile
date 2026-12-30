@@ -23,10 +23,17 @@
 # Optional hooks (CLI variables or environment; stage_link.sh forwards the
 # ones listed in its hook loop):
 #   DEFAULT_ASSEMBLY, LAUNCHER_LOG
-#                          sed overrides for default_assembly / file_io_redirect
-#                          in a generated romfs:/aot_config.ini (template or
-#                          NATIVE_OVERLAY_DIR/aot_config.ini only; a staged
-#                          ROMFS_DIR/aot_config.ini is never rewritten).
+#                          literal overrides for default_assembly / file_io_redirect
+#                          in a generated romfs:/aot_config.ini (template,
+#                          NATIVE_OVERLAY_DIR/aot_config.ini, or an externally
+#                          staged config when overrides are given). The staged
+#                          config is regenerated when the source/overrides change
+#                          (tracked by $(BUILD_DIR)/aot_config.stamp); '&', '|',
+#                          quotes etc. in the values are written literally.
+#   ALLOW_DEFAULT_ASSEMBLY_OVERRIDE=1
+#                          bypass the safety check that refuses to set a
+#                          default_assembly other than /BakedMods.dll when the
+#                          staged RomFS contains BakedMods.dll (baked build).
 #                          LAUNCHER_LOG may contain strftime tokens (the
 #                          template default is a per-run dated file under
 #                          logs/launcher/); the launcher expands them at start-up.
@@ -390,8 +397,8 @@ check-inputs:
 		echo "ERROR: LLVM sidecar without its main object: $$s (expected $$m; re-run scripts/stage_aot.sh --llvm and link the complete obj/ directory)" >&2; exit 1; fi; done
 
 check-romfs:
-	@if [ ! -f "$(ROMFS_DIR)/icudt77l.dat" ]; then \
-		echo "ERROR: RomFS ICU data missing: $(ROMFS_DIR)/icudt77l.dat (scripts/stage_aot.sh stages it into its romfs/)" >&2; exit 1; \
+	@if [ ! -s "$(ROMFS_DIR)/icudt77l.dat" ]; then \
+		echo "ERROR: RomFS ICU data missing or empty: $(ROMFS_DIR)/icudt77l.dat (scripts/stage_aot.sh stages it into its romfs/)" >&2; exit 1; \
 	fi
 
 # aot_config.ini precedence: staged $(ROMFS_DIR)/aot_config.ini (from overlay
@@ -400,24 +407,60 @@ check-romfs:
 # LAUNCHER_LOG may contain strftime tokens (%Y%m%d-%H%M%S), expanded by the
 # launcher at start-up, and keep '%' intact through sed.
 install-romfs-config:
-	@if [ -f "$(ROMFS_DIR)/aot_config.ini" ]; then \
-		echo "[native] romfs: keeping staged aot_config.ini"; \
-	else \
-		src="$(NATIVE_DIR)/aot_config.ini"; \
-		if [ -n "$(strip $(NATIVE_OVERLAY_DIR))" ] && [ -f "$(NATIVE_OVERLAY_DIR)/aot_config.ini" ]; then \
-			src="$(NATIVE_OVERLAY_DIR)/aot_config.ini"; \
+	@mkdir -p "$(ROMFS_DIR)"; \
+	stamp="$(BUILD_DIR)/aot_config.stamp"; \
+	src="$(NATIVE_DIR)/aot_config.ini"; \
+	if [ -n "$(strip $(NATIVE_OVERLAY_DIR))" ] && [ -f "$(NATIVE_OVERLAY_DIR)/aot_config.ini" ]; then \
+		src="$(NATIVE_OVERLAY_DIR)/aot_config.ini"; \
+	fi; \
+	da="$(DEFAULT_ASSEMBLY)"; log="$(LAUNCHER_LOG)"; \
+	case "$$da$$log" in *$$'\n'*|*$$'\r'*) \
+		echo "ERROR: DEFAULT_ASSEMBLY/LAUNCHER_LOG must not contain CR/LF" >&2; exit 1;; \
+	esac; \
+	dest="$(ROMFS_DIR)/aot_config.ini"; \
+	if [ -f "$$dest" ] && [ ! -f "$$stamp" ]; then \
+		if [ -z "$$da" ] && [ -z "$$log" ]; then \
+			effective="$$(awk -F' = ' '/^default_assembly = / { print $$2; exit }' "$$dest")"; \
+			if [ -f "$(ROMFS_DIR)/BakedMods.dll" ] && [ "$$effective" != "/BakedMods.dll" ] \
+				&& [ -z "$(strip $(ALLOW_DEFAULT_ASSEMBLY_OVERRIDE))" ]; then \
+				echo "ERROR: $(ROMFS_DIR)/BakedMods.dll is staged but default_assembly is '$$effective' (not /BakedMods.dll); fix the config or set ALLOW_DEFAULT_ASSEMBLY_OVERRIDE=1" >&2; \
+				exit 1; \
+			fi; \
+			echo "[native] romfs: keeping staged aot_config.ini"; \
+			exit 0; \
 		fi; \
-		echo "[native] romfs: generating aot_config.ini from $$src"; \
-		mkdir -p "$(ROMFS_DIR)"; \
-		if [ -n "$(strip $(DEFAULT_ASSEMBLY))" ] || [ -n "$(strip $(LAUNCHER_LOG))" ]; then \
-			sed \
-				$(if $(strip $(DEFAULT_ASSEMBLY)),-e 's|^default_assembly = .*|default_assembly = $(DEFAULT_ASSEMBLY)|',) \
-				$(if $(strip $(LAUNCHER_LOG)),-e 's|^file_io_redirect = .*|file_io_redirect = $(LAUNCHER_LOG)|',) \
-				"$$src" > "$(ROMFS_DIR)/aot_config.ini"; \
-		else \
-			cp "$$src" "$(ROMFS_DIR)/aot_config.ini"; \
-		fi; \
-	fi
+		src="$$dest"; \
+	fi; \
+	if [ ! -f "$$src" ]; then \
+		echo "ERROR: aot_config.ini template missing: $$src" >&2; exit 1; \
+	fi; \
+	effective="$$da"; \
+	if [ -z "$$effective" ]; then \
+		effective="$$(awk -F' = ' '/^default_assembly = / { print $$2; exit }' "$$src")"; \
+	fi; \
+	if [ -f "$(ROMFS_DIR)/BakedMods.dll" ] && [ "$$effective" != "/BakedMods.dll" ] \
+		&& [ -z "$(strip $(ALLOW_DEFAULT_ASSEMBLY_OVERRIDE))" ]; then \
+		echo "ERROR: $(ROMFS_DIR)/BakedMods.dll is staged but default_assembly would be '$$effective' (a stale DEFAULT_ASSEMBLY env/hook must not disable the baked SMAPI bootstrap /BakedMods.dll); unset DEFAULT_ASSEMBLY or set ALLOW_DEFAULT_ASSEMBLY_OVERRIDE=1" >&2; \
+		exit 1; \
+	fi; \
+	key="$$(cat "$$src"; printf '\n-- DEFAULT_ASSEMBLY --\n%s\n-- LAUNCHER_LOG --\n%s\n' "$$da" "$$log")"; \
+	if [ -f "$$dest" ] && [ -f "$$stamp" ] && [ "$$(cat "$$stamp")" = "$$key" ]; then \
+		echo "[native] romfs: aot_config.ini up to date"; \
+		exit 0; \
+	fi; \
+	echo "[native] romfs: generating aot_config.ini from $$src"; \
+	tmp="$$dest.tmp.$$$$"; \
+	DA="$$da" LOGVL="$$log" awk '\
+		BEGIN { da = ENVIRON["DA"]; logv = ENVIRON["LOGVL"]; n_da = 0; n_log = 0; } \
+		/^default_assembly = / && da != "" { print "default_assembly = " da; n_da++; next } \
+		/^file_io_redirect = / && logv != "" { print "file_io_redirect = " logv; n_log++; next } \
+		{ print } \
+		END { \
+			if (da != "" && n_da != 1) { print "ERROR: expected exactly one default_assembly line in config" > "/dev/stderr"; exit 1 } \
+			if (logv != "" && n_log != 1) { print "ERROR: expected exactly one file_io_redirect line in config" > "/dev/stderr"; exit 1 } \
+		}' "$$src" > "$$tmp" || { rm -f "$$tmp"; exit 1; }; \
+	mv "$$tmp" "$$dest"; \
+	printf '%s' "$$key" > "$$stamp.tmp" && mv "$$stamp.tmp" "$$stamp"
 
 $(LAUNCHER_OBJS): $(BUILD_DIR)/obj/%.o: $(NATIVE_DIR)/%.c
 	@mkdir -p $(dir $@)
@@ -448,7 +491,7 @@ $(AOT_METHOD_TABLES_SPECS): $(AOT_METHOD_TABLES_SPECS_TEMPLATE) $(AOT_METHOD_TAB
 	@echo "[native] generating $(notdir $@) (-T $(AOT_METHOD_TABLES_LD) before switch.ld)"
 	@sed 's|@AOT_METHOD_TABLES_LD@|$(AOT_METHOD_TABLES_LD)|g' "$(AOT_METHOD_TABLES_SPECS_TEMPLATE)" > "$@"
 
-$(ELF): $(LAUNCHER_OBJS) $(SHARED_OBJS) $(EXTRA_OBJS) $(AOT_OBJ_FILES) $(AOT_METHOD_TABLES_SPECS_DEP) $(AOT_METHOD_TABLES_LD_TARGET) | $(OUT_DIR) check-sdk check-inputs check-romfs install-romfs-config
+$(ELF): $(LAUNCHER_OBJS) $(SHARED_OBJS) $(EXTRA_OBJS) $(NATIVE_OVERLAY_OBJS) $(NATIVE_OVERLAY_LIBS) $(AOT_OBJ_FILES) $(AOT_METHOD_TABLES_SPECS_DEP) $(AOT_METHOD_TABLES_LD_TARGET) | $(OUT_DIR) check-sdk check-inputs check-romfs install-romfs-config
 	@echo "[native] linking $@ ($(words $(AOT_OBJ_FILES)) AOT object(s)$(AOT_LLVM_NOTE))"
 	$(CC) $(LDFLAGS) \
 		$(LAUNCHER_OBJS) $(SHARED_OBJS) $(EXTRA_OBJS) \
@@ -467,7 +510,11 @@ $(ELF): $(LAUNCHER_OBJS) $(SHARED_OBJS) $(EXTRA_OBJS) $(AOT_OBJ_FILES) $(AOT_MET
 		-o $@
 	@echo "[native] built $(ELF)"
 
-$(NRO): $(ELF) | $(BUILD_DIR) check-sdk
+# Staged RomFS files are prerequisites of the NRO: changing aot_config.ini, the
+# ICU data, DLLs or Content/ (or adding/removing a file) reruns elf2nro.
+ROMFS_FILES := $(shell [ -d "$(ROMFS_DIR)" ] && find "$(ROMFS_DIR)" -type f 2>/dev/null)
+
+$(NRO): $(ELF) $(ROMFS_FILES) | $(BUILD_DIR) check-sdk install-romfs-config
 	@if [ -n "$(strip $(ICON))" ] && [ ! -f "$(ICON)" ]; then \
 		echo "ERROR: icon file not found: $(ICON)" >&2; exit 1; \
 	fi

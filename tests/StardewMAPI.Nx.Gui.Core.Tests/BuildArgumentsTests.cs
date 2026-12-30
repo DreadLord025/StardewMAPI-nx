@@ -114,7 +114,9 @@ public sealed class BuildArgumentsTests
             result.Arguments);
         Assert.Equal(@"C:\repo", result.Environment[RepoLocator.RootEnvironmentVariable]);
         Assert.DoesNotContain(BuildArguments.ProdKeysEnvironmentVariable, result.Environment.Keys);
-        Assert.Empty(result.Warnings);
+        // CLI without --no-perf-logging: a warning is emitted because diagnostics cannot be disabled.
+        var warning = Assert.Single(result.Warnings);
+        Assert.Contains("--no-perf-logging", warning);
     }
 
     [Fact]
@@ -158,7 +160,7 @@ public sealed class BuildArgumentsTests
         Assert.Contains("--nsp", result.Arguments);
         Assert.DoesNotContain("--no-bake", result.Arguments);
         Assert.DoesNotContain("--zip", result.Arguments);
-        Assert.Empty(result.Warnings);
+        Assert.Contains(result.Warnings, warning => warning.Contains("--no-perf-logging", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -186,7 +188,7 @@ public sealed class BuildArgumentsTests
         Assert.True(full.IsValid, string.Join("; ", full.Errors));
         Assert.Contains("--full-aot-inputs", full.Arguments);
         Assert.DoesNotContain("--minimal-aot-inputs", full.Arguments);
-        Assert.Empty(full.Warnings);
+        Assert.Contains(full.Warnings, warning => warning.Contains("--no-perf-logging", StringComparison.Ordinal));
 
         var minimal = BuildArguments.Build(Request(b =>
         {
@@ -196,7 +198,7 @@ public sealed class BuildArgumentsTests
         Assert.True(minimal.IsValid, string.Join("; ", minimal.Errors));
         Assert.Contains("--minimal-aot-inputs", minimal.Arguments);
         Assert.DoesNotContain("--full-aot-inputs", minimal.Arguments);
-        Assert.Empty(minimal.Warnings);
+        Assert.Contains(minimal.Warnings, warning => warning.Contains("--no-perf-logging", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -212,7 +214,7 @@ public sealed class BuildArgumentsTests
             }), CliCapabilities.None);
 
             Assert.True(result.IsValid, string.Join("; ", result.Errors));
-            Assert.Empty(result.Warnings);
+            Assert.Contains(result.Warnings, warning => warning.Contains("--no-perf-logging", StringComparison.Ordinal));
             Assert.DoesNotContain("--mods-dir", result.Arguments);
             Assert.DoesNotContain("--full-aot-inputs", result.Arguments);
             Assert.DoesNotContain("--minimal-aot-inputs", result.Arguments);
@@ -263,7 +265,8 @@ public sealed class BuildArgumentsTests
         }), FullNspCapabilities);
 
         Assert.True(result.IsValid, string.Join("; ", result.Errors));
-        Assert.Empty(result.Warnings);
+        var warning = Assert.Single(result.Warnings);
+        Assert.Contains("--no-perf-logging", warning);
         var args = result.Arguments.ToList();
         Assert.Contains("--nsp", args);
         Assert.Equal(@"C:\keys\prod.keys", args[args.IndexOf("--keys") + 1]);
@@ -439,13 +442,13 @@ public sealed class BuildArgumentsTests
         {
             b.OutputKind = OutputKind.SdPackage;
             b.AotMode = AotMode.Optimized;
-        }), new CliCapabilities(SupportsAotMode: true));
+        }), new CliCapabilities(SupportsAotMode: true, SupportsPerfLogging: true));
         Assert.True(supported.IsValid, string.Join("; ", supported.Errors));
         var args = supported.Arguments.ToList();
         Assert.Equal("optimized", args[args.IndexOf("--aot-mode") + 1]);
         Assert.Empty(supported.Warnings);
 
-        var fast = BuildArguments.Build(Request(b => b.OutputKind = OutputKind.SdPackage), new CliCapabilities(SupportsAotMode: true));
+        var fast = BuildArguments.Build(Request(b => b.OutputKind = OutputKind.SdPackage), new CliCapabilities(SupportsAotMode: true, SupportsPerfLogging: true));
         Assert.True(fast.IsValid, string.Join("; ", fast.Errors));
         Assert.DoesNotContain("--aot-mode", fast.Arguments);
     }
@@ -521,11 +524,13 @@ public sealed class BuildArgumentsTests
         Assert.Contains("--perf-logging", on.Arguments);
         Assert.DoesNotContain("--no-perf-logging", on.Arguments);
 
-        // Older CLIs without --perf-logging/--no-perf-logging get neither flag (their default stays).
+        // Older CLIs without --perf-logging/--no-perf-logging get neither flag and a warning that
+        // performance diagnostics cannot be disabled (their default stays).
         var legacy = BuildArguments.Build(Request(b => b.OutputKind = OutputKind.SdPackage), FullNspCapabilities);
         Assert.True(legacy.IsValid, string.Join("; ", legacy.Errors));
         Assert.DoesNotContain("--perf-logging", legacy.Arguments);
         Assert.DoesNotContain("--no-perf-logging", legacy.Arguments);
+        Assert.Contains(legacy.Warnings, warning => warning.Contains("--no-perf-logging", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -619,7 +624,8 @@ public sealed class BuildArgumentsTests
             SupportsJsonSaves: true,
             SupportsAotMode: true,
             SupportsLz4Xnb: true,
-            SupportsFullModAot: true);
+            SupportsFullModAot: true,
+            SupportsPerfLogging: true);
         var result = BuildArguments.Build(Request(b =>
         {
             b.OutputKind = OutputKind.SdPackage;
@@ -663,6 +669,51 @@ public sealed class BuildArgumentsTests
         }
 
         return null;
+    }
+
+    [Fact]
+    public void FromSettings_NormalizesQuotedPaths_AndResolvesRelativePathsAgainstRepoRoot()
+    {
+        var settings = new GuiSettings
+        {
+            GameDir = "\"C:\\Games\\Stardew Valley\"",
+            ModsDir = "mods",
+            KeysFile = " \"C:\\keys\\prod.keys\" ",
+            OutputDir = "out",
+            WorkDir = "work",
+            InputsDir = "inputs",
+            RepoRoot = "C:\\repo",
+        };
+
+        var request = BuildRequest.FromSettings(settings, resolvedRepoRoot: "C:\\repo");
+
+        Assert.Equal("C:\\Games\\Stardew Valley", request.GameDir);
+        Assert.Equal("C:\\keys\\prod.keys", request.KeysFile);
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Equal(Path.Combine("C:\\repo", "mods"), request.ModsDir);
+            Assert.Equal(Path.Combine("C:\\repo", "out"), request.OutputDir);
+            Assert.Equal(Path.Combine("C:\\repo", "work"), request.WorkDir);
+            Assert.Equal(Path.Combine("C:\\repo", "inputs"), request.InputsDir);
+        }
+
+        // Build() itself also strips wrapping quotes from hand-built requests.
+        var result = BuildArguments.Build(request with
+        {
+            GameDir = "\"C:\\Games\\Stardew Valley\"",
+            OutputDir = "\"C:\\out\"",
+            TitleId = GuiSettings.DefaultTitleId,
+            KeysFile = "\"C:\\keys\\prod.keys\"",
+            IconPath = "\"C:\\art\\icon.jpg\"",
+            ModsDir = string.Empty,
+            WorkDir = "C:\\work",
+            JsonSaves = false,
+        }, FullNspCapabilities with { SupportsPerfLogging = true });
+        Assert.True(result.IsValid, string.Join("; ", result.Errors));
+        Assert.Equal(@"C:\Games\Stardew Valley", ArgAfter(result.Arguments, "--game-dir"));
+        Assert.Equal(@"C:\out", ArgAfter(result.Arguments, "--out-dir"));
+        Assert.Equal(@"C:\keys\prod.keys", ArgAfter(result.Arguments, "--keys"));
+        Assert.Equal(@"C:\art\icon.jpg", ArgAfter(result.Arguments, "--icon"));
     }
 
     [Fact]

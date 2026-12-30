@@ -61,6 +61,31 @@ public sealed class CompileTests
     }
 
     [Fact]
+    public async Task GeneratedRefReturnProperties_CompileAgainstUnsupportedShapeFixture()
+    {
+        using var temp = new TempDirectory("compile-ref-props");
+        string path = Path.Combine(ProxyTestData.TestBinDirectory, "UnsupportedShapeMod.dll");
+        ApiScanResult scan = ApiProxyScanner.Scan(
+            [path],
+            new ApiScanOptions { SearchDirectories = [ProxyTestData.TestBinDirectory] });
+        Assert.False(scan.Report.Success);
+
+        ApiProxyGenerationResult generated = ApiProxyGenerator.Generate(scan, allowPartial: true);
+        Assert.True(generated.Success, string.Join("\n", generated.Diagnostics));
+        Assert.NotNull(generated.Source);
+        Assert.Contains("ref int global::FixtureUnsupportedShapeMod.IRefReturnApi.Counter", generated.Source!, StringComparison.Ordinal);
+        Assert.Contains("ref int global::FixtureUnsupportedShapeMod.IRefReturnApi.this[int", generated.Source!, StringComparison.Ordinal);
+
+        CompileOutcome outcome = await DotnetCompileHelper.CompileAsync(
+            temp.PathOf("project"),
+            "RefPropertyProxyCompile",
+            generated.Source!,
+            [ProxyTestData.StubSmapiPath, path]);
+        Assert.True(outcome.Success, outcome.Output);
+        Assert.NotNull(outcome.AssemblyPath);
+    }
+
+    [Fact]
     public async Task GeneratedSource_CompilesAgainstRealNoJitSmapiDll()
     {
         string? smapiPath = ProxyTestData.TryFindRealNoJitSmapiPath();

@@ -77,7 +77,7 @@ internal sealed class NpcUpdateLodPass : IGamePatchPass
         "Redirects the Character.update(GameTime, GameLocation) call inside GameLocation.updateCharacters(GameTime) to the generated static helper StardewMAPI.Nx.Diagnostics.NpcUpdateLod.Update(Character, GameTime, GameLocation). Always full 60 Hz: current location (or null), locations with farmers, event/festival (Game1.eventUp, Game1.isFestival(), location.currentEvent), temporary locations, Horse, forceUpdateTimer > 0, NPC.temporaryController != null and NPC.DirectionsToNewLocation != null. With the default moving LOD (STARDEWMAPI_NPC_LOD_MOVING=1) every other non-current-location character is updated every Nth game tick (Game1.ticks + identity hash, default N=3 ~ 20 Hz) and skipped on the other ticks: idle NPCs, controller != null walkers, IsWalkingInSquare, currentScheduleDelay > 0, isMoving() and Monster NPCs. The throttled call gets a reused GameTime with ElapsedGameTime multiplied by N and a temporarily scaled Character.speed (get_speed/set_speed, min(old * N, 12), restored after the call) so Character.MovePosition's per-call speed+addedSpeed step keeps the same pixels/game-second while PathFindController/timers use the scaled elapsed time. Reads STARDEWMAPI_NPC_LOD once: STARDEWMAPI_NPC_LOD=0 (also off/false/1) disables (kill switch, original 60 Hz path), STARDEWMAPI_NPC_LOD=2..8 sets the cadence (default 3); STARDEWMAPI_NPC_LOD_MOVING=0 (also off/false) restores the v1 policy (walking/moving/monster NPCs full-rate, idle only); STARDEWMAPI_NPC_LOD_DIAG=1 prints 'npc-lod: ticks=.. mode=.. moving=.. full=.. lod=.. lodMove=.. skipped=..' every 300 game ticks to stdout (launcher log). No new assembly reference; helper is AOT-compiled with the game assembly. Knobs can be set in /switch/StardewMAPI-nx/managed.env on the SD card or in aot_config.ini [mono] env (aot_config.ini applied later wins).",
         "StardewValley.GameLocation::updateCharacters(Microsoft.Xna.Framework.GameTime); adds StardewMAPI.Nx.Diagnostics.NpcUpdateLod (public static Update(Character, GameTime, GameLocation)); uses Game1.ticks, Game1.eventUp, Game1.currentLocation, Game1.shouldTimePass(bool), Game1.isFestival(), GameLocation.currentEvent/farmers/IsTemporary, Character.controller/forceUpdateTimer/isMoving/speed(get_speed,set_speed), NPC.temporaryController/currentScheduleDelay/IsWalkingInSquare/DirectionsToNewLocation, Monster/Horse types",
         GamePatchRisk.Medium,
-        "Generic mod-agnostic LOD v2: full-rate updates for current location, farmers, events/festivals, temporary locations, Horse, forceUpdateTimer, temporaryController and pending cross-location warps (DirectionsToNewLocation). All other non-current-location NPCs/monsters, including walking controller paths and SVE monster NPCs, update at 1/N game ticks with elapsed time scaled by N and Character.speed temporarily multiplied by N (clamped 12) and restored right after the call, so MovePosition steps, waypoint arrival and timers stay game-time consistent. Schedules still fire globally (checkSchedule in addMinute/addHour) and warps happen via handleWarps on the scaled step; a walking NPC reaches its schedule destination in the same game time at 1/N update CPU. Risks: a mod NPC/monster override that moves by xVelocity/yVelocity, reads GameTime reference identity or depends on per-frame update side effects in a non-current location now sees 1/N updates and scaled speed/GameTime; addedSpeed is not scaled (bonus speed only); if Character.update throws, speed stays scaled (the exception aborts the update anyway). Harmless while paused (shouldTimePass false -> full path). Runtime switches STARDEWMAPI_NPC_LOD=0 (full original) and STARDEWMAPI_NPC_LOD_MOVING=0 (v1 idle-only policy) restore behaviour without repatching. No save data changes.",
+        "Generic mod-agnostic LOD v2: full-rate updates for current location, farmers, events/festivals, temporary locations, Horse, forceUpdateTimer, temporaryController and pending cross-location warps (DirectionsToNewLocation). All other non-current-location NPCs/monsters, including walking controller paths and SVE monster NPCs, update at 1/N game ticks with elapsed time scaled by N and Character.speed temporarily multiplied by N (clamped 12) and restored right after the call, so MovePosition steps, waypoint arrival and timers stay game-time consistent. Schedules still fire globally (checkSchedule in addMinute/addHour) and warps happen via handleWarps on the scaled step; a walking NPC reaches its schedule destination in the same game time at 1/N update CPU. Risks: a mod NPC/monster override that moves by xVelocity/yVelocity, reads GameTime reference identity or depends on per-frame update side effects in a non-current location now sees 1/N updates and scaled speed/GameTime; addedSpeed is not scaled (bonus speed only); if Character.update throws, the finally block restores the original Character.speed before the exception propagates to SMAPI. Harmless while paused (shouldTimePass false -> full path). Runtime switches STARDEWMAPI_NPC_LOD=0 (full original) and STARDEWMAPI_NPC_LOD_MOVING=0 (v1 idle-only policy) restore behaviour without repatching. No save data changes.",
         null);
 
     public GamePatchResult Execute(GamePatchExecution execution)
@@ -643,8 +643,25 @@ internal sealed class NpcUpdateLodPass : IGamePatchPass
         }
 
         il.Emit(OpCodes.Stloc, text);
-        il.Emit(OpCodes.Ldloc, text);
+        // try { Console.WriteLine(text); } catch (Exception) { } so a log I/O failure never
+        // turns diagnostics into a game crash.
+        Instruction logTryStart = Instruction.Create(OpCodes.Ldloc, text);
+        il.Append(logTryStart);
         il.Emit(OpCodes.Call, r.ConsoleWriteLine);
+        Instruction afterLog = Instruction.Create(OpCodes.Nop);
+        il.Emit(OpCodes.Leave, afterLog);
+        Instruction logHandlerStart = Instruction.Create(OpCodes.Pop);
+        il.Append(logHandlerStart);
+        il.Emit(OpCodes.Leave, afterLog);
+        il.Append(afterLog);
+        method.Body.ExceptionHandlers.Add(new ExceptionHandler(ExceptionHandlerType.Catch)
+        {
+            CatchType = new TypeReference("System", "Exception", s.Module, s.Module.TypeSystem.CoreLibrary),
+            TryStart = logTryStart,
+            TryEnd = logHandlerStart,
+            HandlerStart = logHandlerStart,
+            HandlerEnd = afterLog,
+        });
 
         // _lastLogTick = now; _full = _lod = _lodMove = _skip = 0; (_mode/_moving are configuration)
         il.Emit(OpCodes.Ldloc, now);
@@ -774,19 +791,33 @@ internal sealed class NpcUpdateLodPass : IGamePatchPass
         il.Emit(OpCodes.Ldloc, scaledSpeed);
         il.Emit(OpCodes.Call, r.CharacterSetSpeed);
 
-        // npc.update(GetScaled(time, mode), location);
-        il.Emit(OpCodes.Ldarg_0);
+        // try { npc.update(GetScaled(time, mode), location); } finally { npc.set_speed(oldSpeed); } return;
+        // The finally guarantees the original speed is restored even when Character.update throws
+        // (SMAPI catches mod exceptions and continues, so the speed must not stay permanently scaled).
+        Instruction updateTryStart = Instruction.Create(OpCodes.Ldarg_0);
+        il.Append(updateTryStart);
         il.Emit(OpCodes.Ldarg_1);
         il.Emit(OpCodes.Ldloc, mode);
         il.Emit(OpCodes.Call, getScaled);
         il.Emit(OpCodes.Ldarg_2);
         il.Emit(OpCodes.Callvirt, r.CharacterUpdate);
+        Instruction updateReturn = Instruction.Create(OpCodes.Ret);
+        il.Emit(OpCodes.Leave, updateReturn);
 
-        // npc.set_speed(oldSpeed); return;
-        il.Emit(OpCodes.Ldarg_0);
+        Instruction restoreStart = Instruction.Create(OpCodes.Ldarg_0);
+        il.Append(restoreStart);
         il.Emit(OpCodes.Ldloc, oldSpeed);
         il.Emit(OpCodes.Call, r.CharacterSetSpeed);
-        il.Emit(OpCodes.Ret);
+        il.Emit(OpCodes.Endfinally);
+        il.Append(updateReturn);
+
+        method.Body.ExceptionHandlers.Add(new ExceptionHandler(ExceptionHandlerType.Finally)
+        {
+            TryStart = updateTryStart,
+            TryEnd = restoreStart,
+            HandlerStart = restoreStart,
+            HandlerEnd = updateReturn,
+        });
 
         // countFull: _full++; goto fullUpdate;
         il.Append(countFull);

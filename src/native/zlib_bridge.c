@@ -18,7 +18,11 @@
 #include <zlib.h>
 
 #define STMAPI_ZLIB_MAX_INPUT ((size_t)0x7FFFFFFFu)
-#define STMAPI_ZLIB_MAX_OUTPUT ((size_t)512u * 1024u * 1024u)
+/* StardewMAPI-nx: keep a single decompressed save well below the newlib heap
+ * budget (the managed side copies the result into a byte[] of the same size).
+ * 128 MiB covers real modded saves while bounding zlib-bomb allocations. */
+#define STMAPI_ZLIB_MAX_OUTPUT ((size_t)128u * 1024u * 1024u)
+#define STMAPI_ZLIB_INITIAL_OUTPUT ((size_t)256u * 1024u)
 #define STMAPI_ZLIB_CHUNK ((size_t)1u << 30)
 
 int stmapi_zlib_compress(const uint8_t *src, size_t src_len, uint8_t **out_buf, size_t *out_len)
@@ -58,9 +62,9 @@ int stmapi_zlib_decompress(const uint8_t *src, size_t src_len, uint8_t **out_buf
     if (inflateInit(&stream) != Z_OK)
         return 0;
 
-    size_t capacity = src_len > (1u << 20) ? src_len : (1u << 20);
-    if (capacity > STMAPI_ZLIB_MAX_OUTPUT)
-        capacity = STMAPI_ZLIB_MAX_OUTPUT;
+    /* Start small regardless of the compressed input size: never reserve a
+     * huge buffer up front from an untrusted payload length. */
+    size_t capacity = STMAPI_ZLIB_INITIAL_OUTPUT;
     uint8_t *dst = (uint8_t *)malloc(capacity);
     if (dst == NULL)
     {

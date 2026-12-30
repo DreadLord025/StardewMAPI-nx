@@ -17,6 +17,8 @@ public sealed class App : Application
     {
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
+            // Expose tools installed by an earlier provision run (<data>/tools) before the first preflight.
+            ProvisionedTools.ApplyToProcess(UserDataPaths.ResolveToolsRoot());
             SettingsStore.TryLoad(SettingsStore.DefaultPath, out var settings, out var loadError);
             desktop.MainWindow = new MainWindow(settings, loadError, Program.StartupLog);
         }

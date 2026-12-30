@@ -333,6 +333,51 @@ public sealed class PngDecoderTests
     }
 
     [Fact]
+    public void DecodePng_HugeMalformedHeader_IsRejectedWithBoundedAllocation()
+    {
+        // 8192x8192 16-bit RGBA = 64M pixels / 512 MiB raw; tiny invalid IDAT payload.
+        byte[] png = PngTestEncoder.BuildCustom(8192, 8192, 16, 6, 0, null, null, PngTestEncoder.Zlib([0]));
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        InvalidDataException ex = Assert.Throws<InvalidDataException>(() => ModContentImages.DecodePng(png, out _, out _));
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Contains("limit", ex.Message, StringComparison.Ordinal);
+        Assert.True(allocated < 1024 * 1024, $"rejecting a malformed huge PNG allocated {allocated} bytes");
+    }
+
+    [Fact]
+    public void DecodePng_MaxPixelRgba16_IsRejectedByWorkingSetBudget()
+    {
+        // 4096x4096 RGBA8 is exactly MaxPixels but needs 64 MiB RGBA + 64 MiB raw scanlines (> 96 MiB budget).
+        byte[] png = PngTestEncoder.BuildCustom(4096, 4096, 8, 6, 0, null, null, PngTestEncoder.Zlib([0]));
+
+        InvalidDataException ex = Assert.Throws<InvalidDataException>(() => ModContentImages.DecodePng(png, out _, out _));
+
+        Assert.Contains("working-set limit", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void DecodeImage_WebpWithoutNativeBridge_ThrowsInvalidDataException()
+    {
+        byte[] webp = [(byte)'R', (byte)'I', (byte)'F', (byte)'F', 12, 0, 0, 0, (byte)'W', (byte)'E', (byte)'B', (byte)'P', (byte)'V', (byte)'P', (byte)'8', (byte)'L'];
+
+        Assert.Throws<InvalidDataException>(() => ModContentImages.DecodeImage(webp, out _, out _));
+
+        string path = Path.Combine(Path.GetTempPath(), "stmapi-webp-" + Guid.NewGuid().ToString("N") + ".png");
+        try
+        {
+            File.WriteAllBytes(path, webp);
+            InvalidDataException ex = Assert.Throws<InvalidDataException>(() => ModContentImages.LoadRawImageData(new FileInfo(path), out _, out _));
+            Assert.Contains("valid PNG image", ex.Message, StringComparison.Ordinal);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
     public void LoadRawImageData_ValidFile_DecodesLikeDecodePng()
     {
         var image = new PngTestImage { Width = 6, Height = 5, ColorType = 6, BitDepth = 8, Samples = (x, y) => [(byte)(x * 40), (byte)(y * 50), (byte)(x + y), (byte)((x * 3 + y * 7) * 8)] };

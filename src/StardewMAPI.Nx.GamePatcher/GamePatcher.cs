@@ -58,6 +58,17 @@ public static class GamePatcher
         Array.AsReadOnly(PassImplementations.Select(pass => pass.Definition).ToArray());
 
     /// <summary>
+    /// Gets whether the pass is optional/conditional: opt-in diagnostic/feature passes and passes whose
+    /// prerequisite (ContentReaders/ContentRoot/ModContent assembly) is supplied by the caller. A required
+    /// default pass that reports <see cref="GamePatchStatus.Unsupported"/> or a non-"already patched"
+    /// <see cref="GamePatchStatus.Skipped"/> means the target game version drifted and the patch pipeline
+    /// must fail instead of shipping an unpatched assembly.
+    /// </summary>
+    public static bool IsOptionalPass(string passId) =>
+        PassImplementations.Any(pass => string.Equals(pass.Definition.Id, passId, StringComparison.OrdinalIgnoreCase)
+            && pass is IOptInPatchPass or IContentReadersPatchPass or IContentRootPatchPass or IModContentImagesPatchPass);
+
+    /// <summary>
     /// Reports, for every built-in pass applicable to this single assembly, whether it is available on the exact
     /// assembly. Passes whose <see cref="GamePatchDefinition.TargetAssembly"/> names a different assembly are not
     /// evaluated, except that when the input assembly is itself a declared additional target (for example
@@ -100,7 +111,8 @@ public static class GamePatcher
                 ? SelectSingleAssemblyPasses(assembly.Name.Name, includeContentReadersPass: contentReaders is not null, includeContentRootPass: contentRoot is not null, includeModContentImagesPass: modContentImages is not null, options: options)
                 : selected;
             contentRoot = ResolveSelectedContentRoot(passes, contentRoot);
-            List<GamePatchResult> results = ExecuteScanPasses(assembly, passes, warnings, contentReaders, contentRoot, modContentImages);
+            bool siblingXtilePatched = HasXtileDrawCacheHelpers(Path.Combine(Path.GetDirectoryName(path) ?? string.Empty, GamePatchCatalog.XtileAssemblyName + ".dll"));
+            List<GamePatchResult> results = ExecuteScanPasses(assembly, passes, warnings, contentReaders, contentRoot, modContentImages, siblingXtilePatched);
             return new GamePatchReport(ScanOperation, game, results, warnings, errors, null);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or BadImageFormatException or NotSupportedException or InvalidOperationException or ArgumentException)
@@ -181,7 +193,8 @@ public static class GamePatcher
                 contentRoot = ResolveSelectedContentRoot(selected, contentRoot);
             }
 
-            return RunAndWriteAssembly(inputPath, inputBytes, inputSha256, assembly, selected, contentReaders, contentRoot, modContentImages, options.ReferenceDirectories, outputDir);
+            bool siblingXtilePatched = HasXtileDrawCacheHelpers(Path.Combine(inputDirectory, GamePatchCatalog.XtileAssemblyName + ".dll"));
+            return RunAndWriteAssembly(inputPath, inputBytes, inputSha256, assembly, selected, contentReaders, contentRoot, modContentImages, options.ReferenceDirectories, outputDir, siblingXtilePatched);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or BadImageFormatException or InvalidOperationException or NotSupportedException)
         {
@@ -225,7 +238,12 @@ public static class GamePatcher
 
         contentRoot = ResolveSelectedContentRoot(selected, contentRoot);
         var selectedSet = new HashSet<IGamePatchPass>(selected);
-        foreach (TargetAssemblySlot slot in TargetSlots)
+        bool siblingXtilePatched = HasXtileDrawCacheHelpers(Path.Combine(gameDir, GamePatchCatalog.XtileAssemblyName + ".dll"));
+        var scanReportsBySlot = new Dictionary<TargetAssemblySlot, GameAssemblyPatchReport>();
+        TargetAssemblySlot? xtileSlot = TargetSlots.FirstOrDefault(slot => string.Equals(slot.TargetAssembly, GamePatchCatalog.XtileAssemblyName, StringComparison.OrdinalIgnoreCase));
+        // Non-main target slots are scanned first so the main assembly's content-cache pass knows whether
+        // the xTile slot provides (or already contains) the xtile-draw-cache helpers it depends on.
+        foreach (TargetAssemblySlot slot in TargetSlots.OrderBy(slot => slot.IsMain ? 1 : 0))
         {
             IGamePatchPass[] scanPasses = slot.Passes
                 .Where(pass => selectedSet.Contains(pass) && pass is not (IContentReadersPatchPass or IContentRootPatchPass))
@@ -248,15 +266,29 @@ public static class GamePatcher
                 }
 
                 var report = new GamePatchReport(ScanOperation, null, skipped, [], entryErrors, null);
-                entries.Add(new GameAssemblyPatchReport(slot.TargetAssembly, null, false, report));
+                scanReportsBySlot[slot] = new GameAssemblyPatchReport(slot.TargetAssembly, null, false, report);
                 setErrors.AddRange(entryErrors.Select(error => $"[{slot.TargetAssembly}] {error}"));
                 continue;
             }
 
-            GamePatchReport assemblyReport = ScanAssemblySlot(path, slot, scanPasses, contentReaders, contentRoot, modContentImages, options.ReferenceDirectories);
-            entries.Add(new GameAssemblyPatchReport(slot.TargetAssembly, path, true, assemblyReport));
+            bool xtileReady = siblingXtilePatched;
+            if (slot.IsMain && xtileSlot is not null && scanReportsBySlot.TryGetValue(xtileSlot, out GameAssemblyPatchReport? xtileEntry))
+            {
+                xtileReady = XtileSlotProvidesDrawCache(xtileEntry, gameDir);
+            }
+
+            GamePatchReport assemblyReport = ScanAssemblySlot(path, slot, scanPasses, contentReaders, contentRoot, modContentImages, options.ReferenceDirectories, xtileReady);
+            scanReportsBySlot[slot] = new GameAssemblyPatchReport(slot.TargetAssembly, path, true, assemblyReport);
             setWarnings.AddRange(assemblyReport.Warnings.Select(warning => $"[{slot.TargetAssembly}] {warning}"));
             setErrors.AddRange(assemblyReport.Errors.Select(error => $"[{slot.TargetAssembly}] {error}"));
+        }
+
+        foreach (TargetAssemblySlot slot in TargetSlots)
+        {
+            if (scanReportsBySlot.TryGetValue(slot, out GameAssemblyPatchReport? entry))
+            {
+                entries.Add(entry);
+            }
         }
 
         return new GamePatchSetReport(ScanOperation, gameDir, null, entries, setWarnings, setErrors, CreateSummary(entries, writtenCount: 0));
@@ -319,7 +351,12 @@ public static class GamePatcher
         }
 
         var selectedSet = new HashSet<IGamePatchPass>(selected);
-        foreach (TargetAssemblySlot slot in TargetSlots)
+        bool siblingXtilePatched = HasXtileDrawCacheHelpers(Path.Combine(gameDir, GamePatchCatalog.XtileAssemblyName + ".dll"));
+        var applyReportsBySlot = new Dictionary<TargetAssemblySlot, GameAssemblyPatchReport>();
+        TargetAssemblySlot? xtileSlot = TargetSlots.FirstOrDefault(slot => string.Equals(slot.TargetAssembly, GamePatchCatalog.XtileAssemblyName, StringComparison.OrdinalIgnoreCase));
+        // Non-main target slots (xTile, Newtonsoft) are patched first so the main assembly's content-cache
+        // pass can require the xtile-draw-cache helpers from this run; reports keep the catalog slot order.
+        foreach (TargetAssemblySlot slot in TargetSlots.OrderBy(slot => slot.IsMain ? 1 : 0))
         {
             List<IGamePatchPass> slotPasses = slot.Passes.Where(selectedSet.Contains).ToList();
             if (slotPasses.Count == 0)
@@ -340,15 +377,29 @@ public static class GamePatcher
                 }
 
                 var report = new GamePatchReport(ApplyOperation, null, skipped, [], entryErrors, null);
-                entries.Add(new GameAssemblyPatchReport(slot.TargetAssembly, null, false, report));
+                applyReportsBySlot[slot] = new GameAssemblyPatchReport(slot.TargetAssembly, null, false, report);
                 setErrors.AddRange(entryErrors.Select(error => $"[{slot.TargetAssembly}] {error}"));
                 continue;
             }
 
-            GamePatchReport assemblyReport = ApplyAssemblySlot(path, outputDir, slot, slotPasses, contentReaders, contentRoot, modContentImages, options.ReferenceDirectories);
-            entries.Add(new GameAssemblyPatchReport(slot.TargetAssembly, path, true, assemblyReport));
+            bool xtileReady = siblingXtilePatched;
+            if (slot.IsMain && xtileSlot is not null && applyReportsBySlot.TryGetValue(xtileSlot, out GameAssemblyPatchReport? xtileEntry))
+            {
+                xtileReady = XtileSlotProvidesDrawCache(xtileEntry, gameDir);
+            }
+
+            GamePatchReport assemblyReport = ApplyAssemblySlot(path, outputDir, slot, slotPasses, contentReaders, contentRoot, modContentImages, options.ReferenceDirectories, xtileReady);
+            applyReportsBySlot[slot] = new GameAssemblyPatchReport(slot.TargetAssembly, path, true, assemblyReport);
             setWarnings.AddRange(assemblyReport.Warnings.Select(warning => $"[{slot.TargetAssembly}] {warning}"));
             setErrors.AddRange(assemblyReport.Errors.Select(error => $"[{slot.TargetAssembly}] {error}"));
+        }
+
+        foreach (TargetAssemblySlot slot in TargetSlots)
+        {
+            if (applyReportsBySlot.TryGetValue(slot, out GameAssemblyPatchReport? entry))
+            {
+                entries.Add(entry);
+            }
         }
 
         return new GamePatchSetReport(
@@ -361,7 +412,7 @@ public static class GamePatcher
             CreateSummary(entries, entries.Count(entry => entry.Report.Output is not null)));
     }
 
-    private static GamePatchReport ScanAssemblySlot(string path, TargetAssemblySlot slot, IReadOnlyList<IGamePatchPass> passes, ContentReadersReference? contentReaders, string? contentRoot, ModContentImagesReference? modContentImages, IReadOnlyList<string>? referenceDirectories)
+    private static GamePatchReport ScanAssemblySlot(string path, TargetAssemblySlot slot, IReadOnlyList<IGamePatchPass> passes, ContentReadersReference? contentReaders, string? contentRoot, ModContentImagesReference? modContentImages, IReadOnlyList<string>? referenceDirectories, bool xtileDrawCachePatched = false)
     {
         var warnings = new List<string>();
         var errors = new List<string>();
@@ -379,7 +430,7 @@ public static class GamePatcher
                 return new GamePatchReport(ScanOperation, game, unsupported, warnings, errors, null);
             }
 
-            List<GamePatchResult> results = ExecuteScanPasses(assembly, passes, warnings, contentReaders, contentRoot, modContentImages);
+            List<GamePatchResult> results = ExecuteScanPasses(assembly, passes, warnings, contentReaders, contentRoot, modContentImages, xtileDrawCachePatched);
             return new GamePatchReport(ScanOperation, game, results, warnings, errors, null);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or BadImageFormatException or NotSupportedException or InvalidOperationException or ArgumentException)
@@ -389,7 +440,7 @@ public static class GamePatcher
         }
     }
 
-    private static GamePatchReport ApplyAssemblySlot(string path, string outputDirectory, TargetAssemblySlot slot, IReadOnlyList<IGamePatchPass> passes, ContentReadersReference? contentReaders, string? contentRoot, ModContentImagesReference? modContentImages, IReadOnlyList<string>? referenceDirectories)
+    private static GamePatchReport ApplyAssemblySlot(string path, string outputDirectory, TargetAssemblySlot slot, IReadOnlyList<IGamePatchPass> passes, ContentReadersReference? contentReaders, string? contentRoot, ModContentImagesReference? modContentImages, IReadOnlyList<string>? referenceDirectories, bool xtileDrawCachePatched = false)
     {
         var warnings = new List<string>();
         var errors = new List<string>();
@@ -408,7 +459,7 @@ public static class GamePatcher
                 return new GamePatchReport(ApplyOperation, mismatchInfo, unsupported, warnings, errors, null);
             }
 
-            return RunAndWriteAssembly(path, inputBytes, inputSha256, assembly, passes, contentReaders, contentRoot, modContentImages, referenceDirectories, outputDirectory);
+            return RunAndWriteAssembly(path, inputBytes, inputSha256, assembly, passes, contentReaders, contentRoot, modContentImages, referenceDirectories, outputDirectory, xtileDrawCachePatched);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or BadImageFormatException or NotSupportedException or InvalidOperationException or ArgumentException)
         {
@@ -417,7 +468,7 @@ public static class GamePatcher
         }
     }
 
-    private static List<GamePatchResult> ExecuteScanPasses(AssemblyDefinition assembly, IReadOnlyList<IGamePatchPass> passes, List<string> warnings, ContentReadersReference? contentReaders = null, string? contentRoot = null, ModContentImagesReference? modContentImages = null)
+    private static List<GamePatchResult> ExecuteScanPasses(AssemblyDefinition assembly, IReadOnlyList<IGamePatchPass> passes, List<string> warnings, ContentReadersReference? contentReaders = null, string? contentRoot = null, ModContentImagesReference? modContentImages = null, bool xtileDrawCachePatched = false)
     {
         var results = new List<GamePatchResult>(passes.Count);
         foreach (IGamePatchPass pass in passes)
@@ -425,7 +476,7 @@ public static class GamePatcher
             GamePatchResult result;
             try
             {
-                result = pass.Execute(new GamePatchExecution(assembly, pass.Definition, contentReaders, contentRoot, modContentImages));
+                result = pass.Execute(new GamePatchExecution(assembly, pass.Definition, contentReaders, contentRoot, modContentImages, xtileDrawCachePatched));
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
@@ -460,7 +511,8 @@ public static class GamePatcher
         string? contentRoot,
         ModContentImagesReference? modContentImages,
         IReadOnlyList<string>? referenceDirectories,
-        string outputDir)
+        string outputDir,
+        bool xtileDrawCachePatched = false)
     {
         AddReferenceDirectories(assembly, referenceDirectories);
         var warnings = new List<string>();
@@ -473,7 +525,7 @@ public static class GamePatcher
             GamePatchResult result;
             try
             {
-                result = pass.Execute(new GamePatchExecution(assembly, pass.Definition, contentReaders, contentRoot, modContentImages));
+                result = pass.Execute(new GamePatchExecution(assembly, pass.Definition, contentReaders, contentRoot, modContentImages, xtileDrawCachePatched));
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
@@ -889,6 +941,48 @@ public static class GamePatcher
         return [.. slots];
     }
 
+    private static bool HasXtileDrawCacheHelpers(string? path)
+    {
+        if (string.IsNullOrEmpty(path) || !File.Exists(path))
+        {
+            return false;
+        }
+
+        try
+        {
+            using AssemblyDefinition xtile = AssemblyReader.Read(path);
+            TypeDefinition? device = xtile.MainModule.GetType("xTile.Display.XnaDisplayDevice");
+            if (device is null)
+            {
+                return false;
+            }
+
+            bool preload = device.Methods.Any(static method => method.Name == "PreloadTileSheets" && method.IsPublic && method.HasBody && method.Parameters.Count == 1);
+            bool loaded = device.Methods.Any(static method => method.Name == "GetLoadedTileSheets" && method.IsPublic && method.HasBody && method.Parameters.Count == 0);
+            return preload && loaded;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or BadImageFormatException or NotSupportedException or InvalidOperationException or ArgumentException)
+        {
+            return false;
+        }
+    }
+
+    private static bool XtileSlotProvidesDrawCache(GameAssemblyPatchReport xtileEntry, string gameDir)
+    {
+        if (xtileEntry.Present)
+        {
+            GamePatchResult? pass = xtileEntry.Report.Passes.FirstOrDefault(static result => result.Id == GamePatchCatalog.XtileDrawCacheId);
+            if (pass is not null
+                && (pass.Status is GamePatchStatus.Applied or GamePatchStatus.Available
+                    || (pass.Status == GamePatchStatus.Skipped && pass.Reason.Contains("Already patched", StringComparison.OrdinalIgnoreCase))))
+            {
+                return true;
+            }
+        }
+
+        return HasXtileDrawCacheHelpers(FindAssemblyFile(gameDir, GamePatchCatalog.XtileAssemblyName + ".dll"));
+    }
+
     private static string? FindAssemblyFile(string directory, string fileName)
     {
         string exactPath = Path.Combine(directory, fileName);
@@ -1086,11 +1180,87 @@ public static class GamePatcher
 
     private static bool PathsEqual(string left, string right)
     {
-        string a = Path.TrimEndingDirectorySeparator(left);
-        string b = Path.TrimEndingDirectorySeparator(right);
+        string a = CanonicalizeDirectoryPath(left);
+        string b = CanonicalizeDirectoryPath(right);
         StringComparison comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         return string.Equals(a, b, comparison);
     }
+
+    /// <summary>
+    /// Canonicalizes a directory path for containment/equality checks: resolves junctions/symlinks at every
+    /// existing path component and expands Windows 8.3 short names so an alias cannot disguise the input directory.
+    /// </summary>
+    public static string CanonicalizeDirectoryPath(string path)
+    {
+        string full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+        string root = Path.GetPathRoot(full) ?? string.Empty;
+        string remainder = full[root.Length..];
+        string current = root;
+        foreach (string part in remainder.Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries))
+        {
+            current = Path.Combine(current, part);
+            current = ExpandLongPath(current);
+            if (Directory.Exists(current) || File.Exists(current))
+            {
+                try
+                {
+                    FileSystemInfo info = Directory.Exists(current) ? new DirectoryInfo(current) : new FileInfo(current);
+                    FileSystemInfo? target = info.ResolveLinkTarget(returnFinalTarget: true);
+                    if (target is not null)
+                    {
+                        current = ExpandLongPath(Path.GetFullPath(target.FullName));
+                    }
+                }
+                catch (IOException)
+                {
+                    // Nonexistent/inaccessible link target: keep the lexical component.
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    // Inaccessible link target: keep the lexical component.
+                }
+            }
+        }
+
+        return Path.TrimEndingDirectorySeparator(current);
+    }
+
+    private static string ExpandLongPath(string path)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return path;
+        }
+
+        try
+        {
+            var buffer = new System.Text.StringBuilder(Math.Max(260, path.Length + 1));
+            uint length = GetLongPathNameW(path, buffer, (uint)buffer.Capacity);
+            if (length == 0)
+            {
+                return path;
+            }
+
+            if (length >= buffer.Capacity)
+            {
+                buffer.EnsureCapacity((int)length + 1);
+                length = GetLongPathNameW(path, buffer, (uint)buffer.Capacity);
+                if (length == 0)
+                {
+                    return path;
+                }
+            }
+
+            return buffer.ToString(0, (int)length);
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
+        {
+            return path;
+        }
+    }
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+    private static extern uint GetLongPathNameW(string lpszShortPath, System.Text.StringBuilder lpszLongPath, uint cchBuffer);
 
     private static void TryDeleteFile(string path)
     {

@@ -251,8 +251,8 @@ public static class ModDiscovery
             }
             else
             {
-                dllPath = resolved;
-                if (!File.Exists(resolved))
+                dllPath = PathUtilities.ResolveExistingPath(resolved) ?? resolved;
+                if (!File.Exists(dllPath))
                 {
                     errors.Add($"EntryDll file '{entryDll}' was not found in the mod directory.");
                 }

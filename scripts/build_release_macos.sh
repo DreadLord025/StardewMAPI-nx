@@ -22,6 +22,7 @@
 #   --arch ARCH        arm64, x64 or both (default: both).
 #   --skip-build       Reuse existing Release outputs (skip 'dotnet build StardewMAPI-nx.sln').
 #   --skip-verify      Skip the headless --extract-runtime check on macOS hosts.
+#   --allow-unsigned   Allow cross-publishing explicitly unsigned bundles off macOS.
 #   -h, --help         Show this help.
 #
 # Environment:
@@ -45,6 +46,7 @@ INPUTS_ARG=""
 ARCH="both"
 SKIP_BUILD=0
 SKIP_VERIFY=0
+ALLOW_UNSIGNED=0
 STEP=0
 HOST_OS="$(uname -s)"
 HOST_ARCH="$(uname -m)"
@@ -68,6 +70,7 @@ while (( $# > 0 )); do
         --arch=*) ARCH="${1#*=}"; shift ;;
         --skip-build) SKIP_BUILD=1; shift ;;
         --skip-verify) SKIP_VERIFY=1; shift ;;
+        --allow-unsigned) ALLOW_UNSIGNED=1; shift ;;
         -h|--help) usage; exit 0 ;;
         *) die "unknown argument: $1 (try --help)" ;;
     esac
@@ -152,9 +155,9 @@ copy_smapi_snapshot() {
 create_zip() {
     local src="$1" dst="$2"
     local py=""
-    if command -v python3 >/dev/null 2>&1; then
+    if command -v python3 >/dev/null 2>&1 && python3 -c 'import sys, zipfile' >/dev/null 2>&1; then
         py="python3"
-    elif command -v python >/dev/null 2>&1; then
+    elif command -v python >/dev/null 2>&1 && python -c 'import sys, zipfile' >/dev/null 2>&1; then
         py="python"
     fi
     if [ -n "$py" ]; then
@@ -180,14 +183,23 @@ with zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as archive
 PY
         return 0
     fi
+    if command -v zip >/dev/null 2>&1; then
+        (cd "$src" && zip -r -q -y "$dst" .)
+        return 0
+    fi
     if command -v powershell.exe >/dev/null 2>&1 || command -v powershell >/dev/null 2>&1; then
         local ps="powershell.exe"
         command -v "$ps" >/dev/null 2>&1 || ps="powershell"
+        local ps_src ps_dst
+        ps_src="$(host_path "$src")"
+        ps_dst="$(host_path "$dst")"
+        ps_src="${ps_src//\'/\'\'}"
+        ps_dst="${ps_dst//\'/\'\'}"
         "$ps" -NoProfile -NonInteractive -Command \
-            "Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::CreateFromDirectory('$(host_path "$src")', '$(host_path "$dst")', [System.IO.Compression.CompressionLevel]::Optimal, \$false)"
+            "Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::CreateFromDirectory('$ps_src', '$ps_dst', [System.IO.Compression.CompressionLevel]::Optimal, \$false)"
         return 0
     fi
-    die "no python3/python/powershell found to create the payload zip"
+    die "no python3/python/zip/powershell found to create the payload zip"
 }
 
 SLN="$REPO_ROOT/StardewMAPI-nx.sln"
@@ -300,8 +312,7 @@ else
 fi
 
 # Link inputs (mgruntime, turbo libs, vulkan headers) -> payload/inputs.
-# Resolution order: --inputs-dir, $INPUTS_DIR, <repo>/inputs, <repo>/../build-final/inputs.
-# No personal absolute path is baked in; pass the directory explicitly on other layouts.
+# Resolution order: --inputs-dir, $INPUTS_DIR, <repo>/inputs.
 INPUTS_DIR_RESOLVED=""
 if [ -n "$INPUTS_ARG" ]; then
     INPUTS_DIR_RESOLVED="$(abspath "$INPUTS_ARG")"
@@ -311,16 +322,15 @@ elif [ -n "${INPUTS_DIR:-}" ]; then
     [ -d "$INPUTS_DIR_RESOLVED" ] || die "INPUTS_DIR not found: $INPUTS_DIR_RESOLVED"
 elif [ -d "$REPO_ROOT/inputs" ]; then
     INPUTS_DIR_RESOLVED="$REPO_ROOT/inputs"
-elif [ -d "$REPO_ROOT/../build-final/inputs" ]; then
-    INPUTS_DIR_RESOLVED="$REPO_ROOT/../build-final/inputs"
-fi
-if [ -n "$INPUTS_DIR_RESOLVED" ]; then
-    log "Link inputs: $INPUTS_DIR_RESOLVED"
-    mkdir -p "$PAYLOAD/inputs"
-    cp -R "$INPUTS_DIR_RESOLVED"/. "$PAYLOAD/inputs/"
 else
-    warn "link inputs not found (pass --inputs-dir DIR, set INPUTS_DIR, or place them under <repo>/inputs); payload/inputs will be empty."
+    die "link inputs not found (pass --inputs-dir DIR, set INPUTS_DIR, or place them under <repo>/inputs with mgruntime, turbo/lib and vulkan-headers)"
 fi
+for _input_rel in mgruntime turbo/lib vulkan-headers; do
+    [ -d "$INPUTS_DIR_RESOLVED/$_input_rel" ] || die "link inputs incomplete under $INPUTS_DIR_RESOLVED: missing $_input_rel (required: mgruntime, turbo/lib, vulkan-headers)"
+done
+log "Link inputs: $INPUTS_DIR_RESOLVED"
+mkdir -p "$PAYLOAD/inputs"
+cp -R "$INPUTS_DIR_RESOLVED"/. "$PAYLOAD/inputs/"
 
 cli_project="$REPO_ROOT/src/StardewMAPI.Nx.Cli/StardewMAPI.Nx.Cli.csproj"
 gui_project="$REPO_ROOT/src/StardewMAPI.Nx.Gui.Avalonia/StardewMAPI.Nx.Gui.Avalonia.csproj"
@@ -370,16 +380,17 @@ for arch in $ARCHES; do
     chmod +x "$final"
 
     if [ "$HOST_OS" = "Darwin" ]; then
-        if command -v codesign >/dev/null 2>&1; then
-            step "Ad-hoc sign $product"
-            codesign --force --sign - "$final"
-            codesign --verify --strict "$final" || warn "codesign verification reported a problem for $final"
-            log "codesign: $final signed ad-hoc (identity -)"
-        else
-            warn "codesign not found; skipping ad-hoc signing of $final."
+        if ! command -v codesign >/dev/null 2>&1; then
+            die "codesign is required to ad-hoc sign the macOS release bundle $final (macOS host)"
         fi
+        step "Ad-hoc sign $product"
+        codesign --force --sign - "$final" || die "codesign failed for $final"
+        codesign --verify --strict "$final" || die "codesign verification failed for $final"
+        log "codesign: $final signed ad-hoc (identity -)"
+    elif [ "$ALLOW_UNSIGNED" = "1" ]; then
+        warn "UNSIGNED macOS bundle: codesign is skipped on $HOST_OS (--allow-unsigned); $final is NOT ad-hoc signed."
     else
-        log "codesign skipped: not a macOS host ($HOST_OS); run 'codesign --force --sign - $product' on macOS if needed."
+        die "cannot ad-hoc sign $final on $HOST_OS: Apple Silicon requires a valid code signature. Re-run on macOS or pass --allow-unsigned to publish explicitly unsigned bundles."
     fi
 
     if [ "$SKIP_VERIFY" = "1" ]; then
@@ -401,7 +412,7 @@ for arch in $ARCHES; do
                     break
                 fi
             done
-            if [ -n "$extracted" ] && [ -f "$extracted/scripts/stage_prepare.sh" ] && [ -f "$extracted/native/monogame-compat/out/MonoGame.Framework.dll" ] && [ -f "$extracted/bin/stardewmapi-nx" ]; then
+            if [ -n "$extracted" ] && [ -f "$extracted/scripts/stage_prepare.sh" ] && [ -f "$extracted/native/monogame-compat/out/MonoGame.Framework.dll" ] && [ -f "$extracted/bin/stardewmapi-nx" ] && [ -d "$extracted/inputs/mgruntime" ]; then
                 verify_ok=1
                 log "Headless extraction OK: $extracted"
             fi

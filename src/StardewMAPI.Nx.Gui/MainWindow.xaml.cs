@@ -23,6 +23,7 @@ public partial class MainWindow : Window
 
     private readonly BuildProcessRunner _runner = new();
     private readonly LogClassifier _logClassifier = new();
+    private readonly OperationGate _operations = new();
     private readonly ObservableCollection<PreflightRow> _preflightRows = [];
     private readonly ObservableCollection<StageRow> _stageRows = [];
     private static readonly TimeSpan PreflightDebounceDelay = TimeSpan.FromMilliseconds(600);
@@ -37,7 +38,8 @@ public partial class MainWindow : Window
     private GuiSettings _settings = GuiSettings.CreateDefault();
     private CliCapabilities _capabilities = CliCapabilities.None;
     private bool _capabilitiesKnown;
-    private CancellationTokenSource? _buildCts;
+    private CancellationTokenSource? _operationCts;
+    private CancellationTokenSource? _modScanCts;
     private StageProgressParser _stageParser = new();
     private bool _running;
     private int _buildGeneration;
@@ -46,6 +48,7 @@ public partial class MainWindow : Window
     private bool _preflightRunning;
     private bool _preflightManual;
     private bool _preflightQuiet;
+    private bool _preflightForce;
     private int _preflightVersion;
     private string _lastPreflightSummary = string.Empty;
     private string _lastPreflightStatus = string.Empty;
@@ -73,10 +76,10 @@ public partial class MainWindow : Window
         _statusTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         _statusTimer.Tick += (_, _) => UpdateElapsedStatus();
         _preflightDebounceTimer = new DispatcherTimer { Interval = PreflightDebounceDelay };
-        _preflightDebounceTimer.Tick += async (_, _) =>
+        _preflightDebounceTimer.Tick += (_, _) =>
         {
             _preflightDebounceTimer.Stop();
-            await RunPreflightLoopAsync();
+            FireAndForget(RunPreflightLoopAsync, "preflight");
         };
         _modScanTimer = new DispatcherTimer { Interval = ModScanDebounceDelay };
         _modScanTimer.Tick += (_, _) =>
@@ -90,6 +93,9 @@ public partial class MainWindow : Window
     {
         try
         {
+            // Tools installed by an earlier provision run live in <data>/tools; expose them to
+            // this process so the startup preflight sees them without another manual preflight.
+            ProvisionedTools.ApplyToProcess(UserDataPaths.ResolveToolsRoot());
             SettingsStore.TryLoad(SettingsStore.DefaultPath, out var loaded, out var loadError);
             _settings = loaded;
             _loaded = true;
@@ -122,13 +128,6 @@ public partial class MainWindow : Window
 
     private void Window_Closing(object sender, CancelEventArgs e)
     {
-        Microsoft.Win32.SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
-        _preflightDebounceTimer.Stop();
-        _modScanTimer.Stop();
-        _pendingPreflightRequest = null;
-        _preflightVersion++;
-        _modScanVersion++;
-
         if (_loaded)
         {
             CaptureSettings();
@@ -138,13 +137,32 @@ public partial class MainWindow : Window
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                // Nothing else to do while closing.
+                AppendLog("error: could not save settings to " + SettingsStore.DefaultPath + ": " + ex.Message);
+                SetStatus("Settings could not be saved: " + ex.Message);
+                var choice = MessageBox.Show(
+                    this,
+                    "Your settings could not be saved to:\n" + SettingsStore.DefaultPath + "\n\n" + ex.Message + "\n\nClose anyway and lose the changes made this session?",
+                    "StardewMAPI.nx Builder — settings not saved",
+                    MessageBoxButton.YesNo,
+                    MessageBoxImage.Warning);
+                if (choice != MessageBoxResult.Yes)
+                {
+                    e.Cancel = true;
+                    return;
+                }
             }
         }
 
+        Microsoft.Win32.SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
+        _preflightDebounceTimer.Stop();
+        _modScanTimer.Stop();
+        _pendingPreflightRequest = null;
+        _preflightVersion++;
+        _modScanVersion++;
         try
         {
-            _buildCts?.Cancel();
+            _modScanCts?.Cancel();
+            _operationCts?.Cancel();
         }
         catch (ObjectDisposedException)
         {
@@ -276,8 +294,22 @@ public partial class MainWindow : Window
             return;
         }
 
+        CancelModScan();
         _modScanTimer.Stop();
         _modScanTimer.Start();
+    }
+
+    /// <summary>Invalidates any in-flight mod scan and cancels its CLI process (latest inputs win).</summary>
+    private void CancelModScan()
+    {
+        _modScanVersion++;
+        try
+        {
+            _modScanCts?.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+        }
     }
 
     private void Theme_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -307,10 +339,14 @@ public partial class MainWindow : Window
         var modsDir = ModsDirBox.Text.Trim();
         if (modsDir.Length == 0)
         {
-            return; // cleared by the user: nothing to scan, no log noise
+            CancelModScan(); // cleared by the user: invalidate any in-flight scan, no log noise
+            return;
         }
 
-        var version = ++_modScanVersion;
+        CancelModScan(); // supersede any older scan (cancels its CLI process)
+        var version = _modScanVersion;
+        var cts = new CancellationTokenSource();
+        _modScanCts = cts;
         var repoRootOverride = RepoRootBox.Text.Trim();
         var cliDllOverride = CliDllBox.Text.Trim();
         ModScanResult result;
@@ -322,9 +358,13 @@ public partial class MainWindow : Window
                 var repoRoot = RepoLocator.FindRepoRoot(probe, repoRootOverride, Environment.GetEnvironmentVariable(RepoLocator.RootEnvironmentVariable));
                 var location = CliLocator.FindCliDll(probe, repoRoot, cliDllOverride);
                 return location.Path is null
-                    ? ModScanner.Scan(modsDir, probe)
-                    : ModScanner.ScanWithCli(modsDir, location.Path, probe);
-            });
+                    ? ModScanner.Scan(modsDir, probe, cts.Token)
+                    : ModScanner.ScanWithCli(modsDir, location.Path, probe, cancellationToken: cts.Token);
+            }, cts.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
         }
         catch (Exception ex)
         {
@@ -335,8 +375,17 @@ public partial class MainWindow : Window
 
             return;
         }
+        finally
+        {
+            if (ReferenceEquals(_modScanCts, cts))
+            {
+                _modScanCts = null;
+            }
 
-        if (version != _modScanVersion)
+            cts.Dispose();
+        }
+
+        if (version != _modScanVersion || !string.Equals(ModsDirBox.Text.Trim(), modsDir, StringComparison.Ordinal))
         {
             return;
         }
@@ -381,7 +430,7 @@ public partial class MainWindow : Window
     /// (or when <paramref name="logDetails"/> forces a manual rerun). Stale queued/running snapshots are
     /// superseded by the latest one.
     /// </summary>
-    private void RequestPreflight(bool immediate, bool logDetails, bool quiet = false)
+    private void RequestPreflight(bool immediate, bool logDetails, bool quiet = false, bool force = false)
     {
         if (!_loaded || _running || _loadingControls)
         {
@@ -393,12 +442,12 @@ public partial class MainWindow : Window
         if (!logDetails)
         {
             // Nothing preflight-relevant changed since the displayed report and nothing is queued.
-            if (_pendingPreflightRequest is null && !PreflightRefresh.ShouldRefresh(_lastAppliedPreflightRequest, request))
+            if (!force && _pendingPreflightRequest is null && !PreflightRefresh.ShouldRefresh(_lastAppliedPreflightRequest, request))
             {
                 return;
             }
 
-            if (_pendingPreflightRequest is not null && _pendingPreflightRequest.Equals(request))
+            if (!force && _pendingPreflightRequest is not null && _pendingPreflightRequest.Equals(request))
             {
                 if (_preflightRunning)
                 {
@@ -410,7 +459,7 @@ public partial class MainWindow : Window
                     _preflightDebounceTimer.Stop();
                     if (immediate)
                     {
-                        _ = RunPreflightLoopAsync();
+                        FireAndForget(RunPreflightLoopAsync, "preflight");
                     }
                     else
                     {
@@ -425,15 +474,29 @@ public partial class MainWindow : Window
         _pendingPreflightRequest = request;
         _preflightManual |= logDetails;
         _preflightQuiet |= quiet;
+        _preflightForce |= force;
         _preflightVersion++;
         _preflightDebounceTimer.Stop();
         if (immediate)
         {
-            _ = RunPreflightLoopAsync();
+            FireAndForget(RunPreflightLoopAsync, "preflight");
         }
         else
         {
             _preflightDebounceTimer.Start();
+        }
+    }
+
+    private async void FireAndForget(Func<Task> operation, string what)
+    {
+        try
+        {
+            await operation();
+        }
+        catch (Exception ex)
+        {
+            AppendLog($"error: {what} failed: " + ex.Message);
+            SetStatus($"{what} failed: " + ex.Message);
         }
     }
 
@@ -463,9 +526,11 @@ public partial class MainWindow : Window
                 var version = _preflightVersion;
                 var logDetails = _preflightManual;
                 var quiet = _preflightQuiet;
+                var force = _preflightForce;
                 _preflightManual = false;
                 _preflightQuiet = false;
-                if (!logDetails && !PreflightRefresh.ShouldRefresh(_lastAppliedPreflightRequest, request))
+                _preflightForce = false;
+                if (!logDetails && !force && !PreflightRefresh.ShouldRefresh(_lastAppliedPreflightRequest, request))
                 {
                     // Inputs changed back to what is already displayed (or a run for the same snapshot finished first).
                     RestorePreflightStatus(restoreStatus: !_running && statusOwned);
@@ -532,6 +597,18 @@ public partial class MainWindow : Window
                 break;
             }
         }
+        catch (Exception ex)
+        {
+            // Never leave the status bar stuck on "Running preflight..." or lose the error.
+            _lastPreflightSummary = "Preflight error.";
+            PreflightSummaryText.Text = _lastPreflightSummary;
+            AppendLog("error: preflight failed: " + ex.Message);
+            if (!_running)
+            {
+                _lastPreflightStatus = "Preflight failed: " + ex.Message;
+                SetStatus(_lastPreflightStatus);
+            }
+        }
         finally
         {
             _pendingPreflightRequest = null;
@@ -547,13 +624,23 @@ public partial class MainWindow : Window
     /// </summary>
     private async Task RunProvisionBeforePreflightAsync(bool showStatus)
     {
-        var (repoRoot, cliPath) = await Task.Run(() =>
+        string? repoRoot;
+        string? cliPath;
+        try
         {
-            var probe = new SystemProbe();
-            var root = RepoLocator.FindRepoRoot(probe, _settings.RepoRoot, Environment.GetEnvironmentVariable(RepoLocator.RootEnvironmentVariable));
-            var location = CliLocator.FindCliDll(probe, root, _settings.CliDll);
-            return (root, location.Path);
-        });
+            (repoRoot, cliPath) = await Task.Run(() =>
+            {
+                var probe = new SystemProbe();
+                var root = RepoLocator.FindRepoRoot(probe, _settings.RepoRoot, Environment.GetEnvironmentVariable(RepoLocator.RootEnvironmentVariable));
+                var location = CliLocator.FindCliDll(probe, root, _settings.CliDll);
+                return (root, location.Path);
+            });
+        }
+        catch (Exception ex)
+        {
+            AppendLog("error: provision failed: " + ex.Message);
+            return;
+        }
 
         var plan = ProvisioningPolicy.PlanManualPreflight(cliPath, cliPath is not null);
         if (!plan.ShouldRun)
@@ -570,30 +657,39 @@ public partial class MainWindow : Window
             return;
         }
 
-        var invocation = CliLocator.ResolveInvocation(cliPath!);
-        var args = invocation.WithArguments(plan.Arguments);
-        var environment = new Dictionary<string, string>(StringComparer.Ordinal);
-        if (repoRoot is not null)
+        // Provisioning is a tracked busy operation: it claims the same single-operation gate as a
+        // build (disables Build/Preflight, shows the busy bar, Cancel/close stop the child process).
+        if (!TryBeginOperation("Cancel provision", isBuild: false))
         {
-            environment[RepoLocator.RootEnvironmentVariable] = repoRoot;
+            AppendLog("provision: skipped (another operation is already running).");
+            return;
         }
 
-        if (showStatus)
-        {
-            SetStatus("Provisioning host tools (missing tools are downloaded and configured automatically)...");
-        }
-
-        AppendLog("> " + invocation.FileName + " " + BuildArguments.FormatForDisplay(args));
-        AppendLog("provision: checking host tools; missing tools are downloaded and configured automatically (set STARDEWMAPI_NX_NO_PROVISION=1 to skip).");
+        var cts = _operationCts!;
         try
         {
+            var invocation = CliLocator.ResolveInvocation(cliPath!);
+            var args = invocation.WithArguments(plan.Arguments);
+            var environment = new Dictionary<string, string>(StringComparer.Ordinal);
+            if (repoRoot is not null)
+            {
+                environment[RepoLocator.RootEnvironmentVariable] = repoRoot;
+            }
+
+            if (showStatus)
+            {
+                SetStatus("Provisioning host tools (missing tools are downloaded and configured automatically)...");
+            }
+
+            AppendLog("> " + invocation.FileName + " " + BuildArguments.FormatForDisplay(args));
+            AppendLog("provision: checking host tools; missing tools are downloaded and configured automatically (set STARDEWMAPI_NX_NO_PROVISION=1 to skip).");
             var result = await _runner.RunAsync(
                 invocation.FileName,
                 args,
                 repoRoot,
                 environment,
                 line => Dispatcher.BeginInvoke(new Action(() => AppendLog(line.Text))),
-                CancellationToken.None);
+                cts.Token);
 
             if (result.Cancelled)
             {
@@ -624,6 +720,10 @@ public partial class MainWindow : Window
         catch (Exception ex)
         {
             AppendLog("error: provision failed: " + ex.Message);
+        }
+        finally
+        {
+            EndOperation(cts, refreshPreflight: false);
         }
     }
 
@@ -769,36 +869,95 @@ public partial class MainWindow : Window
             notices.Add("The installed CLI does not support --lz4-xnb; update/rebuild the CLI or uncheck 'Transcode XNB LZX → LZ4'.");
         }
 
+        if (PerfLoggingCheck.IsChecked != true && _capabilitiesKnown && !_capabilities.SupportsPerfLogging)
+        {
+            notices.Add("The installed CLI does not advertise --no-perf-logging; performance diagnostics cannot be disabled and may stay enabled (CLI default). Rebuild/update the CLI to control them explicitly.");
+        }
+
         CapabilityNotice.Text = string.Join("\n", notices);
         CapabilityNoticeBorder.Visibility = notices.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
     }
 
     private async void BtnBuild_Click(object sender, RoutedEventArgs e)
     {
-        if (_running)
+        if (!TryBeginOperation("Cancel build"))
         {
             return;
         }
 
+        var cts = _operationCts!;
         try
         {
-            await StartBuildAsync();
+            await StartBuildAsync(cts);
         }
         catch (Exception ex)
         {
             AppendLog("error: " + ex);
             SetStatus("Build failed: " + ex.Message);
-            ResetRunningState();
+        }
+        finally
+        {
+            EndOperation(cts, refreshPreflight: true);
         }
     }
 
-    private async Task StartBuildAsync()
+    /// <summary>
+    /// Claims the single-operation slot synchronously on the UI thread before the first await so
+    /// a second Build/Preflight click can never start a concurrent build or provisioning run.
+    /// </summary>
+    private bool TryBeginOperation(string cancelLabel, bool isBuild = true)
+    {
+        if (!_operations.TryEnter())
+        {
+            return false;
+        }
+
+        _running = true;
+        if (isBuild)
+        {
+            _buildGeneration++;
+        }
+
+        _operationCts = new CancellationTokenSource();
+        _preflightDebounceTimer.Stop();
+        BtnCancel.Content = cancelLabel;
+        SetRunningState(true);
+        return true;
+    }
+
+    private void EndOperation(CancellationTokenSource cts, bool refreshPreflight)
+    {
+        if (!ReferenceEquals(_operationCts, cts))
+        {
+            cts.Dispose();
+            return;
+        }
+
+        _operationCts = null;
+        _statusTimer.Stop();
+        _buildStopwatch.Stop();
+        _running = false;
+        _operations.Exit();
+        cts.Dispose();
+        SetRunningState(false);
+        if (refreshPreflight && _loaded)
+        {
+            // Tools auto-provisioned by the build (or edited paths) may have changed while
+            // building: expose <data>/tools to this process and refresh the preflight panel
+            // quietly without overriding the build result in the status bar.
+            ProvisionedTools.ApplyToProcess(UserDataPaths.ResolveToolsRoot());
+            RequestPreflight(immediate: true, logDetails: false, quiet: true, force: true);
+        }
+    }
+
+    private async Task StartBuildAsync(CancellationTokenSource cts)
     {
         CaptureSettings();
         SaveSettingsQuietly();
 
         // Refresh repo + CLI + capabilities right before building (cheap: locate + `build --help`).
-        var settings = _settings;
+        // Work on an immutable click-time snapshot so edits during the probe cannot mix configs.
+        var settings = _settings.Clone();
         var (repoRoot, cliDll, capabilities, capabilityError) = await Task.Run(() =>
         {
             var probe = new SystemProbe();
@@ -813,6 +972,12 @@ public partial class MainWindow : Window
 
             return (root, location.Path, caps, error);
         });
+
+        if (cts.IsCancellationRequested)
+        {
+            SetStatus("Build cancelled.");
+            return;
+        }
 
         if (cliDll is null)
         {
@@ -830,6 +995,16 @@ public partial class MainWindow : Window
             AppendLog("warning: CLI capability probe: " + capabilityError);
         }
 
+        if (capabilityError is not null && capabilities == CliCapabilities.None)
+        {
+            // Unknown capabilities are not "old CLI without flags": report the real probe failure.
+            var probeMessage = "CLI capability probe failed: " + capabilityError;
+            AppendLog("error: " + probeMessage);
+            SetStatus("Build not started: " + probeMessage);
+            MessageBox.Show(this, probeMessage + "\n\nFix the CLI so 'build --help' runs successfully, then build again.", "StardewMAPI.nx Builder — cannot start build", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
         var request = BuildRequest.FromSettings(settings, repoRoot);
         var built = BuildArguments.Build(request, capabilities);
 
@@ -842,6 +1017,26 @@ public partial class MainWindow : Window
 
             SetStatus("Build not started: fix the errors shown in the log.");
             MessageBox.Show(this, string.Join("\n\n", built.Errors), "StardewMAPI.nx Builder — cannot start build", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        // Filesystem-aware validation before launching the CLI (and its auto-provisioner).
+        var inputErrors = await Task.Run(() => PreflightChecker.ValidateBuildInputs(request, repoRoot, new SystemProbe()));
+        if (cts.IsCancellationRequested)
+        {
+            SetStatus("Build cancelled.");
+            return;
+        }
+
+        if (inputErrors.Count > 0)
+        {
+            foreach (var error in inputErrors)
+            {
+                AppendLog("error: " + error);
+            }
+
+            SetStatus("Build not started: fix the input errors shown in the log.");
+            MessageBox.Show(this, string.Join("\n\n", inputErrors), "StardewMAPI.nx Builder — cannot start build", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
 
@@ -878,12 +1073,6 @@ public partial class MainWindow : Window
         _buildStopwatch.Restart();
         _statusTimer.Start();
 
-        _running = true;
-        _buildGeneration++;
-        _preflightDebounceTimer.Stop();
-        using var cts = new CancellationTokenSource();
-        _buildCts = cts;
-        SetRunningState(true);
         AppendLog("> " + invocation.FileName + " " + BuildArguments.FormatForDisplay(fullArgs));
         foreach (var (key, value) in environment)
         {
@@ -897,90 +1086,61 @@ public partial class MainWindow : Window
 
         SetStatus("Building...");
 
-        try
-        {
-            var result = await _runner.RunAsync(
-                invocation.FileName,
-                fullArgs,
-                repoRoot,
-                environment,
-                line => Dispatcher.BeginInvoke(new Action(() => HandleOutputLine(line))),
-                cts.Token);
+        var result = await _runner.RunAsync(
+            invocation.FileName,
+            fullArgs,
+            repoRoot,
+            environment,
+            line => Dispatcher.BeginInvoke(new Action(() => HandleOutputLine(line))),
+            cts.Token);
 
-            _statusTimer.Stop();
-            _buildStopwatch.Stop();
-            _running = false;
-            _buildCts = null;
-
-            var outputDir = CliLocator.TryGetFullPath(request.OutputDir) ?? request.OutputDir;
-            if (Directory.Exists(outputDir))
-            {
-                _lastOutputDir = outputDir;
-            }
-
-            foreach (var update in _stageParser.Finish(result.ExitCode, result.Cancelled))
-            {
-                ApplyStageUpdate(update);
-            }
-
-            if (result.Cancelled)
-            {
-                AppendLog("build cancelled by user (process tree killed).");
-                SetRunningState(false);
-                SetStatus("Build cancelled.");
-                return;
-            }
-
-            if (!result.Started)
-            {
-                var message = result.Error ?? "process did not start";
-                AppendLog($"error: failed to start {invocation.FileName}: " + message);
-                SetRunningState(false);
-                SetStatus("Build failed to start: " + message);
-                return;
-            }
-
-            AppendLog(string.Empty);
-            if (result.ExitCode == 0)
-            {
-                AppendLog($"build succeeded (exit code 0) in {result.Duration.TotalSeconds:0.0} s.");
-                ReportOutputs(request.OutputDir);
-                SetRunningState(false);
-                SetStatus($"Build succeeded in {result.Duration.TotalSeconds:0.0} s — output: {_lastOutputDir}");
-            }
-            else
-            {
-                var logs = string.IsNullOrWhiteSpace(request.WorkDir) ? string.Empty : $" Per-stage logs: {Path.Combine(request.WorkDir, "logs")}";
-                AppendLog($"error: build failed with exit code {result.ExitCode} in {result.Duration.TotalSeconds:0.0} s.{logs}");
-                if (_lastOutputDir.Length > 0)
-                {
-                    ReportManifestErrors(_lastOutputDir);
-                }
-
-                SetRunningState(false);
-                SetStatus($"Build failed (exit code {result.ExitCode}) — see the log above.");
-            }
-        }
-        finally
-        {
-            if (ReferenceEquals(_buildCts, cts))
-            {
-                _buildCts = null;
-                if (_running)
-                {
-                    ResetRunningState();
-                }
-            }
-        }
-    }
-
-    private void ResetRunningState()
-    {
         _statusTimer.Stop();
         _buildStopwatch.Stop();
-        _running = false;
-        _buildCts = null;
-        SetRunningState(false);
+
+        var outputDir = CliLocator.TryGetFullPath(request.OutputDir) ?? request.OutputDir;
+        if (Directory.Exists(outputDir))
+        {
+            _lastOutputDir = outputDir;
+        }
+
+        foreach (var update in _stageParser.Finish(result.ExitCode, result.Cancelled))
+        {
+            ApplyStageUpdate(update);
+        }
+
+        if (result.Cancelled)
+        {
+            AppendLog("build cancelled by user (process tree killed).");
+            SetStatus("Build cancelled.");
+            return;
+        }
+
+        if (!result.Started)
+        {
+            var message = result.Error ?? "process did not start";
+            AppendLog($"error: failed to start {invocation.FileName}: " + message);
+            SetStatus("Build failed to start: " + message);
+            return;
+        }
+
+        AppendLog(string.Empty);
+        if (result.ExitCode == 0)
+        {
+            AppendLog($"build succeeded (exit code 0) in {result.Duration.TotalSeconds:0.0} s.");
+            ReportOutputs(request.OutputDir);
+            SetStatus($"Build succeeded in {result.Duration.TotalSeconds:0.0} s — output: {_lastOutputDir}");
+        }
+        else
+        {
+            var logs = string.IsNullOrWhiteSpace(request.WorkDir) ? string.Empty : $" Per-stage logs: {Path.Combine(request.WorkDir, "logs")}";
+            AppendLog($"error: build failed with exit code {result.ExitCode} in {result.Duration.TotalSeconds:0.0} s.{logs}");
+            if (_lastOutputDir.Length > 0)
+            {
+                ReportManifestErrors(_lastOutputDir);
+            }
+
+            SetStatus($"Build failed (exit code {result.ExitCode}) — see the log above.");
+        }
     }
 
     private void SetRunningState(bool running)
@@ -1006,18 +1166,18 @@ public partial class MainWindow : Window
 
     private void BtnCancel_Click(object sender, RoutedEventArgs e)
     {
-        if (!_running || _buildCts is null)
+        if (!_running || _operationCts is null)
         {
             return;
         }
 
-        AppendLog("cancelling... killing the build process tree.");
+        AppendLog("cancelling... killing the process tree.");
         SetStatus("Cancelling...");
         BtnCancel.IsEnabled = false;
         BtnCancel.Content = "Cancelling...";
         try
         {
-            _buildCts.Cancel();
+            _operationCts.Cancel();
         }
         catch (ObjectDisposedException)
         {
@@ -1407,15 +1567,18 @@ public partial class MainWindow : Window
         }
     }
 
-    private void SaveSettingsQuietly()
+    private bool SaveSettingsQuietly()
     {
         try
         {
             SettingsStore.Save(SettingsStore.DefaultPath, _settings);
+            return true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             AppendLog("warning: could not save settings: " + ex.Message);
+            SetStatus("Settings could not be saved to " + SettingsStore.DefaultPath + ": " + ex.Message);
+            return false;
         }
     }
 }

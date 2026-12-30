@@ -1,4 +1,4 @@
-﻿using StardewMAPI.Nx.GamePatcher;
+using StardewMAPI.Nx.GamePatcher;
 using Xunit;
 
 namespace StardewMAPI.Nx.GamePatcher.Tests;
@@ -19,7 +19,7 @@ public sealed class ScanTests
         Assert.Empty(report.Errors);
         Assert.Empty(report.Warnings);
         Assert.Null(report.Output);
-        Assert.Equal(13, report.Passes.Count);
+        Assert.Equal(12, report.Passes.Count);
         Assert.All(report.Passes, pass =>
         {
             Assert.Equal(GamePatchStatus.Available, pass.Status);
@@ -85,7 +85,7 @@ public sealed class ScanTests
         Assert.Empty(report.Errors);
         Assert.NotNull(report.Game);
         Assert.Equal("StardewMAPI.Nx.GamePatcher", report.Game!.AssemblyName);
-        Assert.Equal(13, report.Passes.Count);
+        Assert.Equal(12, report.Passes.Count);
         Assert.All(report.Passes, pass =>
         {
             Assert.Equal(GamePatchStatus.Skipped, pass.Status);

@@ -40,6 +40,14 @@ public static class Program
             return 2;
         }
 
+        // The worker executes mod-provided build-time code. Harden the process before loading any mod assembly:
+        // drop non-essential environment variables (so tokens/secrets are not readable by transpiler code),
+        // switch to a fresh temporary working directory, and keep the client-side timeout/kill-tree in place.
+        TranspilerSandbox.Harden();
+
+        Console.Error.WriteLine(
+            "warning: StardewMAPI.Nx.TranspilerHost runs mod [HarmonyTranspiler] code on this build host with your user privileges; only build mod packs you trust (disable transpilers with --no-transpilers for untrusted packs).");
+
         TranspilerResult result;
         try
         {

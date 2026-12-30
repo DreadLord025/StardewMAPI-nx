@@ -54,18 +54,20 @@ public sealed record BuildRequest
     public static BuildRequest FromSettings(GuiSettings settings, string? resolvedRepoRoot = null)
     {
         ArgumentNullException.ThrowIfNull(settings);
+        var repoRoot = PathUtil.NormalizeInput(resolvedRepoRoot ?? settings.RepoRoot);
+        var workDir = PathUtil.NormalizeInput(settings.WorkDir);
         return new BuildRequest
         {
-            RepoRoot = (resolvedRepoRoot ?? settings.RepoRoot ?? string.Empty).Trim(),
-            GameDir = settings.GameDir.Trim(),
-            ModsDir = settings.ModsDir.Trim(),
-            KeysFile = settings.KeysFile.Trim(),
-            OutputDir = settings.OutputDir.Trim(),
-            WorkDir = string.IsNullOrWhiteSpace(settings.WorkDir) ? GuiSettings.DefaultWorkDir() : settings.WorkDir.Trim(),
+            RepoRoot = repoRoot,
+            GameDir = PathUtil.ResolveAgainstRoot(settings.GameDir, repoRoot),
+            ModsDir = PathUtil.ResolveAgainstRoot(settings.ModsDir, repoRoot),
+            KeysFile = PathUtil.ResolveAgainstRoot(settings.KeysFile, repoRoot),
+            OutputDir = PathUtil.ResolveAgainstRoot(settings.OutputDir, repoRoot),
+            WorkDir = workDir.Length == 0 ? GuiSettings.DefaultWorkDir() : PathUtil.ResolveAgainstRoot(workDir, repoRoot),
             TitleId = settings.TitleId.Trim(),
             TitleName = settings.TitleName.Trim(),
             Version = settings.Version.Trim(),
-            IconPath = settings.IconPath.Trim(),
+            IconPath = PathUtil.NormalizeInput(settings.IconPath),
             OutputKind = settings.OutputKind,
             ModAot = settings.ModAot,
             AotMode = settings.AotMode,
@@ -76,7 +78,7 @@ public sealed record BuildRequest
             Fresh = settings.Fresh,
             Docker = settings.Docker,
             DockerImage = settings.DockerImage.Trim(),
-            InputsDir = settings.InputsDir.Trim(),
+            InputsDir = PathUtil.ResolveAgainstRoot(settings.InputsDir, repoRoot),
             ContentRoot = settings.ContentRoot.Trim(),
         };
     }
@@ -149,19 +151,19 @@ public static class BuildArguments
         var warnings = new List<string>();
         var environment = new Dictionary<string, string>(StringComparer.Ordinal);
 
-        var repoRoot = request.RepoRoot.Trim();
-        var gameDir = request.GameDir.Trim();
-        var modsDir = request.ModsDir.Trim();
-        var keysFile = request.KeysFile.Trim();
-        var outputDir = request.OutputDir.Trim();
-        var workDir = request.WorkDir.Trim();
+        var repoRoot = PathUtil.NormalizeInput(request.RepoRoot);
+        var gameDir = PathUtil.NormalizeInput(request.GameDir);
+        var modsDir = PathUtil.NormalizeInput(request.ModsDir);
+        var keysFile = PathUtil.NormalizeInput(request.KeysFile);
+        var outputDir = PathUtil.NormalizeInput(request.OutputDir);
+        var workDir = PathUtil.NormalizeInput(request.WorkDir);
         var version = request.Version.Trim();
         var titleId = NormalizeTitleId(request.TitleId);
         var titleName = request.TitleName.Trim();
-        var inputsDir = request.InputsDir.Trim();
+        var inputsDir = PathUtil.NormalizeInput(request.InputsDir);
         var dockerImage = request.DockerImage.Trim();
         var contentRoot = request.ContentRoot.Trim();
-        var icon = request.IconPath.Trim();
+        var icon = PathUtil.NormalizeInput(request.IconPath);
         var isNsp = request.OutputKind == OutputKind.Nsp;
         var hasMods = modsDir.Length > 0;
 
@@ -253,6 +255,10 @@ public static class BuildArguments
         {
             args.Add(request.PerformanceLogging ? "--perf-logging" : "--no-perf-logging");
         }
+        else if (!request.PerformanceLogging)
+        {
+            warnings.Add("This CLI does not advertise '--no-perf-logging'; performance diagnostics cannot be disabled and follow the CLI default (older CLIs keep them enabled). Update/rebuild the CLI to control them explicitly.");
+        }
 
         if (hasMods)
         {
@@ -298,7 +304,7 @@ public static class BuildArguments
 
         if (isNsp && !capabilities.SupportsNsp)
         {
-            errors.Add("NSP output requires a CLI that supports 'build --nsp', but the installed CLI's 'build --help' does not list --nsp. Rebuild/update the CLI (src\\StardewMAPI.Nx.Cli), or choose 'SD package (NRO)' output.");
+            errors.Add("NSP output requires a CLI that supports 'build --nsp', but the installed CLI's 'build --help' does not list --nsp. Rebuild/update the CLI (src/StardewMAPI.Nx.Cli), or choose 'SD package (NRO)' output.");
         }
         else if (isNsp)
         {

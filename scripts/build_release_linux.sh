@@ -94,17 +94,12 @@ sln="$REPO_ROOT/StardewMAPI-nx.sln"
 
 # Link inputs: explicit option/env, <repo>/inputs, else the sibling build-final/inputs checkout
 # (resolved relative to the repository root, never an absolute developer path).
-if [[ -n "$INPUTS_DIR_ARG" ]]; then
-    inputs_dir="$(abspath_from_repo "$INPUTS_DIR_ARG")"
-elif [[ -n "${INPUTS_DIR:-}" ]]; then
-    inputs_dir="$(abspath_from_repo "$INPUTS_DIR")"
-elif [[ -d "$REPO_ROOT/inputs" ]]; then
-    inputs_dir="$REPO_ROOT/inputs"
-elif [[ -d "$REPO_ROOT/../build-final/inputs" ]]; then
-    inputs_dir="$REPO_ROOT/../build-final/inputs"
-else
-    inputs_dir=""
+if [[ -z "$inputs_dir" || ! -d "$inputs_dir" ]]; then
+    die "link inputs not found (pass --inputs-dir, set INPUTS_DIR, or place them under <repo>/inputs with mgruntime, turbo/lib and vulkan-headers)"
 fi
+for _input_rel in mgruntime turbo/lib vulkan-headers; do
+    [[ -d "$inputs_dir/$_input_rel" ]] || die "link inputs incomplete under $inputs_dir: missing $_input_rel (required: mgruntime, turbo/lib, vulkan-headers)"
+done
 
 smapi_source="${SMAPI_DIR_ARG:-${SWITCH_SMAPI_DIR:-$REPO_ROOT/external/Switch-Smapi}}"
 smapi_source="$(abspath_from_repo "$smapi_source")"
@@ -258,17 +253,9 @@ else
 fi
 
 # Link inputs (mgruntime, turbo libs, vulkan headers) -> payload/inputs.
-if [[ -n "$inputs_dir" && -d "$inputs_dir" ]]; then
-    log "Link inputs: $inputs_dir"
-    copy_tree "$inputs_dir" "$payload/inputs" 1
-else
-    warn "Link inputs not found (pass --inputs-dir or place them under <repo>/inputs or <repo>/../build-final/inputs); payload/inputs will be empty."
-    mkdir -p "$payload/inputs"
-fi
-inputs_payload_present=0
-if [[ -d "$payload/inputs/mgruntime" ]]; then
-    inputs_payload_present=1
-fi
+log "Link inputs: $inputs_dir"
+copy_tree "$inputs_dir" "$payload/inputs" 1
+inputs_payload_present=1
 
 # ---------------------------------------------------------------------------
 # Creates <payload_zip> from $payload. Called per RID after that RID's plain CLI has been placed
@@ -370,9 +357,7 @@ check_extracted() {
     [[ -f "$root/src/StardewMAPI.Nx.Patcher/Cli/bin/Release/net11.0/StardewMAPI.Nx.Patcher.Cli.dll" ]] || die "extracted payload for $rid has no Patcher CLI DLL"
     [[ -f "$root/native/monogame-compat/out/MonoGame.Framework.dll" ]] || die "extracted payload for $rid has no MonoGame compat DLL"
     [[ -f "$root/external/Switch-Smapi/upstream/SMAPI/src/SMAPI/bin/Release/StardewModdingAPI.dll" ]] || die "extracted payload for $rid has no no-JIT SMAPI build outputs"
-    if [[ "$inputs_payload_present" == "1" && ! -d "$root/inputs/mgruntime" ]]; then
-        die "extracted payload for $rid has no inputs/mgruntime"
-    fi
+    [[ -d "$root/inputs/mgruntime" && -d "$root/inputs/turbo/lib" && -d "$root/inputs/vulkan-headers" ]] || die "extracted payload for $rid is missing required link inputs (mgruntime, turbo/lib, vulkan-headers)"
 }
 
 run_release_binary() {

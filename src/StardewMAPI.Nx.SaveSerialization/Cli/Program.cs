@@ -226,9 +226,19 @@ if (process is null)
     return 1;
 }
 
-string stdout = process.StandardOutput.ReadToEnd();
-string stderr = process.StandardError.ReadToEnd();
-process.WaitForExit();
+// Drain stdout and stderr concurrently: reading one stream to EOF before the other deadlocks when dotnet build
+// fills the other pipe buffer.
+Task<string> stdoutTask = process.StandardOutput.ReadToEndAsync();
+Task<string> stderrTask = process.StandardError.ReadToEndAsync();
+if (!process.WaitForExit(600_000))
+{
+    try { process.Kill(entireProcessTree: true); } catch { /* already exited */ }
+    Console.Error.WriteLine("error: dotnet build timed out.");
+    return 1;
+}
+
+string stdout = stdoutTask.GetAwaiter().GetResult();
+string stderr = stderrTask.GetAwaiter().GetResult();
 Console.Write(stdout);
 Console.Error.Write(stderr);
 if (process.ExitCode != 0)

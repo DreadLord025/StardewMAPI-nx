@@ -940,6 +940,11 @@ internal static class ArgumentParser
             return Result<CommandOptions>.Fail("Options '--content-root' and '--no-content-root' are mutually exclusive.");
         }
 
+        if (raw.Flags.Contains("transpilers") && raw.Flags.Contains("no-transpilers"))
+        {
+            return Result<CommandOptions>.Fail("Options '--transpilers' and '--no-transpilers' are mutually exclusive.");
+        }
+
         if (includePlugin && pluginId is not null && string.IsNullOrWhiteSpace(pluginId))
         {
             return Result<CommandOptions>.Fail("Option '--plugin' requires a non-empty value.");

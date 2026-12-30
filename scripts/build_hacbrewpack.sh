@@ -142,22 +142,38 @@ if (( ! in_image )); then
     if (( OUT_SET )) && ! path_is_within "$OUT" "$WORKDIR"; then
         die "--out on a host must be inside --workdir ($WORKDIR) so it is visible in the container; omit --out or use $WORKDIR/toolchain/hacbrewpack"
     fi
+    if (( ! OUT_SET )) && ! path_is_within "$OUT" "$WORKDIR"; then
+        die "STARDEWMAPI_NX_TOOLCHAIN_DIR ($(toolchain_dir_for "$WORKDIR")) must be inside --workdir ($WORKDIR) on a Docker host so hacbrewpack is visible in the container"
+    fi
+    host_repo="$STARDEWMAPI_NX_REPO_ROOT"
+    host_work="$WORKDIR"
+    host_src="$SOURCE_DIR"
+    if command -v cygpath >/dev/null 2>&1; then
+        host_repo="$(cygpath -m "$host_repo")"
+        host_work="$(cygpath -m "$host_work")"
+        [[ -n "$host_src" ]] && host_src="$(cygpath -m "$host_src")"
+    fi
     docker_args=(
         run --rm --platform linux/amd64
-        -v "$STARDEWMAPI_NX_REPO_ROOT:/repo:ro"
-        -v "$WORKDIR:/workdir"
+        -v "$host_repo:/repo:ro"
+        -v "$host_work:/workdir"
         -e STARDEWMAPI_NX_WORKDIR=/workdir
         -e STARDEWMAPI_NX_IN_TOOLCHAIN_IMAGE=1
     )
     inner_args=(--workdir /workdir)
     if (( SOURCE_SET )); then
-        docker_args+=(-v "$SOURCE_DIR:/src/hbp-src:ro")
+        docker_args+=(-v "$host_src:/src/hbp-src:ro")
         inner_args+=(--source-dir /src/hbp-src)
     fi
     if (( OUT_SET )); then
         container_out="/workdir${OUT#"$WORKDIR"}"
         inner_args+=(--out "$container_out")
+    elif [[ -n "${STARDEWMAPI_NX_TOOLCHAIN_DIR:-}" ]]; then
+        container_out="$(toolchain_dir_for "$WORKDIR")/hacbrewpack"
+        container_out="/workdir${container_out#"$WORKDIR"}"
+        inner_args+=(--out "$container_out")
     fi
+    [[ -n "${STARDEWMAPI_NX_JOBS:-}" ]] && docker_args+=(-e "STARDEWMAPI_NX_JOBS=$STARDEWMAPI_NX_JOBS")
     (( FORCE )) && inner_args+=(--force)
     (( DRY_RUN )) && inner_args+=(--dry-run)
     cmd=(docker "${docker_args[@]}" "$TOOLCHAIN_IMAGE" /bin/bash /repo/scripts/build_hacbrewpack.sh "${inner_args[@]}")
@@ -169,7 +185,7 @@ if (( ! in_image )); then
         exit 0
     fi
     log "Re-executing hacbrewpack build in ${TOOLCHAIN_IMAGE}"
-    exec "${cmd[@]}"
+    MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' exec "${cmd[@]}"
 fi
 
 source_devkit_env

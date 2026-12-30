@@ -84,6 +84,8 @@ public sealed record ProvisionedToolEnvironment(
 /// Discovers the portable tools that <c>stardewmapi-nx provision</c> installed under
 /// <c>&lt;data root&gt;/tools</c> and exposes them to the GUI process so preflight checks see
 /// them right after provisioning (the CLI child process cannot change its parent's PATH).
+/// Explicitly set user variables (<c>DOTNET</c>, <c>STARDEWMAPI_NX_DOTNET</c>, ...) are never
+/// overwritten and missing PATH entries are appended so the user's PATH order is preserved.
 /// </summary>
 public static class ProvisionedTools
 {
@@ -178,12 +180,29 @@ public static class ProvisionedTools
     }
 
     /// <summary>Discover the provisioned tools for the current host and expose them in this process.</summary>
-    public static ProvisionedToolEnvironment ApplyToProcess(string toolsRoot)
+    public static ProvisionedToolEnvironment ApplyToProcess(string toolsRoot) =>
+        ApplyToProcess(
+            toolsRoot,
+            OperatingSystem.IsWindows(),
+            Environment.GetEnvironmentVariable,
+            Environment.SetEnvironmentVariable);
+
+    /// <summary>Testable core of <see cref="ApplyToProcess(string)"/>: never overwrites user-set variables.</summary>
+    public static ProvisionedToolEnvironment ApplyToProcess(
+        string toolsRoot,
+        bool isWindows,
+        Func<string, string?> getEnvironmentVariable,
+        Action<string, string?> setEnvironmentVariable)
     {
-        var discovered = Discover(toolsRoot, OperatingSystem.IsWindows());
+        ArgumentNullException.ThrowIfNull(getEnvironmentVariable);
+        ArgumentNullException.ThrowIfNull(setEnvironmentVariable);
+        var discovered = Discover(toolsRoot, isWindows);
         foreach (var (key, value) in discovered.Variables)
         {
-            Environment.SetEnvironmentVariable(key, value);
+            if (string.IsNullOrWhiteSpace(getEnvironmentVariable(key)))
+            {
+                setEnvironmentVariable(key, value);
+            }
         }
 
         if (discovered.PathDirectories.Count == 0)
@@ -191,24 +210,48 @@ public static class ProvisionedTools
             return discovered;
         }
 
-        var current = (Environment.GetEnvironmentVariable("PATH") ?? string.Empty)
+        var currentRaw = getEnvironmentVariable("PATH") ?? string.Empty;
+        var current = currentRaw
             .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries)
             .ToList();
-        for (var index = discovered.PathDirectories.Count - 1; index >= 0; index--)
+        var changed = false;
+        foreach (var directory in discovered.PathDirectories)
         {
-            var directory = discovered.PathDirectories[index];
             if (!current.Any(entry => PathComparer.Equals(entry.TrimEnd(Path.DirectorySeparatorChar), directory.TrimEnd(Path.DirectorySeparatorChar))))
             {
-                current.Insert(0, directory);
+                current.Add(directory);
+                changed = true;
             }
         }
 
-        Environment.SetEnvironmentVariable("PATH", string.Join(Path.PathSeparator, current));
+        if (changed)
+        {
+            setEnvironmentVariable("PATH", string.Join(Path.PathSeparator, current));
+        }
+
         return discovered;
     }
 
+    /// <summary>
+    /// Orders version directories by semantic version (newest first) so "11.0.101" beats
+    /// "9.0.100" and "3.12.16" beats "3.9.0"; non-version names fall back to ordinal sort.
+    /// </summary>
     private static IEnumerable<string> Descending(IReadOnlyList<string> directories) =>
-        directories.OrderByDescending(static dir => Path.GetFileName(dir), StringComparer.OrdinalIgnoreCase);
+        directories
+            .OrderByDescending(static dir => TryParseVersion(Path.GetFileName(dir)) is not null)
+            .ThenByDescending(static dir => TryParseVersion(Path.GetFileName(dir)))
+            .ThenByDescending(static dir => Path.GetFileName(dir), StringComparer.OrdinalIgnoreCase);
+
+    private static Version? TryParseVersion(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            return null;
+        }
+
+        var text = name.Trim().TrimStart('v', 'V');
+        return Version.TryParse(text, out var version) ? version : null;
+    }
 
     private static void AddUnique(List<string> list, string directory)
     {

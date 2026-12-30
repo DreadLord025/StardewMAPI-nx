@@ -290,4 +290,71 @@ public sealed class SettingsTests
         Assert.True(SettingsStore.TryLoad(path, out var legacy, out _));
         Assert.False(legacy.Lz4Xnb);
     }
+
+    [Fact]
+    public void TryLoad_CorruptJson_BacksUpOriginalBeforeDefaultsCanOverwriteIt()
+    {
+        using var temp = new TemporaryDirectory();
+        var path = temp.Combine("gui-settings.json");
+        const string original = "{ \"gameDir\": \"C:\\\\Games\\\\Stardew Valley\", broken";
+        File.WriteAllText(path, original);
+
+        Assert.False(SettingsStore.TryLoad(path, out _, out var error));
+        Assert.NotNull(error);
+        Assert.Contains("backed up", error, StringComparison.OrdinalIgnoreCase);
+
+        var backups = Directory.GetFiles(temp.Path, "gui-settings.json.corrupt-*");
+        var backup = Assert.Single(backups);
+        Assert.Equal(original, File.ReadAllText(backup));
+        Assert.False(File.Exists(path));
+
+        // Defaults can now be saved without destroying the user's original values.
+        SettingsStore.Save(path, GuiSettings.CreateDefault());
+        Assert.True(File.Exists(path));
+        Assert.Equal(original, File.ReadAllText(backup));
+    }
+
+    [Fact]
+    public void Save_ParallelInstances_UseUniqueTempFilesAndNeverCorruptTheFile()
+    {
+        using var temp = new TemporaryDirectory();
+        var path = temp.Combine("gui-settings.json");
+        var errors = new System.Collections.Concurrent.ConcurrentBag<Exception>();
+        Parallel.For(0, 32, index =>
+        {
+            try
+            {
+                var settings = index % 2 == 0 ? new GuiSettings { TitleName = "A" } : new GuiSettings { TitleName = "B" };
+                SettingsStore.Save(path, settings);
+            }
+            catch (Exception ex)
+            {
+                errors.Add(ex);
+            }
+        });
+
+        Assert.Empty(errors);
+        Assert.True(SettingsStore.TryLoad(path, out var loaded, out var error));
+        Assert.Null(error);
+        Assert.True(loaded.TitleName is "A" or "B");
+        Assert.Empty(Directory.GetFiles(temp.Path, "*.tmp"));
+        foreach (var leftover in Directory.GetFiles(temp.Path, "*.tmp-*"))
+        {
+            Assert.Fail("leftover temp file: " + leftover);
+        }
+    }
+
+    [Fact]
+    public void Clone_CopiesValuesIndependently()
+    {
+        var settings = GuiSettings.CreateDefault();
+        settings.GameDir = @"C:\game";
+        var clone = settings.Clone();
+        clone.GameDir = @"D:\other";
+        clone.Fresh = true;
+        Assert.Equal(@"C:\game", settings.GameDir);
+        Assert.False(settings.Fresh);
+        Assert.Equal(@"D:\other", clone.GameDir);
+        Assert.True(clone.Fresh);
+    }
 }

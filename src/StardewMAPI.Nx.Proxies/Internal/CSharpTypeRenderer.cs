@@ -94,12 +94,23 @@ internal static class CSharpTypeRenderer
         for (int i = 0; i < segments.Length; i++)
         {
             string segment = segments[i].Trim();
-            if (segment.Length == 0 || !(IsValidIdentifier(segment) || Keywords.Contains(segment)))
+            bool escaped = segment.Length > 0 && segment[0] == '@';
+            string bare = escaped ? segment[1..] : segment;
+            if (bare.Length == 0 || bare[0] == '@' || !(IsValidIdentifier(bare) || Keywords.Contains(bare)))
                 return null;
-            rendered[i] = Keywords.Contains(segment) ? "@" + segment : segment;
+            rendered[i] = escaped || Keywords.Contains(bare) ? "@" + bare : bare;
         }
 
         return string.Join(".", rendered);
+    }
+
+    /// <summary>Canonical identifier used for collision checks (a leading <c>@</c> escape is ignored).</summary>
+    public static string CanonicalIdentifier(string? identifier)
+    {
+        if (string.IsNullOrEmpty(identifier))
+            return string.Empty;
+        string trimmed = identifier.Trim();
+        return trimmed.StartsWith('@') ? trimmed[1..] : trimmed;
     }
 
     /// <summary>Whether <paramref name="value"/> is a valid C# identifier that is not a keyword.</summary>

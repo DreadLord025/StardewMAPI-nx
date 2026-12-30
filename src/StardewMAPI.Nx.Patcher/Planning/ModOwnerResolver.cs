@@ -57,11 +57,70 @@ public sealed class ModOwnerResolver
             throw new DirectoryNotFoundException($"Mods directory not found: {root}");
         }
 
-        var manifestPaths = Directory.EnumerateFiles(root, "manifest.json", SearchOption.AllDirectories)
+        var manifestPaths = EnumerateManifests(root)
             .OrderBy(path => path, StringComparer.OrdinalIgnoreCase)
             .ThenBy(path => path, StringComparer.Ordinal)
             .ToList();
         return FromManifestFiles(manifestPaths);
+    }
+
+    /// <summary>Best-effort recursive manifest scan: skips unreadable folders and reparse points, matches manifest.json case-insensitively.</summary>
+    private static IEnumerable<string> EnumerateManifests(string root)
+    {
+        var results = new List<string>();
+        var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        Walk(root);
+        results.Sort(StringComparer.OrdinalIgnoreCase);
+        return results;
+
+        void Walk(string directory)
+        {
+            string normalized;
+            try
+            {
+                normalized = NormalizeDirectory(directory);
+            }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException or IOException)
+            {
+                return;
+            }
+
+            if (!visited.Add(normalized))
+            {
+                return;
+            }
+
+            try
+            {
+                if (!Directory.Exists(normalized))
+                {
+                    return;
+                }
+
+                FileAttributes attributes = File.GetAttributes(normalized);
+                if ((attributes & FileAttributes.ReparsePoint) != 0)
+                {
+                    return;
+                }
+
+                foreach (string file in Directory.EnumerateFiles(normalized, "*", SearchOption.TopDirectoryOnly))
+                {
+                    if (string.Equals(Path.GetFileName(file), "manifest.json", StringComparison.OrdinalIgnoreCase))
+                    {
+                        results.Add(file);
+                    }
+                }
+
+                foreach (string subdirectory in Directory.EnumerateDirectories(normalized, "*", SearchOption.TopDirectoryOnly))
+                {
+                    Walk(subdirectory);
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+            {
+                // Best-effort: an unreadable folder is skipped; affected assemblies fall back to their simple names.
+            }
+        }
     }
 
     /// <summary>Builds the map from explicit <c>manifest.json</c> paths.</summary>
@@ -274,7 +333,48 @@ public sealed class ModOwnerResolver
             return null;
         }
 
-        return IsUnder(candidate, root) ? candidate : null;
+        if (!IsUnder(candidate, root))
+        {
+            return null;
+        }
+
+        if (File.Exists(candidate))
+        {
+            return candidate;
+        }
+
+        // Case-insensitive fallback for case-sensitive filesystems (manifest EntryDll casing may differ).
+        return ResolveCaseInsensitive(root, relative.Split('/', StringSplitOptions.RemoveEmptyEntries)) ?? candidate;
+    }
+
+    private static string? ResolveCaseInsensitive(string root, IReadOnlyList<string> segments)
+    {
+        string current = root;
+        foreach (string segment in segments)
+        {
+            try
+            {
+                if (!Directory.Exists(current))
+                {
+                    return null;
+                }
+
+                string? match = Directory.EnumerateFileSystemEntries(current, "*", SearchOption.TopDirectoryOnly)
+                    .FirstOrDefault(entry => string.Equals(Path.GetFileName(entry), segment, StringComparison.OrdinalIgnoreCase));
+                if (match is null)
+                {
+                    return null;
+                }
+
+                current = match;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+            {
+                return null;
+            }
+        }
+
+        return current;
     }
 
     private static IEnumerable<string> EnumerateModDlls(string modDirectory, HashSet<string> modDirectories)
@@ -287,25 +387,37 @@ public sealed class ModOwnerResolver
 
         void Walk(string directory)
         {
-            if (!visited.Add(directory) || !Directory.Exists(directory))
+            try
             {
-                return;
-            }
-
-            foreach (var file in Directory.EnumerateFiles(directory, "*.dll", SearchOption.TopDirectoryOnly))
-            {
-                results.Add(Path.GetFullPath(file));
-            }
-
-            foreach (var subdirectory in Directory.EnumerateDirectories(directory, "*", SearchOption.TopDirectoryOnly))
-            {
-                var full = NormalizeDirectory(subdirectory);
-                if (modDirectories.Contains(full))
+                if (!visited.Add(directory) || !Directory.Exists(directory))
                 {
-                    continue; // nested mod root: its DLLs belong to that mod
+                    return;
                 }
 
-                Walk(full);
+                if ((File.GetAttributes(directory) & FileAttributes.ReparsePoint) != 0)
+                {
+                    return;
+                }
+
+                foreach (var file in Directory.EnumerateFiles(directory, "*.dll", SearchOption.TopDirectoryOnly))
+                {
+                    results.Add(Path.GetFullPath(file));
+                }
+
+                foreach (var subdirectory in Directory.EnumerateDirectories(directory, "*", SearchOption.TopDirectoryOnly))
+                {
+                    var full = NormalizeDirectory(subdirectory);
+                    if (modDirectories.Contains(full))
+                    {
+                        continue; // nested mod root: its DLLs belong to that mod
+                    }
+
+                    Walk(full);
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+            {
+                // Best-effort: an unreadable folder is skipped; affected assemblies fall back to their simple names.
             }
         }
     }

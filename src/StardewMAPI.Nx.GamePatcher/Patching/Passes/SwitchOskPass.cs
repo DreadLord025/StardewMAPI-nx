@@ -138,7 +138,7 @@ internal sealed class SwitchOskPass : IOptInPatchPass
         // Build and add the helper type (new code generated here, like the fps-profile/save-timing helpers), then
         // hook Game1.showTextEntry: if OskBridge.Show(box) handled the field (system keyboard shown), return before
         // the in-game TextEntryMenu is created; otherwise fall through to the original body unchanged.
-        MethodDefinition show = EnsureHelperType(module, refs);
+        MethodDefinition show = EnsureHelperType(module, execution, refs);
         execution.CommitEdit(showTextEntry, "call OskBridge.Show(TextBox) at entry: return when the system keyboard handled the field, else fall through to the in-game TextEntryMenu", editor =>
         {
             IList<Instruction> live = editor.Instructions;
@@ -341,7 +341,7 @@ internal sealed class SwitchOskPass : IOptInPatchPass
                 : throw new InvalidOperationException($"Required method reference '{key}' was not found in this game assembly.");
     }
 
-    private static MethodDefinition EnsureHelperType(ModuleDefinition module, OskReferences refs)
+    private static MethodDefinition EnsureHelperType(ModuleDefinition module, GamePatchExecution execution, OskReferences refs)
     {
         TypeSystem ts = module.TypeSystem;
         var helperType = new TypeDefinition(
@@ -376,25 +376,32 @@ internal sealed class SwitchOskPass : IOptInPatchPass
         native.Parameters.Add(new ParameterDefinition("flags", ParameterAttributes.None, ts.UInt32));
         helperType.Methods.Add(native);
 
-        MethodDefinition utf8Alloc = AddStaticMethod(helperType, "Utf8Alloc", ts.IntPtr, MethodAttributes.Private, ("value", ts.String));
+        MethodDefinition utf8Alloc = AddStaticMethod(execution, helperType, "Utf8Alloc", ts.IntPtr, MethodAttributes.Private, ("value", ts.String));
         EmitUtf8Alloc(utf8Alloc, module, refs);
-        MethodDefinition utf8Read = AddStaticMethod(helperType, "Utf8Read", ts.String, MethodAttributes.Private, ("buffer", ts.IntPtr));
+        CommitHelperMethod(execution, helperType, utf8Alloc);
+        MethodDefinition utf8Read = AddStaticMethod(execution, helperType, "Utf8Read", ts.String, MethodAttributes.Private, ("buffer", ts.IntPtr));
         EmitUtf8Read(utf8Read, refs);
-        MethodDefinition getMaxLength = AddStaticMethod(helperType, "GetMaxLength", ts.Int32, MethodAttributes.Private, ("box", refs.TextBoxType));
+        CommitHelperMethod(execution, helperType, utf8Read);
+        MethodDefinition getMaxLength = AddStaticMethod(execution, helperType, "GetMaxLength", ts.Int32, MethodAttributes.Private, ("box", refs.TextBoxType));
         EmitGetMaxLength(getMaxLength, module, refs);
-        MethodDefinition getFlags = AddStaticMethod(helperType, "GetFlags", ts.Int32, MethodAttributes.Private, ("box", refs.TextBoxType));
+        CommitHelperMethod(execution, helperType, getMaxLength);
+        MethodDefinition getFlags = AddStaticMethod(execution, helperType, "GetFlags", ts.Int32, MethodAttributes.Private, ("box", refs.TextBoxType));
         EmitGetFlags(getFlags, refs);
-        MethodDefinition free = AddStaticMethod(helperType, "Free", ts.Void, MethodAttributes.Private, ("buffer", ts.IntPtr));
+        CommitHelperMethod(execution, helperType, getFlags);
+        MethodDefinition free = AddStaticMethod(execution, helperType, "Free", ts.Void, MethodAttributes.Private, ("buffer", ts.IntPtr));
         EmitFree(free, refs);
-        MethodDefinition applyResult = AddStaticMethod(helperType, ApplyResultMethodName, ts.Void, MethodAttributes.Public, ("box", refs.TextBoxType), ("result", ts.String));
+        CommitHelperMethod(execution, helperType, free);
+        MethodDefinition applyResult = AddStaticMethod(execution, helperType, ApplyResultMethodName, ts.Void, MethodAttributes.Public, ("box", refs.TextBoxType), ("result", ts.String));
         EmitApplyResult(applyResult, module, refs);
+        CommitHelperMethod(execution, helperType, applyResult);
 
-        var show = AddStaticMethod(helperType, ShowMethodName, ts.Boolean, MethodAttributes.Public, ("box", refs.TextBoxType));
+        var show = AddStaticMethod(execution, helperType, ShowMethodName, ts.Boolean, MethodAttributes.Public, ("box", refs.TextBoxType));
         EmitShow(show, module, refs, native, utf8Alloc, utf8Read, getMaxLength, getFlags, free, applyResult, unavailable, busy);
+        CommitHelperMethod(execution, helperType, show);
         return show;
     }
 
-    private static MethodDefinition AddStaticMethod(TypeDefinition type, string name, TypeReference returnType, MethodAttributes visibility, params (string Name, TypeReference Type)[] parameters)
+    private static MethodDefinition AddStaticMethod(GamePatchExecution execution, TypeDefinition type, string name, TypeReference returnType, MethodAttributes visibility, params (string Name, TypeReference Type)[] parameters)
     {
         var method = new MethodDefinition(name, visibility | MethodAttributes.Static | MethodAttributes.HideBySig, returnType);
         method.Body = new MethodBody(method) { InitLocals = true, MaxStackSize = 8 };
@@ -403,8 +410,15 @@ internal sealed class SwitchOskPass : IOptInPatchPass
             method.Parameters.Add(new ParameterDefinition(parameterName, ParameterAttributes.None, parameterType));
         }
 
+        // Attach before emission so emitters can use method.Module; CommitMethodAddition verifies the
+        // completed body (and records the addition for final output verification) once emission finishes.
         type.Methods.Add(method);
         return method;
+    }
+
+    private static void CommitHelperMethod(GamePatchExecution execution, TypeDefinition type, MethodDefinition method)
+    {
+        execution.CommitMethodAddition(type, method, $"add generated helper method {type.FullName}::{method.Name}");
     }
 
     // private static IntPtr Utf8Alloc(string value)

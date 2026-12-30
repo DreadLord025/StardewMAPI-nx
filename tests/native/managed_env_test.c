@@ -82,6 +82,24 @@ static void test_parse_line(void)
     CHECK(parse_copy("LIST=one;two=2,three", &key, &value) == 1);
     CHECK(strcmp(key, "LIST") == 0 && strcmp(value, "one;two=2,three") == 0);
 
+    /* Inline comments (after whitespace or at the start of the value) are stripped. */
+    CHECK(parse_copy("STARDEWMAPI_CONTENT_CACHE=0 # disable", &key, &value) == 1);
+    CHECK(strcmp(key, "STARDEWMAPI_CONTENT_CACHE") == 0 && strcmp(value, "0") == 0);
+    CHECK(parse_copy("STARDEWMAPI_NPC_LOD=3 ; 20 Hz", &key, &value) == 1);
+    CHECK(strcmp(value, "3") == 0);
+    CHECK(parse_copy("MGRUNTIME_PROFILE=0 # off  ", &key, &value) == 1);
+    CHECK(strcmp(value, "0") == 0);
+    CHECK(parse_copy("HASH=# just a comment", &key, &value) == 1);
+    CHECK(strcmp(value, "") == 0);
+
+    /* Quoted values keep '#'/';' and spaces; a trailing comment after the quote is ignored. */
+    CHECK(parse_copy("QUOTED=\"a # not comment; x\" # trailing", &key, &value) == 1);
+    CHECK(strcmp(key, "QUOTED") == 0 && strcmp(value, "a # not comment; x") == 0);
+    CHECK(parse_copy("SINGLE=' spaced ' # c", &key, &value) == 1);
+    CHECK(strcmp(value, " spaced ") == 0);
+    CHECK(parse_copy("UNCLOSED=\"abc", &key, &value) == -1);
+    CHECK(parse_copy("TRAILING=\"a\" junk", &key, &value) == -1);
+
     /* Leading UTF-8 BOM (first line of a Windows-edited file). */
     CHECK(parse_copy("\xEF\xBB\xBF" "FOO=bar", &key, &value) == 1);
     CHECK(strcmp(key, "FOO") == 0 && strcmp(value, "bar") == 0);
@@ -207,11 +225,79 @@ static void test_file(void)
     }
 }
 
+typedef struct
+{
+    int calls;
+    size_t last_len;
+    int next_seen;
+} len_capture;
+
+static int len_set(const char *key, const char *value, void *ctx)
+{
+    len_capture *c = (len_capture *)ctx;
+    c->calls++;
+    c->last_len = strlen(value);
+    if (strcmp(key, "NEXT") == 0 && strcmp(value, "1") == 0)
+        c->next_seen = 1;
+    return 0;
+}
+
+static void test_line_lengths(void)
+{
+    char path[256];
+    (void)snprintf(path, sizeof(path), "managed_env_len_%ld.tmp", (long)getpid());
+
+    /* Exactly 1024 bytes (without or with a trailing newline) is a valid line;
+       only lines with more bytes after 1024 characters are overlong. */
+    for (int with_newline = 0; with_newline <= 1; with_newline++)
+    {
+        FILE *f = fopen(path, "wb");
+        CHECK(f != NULL);
+        if (f == NULL)
+            continue;
+        (void)fputs("K=", f);
+        for (int i = 0; i < 1022; i++)
+            (void)fputc('x', f);
+        if (with_newline)
+            (void)fputc('\n', f);
+        (void)fclose(f);
+        len_capture c;
+        managed_env_result result;
+        memset(&c, 0, sizeof(c));
+        CHECK(managed_env_apply_file(path, len_set, &c, &result) == 0);
+        CHECK(result.applied == 1 && result.invalid == 0);
+        CHECK(c.calls == 1 && c.last_len == 1022);
+        (void)remove(path);
+    }
+
+    /* 1025-byte line: overlong, counted invalid, following line still applies. */
+    {
+        FILE *f = fopen(path, "wb");
+        CHECK(f != NULL);
+        if (f != NULL)
+        {
+            (void)fputs("K=", f);
+            for (int i = 0; i < 1023; i++)
+                (void)fputc('x', f);
+            (void)fputs("\nNEXT=1\n", f);
+            (void)fclose(f);
+            len_capture c;
+            managed_env_result result;
+            memset(&c, 0, sizeof(c));
+            CHECK(managed_env_apply_file(path, len_set, &c, &result) == 0);
+            CHECK(result.applied == 1 && result.invalid == 1);
+            CHECK(c.calls == 1 && c.next_seen == 1);
+            (void)remove(path);
+        }
+    }
+}
+
 int main(void)
 {
     test_parse_line();
     test_buffer();
     test_file();
+    test_line_lengths();
 
     if (failures != 0)
     {

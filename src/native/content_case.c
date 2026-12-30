@@ -76,6 +76,56 @@ static char *dup_lower(const char *s)
     return copy;
 }
 
+static int json_hex4(const char *json, size_t length, size_t start, unsigned *out)
+{
+    if (start + 4 > length)
+        return 0;
+    unsigned value = 0;
+    for (size_t k = 0; k < 4; k++)
+    {
+        char h = json[start + k];
+        unsigned digit;
+        if (h >= '0' && h <= '9')
+            digit = (unsigned)(h - '0');
+        else if (h >= 'a' && h <= 'f')
+            digit = (unsigned)(h - 'a' + 10);
+        else if (h >= 'A' && h <= 'F')
+            digit = (unsigned)(h - 'A' + 10);
+        else
+            return 0;
+        value = (value << 4) | digit;
+    }
+    *out = value;
+    return 1;
+}
+
+static size_t json_utf8_encode(unsigned cp, unsigned char out[4])
+{
+    if (cp <= 0x7Fu)
+    {
+        out[0] = (unsigned char)cp;
+        return 1;
+    }
+    if (cp <= 0x7FFu)
+    {
+        out[0] = (unsigned char)(0xC0u | (cp >> 6));
+        out[1] = (unsigned char)(0x80u | (cp & 0x3Fu));
+        return 2;
+    }
+    if (cp <= 0xFFFFu)
+    {
+        out[0] = (unsigned char)(0xE0u | (cp >> 12));
+        out[1] = (unsigned char)(0x80u | ((cp >> 6) & 0x3Fu));
+        out[2] = (unsigned char)(0x80u | (cp & 0x3Fu));
+        return 3;
+    }
+    out[0] = (unsigned char)(0xF0u | (cp >> 18));
+    out[1] = (unsigned char)(0x80u | ((cp >> 12) & 0x3Fu));
+    out[2] = (unsigned char)(0x80u | ((cp >> 6) & 0x3Fu));
+    out[3] = (unsigned char)(0x80u | (cp & 0x3Fu));
+    return 4;
+}
+
 /* Parse a JSON string starting at *cursor (which points at the opening quote) and return a malloc'd decoded copy. */
 static char *parse_json_string(const char *json, size_t length, size_t *cursor)
 {
@@ -100,36 +150,87 @@ static char *parse_json_string(const char *json, size_t length, size_t *cursor)
             return out;
         }
 
+        unsigned char encoded[4];
+        size_t encoded_len = 0;
+
         if (c == '\\')
         {
             if (i >= length)
                 break;
             char escape = json[i++];
+            unsigned char single = 0;
             switch (escape)
             {
-                case '"': c = '"'; break;
-                case '\\': c = '\\'; break;
-                case '/': c = '/'; break;
-                case 'b': c = '\b'; break;
-                case 'f': c = '\f'; break;
-                case 'n': c = '\n'; break;
-                case 'r': c = '\r'; break;
-                case 't': c = '\t'; break;
+                case '"': single = '"'; break;
+                case '\\': single = '\\'; break;
+                case '/': single = '/'; break;
+                case 'b': single = '\b'; break;
+                case 'f': single = '\f'; break;
+                case 'n': single = '\n'; break;
+                case 'r': single = '\r'; break;
+                case 't': single = '\t'; break;
                 case 'u':
-                    /* Content asset paths are ASCII; keep the literal escape text for anything else. */
-                    if (i + 4 <= length)
+                {
+                    unsigned cp = 0;
+                    if (!json_hex4(json, length, i, &cp))
                     {
-                        i += 4;
-                        c = '?';
+                        free(out);
+                        return NULL;
                     }
+                    i += 4;
+                    if (cp >= 0xD800u && cp <= 0xDBFFu)
+                    {
+                        unsigned low = 0;
+                        if (i + 6 > length || json[i] != '\\' || json[i + 1] != 'u'
+                            || !json_hex4(json, length, i + 2, &low)
+                            || low < 0xDC00u || low > 0xDFFFu)
+                        {
+                            free(out);
+                            return NULL;
+                        }
+                        i += 6;
+                        cp = 0x10000u + ((cp - 0xD800u) << 10) + (low - 0xDC00u);
+                    }
+                    else if (cp >= 0xDC00u && cp <= 0xDFFFu)
+                    {
+                        free(out);
+                        return NULL;
+                    }
+                    if (cp == 0)
+                    {
+                        /* Asset paths never contain NUL; keep the C string intact. */
+                        free(out);
+                        return NULL;
+                    }
+                    encoded_len = json_utf8_encode(cp, encoded);
                     break;
-                default: c = escape; break;
+                }
+                default:
+                    free(out);
+                    return NULL;
+            }
+            if (encoded_len == 0)
+            {
+                encoded[0] = single;
+                encoded_len = 1;
             }
         }
+        else
+        {
+            if ((unsigned char)c < 0x20)
+            {
+                free(out);
+                return NULL;
+            }
+            encoded[0] = (unsigned char)c;
+            encoded_len = 1;
+        }
 
-        if (used + 2 > capacity)
+        if (used + encoded_len + 1 > capacity)
         {
             size_t next = capacity * 2;
+            while (next < used + encoded_len + 1)
+                next *= 2;
             char *grown = (char *)realloc(out, next);
             if (grown == NULL)
             {
@@ -139,7 +240,8 @@ static char *parse_json_string(const char *json, size_t length, size_t *cursor)
             out = grown;
             capacity = next;
         }
-        out[used++] = c;
+        memcpy(out + used, encoded, encoded_len);
+        used += encoded_len;
     }
 
     free(out);
@@ -221,31 +323,48 @@ content_case_index_t *content_case_index_parse(const char *json, size_t length)
     char **canonical = NULL;
     size_t canonical_count = 0;
     size_t canonical_capacity = 0;
+    bool malformed = false;
+    bool closed = false;
 
     while (cursor < length)
     {
         skip_ws(json, length, &cursor);
         if (cursor >= length)
+        {
+            malformed = true;
             break;
+        }
         if (json[cursor] == '}')
+        {
+            closed = true;
+            cursor++;
             break;
+        }
         if (json[cursor] != '"')
+        {
+            malformed = true;
             break;
+        }
 
         char *key = parse_json_string(json, length, &cursor);
         if (key == NULL)
+        {
+            malformed = true;
             break;
+        }
         skip_ws(json, length, &cursor);
         if (cursor >= length || json[cursor] != ':')
         {
             free(key);
+            malformed = true;
             break;
         }
         cursor++;
         skip_ws(json, length, &cursor);
-        if (skip_json_value(json, length, &cursor) != 0)
+        if (cursor >= length || skip_json_value(json, length, &cursor) != 0)
         {
             free(key);
+            malformed = true;
             break;
         }
 
@@ -258,6 +377,7 @@ content_case_index_t *content_case_index_parse(const char *json, size_t length)
                 if (grown == NULL)
                 {
                     free(key);
+                    malformed = true;
                     break;
                 }
                 canonical = grown;
@@ -267,6 +387,16 @@ content_case_index_t *content_case_index_parse(const char *json, size_t length)
             continue;
         }
         free(key);
+    }
+
+    if (!closed)
+        malformed = true;
+    if (malformed)
+    {
+        for (size_t i = 0; i < canonical_count; i++)
+            free(canonical[i]);
+        free(canonical);
+        return NULL;
     }
 
     size_t capacity = 16;
@@ -298,8 +428,13 @@ content_case_index_t *content_case_index_parse(const char *json, size_t length)
     {
         if (index_insert(index, canonical[i]) != 0)
         {
-            // Out of memory: return the entries inserted so far rather than failing the whole fallback.
-            break;
+            /* Out of memory: the index is incomplete, fail the whole load instead of
+               silently installing a partial case fallback. */
+            for (size_t j = 0; j < canonical_count; j++)
+                free(canonical[j]);
+            free(canonical);
+            content_case_index_free(index);
+            return NULL;
         }
     }
 
@@ -405,33 +540,87 @@ static int lower_starts_with(const char *text, size_t length, size_t offset, con
     return 1;
 }
 
+/* Normalize a content request: '\' -> '/', collapse duplicate '/', drop "./" segments. */
+static bool normalize_content_path(const char *path, char *out, size_t cap, bool *changed)
+{
+    size_t o = 0;
+    const unsigned char *p = (const unsigned char *)path;
+    bool seg_start = true;
+    while (*p != '\0')
+    {
+        char c = (char)*p;
+        if (c == '\\')
+        {
+            c = '/';
+            *changed = true;
+        }
+        if (c == '/')
+        {
+            if (o == 0)
+            {
+                if (o + 1 >= cap)
+                    return false;
+                out[o++] = '/';
+                p++;
+                seg_start = true;
+                continue;
+            }
+            if (out[o - 1] == '/')
+            {
+                *changed = true;
+                p++;
+                continue;
+            }
+            if (o + 1 >= cap)
+                return false;
+            out[o++] = '/';
+            p++;
+            seg_start = true;
+            continue;
+        }
+        if (c == '.' && seg_start && (p[1] == '/' || p[1] == '\\'))
+        {
+            /* Windows-style leading "./" (or a "./" inside the path): drop the segment. */
+            p += 2;
+            *changed = true;
+            while (*p == '/' || *p == '\\')
+            {
+                p++;
+                *changed = true;
+            }
+            continue;
+        }
+        if (o + 1 >= cap)
+            return false;
+        out[o++] = c;
+        p++;
+        seg_start = false;
+    }
+    out[o] = '\0';
+    return true;
+}
+
 int content_case_resolve_path(const content_case_index_t *index, const char *path, char *out, size_t capacity)
 {
     if (path == NULL || out == NULL || capacity == 0)
         return 0;
 
-    size_t length = strlen(path);
-    if (length == 0 || length >= CONTENT_CASE_PATH_MAX)
+    size_t raw_length = strlen(path);
+    if (raw_length == 0 || raw_length >= CONTENT_CASE_PATH_MAX)
         return 0;
 
     char normalized[CONTENT_CASE_PATH_MAX];
     bool changed = false;
-    for (size_t i = 0; i <= length; i++)
-    {
-        char c = path[i];
-        if (c == '\\')
-        {
-            c = '/';
-            changed = true;
-        }
-        normalized[i] = c;
-    }
+    if (!normalize_content_path(path, normalized, sizeof(normalized), &changed))
+        return 0;
+    size_t length = strlen(normalized);
 
     const char *relative = normalized;
     size_t prefix_length = 0;
+    size_t content_start = (size_t)-1;
+    bool leading_content = false;
 
     /* Locate the Content root segment ("/Content/", "Content/", or a leading path suffix). */
-    size_t content_start = (size_t)-1;
     for (size_t i = 0; i + 9 <= length; i++)
     {
         if (normalized[i] == '/' && lower_starts_with(normalized, length, i + 1, "content/"))
@@ -444,11 +633,16 @@ int content_case_resolve_path(const content_case_index_t *index, const char *pat
     {
         prefix_length = content_start + 1 + 8; /* include "/Content/" */
         relative = normalized + prefix_length;
+        if (memcmp(normalized + content_start + 1, "Content", 7) != 0)
+            changed = true;
     }
     else if (lower_starts_with(normalized, length, 0, "content/"))
     {
         prefix_length = 8;
         relative = normalized + prefix_length;
+        leading_content = true;
+        if (memcmp(normalized, "Content", 7) != 0)
+            changed = true;
     }
     else if (length > 0 && normalized[0] == '/')
     {
@@ -467,7 +661,21 @@ int content_case_resolve_path(const content_case_index_t *index, const char *pat
     size_t total = prefix_length + tail_length;
     if (total + 1 > capacity)
         return 0;
-    memcpy(out, normalized, prefix_length);
+    if (content_start != (size_t)-1)
+    {
+        /* Keep the device/leading prefix but canonicalise the Content root spelling. */
+        size_t before = content_start + 1;
+        memcpy(out, normalized, before);
+        memcpy(out + before, "Content/", 8);
+    }
+    else if (leading_content)
+    {
+        memcpy(out, "Content/", 8);
+    }
+    else
+    {
+        memcpy(out, normalized, prefix_length);
+    }
     memcpy(out + prefix_length, tail, tail_length);
     out[total] = '\0';
     return 1;
@@ -529,6 +737,19 @@ static int w_lstat(struct _reent *r, const char *file, struct stat *st)
     return result;
 }
 
+static DIR_ITER *w_diropen(struct _reent *r, DIR_ITER *dirState, const char *path)
+{
+    DIR_ITER *result = g_romfs_orig->diropen_r(r, dirState, path);
+    if (result != NULL || g_content_index == NULL)
+        return result;
+
+    char resolved[CONTENT_CASE_PATH_MAX];
+    const char *resolved_path = NULL;
+    if (romfs_retry_path(path, resolved, sizeof(resolved), &resolved_path))
+        return g_romfs_orig->diropen_r(r, dirState, resolved_path);
+    return result;
+}
+
 void content_case_install(void)
 {
     if (g_romfs_installed)
@@ -577,6 +798,7 @@ void content_case_install(void)
     g_romfs_wrapped.open_r = w_open;
     g_romfs_wrapped.stat_r = w_stat;
     g_romfs_wrapped.lstat_r = w_lstat;
+    g_romfs_wrapped.diropen_r = w_diropen;
     devoptab_list[dev] = &g_romfs_wrapped;
     g_romfs_installed = true;
     io_debugf("stardewmapi-nx: romfs content case fallback installed (romfs devoptab %d: %lu entries from %s)",

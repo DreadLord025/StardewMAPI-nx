@@ -53,8 +53,25 @@ internal static class EntryTypeResolver
     /// whose entry type is already public, or which fail resolution for another reason, are left untouched and
     /// resolved as usual.
     /// </summary>
-    public static EntryTypeResolution PublicizeIfNeeded(string dllPath, string? explicitEntryType, string? smapiAssemblyPath, string modId, IReadOnlyList<string>? extraSearchDirs = null, IReadOnlyList<(string TypeName, string MethodName)>? publicPatchMethods = null)
+    /// <summary>Read the simple assembly name from <paramref name="dllPath"/> without resolving the entry type, or <c>null</c> when unreadable.</summary>
+    public static string? TryGetAssemblySimpleName(string dllPath)
     {
+        try
+        {
+            using AssemblyDefinition assembly = AssemblyDefinition.ReadAssembly(
+                dllPath,
+                new ReaderParameters { ReadingMode = ReadingMode.Deferred, ReadSymbols = false, InMemory = true });
+            return assembly.Name.Name;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or BadImageFormatException or ArgumentException or NotSupportedException)
+        {
+            return null;
+        }
+    }
+
+    public static EntryTypeResolution PublicizeIfNeeded(string dllPath, string? explicitEntryType, string? smapiAssemblyPath, string modId, out byte[]? originalBytes, IReadOnlyList<string>? extraSearchDirs = null, IReadOnlyList<(string TypeName, string MethodName)>? publicPatchMethods = null)
+    {
+        originalBytes = null;
         string fullPath = Path.GetFullPath(dllPath);
         AssemblyDefinition assembly;
         try
@@ -149,8 +166,10 @@ internal static class EntryTypeResolver
             }
         }
 
+        byte[] backup;
         try
         {
+            backup = File.ReadAllBytes(fullPath);
             File.Move(tempPath, fullPath, overwrite: true);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -162,6 +181,7 @@ internal static class EntryTypeResolver
                 Error("ENTRY_TYPE_PUBLICIZE_FAILED", $"Could not replace '{fullPath}' with the publicized copy: {ex.Message}", modId));
         }
 
+        originalBytes = backup;
         return Resolve(fullPath, explicitEntryType, smapiAssemblyPath, modId, extraSearchDirs);
     }
 
@@ -371,7 +391,9 @@ internal static class EntryTypeResolver
     {
         if (type.IsNested)
         {
-            return (type.IsNestedPublic || type.IsNestedFamilyOrAssembly)
+            // 'protected internal' (NestedFamilyOrAssembly) is only accessible to derived types in other
+            // assemblies, not to the generated catalog class, so only nested public counts.
+            return type.IsNestedPublic
                 && type.DeclaringType is not null
                 && IsEffectivelyPublic(type.DeclaringType);
         }

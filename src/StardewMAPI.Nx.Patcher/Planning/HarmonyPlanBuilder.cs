@@ -105,6 +105,12 @@ public static class HarmonyPlanBuilder
 
     private static (HarmonyPlanPatchStatus Status, string? Reason) ClassifyScanOnly(HarmonyPatchInfo info)
     {
+        if (string.Equals(info.TargetTypeName, "StardewValley.SaveSerialization.SaveSerializer", StringComparison.Ordinal)
+            && string.Equals(info.TargetMethodName, "GetSerializer", StringComparison.Ordinal))
+        {
+            return (HarmonyPlanPatchStatus.Skipped, "target SaveSerializer.GetSerializer runs during Game1 static initialization before mods are loaded; offline pre-application would execute the patch with uninitialized mod state (e.g. SpaceCore.SaveGamePatcher.SerializerManager is null)");
+        }
+
         if (info.PatchKind == PatchKind.Transpiler)
         {
             return (HarmonyPlanPatchStatus.Unsupported, "transpiler patches are not supported by the offline patcher");
@@ -115,9 +121,24 @@ public static class HarmonyPlanBuilder
             return (HarmonyPlanPatchStatus.Unsupported, "instance patch methods are not supported (patch method must be static)");
         }
 
+        if (info.PatchMethodIsGeneric || info.SourceTypeIsGeneric)
+        {
+            return (HarmonyPlanPatchStatus.Unsupported, "generic patch methods/types are not supported by the offline patcher prototype");
+        }
+
         if (!HarmonyPatchRules.IsSupportedReturnType(info, out string returnReason))
         {
             return (HarmonyPlanPatchStatus.Unsupported, returnReason);
+        }
+
+        if (!HarmonyPatchRules.SupportedMethodTypes.Contains(info.TargetMethodType))
+        {
+            return (HarmonyPlanPatchStatus.Unsupported, $"Harmony MethodType '{info.TargetMethodType}' is not supported by the offline patcher prototype");
+        }
+
+        if (!HarmonyPatchRules.TryValidateScanOnlyParameters(info, out string parameterReason))
+        {
+            return (HarmonyPlanPatchStatus.Unsupported, parameterReason);
         }
 
         return (HarmonyPlanPatchStatus.Skipped, "not applied: plan built from scan results only; build the plan from a patch application report to record applied patches");

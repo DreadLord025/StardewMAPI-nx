@@ -197,6 +197,89 @@ public sealed class ContentCacheTuningTests
         ContentCacheTuning.Tick(null, null, null, 0); // no-op, already initialized
     }
 
+    [Fact]
+    public void EvictUnreferencedAssets_RestoredDisposable_RemainsRegisteredForUnload()
+    {
+        var cm = new TestContentManager();
+        var held = new FakeDisposable();
+        cm.Put("kept/disposable", held);
+        typeof(ContentManager)
+            .GetMethod("RecordDisposable", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .Invoke(cm, [held]);
+
+        int evicted = cm.EvictUnreferencedAssets(["kept/disposable"], typeof(object));
+
+        Assert.Equal(0, evicted);
+        Assert.Same(held, cm.Get("kept/disposable"));
+        Assert.Equal(0, held.DisposeCalls);
+
+        cm.Unload();
+        Assert.Equal(1, held.DisposeCalls);
+        Assert.Null(cm.Get("kept/disposable"));
+    }
+
+    [Fact]
+    public void ContentEviction_ConcurrentEnqueueAndPump_DisposesEveryResource()
+    {
+        ContentEviction.Pump();
+        const int count = 4000;
+        var resources = new FakeDisposable[count];
+        for (int i = 0; i < count; i++)
+            resources[i] = new FakeDisposable();
+
+        var producer = new Thread(() =>
+        {
+            for (int i = 0; i < count; i++)
+                ContentEviction.EnqueueFinalized(resources[i]);
+        });
+        producer.Start();
+        while (producer.IsAlive)
+            ContentEviction.Pump();
+        producer.Join();
+        ContentEviction.Pump();
+
+        Assert.False(ContentEviction.HasPendingDisposals);
+        Assert.All(resources, r => Assert.Equal(1, r.DisposeCalls));
+    }
+
+    [Fact]
+    public void SelectIdleAssets_CapsExtraCandidates_ProtectsLocalizedKeys_AndExpandsReleasedNames()
+    {
+        var cm = new TestContentManager();
+        cm.Put("Maps/spring_town", "base");
+        cm.Put("Maps/spring_town.ru-RU", "ru");
+        cm.Put("Maps/spring_town.de-DE", "de");
+        var protectedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "Maps/spring_town" };
+
+        cm.SelectIdleAssets(typeof(string), protectedNames, null, 16, out _); // observe sweep
+        List<string> protectedKeys = cm.SelectIdleAssets(typeof(string), protectedNames, null, 16, out _);
+        Assert.DoesNotContain("Maps/spring_town", protectedKeys);
+        Assert.DoesNotContain("Maps/spring_town.ru-RU", protectedKeys);
+        Assert.DoesNotContain("Maps/spring_town.de-DE", protectedKeys);
+
+        // Released base name matches localized cache keys; extras obey maxCandidates.
+        var localized = new TestContentManager();
+        localized.Put("Maps/spring_town.ru-RU", "ru");
+        localized.Put("Maps/spring_town.de-DE", "de");
+        localized.Put("Maps/other", "other");
+        List<string> expanded = localized.SelectIdleAssets(typeof(string), null, ["Maps/spring_town"], 1, out _);
+        Assert.Single(expanded);
+        Assert.StartsWith("Maps/spring_town.", expanded[0], StringComparison.OrdinalIgnoreCase);
+
+        // 10 extra candidates with maxCandidates = 2 -> at most 2 candidates in one sweep.
+        var cap = new TestContentManager();
+        var extras = new List<string>();
+        for (int i = 0; i < 10; i++)
+        {
+            string key = "extra/" + i;
+            cap.Put(key, "v" + i);
+            extras.Add(key);
+        }
+        List<string> capped = cap.SelectIdleAssets(typeof(string), null, extras, 2, out _);
+        Assert.True(capped.Count <= 2, $"expected <= 2 candidates, got {capped.Count}");
+        Assert.Equal(2, capped.Count);
+    }
+
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void PopulateCandidates(TestContentManager cm)
     {

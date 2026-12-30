@@ -44,6 +44,8 @@
     <ProjectReference Include="Fixtures\FixtureM5Mod\FixtureM5Mod.csproj" />
     <ProjectReference Include="Fixtures\FixtureMonitorTarget\FixtureMonitorTarget.csproj" />
     <ProjectReference Include="Fixtures\FixtureMonitorMod\FixtureMonitorMod.csproj" />
+    <ProjectReference Include="Fixtures\FixtureAuditTarget\FixtureAuditTarget.csproj" />
+    <ProjectReference Include="Fixtures\FixtureAuditMod\FixtureAuditMod.csproj" />
   </ItemGroup>
 
   <ItemGroup>

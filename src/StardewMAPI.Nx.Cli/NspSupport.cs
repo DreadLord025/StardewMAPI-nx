@@ -333,6 +333,11 @@ internal static class NspSupport
         var keysPath = ResolveKeysPath(options.KeysPath, out var keysSource);
         var noContent = options.NoContent;
         var contentExplicit = !string.IsNullOrWhiteSpace(options.ContentDir);
+        if (noContent && contentExplicit)
+        {
+            addWarning?.Invoke("[NSP_CONTENT_DIR_CONFLICT] --content-dir is ignored because --no-content is set.");
+        }
+
         var contentDir = contentExplicit ? FullPath(options.ContentDir!) : defaultContentDir;
         var iconExplicit = !string.IsNullOrWhiteSpace(options.IconPath);
         string? iconPath = iconExplicit
@@ -462,9 +467,20 @@ internal static class NspSupport
                 return;
             }
 
-            // Paths under the repository or the workdir are already covered by the /repo:ro and /workdir mounts.
+            // Paths under the repository or the workdir are already covered by the /repo:ro and /workdir mounts,
+            // except read-write outputs inside the repo (read-only /repo cannot receive them).
             if (IsInsideRepo(hostPath, repositoryRoot) || IsInsideRepo(hostPath, workdir))
             {
+                if (readOnly || IsInsideRepo(hostPath, workdir))
+                {
+                    return;
+                }
+
+                if (usedMountContainers.Add(containerPath))
+                {
+                    mounts.Add(new DockerMount(hostPath, containerPath, ReadOnly: false));
+                }
+
                 return;
             }
 
@@ -583,7 +599,7 @@ internal static class NspSupport
         var safeVersion = SafeVersion(version);
         var candidates = new (string Name, string Path)[]
         {
-            ("nsp", nspPath ?? Path.Combine(outputDir, $"StardewMAPI-nx-{safeVersion}.nsp")),
+            ("nsp", nspPath ?? FindNspFile(outputDir, version) ?? Path.Combine(outputDir, $"StardewMAPI-nx-{safeVersion}.nsp")),
             ("nsp-manifest", Path.Combine(outputDir, "nsp-manifest.json")),
         };
         var artifacts = new List<BuildArtifactDto>(candidates.Length);

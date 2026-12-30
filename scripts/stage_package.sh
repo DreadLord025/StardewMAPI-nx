@@ -95,7 +95,8 @@ VERSION=""
 LZ4_XNB=0
 LZ4_XNB_CATEGORIES=""
 XNB_CLI=""
-DOTNET_BIN="${DOTNET:-dotnet}"
+DOTNET_BIN="${STARDEWMAPI_NX_DOTNET:-${DOTNET:-dotnet}}"
+NO_BAKE=0
 USER_CONTENT_DIRS=()
 USER_MODS_DIRS=()
 USER_MODS_DATA_DIRS=()
@@ -108,16 +109,23 @@ copy_mod_data_dir() {
     local src="${1:?copy_mod_data_dir: source required}"
     local dest="${2:?copy_mod_data_dir: destination required}"
     local target="$dest"
-    if [[ -f "$src/manifest.json" ]]; then
+    if [[ -n "$(manifest_file_in "$src")" ]]; then
         target="$dest/$(basename "$src")"
     fi
-    local rel
+    local rel list
     mkdir -p "$target"
+    list="$(mktemp "${TMPDIR:-/tmp}/stardewmapi-modlist.XXXXXX")" || die "copy_mod_data_dir: cannot create temp file list"
+    # Materialize the file list first so a failed cd/find cannot silently produce an empty Mods/.
+    if ! (cd "$src" && find . -type f ! -iname '*.dll' ! -iname '*.pdb' -print0) > "$list"; then
+        rm -f "$list"
+        die "copy_mod_data_dir: failed to enumerate mod files under $src"
+    fi
     while IFS= read -r -d '' rel; do
         rel="${rel#./}"
         mkdir -p "$target/$(dirname "$rel")"
-        cp -p "$src/$rel" "$target/$rel"
-    done < <(cd "$src" && find . -type f ! -iname '*.dll' ! -iname '*.pdb' -print0)
+        cp -p "$src/$rel" "$target/$rel" || { rm -f "$list"; die "copy_mod_data_dir: failed to copy $src/$rel"; }
+    done < "$list"
+    rm -f "$list"
 }
 
 # copy_mod_full_dir <src> <dest>: copy all files (including DLLs); nests a single
@@ -126,11 +134,11 @@ copy_mod_full_dir() {
     local src="${1:?copy_mod_full_dir: source required}"
     local dest="${2:?copy_mod_full_dir: destination required}"
     local target="$dest"
-    if [[ -f "$src/manifest.json" ]]; then
+    if [[ -n "$(manifest_file_in "$src")" ]]; then
         target="$dest/$(basename "$src")"
     fi
     mkdir -p "$target"
-    cp -a "$src/." "$target/"
+    cp -a "$src/." "$target/" || die "copy_mod_full_dir: failed to copy $src"
 }
 
 while [[ $# -gt 0 ]]; do
@@ -209,6 +217,8 @@ while [[ $# -gt 0 ]]; do
             DOTNET_BIN="${1#*=}"; shift ;;
         --clean)
             shift ;;
+        --no-bake)
+            NO_BAKE=1; shift ;;
         -h|--help)
             usage; exit 0 ;;
         *)
@@ -275,7 +285,7 @@ for _dir in "${USER_MODS_DATA_DIRS[@]}"; do
 done
 
 BAKED=0
-if [[ -f "$BAKE_DIR/bake.json" ]]; then
+if (( ! NO_BAKE )) && [[ -f "$BAKE_DIR/bake.json" ]]; then
     BAKED=1
 fi
 
@@ -288,20 +298,27 @@ fi
 if [[ -z "$VERSION" ]]; then
     VERSION="1.00"
 fi
-SAFE_VERSION="$(printf '%s' "$VERSION" | sed 's/[^A-Za-z0-9._-]/_/g')"
+SAFE_VERSION="$(safe_version "$VERSION")"
 
-SD_ROOT="$OUT_DIR/sdcard"
+SD_FINAL="$OUT_DIR/sdcard"
+SD_ROOT="$OUT_DIR/.sdcard-staging-$$"
+SD_OLD="$OUT_DIR/.sdcard-old-$$"
 log "Work directory: $WORKDIR"
 log "Prepare stage: $PREPARE_DIR"
 log "Link stage: $LINK_DIR"
 log "Bake stage: $BAKE_DIR$( (( BAKED )) && printf ' (baked-mod mode)' || printf ' (no bake manifest)')"
 log "NRO source: $NRO_SRC"
 log "Output directory: $OUT_DIR"
-log "SD staging root: $SD_ROOT"
+log "SD staging root: $SD_FINAL"
 
-# Rebuild the SD staging tree cleanly so removed files do not linger.
-rm -rf "$SD_ROOT"
-mkdir -p "$SD_ROOT/switch" "$SD_ROOT/switch/StardewMAPI-nx/Content"
+# Build the SD staging tree in a temporary sibling, then swap it into place only after the
+# whole package (including metadata) succeeded; a failed build keeps the previous good output.
+cleanup_package() {
+    rm -rf "$SD_ROOT" "$SD_OLD"
+}
+trap cleanup_package EXIT
+rm -rf "$SD_ROOT" "$SD_OLD"
+mkdir -p "$OUT_DIR" "$SD_ROOT/switch" "$SD_ROOT/switch/StardewMAPI-nx/Content"
 
 # 1. Files explicitly destined for the SD card (configs, icons, mods-builtin.json, etc.).
 if [[ -d "$PREPARE_DIR/overlay/sdcard" ]]; then
@@ -336,16 +353,18 @@ for _dir in "${resolved_user_content[@]}"; do
     log "Overlaying user content from $_dir into switch/StardewMAPI-nx/Content..."
     cp -a "$_dir/." "$SD_ROOT/switch/StardewMAPI-nx/Content/"
 done
-# Keep ContentHashes.json MD5s in sync with overlaid files.
-if command -v python3 >/dev/null 2>&1; then
-    _h_overlays=()
-    for _dir in "$PREPARE_DIR/overlay/content" "$PATCH_DIR/content-overlay" "$EFFECT_OVERLAY_DIR" "${resolved_user_content[@]}"; do
-        [[ -n "$_dir" && -d "$_dir" ]] && _h_overlays+=("$_dir")
-    done
-    if (( ${#_h_overlays[@]} > 0 )); then
-        python3 "$STARDEWMAPI_NX_REPO_ROOT/scripts/refresh_content_hashes.py" \
-            "$SD_ROOT/switch/StardewMAPI-nx/Content" "${_h_overlays[@]}"
+# Keep ContentHashes.json MD5s in sync with overlaid files (later overlays win).
+_h_overlays=()
+for _dir in "$PREPARE_DIR/overlay/content" "$PATCH_DIR/content-overlay" "$EFFECT_OVERLAY_DIR" "${resolved_user_content[@]}"; do
+    [[ -n "$_dir" && -d "$_dir" ]] && _h_overlays+=("$_dir")
+done
+if (( ${#_h_overlays[@]} > 0 )); then
+    if ! command -v python3 >/dev/null 2>&1; then
+        die "python3 is required to refresh ContentHashes.json for Content overlays; install Python 3 on PATH and re-run"
     fi
+    python3 "$STARDEWMAPI_NX_REPO_ROOT/scripts/refresh_content_hashes.py" \
+        "$SD_ROOT/switch/StardewMAPI-nx/Content" "${_h_overlays[@]}" \
+        || die "refresh_content_hashes.py failed; ContentHashes.json would be stale"
 fi
 
 # 3b. Optional offline XNB LZX->LZ4 transcode of the staged Content (see --lz4-xnb in usage()).
@@ -365,6 +384,13 @@ if (( LZ4_XNB )); then
     if ! DOTNET_NOLOGO=1 DOTNET_CLI_TELEMETRY_OPTOUT=1 "$DOTNET_BIN" "${lz4_xnb_args[@]}"; then
         die "--lz4-xnb: XNB transcode failed"
     fi
+    # Transcoding rewrote XNB bytes in place: re-hash every manifest entry against the final Content.
+    if ! command -v python3 >/dev/null 2>&1; then
+        die "--lz4-xnb requires python3 to resync ContentHashes.json after transcoding"
+    fi
+    python3 "$STARDEWMAPI_NX_REPO_ROOT/scripts/refresh_content_hashes.py" \
+        "$SD_ROOT/switch/StardewMAPI-nx/Content" --sync-all \
+        || die "--lz4-xnb: ContentHashes.json resync failed"
 fi
 
 # 4. Mods and SMAPI internal files.
@@ -530,14 +556,23 @@ log "Writing $SD_ROOT/switch/StardewMAPI-nx/version.json"
     printf '}\n'
 } > "$SD_ROOT/switch/StardewMAPI-nx/version.json"
 
+# Swap the fully assembled staging tree into the final sdcard/ only now.
+rm -rf "$SD_OLD"
+if [[ -d "$SD_FINAL" ]]; then
+    mv "$SD_FINAL" "$SD_OLD"
+fi
+mv "$SD_ROOT" "$SD_FINAL"
+rm -rf "$SD_OLD"
+
 log "Writing $OUT_DIR/package-manifest.json"
+MANIFEST_TMP="$OUT_DIR/package-manifest.json.tmp-$$"
 {
     printf '{\n'
     printf '  "schema": "stardewmapi-nx.package/1",\n'
     printf '  "status": "complete",\n'
     printf '  "generatedAt": "%s",\n' "$(utc_now)"
     printf '  "version": "%s",\n' "$(json_escape "$VERSION")"
-    printf '  "sdcardRoot": "%s",\n' "$(json_escape "$SD_ROOT")"
+    printf '  "sdcardRoot": "%s",\n' "$(json_escape "$SD_FINAL")"
     printf '  "metadata": "switch/StardewMAPI-nx/version.json",\n'
     printf '  "modStaging": "%s",\n' "$( (( BAKED )) && printf 'baked-data-only' || printf 'vanilla-raw' )"
     printf '  "nro": {"path": "switch/StardewMAPI-nx.nro", "bytes": %s, "sha256": "%s"},\n' "$nro_bytes" "$nro_sha"
@@ -562,10 +597,12 @@ log "Writing $OUT_DIR/package-manifest.json"
     fi
     printf '\n  ]\n'
     printf '}\n'
-} > "$OUT_DIR/package-manifest.json"
+} > "$MANIFEST_TMP"
+python3 -c 'import json,sys; json.load(open(sys.argv[1], encoding="utf-8"))' "$MANIFEST_TMP" >/dev/null 2>&1 || true
+mv -f "$MANIFEST_TMP" "$OUT_DIR/package-manifest.json"
 
-log "packaged SD layout: $SD_ROOT"
-log "  NRO: $SD_ROOT/switch/StardewMAPI-nx.nro ($nro_bytes bytes, sha256 $nro_sha)"
+log "packaged SD layout: $SD_FINAL"
+log "  NRO: $SD_FINAL/switch/StardewMAPI-nx.nro ($nro_bytes bytes, sha256 $nro_sha)"
 log "  Content: $content_files files, $content_bytes bytes"
 log "  mods-builtin.json: $builtin_bytes bytes ($builtin_source)"
 if (( smapi_internal_present )); then

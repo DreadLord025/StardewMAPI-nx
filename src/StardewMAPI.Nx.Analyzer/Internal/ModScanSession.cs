@@ -53,6 +53,9 @@ internal sealed class ModScanSession
     private bool _usesContentPatcher;
     private bool _usesSpaceCore;
     private bool _usesPyTk;
+    private bool _mentionsContentPatcher;
+    private bool _mentionsSpaceCore;
+    private bool _mentionsPyTk;
     private bool _usesAsync;
     private bool _usesThreads;
     private bool _usesFileIo;
@@ -764,17 +767,17 @@ internal sealed class ModScanSession
 
         if (ApiNameScanner.ContainsContentPatcherMarker(method.Name))
         {
-            _usesContentPatcher = true;
+            _mentionsContentPatcher = true;
         }
 
         if (ApiNameScanner.ContainsSpaceCoreMarker(method.Name))
         {
-            _usesSpaceCore = true;
+            _mentionsSpaceCore = true;
         }
 
         if (ApiNameScanner.ContainsPyTkMarker(method.Name))
         {
-            _usesPyTk = true;
+            _mentionsPyTk = true;
         }
 
         if (ApiNameScanner.IsProcessStartCall(method))
@@ -942,19 +945,22 @@ internal sealed class ModScanSession
 
     private void AnalyzeMarkerText(string value)
     {
+        // A bare string literal mentioning Content Patcher/SpaceCore/PyTK (log message, translation note,
+        // README-like text) is not a dependency: keep it as an informational hint and reserve the warning
+        // USES_* issues for assembly/type/member references and manifest dependencies.
         if (ApiNameScanner.ContainsContentPatcherMarker(value))
         {
-            _usesContentPatcher = true;
+            _mentionsContentPatcher = true;
         }
 
         if (ApiNameScanner.ContainsSpaceCoreMarker(value))
         {
-            _usesSpaceCore = true;
+            _mentionsSpaceCore = true;
         }
 
         if (ApiNameScanner.ContainsPyTkMarker(value))
         {
-            _usesPyTk = true;
+            _mentionsPyTk = true;
         }
     }
 
@@ -1120,7 +1126,42 @@ internal sealed class ModScanSession
 
         if (!_options.IncludeInformationalIssues)
         {
+            if (_mentionsContentPatcher && !_usesContentPatcher)
+            {
+                // Keep the gate/finding unchanged for pure text mentions; only the real USES_* warning is suppressed.
+            }
+
             return;
+        }
+
+        if (_mentionsContentPatcher && !_usesContentPatcher)
+        {
+            AddIssue(
+                IssueSeverity.Info,
+                "TEXT_MENTIONS_CONTENT_PATCHER",
+                "A string literal or method name mentions Content Patcher, but no assembly/type/member reference was found; treating as explanatory text, not a dependency.",
+                "No change needed; ignore unless the mod actually integrates with Content Patcher.",
+                AnalysisGates.Content);
+        }
+
+        if (_mentionsSpaceCore && !_usesSpaceCore)
+        {
+            AddIssue(
+                IssueSeverity.Info,
+                "TEXT_MENTIONS_SPACECORE",
+                "A string literal or method name mentions SpaceCore, but no assembly/type/member reference was found; treating as explanatory text, not a dependency.",
+                "No change needed; ignore unless the mod actually integrates with SpaceCore.",
+                AnalysisGates.Content);
+        }
+
+        if (_mentionsPyTk && !_usesPyTk)
+        {
+            AddIssue(
+                IssueSeverity.Info,
+                "TEXT_MENTIONS_PYTK",
+                "A string literal or method name mentions PyTK, but no assembly/type/member reference was found; treating as explanatory text, not a dependency.",
+                "No change needed; ignore unless the mod actually integrates with PyTK.",
+                AnalysisGates.Content);
         }
 
         foreach (var request in _apiProxyRequests.Where(request => request.ProxySupported))
@@ -1664,6 +1705,7 @@ internal sealed class ModScanSession
         "SkiaSharp" => "Avoid SkiaSharp native image decoding; use pre-baked XNB content or a managed decoder.",
         "System.Management" => "Remove WMI usage; it is unavailable on Switch.",
         "System.ServiceProcess" => "Remove Windows service usage; it is unavailable on Switch.",
+        "System.Drawing.Common" => "Remove System.Drawing.Common imaging usage (Bitmap/Graphics/Image/Font/Pen/Brush) or replace it with a Switch-compatible decoder; System.Drawing.Primitives value types (Color, Point, Rectangle, Size) remain supported.",
         _ => "Remove or replace the desktop-only API with a Switch-compatible equivalent.",
     };
 
@@ -1794,15 +1836,24 @@ internal sealed class ModScanSession
             }
             else if (tfm.StartsWith(".NETCoreApp", StringComparison.OrdinalIgnoreCase))
             {
-                if (TryParseNetCoreMajor(tfm, out var major))
+                if (TryParseNetCoreVersion(tfm, out var netCoreVersion))
                 {
-                    if (major < 6)
+                    if (netCoreVersion.Major < 6)
                     {
                         AddIssue(
                             IssueSeverity.Warning,
                             "TARGET_FRAMEWORK_LEGACY",
                             $"Target framework '{tfm}' is older than net6.0 (the SMAPI 4.5.2 / mono-nx runtime target).",
                             "Rebuild for net6.0 or later.",
+                            AnalysisGates.Framework);
+                    }
+                    else if (netCoreVersion > SupportedNetCoreVersion)
+                    {
+                        AddIssue(
+                            IssueSeverity.Error,
+                            "TARGET_FRAMEWORK_NEWER_UNSUPPORTED",
+                            $"Target framework '{tfm}' targets .NET {netCoreVersion.Major}.{netCoreVersion.Minor}, which is newer than the Switch runtime's bundled .NET 9 BCL (net9.0); the mod may reference APIs/ABI that do not exist at runtime.",
+                            "Rebuild the mod for net9.0 or earlier (net6.0 through net9.0 are supported).",
                             AnalysisGates.Framework);
                     }
                 }
@@ -2079,9 +2130,11 @@ internal sealed class ModScanSession
         return (PngContentProbe.NonPng, "non-PNG");
     }
 
-    private static bool TryParseNetCoreMajor(string frameworkName, out int major)
+    private static readonly Version SupportedNetCoreVersion = new(9, 0);
+
+    private static bool TryParseNetCoreVersion(string frameworkName, out Version version)
     {
-        major = 0;
+        version = new Version(0, 0);
         var marker = frameworkName.IndexOf("Version=v", StringComparison.OrdinalIgnoreCase);
         if (marker < 0)
         {
@@ -2095,7 +2148,29 @@ internal sealed class ModScanSession
             end++;
         }
 
-        return end > start && int.TryParse(frameworkName.AsSpan(start, end - start), NumberStyles.None, CultureInfo.InvariantCulture, out major);
+        if (end == start || !int.TryParse(frameworkName.AsSpan(start, end - start), NumberStyles.None, CultureInfo.InvariantCulture, out int major))
+        {
+            return false;
+        }
+
+        int minor = 0;
+        if (end < frameworkName.Length && frameworkName[end] == '.')
+        {
+            int minorStart = end + 1;
+            int minorEnd = minorStart;
+            while (minorEnd < frameworkName.Length && char.IsDigit(frameworkName[minorEnd]))
+            {
+                minorEnd++;
+            }
+
+            if (minorEnd > minorStart)
+            {
+                _ = int.TryParse(frameworkName.AsSpan(minorStart, minorEnd - minorStart), NumberStyles.None, CultureInfo.InvariantCulture, out minor);
+            }
+        }
+
+        version = new Version(major, minor);
+        return true;
     }
 
     private static bool TryParseSemanticVersion(string text, out Version version)

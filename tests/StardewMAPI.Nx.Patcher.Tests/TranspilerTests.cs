@@ -162,8 +162,10 @@ public sealed class TranspilerTests
     [Test]
     public void Apply_WithTranspilers_TimedOutTranspiler_IsKilledAndReported()
     {
-        string? previous = Environment.GetEnvironmentVariable("FIXTURE_MOD_TRANSPILER_HANG");
-        Environment.SetEnvironmentVariable("FIXTURE_MOD_TRANSPILER_HANG", "1");
+        string flagDirectory = Path.Combine(Path.GetTempPath(), "StardewMAPI.Nx.Patcher.Tests");
+        Directory.CreateDirectory(flagDirectory);
+        string hangFlag = Path.Combine(flagDirectory, "hang-transpiler.flag");
+        File.WriteAllText(hangFlag, "1");
         try
         {
             using var fixture = Apply(enableTranspilers: true, timeoutSeconds: 2);
@@ -171,7 +173,12 @@ public sealed class TranspilerTests
 
             // The runaway worker was killed after the timeout and reported as unsupported; its target body
             // is left untouched and even the prefix on the same target still applies.
-            var hanging = fixture.Report.Unsupported.Single(e => e.Patch.SourceType == "FixtureModTranspiler.HangingTranspilerPatch");
+            var hangingMatches = fixture.Report.Unsupported.Where(e => e.Patch.SourceType == "FixtureModTranspiler.HangingTranspilerPatch").ToList();
+            Assert.That(hangingMatches, Is.Not.Empty,
+                "Unsupported: " + string.Join(" | ", fixture.Report.Unsupported.Select(e => e.Patch.SourceType + "=" + e.Reason))
+                + " // Skipped: " + string.Join(" | ", fixture.Report.Skipped.Select(e => e.Patch.SourceType + "=" + e.Reason))
+                + " // Applied: " + string.Join(",", fixture.Report.Applied.Select(e => e.Patch.SourceType)));
+            var hanging = hangingMatches.Single();
             Assert.That(hanging.Reason, Does.Contain("timed out"));
             Assert.That(hanging.OutputAssemblyPath, Is.Null);
             Assert.That(fixture.Report.Unsupported.All(e => e.OutputAssemblyPath is null), Is.True);
@@ -182,7 +189,7 @@ public sealed class TranspilerTests
         }
         finally
         {
-            Environment.SetEnvironmentVariable("FIXTURE_MOD_TRANSPILER_HANG", previous);
+            try { File.Delete(hangFlag); } catch (IOException) { } catch (UnauthorizedAccessException) { }
         }
     }
 

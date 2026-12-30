@@ -13,8 +13,8 @@ Builds the single-file Windows release bundle dist\StardewMAPI.nx.Builder.exe.
 5. Verifies the embedded payload headlessly via "StardewMAPI.nx.Builder.exe --extract-runtime <dir>".
 
 .PARAMETER InputsDir
-Link inputs directory copied to payload\inputs. Default: the dev-machine copy
-C:\Users\DreadLord\Downloads\Nintendo\build-final\inputs when present, else <repo>\inputs.
+Link inputs directory copied to payload\inputs. Default: <repo>\inputs.
+Pass -InputsDir explicitly when the inputs live elsewhere.
 
 .PARAMETER OutDir
 Output directory for the final exe (default: <repo>\dist).
@@ -32,7 +32,6 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
-$devMachineRoot = 'C:\Users\DreadLord\Downloads\Nintendo'
 $script:Step = 0
 
 function Write-Step {
@@ -93,7 +92,15 @@ function Copy-GitSnapshot {
     $previous = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     try {
-        $files = & git -C $SourceRoot ls-files
+        $topLevel = (& git -C $SourceRoot rev-parse --show-toplevel 2>$null | Select-Object -First 1)
+        if ($LASTEXITCODE -ne 0 -or -not $topLevel) {
+            throw "git rev-parse --show-toplevel failed in $SourceRoot"
+        }
+        if ([System.IO.Path]::GetFullPath($topLevel).TrimEnd('\','/') -ne [System.IO.Path]::GetFullPath($SourceRoot).TrimEnd('\','/')) {
+            throw "$SourceRoot is not a git repository top level (got $topLevel)"
+        }
+        # core.quotePath=false returns raw UTF-8 names instead of C-quoted escapes.
+        $files = & git -C $SourceRoot -c core.quotePath=false ls-files
         $gitExit = $LASTEXITCODE
     } finally {
         $ErrorActionPreference = $previous
@@ -101,6 +108,7 @@ function Copy-GitSnapshot {
     if ($gitExit -ne 0) {
         throw "git ls-files failed in $SourceRoot (exit code $gitExit)"
     }
+    $missing = 0
     $count = 0
     foreach ($relative in $files) {
         if (-not $relative) {
@@ -108,6 +116,8 @@ function Copy-GitSnapshot {
         }
         $from = Join-Path $SourceRoot ($relative -replace '/', '\')
         if (-not (Test-Path -LiteralPath $from -PathType Leaf)) {
+            Write-Warning "tracked file missing from working tree: $relative"
+            $missing++
             continue
         }
         $to = Join-Path $Destination ($relative -replace '/', '\')
@@ -140,10 +150,18 @@ if ($InputsDir) {
     if (-not [System.IO.Path]::IsPathRooted($InputsDir)) {
         $InputsDir = Join-Path $repoRoot $InputsDir
     }
-} elseif (Test-Path -LiteralPath (Join-Path $devMachineRoot 'build-final\inputs') -PathType Container) {
-    $InputsDir = Join-Path $devMachineRoot 'build-final\inputs'
 } elseif (Test-Path -LiteralPath $repoInputs -PathType Container) {
     $InputsDir = $repoInputs
+} else {
+    throw "Link inputs not found at $repoInputs. Pass -InputsDir <dir> containing mgruntime, turbo\lib and vulkan-headers."
+}
+if (-not (Test-Path -LiteralPath $InputsDir -PathType Container)) {
+    throw "Link inputs directory not found: $InputsDir"
+}
+foreach ($requiredInput in @('mgruntime', 'turbo\lib', 'vulkan-headers')) {
+    if (-not (Test-Path -LiteralPath (Join-Path $InputsDir $requiredInput) -PathType Container)) {
+        throw "Link inputs incomplete under ${InputsDir}: missing $requiredInput (required: mgruntime, turbo\lib, vulkan-headers)."
+    }
 }
 
 $stage = Join-Path ([System.IO.Path]::GetTempPath()) ("stardewmapi-nx-release-" + [Guid]::NewGuid().ToString('N'))
@@ -232,28 +250,17 @@ try {
     #    validates the embedded switch-smapi plugin against it (versions, upstream snapshot);
     #  - no-JIT SMAPI build outputs: stage_bake.sh / stage_patch.sh read them from the default
     #    paths under upstream/SMAPI/src/SMAPI/bin/Release and src/0Harmony/bin/Release.
-    # The snapshot comes from the worktree submodule, else from the dev-machine checkout next to
-    # this worktree; build outputs fall back to the same dev-machine checkout (smoke test only).
-    $devSwitchSmapi = Join-Path $devMachineRoot 'StardewMAPI-nx\external\Switch-Smapi'
+    # The snapshot and no-JIT build outputs must come from the worktree submodule only.
     $smapiBuildRelative = 'upstream\SMAPI\src\SMAPI\bin\Release\StardewModdingAPI.dll'
     $worktreeSmapiRoot = Join-Path $repoRoot 'external\Switch-Smapi'
     $smapiArtifactRoot = $worktreeSmapiRoot
     if (-not (Test-Path -LiteralPath (Join-Path $worktreeSmapiRoot $smapiBuildRelative) -PathType Leaf)) {
-        if (Test-Path -LiteralPath (Join-Path $devSwitchSmapi $smapiBuildRelative) -PathType Leaf) {
-            Write-Warning "SMAPI no-JIT build outputs are not present in this worktree's submodule; copying them from $devSwitchSmapi (dev-machine smoke test only)."
-            $smapiArtifactRoot = $devSwitchSmapi
-        } else {
-            throw "No-JIT SMAPI build outputs not found under $worktreeSmapiRoot or $devSwitchSmapi. Build external/Switch-Smapi with -p:SMAPI_NO_JIT=true first."
-        }
+        throw "No-JIT SMAPI build outputs not found under $worktreeSmapiRoot. Build external/Switch-Smapi with -p:SMAPI_NO_JIT=true first (git submodule update --init --recursive)."
     }
     $smapiSourceRoot = $worktreeSmapiRoot
     if (-not ((Test-Path -LiteralPath (Join-Path $worktreeSmapiRoot 'README.md') -PathType Leaf) -and
               (Test-Path -LiteralPath (Join-Path $worktreeSmapiRoot 'src\managed\SwitchSMAPI\SwitchSMAPI.csproj') -PathType Leaf))) {
-        Write-Warning "Switch-Smapi source snapshot is not present in this worktree's submodule; copying it from $devSwitchSmapi (dev-machine smoke test only)."
-        $smapiSourceRoot = $smapiArtifactRoot
-        if (-not (Test-Path -LiteralPath (Join-Path $smapiSourceRoot 'src\managed\SwitchSMAPI\SwitchSMAPI.csproj') -PathType Leaf)) {
-            throw "Switch-Smapi source snapshot not found under $smapiSourceRoot. Run 'git submodule update --init --recursive' first."
-        }
+        throw "Switch-Smapi source snapshot is not present in this worktree's submodule ($worktreeSmapiRoot). Run 'git submodule update --init --recursive' first."
     }
     $smapiTargetRoot = Join-Path $payload 'external\Switch-Smapi'
     $snapshotCount = Copy-GitSnapshot $smapiSourceRoot $smapiTargetRoot
@@ -280,12 +287,8 @@ try {
     }
 
     # Link inputs (mgruntime, turbo libs, vulkan headers) -> payload\inputs.
-    if ($InputsDir -and (Test-Path -LiteralPath $InputsDir -PathType Container)) {
-        Write-Host "Link inputs: $InputsDir"
-        $null = Copy-Tree $InputsDir (Join-Path $payload 'inputs') -Required
-    } else {
-        Write-Warning "Link inputs not found (pass -InputsDir or place them under $repoInputs); payload\inputs will be empty."
-    }
+    Write-Host "Link inputs: $InputsDir"
+    $null = Copy-Tree $InputsDir (Join-Path $payload 'inputs') -Required
 
     Write-Step "Zip runtime payload"
     Add-Type -AssemblyName System.IO.Compression.FileSystem

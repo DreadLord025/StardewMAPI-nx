@@ -390,6 +390,25 @@ public sealed class ContentReadersGeneratorTests
     }
 
     [Fact]
+    public void Generate_BakedReadersValidatePayloadSizes_AndPrefetchRetries()
+    {
+        using var workspace = new TestWorkspace();
+        ContentReadersGenerationResult result = ContentReadersGenerator.Generate(
+            CreateOptions(workspace, [Texture2DReader, EffectReaderXna]));
+
+        Assert.True(result.Success);
+        string source = result.Source!;
+        Assert.Contains("ContentLoadException", source, StringComparison.Ordinal);
+        Assert.Contains("expectedLevelBytes", source, StringComparison.Ordinal);
+        Assert.Contains("does not match the expected", source, StringComparison.Ordinal);
+        Assert.Contains("exceeds the supported limit", source, StringComparison.Ordinal);
+        Assert.Contains("truncated level", source, StringComparison.Ordinal);
+        Assert.Contains("truncated effect payload", source, StringComparison.Ordinal);
+        Assert.Contains("attempt < 12000", source, StringComparison.Ordinal);
+        Assert.Contains("catch (global::System.InvalidOperationException)", source, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Generate_DoesNotThrowOnMalformedReaderStrings()
     {
         using var workspace = new TestWorkspace();

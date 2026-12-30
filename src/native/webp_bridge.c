@@ -82,8 +82,14 @@ int stmapi_webp_decode(const uint8_t *data, size_t length, uint8_t **out_pixels,
 
     int width = 0;
     int height = 0;
+    /* Validate dimensions and enforce the same pixel cap as the current API
+     * BEFORE libwebp allocates the RGBA output buffer (~1 GiB for 16383^2). */
+    if (!stmapi_webp_info(data, length, &width, &height))
+        return 0;
+
     uint8_t *rgba = WebPDecodeRGBA(data, length, &width, &height);
-    if (rgba == NULL || width <= 0 || height <= 0)
+    if (rgba == NULL || width <= 0 || height <= 0
+        || (uint64_t)width * (uint64_t)height > STMAPI_WEBP_MAX_PIXELS)
     {
         if (rgba != NULL)
             WebPFree(rgba);

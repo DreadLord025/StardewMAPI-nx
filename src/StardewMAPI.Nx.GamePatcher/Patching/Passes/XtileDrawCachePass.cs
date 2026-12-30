@@ -46,6 +46,7 @@ internal sealed class XtileDrawCachePass : IGamePatchPass
     internal const string DeviceTypeName = "xTile.Display.XnaDisplayDevice";
     internal const string LastTileSheetFieldName = "_lastTileSheet";
     internal const string LastTextureFieldName = "_lastTexture";
+    internal const string FailedTileSheetsFieldName = "_failedTileSheets";
     internal const string LoadTileSheetTextureMethodName = "LoadTileSheetTexture";
     internal const string TryLoadTextureMethodName = "TryLoadTexture";
     internal const string GetSeasonalAlternativeMethodName = "GetSeasonalAlternative";
@@ -209,8 +210,10 @@ internal sealed class XtileDrawCachePass : IGamePatchPass
         // (IlFormatting resolves FieldDefinition.DeclaringType).
         var lastTileSheetField = new FieldDefinition(LastTileSheetFieldName, FieldAttributes.Private, tileSheetType);
         var lastTextureField = new FieldDefinition(LastTextureFieldName, FieldAttributes.Private, textureType);
+        var failedTileSheetsField = new FieldDefinition(FailedTileSheetsFieldName, FieldAttributes.Private, new TypeReference("System.Collections", "Hashtable", module, module.TypeSystem.CoreLibrary));
         device.Fields.Add(lastTileSheetField);
         device.Fields.Add(lastTextureField);
+        device.Fields.Add(failedTileSheetsField);
 
         var tileSheetVariable = new VariableDefinition(tileSheetType);
         var tileIndexVariable = new VariableDefinition(module.TypeSystem.Int32);
@@ -218,7 +221,10 @@ internal sealed class XtileDrawCachePass : IGamePatchPass
         drawTile.Body.Variables.Add(tileIndexVariable);
 
         // New helper methods (attached to the device type before the rewritten DrawTile references them).
-        var refs = new LoaderReferences(module, dictionary, contentManagerField, loadTexture, removeFromDictionary, setDictionaryItem, (GenericInstanceMethod)loadTexture, textureType, tileSheetType, getImageSource, setImageSource, getTileSheets, (GenericInstanceType)getTileSheets.ReturnType, exceptionType);
+        var refs = new LoaderReferences(module, dictionary, contentManagerField, loadTexture, removeFromDictionary, setDictionaryItem, (GenericInstanceMethod)loadTexture, textureType, tileSheetType, getImageSource, setImageSource, getTileSheets, (GenericInstanceType)getTileSheets.ReturnType, exceptionType)
+        {
+            FailedTileSheetsField = failedTileSheetsField,
+        };
         MethodDefinition tryLoadTexture = AddTryLoadTexture(module, device, refs);
         MethodDefinition getSeasonalAlternative = AddGetSeasonalAlternative(module, device);
         MethodDefinition loadTileSheetTexture = AddLoadTileSheetTexture(module, device, refs, tryLoadTexture, getSeasonalAlternative);
@@ -319,29 +325,48 @@ internal sealed class XtileDrawCachePass : IGamePatchPass
             }
         });
 
-        // Lazy LoadTileSheet: drop any existing binding and clear the one-entry cache; the texture is
+        // Lazy LoadTileSheet: drop any existing binding/failure marker and clear the one-entry cache; the texture is
         // loaded by DrawTile on demand (LoadTileSheetTexture).
-        execution.CommitEdit(loadTileSheet, "make LoadTileSheet lazy: drop the sheet's existing texture binding (m_tileSheetTextures.Remove) and clear the _lastTileSheet cache instead of calling ContentManager.Load<Texture2D>", editor =>
+        execution.CommitEdit(loadTileSheet, "make LoadTileSheet lazy: drop the sheet's existing texture binding (m_tileSheetTextures.Remove), clear any cached load failure (_failedTileSheets.Remove) and clear the _lastTileSheet cache instead of calling ContentManager.Load<Texture2D>", editor =>
         {
-            editor.ReplaceBody(
+            var replacement = new List<Instruction>
+            {
                 Instruction.Create(OpCodes.Ldarg_0),
                 Instruction.Create(OpCodes.Ldfld, dictionary),
                 Instruction.Create(OpCodes.Ldarg_1),
                 Instruction.Create(OpCodes.Callvirt, removeFromDictionary),
                 Instruction.Create(OpCodes.Pop),
-                Instruction.Create(OpCodes.Ldarg_0),
-                Instruction.Create(OpCodes.Ldnull),
-                Instruction.Create(OpCodes.Stfld, lastTileSheetField),
-                Instruction.Create(OpCodes.Ret));
+            };
+            Instruction skipFailedRemove = Instruction.Create(OpCodes.Ldarg_0);
+            replacement.Add(Instruction.Create(OpCodes.Ldarg_0));
+            replacement.Add(Instruction.Create(OpCodes.Ldfld, failedTileSheetsField));
+            replacement.Add(Instruction.Create(OpCodes.Brfalse, skipFailedRemove));
+            replacement.Add(Instruction.Create(OpCodes.Ldarg_0));
+            replacement.Add(Instruction.Create(OpCodes.Ldfld, failedTileSheetsField));
+            replacement.Add(Instruction.Create(OpCodes.Ldarg_1));
+            replacement.Add(Instruction.Create(OpCodes.Callvirt, refs.HashtableRemove));
+            replacement.Add(skipFailedRemove);
+            replacement.Add(Instruction.Create(OpCodes.Ldnull));
+            replacement.Add(Instruction.Create(OpCodes.Stfld, lastTileSheetField));
+            replacement.Add(Instruction.Create(OpCodes.Ret));
+            editor.ReplaceBody(replacement);
             loadTileSheet.Body.MaxStackSize = 4;
         });
 
-        execution.CommitEdit(disposeTileSheet, $"clear the {LastTextureFieldName} cache ({LastTileSheetFieldName} = null) on entry", editor => InsertCacheClear(disposeTileSheet, lastTileSheetField));
+        execution.CommitEdit(disposeTileSheet, $"clear the {LastTextureFieldName} cache ({LastTileSheetFieldName} = null) and the failed-sheet marker on entry", editor =>
+        {
+            InsertCacheClear(disposeTileSheet, lastTileSheetField);
+            InsertFailedSheetClear(disposeTileSheet, failedTileSheetsField, refs.HashtableRemove);
+            if (disposeTileSheet.Body.MaxStackSize < 4)
+            {
+                disposeTileSheet.Body.MaxStackSize = 4;
+            }
+        });
 
         execution.AddDetail(
             $"DrawTile: TileSheet/TileIndex are read once per call; repeated draws of the same TileSheet take a reference-equality fast path (sheet == {LastTileSheetFieldName}) and reuse {LastTextureFieldName} instead of Dictionary<TileSheet,Texture2D>.TryGetValue; a dictionary miss loads the texture lazily via '{LoadTileSheetTextureMethodName}(sheet)' and caches it in m_tileSheetTextures. LoadTileSheet(TileSheet) no longer calls ContentManager.Load<Texture2D>; it drops any existing binding for the sheet and clears {LastTileSheetFieldName}, so the next draw reloads it. DisposeTileSheet drops the binding and clears {LastTileSheetFieldName}.");
         execution.AddDetail(
-            $"'{LoadTileSheetTextureMethodName}(TileSheet)': calls '{TryLoadTextureMethodName}(string)' (ContentManager.Load<Texture2D> in a try/catch returning null on failure); on failure retries '{GetSeasonalAlternativeMethodName}(string, int)' for seasons spring_/summer_/fall_/winter_, keeps the ImageSource that loaded in tileSheet.ImageSource, stores the texture in m_tileSheetTextures and returns it; when every candidate fails returns null without storing and DrawTile skips the tile (tex != null check).");
+            $"'{LoadTileSheetTextureMethodName}(TileSheet)': calls '{TryLoadTextureMethodName}(string)' (ContentManager.Load<Texture2D> in a try/catch returning null on failure); on failure retries '{GetSeasonalAlternativeMethodName}(string, int)' for seasons spring_/summer_/fall_/winter_, keeps the ImageSource that loaded in tileSheet.ImageSource, stores the texture in m_tileSheetTextures and returns it; when every candidate fails it records the sheet in _failedTileSheets and returns null so DrawTile skips the tile without retrying the load on every draw (LoadTileSheet/DisposeTileSheet clear the marker; error logging/toast is left to the content-error hook).");
         execution.AddDetail(
             $"'{PreloadTileSheetsMethodName}(Map)': loads every tilesheet of the map that is not bound yet; '{GetLoadedTileSheetsMethodName}()': returns the TileSheets currently bound by this device (TileSheet[] snapshot).");
         // Part 4 (optional, best effort): cache the TileSheet.GetTileImageBounds(tileIndex) lookup table so
@@ -382,6 +407,74 @@ internal sealed class XtileDrawCachePass : IGamePatchPass
         }
 
         return new TypeReference(ns, name, module, module.TypeSystem.CoreLibrary);
+    }
+
+    private static void InsertFailedSheetClear(MethodDefinition method, FieldDefinition failedField, MethodReference remove)
+    {
+        IList<Instruction> live = method.Body.Instructions;
+        if (live.Count == 0)
+        {
+            throw new InvalidOperationException($"{IlFormatting.MethodDisplayName(method)} has an empty body.");
+        }
+
+        Instruction first = live[0];
+        Instruction ldarg0 = Instruction.Create(OpCodes.Ldarg_0);
+        Instruction ldfld = Instruction.Create(OpCodes.Ldfld, failedField);
+        Instruction brfalse = Instruction.Create(OpCodes.Brfalse, first);
+        Instruction ldarg0Call = Instruction.Create(OpCodes.Ldarg_0);
+        Instruction ldfldCall = Instruction.Create(OpCodes.Ldfld, failedField);
+        Instruction ldarg1 = Instruction.Create(OpCodes.Ldarg_1);
+        Instruction callRemove = Instruction.Create(OpCodes.Callvirt, remove);
+
+        foreach (Instruction instruction in live)
+        {
+            if (ReferenceEquals(instruction.Operand, first))
+            {
+                instruction.Operand = ldarg0;
+            }
+            else if (instruction.Operand is Instruction[] targets)
+            {
+                for (int i = 0; i < targets.Length; i++)
+                {
+                    if (ReferenceEquals(targets[i], first))
+                    {
+                        targets[i] = ldarg0;
+                    }
+                }
+            }
+        }
+
+        foreach (ExceptionHandler handler in method.Body.ExceptionHandlers)
+        {
+            if (ReferenceEquals(handler.TryStart, first))
+            {
+                handler.TryStart = ldarg0;
+            }
+            else if (ReferenceEquals(handler.TryEnd, first))
+            {
+                handler.TryEnd = ldarg0;
+            }
+            else if (ReferenceEquals(handler.HandlerStart, first))
+            {
+                handler.HandlerStart = ldarg0;
+            }
+            else if (ReferenceEquals(handler.HandlerEnd, first))
+            {
+                handler.HandlerEnd = ldarg0;
+            }
+            else if (ReferenceEquals(handler.FilterStart, first))
+            {
+                handler.FilterStart = ldarg0;
+            }
+        }
+
+        live.Insert(0, callRemove);
+        live.Insert(0, ldarg1);
+        live.Insert(0, ldfldCall);
+        live.Insert(0, ldarg0Call);
+        live.Insert(0, brfalse);
+        live.Insert(0, ldfld);
+        live.Insert(0, ldarg0);
     }
 
     /// <summary>Inserts <c>this._lastTileSheet = null;</c> at the start of the method, retargeting branch/EH boundaries that pointed at the old first instruction.</summary>
@@ -497,6 +590,16 @@ internal sealed class XtileDrawCachePass : IGamePatchPass
             ICollectionCopyTo.Parameters.Add(new ParameterDefinition(arrayType));
             ICollectionCopyTo.Parameters.Add(new ParameterDefinition(intType));
             ArrayType = arrayType;
+
+            HashtableType = new TypeReference("System.Collections", "Hashtable", module, module.TypeSystem.CoreLibrary);
+            HashtableCtor = new MethodReference(".ctor", module.TypeSystem.Void, HashtableType) { HasThis = true };
+            HashtableContainsKey = new MethodReference("ContainsKey", boolType, HashtableType) { HasThis = true };
+            HashtableContainsKey.Parameters.Add(new ParameterDefinition(objectType));
+            HashtableSetItem = new MethodReference("set_Item", module.TypeSystem.Void, HashtableType) { HasThis = true };
+            HashtableSetItem.Parameters.Add(new ParameterDefinition(objectType));
+            HashtableSetItem.Parameters.Add(new ParameterDefinition(objectType));
+            HashtableRemove = new MethodReference("Remove", module.TypeSystem.Void, HashtableType) { HasThis = true };
+            HashtableRemove.Parameters.Add(new ParameterDefinition(objectType));
         }
 
         public ModuleDefinition Module { get; }
@@ -534,6 +637,18 @@ internal sealed class XtileDrawCachePass : IGamePatchPass
         public MethodReference ICollectionCopyTo { get; }
 
         public TypeReference ArrayType { get; }
+
+        public FieldReference? FailedTileSheetsField { get; init; }
+
+        public TypeReference? HashtableType { get; init; }
+
+        public MethodReference HashtableCtor { get; } = null!;
+
+        public MethodReference HashtableContainsKey { get; } = null!;
+
+        public MethodReference HashtableSetItem { get; } = null!;
+
+        public MethodReference HashtableRemove { get; } = null!;
 
         public TypeReference TextureType { get; }
 
@@ -759,8 +874,21 @@ internal sealed class XtileDrawCachePass : IGamePatchPass
         ILProcessor il = method.Body.GetILProcessor();
         Instruction store = Instruction.Create(OpCodes.Ldarg_0);
 
-        // string source = tileSheet.ImageSource; string loaded = source;
+        // if (this._failedTileSheets != null && this._failedTileSheets.ContainsKey(tileSheet)) return null;
+        Instruction notFailed = Instruction.Create(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldfld, refs.FailedTileSheetsField!);
+        il.Emit(OpCodes.Brfalse, notFailed);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldfld, refs.FailedTileSheetsField!);
         il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Callvirt, refs.HashtableContainsKey);
+        il.Emit(OpCodes.Brfalse, notFailed);
+        il.Emit(OpCodes.Ldnull);
+        il.Emit(OpCodes.Ret);
+
+        // string source = tileSheet.ImageSource; string loaded = source;
+        il.Append(notFailed);
         il.Emit(OpCodes.Callvirt, refs.GetImageSource);
         il.Emit(OpCodes.Stloc, source);
         il.Emit(OpCodes.Ldloc, source);
@@ -789,7 +917,21 @@ internal sealed class XtileDrawCachePass : IGamePatchPass
             il.Emit(OpCodes.Brtrue, successLabels[season]);
         }
 
-        // every candidate failed: return null (DrawTile skips the tile, the sheet stays unbound and is retried after invalidation).
+        // every candidate failed: remember the failure in _failedTileSheets and return null so DrawTile skips
+        // the tile without retrying ContentManager.Load on every draw; LoadTileSheet/DisposeTileSheet clear it.
+        // if (this._failedTileSheets == null) this._failedTileSheets = new Hashtable();
+        Instruction failedReady = Instruction.Create(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldfld, refs.FailedTileSheetsField!);
+        il.Emit(OpCodes.Brtrue, failedReady);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Newobj, refs.HashtableCtor);
+        il.Emit(OpCodes.Stfld, refs.FailedTileSheetsField!);
+        il.Append(failedReady);
+        il.Emit(OpCodes.Ldfld, refs.FailedTileSheetsField!);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Callvirt, refs.HashtableSetItem);
         il.Emit(OpCodes.Ldnull);
         il.Emit(OpCodes.Ret);
 

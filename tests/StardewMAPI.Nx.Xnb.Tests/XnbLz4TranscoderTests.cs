@@ -136,4 +136,59 @@ public sealed class XnbLz4TranscoderTests
 
         Assert.True(result.IsFailure);
     }
+
+    private static byte[] BuildLz4HeaderOnlyXnb(uint decompressedSize)
+    {
+        byte[] xnb = new byte[20];
+        xnb[0] = (byte)'X';
+        xnb[1] = (byte)'N';
+        xnb[2] = (byte)'B';
+        xnb[3] = (byte)'w';
+        xnb[4] = 5;
+        xnb[5] = XnbFormat.FlagLz4;
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(xnb.AsSpan(6, 4), (uint)xnb.Length);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(xnb.AsSpan(10, 4), decompressedSize);
+        return xnb;
+    }
+
+    [Fact]
+    public void ToLz4_DeclaredSizeIntMaxValue_FailsWithoutAllocating()
+    {
+        byte[] input = BuildLz4HeaderOnlyXnb(int.MaxValue);
+
+        Result<XnbTranscodeResult> result = XnbLz4Transcoder.ToLz4(input);
+
+        Assert.True(result.IsFailure);
+        Assert.Contains("limit", result.Error!, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void ToLz4_PayloadAboveRuntimeLz4Limit_Fails()
+    {
+        byte[] input = BuildLz4HeaderOnlyXnb((64u * 1024 * 1024) + 1);
+
+        Result<XnbTranscodeResult> result = XnbLz4Transcoder.ToLz4(input);
+
+        Assert.True(result.IsFailure);
+        Assert.Contains("runtime LZ4 payload limit", result.Error!, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void ToLz4_IntelE8FlaggedLzxXnb_TranscodesAndRoundTrips()
+    {
+        byte[] payload = BuildStringPayload("intel e8 flagged xnb payload");
+        byte[] input = SyntheticXnb.BuildLzxXnb(payload, intelFilesize: 0x2000);
+
+        Result<XnbTranscodeResult> result = XnbLz4Transcoder.ToLz4(input);
+
+        Assert.True(result.IsSuccess, result.Error);
+        XnbHeader header = XnbHeader.Parse(result.Value.Bytes).Value;
+        Result<byte[]> decoded = XnbPayloadDecompressor.DecompressLz4(
+            result.Value.Bytes,
+            header.HeaderSize,
+            (int)header.DeclaredSize - header.HeaderSize,
+            (int)header.DecompressedSize);
+        Assert.True(decoded.IsSuccess, decoded.Error);
+        Assert.Equal(payload, decoded.Value);
+    }
 }

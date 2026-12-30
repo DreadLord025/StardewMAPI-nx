@@ -1,0 +1,2608 @@
+diff --git a/native/monogame/common/MGI.cpp b/native/monogame/common/MGI.cpp
+index 5b9997a..fb2c7b1 100644
+--- a/native/monogame/common/MGI.cpp
++++ b/native/monogame/common/MGI.cpp
+@@ -69,32 +69,80 @@ struct mem_image
+ 	static const size_t grow = 4096;
+ 
+ 	mem_image()
++		: data(nullptr), dataSize(0), pos(0), failed(false)
+ 	{
+ 		dataSize = grow;
+ 		data = (mgbyte*)malloc(grow);
+-		pos = 0;
++		if (data == nullptr)
++		{
++			dataSize = 0;
++			failed = true;
++		}
++	}
++
++	~mem_image()
++	{
++		free(data);
++	}
++
++	// Releases ownership of the buffer to the caller.
++	mgbyte* release(mgint& outBytes)
++	{
++		outBytes = 0;
++		if (failed || data == nullptr || pos == 0 || pos > 0x7fffffff)
++		{
++			free(data);
++			data = nullptr;
++			return nullptr;
++		}
++		// Shrink to fit; if realloc fails the original block is still valid.
++		mgbyte* shrunk = (mgbyte*)realloc(data, pos);
++		if (shrunk != nullptr)
++			data = shrunk;
++		mgbyte* result = data;
++		data = nullptr;
++		outBytes = (mgint)pos;
++		return result;
+ 	}
+ 
+ 	mgbyte* data;
+-	mgint dataSize;
++	size_t dataSize;
+ 	size_t pos;
++	bool failed;
+ };
+ 
+ static void mem_image_write(void* context, void* data, int size)
+ {
+ 	mem_image* image = (mem_image*)context;
++	if (image == nullptr || image->failed || data == nullptr || size <= 0)
++		return;
+ 
+-	size_t end = image->pos + size;
++	size_t end = image->pos + (size_t)size;
++	if (end < image->pos)
++	{
++		image->failed = true;
++		return;
++	}
+ 
+ 	if (end > image->dataSize)
+ 	{
+-		// TODO:  Need a better strategy for memory growth.
+-		// TODO:  Need to handle allocation failure gracefully.
+-		image->dataSize = (mgint)(end + mem_image::grow); // Need a better algo!
+-		image->data = (mgbyte*)realloc(image->data, image->dataSize);
++		size_t newSize = end + mem_image::grow;
++		if (newSize < end)
++		{
++			image->failed = true;
++			return;
++		}
++		mgbyte* grown = (mgbyte*)realloc(image->data, newSize);
++		if (grown == nullptr)
++		{
++			image->failed = true;
++			return;
++		}
++		image->data = grown;
++		image->dataSize = newSize;
+ 	}
+ 
+-	memcpy(image->data + image->pos, data, size);
++	memcpy(image->data + image->pos, data, (size_t)size);
+ 	image->pos = end;
+ }
+ 
+@@ -102,22 +150,34 @@ void MGI_WriteJpg(mgbyte* data, mgint dataBytes, mgint width, mgint height, mgin
+ {
+ 	jpg = nullptr;
+ 	jpgBytes = 0;
++	if (data == nullptr || dataBytes <= 0 || width <= 0 || height <= 0)
++		return;
+ 
+ 	mem_image image;
++	if (image.failed)
++		return;
+ 	stbi_write_jpg_to_func(mem_image_write, &image, width, height, 4, data, quality);
+ 
+-	jpg = (mgbyte*)realloc(image.data, image.pos);
+-	jpgBytes = image.pos;
++	jpg = image.release(jpgBytes);
+ }
+ 
+ void MGI_WritePng(mgbyte* data, mgint dataBytes, mgint width, mgint height, mgbyte*& png, mgint& pngBytes)
+ {
+ 	png = nullptr;
+ 	pngBytes = 0;
++	if (data == nullptr || dataBytes <= 0 || width <= 0 || height <= 0)
++		return;
+ 
+ 	mem_image image;
++	if (image.failed)
++		return;
+ 	stbi_write_png_to_func(mem_image_write, &image, width, height, 4, data, width * 4);
+ 
+-	png = (mgbyte*)realloc(image.data, image.pos);
+-	pngBytes = image.pos;
++	png = image.release(pngBytes);
++}
++
++void MGI_FreeBuffer(mgbyte* buffer)
++{
++	if (buffer)
++		free(buffer);
+ }
+diff --git a/native/monogame/common/MGM.cpp b/native/monogame/common/MGM.cpp
+index 9f27998..326d04d 100644
+--- a/native/monogame/common/MGM.cpp
++++ b/native/monogame/common/MGM.cpp
+@@ -16,6 +16,7 @@ struct MGG_Texture;
+ #include <atomic>
+ #include <chrono>
+ #include <mutex>
++#include <new>
+ #include <queue>
+ #include <thread>
+ 
+@@ -70,12 +71,40 @@ MGM_AudioDecoder_Ogg::~MGM_AudioDecoder_Ogg()
+ 
+ void MGM_AudioDecoder_Ogg::Initialize(const char* filepath, MGM_AudioDecoderInfo& info)
+ {
+-	_vreader = new OggVorbis_File();
++	info.samplerate = 0;
++	info.channels = 0;
++	info.duration = 0;
++	_finished = true;
++
++	if (filepath == nullptr)
++		return;
++
++	_vreader = new (std::nothrow) OggVorbis_File();
++	if (_vreader == nullptr)
++		return;
+ 
+ 	int err = ov_fopen(filepath, _vreader);
++	if (err != 0)
++	{
++		// Corrupt/truncated/unreadable Ogg: leave the decoder in a failed empty
++		// state instead of dereferencing a NULL vorbis_info below.
++		delete _vreader;
++		_vreader = nullptr;
++		return;
++	}
+ 
+ 	vorbis_info* vinfo = ov_info(_vreader, -1);
++	if (vinfo == nullptr || vinfo->rate <= 0 || vinfo->channels <= 0)
++	{
++		ov_clear(_vreader);
++		delete _vreader;
++		_vreader = nullptr;
++		return;
++	}
++
+ 	ogg_int64_t samples = ov_pcm_total(_vreader, -1);
++	if (samples < 0)
++		samples = 0;
+ 
+ 	info.samplerate = vinfo->rate;
+ 	info.channels = vinfo->channels;
+@@ -83,7 +112,20 @@ void MGM_AudioDecoder_Ogg::Initialize(const char* filepath, MGM_AudioDecoderInfo
+ 
+ 	// Decode 250ms of audio per decode step.
+ 	_sizeInBytes = ((info.samplerate / 4) * info.channels) * 2;
+-	_buffer = new int16_t[_sizeInBytes / 2];
++	if (_sizeInBytes <= 0)
++		_sizeInBytes = info.channels * 2;
++	_buffer = new (std::nothrow) int16_t[_sizeInBytes / 2];
++	if (_buffer == nullptr)
++	{
++		_sizeInBytes = 0;
++		ov_clear(_vreader);
++		delete _vreader;
++		_vreader = nullptr;
++		info.samplerate = 0;
++		info.channels = 0;
++		info.duration = 0;
++		return;
++	}
+ 
+ 	_finished = false;
+ }
+@@ -258,7 +300,11 @@ MGM_AudioDecoder* MGM_AudioDecoder_TryCreate_Mp3(const uint8_t* signature)
+ 
+ MGM_AudioDecoder* MGM_AudioDecoder_Create(const char* filepath, MGM_AudioDecoderInfo& info)
+ {
+-	assert(filepath != nullptr);
++	info.samplerate = 0;
++	info.channels = 0;
++	info.duration = 0;
++	if (filepath == nullptr)
++		return nullptr;
+ 
+ 	uint8_t signature[16];
+ 	MGM_ReadSignature(filepath, signature);
+@@ -269,14 +315,17 @@ MGM_AudioDecoder* MGM_AudioDecoder_Create(const char* filepath, MGM_AudioDecoder
+ 	decoder = decoder ? decoder : MGM_AudioDecoder_TryCreate_Mp3(signature);
+ 
+ 	if (decoder == nullptr)
++		return nullptr;
++
++	decoder->Initialize(filepath, info);
++	if (info.samplerate <= 0 || info.channels <= 0)
+ 	{
++		delete decoder;
+ 		info.samplerate = 0;
+ 		info.channels = 0;
+ 		info.duration = 0;
+ 		return nullptr;
+ 	}
+-
+-	decoder->Initialize(filepath, info);
+ 	return decoder;
+ }
+ 
+diff --git a/native/monogame/common/MG_Asset.cpp b/native/monogame/common/MG_Asset.cpp
+index e24e8b0..1ebee53 100644
+--- a/native/monogame/common/MG_Asset.cpp
++++ b/native/monogame/common/MG_Asset.cpp
+@@ -5,6 +5,7 @@
+ #include "mg_common.h"
+ #include "api_MG_Asset.h"
+ #include <stdio.h>
++#include <new>
+ 
+ struct MG_Asset
+ {
+@@ -13,27 +14,46 @@ struct MG_Asset
+ 
+ mgbool MG_Asset_Open(const char* path, MG_Asset*& handle, mglong& length)
+ {
+-    handle = new MG_Asset();
++    handle = nullptr;
++    if (path == nullptr)
++        return false;
++
++    handle = new (std::nothrow) MG_Asset();
++    if (handle == nullptr)
++        return false;
+     handle->file = fopen(path, "rb");
+     if (handle->file == nullptr)
+     {
+         delete handle;
++        handle = nullptr;
+         return false;
+     }
+ 
+     if (fseek(handle->file, 0, SEEK_END) != 0)
+     {
+         //unable to seek file for some reason
++        fclose(handle->file);
+         delete handle;
++        handle = nullptr;
+         return false;
+     }
+ 
+-    length = ftell(handle->file);
++    long fileLength = ftell(handle->file);
++    if (fileLength < 0)
++    {
++        fclose(handle->file);
++        delete handle;
++        handle = nullptr;
++        return false;
++    }
++    length = (mglong)fileLength;
+ 
+     if (fseek(handle->file, 0, SEEK_SET) != 0)
+     {
+         //unable to seek back to file start for some reason
++        fclose(handle->file);
+         delete handle;
++        handle = nullptr;
+         return false;
+     }
+ 
+@@ -42,11 +62,18 @@ mgbool MG_Asset_Open(const char* path, MG_Asset*& handle, mglong& length)
+ 
+ mgint MG_Asset_Read(MG_Asset* handle, mgbyte* buffer, mglong count)
+ {
+-    return fread(buffer, 1, count, handle->file);
++    if (handle == nullptr || handle->file == nullptr || buffer == nullptr || count <= 0)
++        return 0;
++    if (count > 0x7fffffff)
++        count = 0x7fffffff;
++    return (mgint)fread(buffer, 1, (size_t)count, handle->file);
+ }
+ 
+ mglong MG_Asset_Seek(MG_Asset* handle, mglong offset, mgint whence)
+ {
++    if (handle == nullptr || handle->file == nullptr)
++        return -1;
++
+     int origin;
+     switch (whence)
+     {
+@@ -62,13 +89,17 @@ mglong MG_Asset_Seek(MG_Asset* handle, mglong offset, mgint whence)
+             break;
+     }
+ 
+-    fseek(handle->file, offset, origin);
++    if (fseek(handle->file, (long)offset, origin) != 0)
++        return -1;
+ 
+-    return ftell(handle->file);
++    return (mglong)ftell(handle->file);
+ }
+ 
+ void MG_Asset_Close(MG_Asset* handle)
+ {
+-    fclose(handle->file);
++    if (handle == nullptr)
++        return;
++    if (handle->file != nullptr)
++        fclose(handle->file);
+     delete handle;
+ }
+diff --git a/native/monogame/faudio/MGA_faudio.cpp b/native/monogame/faudio/MGA_faudio.cpp
+index d3de902..54b719d 100644
+--- a/native/monogame/faudio/MGA_faudio.cpp
++++ b/native/monogame/faudio/MGA_faudio.cpp
+@@ -16,6 +16,7 @@
+ #include <vector>
+ #include <atomic>
+ #include <mutex>
++#include <new>
+ 
+ #define _USE_MATH_DEFINES
+ #include <math.h>
+@@ -113,7 +114,9 @@ public:
+ 
+ MGA_System* MGA_System_Create()
+ {
+-	auto system = new MGA_System();
++	auto system = new (std::nothrow) MGA_System();
++	if (system == nullptr)
++		return nullptr;
+ 
+ 	uint32_t result = FAudioCreate(&system->faudio, 0, FAUDIO_DEFAULT_PROCESSOR);
+ 	if (result != 0)
+@@ -188,6 +191,8 @@ MGA_System* MGA_System_Create()
+ 	{
+ 		fprintf(stdout, "mg-audio: FAudio_CreateSubmixVoice failed: 0x%08X\n", (unsigned)result);
+ 		fflush(stdout);
++		if (system->reverbEffect)
++			system->reverbEffect->Release(system->reverbEffect);
+ 		FAudioVoice_DestroyVoice(system->masteringVoice);
+ 		FAudio_Release(system->faudio);
+ 		delete system;
+@@ -285,13 +290,15 @@ void MGA_System_SetReverbSettings(MGA_System* system, ReverbSettings& settings)
+ MGA_Buffer* MGA_Buffer_Create(MGA_System* system)
+ {
+ 	assert(system != nullptr);
+-	auto buffer = new MGA_Buffer();
+-	return buffer;
++	if (system == nullptr)
++		return nullptr;
++	return new (std::nothrow) MGA_Buffer();
+ }
+ 
+ void MGA_Buffer_Destroy(MGA_Buffer* buffer)
+ {
+-	assert(buffer != nullptr);
++	if (buffer == nullptr)
++		return;
+ 
+ 	if (buffer->data)
+ 		free(buffer->data);
+@@ -303,12 +310,30 @@ void MGA_Buffer_Destroy(MGA_Buffer* buffer)
+ 
+ void MGA_Buffer_InitializeFormat(MGA_Buffer* buffer, mgbyte* waveHeader, mgbyte* waveData, mgint length, mgint loopStart, mgint loopLength)
+ {
+-	assert(buffer != nullptr);
+-	assert(waveHeader != nullptr);
+-	assert(waveData != nullptr);
+-	assert(length > 0);
++	// Validate at runtime (asserts are compiled out with NDEBUG): malformed WAV
++	// headers from mods must not crash or throw across the P/Invoke boundary.
++	if (buffer == nullptr || waveHeader == nullptr || waveData == nullptr || length <= 0)
++		return;
+ 
+-	FAudioWaveFormatEx wformat = *(FAudioWaveFormatEx*)waveHeader;
++	// Copy only the classic WAVEFORMATEX prefix (16 bytes: through wBitsPerSample);
++	// a 16-byte PCM fmt chunk does not include cbSize, so reading sizeof(FAudioWaveFormatEx)
++	// (20 bytes with padding) could read past the caller's header buffer.
++	FAudioWaveFormatEx wformat;
++	memset(&wformat, 0, sizeof(wformat));
++	memcpy(&wformat, waveHeader, 16);
++	if (wformat.nChannels <= 0 || wformat.nSamplesPerSec <= 0 || wformat.wBitsPerSample <= 0)
++		return;
++	if (wformat.nBlockAlign <= 0 && (wformat.wFormatTag == FAUDIO_FORMAT_PCM || wformat.wFormatTag == FAUDIO_FORMAT_IEEE_FLOAT))
++	{
++		if ((wformat.wBitsPerSample % 8) == 0)
++			wformat.nBlockAlign = (uint16_t)(wformat.nChannels * (wformat.wBitsPerSample / 8));
++	}
++	if (wformat.nBlockAlign <= 0)
++		return;
++	if (wformat.nAvgBytesPerSec == 0)
++		wformat.nAvgBytesPerSec = wformat.nSamplesPerSec * wformat.nBlockAlign;
++	if (wformat.nAvgBytesPerSec == 0)
++		return;
+ 
+ 	if (wformat.wFormatTag == FAUDIO_FORMAT_PCM)
+ 	{
+@@ -328,7 +353,17 @@ void MGA_Buffer_InitializeFormat(MGA_Buffer* buffer, mgbyte* waveHeader, mgbyte*
+ 
+ 	if (wformat.wFormatTag == FAUDIO_FORMAT_IEEE_FLOAT)
+ 	{
+-		buffer->format = (FAudioWaveFormatEx*)malloc(sizeof(FAudioWaveFormatEx));
++		if (wformat.nSamplesPerSec == 0 || wformat.nChannels == 0 || wformat.nBlockAlign == 0)
++			return;
++		if (length % wformat.nBlockAlign != 0)
++			length -= length % wformat.nBlockAlign;
++		if (length <= 0)
++			return;
++
++		FAudioWaveFormatEx* format = (FAudioWaveFormatEx*)malloc(sizeof(FAudioWaveFormatEx));
++		if (format == nullptr)
++			return;
++		buffer->format = format;
+ 		memset(buffer->format, 0, sizeof(FAudioWaveFormatEx));
+ 		buffer->format->wFormatTag = FAUDIO_FORMAT_IEEE_FLOAT;
+ 		buffer->format->nSamplesPerSec = wformat.nSamplesPerSec;
+@@ -338,19 +373,23 @@ void MGA_Buffer_InitializeFormat(MGA_Buffer* buffer, mgbyte* waveHeader, mgbyte*
+ 		buffer->format->nAvgBytesPerSec = buffer->format->nSamplesPerSec * buffer->format->nBlockAlign;
+ 		buffer->format->cbSize = 0;
+ 
+-		// Buffer should be block aligned.
+-		assert((length % wformat.nBlockAlign) == 0);
+-
+ 		// Calculate duration
+ 		buffer->duration = ((mgulong)length * 1000) / buffer->format->nAvgBytesPerSec;
+ 
+-		buffer->length = length;
+-		buffer->data = (uint8_t*)malloc(length);
+-		memcpy(buffer->data, waveData, length);
++		buffer->length = (uint32_t)length;
++		buffer->data = (uint8_t*)malloc((size_t)length);
++		if (buffer->data == nullptr)
++		{
++			free(buffer->format);
++			buffer->format = nullptr;
++			buffer->length = 0;
++			return;
++		}
++		memcpy(buffer->data, waveData, (size_t)length);
+ 
+ 		memset(&buffer->buffer, 0, sizeof(buffer->buffer));
+ 		buffer->buffer.pAudioData = buffer->data;
+-		buffer->buffer.AudioBytes = length;
++		buffer->buffer.AudioBytes = (uint32_t)length;
+ 		buffer->buffer.LoopBegin = loopStart;
+ 		buffer->buffer.LoopLength = loopLength;
+ 		buffer->buffer.LoopCount = 0;
+@@ -362,8 +401,17 @@ void MGA_Buffer_InitializeFormat(MGA_Buffer* buffer, mgbyte* waveHeader, mgbyte*
+ 
+ 	if (wformat.wFormatTag == FAUDIO_FORMAT_MSADPCM)
+ 	{
++		if (wformat.nBlockAlign <= 0 || wformat.nChannels == 0 || wformat.nSamplesPerSec == 0)
++			return;
++		// Each block needs the 7-byte ADPCM header per channel; reject formats
++		// whose block is too small instead of producing a negative sample count.
++		if (wformat.nBlockAlign / wformat.nChannels < 7)
++			return;
++
+ 		const size_t size = sizeof(FAudioADPCMWaveFormat) + (7 * sizeof(FAudioADPCMCoefSet));
+ 		FAudioADPCMWaveFormat* format = (FAudioADPCMWaveFormat*)malloc(size);
++		if (format == nullptr)
++			return;
+ 		memset(format, 0, sizeof(FAudioADPCMWaveFormat));
+ 		format->wfx.wFormatTag = FAUDIO_FORMAT_MSADPCM;
+ 		format->wfx.nSamplesPerSec = wformat.nSamplesPerSec;
+@@ -382,7 +430,7 @@ void MGA_Buffer_InitializeFormat(MGA_Buffer* buffer, mgbyte* waveHeader, mgbyte*
+ 		format->aCoef[5] = { 460, -208 };
+ 		format->aCoef[6] = { 392, -232 };
+ 
+-		mgulong totalBlocks = length / wformat.nBlockAlign;
++		mgulong totalBlocks = (mgulong)(length / wformat.nBlockAlign);
+ 		mgulong totalSamples = totalBlocks * format->wSamplesPerBlock;
+ 		buffer->duration = (mgulong)((totalSamples * 1000) / wformat.nSamplesPerSec);
+ 
+@@ -393,16 +441,20 @@ void MGA_Buffer_InitializeFormat(MGA_Buffer* buffer, mgbyte* waveHeader, mgbyte*
+ 
+ 		buffer->format = (FAudioWaveFormatEx*)format;
+ 
+-		// Buffer should be block aligned.
+-		assert((length % wformat.nBlockAlign) == 0);
+-
+-		buffer->length = length;
+-		buffer->data = (uint8_t*)malloc(length);
+-		memcpy(buffer->data, waveData, length);
++		buffer->length = (uint32_t)length;
++		buffer->data = (uint8_t*)malloc((size_t)length);
++		if (buffer->data == nullptr)
++		{
++			free(format);
++			buffer->format = nullptr;
++			buffer->length = 0;
++			return;
++		}
++		memcpy(buffer->data, waveData, (size_t)length);
+ 
+ 		memset(&buffer->buffer, 0, sizeof(buffer->buffer));
+ 		buffer->buffer.pAudioData = buffer->data;
+-		buffer->buffer.AudioBytes = length;
++		buffer->buffer.AudioBytes = (uint32_t)length;
+ 		buffer->buffer.LoopBegin = loopStart;
+ 		buffer->buffer.LoopLength = loopLength;
+ 		buffer->buffer.LoopCount = 0;
+@@ -418,38 +470,55 @@ void MGA_Buffer_InitializeFormat(MGA_Buffer* buffer, mgbyte* waveHeader, mgbyte*
+ 		// TODO: The API here needs to change to pass
+ 		// additional data for this format to work.
+ 	}
+-	
+-	// TODO: This API doesn't have a way to indicate that the format
+-	// provided was not supported and this buffer is uninitialized.
+-	throw 0;
++
++	// Unsupported format tag: leave the buffer uninitialized instead of
++	// throwing a C++ exception through the extern "C" P/Invoke boundary.
+ }
+ 
+ void MGA_Buffer_InitializePCM(MGA_Buffer* buffer, mgbyte* waveData, mgint offset, mgint length, mgint sampleBits, mgint sampleRate, mgint channels, mgint loopStart, mgint loopLength)
+ {
+-	assert(buffer != nullptr);
+-	assert(offset >=0);
+-	assert(length > 0);
++	if (buffer == nullptr || offset < 0 || length <= 0 || sampleBits <= 0 || sampleRate <= 0 || channels <= 0)
++		return;
++	if ((sampleBits % 8) != 0)
++		return;
++	const int blockAlign = channels * (sampleBits / 8);
++	if (blockAlign <= 0 || blockAlign > 0xFFFF)
++		return;
++	if (length % blockAlign != 0)
++		length -= length % blockAlign;
++	if (length <= 0)
++		return;
++	const int64_t avgBytes = (int64_t)sampleRate * blockAlign;
++	if (avgBytes <= 0 || avgBytes > 0xFFFFFFFFLL)
++		return;
+ 
+-	buffer->format = (FAudioWaveFormatEx*)malloc(sizeof(FAudioWaveFormatEx));
++	FAudioWaveFormatEx* format = (FAudioWaveFormatEx*)malloc(sizeof(FAudioWaveFormatEx));
++	if (format == nullptr)
++		return;
++	buffer->format = format;
+ 	memset(buffer->format, 0, sizeof(FAudioWaveFormatEx));
+ 	buffer->format->wFormatTag = FAUDIO_FORMAT_PCM;
+-	buffer->format->nSamplesPerSec = sampleRate;
+-	buffer->format->nChannels = channels;
+-	buffer->format->nBlockAlign = channels * (sampleBits / 8);
+-	buffer->format->wBitsPerSample = sampleBits;
+-	buffer->format->nAvgBytesPerSec = buffer->format->nSamplesPerSec * buffer->format->nBlockAlign;
++	buffer->format->nSamplesPerSec = (uint32_t)sampleRate;
++	buffer->format->nChannels = (uint16_t)channels;
++	buffer->format->nBlockAlign = (uint16_t)blockAlign;
++	buffer->format->wBitsPerSample = (uint16_t)sampleBits;
++	buffer->format->nAvgBytesPerSec = (uint32_t)avgBytes;
+ 	buffer->format->cbSize = 0;
+ 
+-	// Buffer should be block aligned.
+-	assert((length % buffer->format->nBlockAlign) == 0);
+-
+-	buffer->length = length;
+-	buffer->data = (uint8_t*)malloc(length);
++	buffer->length = (uint32_t)length;
++	buffer->data = (uint8_t*)malloc((size_t)length);
++	if (buffer->data == nullptr)
++	{
++		free(buffer->format);
++		buffer->format = nullptr;
++		buffer->length = 0;
++		return;
++	}
+ 
+ 	// When we are pre-creating a buffer for streaming we don't
+ 	// have audio data to copy yet... so skip the copy.
+ 	if (waveData)
+-		memcpy(buffer->data, waveData + offset, length);
++		memcpy(buffer->data, waveData + offset, (size_t)length);
+ 
+ 	// Calculate duration
+ 	buffer->duration = ((mgulong)length * 1000) / buffer->format->nAvgBytesPerSec;
+@@ -457,7 +526,7 @@ void MGA_Buffer_InitializePCM(MGA_Buffer* buffer, mgbyte* waveData, mgint offset
+ 	// Set the buffer structure passed to SubmitSourceBuffer.
+ 	memset(&buffer->buffer, 0, sizeof(buffer->buffer));
+ 	buffer->buffer.pAudioData = buffer->data;
+-	buffer->buffer.AudioBytes = length;
++	buffer->buffer.AudioBytes = (uint32_t)length;
+ 	buffer->buffer.LoopBegin = loopStart;
+ 	buffer->buffer.LoopLength = loopLength;
+ 	buffer->buffer.LoopCount = 0;
+@@ -467,23 +536,33 @@ void MGA_Buffer_InitializePCM(MGA_Buffer* buffer, mgbyte* waveData, mgint offset
+ 
+ void MGA_Buffer_InitializeXact(MGA_Buffer* buffer, mguint codec, mgbyte* waveData, mgint length, mgint sampleRate, mgint blockAlignment, mgint channels, mgint loopStart, mgint loopLength)
+ {
+-	assert(buffer != nullptr);
+-	assert(waveData != nullptr);
+-	assert(length > 0);
++	if (buffer == nullptr || waveData == nullptr || length <= 0 || sampleRate <= 0 || blockAlignment <= 0 || channels <= 0)
++		return;
+ 
+ 	// Initialize XACT format
+-	buffer->format = (FAudioWaveFormatEx*)malloc(sizeof(FAudioWaveFormatEx));
++	FAudioWaveFormatEx* format = (FAudioWaveFormatEx*)malloc(sizeof(FAudioWaveFormatEx));
++	if (format == nullptr)
++		return;
++	buffer->format = format;
++	memset(buffer->format, 0, sizeof(FAudioWaveFormatEx));
+ 	buffer->format->wFormatTag = codec;
+-	buffer->format->nChannels = channels;
+-	buffer->format->nSamplesPerSec = sampleRate;
+-	buffer->format->nAvgBytesPerSec = sampleRate * blockAlignment;
+-	buffer->format->nBlockAlign = blockAlignment;
++	buffer->format->nChannels = (uint16_t)channels;
++	buffer->format->nSamplesPerSec = (uint32_t)sampleRate;
++	buffer->format->nAvgBytesPerSec = (uint32_t)((int64_t)sampleRate * blockAlignment);
++	buffer->format->nBlockAlign = (uint16_t)blockAlignment;
+ 	buffer->format->wBitsPerSample = 0; // Variable for compressed formats
+ 	buffer->format->cbSize = 0;
+ 
+-	buffer->length = length;
+-	buffer->data = (uint8_t*)malloc(length);
+-	memcpy(buffer->data, waveData, length);
++	buffer->length = (uint32_t)length;
++	buffer->data = (uint8_t*)malloc((size_t)length);
++	if (buffer->data == nullptr)
++	{
++		free(buffer->format);
++		buffer->format = nullptr;
++		buffer->length = 0;
++		return;
++	}
++	memcpy(buffer->data, waveData, (size_t)length);
+ 
+ 	// Calculate duration (approximate for compressed formats).
+ 	// MS-ADPCM (codec 2): each block holds ((blockAlignment / channels) - 6) * 2
+@@ -776,6 +855,11 @@ mgint MGA_Voice_GetFinishedBufferCount(MGA_Voice* voice)
+ void MGA_Voice_SetBuffer(MGA_Voice* voice, MGA_Buffer* buffer)
+ {
+ 	assert(voice != nullptr);
++	if (voice == nullptr)
++		return;
++	// An uninitialized/failed buffer has no format: never dereference it.
++	if (buffer != nullptr && buffer->format == nullptr)
++		return;
+ 
+ 	// If the voice has an existing source voice but the new buffer format doesn't match:
+ 	// We should destroy and recreate the source voice to be safe.
+@@ -828,8 +912,8 @@ void MGA_Voice_SetBuffer(MGA_Voice* voice, MGA_Buffer* buffer)
+ 
+ void MGA_Voice_AppendBuffer(MGA_Voice* voice, mgbyte* buffer, mguint size)
+ {
+-	assert(voice != nullptr);
+-	assert(buffer != nullptr);
++	if (voice == nullptr || buffer == nullptr || size == 0)
++		return;
+ 
+ 	if (voice->voice == nullptr)
+ 		return;
+@@ -840,29 +924,38 @@ void MGA_Voice_AppendBuffer(MGA_Voice* voice, mgbyte* buffer, mguint size)
+ 		std::lock_guard guard(voice->system->lock);
+ 
+ 		auto& freeRawBuffers = voice->system->freeRawBuffers;		
+-		for (int i = 0; i < freeRawBuffers.size(); i++)
++		for (int i = 0; i < (int)freeRawBuffers.size(); i++)
+ 		{
+ 			auto r = freeRawBuffers[i];
+-			if (r->length < size)
++			if (r == nullptr || r->data == nullptr || r->length < size)
+ 				continue;
+ 
+ 			raw = r;
+ 			freeRawBuffers.erase(freeRawBuffers.begin() + i);
++			// Take exactly one buffer; without the break every later match was
++			// also erased and leaked (never submitted or freed).
++			break;
+ 		}
+ 	}
+ 
+ 	if (raw == nullptr)
+ 	{
+-		auto& format = voice->format;
+-
+-		raw = new MGA_RawBuffer;
++		raw = new (std::nothrow) MGA_RawBuffer;
++		if (raw == nullptr)
++			return;
+ 		raw->data = (uint8_t*)malloc(size);
++		if (raw->data == nullptr)
++		{
++			delete raw;
++			return;
++		}
+ 		raw->length = size;
+ 	}
+ 
+ 	raw->voice = voice;
+ 
+-	assert(raw->length >= size);
++	if (raw->data == nullptr || raw->length < size)
++		return;
+ 	memcpy(raw->data, buffer, size);
+ 
+ 	// Copy the buffer structure and fix the looping state.
+@@ -882,7 +975,8 @@ void MGA_Voice_Play(MGA_Voice* voice, mgbyte looped)
+ 	if (voice->voice == nullptr)
+ 		return;
+ 
+-	if (voice->buffer != nullptr)
++	if (voice->buffer != nullptr && voice->buffer->format != nullptr
++		&& voice->buffer->data != nullptr && voice->buffer->buffer.AudioBytes > 0)
+ 	{
+ 		FAudioSourceVoice_Stop(voice->voice, 0, FAUDIO_COMMIT_NOW);
+ 		FAudioSourceVoice_FlushSourceBuffers(voice->voice);
+diff --git a/native/monogame/include/api_MGI.h b/native/monogame/include/api_MGI.h
+index 0e1dc55..32aeee2 100644
+--- a/native/monogame/include/api_MGI.h
++++ b/native/monogame/include/api_MGI.h
+@@ -17,3 +17,4 @@ MG_EXPORT void MGI_ReadRGBA(mgbyte* data, mgint dataBytes, MGProcessorType proce
+ MG_EXPORT void MGI_FreeRGBA(mgbyte* rgba);
+ MG_EXPORT void MGI_WriteJpg(mgbyte* data, mgint dataBytes, mgint width, mgint height, mgint quality, mgbyte*& jpg, mgint& jpgBytes);
+ MG_EXPORT void MGI_WritePng(mgbyte* data, mgint dataBytes, mgint width, mgint height, mgbyte*& png, mgint& pngBytes);
++MG_EXPORT void MGI_FreeBuffer(mgbyte* buffer);
+diff --git a/native/monogame/sdl/MGP_sdl.cpp b/native/monogame/sdl/MGP_sdl.cpp
+index 29226cf..e009ab4 100644
+--- a/native/monogame/sdl/MGP_sdl.cpp
++++ b/native/monogame/sdl/MGP_sdl.cpp
+@@ -265,6 +265,7 @@ MGP_Platform* MGP_Platform_Create(MGGameRunBehavior& behavior)
+ 			printf("SDL_Init failed: %s\n", SDL_GetError());
+             fflush(stdout);
+ 
++            SDL_Quit();
+ 			return nullptr;
+ 		}
+ 	}
+@@ -284,9 +285,18 @@ void MGP_Platform_Destroy(MGP_Platform* platform)
+ {
+ 	assert(platform != nullptr);
+ 
+-	// Destroy any active windows that may have been leaked.
+-	for (auto window : platform->windows)
+-		MGP_Window_Destroy(window);
++	// Destroy any active windows that may have been leaked. MGP_Window_Destroy
++	// removes the window from platform->windows, so loop instead of range-for
++	// (which would iterate invalidated iterators with >1 window).
++	while (!platform->windows.empty())
++		MGP_Window_Destroy(platform->windows.front());
++
++	for (auto& pair : platform->controllers)
++	{
++		if (pair.second != nullptr)
++			SDL_GameControllerClose(pair.second);
++	}
++	platform->controllers.clear();
+ 
+ 	delete platform;
+ }
+@@ -314,7 +324,8 @@ void* MGP_Platform_MakePath(const char* location, const char* path)
+     size_t length = location_len + separator_len + path_len + 1;
+ 
+     char* fpath = (char*)SDL_malloc(length);
+-    assert(fpath != nullptr);
++    if (fpath == nullptr)
++        return nullptr;
+ 
+     if (location_len > 0) {
+         snprintf(fpath, length, "%s%s%s", location, MG_PATH_SEPARATOR, path);
+@@ -525,7 +536,13 @@ mgbyte MGP_Platform_PollEvent(MGP_Platform* platform, MGP_Event& event_)
+             if (controller != nullptr)
+             {
+                 auto instanceId = SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(controller));
+-                platform->controllers.emplace(instanceId, controller);
++                auto inserted = platform->controllers.emplace(instanceId, controller);
++                if (!inserted.second)
++                {
++                    // Duplicate ADDED for an already-open instance: close the
++                    // extra handle instead of leaking/overwriting it.
++                    SDL_GameControllerClose(controller);
++                }
+                 event_.Type = MGEventType::ControllerAdded;
+                 event_.Timestamp = ev.cdevice.timestamp;
+                 event_.Controller.Id = instanceId;
+@@ -537,11 +554,14 @@ mgbyte MGP_Platform_PollEvent(MGP_Platform* platform, MGP_Event& event_)
+         }
+         case SDL_EventType::SDL_CONTROLLERDEVICEREMOVED:
+         {
+-            auto controller = platform->controllers[ev.cdevice.which];
+-            if (controller != nullptr)
++            // Use find(): operator[] would default-insert null entries for unknown ids.
++            auto pair = platform->controllers.find(ev.cdevice.which);
++            if (pair != platform->controllers.end())
+             {
+-                platform->controllers.erase(ev.cdevice.which);
+-                SDL_GameControllerClose(controller);
++                auto controller = pair->second;
++                platform->controllers.erase(pair);
++                if (controller != nullptr)
++                    SDL_GameControllerClose(controller);
+                 event_.Type = MGEventType::ControllerRemoved;
+                 event_.Timestamp = ev.cdevice.timestamp;
+                 event_.Controller.Id = ev.cdevice.which;
+@@ -1054,12 +1074,14 @@ void MGP_Window_Destroy(MGP_Window* window)
+ 	assert(window != nullptr);
+ 	assert(window->platform != nullptr);
+ 
+-	if(window->window != nullptr);
++	if (window->window != nullptr)
+ 	    SDL_DestroyWindow(window->window);
+ 
+     if (window->retiredWindow != nullptr)
+         SDL_DestroyWindow(window->retiredWindow);
+ 
++	window->window = nullptr;
++	window->retiredWindow = nullptr;
+ 	mg_remove(window->platform->windows, window);
+ 	delete window;
+ }
+@@ -1093,10 +1115,19 @@ void MGP_Window_SetIconBitmap(MGP_Window* window, mgbyte* icon, mgint length)
+ {
+     assert(window != nullptr);
+ 
++    if (window->window == nullptr || icon == nullptr || length <= 0)
++        return;
++
+     auto src = SDL_RWFromConstMem(icon, length);
++    if (src == nullptr)
++        return;
++
+     auto surface = SDL_LoadBMP_RW(src, 1);
++    if (surface == nullptr)
++        return;
+ 
+     SDL_SetWindowIcon(window->window, surface);
++    SDL_FreeSurface(surface);
+ }
+ 
+ void* MGP_Window_GetNativeHandle(MGP_Window* window)
+@@ -1311,25 +1342,46 @@ MGP_Cursor* MGP_Cursor_Create(MGSystemCursor cursor_)
+ {
+     auto cursor = new MGP_Cursor();
+     cursor->cursor = SDL_CreateSystemCursor((SDL_SystemCursor)cursor_);
++    if (cursor->cursor == nullptr)
++    {
++        delete cursor;
++        return nullptr;
++    }
+     return cursor;
+ }
+ 
+ MGP_Cursor* MGP_Cursor_CreateCustom(mgbyte* rgba, mgint width, mgint height, mgint originx, mgint originy)
+ {
+-    assert(rgba != nullptr);
++    if (rgba == nullptr || width <= 0 || height <= 0)
++        return nullptr;
+ 
+     auto cursor = new MGP_Cursor();
+ 
+     auto surface = SDL_CreateRGBSurfaceFrom(rgba, width, height, 32, width * 4, 0x000000ff, 0x0000FF00, 0x00FF0000, 0xFF000000);
++    if (surface == nullptr)
++    {
++        delete cursor;
++        return nullptr;
++    }
+     cursor->cursor = SDL_CreateColorCursor(surface, originx, originy);
++    // SDL_CreateColorCursor copies the pixels it needs; the temporary surface
++    // (which wraps the caller's buffer) must be freed here.
++    SDL_FreeSurface(surface);
++    if (cursor->cursor == nullptr)
++    {
++        delete cursor;
++        return nullptr;
++    }
+ 
+     return cursor;
+ }
+ 
+ void MGP_Cursor_Destroy(MGP_Cursor* cursor)
+ {
+-    assert(cursor != nullptr);
+-    SDL_FreeCursor(cursor->cursor);
++    if (cursor == nullptr)
++        return;
++    if (cursor->cursor != nullptr)
++        SDL_FreeCursor(cursor->cursor);
+     delete cursor;
+ }
+ 
+diff --git a/native/monogame/vulkan/MGG_Vulkan.cpp b/native/monogame/vulkan/MGG_Vulkan.cpp
+index 706ec03..22232d6 100644
+--- a/native/monogame/vulkan/MGG_Vulkan.cpp
++++ b/native/monogame/vulkan/MGG_Vulkan.cpp
+@@ -8,6 +8,8 @@
+ #include <stdlib.h>
+ #include <string>
+ #include <time.h>
++#include <chrono>
++#include <new>
+ 
+ #include "AlphaTestEffect.vk.mgfxo.h"
+ #include "BasicEffect.vk.mgfxo.h"
+@@ -429,7 +431,7 @@ struct MGG_GraphicsDevice
+ 	// only after new pipelines were compiled and at most once every few seconds.
+ 	std::string pipelineCachePath;
+ 	bool pipelineCacheDirty = false;
+-	time_t pipelineCacheLastSave = 0;
++	uint64_t pipelineCacheLastSaveMs = 0;
+ };
+ 
+ struct MGG_Texture
+@@ -582,7 +584,7 @@ static void MGVK_BufferCopyAndFlush(MGG_GraphicsDevice* device, MGG_Buffer* buff
+ static MGG_Buffer* MGVK_Buffer_Create(MGG_GraphicsDevice* device, MGBufferType type, mgint sizeInBytes, bool no_push);
+ static void MGVK_DestroyPipelines(MGG_GraphicsDevice* device, std::function<bool(const MGVK_PipelineState&)> compare);
+ static void MGVK_DestroyFrameResources(MGG_GraphicsDevice* device, FrameCounter currentFrame, mgbyte free_all);
+-static void MGVK_UpdateRenderPass(MGG_GraphicsDevice* device, FrameCounter currentFrame, VkCommandBuffer commandBuffer);
++static bool MGVK_UpdateRenderPass(MGG_GraphicsDevice* device, FrameCounter currentFrame, VkCommandBuffer commandBuffer);
+ static VkCommandBuffer MGVK_BeginNewCommandBuffer(MGG_GraphicsDevice* device, VkCommandPool pool = VK_NULL_HANDLE);
+ static void MGVK_ExecuteAndFreeCommandBuffer(MGG_GraphicsDevice* device, VkCommandBuffer commandBuffer, VkCommandPool pool = VK_NULL_HANDLE);
+ static void MGVK_ProcessDescriptorCaches(MGG_GraphicsDevice* device, FrameCounter currentFrame);
+@@ -668,7 +670,7 @@ static VkFormat ToVkFormat(MGSurfaceFormat format)
+ 	case MGSurfaceFormat::Vector4:
+ 		return VK_FORMAT_R32G32B32A32_SFLOAT;
+ 	case MGSurfaceFormat::HalfSingle:
+-		return VK_FORMAT_R32G32B32A32_SFLOAT;
++		return VK_FORMAT_R16_SFLOAT;
+ 	case MGSurfaceFormat::HalfVector2:
+ 		return VK_FORMAT_R16G16_SFLOAT;
+ 	case MGSurfaceFormat::HalfVector4:
+@@ -695,6 +697,7 @@ static VkFormat ToVkFormat(MGSurfaceFormat format)
+ 		return VK_FORMAT_BC1_RGBA_UNORM_BLOCK;
+ 	default:
+ 		assert(0);
++		return VK_FORMAT_UNDEFINED;
+ 	}
+ }
+ 
+@@ -746,6 +749,7 @@ static VkFormat ToVkFormat(MGVertexElementFormat format)
+ 		return VK_FORMAT_R16G16B16A16_SFLOAT;
+ 	default:
+ 		assert(0);
++		return VK_FORMAT_UNDEFINED;
+ 	}
+ }
+ 
+@@ -765,6 +769,7 @@ static VkPrimitiveTopology ToVkPrimitiveTopology(MGPrimitiveType type)
+ 		return VK_PRIMITIVE_TOPOLOGY_POINT_LIST;
+ 	default:
+ 		assert(0);
++		return VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+ 	}
+ }
+ 
+@@ -792,6 +797,7 @@ static VkImageViewType ToVkImageViewType(MGTextureType type, int layerCount = 1)
+ 		return VK_IMAGE_VIEW_TYPE_CUBE;
+ 	default:
+ 		assert(0);
++		return VK_IMAGE_VIEW_TYPE_2D;
+ 	}
+ }
+ 
+@@ -807,6 +813,7 @@ static VkImageType ToVkImageType(MGTextureType type)
+ 		return VK_IMAGE_TYPE_2D; // Cube maps are treated as 2D images with cube view.
+ 	default:
+ 		assert(0);
++		return VK_IMAGE_TYPE_2D;
+ 	}
+ }
+ 
+@@ -1467,9 +1474,9 @@ static VkBufferUsageFlags ToUsage(MGBufferType type)
+ 		break;
+ 	case MGBufferType::Constant:
+ 		return VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
+-		break;
+ 	default:
+ 		assert(0);
++		return VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
+ 	}
+ }
+ 
+@@ -1631,22 +1638,48 @@ static void MGVK_SavePipelineCache(MGG_GraphicsDevice* device, bool force)
+ 	if (device->pipelineCachePath.empty() || device->pipelineCache == VK_NULL_HANDLE || !device->pipelineCacheDirty)
+ 		return;
+ 
+-	const time_t now = time(nullptr);
+-	// Throttle disk writes (a few kilobytes to SD) unless the clock is unavailable.
+-	if (!force && device->pipelineCacheLastSave != 0 && now - device->pipelineCacheLastSave < 2)
++	// Monotonic throttle: time() returns -1/0 when the RTC is unavailable on
++	// Switch/emulators, which used to disable or unthrottle the disk writes.
++	const uint64_t nowMs = (uint64_t)std::chrono::duration_cast<std::chrono::milliseconds>(
++		std::chrono::steady_clock::now().time_since_epoch()).count();
++	if (!force && device->pipelineCacheLastSaveMs != 0 && nowMs >= device->pipelineCacheLastSaveMs
++		&& nowMs - device->pipelineCacheLastSaveMs < 2000)
+ 		return;
++	// Record the attempt (also on failure) so an unwritable path is retried at
++	// most every throttle window; pipelineCacheDirty stays set until a write succeeds.
++	device->pipelineCacheLastSaveMs = nowMs != 0 ? nowMs : 1;
+ 
+ 	size_t size = 0;
+ 	VkResult res = vkGetPipelineCacheData(device->device, device->pipelineCache, &size, nullptr);
+-	if (res != VK_SUCCESS || size == 0 || size > (size_t)MGVK_PIPELINE_CACHE_MAX_BYTES)
++	if (res != VK_SUCCESS && res != VK_INCOMPLETE)
++		return;
++	if (size == 0 || size > (size_t)MGVK_PIPELINE_CACHE_MAX_BYTES)
+ 	{
+ 		device->pipelineCacheDirty = false;
+ 		return;
+ 	}
+-	std::vector<uint8_t> blob(size);
+-	res = vkGetPipelineCacheData(device->device, device->pipelineCache, &size, blob.data());
+-	if (res != VK_SUCCESS || size == 0)
++
++	std::vector<uint8_t> blob;
++	bool haveBlob = false;
++	for (int attempt = 0; attempt < 4; ++attempt)
++	{
++		if (size == 0 || size > (size_t)MGVK_PIPELINE_CACHE_MAX_BYTES)
++			return;
++		blob.resize(size);
++		res = vkGetPipelineCacheData(device->device, device->pipelineCache, &size, blob.data());
++		if (res == VK_SUCCESS)
++		{
++			haveBlob = size > 0;
++			break;
++		}
++		// VK_INCOMPLETE: the cache grew between the size query and the fetch;
++		// retry with the updated size and keep the dirty flag until persisted.
++		if (res != VK_INCOMPLETE)
++			return;
++	}
++	if (!haveBlob)
+ 		return;
++	blob.resize(size);
+ 
+ 	MGVK_PipelineCacheHeader header;
+ 	memset(&header, 0, sizeof(header));
+@@ -1663,7 +1696,8 @@ static void MGVK_SavePipelineCache(MGG_GraphicsDevice* device, bool force)
+ 	FILE* file = fopen(tempPath.c_str(), "wb");
+ 	if (file == nullptr)
+ 	{
+-		device->pipelineCacheDirty = false;
++		printf("mg-display: native pipeline cache saved=%u bytes ok=0 path=%s\n", (unsigned)size, device->pipelineCachePath.c_str());
++		fflush(stdout);
+ 		return;
+ 	}
+ 	bool ok = fwrite(&header, 1, sizeof(header), file) == sizeof(header)
+@@ -1695,8 +1729,8 @@ static void MGVK_SavePipelineCache(MGG_GraphicsDevice* device, bool force)
+ 		}
+ 	}
+ 
+-	device->pipelineCacheDirty = false;
+-	device->pipelineCacheLastSave = now;
++	if (ok)
++		device->pipelineCacheDirty = false;
+ 	printf("mg-display: native pipeline cache saved=%u bytes ok=%d path=%s\n", (unsigned)size, ok ? 1 : 0, device->pipelineCachePath.c_str());
+ 	fflush(stdout);
+ }
+@@ -2212,38 +2246,48 @@ void MGVK_RecreateSwapChain(
+ 	// Create the surface.
+ #if defined(MG_SDL2)
+ 	auto sdl_window = (SDL_Window*)nativeWindowHandle;
+-	if (sdl_window != device->window)
+-	{
+-		MGVK_CleanupSwapChain(device);
+-
+-		if (device->surface != nullptr)
+-			vkDestroySurfaceKHR(device->instance, device->surface, nullptr);
+-
+-		if (!SDL_Vulkan_CreateSurface(sdl_window, device->instance, &device->surface))
++	const bool windowChanged = (sdl_window != device->window);
++	VkSurfaceKHR newSurface = device->surface;
++	if (windowChanged)
++	{
++		// Create the candidate surface first; the previous surface/swapchain stay
++		// intact if surface creation or validation fails below.
++		newSurface = VK_NULL_HANDLE;
++		if (!SDL_Vulkan_CreateSurface(sdl_window, device->instance, &newSurface))
+ 		{
+ 			printf("SDL_Vulkan_CreateSurface failed: %s\n", SDL_GetError());
+ 			fflush(stdout);
+-
+-			device->surface = VK_NULL_HANDLE;
+ 			return;
+ 		}
+-		VK_SET_OBJECT_NAME(device->device, (uint64_t)device->surface, VK_OBJECT_TYPE_SURFACE_KHR, "MGG_GraphicsDevice.surface");
+-
+-		device->window = sdl_window;
+ 	}
+ #else
+ #error Not Implemented
+ #endif
+ 
+-	MGVK_CleanupSwapChain(device);
+-
++	// Query capabilities before tearing anything down: a minimized window (zero
++	// extent) must keep the old swapchain rather than leave a half-cleaned state.
+ 	VkSurfaceCapabilitiesKHR surface_capabilities;
+-	res = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(device->physicalDevice, device->surface, &surface_capabilities);
+-	VK_CHECK_RESULT(res);
++	res = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(device->physicalDevice, newSurface, &surface_capabilities);
++	if (res != VK_SUCCESS)
++	{
++		printf("vkGetPhysicalDeviceSurfaceCapabilitiesKHR failed: %s\n", MGVK_ResultName(res));
++		fflush(stdout);
++#if defined(MG_SDL2)
++		if (windowChanged)
++			vkDestroySurfaceKHR(device->instance, newSurface, nullptr);
++#endif
++		return;
++	}
+ 
+ 	// If max extent is zero'd, it means the window is minimized, and we should leave the swapchain to VK_NULL_HANDLE and stop rendering (this is done in MGP_Platform_BeforeDraw()).
+ 	if (surface_capabilities.maxImageExtent.width == 0 || surface_capabilities.maxImageExtent.height == 0)
++	{
++#if defined(MG_SDL2)
++		if (windowChanged)
++			vkDestroySurfaceKHR(device->instance, newSurface, nullptr);
++#endif
+ 		return;
++	}
+ 
+ #ifdef DEBUG
+ 	printf("RecreateSwapchain: req=%d,%d, cur=%d,%d, min=%d,%d, max=%d,%d\n",
+@@ -2298,53 +2342,100 @@ void MGVK_RecreateSwapChain(
+ 	device->depthFormat = vkDepth;
+ 	device->multiSampleCount = multiSampleCount;
+ 
+-	// Check if the requested color format is supported, and fallback to another one otherwise.
++	// Check if the requested color format is supported, and fall back to another one otherwise.
+ 	VkFormat surface_format = VK_FORMAT_UNDEFINED;
++	VkColorSpaceKHR surface_color_space = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+ 	{
+ 		uint32_t format_count = 0;
+-		res = vkGetPhysicalDeviceSurfaceFormatsKHR(device->physicalDevice, device->surface, &format_count, nullptr);
+-		VK_CHECK_RESULT(res);
++		res = vkGetPhysicalDeviceSurfaceFormatsKHR(device->physicalDevice, newSurface, &format_count, nullptr);
++		if (res != VK_SUCCESS)
++		{
++			printf("vkGetPhysicalDeviceSurfaceFormatsKHR failed: %s\n", MGVK_ResultName(res));
++			fflush(stdout);
++#if defined(MG_SDL2)
++			if (windowChanged)
++				vkDestroySurfaceKHR(device->instance, newSurface, nullptr);
++#endif
++			return;
++		}
+ 
+ 		std::vector<VkSurfaceFormatKHR> surfFormats(format_count);
+-		res = vkGetPhysicalDeviceSurfaceFormatsKHR(device->physicalDevice, device->surface, &format_count, surfFormats.data());
+-		VK_CHECK_RESULT(res);
+-
+-	RETRY_SURFACE_FORMAT_SEARCH:
++		if (format_count > 0)
++		{
++			res = vkGetPhysicalDeviceSurfaceFormatsKHR(device->physicalDevice, newSurface, &format_count, surfFormats.data());
++			if (res != VK_SUCCESS)
++			{
++				printf("vkGetPhysicalDeviceSurfaceFormatsKHR failed: %s\n", MGVK_ResultName(res));
++				fflush(stdout);
++#if defined(MG_SDL2)
++				if (windowChanged)
++					vkDestroySurfaceKHR(device->instance, newSurface, nullptr);
++#endif
++				return;
++			}
++		}
+ 
+-		for (const auto& surfFormat : surfFormats)
++		auto pickFormat = [&](VkFormat wanted, bool requireSrgbNonlinear) -> bool
+ 		{
+-			if (surfFormat.colorSpace != VK_COLOR_SPACE_SRGB_NONLINEAR_KHR)
+-				continue;
+-			if (surfFormat.format != vkColor)
+-				continue;
++			for (const auto& surfFormat : surfFormats)
++			{
++				if (requireSrgbNonlinear && surfFormat.colorSpace != VK_COLOR_SPACE_SRGB_NONLINEAR_KHR)
++					continue;
++				if (wanted != VK_FORMAT_UNDEFINED && surfFormat.format != wanted)
++					continue;
++				surface_format = surfFormat.format;
++				surface_color_space = surfFormat.colorSpace;
++				return true;
++			}
++			return false;
++		};
+ 
+-			// The expected format is supported.
+-			surface_format = surfFormat.format;
+-			break;
+-		}
++		const VkFormat requestedColor = vkColor;
++		bool found = pickFormat(vkColor, true);
+ 
+ 		// Some hardware only supports BGRA.
+ 		// For the swapchain allow BGRA to match to RGBA.
+-		if (surface_format == VK_FORMAT_UNDEFINED && vkColor == VK_FORMAT_R8G8B8A8_UNORM)
++		if (!found && vkColor == VK_FORMAT_R8G8B8A8_UNORM)
+ 		{
+ 			vkColor = VK_FORMAT_B8G8R8A8_UNORM;
+-			goto RETRY_SURFACE_FORMAT_SEARCH;
++			found = pickFormat(vkColor, true);
+ 		}
+-
+-		if (surface_format == VK_FORMAT_UNDEFINED && vkColor == VK_FORMAT_R8G8B8A8_SRGB)
++		if (!found && vkColor == VK_FORMAT_R8G8B8A8_SRGB)
+ 		{
+ 			vkColor = VK_FORMAT_B8G8R8A8_SRGB;
+-			goto RETRY_SURFACE_FORMAT_SEARCH;
++			found = pickFormat(vkColor, true);
+ 		}
+-
++		// Accept any offered format/colour-space pair rather than leaving the
++		// device without a swapchain (e.g. surfaces that only advertise a
++		// non-SRGB colour space or a different 8-bit format).
++		if (!found)
++			found = pickFormat(VK_FORMAT_UNDEFINED, true);
++		if (!found)
++			found = pickFormat(VK_FORMAT_UNDEFINED, false);
++		if (!found)
++		{
++			printf("Requested swapchain format was unsupported!\n");
++			fflush(stdout);
++#if defined(MG_SDL2)
++			if (windowChanged)
++				vkDestroySurfaceKHR(device->instance, newSurface, nullptr);
++#endif
++			return;
++		}
++		// Vulkan 1.0 drivers may report VK_FORMAT_UNDEFINED to mean "any format".
++		if (surface_format == VK_FORMAT_UNDEFINED)
++			surface_format = vkColor != VK_FORMAT_UNDEFINED ? vkColor : requestedColor;
+ 		if (surface_format == VK_FORMAT_UNDEFINED)
+ 		{
+-			// TODO: We need a better "log" method that isn't just printfs.
+-			// TODO: Would be nice to log the unsupported surface format.
+-
+ 			printf("Requested swapchain format was unsupported!\n");
++			fflush(stdout);
++#if defined(MG_SDL2)
++			if (windowChanged)
++				vkDestroySurfaceKHR(device->instance, newSurface, nullptr);
++#endif
+ 			return;
+ 		}
++		device->colorFormat = vkColor;
+ 	}
+ 
+ 	// Requested swapchain extent will be clamped based on the surface's min/max extent.
+@@ -2363,12 +2454,33 @@ void MGVK_RecreateSwapChain(
+ 
+ 	// Query supported present modes and select the best one
+ 	uint32_t presentModeCount = 0;
+-	res = vkGetPhysicalDeviceSurfacePresentModesKHR(device->physicalDevice, device->surface, &presentModeCount, nullptr);
+-	VK_CHECK_RESULT(res);
++	res = vkGetPhysicalDeviceSurfacePresentModesKHR(device->physicalDevice, newSurface, &presentModeCount, nullptr);
++	if (res != VK_SUCCESS)
++	{
++		printf("vkGetPhysicalDeviceSurfacePresentModesKHR failed: %s\n", MGVK_ResultName(res));
++		fflush(stdout);
++#if defined(MG_SDL2)
++		if (windowChanged)
++			vkDestroySurfaceKHR(device->instance, newSurface, nullptr);
++#endif
++		return;
++	}
+ 
+ 	std::vector<VkPresentModeKHR> presentModes(presentModeCount);
+-	res = vkGetPhysicalDeviceSurfacePresentModesKHR(device->physicalDevice, device->surface, &presentModeCount, presentModes.data());
+-	VK_CHECK_RESULT(res);
++	if (presentModeCount > 0)
++	{
++		res = vkGetPhysicalDeviceSurfacePresentModesKHR(device->physicalDevice, newSurface, &presentModeCount, presentModes.data());
++		if (res != VK_SUCCESS)
++		{
++			printf("vkGetPhysicalDeviceSurfacePresentModesKHR failed: %s\n", MGVK_ResultName(res));
++			fflush(stdout);
++#if defined(MG_SDL2)
++			if (windowChanged)
++				vkDestroySurfaceKHR(device->instance, newSurface, nullptr);
++#endif
++			return;
++		}
++	}
+ 
+ 	// Prefer MAILBOX -> IMMEDIATE -> FIFO (FIFO is always supported)
+ 	device->syncInterval = syncInterval; // 0 is IMMEDIATE, 1 is either MAILBOX or FIFO, 2 is half-Vsync and we currently don't support that on Vulkan.
+@@ -2431,9 +2543,9 @@ void MGVK_RecreateSwapChain(
+ 	}
+ 
+ 	VkSwapchainCreateInfoKHR create_info = { VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR };
+-	create_info.surface = device->surface;
++	create_info.surface = newSurface;
+ 	create_info.imageFormat = surface_format;
+-	create_info.imageColorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
++	create_info.imageColorSpace = surface_color_space;
+ 	create_info.imageExtent = extent;
+ 	create_info.imageArrayLayers = 1;
+ 	create_info.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+@@ -2460,8 +2572,32 @@ void MGVK_RecreateSwapChain(
+ 	if (surface_capabilities.maxImageCount > 0)
+ 		create_info.minImageCount = std::min(create_info.minImageCount, surface_capabilities.maxImageCount);
+ 
++	// All validation passed: now it is safe to tear down the old swapchain and
++	// swap the surface/window handle (if it changed).
++#if defined(MG_SDL2)
++	if (windowChanged)
++	{
++		MGVK_CleanupSwapChain(device);
++		if (device->surface != VK_NULL_HANDLE)
++			vkDestroySurfaceKHR(device->instance, device->surface, nullptr);
++		device->surface = newSurface;
++		device->window = sdl_window;
++		VK_SET_OBJECT_NAME(device->device, (uint64_t)device->surface, VK_OBJECT_TYPE_SURFACE_KHR, "MGG_GraphicsDevice.surface");
++	}
++	else
++	{
++		MGVK_CleanupSwapChain(device);
++	}
++#endif
++
+ 	res = vkCreateSwapchainKHR(device->device, &create_info, nullptr, &device->swapchain);
+-	VK_CHECK_RESULT(res);
++	if (res != VK_SUCCESS)
++	{
++		printf("vkCreateSwapchainKHR failed: %s\n", MGVK_ResultName(res));
++		fflush(stdout);
++		device->swapchain = VK_NULL_HANDLE;
++		return;
++	}
+ 	VK_SET_OBJECT_NAME(device->device, device->swapchain, VK_OBJECT_TYPE_SWAPCHAIN_KHR, "MGG_GraphicsDevice.swapchain");
+ 
+ 	uint32_t swapchainCount = 0;
+@@ -2522,6 +2658,10 @@ void MGVK_RecreateSwapChain(
+ 		device->frames.resize(swapchainCount);
+ 		device->swapchains.resize(swapchainCount);
+ 
++		// The frame count changed: keep frameIndex in bounds and consistent with
++		// device->frame (also fixes stale-index OOB in ResizeSwapchain/Present).
++		device->frameIndex = swapchainCount > 0 ? (device->frame % swapchainCount) : 0;
++
+ 		for (int i = 0; i < device->swapchainCount; i++)
+ 		{
+ 			auto& frame = device->frames[i];
+@@ -2633,8 +2773,6 @@ void MGVK_RecreateSwapChain(
+ 
+ void MGVK_RecreateSwapChain(MGG_GraphicsDevice* device)
+ {
+-	MGVK_CleanupSwapChain(device);
+-
+ 	if (device->window == nullptr)
+ 	{
+ 		printf("Cannot recreate swapchain: window is null!\n");
+@@ -2710,7 +2848,7 @@ mgbyte MGG_GraphicsDevice_ResizeSwapchain(
+ 
+ 	MGVK_PrepareFrame(device);
+ 
+-	if (isSwapchainBound)
++	if (isSwapchainBound || (device->swapchain != VK_NULL_HANDLE && device->targets.targets[0] == nullptr))
+ 	{
+ 		MGG_GraphicsDevice_SetRenderTargets(device, nullptr, nullptr, 0);
+ 	}
+@@ -2791,42 +2929,118 @@ void MGVK_BeginCommandBuffer(VkCommandBuffer commandBuffer)
+ 	//vkCmdSetDepthClampEnableEXT(commandBuffer, VK_TRUE);
+ }
+ 
+-void MGVK_TryAcquireSwap(MGG_GraphicsDevice* device, MGVK_Frame& frame)
++// Invalidate every CPU-side mirror of command-buffer binding state. Used after
++// re-beginning a frame command buffer mid-frame (GetData/GetBackBufferData/
++// OcclusionQuery_End) where Vulkan drops all recorded state.
++static void MGVK_InvalidateRecordedState(MGG_GraphicsDevice* device)
+ {
++	device->pipelineStateDirty = true;
++	device->shaderDirty = true;
++	device->scissorDirty = true;
++	device->blendFactorDirty = true;
++	device->renderTargetDirty = true;
++	device->uniformsDirty = 0xFFFFFFFF;
++	device->textureSamplerDirty = 0xFFFFFFFF;
++	device->vertexBuffersDirty = 0xFFFFFFFF;
++	device->indexBufferDirty = true;
++	device->boundDescriptorSetOffset = -1;
++	device->boundDescriptorSetCount = 0;
++	device->boundDescriptorSets[0] = VK_NULL_HANDLE;
++	device->boundDescriptorSets[1] = VK_NULL_HANDLE;
++	device->boundDynamicOffsets[0] = 0;
++	device->boundDynamicOffsets[1] = 0;
++	device->inRenderPass = false;
++}
++
++void MGVK_TryAcquireSwap(MGG_GraphicsDevice* device)
++{
++	assert(device != nullptr);
++	if (device->frames.empty() || device->frameIndex >= device->frames.size())
++		return;
++
+ 	VkResult res;
+ 
+ 	// Block and wait for the frame to be done rendering.
+-	if (frame.is_rendering)
++	if (device->frames[device->frameIndex].is_rendering)
+ 	{
+ 		unsigned long long profWaitStart = MGP_PROF_NOW();
+-		res = vkWaitForFences(device->device, 1, &frame.completedFence, VK_TRUE, UINT64_MAX);
++		res = vkWaitForFences(device->device, 1, &device->frames[device->frameIndex].completedFence, VK_TRUE, UINT64_MAX);
+ 		MGP_PROF_TIME(MGP_TIMER_WAIT_FENCE, profWaitStart);
+ 		VK_CHECK_RESULT(res);
+-		frame.is_rendering = false;
++		device->frames[device->frameIndex].is_rendering = false;
+ 	}
+ 
+ 	// Do we need to get the next swapchain image?
+-	if (device->swapchain != VK_NULL_HANDLE && frame.image_index == -1)
++	if (device->swapchain != VK_NULL_HANDLE && device->frames[device->frameIndex].image_index == -1)
+ 	{
+ 		unsigned long long profAcquireStart = MGP_PROF_NOW();
+ 		res = vkAcquireNextImageKHR(device->device, device->swapchain, UINT64_MAX,
+-			frame.imageAcquiredSemaphore, VK_NULL_HANDLE, &frame.image_index);
++			device->frames[device->frameIndex].imageAcquiredSemaphore, VK_NULL_HANDLE,
++			&device->frames[device->frameIndex].image_index);
+ 		MGP_PROF_TIME(MGP_TIMER_ACQUIRE, profAcquireStart);
+-		VK_CHECK_RESULT(res);
++
++		if (res == VK_ERROR_OUT_OF_DATE_KHR || res == VK_ERROR_SURFACE_LOST_KHR)
++		{
++			// Recoverable: the surface changed between frames (dock/undock, resize).
++			// Recreate the swapchain and retry the acquire once. Recreate may
++			// reallocate device->frames, so re-fetch the frame by index afterwards.
++			printf("mg-display: native acquire failed with %s, recreating swapchain...\n", MGVK_ResultName(res));
++			fflush(stdout);
++			device->frames[device->frameIndex].image_index = -1;
++			MGVK_RecreateSwapChain(device);
++
++			if (device->frames.empty() || device->frameIndex >= device->frames.size())
++				return;
++
++			auto& frame = device->frames[device->frameIndex];
++			frame.image_index = -1;
++			frame.is_rendering = false;
++
++			if (device->swapchain != VK_NULL_HANDLE)
++			{
++				unsigned long long profRetryStart = MGP_PROF_NOW();
++				res = vkAcquireNextImageKHR(device->device, device->swapchain, UINT64_MAX,
++					frame.imageAcquiredSemaphore, VK_NULL_HANDLE, &frame.image_index);
++				MGP_PROF_TIME(MGP_TIMER_ACQUIRE, profRetryStart);
++				if (res == VK_ERROR_OUT_OF_DATE_KHR || res == VK_ERROR_SURFACE_LOST_KHR)
++				{
++					frame.image_index = -1;
++				}
++				else if (res != VK_SUCCESS && res != VK_SUBOPTIMAL_KHR)
++				{
++					VK_CHECK_RESULT(res);
++				}
++			}
++		}
++		else if (res != VK_SUCCESS && res != VK_SUBOPTIMAL_KHR)
++		{
++			VK_CHECK_RESULT(res);
++		}
+ 	}
+ 
++	if (device->frames.empty() || device->frameIndex >= device->frames.size())
++		return;
++
+ 	// This should be cleared by now.
+-	res = vkResetFences(device->device, 1, &frame.completedFence);
++	res = vkResetFences(device->device, 1, &device->frames[device->frameIndex].completedFence);
+ 	VK_CHECK_RESULT(res);
+ }
+ 
+ void MGVK_PrepareFrame(MGG_GraphicsDevice* device)
+ {
+-	auto& frame = device->frames[device->frameIndex];
++	assert(device != nullptr);
++	if (device->frames.empty() || device->frameIndex >= device->frames.size())
++		return;
+ 
+ 	// This is only here for the first frame or for after the
+ 	// swapchain is resized...  normally this occurs on Present.
+-	MGVK_TryAcquireSwap(device, frame);
++	// May recreate the swapchain and reallocate device->frames.
++	MGVK_TryAcquireSwap(device);
++
++	if (device->frames.empty() || device->frameIndex >= device->frames.size())
++		return;
++
++	auto& frame = device->frames[device->frameIndex];
+ 
+ 	// StardewMAPI-nx (profiler): CPU time of the frame preparation that follows the
+ 	// swap acquire (descriptor cache sweep, deferred destroys, command buffer reset).
+@@ -2888,7 +3102,8 @@ void MGG_GraphicsDevice_Clear(MGG_GraphicsDevice* device, MGClearOptions options
+ 	auto& frame = device->frames[device->frameIndex];
+ 	assert(frame.is_recording);
+ 
+-	MGVK_UpdateRenderPass(device, device->frame, frame.commandBuffer);
++	if (!MGVK_UpdateRenderPass(device, device->frame, frame.commandBuffer))
++		return;
+ 
+ 	int num_attachments = 0;
+ 
+@@ -3028,8 +3243,14 @@ static void MGVK_DestroyFrameResources(MGG_GraphicsDevice* device, FrameCounter
+ 		while (!device->destroyTextures.empty())
+ 		{
+ 			auto texture = device->destroyTextures.front();
+-			auto diff = currentFrame - texture->frame;
+-			if (!free_all && diff < device->freeFrames)
++			auto age = currentFrame - texture->frame;
++			if (texture->writeFrame != (FrameCounter)-1)
++			{
++				auto writeAge = currentFrame - texture->writeFrame;
++				if (writeAge < age)
++					age = writeAge;
++			}
++			if (!free_all && age < device->freeFrames)
+ 				break;
+ 
+ 			device->destroyTextures.pop();
+@@ -3198,7 +3419,6 @@ void MGG_GraphicsDevice_Present(MGG_GraphicsDevice* device, mgint currentFrame,
+ 	assert(device != nullptr);
+ 	assert(syncInterval >= 0);
+ 	assert(currentFrame >= 0);
+-	assert((device->frame % device->swapchainCount) == currentFrame);
+ 
+ 	// StardewMAPI-nx (profiler): whole Present (submit + present + cleanup + next frame acquire).
+ 	unsigned long long profPresentStart = MGP_PROF_NOW();
+@@ -3207,10 +3427,35 @@ void MGG_GraphicsDevice_Present(MGG_GraphicsDevice* device, mgint currentFrame,
+ 	unsigned long long profSubmitNs = 0;
+ 	unsigned long long profPresentNs = 0;
+ 
++	if (device->swapchain == VK_NULL_HANDLE || device->swapchainCount == 0
++		|| device->frames.empty() || device->frameIndex >= device->frames.size())
++	{
++		// No presentable swapchain (minimized window or failed recreate): skip the
++		// GPU submit/present and keep frame bookkeeping moving safely.
++		++device->frame;
++		device->frameIndex = device->swapchainCount > 0 ? (device->frame % device->swapchainCount) : 0;
++		MGVK_PrepareFrame(device);
++		MGG_Profile_Present(profEndCbNs, profFlushNs, profSubmitNs, profPresentNs, MGP_PROF_NOW() - profPresentStart);
++		MGVK_SavePipelineCache(device, false);
++		return;
++	}
++
++	assert((device->frame % device->swapchainCount) == currentFrame);
++
+ 	auto frameIndex = currentFrame % device->swapchainCount;
+ 
+ 	auto& frame = device->frames[device->frameIndex];
+ 	assert(frame.is_recording);
++	if (frame.image_index < 0 || (uint32_t)frame.image_index >= device->swapchainCount
++		|| (size_t)frame.image_index >= device->swapchains.size()
++		|| device->swapchains[frame.image_index].texture == nullptr)
++	{
++		// Acquire failed/out of date without a valid image: do not index swapchains[-1].
++		++device->frame;
++		device->frameIndex = device->frame % device->swapchainCount;
++		MGVK_PrepareFrame(device);
++		return;
++	}
+ 	auto& swap = device->swapchains[frame.image_index];
+ 
+ 	MGVK_EndRenderPass(device, frame.commandBuffer);
+@@ -3279,7 +3524,7 @@ void MGG_GraphicsDevice_Present(MGG_GraphicsDevice* device, mgint currentFrame,
+ 		MGP_PROF_TIME(MGP_TIMER_TRANSFER_CLEANUP, profXferStart);
+ 	}
+ 
+-	if (res == VK_ERROR_OUT_OF_DATE_KHR)
++	if (res == VK_ERROR_OUT_OF_DATE_KHR || res == VK_ERROR_SURFACE_LOST_KHR)
+ 	{
+ 		// This will happen if the window is minimized too, or when the surface
+ 		// goes out of date across a dock/undock transition.
+@@ -3290,6 +3535,8 @@ void MGG_GraphicsDevice_Present(MGG_GraphicsDevice* device, mgint currentFrame,
+ 			device->outputHeight > 0 ? device->outputHeight : device->swapchainHeight);
+ 		fflush(stdout);
+ 
++		// MGVK_RecreateSwapChain may destroy/reallocate device->frames and
++		// device->swapchains: the `frame`/`swap` references above are invalid from here.
+ 		MGVK_RecreateSwapChain(device);
+ 
+ 		if (device->swapchain == VK_NULL_HANDLE)
+@@ -3306,8 +3553,13 @@ void MGG_GraphicsDevice_Present(MGG_GraphicsDevice* device, mgint currentFrame,
+ 		VK_CHECK_RESULT(res);
+ 	}
+ 
+-	frame.image_index = -1;
+-	frame.is_rendering = true;
++	// Re-fetch the current frame by index (never touch the pre-recreate reference).
++	if (!device->frames.empty() && device->frameIndex < device->frames.size())
++	{
++		auto& current = device->frames[device->frameIndex];
++		current.image_index = -1;
++		current.is_rendering = true;
++	}
+ 
+ 	// Move the pending buffers to the free list
+ 	// for reuse on the next frame.
+@@ -3336,11 +3588,20 @@ void MGG_GraphicsDevice_Present(MGG_GraphicsDevice* device, mgint currentFrame,
+ 
+ 		// Increment to the next frame.
+ 		++device->frame;
+-		device->frameIndex = device->frame % device->swapchainCount;
++		device->frameIndex = device->swapchainCount > 0 ? (device->frame % device->swapchainCount) : 0;
+ 
+ 		// Get the next swap frame here so that any blocking
+ 		// waiting for the GPU to finish occurs during Present.
+ 		MGVK_PrepareFrame(device);
++
++		// After a swapchain recreate the swapchain target was dropped during
++		// cleanup; rebind the new backbuffer once the next image is acquired.
++		if (device->swapchain != VK_NULL_HANDLE && device->frames.size() > 0
++			&& device->frameIndex < device->frames.size()
++			&& device->targets.targets[0] == nullptr)
++		{
++			MGG_GraphicsDevice_SetRenderTargets(device, nullptr, nullptr, 0);
++		}
+ 	}
+ 
+ 	// StardewMAPI-nx (profiler): end of Present; records this frame's timers and
+@@ -3533,12 +3794,37 @@ void MGG_GraphicsDevice_SetRenderTargets(MGG_GraphicsDevice* device, MGG_Texture
+ 
+ 	MGP_PROF_ADD(MGP_CTR_SETTARGETS, 1);
+ 
++	if (device->frames.empty() || device->frameIndex >= device->frames.size())
++	{
++		memset(device->targets.targets, 0, sizeof(device->targets.targets));
++		device->targets.numTargets = 0;
++		for (int i = 0; i < MGVK_NUM_TARGETS; i++)
++			device->targets.arraySlices[i] = std::nullopt;
++		device->pipelineStateDirty = true;
++		device->renderTargetDirty = true;
++		return;
++	}
++
+ 	auto& frame = device->frames[device->frameIndex];
+ 
+ 	if (targets == nullptr || count == 0)
+ 	{
+-		if (frame.image_index == -1)
++		if (device->swapchain == VK_NULL_HANDLE
++			|| frame.image_index < 0
++			|| (uint32_t)frame.image_index >= device->swapchainCount
++			|| (size_t)frame.image_index >= device->swapchains.size()
++			|| device->swapchains[frame.image_index].texture == nullptr)
++		{
++			// No presentable swapchain image: drop the targets so draws/clears
++			// become safe no-ops instead of indexing swapchains[-1] or a null target.
++			memset(device->targets.targets, 0, sizeof(device->targets.targets));
++			device->targets.numTargets = 0;
++			for (int i = 0; i < MGVK_NUM_TARGETS; i++)
++				device->targets.arraySlices[i] = std::nullopt;
++			device->pipelineStateDirty = true;
++			device->renderTargetDirty = true;
+ 			return;
++		}
+ 
+ 		device->targets.targets[0] = device->swapchains[frame.image_index].texture;
+ 		memset(device->targets.targets + 1, 0, sizeof(MGG_Texture*) * (MGVK_NUM_TARGETS - 1));
+@@ -3870,12 +4156,23 @@ static void MGVK_CmdCopyImageToBuffer(
+ 	vkCmdCopyImageToBuffer(cmds, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buffer, 1, &region);
+ }
+ 
+-static void MGVK_UpdateRenderPass(MGG_GraphicsDevice* device, FrameCounter currentFrame, VkCommandBuffer commandBuffer)
++static bool MGVK_UpdateRenderPass(MGG_GraphicsDevice* device, FrameCounter currentFrame, VkCommandBuffer commandBuffer)
+ {
+     const int MAX_ATTACHMENTS = 6;
+ 
++	// No valid render target (device has no swapchain / target was destroyed):
++	// skip starting a render pass so draws and clears become no-ops instead of
++	// dereferencing a null target or recording outside a render pass.
++	if (device->targets.numTargets <= 0 || device->targets.targets[0] == nullptr)
++		return false;
++	for (int i = 0; i < device->targets.numTargets && i < MGVK_NUM_TARGETS; i++)
++	{
++		if (device->targets.targets[i] == nullptr)
++			return false;
++	}
++
+ 	if (device->inRenderPass && !device->renderTargetDirty)
+-		return;
++		return true;
+ 
+ 	MGVK_EndRenderPass(device, commandBuffer);
+ 
+@@ -3891,8 +4188,10 @@ static void MGVK_UpdateRenderPass(MGG_GraphicsDevice* device, FrameCounter curre
+ 
+ 		device->targets.firstUse[i] = target->writeFrame != currentFrame;
+ 
+-		// Mark the targets as being written to this frame.
++		// Mark the targets as being written to this frame (both fields: the
++		// render-target age is used by MGVK_DestroyFrameResources as well).
+ 		target->writeFrame = currentFrame;
++		target->frame = currentFrame;
+ 	}
+ 
+ 	// Lookup the texture set in the cache.
+@@ -4184,6 +4483,7 @@ static void MGVK_UpdateRenderPass(MGG_GraphicsDevice* device, FrameCounter curre
+ 	device->renderTargetDirty = false;
+ 	device->pipelineStateDirty = true;
+ 	device->deferredOcclusionQueries.clear();
++	return true;
+ }
+ 
+ static const int DefaultPoolSize = 16384;
+@@ -4817,7 +5117,8 @@ void MGG_GraphicsDevice_Draw(MGG_GraphicsDevice* device, MGPrimitiveType primiti
+ 	auto& frame = device->frames[device->frameIndex];
+ 	assert(frame.is_recording);
+ 
+-	MGVK_UpdateRenderPass(device, device->frame, frame.commandBuffer);
++	if (!MGVK_UpdateRenderPass(device, device->frame, frame.commandBuffer))
++		return;
+ 
+ 	auto topology = ToVkPrimitiveTopology(primitiveType);
+ 	if (device->pipelineState.topology != topology)
+@@ -4846,7 +5147,8 @@ void MGG_GraphicsDevice_DrawIndexed(MGG_GraphicsDevice* device, MGPrimitiveType
+ 	auto& frame = device->frames[device->frameIndex];
+ 	assert(frame.is_recording);
+ 
+-	MGVK_UpdateRenderPass(device, device->frame, frame.commandBuffer);
++	if (!MGVK_UpdateRenderPass(device, device->frame, frame.commandBuffer))
++		return;
+ 
+ 	auto topology = ToVkPrimitiveTopology(primitiveType);
+ 	if (device->pipelineState.topology != topology)
+@@ -4896,7 +5198,8 @@ void MGG_GraphicsDevice_DrawIndexedInstanced(
+ 	auto& frame = device->frames[device->frameIndex];
+ 	assert(frame.is_recording);
+ 
+-	MGVK_UpdateRenderPass(device, device->frame, frame.commandBuffer);
++	if (!MGVK_UpdateRenderPass(device, device->frame, frame.commandBuffer))
++		return;
+ 
+ 	auto topology = ToVkPrimitiveTopology(primitiveType);
+ 	if (device->pipelineState.topology != topology)
+@@ -5141,13 +5444,31 @@ void MGG_GraphicsDevice_ResolveRenderTargets(MGG_GraphicsDevice* device)
+ 
+ void MGG_GraphicsDevice_GetBackBufferData(MGG_GraphicsDevice* device, mgint x, mgint y, mgint width, mgint height, void* data, mgint count, mgint dataBytes)
+ {
+-	assert(device != nullptr);
+-	assert(data != nullptr);
+-	assert(count > 0);
+-	assert(dataBytes > 0);
+-
++	if (device == nullptr || data == nullptr || count <= 0 || dataBytes <= 0)
++		return;
++	if (device->frames.empty() || device->frameIndex >= device->frames.size())
++		return;
+ 	auto& frame = device->frames[device->frameIndex];
+-	assert(frame.is_recording);
++	if (!frame.is_recording)
++		return;
++	if (device->swapchain == VK_NULL_HANDLE || frame.image_index < 0
++		|| (uint32_t)frame.image_index >= device->swapchainCount
++		|| (size_t)frame.image_index >= device->swapchains.size()
++		|| device->swapchains[frame.image_index].texture == nullptr)
++		return;
++
++	// Clamp the requested rectangle to the swapchain image to avoid out-of-range blits.
++	const VkExtent3D extent = device->swapchains[frame.image_index].texture->info.extent;
++	if (x < 0 || y < 0 || width <= 0 || height <= 0)
++		return;
++	if ((uint32_t)x >= extent.width || (uint32_t)y >= extent.height)
++		return;
++	if (width > (mgint)(extent.width - (uint32_t)x))
++		width = (mgint)(extent.width - (uint32_t)x);
++	if (height > (mgint)(extent.height - (uint32_t)y))
++		height = (mgint)(extent.height - (uint32_t)y);
++	if (width <= 0 || height <= 0)
++		return;
+ 
+ 	MGVK_EndRenderPass(device, frame.commandBuffer);
+ 
+@@ -5192,7 +5513,7 @@ void MGG_GraphicsDevice_GetBackBufferData(MGG_GraphicsDevice* device, mgint x, m
+ 	VK_SET_OBJECT_NAME(device->device, tempRgbaTexture->image, VK_OBJECT_TYPE_IMAGE, "GetBackBufferData::tempRgbaImage");
+ 
+ 	uint32_t bytesPerPixelOnGpu = 4;
+-	VkDeviceSize gpuBufferSize = (VkDeviceSize)width * height * bytesPerPixelOnGpu;
++	VkDeviceSize gpuBufferSize = (VkDeviceSize)width * (VkDeviceSize)height * bytesPerPixelOnGpu;
+ 	VkBuffer dstBuffer;
+ 	VmaAllocation dstBufferAllocation;
+ 	VmaAllocationInfo dstAllocInfo = {};
+@@ -5239,23 +5560,31 @@ void MGG_GraphicsDevice_GetBackBufferData(MGG_GraphicsDevice* device, mgint x, m
+     MGVK_ExecuteAndFreeCommandBuffer(device, copyCmdBuffer);
+ 
+ 	vmaInvalidateAllocation(device->allocator, dstBufferAllocation, 0, VK_WHOLE_SIZE);
+-	assert(dstAllocInfo.pMappedData != nullptr);
+ 
+-	size_t bytesToCopy = (size_t)count * dataBytes;
+-	if (bytesToCopy > gpuBufferSize)
++	if (dstAllocInfo.pMappedData != nullptr)
+ 	{
+-		bytesToCopy = gpuBufferSize;
+-	}
++		size_t bytesToCopy = (size_t)count * (size_t)dataBytes;
++		if (bytesToCopy < (size_t)count)
++			bytesToCopy = (size_t)gpuBufferSize;
++		if (bytesToCopy > gpuBufferSize)
++		{
++			bytesToCopy = (size_t)gpuBufferSize;
++		}
+ 
+-	memcpy(data, dstAllocInfo.pMappedData, bytesToCopy);
++		memcpy(data, dstAllocInfo.pMappedData, bytesToCopy);
++	}
+ 
+ 	vmaDestroyBuffer(device->allocator, dstBuffer, dstBufferAllocation);
+-	vkDestroyImageView(device->device, tempRgbaTexture->view, nullptr);
++	mg_remove(device->all_textures, tempRgbaTexture);
++	if (tempRgbaTexture->target_view != VK_NULL_HANDLE)
++		vkDestroyImageView(device->device, tempRgbaTexture->target_view, nullptr);
++	if (tempRgbaTexture->view != VK_NULL_HANDLE)
++		vkDestroyImageView(device->device, tempRgbaTexture->view, nullptr);
+ 	vmaDestroyImage(device->allocator, tempRgbaTexture->image, tempRgbaTexture->allocation);
+ 	delete tempRgbaTexture;
+ 
+ 	MGVK_BeginCommandBuffer(frame.commandBuffer);
+-	device->renderTargetDirty = true;
++	MGVK_InvalidateRecordedState(device);
+ }
+ 
+ static VkBlendFactor ToVkBlendFactor(MGBlend mode)
+@@ -5290,6 +5619,7 @@ static VkBlendFactor ToVkBlendFactor(MGBlend mode)
+ 		return VK_BLEND_FACTOR_SRC_ALPHA_SATURATE;
+ 	default:
+ 		assert(0);
++		return VK_BLEND_FACTOR_ONE;
+ 	}
+ }
+ 
+@@ -5309,6 +5639,7 @@ static VkBlendOp ToVkBlendOp(MGBlendFunction func)
+ 		return VK_BLEND_OP_MAX;
+ 	default:
+ 		assert(0);
++		return VK_BLEND_OP_ADD;
+ 	}
+ }
+ 
+@@ -5416,6 +5747,7 @@ static VkCompareOp ToVkCompareOp(MGCompareFunction func)
+ 		return VK_COMPARE_OP_NOT_EQUAL;
+ 	default:
+ 		assert(0);
++		return VK_COMPARE_OP_ALWAYS;
+ 	}
+ }
+ 
+@@ -5441,6 +5773,7 @@ static VkStencilOp ToVkStencilOp(MGStencilOperation op)
+ 		return VK_STENCIL_OP_INVERT;
+ 	default:
+ 		assert(0);
++		return VK_STENCIL_OP_KEEP;
+ 	}
+ }
+ 
+@@ -5529,6 +5862,7 @@ static VkPolygonMode ToVkPolygonMode(MGFillMode mode)
+ 		return VK_POLYGON_MODE_LINE;
+ 	default:
+ 		assert(0);
++		return VK_POLYGON_MODE_FILL;
+ 	}
+ }
+ 
+@@ -5544,6 +5878,7 @@ static VkCullModeFlags ToVkCullModeFlags(MGCullMode mode)
+ 		return VK_CULL_MODE_BACK_BIT;
+ 	default:
+ 		assert(0);
++		return VK_CULL_MODE_NONE;
+ 	}
+ }
+ 
+@@ -5623,6 +5958,7 @@ static VkSamplerAddressMode ToVkSamplerAddressMode(MGTextureAddressMode mode)
+ 		return VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
+ 	default:
+ 		assert(0);
++		return VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+ 	}
+ }
+ 
+@@ -5932,14 +6268,13 @@ static void MGVK_FlushPendingBufferWrites(MGG_GraphicsDevice* device)
+ 
+ static void MGVK_BufferCopyAndFlush(MGG_GraphicsDevice* device, MGG_Buffer* buffer, int destOffset, mgbyte* data, int dataBytes)
+ {
+-	assert(device);
+-	assert(buffer);
+-	assert(buffer->mapped != nullptr);
+-	assert(destOffset >= 0);
+-	assert(destOffset < buffer->dataSize);
+-	assert(destOffset + dataBytes <= buffer->dataSize);
++	if (device == nullptr || buffer == nullptr || buffer->mapped == nullptr || data == nullptr)
++		return;
++	if (destOffset < 0 || dataBytes < 0 || destOffset > buffer->dataSize
++		|| dataBytes > buffer->dataSize - destOffset)
++		return;
+ 
+-	memcpy(buffer->mapped + destOffset, data, dataBytes);
++	memcpy(buffer->mapped + destOffset, data, (size_t)dataBytes);
+ 
+ 	// VMA never flushes mapped writes automatically. VMA_MEMORY_USAGE_CPU_TO_GPU
+ 	// only requires HOST_VISIBLE and prefers DEVICE_LOCAL, so on an integrated
+@@ -5956,12 +6291,15 @@ static void MGVK_BufferCopyAndFlush(MGG_GraphicsDevice* device, MGG_Buffer* buff
+ 
+ static void MGVK_BufferCopyAndFlush(MGG_GraphicsDevice* device, MGG_Buffer* buffer, int destOffset, mgbyte* data, mgint dataCount, mgint dataBytes, mgint dataStride)
+ {
+-	assert(device);
+-	assert(buffer);
+-	assert(buffer->mapped != nullptr);
+-	assert(destOffset >= 0);
+-	assert(dataStride >= dataBytes);
+-	assert(destOffset + dataCount * dataStride + dataBytes - dataStride <= buffer->dataSize);
++	if (device == nullptr || buffer == nullptr || buffer->mapped == nullptr || data == nullptr)
++		return;
++	if (destOffset < 0 || dataCount <= 0 || dataBytes <= 0 || dataStride < dataBytes)
++		return;
++	const int64_t lastByte = (int64_t)destOffset
++		+ (int64_t)(dataCount - 1) * (int64_t)dataStride
++		+ (int64_t)dataBytes;
++	if (lastByte > buffer->dataSize)
++		return;
+ 
+ 	mgbyte* dest_ptr = buffer->mapped + destOffset;
+ 
+@@ -6007,6 +6345,9 @@ void MGG_Buffer_Destroy(MGG_GraphicsDevice* device, MGG_Buffer* buffer)
+ 	if (buffer->mapped)
+ 		vmaUnmapMemory(device->allocator, buffer->allocation);
+ 
++	// Keep it alive until the frames that may still reference it complete.
++	buffer->frame = device->frame;
++
+ 	// Queue the buffer for later destruction.
+ 	device->destroyBuffers.push(buffer);
+ }
+@@ -6014,13 +6355,16 @@ void MGG_Buffer_Destroy(MGG_GraphicsDevice* device, MGG_Buffer* buffer)
+ 
+ void MGG_Buffer_SetData(MGG_GraphicsDevice* device, MGG_Buffer*& buffer, mgint offset, mgbyte* data, mgint elementCount, mgint vertexStride, mgint elementSizeInBytes, mgbool discard)
+ {
+-	assert(device != nullptr);
+-	assert(buffer != nullptr);
+-	assert(data != nullptr);
+-	assert(offset >= 0);
+-	assert(elementCount > 0);
+-	assert(vertexStride > 0);
+-	assert(elementSizeInBytes > 0);
++	if (device == nullptr || buffer == nullptr || data == nullptr)
++		return;
++	if (offset < 0 || elementCount <= 0 || vertexStride <= 0 || elementSizeInBytes <= 0
++		|| elementSizeInBytes > vertexStride)
++		return;
++	const int64_t lastByte = (int64_t)offset
++		+ (int64_t)(elementCount - 1) * (int64_t)vertexStride
++		+ (int64_t)elementSizeInBytes;
++	if (lastByte > buffer->dataSize)
++		return;
+ 
+ 	buffer->dirty = true;
+ 
+@@ -6084,6 +6428,8 @@ void MGG_Buffer_SetData(MGG_GraphicsDevice* device, MGG_Buffer*& buffer, mgint o
+ 		case MGBufferType::Index:
+ 			if (device->indexBuffer == last)
+ 				device->indexBuffer = buffer;
++			// The discarded buffer handle was replaced: rebind on the next draw.
++			device->indexBufferDirty = true;
+ 			break;
+ 		}
+ 	}
+@@ -6094,19 +6440,24 @@ void MGG_Buffer_SetData(MGG_GraphicsDevice* device, MGG_Buffer*& buffer, mgint o
+ 
+ void MGG_Buffer_GetData(MGG_GraphicsDevice* device, MGG_Buffer* buffer, mgint offset, mgbyte* data, mgint dataCount, mgint dataBytes, mgint dataStride)
+ {
+-    assert(device != nullptr);
+-    assert(buffer != nullptr);
+-    assert(data != nullptr);
+-    assert(dataCount > 0);
+-    assert(dataBytes > 0);
+-    assert(dataStride > 0);
++	if (device == nullptr || buffer == nullptr || data == nullptr)
++		return;
++	if (offset < 0 || dataCount <= 0 || dataBytes <= 0 || dataStride <= 0)
++		return;
++	const int64_t lastByte = (int64_t)offset
++		+ (int64_t)(dataCount - 1) * (int64_t)dataStride
++		+ (int64_t)dataBytes;
++	if (lastByte > buffer->dataSize)
++		return;
+ 
+-    // Note: Reading back from mapped memory is VERY slow and
+-    // there are not good optimizations that don't involve CPU
+-    // side caching or GPU readback which has latency.
++	// Note: Reading back from mapped memory is VERY slow and
++	// there are not good optimizations that don't involve CPU
++	// side caching or GPU readback which has latency.
+ 
+-    mgbyte* src_ptr = buffer->push ? buffer->push : buffer->mapped;
+-    src_ptr += offset;
++	mgbyte* src_ptr = buffer->push ? buffer->push : buffer->mapped;
++	if (src_ptr == nullptr)
++		return;
++	src_ptr += offset;
+ 
+     if (dataStride == dataBytes)
+     {
+@@ -6143,6 +6494,15 @@ MGG_Texture* MGG_Texture_Create(
+ 	assert(slices > 0);
+ 	assert(type != MGTextureType::Cube || (slices % 6) == 0);
+ 
++	if (device == nullptr || width <= 0 || height <= 0 || depth <= 0 || mipmaps <= 0 || slices <= 0)
++		return nullptr;
++	if (ToVkFormat(format) == VK_FORMAT_UNDEFINED)
++	{
++		printf("MGG_Texture_Create: unsupported surface format %d\n", (int)format);
++		fflush(stdout);
++		return nullptr;
++	}
++
+ 	auto texture = new MGG_Texture();
+ 	texture->type = type;
+ 	texture->format = format;
+@@ -6410,18 +6770,106 @@ void MGG_Texture_Destroy(MGG_GraphicsDevice* device, MGG_Texture* texture)
+ 		return;
+ 	}
+ 
++	// Keep the texture alive until the frames that may still reference it have
++	// completed (render-target use only updated writeFrame, and cached bindings
++	// never refreshed frame while still bound), and unbind it from descriptor
++	// slots/targets so nothing can hash or render with a dangling pointer.
++	texture->frame = device->frame;
++	for (int stage = 0; stage < static_cast<mgint>(MGShaderStage::Count); stage++)
++	{
++		for (int slot = 0; slot < MAX_TEXTURE_SLOTS; slot++)
++		{
++			if (device->textures[stage][slot] == texture)
++			{
++				device->textures[stage][slot] = nullptr;
++				device->textureSamplerDirty |= 1u << slot;
++			}
++		}
++	}
++	bool wasBoundTarget = false;
++	for (auto& target : device->targets.targets)
++	{
++		if (target == texture)
++		{
++			target = nullptr;
++			wasBoundTarget = true;
++		}
++	}
++	if (wasBoundTarget)
++	{
++		device->renderTargetDirty = true;
++		device->pipelineStateDirty = true;
++	}
++
+ 	// Queue the texture for later destruction.
+ 	device->destroyTextures.push(texture);
+ }
+ 
+-static void MGVK_ClampAndValidateTextureRegion(
++// Block size/bytes for the VkFormats produced by ToVkFormat() (for staging-buffer
++// size validation before GPU copies; prevents OOB reads/writes when the managed
++// callers pass a wrong dataBytes, e.g. HalfSingle or mismatched dimensions).
++static bool MGVK_GetFormatBlockInfo(VkFormat format, uint32_t& blockBytes, uint32_t& blockWidth, uint32_t& blockHeight)
++{
++	blockWidth = 1;
++	blockHeight = 1;
++	switch (format)
++	{
++	case VK_FORMAT_R8_UNORM:
++		blockBytes = 1; return true;
++	case VK_FORMAT_R16_SFLOAT:
++	case VK_FORMAT_R8G8_UNORM:
++	case VK_FORMAT_B5G6R5_UNORM_PACK16:
++	case VK_FORMAT_B5G5R5A1_UNORM_PACK16:
++	case VK_FORMAT_A4R4G4B4_UNORM_PACK16:
++	case VK_FORMAT_D16_UNORM:
++		blockBytes = 2; return true;
++	case VK_FORMAT_R8G8B8A8_UNORM:
++	case VK_FORMAT_R8G8B8A8_SRGB:
++	case VK_FORMAT_B8G8R8A8_UNORM:
++	case VK_FORMAT_B8G8R8A8_SRGB:
++	case VK_FORMAT_A2R10G10B10_UNORM_PACK32:
++	case VK_FORMAT_R16G16_UNORM:
++	case VK_FORMAT_R16G16_SFLOAT:
++	case VK_FORMAT_R32_SFLOAT:
++	case VK_FORMAT_D24_UNORM_S8_UINT:
++	case VK_FORMAT_D32_SFLOAT:
++		blockBytes = 4; return true;
++	case VK_FORMAT_R16G16B16A16_UNORM:
++	case VK_FORMAT_R16G16B16A16_SFLOAT:
++	case VK_FORMAT_R32G32_SFLOAT:
++	case VK_FORMAT_D32_SFLOAT_S8_UINT:
++		blockBytes = 8; return true;
++	case VK_FORMAT_R32G32B32A32_SFLOAT:
++		blockBytes = 16; return true;
++	case VK_FORMAT_BC1_RGB_UNORM_BLOCK:
++	case VK_FORMAT_BC1_RGB_SRGB_BLOCK:
++	case VK_FORMAT_BC1_RGBA_UNORM_BLOCK:
++	case VK_FORMAT_BC1_RGBA_SRGB_BLOCK:
++		blockBytes = 8; blockWidth = 4; blockHeight = 4; return true;
++	case VK_FORMAT_BC2_UNORM_BLOCK:
++	case VK_FORMAT_BC2_SRGB_BLOCK:
++	case VK_FORMAT_BC3_UNORM_BLOCK:
++	case VK_FORMAT_BC3_SRGB_BLOCK:
++		blockBytes = 16; blockWidth = 4; blockHeight = 4; return true;
++	default:
++		blockBytes = 0;
++		return false;
++	}
++}
++
++static bool MGVK_ClampAndValidateTextureRegion(
+ 	MGG_Texture* texture,
+ 	mgint level,
+ 	mgint slice,
+ 	mgint& x, mgint& y, mgint& z,
+ 	mgint& width, mgint& height, mgint& depth)
+ {
+-	assert(texture != nullptr);
++	if (texture == nullptr)
++		return false;
++	if (level < 0 || level >= (mgint)texture->info.mipLevels)
++		return false;
++	if (slice < 0 || slice >= (mgint)texture->info.arrayLayers)
++		return false;
+ 
+ 	// Calculate the dimensions of the specified mipmap level.
+ 	// Dimensions are halved at each level, with a minimum of 1.
+@@ -6451,19 +6899,35 @@ static void MGVK_ClampAndValidateTextureRegion(
+ 		}
+ 	}
+ 
+-	assert(level >= 0 && level < texture->info.mipLevels);
+-	assert(slice >= 0 && slice < texture->info.arrayLayers);
++	if (x < 0 || y < 0 || z < 0 || width <= 0 || height <= 0 || depth <= 0)
++		return false;
++	if (x > mipWidth - width || y > mipHeight - height || z > mipDepth - depth)
++		return false;
++	return true;
++}
++
++static bool MGVK_TextureRegionFitsData(MGG_Texture* texture, mgint width, mgint height, mgint depth, mgint dataBytes)
++{
++	uint32_t blockBytes = 0, blockWidth = 1, blockHeight = 1;
++	if (!MGVK_GetFormatBlockInfo(texture->info.format, blockBytes, blockWidth, blockHeight))
++		return false;
++	if (dataBytes <= 0)
++		return false;
++	const uint64_t blocksX = ((uint64_t)width + blockWidth - 1) / blockWidth;
++	const uint64_t blocksY = ((uint64_t)height + blockHeight - 1) / blockHeight;
++	const uint64_t expected = blocksX * blocksY * (uint64_t)depth * blockBytes;
++	return (uint64_t)dataBytes >= expected;
+ }
+ 
+ void MGG_Texture_SetData(MGG_GraphicsDevice* device, MGG_Texture* texture, mgint level, mgint slice, mgint x, mgint y, mgint z, mgint width, mgint height, mgint depth, mgbyte* data, mgint dataBytes)
+ {
+-	assert(device != nullptr);
+-	assert(texture != nullptr);
+-
+-	MGVK_ClampAndValidateTextureRegion(texture, level, slice, x, y, z, width, height, depth);
++	if (device == nullptr || texture == nullptr || data == nullptr || dataBytes <= 0)
++		return;
+ 
+-	assert(data != nullptr);
+-	assert(dataBytes > 0);
++	if (!MGVK_ClampAndValidateTextureRegion(texture, level, slice, x, y, z, width, height, depth))
++		return;
++	if (!MGVK_TextureRegionFitsData(texture, width, height, depth, dataBytes))
++		return;
+ 
+ 	MGP_PROF_ADD(MGP_CTR_TEX_UPLOADS, 1);
+ 	MGP_PROF_ADD(MGP_CTR_TEX_BYTES, (unsigned long long)dataBytes);
+@@ -6542,13 +7006,13 @@ void MGG_Texture_SetData(MGG_GraphicsDevice* device, MGG_Texture* texture, mgint
+ 
+ void MGG_Texture_GetData(MGG_GraphicsDevice* device, MGG_Texture* texture, mgint level, mgint slice, mgint x, mgint y, mgint z, mgint width, mgint height, mgint depth, mgbyte* data, mgint dataBytes)
+ {
+-	assert(device != nullptr);
+-	assert(texture != nullptr);
+-
+-	MGVK_ClampAndValidateTextureRegion(texture, level, slice, x, y, z, width, height, depth);
++	if (device == nullptr || texture == nullptr || data == nullptr || dataBytes <= 0)
++		return;
+ 
+-	assert(data != nullptr);
+-	assert(dataBytes > 0);
++	if (!MGVK_ClampAndValidateTextureRegion(texture, level, slice, x, y, z, width, height, depth))
++		return;
++	if (!MGVK_TextureRegionFitsData(texture, width, height, depth, dataBytes))
++		return;
+ 
+ 	bool restart_frame = false;
+ 
+@@ -6596,7 +7060,10 @@ void MGG_Texture_GetData(MGG_GraphicsDevice* device, MGG_Texture* texture, mgint
+ 	vmaDestroyBuffer(device->allocator, buffer.buffer, buffer.allocation);
+ 
+ 	if (restart_frame)
++	{
+ 		MGVK_BeginCommandBuffer(frame.commandBuffer);
++		MGVK_InvalidateRecordedState(device);
++	}
+ }
+ 
+ MGG_InputLayout* MGG_InputLayout_Create(
+@@ -6659,174 +7126,239 @@ void MGG_InputLayout_Destroy(MGG_GraphicsDevice* device, MGG_InputLayout* layout
+ 
+ MGG_Shader* MGG_Shader_Create(MGG_GraphicsDevice* device, MGShaderStage stage, mgbyte* bytecode, mgint sizeInBytes)
+ {
+-	assert(device != nullptr);
+-	assert(bytecode != nullptr);
+-	assert(sizeInBytes > 0);
++	if (device == nullptr || bytecode == nullptr || sizeInBytes <= 0)
++		return nullptr;
+ 
+-	auto shader = new MGG_Shader();
++	auto shader = new (std::nothrow) MGG_Shader();
++	if (shader == nullptr)
++		return nullptr;
+ 	shader->stage = stage;
+ 
+-	// We store the pre-generated bindings info at the top of the shader bytecode data.
+-	int uniformCount = 0;
+-	auto& layoutBindings = shader->bindings;
++	try
+ 	{
+-		uniformCount = *(mgint*)bytecode; bytecode += sizeof(mgint); sizeInBytes -= sizeof(mgint);
+-		shader->uniformSlots = *(mguint*)bytecode; bytecode += sizeof(mguint); sizeInBytes -= sizeof(mguint);
+-		shader->textureSlots = *(mguint*)bytecode; bytecode += sizeof(mguint); sizeInBytes -= sizeof(mguint);
+-		shader->samplerSlots = *(mguint*)bytecode; bytecode += sizeof(mguint); sizeInBytes -= sizeof(mguint);
++		// Header: uniformCount, uniformSlots, textureSlots, samplerSlots,
++		// textureTypes[MAX_TEXTURE_SLOTS], binding count, then bindings + SPIR-V.
++		const size_t headerBytes = 4 * sizeof(mgint);
++		const size_t textureTypesBytes = sizeof(MGTextureType) * MAX_TEXTURE_SLOTS;
++		const size_t countBytes = sizeof(mgint);
++		const size_t bindingBytes = sizeof(VkDescriptorSetLayoutBinding);
++		if ((size_t)sizeInBytes < headerBytes + textureTypesBytes + countBytes + 4)
++		{
++			delete shader;
++			return nullptr;
++		}
+ 
+-		memcpy(shader->textureTypes, bytecode, sizeof(MGTextureType) * MAX_TEXTURE_SLOTS);
+-		bytecode += sizeof(MGTextureType) * MAX_TEXTURE_SLOTS;
+-		sizeInBytes -= sizeof(MGTextureType) * MAX_TEXTURE_SLOTS;
++		// We store the pre-generated bindings info at the top of the shader bytecode data.
++		int uniformCount = 0;
++		auto& layoutBindings = shader->bindings;
++		{
++			uniformCount = *(mgint*)bytecode; bytecode += sizeof(mgint); sizeInBytes -= sizeof(mgint);
++			shader->uniformSlots = *(mguint*)bytecode; bytecode += sizeof(mguint); sizeInBytes -= sizeof(mguint);
++			shader->textureSlots = *(mguint*)bytecode; bytecode += sizeof(mguint); sizeInBytes -= sizeof(mguint);
++			shader->samplerSlots = *(mguint*)bytecode; bytecode += sizeof(mguint); sizeInBytes -= sizeof(mguint);
++
++			memcpy(shader->textureTypes, bytecode, textureTypesBytes);
++			bytecode += textureTypesBytes;
++			sizeInBytes -= (mgint)textureTypesBytes;
++
++			int count = *(mgint*)bytecode; bytecode += sizeof(mgint); sizeInBytes -= sizeof(mgint);
++			if (count < 0 || uniformCount < 0 || uniformCount > count
++				|| (size_t)count > (size_t)sizeInBytes / bindingBytes)
++			{
++				delete shader;
++				return nullptr;
++			}
++			layoutBindings.resize((size_t)count);
++			if (count > 0)
++				memcpy(layoutBindings.data(), bytecode, bindingBytes * (size_t)count);
++
++			// The shader bytecode follows.
++			const size_t bindingsTotal = bindingBytes * (size_t)count;
++			bytecode += bindingsTotal;
++			sizeInBytes -= (mgint)bindingsTotal;
++		}
+ 
+-		int count = *(mgint*)bytecode; bytecode += sizeof(mgint); sizeInBytes -= sizeof(mgint);
+-		layoutBindings.resize(count);
+-		memcpy(layoutBindings.data(), bytecode, sizeof(VkDescriptorSetLayoutBinding) * count);
++		if (sizeInBytes < 4 || (sizeInBytes % 4) != 0)
++		{
++			delete shader;
++			return nullptr;
++		}
+ 
+-		// The shader bytecode follows.
+-		bytecode += sizeof(VkDescriptorSetLayoutBinding) * count;
+-		sizeInBytes -= sizeof(VkDescriptorSetLayoutBinding) * count;
+-	}
++		VkShaderModuleCreateInfo create_info = { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
++		create_info.codeSize = (size_t)sizeInBytes;
++		create_info.pCode = (uint32_t*)bytecode;
++		VkResult res = vkCreateShaderModule(device->device, &create_info, NULL, &shader->module);
++		if (res != VK_SUCCESS)
++		{
++			printf("MGG_Shader_Create: vkCreateShaderModule failed: %s\n", MGVK_ResultName(res));
++			fflush(stdout);
++			delete shader;
++			return nullptr;
++		}
+ 
+-	VkShaderModuleCreateInfo create_info = { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
+-	create_info.codeSize = sizeInBytes;
+-	create_info.pCode = (uint32_t*)bytecode;
+-	VkResult res = vkCreateShaderModule(device->device, &create_info, NULL, &shader->module);
+-	VK_CHECK_RESULT(res);
++		shader->id = ++device->currentShaderId;
++		VK_SET_OBJECT_NAME(device->device, shader->module, VK_OBJECT_TYPE_SHADER_MODULE, "MGG_Shader.module (id: %u)", shader->id);
++
++		device->all_shaders.push_back(shader);
+ 
+-	shader->id = ++device->currentShaderId;
+-	VK_SET_OBJECT_NAME(device->device, shader->module, VK_OBJECT_TYPE_SHADER_MODULE, "MGG_Shader.module (id: %u)", shader->id);
++		// If the shader has no bindings we still need an empty layout
++		// to ensure that the descriptor sets are in the right slots.
++		if (layoutBindings.empty())
++		{
++			VkDescriptorSetLayoutCreateInfo layoutInfo;
++			memset(&layoutInfo, 0, sizeof(layoutInfo));
++			layoutInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
++			layoutInfo.bindingCount = 0;
++			layoutInfo.pBindings = nullptr;
++			layoutInfo.flags = 0;
++			res = vkCreateDescriptorSetLayout(device->device, &layoutInfo, nullptr, &shader->setLayout);
++			VK_CHECK_RESULT(res);
+ 
+-	device->all_shaders.push_back(shader);
++			shader->poolInfo = nullptr;
++			shader->pool = nullptr;
++			shader->writes = nullptr;
++			return shader;
++		}
+ 
+-	// If the shader has no bindings we still need an empty layout
+-	// to ensure that the descriptor sets are in the right slots.
+-	if (layoutBindings.empty())
+-	{
+ 		VkDescriptorSetLayoutCreateInfo layoutInfo;
+ 		memset(&layoutInfo, 0, sizeof(layoutInfo));
+ 		layoutInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+-		layoutInfo.bindingCount = 0;
+-		layoutInfo.pBindings = nullptr;
++		layoutInfo.bindingCount = layoutBindings.size();
++		layoutInfo.pBindings = layoutBindings.data();
+ 		layoutInfo.flags = 0;
++
+ 		res = vkCreateDescriptorSetLayout(device->device, &layoutInfo, nullptr, &shader->setLayout);
+ 		VK_CHECK_RESULT(res);
++		VK_SET_OBJECT_NAME(device->device, shader->setLayout, VK_OBJECT_TYPE_DESCRIPTOR_SET_LAYOUT, "MGG_Shader.setLayout (id: %u)", shader->id);
+ 
+-		shader->poolInfo = nullptr;
+-		shader->pool = nullptr;
+-		shader->writes = nullptr;
+-		return shader;
+-	}
++		// Prepare the initial descriptor pool.
++		{
++			VkDescriptorPoolSize* pool_sizes = new VkDescriptorPoolSize[layoutBindings.size()];
+ 
+-	VkDescriptorSetLayoutCreateInfo layoutInfo;
+-	memset(&layoutInfo, 0, sizeof(layoutInfo));
+-	layoutInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+-	layoutInfo.bindingCount = layoutBindings.size();
+-	layoutInfo.pBindings = layoutBindings.data();
+-	layoutInfo.flags = 0;
++			for (int i = 0; i < layoutBindings.size(); i++)
++			{
++				auto& b = layoutBindings[i];
++				pool_sizes[i].type = b.descriptorType;
++				pool_sizes[i].descriptorCount = DefaultPoolSize;
++			}
+ 
+-	res = vkCreateDescriptorSetLayout(device->device, &layoutInfo, nullptr, &shader->setLayout);
+-	VK_CHECK_RESULT(res);
+-	VK_SET_OBJECT_NAME(device->device, shader->setLayout, VK_OBJECT_TYPE_DESCRIPTOR_SET_LAYOUT, "MGG_Shader.setLayout (id: %u)", shader->id);
++			shader->poolInfo = new VkDescriptorPoolCreateInfo();
++			shader->poolInfo->sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
++			shader->poolInfo->flags = 0;
++			shader->poolInfo->maxSets = DefaultPoolSize;
++			shader->poolInfo->poolSizeCount = layoutBindings.size();
++			shader->poolInfo->pPoolSizes = pool_sizes;
+ 
+-	// Prepare the initial descriptor pool.
+-	{
+-		VkDescriptorPoolSize* pool_sizes = new VkDescriptorPoolSize[layoutBindings.size()];
++			res = vkCreateDescriptorPool(device->device, shader->poolInfo, nullptr, &shader->pool);
++			VK_CHECK_RESULT(res);
++			VK_SET_OBJECT_NAME(device->device, shader->pool, VK_OBJECT_TYPE_DESCRIPTOR_POOL, "MGG_Shader.pool (id: %u)", shader->id);
++		}
++
++		// Pre-fill the free descriptor sets now.
++		MGVK_FillDescriptorSetCache(device, shader);
+ 
++		// Prepare the write descriptor set for updates at runtime.
++		VkWriteDescriptorSet* write = shader->writes = new VkWriteDescriptorSet[layoutBindings.size()];
++		VkDescriptorBufferInfo* bufferInfo = shader->bufferInfo = new VkDescriptorBufferInfo[(size_t)uniformCount];
++		VkDescriptorImageInfo* imageInfo = shader->imageInfo = new VkDescriptorImageInfo[layoutBindings.size() - (size_t)uniformCount];
+ 		for (int i = 0; i < layoutBindings.size(); i++)
+ 		{
+ 			auto& b = layoutBindings[i];
+-			pool_sizes[i].type = b.descriptorType;
+-			pool_sizes[i].descriptorCount = DefaultPoolSize;
+-		}
+ 
+-		shader->poolInfo = new VkDescriptorPoolCreateInfo();
+-		shader->poolInfo->sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+-		shader->poolInfo->flags = 0;
+-		shader->poolInfo->maxSets = DefaultPoolSize;
+-		shader->poolInfo->poolSizeCount = layoutBindings.size();
+-		shader->poolInfo->pPoolSizes = pool_sizes;
++			if (b.descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC)
++			{
++				bufferInfo->buffer = NULL;
++				bufferInfo->offset = 0;
++				bufferInfo->range = VK_WHOLE_SIZE;
++
++				write->sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
++				write->pNext = nullptr;
++				write->dstSet = nullptr;
++				write->dstBinding = b.binding;
++				write->dstArrayElement = 0;
++				write->descriptorType = b.descriptorType;
++				write->descriptorCount = 1;
++				write->pImageInfo = nullptr;
++				write->pBufferInfo = bufferInfo++;
++				write->pTexelBufferView = nullptr;
++
++				write++;
++			}
++			else if (b.descriptorType == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
++			{
++				imageInfo->imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
++				imageInfo->imageView = nullptr;
++				imageInfo->sampler = nullptr;
++
++				write->sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
++				write->pNext = nullptr;
++				write->dstSet = nullptr;
++				write->dstBinding = b.binding;
++				write->dstArrayElement = 0;
++				write->descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
++				write->descriptorCount = 1;
++				write->pImageInfo = imageInfo++;
++				write->pBufferInfo = nullptr;
++				write->pTexelBufferView = nullptr;
++
++				write++;
++			}
++			else if (b.descriptorType == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE)
++			{
++				imageInfo->imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
++				imageInfo->imageView = nullptr;
++				imageInfo->sampler = nullptr;
++
++				write->sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
++				write->pNext = nullptr;
++				write->dstSet = nullptr;
++				write->dstBinding = b.binding;
++				write->dstArrayElement = 0;
++				write->descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
++				write->descriptorCount = 1;
++				write->pImageInfo = imageInfo++;
++				write->pBufferInfo = nullptr;
++				write->pTexelBufferView = nullptr;
++
++				write++;
++			}
++			else
++			{
++				assert(0);
++			}
++		}
+ 
+-		res = vkCreateDescriptorPool(device->device, shader->poolInfo, nullptr, &shader->pool);
+-		VK_CHECK_RESULT(res);
+-		VK_SET_OBJECT_NAME(device->device, shader->pool, VK_OBJECT_TYPE_DESCRIPTOR_POOL, "MGG_Shader.pool (id: %u)", shader->id);
++		return shader;
+ 	}
+-
+-	// Pre-fill the free descriptor sets now.
+-	MGVK_FillDescriptorSetCache(device, shader);
+-
+-	// Prepare the write descriptor set for updates at runtime.
+-	VkWriteDescriptorSet* write = shader->writes = new VkWriteDescriptorSet[layoutBindings.size()];
+-	VkDescriptorBufferInfo* bufferInfo = shader->bufferInfo = new VkDescriptorBufferInfo[uniformCount];
+-	VkDescriptorImageInfo* imageInfo = shader->imageInfo =  new VkDescriptorImageInfo[layoutBindings.size() - uniformCount];
+-	for (int i = 0; i < layoutBindings.size(); i++)
+-	{
+-		auto& b = layoutBindings[i];
+-
+-		if (b.descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC)
++	catch (...)
++	{
++		// Never let a C++ exception (bad_alloc/length_error) unwind through the
++		// extern "C" P/Invoke boundary; release partial resources and fail.
++		mg_remove(device->all_shaders, shader);
++		delete [] shader->bufferInfo;
++		delete [] shader->imageInfo;
++		delete [] shader->writes;
++		for (auto pair : shader->usedSets)
++			delete pair.second;
++		while (!shader->freeSets.empty())
+ 		{
+-			bufferInfo->buffer = NULL;
+-			bufferInfo->offset = 0;
+-			bufferInfo->range = VK_WHOLE_SIZE;
+-
+-			write->sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+-			write->pNext = nullptr;
+-			write->dstSet = nullptr;
+-			write->dstBinding = b.binding;
+-			write->dstArrayElement = 0;
+-			write->descriptorType = b.descriptorType;
+-			write->descriptorCount = 1;
+-			write->pImageInfo = nullptr;
+-			write->pBufferInfo = bufferInfo++;
+-			write->pTexelBufferView = nullptr;
+-
+-			write++;
++			delete shader->freeSets.front();
++			shader->freeSets.pop();
+ 		}
+-		else if (b.descriptorType == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
++		if (shader->poolInfo)
+ 		{
+-			imageInfo->imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+-			imageInfo->imageView = nullptr;
+-			imageInfo->sampler = nullptr;
+-
+-			write->sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+-			write->pNext = nullptr;
+-			write->dstSet = nullptr;
+-			write->dstBinding = b.binding;
+-			write->dstArrayElement = 0;
+-			write->descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+-			write->descriptorCount = 1;
+-			write->pImageInfo = imageInfo++;
+-			write->pBufferInfo = nullptr;
+-			write->pTexelBufferView = nullptr;
+-
+-			write++;
+-		}
+-		else if (b.descriptorType == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE)
+-		{
+-			imageInfo->imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+-			imageInfo->imageView = nullptr;
+-			imageInfo->sampler = nullptr;
+-
+-			write->sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+-			write->pNext = nullptr;
+-			write->dstSet = nullptr;
+-			write->dstBinding = b.binding;
+-			write->dstArrayElement = 0;
+-			write->descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+-			write->descriptorCount = 1;
+-			write->pImageInfo = imageInfo++;
+-			write->pBufferInfo = nullptr;
+-			write->pTexelBufferView = nullptr;
+-
+-			write++;
+-		}
+-		else
+-		{
+-			assert(0);
++			delete [] shader->poolInfo->pPoolSizes;
++			delete shader->poolInfo;
+ 		}
++		if (shader->pool != VK_NULL_HANDLE)
++			vkDestroyDescriptorPool(device->device, shader->pool, nullptr);
++		if (shader->setLayout != VK_NULL_HANDLE)
++			vkDestroyDescriptorSetLayout(device->device, shader->setLayout, nullptr);
++		if (shader->module != VK_NULL_HANDLE)
++			vkDestroyShaderModule(device->device, shader->module, nullptr);
++		delete shader;
++		return nullptr;
+ 	}
+-
+-	return shader;
+ }
+ 
+ void MGG_Shader_Destroy(MGG_GraphicsDevice* device, MGG_Shader* shader)
+@@ -6957,7 +7489,7 @@ void MGG_OcclusionQuery_End(MGG_GraphicsDevice* device, MGG_OcclusionQuery* quer
+     vkDestroyFence(device->device, fence, nullptr);
+ 
+ 	MGVK_BeginCommandBuffer(frame.commandBuffer);
+-    device->renderTargetDirty = true;
++	MGVK_InvalidateRecordedState(device);
+ }
+ 
+ mgbyte MGG_OcclusionQuery_GetResult(MGG_GraphicsDevice* device, MGG_OcclusionQuery* query, mgint& pixelCount)

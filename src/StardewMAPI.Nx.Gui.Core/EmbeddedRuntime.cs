@@ -1,20 +1,27 @@
+using System.Collections.Concurrent;
 using System.IO.Compression;
 using System.Reflection;
 using System.Security.Cryptography;
+using System.Text;
 
 namespace StardewMAPI.Nx.Gui.Core;
 
 /// <summary>
 /// Extracts and caches the release payload zip embedded into the published GUI exe
 /// (<c>StardewMAPI.Nx.release-payload.zip</c>). The cache layout is
-/// <c>&lt;cacheRoot&gt;\&lt;first 12 hex chars of the payload SHA-256&gt;\</c>. Extraction goes to a temp
-/// sibling directory first and is promoted with a directory rename after the marker file is
-/// written, so an interrupted run never leaves a half-extracted runtime behind.
+/// <c>&lt;cacheRoot&gt;\&lt;first 12 hex chars of the payload SHA-256&gt;</c>. Extraction goes to a temp
+/// sibling directory first, writes a marker containing the full payload SHA-256 and a
+/// size/name manifest of every extracted file, and is promoted with a directory rename while
+/// holding a per-cache lock, so concurrent instances never delete each other's fresh extraction
+/// and a damaged/partial cache is detected and re-extracted.
 /// </summary>
 public static class EmbeddedRuntime
 {
     public const string PayloadResourceName = "StardewMAPI.Nx.release-payload.zip";
     public const string MarkerFileName = ".extracted";
+
+    private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
+    private static readonly ConcurrentDictionary<string, SemaphoreSlim> InProcessLocks = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>True when <paramref name="assembly"/> carries the embedded release payload.</summary>
     public static bool HasPayload(Assembly assembly)
@@ -39,9 +46,10 @@ public static class EmbeddedRuntime
 
     /// <summary>
     /// Ensures the payload is extracted under <paramref name="cacheRoot"/> and returns the
-    /// extracted directory. Reuses an existing complete extraction (same payload hash and marker
-    /// file present). Throws <see cref="InvalidDataException"/> when a zip entry would escape the
-    /// target directory.
+    /// extracted directory. Reuses an existing extraction only when the marker matches the full
+    /// payload SHA-256 and every manifest file exists with the recorded size; otherwise the cache
+    /// is re-extracted atomically. Throws <see cref="InvalidDataException"/> when a zip entry
+    /// would escape the target directory.
     /// </summary>
     public static string EnsureExtracted(Stream? payload, string cacheRoot, Action<string>? log)
     {
@@ -60,44 +68,59 @@ public static class EmbeddedRuntime
         var root = Path.GetFullPath(cacheRoot);
         var target = Path.Combine(root, hash[..12]);
         var marker = Path.Combine(target, MarkerFileName);
+
+        using var extractionLock = AcquireLock(cacheRoot, root);
         if (File.Exists(marker))
         {
-            log?.Invoke($"runtime: reusing extracted payload {target}");
-            return target;
-        }
-
-        log?.Invoke($"runtime: extracting embedded payload ({buffered.Length / (1024 * 1024)} MB) to {target} ...");
-        Directory.CreateDirectory(root);
-        var temp = target + ".tmp-" + Guid.NewGuid().ToString("N");
-        Directory.CreateDirectory(temp);
-        try
-        {
-            using (var archive = new ZipArchive(buffered, ZipArchiveMode.Read, leaveOpen: false))
+            if (IsCacheComplete(target, marker, hash))
             {
-                ExtractSafe(archive, temp);
-            }
-
-            File.WriteAllText(Path.Combine(temp, MarkerFileName), hash + "\n");
-
-            // A previous run may have died after creating the target directory but before the
-            // rename; only a directory with the marker file counts as a complete extraction.
-            if (Directory.Exists(target) && !File.Exists(marker))
-            {
-                Directory.Delete(target, recursive: true);
-            }
-
-            try
-            {
-                Directory.Move(temp, target);
-            }
-            catch (IOException) when (File.Exists(marker))
-            {
-                // Another instance finished the same extraction concurrently.
-                TryDeleteDirectory(temp);
                 log?.Invoke($"runtime: reusing extracted payload {target}");
                 return target;
             }
 
+            log?.Invoke($"runtime: damaged runtime cache detected at {target}; re-extracting");
+            TryDeleteDirectory(target);
+        }
+
+        PruneStaleTempDirectories(root, log);
+
+        log?.Invoke($"runtime: extracting embedded payload ({buffered.Length / (1024 * 1024)} MB) to {target} ...");
+        var temp = target + ".tmp-" + Guid.NewGuid().ToString("N");
+        Directory.CreateDirectory(temp);
+        try
+        {
+            var manifest = new List<string> { hash };
+            using (var archive = new ZipArchive(buffered, ZipArchiveMode.Read, leaveOpen: false))
+            {
+                ExtractSafe(archive, temp, manifest);
+            }
+
+            var markerTemp = Path.Combine(temp, MarkerFileName);
+            using (var stream = new FileStream(markerTemp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                var content = Utf8NoBom.GetBytes(string.Join('\n', manifest) + "\n");
+                stream.Write(content, 0, content.Length);
+                stream.Flush(flushToDisk: true);
+            }
+
+            // A previous run may have died after creating the target directory but before the
+            // rename. Move any leftover aside first so a failed cleanup never deletes a freshly
+            // published extraction from another process (we hold the per-cache lock here).
+            if (Directory.Exists(target))
+            {
+                var stale = target + ".stale-" + Guid.NewGuid().ToString("N");
+                try
+                {
+                    Directory.Move(target, stale);
+                    TryDeleteDirectory(stale);
+                }
+                catch (IOException)
+                {
+                    TryDeleteDirectory(target);
+                }
+            }
+
+            Directory.Move(temp, target);
             log?.Invoke($"runtime: extracted payload to {target}");
             return target;
         }
@@ -108,7 +131,164 @@ public static class EmbeddedRuntime
         }
     }
 
-    private static void ExtractSafe(ZipArchive archive, string tempRoot)
+    private sealed class ExtractionLock : IDisposable
+    {
+        private readonly SemaphoreSlim _semaphore;
+        private readonly FileStream _stream;
+
+        public ExtractionLock(SemaphoreSlim semaphore, FileStream stream)
+        {
+            _semaphore = semaphore;
+            _stream = stream;
+        }
+
+        public void Dispose()
+        {
+            _stream.Dispose();
+            _semaphore.Release();
+        }
+    }
+
+    /// <summary>Serializes extraction per cache root across threads (semaphore) and processes (exclusive lock file).</summary>
+    private static ExtractionLock AcquireLock(string cacheRoot, string root)
+    {
+        var key = Path.GetFullPath(cacheRoot).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var semaphore = InProcessLocks.GetOrAdd(key, static _ => new SemaphoreSlim(1, 1));
+        semaphore.Wait();
+        try
+        {
+            Directory.CreateDirectory(root);
+            var lockPath = key + ".lock";
+            var deadline = Environment.TickCount64 + 30000;
+            while (true)
+            {
+                try
+                {
+                    var stream = new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+                    return new ExtractionLock(semaphore, stream);
+                }
+                catch (IOException) when (Environment.TickCount64 < deadline)
+                {
+                    Thread.Sleep(50);
+                }
+            }
+        }
+        catch
+        {
+            semaphore.Release();
+            throw;
+        }
+    }
+
+    private static bool IsCacheComplete(string target, string marker, string expectedHash)
+    {
+        try
+        {
+            var lines = File.ReadAllLines(marker);
+            if (lines.Length < 2 || !string.Equals(lines[0].Trim(), expectedHash, StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            var root = Path.GetFullPath(target);
+            var rootWithSeparator = Path.EndsInDirectorySeparator(root) ? root : root + Path.DirectorySeparatorChar;
+            var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            var filesChecked = 0;
+            for (var i = 1; i < lines.Length; i++)
+            {
+                var line = lines[i];
+                if (line.Length == 0)
+                {
+                    continue;
+                }
+
+                var firstSeparator = line.IndexOf('\t');
+                var secondSeparator = firstSeparator > 0 ? line.IndexOf('\t', firstSeparator + 1) : -1;
+                if (firstSeparator <= 0 || secondSeparator <= firstSeparator + 1
+                    || !long.TryParse(line.AsSpan(0, firstSeparator), out var size))
+                {
+                    return false;
+                }
+
+                var expectedFileHash = line[(firstSeparator + 1)..secondSeparator];
+                if (expectedFileHash.Length != 64)
+                {
+                    return false;
+                }
+
+                var relative = line[(secondSeparator + 1)..].Replace('/', Path.DirectorySeparatorChar);
+                string full;
+                try
+                {
+                    full = Path.GetFullPath(Path.Combine(root, relative));
+                }
+                catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+                {
+                    return false;
+                }
+
+                if (Path.IsPathRooted(relative) || !full.StartsWith(rootWithSeparator, comparison))
+                {
+                    return false;
+                }
+
+                var info = new FileInfo(full);
+                if (!info.Exists || info.Length != size)
+                {
+                    return false;
+                }
+
+                if (!string.Equals(ComputeFileSha256(full), expectedFileHash, StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+
+                filesChecked++;
+            }
+
+            return filesChecked > 0;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or FormatException)
+        {
+            return false;
+        }
+    }
+
+    private static string ComputeFileSha256(string path)
+    {
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 81920, FileOptions.SequentialScan);
+        return Convert.ToHexStringLower(SHA256.HashData(stream));
+    }
+
+    /// <summary>Removes leftover extraction temp directories (never other published runtime versions).</summary>
+    private static void PruneStaleTempDirectories(string root, Action<string>? log)
+    {
+        try
+        {
+            foreach (var directory in Directory.EnumerateDirectories(root))
+            {
+                var name = Path.GetFileName(directory);
+                if (!name.Contains(".tmp-", StringComparison.Ordinal) && !name.Contains(".stale-", StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                var age = DateTime.UtcNow - Directory.GetLastWriteTimeUtc(directory);
+                if (age < TimeSpan.FromHours(1))
+                {
+                    continue;
+                }
+
+                TryDeleteDirectory(directory);
+                log?.Invoke($"runtime: removed stale extraction temp directory {name}");
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+        }
+    }
+
+    private static void ExtractSafe(ZipArchive archive, string tempRoot, List<string> manifest)
     {
         var root = Path.GetFullPath(tempRoot);
         var rootWithSeparator = Path.EndsInDirectorySeparator(root) ? root : root + Path.DirectorySeparatorChar;
@@ -152,7 +332,25 @@ public static class EmbeddedRuntime
                 Directory.CreateDirectory(parent);
             }
 
-            entry.ExtractToFile(destination, overwrite: false);
+            long length = 0;
+            string fileHash;
+            using (var entryStream = entry.Open())
+            using (var output = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None, bufferSize: 81920))
+            using (var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256))
+            {
+                var buffer = new byte[81920];
+                int read;
+                while ((read = entryStream.Read(buffer, 0, buffer.Length)) > 0)
+                {
+                    output.Write(buffer, 0, read);
+                    hasher.AppendData(buffer, 0, read);
+                    length += read;
+                }
+
+                fileHash = Convert.ToHexStringLower(hasher.GetHashAndReset());
+            }
+
+            manifest.Add($"{length}\t{fileHash}\t{name}");
 
             // Restore Unix execute bits (zip payloads built on Windows carry no mode bits, so
             // shell scripts and the bundled CLI under bin/ are made executable explicitly).
@@ -195,5 +393,31 @@ public static class EmbeddedRuntime
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
         }
+    }
+}
+
+/// <summary>
+/// Validates a <c>STARDEWMAPI_NX_ROOT</c> override before the embedded runtime is skipped: it must
+/// be an existing directory that looks like a StardewMAPI-nx repository checkout or contains a CLI
+/// (the extracted payload's <c>bin/stardewmapi-nx(.exe)</c> or a repo-built CLI).
+/// </summary>
+public static class RuntimeRootValidation
+{
+    public static bool IsUsable(ISystemProbe probe, string? root)
+    {
+        ArgumentNullException.ThrowIfNull(probe);
+        var full = PathUtil.TryGetFullPath(root);
+        if (full is null || !probe.DirectoryExists(full))
+        {
+            return false;
+        }
+
+        if (RepoLocator.IsRepoRoot(probe, full))
+        {
+            return true;
+        }
+
+        return CliLocator.FindCliDll(probe, full).Path is not null
+            || CliDispatch.FindBundledCli(full, probe.FileExists, probe.IsWindows) is not null;
     }
 }

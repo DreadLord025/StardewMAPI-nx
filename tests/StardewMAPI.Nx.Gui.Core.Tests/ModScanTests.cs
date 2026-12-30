@@ -312,4 +312,18 @@ public sealed class ModScanTests
         Assert.Contains("folder not found", missing.SummaryLine());
         Assert.Single(missing.FormatLogLines());
     }
+
+    [Fact]
+    public void ScanWithCli_PreCancelledToken_ThrowsOperationCanceled()
+    {
+        using var temp = new TemporaryDirectory();
+        var mods = temp.Combine("Mods");
+        var probe = new FakeProbe();
+        probe.AddDirectory(mods);
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+
+        Assert.ThrowsAny<OperationCanceledException>(() => ModScanner.ScanWithCli(mods, null, probe, cancellationToken: cts.Token));
+        Assert.ThrowsAny<OperationCanceledException>(() => ModScanner.Scan(mods, probe, cts.Token));
+    }
 }

@@ -501,9 +501,23 @@ public static partial class SystemPrivateXmlBclPatch
                 && called.Parameters[1].ParameterType.FullName == "System.Reflection.BindingFlags")
             {
                 int flagIndex = PreviousNonNop(instructions, i - 1);
-                if (flagIndex < 0 || !TryReadFlags(instructions[flagIndex], out _))
+                if (flagIndex < 0 || !TryReadFlags(instructions[flagIndex], out sbyte flags))
                 {
                     throw new InvalidOperationException($"Could not read the BindingFlags argument of Type.GetMethod at IL_{instruction.Offset:x4} in '{WriterTypeName}.{WriteStructMethodName}'.");
+                }
+
+                // The helper bakes ShouldPersistFlagsWithoutDeclaredOnly (60) into its miss path and its cache
+                // key is only (Type, string): any other flags would silently change the lookup semantics.
+                if (flags != ShouldPersistFlagsWithoutDeclaredOnly)
+                {
+                    throw new InvalidOperationException(
+                        $"Unexpected BindingFlags {flags} (expected {ShouldPersistFlagsWithoutDeclaredOnly}) for Type.GetMethod at IL_{instruction.Offset:x4} in '{WriterTypeName}.{WriteStructMethodName}'; refusing to replace the call with the cached helper.");
+                }
+
+                if (!HasShouldSerializeLiteralNearby(instructions, flagIndex))
+                {
+                    throw new InvalidOperationException(
+                        $"Type.GetMethod at IL_{instruction.Offset:x4} in '{WriterTypeName}.{WriteStructMethodName}' is not a ShouldSerialize{{Name}} lookup; refusing to replace the call with the cached helper.");
                 }
 
                 if (IsControlFlowTarget(writeStruct, instructions[flagIndex]) || IsControlFlowTarget(writeStruct, instruction))
@@ -534,6 +548,21 @@ public static partial class SystemPrivateXmlBclPatch
             $"{WriterTypeName}::{WriteStructMethodName}",
             $"Replace the ShouldSerialize{{Name}} Type.GetMethod(name, BindingFlags) lookups with {GetShouldSerializeMethodCachedName}(Type, string) backed by a static Hashtable.",
             $"{sites.Count} site(s); helper has {cachedHelper.Body.Instructions.Count} instructions");
+    }
+
+    private static bool HasShouldSerializeLiteralNearby(Mono.Collections.Generic.Collection<Instruction> instructions, int index)
+    {
+        for (int i = index - 1; i >= 0 && i >= index - 24; i--)
+        {
+            if (instructions[i].OpCode.Code == Code.Ldstr
+                && instructions[i].Operand is string literal
+                && literal.StartsWith("ShouldSerialize", StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>

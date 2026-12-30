@@ -38,7 +38,7 @@ internal sealed class StubSdkPass : IGamePatchPass
             static method => method.IsStatic && method.Parameters.Count == 0);
         if (getSdk is null)
         {
-            return execution.Skipped($"Target method '{ProgramType}.get_sdk()' was not found in this assembly.");
+            return execution.Unsupported($"Target type '{ProgramType}' exists but method '{ProgramType}.get_sdk()' was not found; the game version shape changed and SteamHelper cannot be redirected.");
         }
 
         if (!getSdk.HasBody)

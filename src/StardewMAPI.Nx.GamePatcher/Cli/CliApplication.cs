@@ -423,53 +423,55 @@ public static class CliApplication
             FpsProfile = fpsProfile,
             SwitchOsk = switchOsk,
         };
-        if (Directory.Exists(gameDir))
+        // Validate the report destination before any patched output is written: an explicit report path inside
+        // the game/input directory is refused up front, while the default report under --output-dir is allowed
+        // even when --output-dir is nested inside the game directory (it belongs to the chosen output location).
+        string fullOutputDir = Path.GetFullPath(outputDir);
+        bool directoryInput = Directory.Exists(gameDir);
+        if (directoryInput)
         {
             if (!TryResolveGameAssemblyPath(gameDir, out _, out string? resolveError))
             {
                 stderr.WriteLine(Invariant($"error: {resolveError}"));
                 return ExitError;
             }
+        }
+        else if (!TryResolveGameAssemblyPath(gameDir, out string resolvedAssembly, out string? fileResolveError))
+        {
+            stderr.WriteLine(Invariant($"error: {fileResolveError}"));
+            return ExitError;
+        }
 
+        string inputDirectory = directoryInput
+            ? Path.GetFullPath(gameDir)
+            : Path.GetDirectoryName(Path.GetFullPath(TryResolveGameAssemblyPath(gameDir, out string singleAssembly, out _) ? singleAssembly : gameDir)) ?? string.Empty;
+        string preReportTarget = reportPath is not null
+            ? Path.GetFullPath(reportPath)
+            : Path.Combine(fullOutputDir, "game-patch-report.json");
+        bool outputEqualsInput = GamePatcher.CanonicalizeDirectoryPath(fullOutputDir).Equals(GamePatcher.CanonicalizeDirectoryPath(inputDirectory), OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+        bool reportUnderOutput = IsInsideDirectory(preReportTarget, fullOutputDir) && !outputEqualsInput;
+        if (IsInsideDirectory(preReportTarget, inputDirectory) && !reportUnderOutput)
+        {
+            stderr.WriteLine(Invariant($"error: refusing to write the report inside the game/input directory ('{preReportTarget}')."));
+            return ExitError;
+        }
+
+        if (directoryInput)
+        {
             GamePatchSetReport setReport = GamePatcher.ApplyAssemblies(gameDir, outputDir, options);
-            string setReportTarget = reportPath is not null
-                ? Path.GetFullPath(reportPath)
-                : Path.Combine(Path.GetFullPath(outputDir), "game-patch-report.json");
-            string inputDirectory = Path.GetFullPath(gameDir);
-            if (IsInsideDirectory(setReportTarget, inputDirectory))
-            {
-                stderr.WriteLine(Invariant($"error: refusing to write the report inside the game/input directory ('{setReportTarget}')."));
-                stdout.WriteLine(GamePatcherJson.Serialize(setReport));
-                ReportDiagnostics(setReport, stderr);
-                return ExitError;
-            }
-
+            string setReportTarget = preReportTarget;
             GamePatcherJson.WriteFile(setReportTarget, setReport);
             PrintSetReportSummary("Apply", setReport, stdout);
             stdout.WriteLine(Invariant($"Report: {setReportTarget}"));
             return ReportDiagnostics(setReport, stderr) ? ExitError : ExitSuccess;
         }
 
-        if (!TryResolveGameAssemblyPath(gameDir, out string assemblyPath, out string? fileResolveError))
-        {
-            stderr.WriteLine(Invariant($"error: {fileResolveError}"));
-            return ExitError;
-        }
+        GamePatchReport report = GamePatcher.Apply(
+            TryResolveGameAssemblyPath(gameDir, out string singleInputPath, out _) ? singleInputPath : gameDir,
+            outputDir,
+            options);
 
-        GamePatchReport report = GamePatcher.Apply(assemblyPath, outputDir, options);
-
-        string reportTarget = reportPath is not null
-            ? Path.GetFullPath(reportPath)
-            : Path.Combine(Path.GetFullPath(outputDir), "game-patch-report.json");
-        string singleInputDirectory = Path.GetDirectoryName(Path.GetFullPath(assemblyPath)) ?? string.Empty;
-        if (IsInsideDirectory(reportTarget, singleInputDirectory))
-        {
-            stderr.WriteLine(Invariant($"error: refusing to write the report inside the game/input directory ('{reportTarget}')."));
-            stdout.WriteLine(GamePatcherJson.Serialize(report));
-            ReportDiagnostics(report, stderr);
-            return ExitError;
-        }
-
+        string reportTarget = preReportTarget;
         GamePatcherJson.WriteFile(reportTarget, report);
         PrintReportSummary("Apply", report, stdout);
         if (report.Output is { } output)
@@ -638,7 +640,13 @@ public static class CliApplication
             stderr.WriteLine(Invariant($"error: {error}"));
         }
 
-        return report.Errors.Count > 0;
+        bool failed = report.Errors.Count > 0;
+        if (report.Operation == "apply")
+        {
+            failed |= ReportRequiredPassFailures(report.Passes, label: null, stderr);
+        }
+
+        return failed;
     }
 
     private static bool ReportDiagnostics(GamePatchSetReport report, TextWriter stderr)
@@ -653,7 +661,44 @@ public static class CliApplication
             stderr.WriteLine(Invariant($"error: {error}"));
         }
 
-        return report.Errors.Count > 0;
+        bool failed = report.Errors.Count > 0;
+        if (report.Operation == "apply")
+        {
+            foreach (GameAssemblyPatchReport assembly in report.Assemblies)
+            {
+                if (assembly.Present)
+                {
+                    failed |= ReportRequiredPassFailures(assembly.Report.Passes, assembly.TargetAssembly, stderr);
+                }
+            }
+        }
+
+        return failed;
+    }
+
+    private static bool ReportRequiredPassFailures(IReadOnlyList<GamePatchResult> passes, string? label, TextWriter stderr)
+    {
+        bool failed = false;
+        foreach (GamePatchResult pass in passes)
+        {
+            if (GamePatcher.IsOptionalPass(pass.Id))
+            {
+                continue;
+            }
+
+            bool alreadyPatched = pass.Status == GamePatchStatus.Skipped
+                && pass.Reason.Contains("already patched", StringComparison.OrdinalIgnoreCase);
+            if (pass.Status is GamePatchStatus.Applied or GamePatchStatus.Available || alreadyPatched)
+            {
+                continue;
+            }
+
+            string where = label is null ? "" : $" on '{label}'";
+            stderr.WriteLine(Invariant($"error: required pass '{pass.Id}' did not apply{where} (status {pass.Status}): {pass.Reason}"));
+            failed = true;
+        }
+
+        return failed;
     }
 
     private static void PrintSetReportSummary(string operation, GamePatchSetReport report, TextWriter stdout)

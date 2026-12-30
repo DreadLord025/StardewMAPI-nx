@@ -36,7 +36,7 @@
 #
 # Its output directory is what `scripts/stage_aot.sh --llvm` uses by default for
 # the legacy rel-3 Debug SDK (the Release SDK prefers its own bundled LLVM
-# compiler); override with --llvm-aot-dir PATH or AOT_LLVM_DIR/LLVM_AOT_DIR.
+# compiler); override with --out DIR or AOT_LLVM_DIR.
 
 set -euo pipefail
 
@@ -84,6 +84,7 @@ Options:
 
 Environment:
   STARDEWMAPI_NX_WORKDIR, STARDEWMAPI_NX_TOOLCHAIN_DIR,
+  AOT_LLVM_DIR (default install directory when --out is omitted),
   AOT_LLVM_BUNDLE_URL, AOT_LLVM_BUNDLE_SHA256 (mirror overrides; the defaults
   are the pinned upstream asset)
 
@@ -135,6 +136,8 @@ WORKDIR="$(resolve_workdir "$WORKDIR")"
 ensure_outside_repo "$WORKDIR" "work directory" STARDEWMAPI_NX_ALLOW_WORKDIR_IN_REPO
 if [[ -n "$OUT_DIR" ]]; then
     OUT_DIR="$(abspath "$OUT_DIR")"
+elif [[ -n "${AOT_LLVM_DIR:-}" ]]; then
+    OUT_DIR="$(abspath "$AOT_LLVM_DIR")"
 else
     OUT_DIR="$(toolchain_dir_for "$WORKDIR")/llvm-aot-compiler"
 fi

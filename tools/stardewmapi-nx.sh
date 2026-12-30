@@ -47,22 +47,43 @@ if [[ -n "${STARDEWMAPI_NX_CLI_DLL:-}" ]]; then
     CLI_DLL="$STARDEWMAPI_NX_CLI_DLL"
     [[ -f "$CLI_DLL" ]] || fail "STARDEWMAPI_NX_CLI_DLL does not exist: $CLI_DLL"
 elif [[ "${STARDEWMAPI_NX_USE_DOTNET_RUN:-0}" != "1" ]]; then
-    # The csproj sets AssemblyName=stardewmapi-nx. Also accept the project-name
-    # DLL for builds produced before that setting existed.
+    # Prefer the DLL built for the project's current TargetFramework; never select a stale
+    # older-TFM build (net10.0) just because it sorts first lexicographically.
     shopt -s nullglob
-    candidates=(
-        "$PROJECT_DIR"/bin/Release/*/stardewmapi-nx.dll
-        "$PROJECT_DIR"/bin/Release/*/publish/stardewmapi-nx.dll
-        "$PROJECT_DIR"/bin/Release/*/StardewMAPI.Nx.Cli.dll
-        "$PROJECT_DIR"/bin/Release/*/publish/StardewMAPI.Nx.Cli.dll
-        "$PROJECT_DIR"/bin/Debug/*/stardewmapi-nx.dll
-        "$PROJECT_DIR"/bin/Debug/*/publish/stardewmapi-nx.dll
-        "$PROJECT_DIR"/bin/Debug/*/StardewMAPI.Nx.Cli.dll
-        "$PROJECT_DIR"/bin/Debug/*/publish/StardewMAPI.Nx.Cli.dll
-    )
+    tfm="$(sed -n 's/.*<TargetFramework>\([^<]*\)<\/TargetFramework>.*/\1/p' "$PROJECT" 2>/dev/null | head -n 1)"
+    candidates=()
+    if [[ -n "$tfm" ]]; then
+        candidates=(
+            "$PROJECT_DIR/bin/Release/$tfm/stardewmapi-nx.dll"
+            "$PROJECT_DIR/bin/Release/$tfm/publish/stardewmapi-nx.dll"
+            "$PROJECT_DIR/bin/Release/$tfm/StardewMAPI.Nx.Cli.dll"
+            "$PROJECT_DIR/bin/Release/$tfm/publish/StardewMAPI.Nx.Cli.dll"
+            "$PROJECT_DIR/bin/Debug/$tfm/stardewmapi-nx.dll"
+            "$PROJECT_DIR/bin/Debug/$tfm/publish/stardewmapi-nx.dll"
+            "$PROJECT_DIR/bin/Debug/$tfm/StardewMAPI.Nx.Cli.dll"
+            "$PROJECT_DIR/bin/Debug/$tfm/publish/StardewMAPI.Nx.Cli.dll"
+        )
+    else
+        candidates=(
+            "$PROJECT_DIR"/bin/Release/*/stardewmapi-nx.dll
+            "$PROJECT_DIR"/bin/Release/*/publish/stardewmapi-nx.dll
+            "$PROJECT_DIR"/bin/Release/*/StardewMAPI.Nx.Cli.dll
+            "$PROJECT_DIR"/bin/Release/*/publish/StardewMAPI.Nx.Cli.dll
+            "$PROJECT_DIR"/bin/Debug/*/stardewmapi-nx.dll
+            "$PROJECT_DIR"/bin/Debug/*/publish/stardewmapi-nx.dll
+            "$PROJECT_DIR"/bin/Debug/*/StardewMAPI.Nx.Cli.dll
+            "$PROJECT_DIR"/bin/Debug/*/publish/StardewMAPI.Nx.Cli.dll
+        )
+    fi
     shopt -u nullglob
-    if (( ${#candidates[@]} > 0 )); then
-        CLI_DLL="${candidates[0]}"
+    best=""
+    for candidate in "${candidates[@]}"; do
+        if [[ -f "$candidate" ]] && { [[ -z "$best" ]] || [[ "$candidate" -nt "$best" ]]; }; then
+            best="$candidate"
+        fi
+    done
+    if [[ -n "$best" ]]; then
+        CLI_DLL="$best"
     fi
 fi
 

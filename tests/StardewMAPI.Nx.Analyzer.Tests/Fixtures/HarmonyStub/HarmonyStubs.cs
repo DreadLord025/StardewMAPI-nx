@@ -29,6 +29,10 @@ public class HarmonyPatch : HarmonyAttribute
     public HarmonyPatch(string methodName)
     {
     }
+
+    public HarmonyPatch(string typeName, string methodName)
+    {
+    }
 }
 
 [AttributeUsage(AttributeTargets.Method, AllowMultiple = true)]

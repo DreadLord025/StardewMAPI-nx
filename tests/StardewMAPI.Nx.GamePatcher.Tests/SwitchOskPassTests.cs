@@ -33,19 +33,19 @@ public sealed class SwitchOskPassTests
 
         GamePatchReport without = GamePatcher.Scan(input);
         Assert.Empty(without.Errors);
-        Assert.Equal(13, without.Passes.Count);
+        Assert.Equal(12, without.Passes.Count);
         Assert.DoesNotContain(without.Passes, pass => pass.Id == PassId);
 
         // Other opt-in switches must not pull in the switch-osk pass.
         GamePatchReport withProfile = GamePatcher.Scan(input, new GamePatcherApplyOptions { FpsProfile = true });
         Assert.Empty(withProfile.Errors);
-        Assert.Equal(14, withProfile.Passes.Count);
+        Assert.Equal(13, withProfile.Passes.Count);
         Assert.DoesNotContain(withProfile.Passes, pass => pass.Id == PassId);
 
         // The small fixture has no Game1.showTextEntry(TextBox), so the pass reports Unsupported (validated before any edit).
         GamePatchReport withOsk = GamePatcher.Scan(input, new GamePatcherApplyOptions { SwitchOsk = true });
         Assert.Empty(withOsk.Errors);
-        Assert.Equal(14, withOsk.Passes.Count);
+        Assert.Equal(13, withOsk.Passes.Count);
         Assert.DoesNotContain(withOsk.Passes, pass => pass.Id == GamePatchCatalog.FpsProfileId);
         GamePatchResult osk = TestAssert.Pass(withOsk, PassId);
         Assert.Equal(GamePatchStatus.Unsupported, osk.Status);
@@ -111,9 +111,10 @@ public sealed class SwitchOskPassTests
         Assert.Empty(report.Warnings);
         GamePatchResult pass = TestAssert.Pass(report, PassId);
         Assert.Equal(GamePatchStatus.Applied, pass.Status);
-        GamePatchChange change = Assert.Single(pass.Changes);
-        Assert.Equal(ShowTextEntryDisplayName, change.Method);
+        GamePatchChange change = pass.Changes.Single(candidate => candidate.Method == ShowTextEntryDisplayName);
         Assert.Equal(4, change.InstructionsAfter - change.InstructionsBefore);
+        Assert.Contains(pass.Changes, candidate => candidate.Method.Contains("OskBridge::Show(", StringComparison.Ordinal));
+        Assert.Contains(pass.Changes, candidate => candidate.Method.Contains("OskBridge::Utf8Alloc(", StringComparison.Ordinal));
         Assert.Contains(pass.Details, detail => detail.Contains("OskBridge::Show", StringComparison.Ordinal));
         Assert.True(report.Output!.Verified);
         Assert.Equal(inputHash, TestWorkspace.Sha256OfFile(dllPath));
@@ -127,6 +128,11 @@ public sealed class SwitchOskPassTests
             Assert.True(helper.IsAbstract && helper.IsSealed);
             Assert.NotNull(helper.Fields.SingleOrDefault(field => field.Name == "s_Unavailable" && field.IsStatic && field.FieldType.FullName == "System.Boolean"));
             Assert.NotNull(helper.Fields.SingleOrDefault(field => field.Name == "s_Busy" && field.IsStatic && field.FieldType.FullName == "System.Boolean"));
+            foreach (MethodDefinition helperMethod in helper.Methods.Where(method => method.HasBody))
+            {
+                Assert.Empty(StardewMAPI.Nx.CecilIl.IlVerifier.Verify(helperMethod));
+                Assert.Empty(StardewMAPI.Nx.CecilIl.IlTypeVerifier.Verify(helperMethod));
+            }
 
             MethodDefinition show = helper.Methods.Single(method => method.Name == "Show");
             Assert.True(show.IsPublic && show.IsStatic);
@@ -283,8 +289,7 @@ public sealed class SwitchOskPassTests
         Assert.Empty(report.Warnings);
         GamePatchResult pass = TestAssert.Pass(report, PassId);
         Assert.Equal(GamePatchStatus.Applied, pass.Status);
-        GamePatchChange change = Assert.Single(pass.Changes);
-        Assert.Equal(ShowTextEntryDisplayName, change.Method);
+        GamePatchChange change = pass.Changes.Single(candidate => candidate.Method == ShowTextEntryDisplayName);
         Assert.Equal(change.InstructionsBefore + 4, change.InstructionsAfter);
         Assert.Contains("OskBridge.Show", change.Edit, StringComparison.Ordinal);
         Assert.True(report.Output!.Verified);

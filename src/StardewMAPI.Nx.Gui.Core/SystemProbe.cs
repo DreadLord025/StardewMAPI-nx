@@ -19,6 +19,8 @@ public interface ISystemProbe
 {
     bool IsWindows { get; }
 
+    bool IsMacOS { get; }
+
     bool FileExists(string path);
 
     bool DirectoryExists(string path);
@@ -27,20 +29,26 @@ public interface ISystemProbe
 
     IReadOnlyList<string> FindFiles(string directory, string searchPattern, bool recursive);
 
-    /// <summary>True when <paramref name="path"/> can be created (if missing) and a probe file written/deleted inside it.</summary>
+    /// <summary>
+    /// True when <paramref name="path"/> already exists and a probe file can be written/deleted
+    /// inside it, or when it does not exist yet but its nearest existing ancestor directory is
+    /// writable. Never creates directories (preflight stays read-only).
+    /// </summary>
     bool IsWritableDirectory(string path);
 
     string? ReadAllText(string path);
 
     byte[]? ReadAllBytes(string path);
 
-    ProcessProbeResult Run(string fileName, IReadOnlyList<string> arguments, int timeoutMs = 8000);
+    ProcessProbeResult Run(string fileName, IReadOnlyList<string> arguments, int timeoutMs = 8000, CancellationToken cancellationToken = default);
 }
 
 /// <summary>Real filesystem/process probe. Commands are short (<c>dotnet --list-runtimes</c>, <c>docker image inspect</c>, ...).</summary>
 public sealed class SystemProbe : ISystemProbe
 {
     public bool IsWindows => OperatingSystem.IsWindows();
+
+    public bool IsMacOS => OperatingSystem.IsMacOS();
 
     public bool FileExists(string path)
     {
@@ -110,8 +118,26 @@ public sealed class SystemProbe : ISystemProbe
 
         try
         {
-            Directory.CreateDirectory(path);
-            var probeFile = Path.Combine(path, ".stardewmapi-nx-write-test-" + Guid.NewGuid().ToString("N"));
+            // Read-only probe: never create the requested directory. If it does not exist yet,
+            // verify that the nearest existing ancestor exists and accepts a probe file.
+            var full = Path.GetFullPath(path.Trim().Trim('"').Trim());
+            var existing = full;
+            while (!string.IsNullOrEmpty(existing) && !Directory.Exists(existing))
+            {
+                if (File.Exists(existing))
+                {
+                    return false;
+                }
+
+                existing = Path.GetDirectoryName(existing);
+            }
+
+            if (string.IsNullOrEmpty(existing) || !Directory.Exists(existing))
+            {
+                return false;
+            }
+
+            var probeFile = Path.Combine(existing, ".stardewmapi-nx-write-test-" + Guid.NewGuid().ToString("N"));
             File.WriteAllText(probeFile, string.Empty);
             File.Delete(probeFile);
             return true;
@@ -146,10 +172,15 @@ public sealed class SystemProbe : ISystemProbe
         }
     }
 
-    public ProcessProbeResult Run(string fileName, IReadOnlyList<string> arguments, int timeoutMs = 8000)
+    public ProcessProbeResult Run(string fileName, IReadOnlyList<string> arguments, int timeoutMs = 8000, CancellationToken cancellationToken = default)
     {
         try
         {
+            if (cancellationToken.IsCancellationRequested)
+            {
+                return ProcessProbeResult.NotFound;
+            }
+
             var startInfo = new ProcessStartInfo
             {
                 FileName = fileName,
@@ -171,14 +202,32 @@ public sealed class SystemProbe : ISystemProbe
                 return ProcessProbeResult.NotFound;
             }
 
-            var stdoutTask = process.StandardOutput.ReadToEndAsync();
-            var stderrTask = process.StandardError.ReadToEndAsync();
-            var exited = process.WaitForExit(timeoutMs);
-            if (!exited)
+            using var registration = cancellationToken.Register(() =>
             {
                 try
                 {
-                    process.Kill(entireProcessTree: true);
+                    if (!process.HasExited)
+                    {
+                        process.Kill(entireProcessTree: true);
+                    }
+                }
+                catch (Exception ex) when (ex is InvalidOperationException or Win32Exception or NotSupportedException or ObjectDisposedException)
+                {
+                    // Process already gone.
+                }
+            });
+
+            var stdoutTask = process.StandardOutput.ReadToEndAsync();
+            var stderrTask = process.StandardError.ReadToEndAsync();
+            var exited = process.WaitForExit(timeoutMs);
+            if (!exited || cancellationToken.IsCancellationRequested)
+            {
+                try
+                {
+                    if (!process.HasExited)
+                    {
+                        process.Kill(entireProcessTree: true);
+                    }
                 }
                 catch (Exception ex) when (ex is InvalidOperationException or Win32Exception or NotSupportedException or ObjectDisposedException)
                 {

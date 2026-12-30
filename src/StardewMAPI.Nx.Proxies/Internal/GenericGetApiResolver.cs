@@ -316,7 +316,8 @@ internal sealed class GenericGetApiResolver
         var declaringType = method.DeclaringType is GenericInstanceType generic
             ? generic.ElementType.FullName
             : method.DeclaringType?.FullName ?? string.Empty;
-        return $"{declaringType}|{method.Name}|{method.GenericParameters.Count}|{method.Parameters.Count}";
+        return $"{declaringType}|{method.Name}|{method.GenericParameters.Count}|{method.Parameters.Count}|"
+            + string.Join(",", method.Parameters.Select(parameter => parameter.ParameterType.FullName));
     }
 
     private static IEnumerable<TypeDefinition> EnumerateTypes(ModuleDefinition module)

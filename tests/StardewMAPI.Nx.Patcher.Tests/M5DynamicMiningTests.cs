@@ -1,4 +1,4 @@
-﻿using System.Reflection;
+using System.Reflection;
 using NUnit.Framework;
 using StardewMAPI.Nx.Patcher.Cli;
 

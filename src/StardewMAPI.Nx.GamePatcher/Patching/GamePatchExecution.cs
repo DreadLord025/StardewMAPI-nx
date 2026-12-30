@@ -11,7 +11,7 @@ public sealed class GamePatchExecution
     private readonly List<GamePatchChange> _changes = [];
     private readonly List<string> _details = [];
 
-    internal GamePatchExecution(AssemblyDefinition assembly, GamePatchDefinition definition, ContentReadersReference? contentReaders = null, string? contentRoot = null, ModContentImagesReference? modContentImages = null)
+    internal GamePatchExecution(AssemblyDefinition assembly, GamePatchDefinition definition, ContentReadersReference? contentReaders = null, string? contentRoot = null, ModContentImagesReference? modContentImages = null, bool xtileDrawCachePatched = false)
     {
         ArgumentNullException.ThrowIfNull(assembly);
         ArgumentNullException.ThrowIfNull(definition);
@@ -21,6 +21,7 @@ public sealed class GamePatchExecution
         ContentReaders = contentReaders;
         ContentRoot = contentRoot;
         ModContentImages = modContentImages;
+        XtileDrawCachePatched = xtileDrawCachePatched;
     }
 
     /// <summary>Gets the assembly being patched (in memory; never the input file).</summary>
@@ -40,6 +41,13 @@ public sealed class GamePatchExecution
 
     /// <summary>Gets the verified <c>StardewMAPI.Nx.ModContent.dll</c> reference supplied through <see cref="GamePatcherApplyOptions.ModContentImagesPath"/>, or <see langword="null"/> when none was supplied.</summary>
     public ModContentImagesReference? ModContentImages { get; }
+
+    /// <summary>
+    /// Gets whether the paired <c>xTile.dll</c> has (or will have in this run) the helpers added by the
+    /// <c>xtile-draw-cache</c> pass (<c>PreloadTileSheets</c>/<c>GetLoadedTileSheets</c>), which the
+    /// <c>content-cache</c> hook calls through <c>ContentCacheTuning</c>.
+    /// </summary>
+    public bool XtileDrawCachePatched { get; }
 
     /// <summary>Gets the verified edits committed so far by this pass.</summary>
     public IReadOnlyList<GamePatchChange> Changes => _changes;
@@ -126,11 +134,7 @@ public sealed class GamePatchExecution
             throw new InvalidOperationException($"Cannot add method '{type.FullName}::{method.Name}': it has no IL body.");
         }
 
-        if (type.Methods.Contains(method))
-        {
-            throw new InvalidOperationException($"Method '{type.FullName}::{method.Name}' is already part of the type.");
-        }
-
+        bool alreadyAttached = type.Methods.Contains(method);
         IReadOnlyList<string> afterLines = IlFormatting.FormatBody(method);
         IReadOnlyList<string> verificationErrors = IlVerifier.Verify(method);
         if (verificationErrors.Count > 0)
@@ -139,7 +143,10 @@ public sealed class GamePatchExecution
                 $"IL verification failed for added method '{type.FullName}::{method.Name}' with edit '{edit}': {string.Join("; ", verificationErrors)}");
         }
 
-        type.Methods.Add(method);
+        if (!alreadyAttached)
+        {
+            type.Methods.Add(method);
+        }
         string afterHash = IlFormatting.HashLines(afterLines);
         _changes.Add(new GamePatchChange(
             Method: IlFormatting.MethodDisplayName(method),
@@ -152,6 +159,53 @@ public sealed class GamePatchExecution
             After: IlFormatting.Summarize(afterLines),
             BeforeHash: string.Empty,
             AfterHash: afterHash));
+    }
+
+    /// <summary>Gets whether this assembly carries the marker recorded by <see cref="MarkApplied"/> for <paramref name="passId"/>.</summary>
+    public static bool HasAppliedMarker(ModuleDefinition module, string passId)
+    {
+        string key = "StardewMAPI.Nx.Patch." + passId;
+        foreach (CustomAttribute attribute in module.Assembly.CustomAttributes)
+        {
+            if (attribute.AttributeType.FullName != "System.Reflection.AssemblyMetadataAttribute"
+                || attribute.ConstructorArguments.Count != 2
+                || attribute.ConstructorArguments[0].Value is not string name
+                || attribute.ConstructorArguments[1].Value is not string value)
+            {
+                continue;
+            }
+
+            if (string.Equals(name, key, StringComparison.Ordinal) && value == "1")
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Records a positive "this pass was applied" marker on the assembly so a re-run on already-patched
+    /// input can report Skipped (already patched) instead of mistaking a changed/absent anchor for a patch.
+    /// </summary>
+    public void MarkApplied()
+    {
+        if (HasAppliedMarker(Module, Definition.Id))
+        {
+            return;
+        }
+
+        var attributeType = new TypeReference("System.Reflection", "AssemblyMetadataAttribute", Module, Module.TypeSystem.CoreLibrary);
+        var constructor = new MethodReference(".ctor", Module.TypeSystem.Void, attributeType)
+        {
+            HasThis = true,
+        };
+        constructor.Parameters.Add(new ParameterDefinition(Module.TypeSystem.String));
+        constructor.Parameters.Add(new ParameterDefinition(Module.TypeSystem.String));
+        var attribute = new CustomAttribute(constructor);
+        attribute.ConstructorArguments.Add(new CustomAttributeArgument(Module.TypeSystem.String, "StardewMAPI.Nx.Patch." + Definition.Id));
+        attribute.ConstructorArguments.Add(new CustomAttributeArgument(Module.TypeSystem.String, "1"));
+        Module.Assembly.CustomAttributes.Add(attribute);
     }
 
     /// <summary>Creates an <see cref="GamePatchStatus.Applied"/> result for this pass.</summary>

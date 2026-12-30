@@ -95,13 +95,15 @@ public static class SystemDiagnosticsProcessBclPatch
 
             if (processType.Fields.Any(static field => field.Name == CurrentProcessFieldName && field.IsStatic))
             {
-                // Marker field present: an earlier run already rewrote this assembly. Copy and verify.
-                Directory.CreateDirectory(Path.GetDirectoryName(outputPath)!);
-                File.WriteAllBytes(outputPath, inputBytes);
-                IReadOnlyList<string> alreadyErrors = Verify(outputPath);
+                // Marker field present: an earlier run already rewrote this assembly. Copy and verify
+                // atomically so an existing good output is never overwritten/deleted on a failed copy.
+                IReadOnlyList<string> alreadyErrors = BclAtomicOutput.WriteVerifiedAtomically(
+                    outputPath,
+                    temp => File.WriteAllBytes(temp, inputBytes),
+                    Verify,
+                    out byte[]? alreadyBytes);
                 if (alreadyErrors.Count > 0)
                 {
-                    File.Delete(outputPath);
                     return Failed(inputPath, [.. alreadyErrors]);
                 }
 
@@ -110,8 +112,8 @@ public static class SystemDiagnosticsProcessBclPatch
                     outputPath,
                     BclPatchStatus.AlreadyPatched,
                     Verified: true,
-                    ComputeSha256(inputBytes),
-                    inputBytes.LongLength,
+                    ComputeSha256(alreadyBytes!),
+                    alreadyBytes!.LongLength,
                     [],
                     []);
             }
@@ -237,12 +239,13 @@ public static class SystemDiagnosticsProcessBclPatch
 
             if (changes.Count == 0)
             {
-                Directory.CreateDirectory(Path.GetDirectoryName(outputPath)!);
-                File.WriteAllBytes(outputPath, inputBytes);
-                IReadOnlyList<string> noChangeErrors = Verify(outputPath);
+                IReadOnlyList<string> noChangeErrors = BclAtomicOutput.WriteVerifiedAtomically(
+                    outputPath,
+                    temp => File.WriteAllBytes(temp, inputBytes),
+                    Verify,
+                    out byte[]? noChangeBytes);
                 if (noChangeErrors.Count > 0)
                 {
-                    File.Delete(outputPath);
                     return Failed(inputPath, [.. noChangeErrors]);
                 }
 
@@ -251,46 +254,35 @@ public static class SystemDiagnosticsProcessBclPatch
                     outputPath,
                     BclPatchStatus.AlreadyPatched,
                     Verified: true,
-                    ComputeSha256(inputBytes),
-                    inputBytes.LongLength,
+                    ComputeSha256(noChangeBytes!),
+                    noChangeBytes!.LongLength,
                     [],
                     []);
             }
 
-            Directory.CreateDirectory(Path.GetDirectoryName(outputPath)!);
-            string tempPath = outputPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
-            try
-            {
-                using (var stream = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            IReadOnlyList<string> verificationErrors = BclAtomicOutput.WriteVerifiedAtomically(
+                outputPath,
+                temp =>
                 {
+                    using var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None);
                     assembly.Write(stream, new WriterParameters { WriteSymbols = false });
-                }
-
-                IReadOnlyList<string> verificationErrors = Verify(tempPath);
-                if (verificationErrors.Count > 0)
-                {
-                    return Failed(inputPath, [.. verificationErrors]);
-                }
-
-                byte[] outputBytes = File.ReadAllBytes(tempPath);
-                File.Move(tempPath, outputPath, overwrite: true);
-                return new BclPatchReport(
-                    inputPath,
-                    outputPath,
-                    BclPatchStatus.Applied,
-                    Verified: true,
-                    ComputeSha256(outputBytes),
-                    outputBytes.LongLength,
-                    changes,
-                    []);
-            }
-            finally
+                },
+                Verify,
+                out byte[]? outputBytes);
+            if (verificationErrors.Count > 0)
             {
-                if (File.Exists(tempPath))
-                {
-                    File.Delete(tempPath);
-                }
+                return Failed(inputPath, [.. verificationErrors]);
             }
+
+            return new BclPatchReport(
+                inputPath,
+                outputPath,
+                BclPatchStatus.Applied,
+                Verified: true,
+                ComputeSha256(outputBytes!),
+                outputBytes!.LongLength,
+                changes,
+                []);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or BadImageFormatException or NotSupportedException or InvalidOperationException or ArgumentException)
         {

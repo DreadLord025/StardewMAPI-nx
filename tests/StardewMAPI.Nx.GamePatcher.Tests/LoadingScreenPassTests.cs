@@ -22,10 +22,11 @@ public sealed class LoadingScreenPassTests
         Assert.Empty(report.Errors);
         GamePatchResult pass = TestAssert.Pass(report, PassId);
         Assert.Equal(GamePatchStatus.Applied, pass.Status);
-        Assert.Equal(3, pass.Changes.Count);
+        Assert.Equal(4, pass.Changes.Count);
         Assert.Contains(pass.Changes, change => change.Method == "StardewValley.Game1::LoadContent()");
         Assert.Contains(pass.Changes, change => change.Method == "StardewValley.Game1::loadForNewGame(System.Boolean)");
         Assert.Contains(pass.Changes, change => change.Method == "StardewValley.Game1::Draw(Microsoft.Xna.Framework.GameTime)");
+        Assert.Equal(2, pass.Changes.Count(change => change.Method == "StardewValley.Game1::Draw(Microsoft.Xna.Framework.GameTime)"));
         Assert.NotNull(report.Output);
         Assert.True(report.Output!.Verified);
         string outputPath = report.Output.AssemblyPath;
@@ -78,7 +79,7 @@ public sealed class LoadingScreenPassTests
         MethodDefinition method = game1.Methods.Single(candidate =>
             candidate.Name == methodName && !candidate.IsStatic && candidate.Parameters.Count == parameterCount);
         IList<Instruction> body = method.Body.Instructions;
-        Assert.Equal(2, body.Count);
+        Assert.Equal(5, body.Count);
         Assert.Equal(Code.Call, body[0].OpCode.Code);
 
         var hide = Assert.IsType<MethodReference>(body[0].Operand);
@@ -86,6 +87,20 @@ public sealed class LoadingScreenPassTests
         Assert.Equal("Hide", hide.Name);
         Assert.False(hide.HasThis);
         Assert.Empty(hide.Parameters);
-        Assert.Equal(Code.Ret, body[1].OpCode.Code);
+
+        // End-of-Draw overlays the toast queue: LoadingScreen.DrawOverlay(Game1.graphics.GraphicsDevice) right before ret.
+        Assert.Equal(Code.Ldsfld, body[1].OpCode.Code);
+        Assert.Equal("graphics", Assert.IsAssignableFrom<FieldReference>(body[1].Operand).Name);
+        Assert.Equal(Code.Callvirt, body[2].OpCode.Code);
+        Assert.Equal("get_GraphicsDevice", Assert.IsType<MethodReference>(body[2].Operand).Name);
+        Assert.Equal(Code.Call, body[3].OpCode.Code);
+        var overlay = Assert.IsType<MethodReference>(body[3].Operand);
+        Assert.Equal(HelperTypeName, overlay.DeclaringType.FullName);
+        Assert.Equal("DrawOverlay", overlay.Name);
+        Assert.False(overlay.HasThis);
+        Assert.Equal(
+            ["Microsoft.Xna.Framework.Graphics.GraphicsDevice"],
+            overlay.Parameters.Select(parameter => parameter.ParameterType.FullName));
+        Assert.Equal(Code.Ret, body[4].OpCode.Code);
     }
 }

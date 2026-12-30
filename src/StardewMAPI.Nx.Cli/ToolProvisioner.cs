@@ -314,10 +314,17 @@ internal static partial class ToolProvisioner
         var installDir = step.InstallDir ?? throw new InvalidOperationException("Download step has no install dir.");
         var effectiveRoot = EffectiveRoot(archive, installDir);
         var executable = Path.Combine(effectiveRoot, archive.ExecutableRelativePath.Replace('/', Path.DirectorySeparatorChar));
-        if (File.Exists(executable))
+        if (File.Exists(executable) && IsProvisionMarkerValid(installDir, archive))
         {
             log.WriteLine($"{Prefix}already installed: {step.Title} at {effectiveRoot}");
             return effectiveRoot;
+        }
+
+        if (Directory.Exists(installDir))
+        {
+            // Damaged/partial install without a matching .provisioned marker: reinstall from scratch.
+            log.WriteLine($"{Prefix}existing installation is incomplete or does not match the pinned archive; reinstalling {step.Title}");
+            TryDeleteDirectory(installDir);
         }
 
         var downloadsDir = Path.Combine(toolsRoot, "downloads");
@@ -349,15 +356,19 @@ internal static partial class ToolProvisioner
             {
                 TryDeleteFile(archivePath);
                 var tempDownload = archivePath + ".part-" + Guid.NewGuid().ToString("N");
+                var promoted = false;
                 try
                 {
                     log.WriteLine($"{Prefix}downloading: {archive.Url}");
                     log.WriteLine($"{Prefix}save to: {archivePath} (delete it to force a fresh download)");
                     var lastPercent = -10L;
                     var nextUnboundedReport = 0L;
-                    await downloader.DownloadAsync(
+                    await DownloadWithRetriesAsync(
+                        downloader,
                         new Uri(archive.Url),
                         tempDownload,
+                        step.Title,
+                        log,
                         (received, total) =>
                         {
                             if (total is > 0)
@@ -388,19 +399,26 @@ internal static partial class ToolProvisioner
                     }
 
                     File.Move(tempDownload, archivePath, overwrite: true);
+                    promoted = true;
                 }
                 catch (OperationCanceledException) when (!ct.IsCancellationRequested)
                 {
-                    TryDeleteFile(tempDownload);
                     log.WriteLine($"{Prefix}error: downloading {step.Title} timed out after {timeoutSeconds}s ({archive.Url})");
                     log.WriteLine($"{Prefix}check your network connection/proxy and re-run");
                     return null;
                 }
                 catch (Exception ex) when (ex is HttpRequestException or IOException or UnauthorizedAccessException or InvalidOperationException or NotSupportedException)
                 {
-                    TryDeleteFile(tempDownload);
                     log.WriteLine($"{Prefix}error: downloading {step.Title} failed: {ex.Message} ({archive.Url})");
                     return null;
+                }
+                finally
+                {
+                    if (!promoted)
+                    {
+                        // Also covers cancellation: never leave a .part-* file in the downloads cache.
+                        TryDeleteFile(tempDownload);
+                    }
                 }
             }
 
@@ -447,6 +465,57 @@ internal static partial class ToolProvisioner
 
     private static string EffectiveRoot(ProvisionToolArchive archive, string installDir) =>
         archive.StripRoot is null ? installDir : Path.Combine(installDir, archive.StripRoot);
+
+    private static bool IsProvisionMarkerValid(string installDir, ProvisionToolArchive archive)
+    {
+        try
+        {
+            var marker = Path.Combine(installDir, ".provisioned");
+            if (!File.Exists(marker))
+            {
+                return false;
+            }
+
+            var lines = File.ReadAllLines(marker);
+            return lines.Length >= 2 &&
+                   string.Equals(lines[0].Trim(), archive.Checksum, StringComparison.OrdinalIgnoreCase) &&
+                   lines.Any(line => string.Equals(line.Trim(), archive.Version, StringComparison.Ordinal));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    private const int MaxDownloadAttempts = 3;
+
+    /// <summary>Runs a downloader with bounded retries/backoff for transient network errors.</summary>
+    internal static async Task DownloadWithRetriesAsync(
+        IProvisionDownloader downloader,
+        Uri url,
+        string destinationPath,
+        string title,
+        TextWriter log,
+        Action<long, long?> progress,
+        CancellationToken ct)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                await downloader.DownloadAsync(url, destinationPath, progress, ct).ConfigureAwait(false);
+                return;
+            }
+            catch (Exception ex) when (attempt < MaxDownloadAttempts && !ct.IsCancellationRequested &&
+                                       ex is HttpRequestException or IOException)
+            {
+                TryDeleteFile(destinationPath);
+                var delay = TimeSpan.FromSeconds(2 * attempt);
+                log.WriteLine($"{Prefix}download attempt {attempt}/{MaxDownloadAttempts} for {title} failed: {ex.Message}; retrying in {delay.TotalSeconds:0}s");
+                await Task.Delay(delay, ct).ConfigureAwait(false);
+            }
+        }
+    }
 
     private static bool IsDotNetSdk11(string? version) =>
         version is not null && version.Trim().StartsWith("11.", StringComparison.Ordinal);

@@ -75,6 +75,7 @@ public static class ModScanner
 {
     private const string ManifestFileName = "manifest.json";
     private const int CliScanTimeoutMs = 180000;
+    private const int MaxDiscoverDepth = 32;
 
     private static readonly JsonDocumentOptions DocumentOptions = new()
     {
@@ -83,10 +84,11 @@ public static class ModScanner
     };
 
     /// <summary>Lightweight manifest scan (no CLI or assembly analysis required).</summary>
-    public static ModScanResult Scan(string? modsDir, ISystemProbe probe)
+    public static ModScanResult Scan(string? modsDir, ISystemProbe probe, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(probe);
-        var root = (modsDir ?? string.Empty).Trim();
+        cancellationToken.ThrowIfCancellationRequested();
+        var root = PathUtil.NormalizeInput(modsDir);
         if (root.Length == 0)
         {
             return new ModScanResult(root, [], "no mods folder selected");
@@ -98,7 +100,9 @@ public static class ModScanner
         }
 
         var modDirectories = new List<string>();
-        Discover(root, isRoot: true, modDirectories, probe);
+        var visited = new HashSet<string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        Discover(root, isRoot: true, depth: 0, modDirectories, probe, visited, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
 
         var mods = modDirectories
             .Select(dir => ScanMod(dir, probe))
@@ -113,10 +117,11 @@ public static class ModScanner
     /// <paramref name="cliDll"/> exists, enriching each mod with name, version, author and a
     /// Pass/Warn/Fail compatibility verdict. Falls back to <see cref="Scan"/> on any failure.
     /// </summary>
-    public static ModScanResult ScanWithCli(string? modsDir, string? cliDll, ISystemProbe probe, int timeoutMs = CliScanTimeoutMs)
+    public static ModScanResult ScanWithCli(string? modsDir, string? cliDll, ISystemProbe probe, int timeoutMs = CliScanTimeoutMs, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(probe);
-        var manifestResult = Scan(modsDir, probe);
+        cancellationToken.ThrowIfCancellationRequested();
+        var manifestResult = Scan(modsDir, probe, cancellationToken);
         if (manifestResult.Error is not null || string.IsNullOrWhiteSpace(cliDll) || !probe.FileExists(cliDll))
         {
             return manifestResult;
@@ -126,7 +131,9 @@ public static class ModScanner
         var run = probe.Run(
             invocation.FileName,
             invocation.WithArguments(["mods", "validate", "--mods", manifestResult.ModsDir, "--json", "-"]),
-            timeoutMs);
+            timeoutMs,
+            cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
         if (!run.Started || string.IsNullOrWhiteSpace(run.StandardOutput))
         {
             return manifestResult;
@@ -348,9 +355,33 @@ public static class ModScanner
         return string.Empty;
     }
 
-    private static void Discover(string directory, bool isRoot, List<string> results, ISystemProbe probe)
+    private static void Discover(
+        string directory,
+        bool isRoot,
+        int depth,
+        List<string> results,
+        ISystemProbe probe,
+        HashSet<string> visited,
+        CancellationToken cancellationToken)
     {
-        if (!isRoot && (Path.GetFileName(directory) ?? string.Empty).StartsWith('.'))
+        cancellationToken.ThrowIfCancellationRequested();
+        if (depth > MaxDiscoverDepth || (!isRoot && (Path.GetFileName(directory) ?? string.Empty).StartsWith('.')))
+        {
+            return;
+        }
+
+        // Guard against symlink/junction cycles: visit each canonical directory at most once.
+        string key;
+        try
+        {
+            key = Path.GetFullPath(directory).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException or IOException)
+        {
+            key = directory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        }
+
+        if (!visited.Add(key))
         {
             return;
         }
@@ -363,7 +394,7 @@ public static class ModScanner
 
         foreach (var child in probe.GetDirectories(directory).OrderBy(static dir => dir, StringComparer.OrdinalIgnoreCase))
         {
-            Discover(child, isRoot: false, results, probe);
+            Discover(child, isRoot: false, depth + 1, results, probe, visited, cancellationToken);
         }
     }
 

@@ -54,7 +54,6 @@ BCL_NATIVE_ZERO_STUB(CryptoNative_CheckX509Hostname)
 BCL_NATIVE_ZERO_STUB(CryptoNative_CheckX509IpAddress)
 BCL_NATIVE_ZERO_STUB(CryptoNative_CreateMemoryBio)
 BCL_NATIVE_ZERO_STUB(CryptoNative_EncodeOcspRequest)
-BCL_NATIVE_ZERO_STUB(CryptoNative_EnsureOpenSslInitialized)
 /* .NET 10 System.Net.Security additions (libnx-net10, v10.0.16) */
 BCL_NATIVE_ZERO_STUB(CryptoNative_GetDefaultSignatureAlgorithms)
 BCL_NATIVE_ZERO_STUB(CryptoNative_ErrClearError)
@@ -139,12 +138,20 @@ BCL_NATIVE_ZERO_STUB(CryptoNative_X509DecodeOcspToExpiration)
 BCL_NATIVE_ZERO_STUB(CryptoNative_X509Destroy)
 BCL_NATIVE_ZERO_STUB(CryptoNative_X509UpRef)
 
+/*
+ * TLS/GSS are not implemented in this build (no OpenSSL/GSS shim is linked).
+ * Report initialisation as FAILED instead of "0 = success" so managed callers
+ * fail predictably with an exception before using null handles/contexts
+ * instead of pretending that TLS/Kerberos is available.
+ */
+BCL_NATIVE_WEAK uintptr_t CryptoNative_EnsureOpenSslInitialized(void) { return 1; }
+BCL_NATIVE_WEAK uintptr_t NetSecurityNative_EnsureGssInitialized(void) { return 1; }
+
 /* NetSecurityNative_* (GSS/Kerberos shim, System.Net.Security) */
 BCL_NATIVE_ZERO_STUB(NetSecurityNative_AcceptSecContext)
 BCL_NATIVE_ZERO_STUB(NetSecurityNative_DeleteSecContext)
 BCL_NATIVE_ZERO_STUB(NetSecurityNative_DisplayMajorStatus)
 BCL_NATIVE_ZERO_STUB(NetSecurityNative_DisplayMinorStatus)
-BCL_NATIVE_ZERO_STUB(NetSecurityNative_EnsureGssInitialized)
 BCL_NATIVE_ZERO_STUB(NetSecurityNative_GetMic)
 BCL_NATIVE_ZERO_STUB(NetSecurityNative_ImportPrincipalName)
 BCL_NATIVE_ZERO_STUB(NetSecurityNative_ImportUserName)

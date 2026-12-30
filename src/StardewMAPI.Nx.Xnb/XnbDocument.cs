@@ -70,7 +70,7 @@ public static class XnbSurfaceFormats
 public sealed record XnbDocument
 {
     private const int MaxReaderCount = 4096;
-    private const int MaxDecompressedSize = 512 * 1024 * 1024;
+    private const int MaxDecompressedSize = XnbPayloadDecompressor.MaxDecompressedSize;
 
     /// <summary>Parsed container header.</summary>
     public required XnbHeader Header { get; init; }

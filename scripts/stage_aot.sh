@@ -366,7 +366,7 @@ ASSEMBLIES_ARG=""
 EXCLUDE_ARG=""
 AOT_DIR=""
 SDK_ARG=""
-DOTNET_BIN="${DOTNET:-dotnet}"
+DOTNET_BIN="${STARDEWMAPI_NX_DOTNET:-${DOTNET:-dotnet}}"
 DRY_RUN=0
 EXTRA_LIBRARY_TRIM=0
 LLVM_AOT=0
@@ -451,16 +451,34 @@ while [[ $# -gt 0 ]]; do
         --gamepatcher-dll=*)
             GAMEPATCHER_DLL_ARG="${1#*=}"; shift ;;
         --bcl-patch)
+            if [[ "${BCL_PATCH_MODE:-}" == "disabled" ]]; then
+                die "--bcl-patch and --no-bcl-patch are mutually exclusive"
+            fi
             BCL_PATCH_MODE="required"; shift ;;
         --no-bcl-patch)
+            if [[ "${BCL_PATCH_MODE:-}" == "required" ]]; then
+                die "--bcl-patch and --no-bcl-patch are mutually exclusive"
+            fi
             BCL_PATCH_MODE="disabled"; shift ;;
         --aot-dedup)
+            if [[ "${AOT_DEDUP_ENABLED:-}" == "0" ]]; then
+                die "--aot-dedup and --no-aot-dedup are mutually exclusive"
+            fi
             AOT_DEDUP_ENABLED=1; shift ;;
         --no-aot-dedup)
+            if [[ "${AOT_DEDUP_ENABLED:-}" == "1" ]]; then
+                die "--aot-dedup and --no-aot-dedup are mutually exclusive"
+            fi
             AOT_DEDUP_ENABLED=0; shift ;;
         --llvm)
+            if [[ "${LLVM_AOT:-}" == "0" ]]; then
+                die "--llvm and --no-llvm are mutually exclusive"
+            fi
             LLVM_AOT=1; shift ;;
         --no-llvm)
+            if [[ "${LLVM_AOT:-}" == "1" ]]; then
+                die "--llvm and --no-llvm are mutually exclusive"
+            fi
             LLVM_AOT=0; shift ;;
         --llvm-aot-dir)
             [[ $# -ge 2 ]] || die "--llvm-aot-dir requires a path"

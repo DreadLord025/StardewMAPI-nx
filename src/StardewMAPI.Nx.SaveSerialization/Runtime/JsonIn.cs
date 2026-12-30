@@ -18,19 +18,65 @@ namespace StardewMAPI.Nx.SaveSerialization
     /// <summary>Recursive-descent UTF-8 JSON reader over a byte array.</summary>
     public sealed class JsonIn
     {
+        public const int MaxNesting = 256;
+
         private readonly byte[] _buf;
         private int _pos;
         private readonly int _len;
         private int _depth;
         private bool _first;
         private bool _iterIsObject;
-        private readonly bool[] _savedFirst = new bool[64];
-        private readonly bool[] _savedIsObject = new bool[64];
+        private readonly bool[] _savedFirst = new bool[MaxNesting];
+        private readonly bool[] _savedIsObject = new bool[MaxNesting];
         private int _iterDepth;
+
+        /// <summary>
+        /// True when the last object read was skipped because its <c>$type</c> could not be resolved in a typed slot
+        /// (e.g. a removed mod). Lets collection readers drop the element instead of adding <c>null</c>.
+        /// </summary>
+        public bool LastDropped;
+
+        /// <summary>
+        /// True for exceptions caused by a single incompatible member value (wrong JSON kind, unparsable scalar,
+        /// unknown enum name). The generated/dynamic readers rewind and skip such a value instead of failing the save.
+        /// </summary>
+        public static bool IsRecoverableValueError(Exception ex) =>
+            ex is SaveJsonFormatException or FormatException or OverflowException or InvalidCastException
+                or ArgumentException or IndexOutOfRangeException or NullReferenceException or InvalidOperationException;
+
+        /// <summary>Snapshot of the reader position/container state, used to rewind after a failed member read.</summary>
+        public readonly struct Mark
+        {
+            internal readonly int Pos;
+            internal readonly int Depth;
+            internal readonly int IterDepth;
+            internal readonly bool First;
+            internal readonly bool IterIsObject;
+
+            internal Mark(int pos, int depth, int iterDepth, bool first, bool iterIsObject)
+            {
+                Pos = pos;
+                Depth = depth;
+                IterDepth = iterDepth;
+                First = first;
+                IterIsObject = iterIsObject;
+            }
+        }
+
+        public Mark Save() => new Mark(_pos, _depth, _iterDepth, _first, _iterIsObject);
+
+        public void Restore(Mark mark)
+        {
+            _pos = mark.Pos;
+            _depth = mark.Depth;
+            _iterDepth = mark.IterDepth;
+            _first = mark.First;
+            _iterIsObject = mark.IterIsObject;
+        }
 
         private void PushIter(bool isObject)
         {
-            if (_iterDepth >= _savedFirst.Length) throw new SaveJsonFormatException("JSON nesting too deep.");
+            if (_iterDepth >= MaxNesting) throw new SaveJsonFormatException("JSON nesting too deep.");
             _savedFirst[_iterDepth] = _first;
             _savedIsObject[_iterDepth] = _iterIsObject;
             _iterDepth++;

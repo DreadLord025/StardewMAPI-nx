@@ -112,6 +112,18 @@ public static class SwitchHostBootstrap
             // Reporting a startup failure must never throw.
         }
 
+        // Leave a small fatal summary next to the SMAPI logs so the native launcher / user can see the reason even if the log sink was lost.
+        try
+        {
+            string logDir = string.IsNullOrWhiteSpace(host.LogDir) ? SwitchHostPaths.LogDir : host.LogDir;
+            if (Directory.Exists(logDir))
+                File.WriteAllText(Path.Combine(logDir, "last-fatal.txt"), message + Environment.NewLine + exception + Environment.NewLine);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or NotSupportedException or ArgumentException)
+        {
+            // best-effort diagnostics only
+        }
+
         try
         {
             Console.Error.WriteLine(message);

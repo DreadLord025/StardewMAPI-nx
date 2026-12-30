@@ -601,6 +601,13 @@ if (( patch_pinvoke_stubs_auto )); then
     log "Patch-stage P/Invoke stubs: $PATCH_PINVOKE_STUBS (auto-added to EXTRA_SOURCES; -I$PATCH_PINVOKE_STUBS_DIR)"
 fi
 
+if [[ -f "$(stage_dir_for "$WORKDIR" bake)/bake.json" || -f "$AOT_DIR/romfs/BakedMods.dll" ]]; then
+    if [[ -n "${DEFAULT_ASSEMBLY:-}" && "${DEFAULT_ASSEMBLY}" != "/BakedMods.dll" ]]; then
+        die "LINK_HOOK_OVERRIDES_BAKED_BOOTSTRAP: DEFAULT_ASSEMBLY=${DEFAULT_ASSEMBLY} would override /BakedMods.dll for a baked build (SMAPI and all baked mods would be skipped); unset DEFAULT_ASSEMBLY or set it to /BakedMods.dll"
+    fi
+    DEFAULT_ASSEMBLY="/BakedMods.dll"
+fi
+
 # Forward optional launcher hooks from the environment only when set, so the
 # Makefile defaults stay in control. Documented in src/native/README.md.
 for hook_var in \
@@ -881,6 +888,15 @@ if [[ -n "$CALL26_TEXT_BYTES" ]]; then
 fi
 if [[ -n "$CALL26_HEADROOM_BYTES" ]]; then
     log "CALL26 layout: ${CALL26_LAYOUT}, ELF .text ${CALL26_TEXT_BYTES} B, method tables ${CALL26_TABLES_BYTES} B @ ${CALL26_TABLES_ADDR} (end ${CALL26_TABLES_END} B), entries ${CALL26_TABLE_ENTRIES:-?}, max displacement ${CALL26_MAX_DISP:-?} B, veneer targets ${CALL26_VENEER_TARGETS:-?}, linker veneers ${CALL26_VENEERS:-?}, headroom ${CALL26_HEADROOM_BYTES} B (~$(( CALL26_HEADROOM_BYTES / 1048576 )) MiB), status ${CALL26_STATUS}"
+    if [[ "$CALL26_STATUS" == "over" || "$CALL26_STATUS" == "veneered" ]] && [[ "${CALL26_ALLOW_OVER:-0}" != "1" ]]; then
+        error "CALL26 layout is '${CALL26_STATUS}': the linked ELF cannot run reliably on the Switch Mono runtime (the runtime decodes method_addresses directly and does not follow linker veneers). Re-run stage_aot.sh so method tables are co-located (.text.mono_aot_tables) with each module's code or reduce the AOT scope; see docs/research/call26-mitigation.md. Set CALL26_ALLOW_OVER=1 only for diagnostics."
+        if [[ "$CALL26_STATUS" == "over" ]]; then
+            error "CALL26 details: max displacement ${CALL26_MAX_DISP:-?} B, veneer targets ${CALL26_VENEER_TARGETS:-0}, layout ${CALL26_LAYOUT}"
+        else
+            error "CALL26 details: legacy layout, method-table entries beyond 128 MiB resolved through ${CALL26_VENEER_TARGETS:-?} linker veneer targets; layout ${CALL26_LAYOUT}"
+        fi
+        exit 1
+    fi
     if [[ "$CALL26_STATUS" == "over" ]]; then
         if [[ "${CALL26_VENEER_TARGETS:-0}" != "0" ]]; then
             warn "CALL26: ${CALL26_VENEER_TARGETS} method-table entries target linker veneers; the Mono runtime decodes method_addresses directly to code and does not follow veneers on libnx (PLT resolution/unwind break). A module's own code span likely exceeds 128 MiB; see docs/research/call26-mitigation.md."

@@ -917,7 +917,9 @@ internal sealed class SaveTimingPass : IOptInPatchPass
         mark.Body = new MethodBody(mark) { InitLocals = true, MaxStackSize = 4 };
         var il = mark.Body.GetILProcessor();
         var milliseconds = new VariableDefinition(module.TypeSystem.Int64);
+        var message = new VariableDefinition(module.TypeSystem.String);
         mark.Body.Variables.Add(milliseconds);
+        mark.Body.Variables.Add(message);
 
         // long ms = (long)(Stopwatch.GetTimestamp() * 1000.0 / Stopwatch.Frequency);
         il.Emit(OpCodes.Call, refs.StopwatchGetTimestamp);
@@ -930,7 +932,7 @@ internal sealed class SaveTimingPass : IOptInPatchPass
         il.Emit(OpCodes.Conv_I8);
         il.Emit(OpCodes.Stloc, milliseconds);
 
-        // Console.WriteLine("save-timing: " + label + " t=" + ms + "ms");
+        // string message = "save-timing: " + label + " t=" + ms + "ms";
         il.Emit(OpCodes.Ldstr, "save-timing: ");
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Call, refs.StringConcat2);
@@ -941,8 +943,27 @@ internal sealed class SaveTimingPass : IOptInPatchPass
         il.Emit(OpCodes.Call, refs.StringConcat2);
         il.Emit(OpCodes.Ldstr, "ms");
         il.Emit(OpCodes.Call, refs.StringConcat2);
+        il.Emit(OpCodes.Stloc, message);
+
+        // try { Console.WriteLine(message); } catch (Exception) { } so a log I/O failure never
+        // turns diagnostics into a game crash.
+        Instruction tryStart = Instruction.Create(OpCodes.Ldloc, message);
+        il.Append(tryStart);
         il.Emit(OpCodes.Call, refs.ConsoleWriteLine);
-        il.Emit(OpCodes.Ret);
+        Instruction after = Instruction.Create(OpCodes.Ret);
+        il.Emit(OpCodes.Leave, after);
+        Instruction handlerStart = Instruction.Create(OpCodes.Pop);
+        il.Append(handlerStart);
+        il.Emit(OpCodes.Leave, after);
+        il.Append(after);
+        mark.Body.ExceptionHandlers.Add(new ExceptionHandler(ExceptionHandlerType.Catch)
+        {
+            CatchType = new TypeReference("System", "Exception", module, module.TypeSystem.CoreLibrary),
+            TryStart = tryStart,
+            TryEnd = handlerStart,
+            HandlerStart = handlerStart,
+            HandlerEnd = after,
+        });
 
         helperType.Methods.Add(mark);
         module.Types.Add(helperType);

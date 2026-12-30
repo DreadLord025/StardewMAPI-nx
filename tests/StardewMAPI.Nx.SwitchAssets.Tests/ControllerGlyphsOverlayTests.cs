@@ -306,4 +306,28 @@ public sealed class ControllerGlyphsOverlayTests
             Assert.That(repoError!.Message, Does.Contain("git work tree"));
         }
     }
+
+    [Test]
+    public void Create_OutputAtGitWorkTreeRoot_WithForce_RefusesAndPreservesRepository()
+    {
+        (TempDirectory temp, string content, _) = CreateFixture();
+        using (temp)
+        {
+            string repo = temp.CreateDirectory("repo");
+            temp.CreateDirectory("repo/.git");
+            temp.WriteText("repo/.git/HEAD", "ref: refs/heads/main\n");
+            temp.WriteText("repo/sentinel.txt", "keep");
+
+            InvalidOperationException? error = Assert.Throws<InvalidOperationException>(() => ControllerGlyphsOverlay.Create(new ControllerGlyphsOptions
+            {
+                ContentDirectory = content,
+                OutputDirectory = repo,
+                Force = true,
+            }));
+
+            Assert.That(error!.Message, Does.Contain("git work tree"));
+            Assert.That(File.Exists(Path.Combine(repo, "sentinel.txt")), Is.True);
+            Assert.That(Directory.Exists(Path.Combine(repo, ".git")), Is.True);
+        }
+    }
 }

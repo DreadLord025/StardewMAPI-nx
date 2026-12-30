@@ -70,6 +70,64 @@ public sealed class DiscoveryTests
     }
 
     [Fact]
+    public void Discover_ContentPackAndNestedManifests_DoNotProduceAssembliesAndNoLooseFallback()
+    {
+        using var temp = new TempDirectory("discovery-nested");
+        temp.CreateFile(
+            "mods/Pack/manifest.json",
+            """
+            {
+              "UniqueID": "fixture.pack",
+              "ContentPackFor": { "UniqueID": "fixture.framework" }
+            }
+            """);
+        temp.CreateFile(
+            "mods/Pack/ExampleMod/manifest.json",
+            """
+            {
+              "UniqueID": "fixture.nested",
+              "EntryDll": "ExampleMod.dll"
+            }
+            """);
+        temp.CopyFile("mods/Pack/ExampleMod/ExampleMod.dll", ProxyTestData.ProviderModPath);
+        temp.CopyFile("mods/loose.dll", ProxyTestData.ConsumerModPath);
+
+        ModAssemblyDiscoveryResult result = ModAssemblyDiscovery.Discover([temp.PathOf("mods")]);
+
+        Assert.Empty(result.AssemblyPaths);
+        Assert.Contains(result.Diagnostics, item => item.Code == "NO_ASSEMBLIES" && item.Severity == ProxySeverity.Error);
+    }
+
+    [Fact]
+    public void Discover_ModFolderWithNestedManifest_StopsAtOuterModRoot()
+    {
+        using var temp = new TempDirectory("discovery-nested-mod");
+        temp.CopyFile("mods/Outer/Outer.dll", ProxyTestData.ProviderModPath);
+        temp.CreateFile(
+            "mods/Outer/manifest.json",
+            """
+            {
+              "UniqueID": "fixture.outer",
+              "EntryDll": "Outer.dll"
+            }
+            """);
+        temp.CopyFile("mods/Outer/Nested/Nested.dll", ProxyTestData.ConsumerModPath);
+        temp.CreateFile(
+            "mods/Outer/Nested/manifest.json",
+            """
+            {
+              "UniqueID": "fixture.inner",
+              "EntryDll": "Nested.dll"
+            }
+            """);
+
+        ModAssemblyDiscoveryResult result = ModAssemblyDiscovery.Discover([temp.PathOf("mods")]);
+
+        Assert.True(result.Success, string.Join("\n", result.Diagnostics));
+        Assert.Equal(["Outer.dll"], result.AssemblyPaths.Select(path => Path.GetFileName(path)!).ToArray());
+    }
+
+    [Fact]
     public void Discover_MissingOrEmptyDirectory_ReturnsErrors()
     {
         using var temp = new TempDirectory("discovery-errors");

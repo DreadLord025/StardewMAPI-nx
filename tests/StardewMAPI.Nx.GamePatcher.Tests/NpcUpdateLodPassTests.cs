@@ -519,6 +519,44 @@ public sealed class NpcUpdateLodPassTests
     }
 
     [Fact]
+    public void Patched_ThrottledUpdateThrows_RestoresOriginalSpeed()
+    {
+        using var env = new EnvScope("STARDEWMAPI_NPC_LOD", null);
+        using var envMoving = new EnvScope("STARDEWMAPI_NPC_LOD_MOVING", null);
+        using var envDiag = new EnvScope("STARDEWMAPI_NPC_LOD_DIAG", null);
+        using var workspace = new TestWorkspace();
+        using PatchedAssembly patched = ApplyAndLoad(workspace);
+        patched.InvokeStatic("StardewValley.Game1", "Reset");
+        object current = patched.CreateInstance("StardewValley.GameLocation");
+        object other = patched.CreateInstance("StardewValley.GameLocation");
+        SetCurrentLocation(patched, current);
+        object npc = AddNpc(patched, other, "StardewValley.NPC");
+        SetField(npc, "controller", patched.CreateInstance("StardewValley.PathFindController"));
+        SetField(npc, "ThrowOnUpdate", true);
+        SetProperty(npc, "speed", 5);
+
+        int throws = 0;
+        for (int tick = 1; tick <= 12; tick++)
+        {
+            patched.SetStaticField("StardewValley.Game1", "ticks", tick);
+            var time = patched.CreateInstance("Microsoft.Xna.Framework.GameTime", TimeSpan.FromTicks(BaseElapsedTicks * tick), TimeSpan.FromTicks(BaseElapsedTicks), false);
+            try
+            {
+                patched.Invoke(other, "TickCharacters", time);
+            }
+            catch (TargetInvocationException)
+            {
+                throws++;
+            }
+
+            Assert.Equal(5, GetPropertyInt(npc, "speed"));
+        }
+
+        Assert.True(throws > 0, "expected at least one throttled update to throw");
+        Assert.Equal(5, GetPropertyInt(npc, "speed"));
+    }
+
+    [Fact]
     public void RealGameDll_WhenPresent_AppliesPassWithSpeedScalingAndVerifies()
     {
         const string steam = @"C:\Program Files (x86)\Steam\steamapps\common\Stardew Valley\Stardew Valley.dll";

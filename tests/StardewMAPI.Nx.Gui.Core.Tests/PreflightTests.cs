@@ -36,6 +36,7 @@ public sealed class PreflightTests
         Assert.Equal(CheckStatus.Ok, Find(report, "aot-mode").Status);
         Assert.Equal(CheckStatus.Ok, Find(report, "mod-aot").Status);
         Assert.Equal(CheckStatus.Ok, Find(report, "docker").Status);
+        Assert.Equal(CheckStatus.Ok, Find(report, "perf-logging").Status);
         Assert.Equal(CheckStatus.Ok, Find(report, "tools").Status);
         Assert.Equal(CheckStatus.Ok, Find(report, "monogame-compat").Status);
         Assert.Equal(CheckStatus.Ok, Find(report, "smapi").Status);
@@ -232,7 +233,7 @@ public sealed class PreflightTests
     }
 
     [Fact]
-    public void Docker_NotStarted_OnWindowsFails_OnNonWindowsWarns()
+    public void Docker_ModeAndPlatformSemantics_AndDaemonFailureIsDistinguished()
     {
         using var temp = new TemporaryDirectory();
         var repo = FakeRepo.Create(temp, FakeRepo.NspHelp);
@@ -240,8 +241,40 @@ public sealed class PreflightTests
 
         Assert.Equal(CheckStatus.Fail, Find(PreflightChecker.Check(repo.Request(), repo.Probe), "docker").Status);
 
-        repo.Probe.IsWindows = false;
-        Assert.Equal(CheckStatus.Warn, Find(PreflightChecker.Check(repo.Request(), repo.Probe), "docker").Status);
+        repo.Probe.IsWindows = false; // Linux host: Auto uses the host toolchain
+        var linuxAuto = Find(PreflightChecker.Check(repo.Request(), repo.Probe), "docker");
+        Assert.Equal(CheckStatus.Skipped, linuxAuto.Status);
+        Assert.Contains("host toolchain", linuxAuto.Detail);
+
+        var linuxForce = Find(PreflightChecker.Check(repo.Request() with { Docker = DockerMode.Force }, repo.Probe), "docker");
+        Assert.Equal(CheckStatus.Fail, linuxForce.Status);
+
+        repo.Probe.IsMacOS = true; // macOS Auto wraps stages in Docker, so a missing CLI fails
+        Assert.Equal(CheckStatus.Fail, Find(PreflightChecker.Check(repo.Request(), repo.Probe), "docker").Status);
+
+        repo.Probe.IsWindows = true;
+        repo.Probe.IsMacOS = false;
+        repo.Probe.SetRun("docker", ["--version"], new ProcessProbeResult(true, 0, "Docker version 29.10.1, build c48360f\n", ""));
+        repo.Probe.SetRun("docker", ["image", "inspect", GuiSettings.DefaultDockerImage, "--format", "{{.Id}}"],
+            new ProcessProbeResult(true, 1, string.Empty, "Cannot connect to the Docker daemon at npipe:////./pipe/dockerDesktopLinuxEngine. Is the docker daemon running?"));
+        var daemon = Find(PreflightChecker.Check(repo.Request(), repo.Probe), "docker");
+        Assert.Equal(CheckStatus.Fail, daemon.Status);
+        Assert.Contains("daemon", daemon.Detail, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("not present", daemon.Detail);
+    }
+
+    [Fact]
+    public void Output_InsideRepo_FailsForBothOutputKindsAndWorkDir_AndPreflightNeverCreatesDirectories()
+    {
+        using var temp = new TemporaryDirectory();
+        var probe = new SystemProbe();
+        var missing = temp.Combine("not-yet-typed", "sub");
+        Assert.True(probe.IsWritableDirectory(missing));
+        Assert.False(Directory.Exists(temp.Combine("not-yet-typed")));
+
+        var fileAsParent = temp.Combine("afile");
+        File.WriteAllText(fileAsParent, "x");
+        Assert.False(probe.IsWritableDirectory(Path.Combine(fileAsParent, "sub")));
     }
 
     [Fact]
@@ -494,8 +527,15 @@ public sealed class PreflightTests
         Assert.Contains("outside the repository", nspOutput.Fix);
 
         var sdInside = PreflightChecker.Check(second.Request(OutputKind.SdPackage) with { OutputDir = insideRepo }, second.Probe);
-        Assert.Equal(CheckStatus.Warn, Find(sdInside, "output").Status);
+        Assert.Equal(CheckStatus.Fail, Find(sdInside, "output").Status);
         Assert.Contains("inside the repository", Find(sdInside, "output").Detail);
+
+        var workInside = temp.Combine("repo", "work-inside");
+        var workIn = PreflightChecker.Check(second.Request(OutputKind.SdPackage) with { WorkDir = workInside }, second.Probe);
+        Assert.Equal(CheckStatus.Fail, Find(workIn, "output").Status);
+        Assert.Contains("inside the repository", Find(workIn, "output").Detail);
+        Assert.Contains("work", Find(workIn, "output").Detail);
+        Assert.True(workIn.HasFailures);
     }
 
     [Fact]
@@ -705,5 +745,171 @@ public sealed class PreflightTests
             PreflightChecker.NpdmPath(repo));
         Assert.Equal(Path.Combine("scripts", "nsp", "icon-256.jpg"), PreflightChecker.DefaultIconRelativePath.Replace('/', Path.DirectorySeparatorChar));
         Assert.Equal("scripts/nsp/icon-256.jpg", PreflightChecker.DefaultIconRelativePath);
+    }
+
+    [Fact]
+    public void Repo_MissingModeRequiredStageScript_Fails()
+    {
+        using var temp = new TemporaryDirectory();
+        var repo = FakeRepo.Create(temp, FakeRepo.NspHelp);
+        repo.Probe.RemoveFile(Path.Combine(repo.Root, "scripts", "stage_nsp.sh"));
+
+        var nsp = PreflightChecker.Check(repo.Request(OutputKind.Nsp), repo.Probe);
+        var nspRepo = Find(nsp, "repo");
+        Assert.Equal(CheckStatus.Fail, nspRepo.Status);
+        Assert.Contains("stage_nsp.sh", nspRepo.Detail);
+        Assert.True(nsp.HasFailures);
+
+        var sd = PreflightChecker.Check(repo.Request(OutputKind.SdPackage), repo.Probe);
+        Assert.Equal(CheckStatus.Warn, Find(sd, "repo").Status);
+
+        repo.Probe.RemoveFile(Path.Combine(repo.Root, "scripts", "stage_bake.sh"));
+        var sdWithMods = PreflightChecker.Check(repo.Request(OutputKind.SdPackage), repo.Probe);
+        var bake = Find(sdWithMods, "repo");
+        Assert.Equal(CheckStatus.Fail, bake.Status);
+        Assert.Contains("stage_bake.sh", bake.Detail);
+
+        var sdNoMods = PreflightChecker.Check(repo.Request(OutputKind.SdPackage) with { ModsDir = string.Empty }, repo.Probe);
+        Assert.Equal(CheckStatus.Warn, Find(sdNoMods, "repo").Status);
+        Assert.Contains("optional", Find(sdNoMods, "repo").Detail);
+    }
+
+    [Fact]
+    public void DotNet_RuntimeWithoutSdk_WarnsMentioningSdk()
+    {
+        using var temp = new TemporaryDirectory();
+        var repo = FakeRepo.Create(temp, FakeRepo.NspHelp);
+        repo.Probe.SetRun("dotnet", ["--list-sdks"], new ProcessProbeResult(true, 0, string.Empty, ""));
+
+        var dotnet = Find(PreflightChecker.Check(repo.Request(), repo.Probe), "dotnet");
+        Assert.Equal(CheckStatus.Warn, dotnet.Status);
+        Assert.Contains("SDK", dotnet.Detail);
+    }
+
+    [Fact]
+    public void Cli_ProbeFailure_DoesNotCascadeIntoFalseUnsupportedFlagFailures()
+    {
+        using var temp = new TemporaryDirectory();
+        var repo = FakeRepo.Create(temp, FakeRepo.NspHelp);
+        repo.Probe.SetRun("dotnet", [repo.CliDll, "build", "--help"], ProcessProbeResult.NotFound);
+
+        var request = repo.Request(OutputKind.Nsp) with { JsonSaves = true, Lz4Xnb = true, AotMode = AotMode.Optimized };
+        var report = PreflightChecker.Check(request, repo.Probe);
+
+        Assert.Equal(CheckStatus.Warn, Find(report, "cli").Status);
+        Assert.Equal(CheckStatus.Skipped, Find(report, "nsp-support").Status);
+        Assert.DoesNotContain("does not list --nsp", Find(report, "nsp-support").Detail);
+        Assert.Equal(CheckStatus.Skipped, Find(report, "json-saves").Status);
+        Assert.DoesNotContain("does not list --json-saves", Find(report, "json-saves").Detail);
+        Assert.Equal(CheckStatus.Skipped, Find(report, "lz4-xnb").Status);
+        Assert.Equal(CheckStatus.Skipped, Find(report, "aot-mode").Status);
+        Assert.Equal(CheckStatus.Skipped, Find(report, "perf-logging").Status);
+        Assert.False(report.HasFailures);
+    }
+
+    [Fact]
+    public void PerfLogging_LegacyCliWithoutFlag_WarnsAndSupportedCliIsOk()
+    {
+        using var temp = new TemporaryDirectory();
+        var legacy = FakeRepo.Create(temp, "stardewmapi-nx build --no-color");
+        var warn = Find(PreflightChecker.Check(legacy.Request(OutputKind.SdPackage), legacy.Probe), "perf-logging");
+        Assert.Equal(CheckStatus.Warn, warn.Status);
+        Assert.Contains("--no-perf-logging", warn.Detail);
+
+        var supported = FakeRepo.Create(temp, FakeRepo.NspHelp);
+        var ok = Find(PreflightChecker.Check(supported.Request(OutputKind.SdPackage), supported.Probe), "perf-logging");
+        Assert.Equal(CheckStatus.Ok, ok.Status);
+        Assert.Contains("--no-perf-logging", ok.Detail);
+    }
+
+    [Fact]
+    public void Preflight_NormalizesQuotedAndRelativePaths()
+    {
+        using var temp = new TemporaryDirectory();
+        var repo = FakeRepo.Create(temp, FakeRepo.NspHelp);
+        var relativeMods = Path.Combine(repo.Root, "mods");
+        repo.Probe.AddDirectory(relativeMods);
+        repo.Probe.AddDirectory(Path.Combine(relativeMods, "MyMod"));
+        repo.Probe.AddFile(Path.Combine(relativeMods, "MyMod", "manifest.json"), "{}");
+
+        var request = repo.Request(OutputKind.Nsp) with
+        {
+            GameDir = "\"" + repo.GameDir + "\"",
+            ModsDir = "mods",
+            KeysFile = "\"" + repo.KeysFile + "\"",
+        };
+        var report = PreflightChecker.Check(request, repo.Probe);
+        Assert.Equal(CheckStatus.Ok, Find(report, "game").Status);
+        Assert.Equal(CheckStatus.Ok, Find(report, "mods").Status);
+        Assert.Equal(CheckStatus.Ok, Find(report, "keys").Status);
+    }
+
+    [Fact]
+    public void Smapi_EmptyModsFolder_DoesNotRequireSmapi()
+    {
+        using var temp = new TemporaryDirectory();
+        var repo = FakeRepo.Create(temp, FakeRepo.NspHelp);
+        repo.Probe.RemoveFile(Path.Combine(repo.ModsDir, "MyMod", "manifest.json"));
+        repo.Probe.RemoveFile(PreflightChecker.SmapiPath(repo.Root));
+
+        var report = PreflightChecker.Check(repo.Request(), repo.Probe);
+        Assert.NotEqual(CheckStatus.Fail, Find(report, "smapi").Status);
+        Assert.Contains("only needed when a mods folder", Find(report, "smapi").Detail);
+        Assert.False(report.HasFailures);
+    }
+
+    [Fact]
+    public void MissingCli_FixHintsUsePlatformIndependentSlashes()
+    {
+        using var temp = new TemporaryDirectory();
+        var repo = FakeRepo.Create(temp, FakeRepo.NspHelp);
+        repo.Probe.RemoveFile(repo.CliDll);
+
+        var report = PreflightChecker.Check(repo.Request(), repo.Probe);
+        var cli = Find(report, "cli");
+        Assert.Equal(CheckStatus.Fail, cli.Status);
+        Assert.DoesNotContain("\\", cli.Fix ?? string.Empty);
+        Assert.DoesNotContain("\\", cli.Detail);
+        Assert.DoesNotContain("\\", CliLocator.BuildCliHint);
+    }
+
+    [Fact]
+    public void ValidateBuildInputs_ReportsMissingInvalidAndInsideRepoInputs()
+    {
+        using var temp = new TemporaryDirectory();
+        var repo = FakeRepo.Create(temp, FakeRepo.NspHelp);
+
+        BuildRequest Make() => new()
+        {
+            RepoRoot = repo.Root,
+            GameDir = repo.GameDir,
+            ModsDir = repo.ModsDir,
+            KeysFile = repo.KeysFile,
+            OutputDir = repo.OutputDir,
+            WorkDir = repo.WorkDir,
+            IconPath = string.Empty,
+            OutputKind = OutputKind.Nsp,
+        };
+
+        Assert.Empty(PreflightChecker.ValidateBuildInputs(Make(), repo.Root, repo.Probe));
+
+        var missingGame = PreflightChecker.ValidateBuildInputs(Make() with { GameDir = temp.Combine("no-game") }, repo.Root, repo.Probe);
+        Assert.Contains(missingGame, error => error.Contains("Game folder", StringComparison.Ordinal));
+
+        var missingMods = PreflightChecker.ValidateBuildInputs(Make() with { ModsDir = temp.Combine("no-mods") }, repo.Root, repo.Probe);
+        Assert.Contains(missingMods, error => error.Contains("Mods folder", StringComparison.Ordinal));
+
+        var missingKeys = PreflightChecker.ValidateBuildInputs(Make() with { KeysFile = temp.Combine("missing.keys") }, repo.Root, repo.Probe);
+        Assert.Contains(missingKeys, error => error.Contains("prod.keys", StringComparison.Ordinal));
+
+        var badIcon = PreflightChecker.ValidateBuildInputs(Make() with { IconPath = temp.Combine("missing.jpg") }, repo.Root, repo.Probe);
+        Assert.Contains(badIcon, error => error.Contains("icon", StringComparison.OrdinalIgnoreCase));
+
+        var insideRepo = PreflightChecker.ValidateBuildInputs(Make() with { OutputDir = Path.Combine(repo.Root, "dist") }, repo.Root, repo.Probe);
+        Assert.Contains(insideRepo, error => error.Contains("inside the repository", StringComparison.Ordinal));
+
+        repo.Probe.MarkUnwritable(repo.OutputDir);
+        var unwritable = PreflightChecker.ValidateBuildInputs(Make(), repo.Root, repo.Probe);
+        Assert.Contains(unwritable, error => error.Contains("Not writable", StringComparison.Ordinal));
     }
 }

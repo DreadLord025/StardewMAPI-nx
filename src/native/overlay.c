@@ -205,14 +205,14 @@ void overlay_progress(const char *title, const char *status, unsigned percent, c
     ov_flush(con);
 }
 
-void overlay_error(const char *title, const char *message, const char *hint)
+bool overlay_error(const char *title, const char *message, const char *hint)
 {
     PrintConsole *con;
     if (!ov_ensure())
-        return;
+        return false;
     con = ov_console();
     if (con == NULL)
-        return;
+        return false;
 
     ov_clear(con);
     ov_centered(con, 4, "!!! ERROR !!!");
@@ -223,6 +223,7 @@ void overlay_error(const char *title, const char *message, const char *hint)
     if (hint != NULL)
         ov_wrapped(con, 21, 2, hint);
     ov_flush(con);
+    return true;
 }
 
 void overlay_end(void)

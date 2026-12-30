@@ -73,6 +73,11 @@ int main(void)
     expect_resolve(index, "romfs:/Content/Loosesprites\\Map.xnb", "romfs:/Content/LooseSprites/map.xnb");
     expect_resolve(index, "LooseSprites\\Map.xnb", "LooseSprites/map.xnb");
     expect_resolve(index, "romfs:/Content/Unknown\\Thing.xnb", "romfs:/Content/Unknown/Thing.xnb");
+    expect_resolve(index, ".\\LooseSprites\\Map.xnb", "LooseSprites/map.xnb");
+    expect_resolve(index, "romfs:/./Content/LooseSprites/Map.xnb", "romfs:/Content/LooseSprites/map.xnb");
+    expect_resolve(index, "romfs:/content/LooseSprites/Map.xnb", "romfs:/Content/LooseSprites/map.xnb");
+    expect_resolve(index, "romfs:/content/LooseSprites/map.xnb", "romfs:/Content/LooseSprites/map.xnb");
+    expect_resolve(index, "romfs://Content//LooseSprites//Map.xnb", "romfs:/Content/LooseSprites/map.xnb");
 
     /* Without an index, separators are still normalized. */
     expect_resolve(NULL, "Content\\Data\\mail.xnb", "Content/Data/mail.xnb");
@@ -91,10 +96,27 @@ int main(void)
     CHECK(content_case_index_count(empty) == 0);
     content_case_index_free(empty);
 
-    content_case_index_t *broken = content_case_index_parse("{\"unterminated", 14);
-    CHECK(broken != NULL);
-    CHECK(content_case_index_count(broken) == 0);
-    content_case_index_free(broken);
+    /* Truncated / malformed JSON is rejected (no silent partial fallback). */
+    CHECK(content_case_index_parse("{\"unterminated", 14) == NULL);
+    {
+        static const char truncated[] = "{\"A.xnb\":\"X\"";
+        static const char missing_colon[] = "{\"A.xnb\" \"X\"}";
+        static const char bad_escape[] = "{\"A\\uZZZZ.xnb\":\"X\"}";
+        CHECK(content_case_index_parse(truncated, strlen(truncated)) == NULL);
+        CHECK(content_case_index_parse(missing_colon, strlen(missing_colon)) == NULL);
+        CHECK(content_case_index_parse(bad_escape, strlen(bad_escape)) == NULL);
+    }
+
+    /* \uXXXX escapes (e.g. Python ensure_ascii=True manifests) decode to real UTF-8 keys. */
+    {
+        static const char unicode_json[] = "{\"Data/Caf\\u00e9.xnb\":\"AA\",\"Maps/\\uD83D\\uDE00.xnb\":\"BB\"}";
+        content_case_index_t *unicode = content_case_index_parse(unicode_json, strlen(unicode_json));
+        CHECK(unicode != NULL);
+        CHECK(content_case_index_count(unicode) == 2);
+        expect_resolve(unicode, "romfs:/Content/data/caf\xC3\xA9.xnb", "romfs:/Content/Data/Caf\xC3\xA9.xnb");
+        expect_resolve(unicode, "romfs:/Content/maps/\xF0\x9F\x98\x80.XNB", "romfs:/Content/Maps/\xF0\x9F\x98\x80.xnb");
+        content_case_index_free(unicode);
+    }
 
     content_case_index_free(index);
 

@@ -23,6 +23,7 @@ internal enum Op
     StelemRef, StelemI4, StelemI8, StelemR4, StelemR8, StelemI1, StelemI2, Stelem, Ldobj, Stobj, Initobj,
     LdindI, LdindI1, LdindI2, LdindI4, LdindI8, LdindR4, LdindR8, LdindRef, LdindU1, LdindU2, LdindU4,
     StindI, StindI1, StindI2, StindI4, StindI8, StindR4, StindR8, StindRef,
+    Ldftn, Ldvirtftn, Throw, Rethrow, Leave, Endfinally, Endfilter, Ckfinite, Cpobj, DivUn, RemUn,
 }
 
 internal abstract class ShimSlot
@@ -102,6 +103,19 @@ internal sealed class ArraySlot : ShimSlot
     internal override void Set(object? value) => _array.SetValue(value, _index);
 }
 
+internal sealed class ShimMethodPointer
+{
+    internal ShimMethodPointer(object? target, MethodInfo method)
+    {
+        Target = target;
+        Method = method;
+    }
+
+    internal object? Target { get; }
+
+    internal MethodInfo Method { get; }
+}
+
 /// <summary>Recorded IL program executed on a boxed operand stack (AOT-safe: no code generation).</summary>
 internal sealed class ShimProgram
 {
@@ -111,12 +125,14 @@ internal sealed class ShimProgram
     private readonly Type[] _parameterTypes;
     private readonly bool[] _parameterByRef;
     private readonly bool _returnsValue;
+    private readonly Type _returnType;
     private readonly int _localCount;
 
     internal ShimProgram(ShimInstruction[] instructions, ShimLocal[] locals, Type returnType, Type[] parameterTypes)
     {
         _instructions = instructions;
         _parameterTypes = parameterTypes;
+        _returnType = returnType;
         int localCount = locals.Length;
         foreach (ShimInstruction ins in instructions)
         {
@@ -156,7 +172,7 @@ internal sealed class ShimProgram
         {
             if (pc < 0 || pc >= _instructions.Length)
             {
-                return _returnsValue && stack.Count > 0 ? stack[^1] : null;
+                return _returnsValue && stack.Count > 0 ? CoerceReturn(stack[^1]) : null;
             }
 
             ShimInstruction instruction = _instructions[pc];
@@ -169,7 +185,49 @@ internal sealed class ShimProgram
                 case Op.Nop:
                     break;
                 case Op.Ret:
-                    return _returnsValue && stack.Count > 0 ? stack[^1] : null;
+                    return _returnsValue && stack.Count > 0 ? CoerceReturn(stack[^1]) : null;
+                case Op.Throw:
+                {
+                    object? exception = Unwrap(Pop());
+                    if (exception is not Exception thrown)
+                        throw new InvalidProgramException("JitShim: 'throw' operand is not an Exception.");
+                    ExceptionDispatchInfo.Capture(thrown).Throw();
+                    return null;
+                }
+                case Op.Rethrow:
+                    throw new NotSupportedException("JitShim: IL opcode 'rethrow' is not interpreted.");
+                case Op.Leave:
+                    next = instruction.Target;
+                    break;
+                case Op.Endfinally:
+                case Op.Endfilter:
+                    return _returnsValue && stack.Count > 0 ? CoerceReturn(stack[^1]) : null;
+                case Op.Ckfinite:
+                {
+                    object? value = Pop();
+                    if (value is double d && (double.IsNaN(d) || double.IsInfinity(d)))
+                        throw new ArithmeticException("JitShim: ckfinite on a non-finite double.");
+                    if (value is float f && (float.IsNaN(f) || float.IsInfinity(f)))
+                        throw new ArithmeticException("JitShim: ckfinite on a non-finite float.");
+                    Push(value);
+                    break;
+                }
+                case Op.Cpobj:
+                {
+                    object? source = Pop();
+                    ShimSlot destination = PopSlot();
+                    destination.Set(Unwrap(source));
+                    break;
+                }
+                case Op.Ldftn:
+                    Push(new ShimMethodPointer(null, (MethodInfo)operand!));
+                    break;
+                case Op.Ldvirtftn:
+                {
+                    object? target = Unwrap(Pop());
+                    Push(new ShimMethodPointer(target, (MethodInfo)operand!));
+                    break;
+                }
                 case Op.Ldarg0: Push(ArgValue(0)); break;
                 case Op.Ldarg1: Push(ArgValue(1)); break;
                 case Op.Ldarg2: Push(ArgValue(2)); break;
@@ -314,6 +372,23 @@ internal sealed class ShimProgram
                     var ctor = (ConstructorInfo)operand!;
                     int count = ctor.GetParameters().Length;
                     object?[] callArgs = PopArguments(count, out List<(ShimSlot Slot, int Index)>? writebacks);
+                    if (typeof(MulticastDelegate).IsAssignableFrom(ctor.DeclaringType) && count == 2 && callArgs[1] is ShimMethodPointer pointer)
+                    {
+                        object? delegateTarget = pointer.Method.IsStatic ? null : Unwrap(callArgs[0]) ?? pointer.Target;
+                        try
+                        {
+                            Push(pointer.Method.IsStatic
+                                ? Delegate.CreateDelegate(ctor.DeclaringType, pointer.Method)
+                                : Delegate.CreateDelegate(ctor.DeclaringType, delegateTarget, pointer.Method));
+                        }
+                        catch (Exception ex) when (ex is ArgumentException or MethodAccessException or InvalidOperationException)
+                        {
+                            throw new NotSupportedException($"JitShim: cannot create delegate '{ctor.DeclaringType.FullName}' for '{pointer.Method}': {ex.Message}", ex);
+                        }
+
+                        break;
+                    }
+
                     object? result = InvokeConstructor(ctor, callArgs);
                     ApplyWritebacks(writebacks, callArgs);
                     Push(result);
@@ -376,24 +451,40 @@ internal sealed class ShimProgram
                 case Op.Add: BinaryAdd(); break;
                 case Op.Sub: BinarySub(); break;
                 case Op.Mul: BinaryMul(); break;
-                case Op.Div: BinaryDiv(); break;
-                case Op.Rem: BinaryRem(); break;
-                case Op.And: Push(IntPair((a, b) => a & b)); break;
-                case Op.Or: Push(IntPair((a, b) => a | b)); break;
-                case Op.Xor: Push(IntPair((a, b) => a ^ b)); break;
-                case Op.Shl: Push(IntPair((a, b) => a << b)); break;
-                case Op.Shr: Push(IntPair((a, b) => a >> b)); break;
-                case Op.ShrUn: Push(IntPair((a, b) => (int)((uint)a >> b))); break;
+                case Op.Div: BinaryDiv(unsigned: false); break;
+                case Op.Rem: BinaryRem(unsigned: false); break;
+                case Op.DivUn: BinaryDiv(unsigned: true); break;
+                case Op.RemUn: BinaryRem(unsigned: true); break;
+                case Op.And: Bitwise(0); break;
+                case Op.Or: Bitwise(1); break;
+                case Op.Xor: Bitwise(2); break;
+                case Op.Shl: Shift(leftShift: true, unsigned: false); break;
+                case Op.Shr: Shift(leftShift: false, unsigned: false); break;
+                case Op.ShrUn: Shift(leftShift: false, unsigned: true); break;
                 case Op.Neg:
                 {
                     object? value = Pop();
-                    Push(value is double d ? -d : value is float f ? -f : value is long l ? -l : (object)(-(int)ConvertToInt64(value)));
+                    Push(value switch
+                    {
+                        double d => -d,
+                        float f => -f,
+                        long l => unchecked(-l),
+                        ulong ul => unchecked(0UL - ul),
+                        uint ui => unchecked(0u - ui),
+                        _ => unchecked(-(int)ConvertToInt64(value)),
+                    });
                     break;
                 }
                 case Op.Not:
                 {
                     object? value = Pop();
-                    Push(value is long l ? ~l : (object)~(int)ConvertToInt64(value));
+                    Push(value switch
+                    {
+                        long l => ~l,
+                        ulong ul => ~ul,
+                        uint ui => ~ui,
+                        _ => ~unchecked((int)ConvertToInt64(value)),
+                    });
                     break;
                 }
                 case Op.Ceq: Push(AreEqual(Pop(), Pop()) ? 1 : 0); break;
@@ -659,126 +750,182 @@ internal sealed class ShimProgram
             }
         }
 
-        void BinaryAdd()
+        object? BinaryCombine(
+            Func<double, double, double> fd,
+            Func<float, float, float> ff,
+            Func<long, long, long> fl,
+            Func<ulong, ulong, ulong> ful,
+            Func<uint, uint, uint> fu,
+            Func<int, int, int> fi,
+            bool allowStringConcat)
         {
             object? b = Pop();
             object? a = Pop();
-            if (a is string || b is string)
+            if (allowStringConcat && (a is string || b is string))
             {
                 Push(string.Concat(a, b));
+                return null;
             }
-            else if (a is double || b is double)
-            {
-                Push(ConvertToDouble(a) + ConvertToDouble(b));
-            }
-            else if (a is float || b is float)
-            {
-                Push((float)(ConvertToDouble(a) + ConvertToDouble(b)));
-            }
-            else if (a is long || b is long || a is ulong || b is ulong)
-            {
-                Push(ConvertToInt64(a) + ConvertToInt64(b));
-            }
-            else
-            {
-                Push((int)ConvertToInt64(a) + (int)ConvertToInt64(b));
-            }
+
+            if (a is double || b is double)
+                return fd(ConvertToDouble(a), ConvertToDouble(b));
+            if (a is float || b is float)
+                return ff((float)ConvertToDouble(a), (float)ConvertToDouble(b));
+            if (a is ulong || b is ulong)
+                return ful(ToUInt64Bits(a), ToUInt64Bits(b));
+            if (a is long || b is long)
+                return fl(ConvertToInt64(a), ConvertToInt64(b));
+            if (a is uint || b is uint)
+                return fu(unchecked((uint)ConvertToInt64(a)), unchecked((uint)ConvertToInt64(b)));
+            return fi(unchecked((int)ConvertToInt64(a)), unchecked((int)ConvertToInt64(b)));
         }
 
-        void BinarySub()
+        void BinaryAdd() => Push(BinaryCombine(
+            static (x, y) => x + y,
+            static (x, y) => x + y,
+            static (x, y) => unchecked(x + y),
+            static (x, y) => unchecked(x + y),
+            static (x, y) => unchecked(x + y),
+            static (x, y) => unchecked(x + y),
+            allowStringConcat: true));
+
+        void BinarySub() => Push(BinaryCombine(
+            static (x, y) => x - y,
+            static (x, y) => x - y,
+            static (x, y) => unchecked(x - y),
+            static (x, y) => unchecked(x - y),
+            static (x, y) => unchecked(x - y),
+            static (x, y) => unchecked(x - y),
+            allowStringConcat: false));
+
+        void BinaryMul() => Push(BinaryCombine(
+            static (x, y) => x * y,
+            static (x, y) => x * y,
+            static (x, y) => unchecked(x * y),
+            static (x, y) => unchecked(x * y),
+            static (x, y) => unchecked(x * y),
+            static (x, y) => unchecked(x * y),
+            allowStringConcat: false));
+
+        void BinaryDiv(bool unsigned) => Push(BinaryCombine(
+            static (x, y) => x / y,
+            static (x, y) => x / y,
+            (x, y) => unsigned ? unchecked((long)((ulong)x / (ulong)y)) : x / y,
+            static (x, y) => x / y,
+            static (x, y) => x / y,
+            (x, y) => unsigned ? unchecked((int)((uint)x / (uint)y)) : x / y,
+            allowStringConcat: false));
+
+        void BinaryRem(bool unsigned) => Push(BinaryCombine(
+            static (x, y) => x % y,
+            static (x, y) => x % y,
+            (x, y) => unsigned ? unchecked((long)((ulong)x % (ulong)y)) : x % y,
+            static (x, y) => x % y,
+            static (x, y) => x % y,
+            (x, y) => unsigned ? unchecked((int)((uint)x % (uint)y)) : x % y,
+            allowStringConcat: false));
+
+        void Bitwise(int kind)
         {
             object? b = Pop();
             object? a = Pop();
-            if (a is double || b is double)
+            if (a is ulong || b is ulong)
             {
-                Push(ConvertToDouble(a) - ConvertToDouble(b));
+                ulong x = ToUInt64Bits(a);
+                ulong y = ToUInt64Bits(b);
+                Push(kind switch { 0 => x & y, 1 => x | y, _ => x ^ y });
+                return;
             }
-            else if (a is float || b is float)
+
+            if (a is long || b is long)
             {
-                Push((float)(ConvertToDouble(a) - ConvertToDouble(b)));
+                long x = ConvertToInt64(a);
+                long y = ConvertToInt64(b);
+                Push(kind switch { 0 => x & y, 1 => x | y, _ => x ^ y });
+                return;
             }
-            else if (a is long || b is long || a is ulong || b is ulong)
+
+            if (a is uint || b is uint)
             {
-                Push(ConvertToInt64(a) - ConvertToInt64(b));
+                uint x = unchecked((uint)ConvertToInt64(a));
+                uint y = unchecked((uint)ConvertToInt64(b));
+                Push(kind switch { 0 => x & y, 1 => x | y, _ => x ^ y });
+                return;
             }
-            else
-            {
-                Push((int)ConvertToInt64(a) - (int)ConvertToInt64(b));
-            }
+
+            int ix = unchecked((int)ConvertToInt64(a));
+            int iy = unchecked((int)ConvertToInt64(b));
+            Push(kind switch { 0 => ix & iy, 1 => ix | iy, _ => ix ^ iy });
         }
 
-        void BinaryMul()
+        void Shift(bool leftShift, bool unsigned)
         {
             object? b = Pop();
             object? a = Pop();
-            if (a is double || b is double)
+            int count = unchecked((int)ConvertToInt64(b));
+            if (a is ulong)
             {
-                Push(ConvertToDouble(a) * ConvertToDouble(b));
+                ulong x = ToUInt64Bits(a);
+                int c = count & 0x3f;
+                Push(leftShift ? x << c : x >> c);
+                return;
             }
-            else if (a is float || b is float)
-            {
-                Push((float)(ConvertToDouble(a) * ConvertToDouble(b)));
-            }
-            else if (a is long || b is long || a is ulong || b is ulong)
-            {
-                Push(ConvertToInt64(a) * ConvertToInt64(b));
-            }
-            else
-            {
-                Push((int)ConvertToInt64(a) * (int)ConvertToInt64(b));
-            }
-        }
 
-        void BinaryDiv()
-        {
-            object? b = Pop();
-            object? a = Pop();
-            if (a is double || b is double)
+            if (a is long)
             {
-                Push(ConvertToDouble(a) / ConvertToDouble(b));
+                long x = ConvertToInt64(a);
+                int c = count & 0x3f;
+                Push(leftShift ? x << c : unsigned ? unchecked((long)((ulong)x >> c)) : x >> c);
+                return;
             }
-            else if (a is float || b is float)
-            {
-                Push((float)(ConvertToDouble(a) / ConvertToDouble(b)));
-            }
-            else if (a is long || b is long || a is ulong || b is ulong)
-            {
-                Push(ConvertToInt64(a) / ConvertToInt64(b));
-            }
-            else
-            {
-                Push((int)ConvertToInt64(a) / (int)ConvertToInt64(b));
-            }
-        }
 
-        void BinaryRem()
-        {
-            object? b = Pop();
-            object? a = Pop();
-            if (a is double || b is double)
+            if (a is uint)
             {
-                Push(ConvertToDouble(a) % ConvertToDouble(b));
+                uint x = unchecked((uint)ConvertToInt64(a));
+                int c = count & 0x1f;
+                Push(leftShift ? x << c : x >> c);
+                return;
             }
-            else if (a is float || b is float)
-            {
-                Push((float)(ConvertToDouble(a) % ConvertToDouble(b)));
-            }
-            else if (a is long || b is long || a is ulong || b is ulong)
-            {
-                Push(ConvertToInt64(a) % ConvertToInt64(b));
-            }
-            else
-            {
-                Push((int)ConvertToInt64(a) % (int)ConvertToInt64(b));
-            }
-        }
 
-        int IntPair(Func<int, int, int> op)
-        {
-            int b = (int)ConvertToInt64(Pop());
-            int a = (int)ConvertToInt64(Pop());
-            return op(a, b);
+            int ix = unchecked((int)ConvertToInt64(a));
+            int shift = count & 0x1f;
+            if (leftShift)
+                Push(ix << shift);
+            else if (unsigned)
+                Push(unchecked((int)((uint)ix >> shift)));
+            else
+                Push(ix >> shift);
         }
+    }
+
+    private static ulong ToUInt64Bits(object? value)
+    {
+        value = value is ShimSlot slot ? slot.Get() : value;
+        return value switch
+        {
+            null => 0,
+            ulong ul => ul,
+            long l => unchecked((ulong)l),
+            uint ui => ui,
+            int i => unchecked((uint)i),
+            ushort us => us,
+            short s => unchecked((uint)s),
+            byte b => b,
+            sbyte sb => unchecked((uint)sb),
+            char c => c,
+            bool bo => bo ? 1UL : 0UL,
+            Enum => Convert.ToUInt64(value, CultureInfo.InvariantCulture),
+            _ => unchecked((ulong)ConvertToInt64(value)),
+        };
+    }
+
+    private object? CoerceReturn(object? value)
+    {
+        if (value is ShimSlot slot)
+            value = slot.Get();
+        if (value is null)
+            return null;
+        return Coerce(value, _returnType);
     }
 
     private static int IndexOf(object? operand)
@@ -842,7 +989,7 @@ internal sealed class ShimProgram
                 return ConvertToDouble(a) == ConvertToDouble(b);
             }
 
-            return ConvertToInt64(a) == ConvertToInt64(b);
+            return ToDecimalExact(a) == ToDecimalExact(b);
         }
 
         return a.Equals(b);
@@ -876,10 +1023,13 @@ internal sealed class ShimProgram
 
             if (unsigned)
             {
-                return Convert.ToUInt64(a, CultureInfo.InvariantCulture).CompareTo(Convert.ToUInt64(b, CultureInfo.InvariantCulture));
+                bool wide = a is long or ulong || b is long or ulong;
+                if (wide)
+                    return unchecked((ulong)ConvertToInt64(a)).CompareTo(unchecked((ulong)ConvertToInt64(b)));
+                return unchecked((uint)ConvertToInt64(a)).CompareTo(unchecked((uint)ConvertToInt64(b)));
             }
 
-            return ConvertToInt64(a).CompareTo(ConvertToInt64(b));
+            return ToDecimalExact(a).CompareTo(ToDecimalExact(b));
         }
 
         if (a is IComparable comparable)
@@ -890,7 +1040,20 @@ internal sealed class ShimProgram
         return 0;
     }
 
-    private static bool IsNumeric(object? value) => value is sbyte or byte or short or ushort or int or uint or long or ulong or float or double or decimal;
+    private static decimal ToDecimalExact(object? value)
+    {
+        value = value is ShimSlot slot ? slot.Get() : value;
+        return value switch
+        {
+            null => 0m,
+            decimal m => m,
+            double d => (decimal)d,
+            float f => (decimal)f,
+            _ => Convert.ToDecimal(value, CultureInfo.InvariantCulture),
+        };
+    }
+
+    private static bool IsNumeric(object? value) => value is sbyte or byte or short or ushort or int or uint or long or ulong or float or double or decimal or char;
 
     private static long ConvertToInt64(object? value)
     {
@@ -900,42 +1063,24 @@ internal sealed class ShimProgram
             return 0;
         }
 
-        if (value is long l)
+        return value switch
         {
-            return l;
-        }
-
-        if (value is int i)
-        {
-            return i;
-        }
-
-        if (value is bool b)
-        {
-            return b ? 1 : 0;
-        }
-
-        if (value is char c)
-        {
-            return c;
-        }
-
-        if (value is Enum)
-        {
-            return Convert.ToInt64(Convert.ChangeType(value, Enum.GetUnderlyingType(value.GetType()), CultureInfo.InvariantCulture), CultureInfo.InvariantCulture);
-        }
-
-        if (value is double d)
-        {
-            return (long)d;
-        }
-
-        if (value is float f)
-        {
-            return (long)f;
-        }
-
-        return Convert.ToInt64(value, CultureInfo.InvariantCulture);
+            long l => l,
+            ulong ul => unchecked((long)ul),
+            int i => i,
+            uint ui => ui,
+            short s => s,
+            ushort us => us,
+            byte b => b,
+            sbyte sb => sb,
+            bool bo => bo ? 1 : 0,
+            char c => c,
+            Enum => Convert.ToInt64(Convert.ChangeType(value, Enum.GetUnderlyingType(value.GetType()), CultureInfo.InvariantCulture), CultureInfo.InvariantCulture),
+            double d => (long)d,
+            float f => (long)f,
+            decimal m => (long)m,
+            _ => Convert.ToInt64(value, CultureInfo.InvariantCulture),
+        };
     }
 
     private static double ConvertToDouble(object? value)
@@ -971,6 +1116,14 @@ internal sealed class ShimProgram
             value = slot.Get();
         }
 
+        Type? nullable = Nullable.GetUnderlyingType(target);
+        if (nullable is not null)
+        {
+            if (value is null)
+                return null;
+            return Coerce(value, nullable);
+        }
+
         if (target == typeof(object) || value is null)
         {
             return value;
@@ -979,15 +1132,6 @@ internal sealed class ShimProgram
         if (target.IsInstanceOfType(value))
         {
             return value;
-        }
-
-        if (target.IsEnum)
-        {
-            Type underlying = Enum.GetUnderlyingType(target);
-            object numeric = underlying == typeof(long) || underlying == typeof(ulong)
-                ? Convert.ChangeType(value, underlying, CultureInfo.InvariantCulture)
-                : Convert.ChangeType(value, underlying, CultureInfo.InvariantCulture);
-            return Enum.ToObject(target, numeric);
         }
 
         if (value.GetType().IsEnum)
@@ -999,9 +1143,21 @@ internal sealed class ShimProgram
             }
         }
 
-        if (IsNumeric(value) && (IsNumericType(target) || target == typeof(bool) || target == typeof(char)))
+        if (target.IsEnum)
         {
-            return Convert.ChangeType(value, target, CultureInfo.InvariantCulture);
+            Type underlying = Enum.GetUnderlyingType(target);
+            object numeric = ConvertNumericUnchecked(value, underlying);
+            return Enum.ToObject(target, numeric);
+        }
+
+        if (target == typeof(bool))
+        {
+            return IsTrue(value);
+        }
+
+        if (IsNumeric(value) && (IsNumericType(target) || target == typeof(char)))
+        {
+            return ConvertNumericUnchecked(value, target);
         }
 
         if (target.IsAssignableFrom(value.GetType()))
@@ -1015,6 +1171,66 @@ internal sealed class ShimProgram
         }
 
         return value;
+    }
+
+    private static object ConvertNumericUnchecked(object value, Type target)
+    {
+        if (target == typeof(double))
+            return ConvertToDouble(value);
+        if (target == typeof(float))
+            return (float)ConvertToDouble(value);
+        if (target == typeof(decimal))
+            return ToDecimalExact(value);
+        if (value is double or float or decimal)
+        {
+            double d = ConvertToDouble(value);
+            if (target == typeof(ulong))
+                return d < 0 ? unchecked((ulong)(long)d) : (ulong)d;
+            return ConvertIntegralFromLong(unchecked((long)Math.Truncate(d)), target);
+        }
+
+        if (target == typeof(ulong))
+            return ToUInt64Bits(value);
+        if (target == typeof(long))
+            return ConvertToInt64(value);
+        if (target == typeof(uint))
+            return unchecked((uint)ConvertToInt64(value));
+        if (target == typeof(int))
+            return unchecked((int)ConvertToInt64(value));
+        if (target == typeof(ushort))
+            return unchecked((ushort)ConvertToInt64(value));
+        if (target == typeof(short))
+            return unchecked((short)ConvertToInt64(value));
+        if (target == typeof(byte))
+            return unchecked((byte)ConvertToInt64(value));
+        if (target == typeof(sbyte))
+            return unchecked((sbyte)ConvertToInt64(value));
+        if (target == typeof(char))
+            return unchecked((char)ConvertToInt64(value));
+        return Convert.ChangeType(value, target, CultureInfo.InvariantCulture);
+    }
+
+    private static object ConvertIntegralFromLong(long value, Type target)
+    {
+        if (target == typeof(ulong))
+            return unchecked((ulong)value);
+        if (target == typeof(long))
+            return value;
+        if (target == typeof(uint))
+            return unchecked((uint)value);
+        if (target == typeof(int))
+            return unchecked((int)value);
+        if (target == typeof(ushort))
+            return unchecked((ushort)value);
+        if (target == typeof(short))
+            return unchecked((short)value);
+        if (target == typeof(byte))
+            return unchecked((byte)value);
+        if (target == typeof(sbyte))
+            return unchecked((sbyte)value);
+        if (target == typeof(char))
+            return unchecked((char)value);
+        return unchecked((int)value);
     }
 
     private static bool IsNumericType(Type type) =>
@@ -1249,6 +1465,24 @@ internal sealed class ShimProgram
         Add(OpCodes.Stind_R4, Op.StindR4);
         Add(OpCodes.Stind_R8, Op.StindR8);
         Add(OpCodes.Stind_Ref, Op.StindRef);
+        Add(OpCodes.Ldftn, Op.Ldftn);
+        Add(OpCodes.Ldvirtftn, Op.Ldvirtftn);
+        Add(OpCodes.Throw, Op.Throw);
+        Add(OpCodes.Rethrow, Op.Rethrow);
+        Add(OpCodes.Leave, Op.Leave);
+        Add(OpCodes.Leave_S, Op.Leave);
+        Add(OpCodes.Endfinally, Op.Endfinally);
+        Add(OpCodes.Endfilter, Op.Endfilter);
+        Add(OpCodes.Ckfinite, Op.Ckfinite);
+        Add(OpCodes.Cpobj, Op.Cpobj);
+        Add(OpCodes.Div_Un, Op.DivUn);
+        Add(OpCodes.Rem_Un, Op.RemUn);
+        // Prefix opcodes do not change the boxed-interpreter semantics (type is carried by the boxed value).
+        Add(OpCodes.Constrained, Op.Nop);
+        Add(OpCodes.Readonly, Op.Nop);
+        Add(OpCodes.Volatile, Op.Nop);
+        Add(OpCodes.Tailcall, Op.Nop);
+        Add(OpCodes.Unaligned, Op.Nop);
         return map;
     }
 }

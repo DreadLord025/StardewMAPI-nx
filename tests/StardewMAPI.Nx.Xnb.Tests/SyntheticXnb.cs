@@ -93,10 +93,10 @@ internal static class SyntheticXnb
         return ms.ToArray();
     }
 
-    public static byte[] BuildLzxXnb(byte[] payload, string primaryReader = XnaStringReader, byte[]? primaryData = null, byte platform = (byte)'w', byte flags = 0x81)
+    public static byte[] BuildLzxXnb(byte[] payload, string primaryReader = XnaStringReader, byte[]? primaryData = null, byte platform = (byte)'w', byte flags = 0x81, int intelFilesize = 0)
     {
         _ = primaryData;
-        byte[] compressed = BuildLzxCompressedPayload(payload);
+        byte[] compressed = BuildLzxCompressedPayload(payload, intelFilesize);
         int declaredSize = 14 + compressed.Length;
         using var ms = new MemoryStream();
         ms.WriteByte((byte)'X');
@@ -135,7 +135,7 @@ internal static class SyntheticXnb
     /// LzxDecoderStream reads. Chunk output size is 32 KiB for full chunks; the final (or short)
     /// chunk uses the 0xFF frame-size form.
     /// </summary>
-    public static byte[] BuildLzxCompressedPayload(byte[] payload)
+    public static byte[] BuildLzxCompressedPayload(byte[] payload, int intelFilesize = 0)
     {
         const int frameSize = 0x8000;
         using var output = new MemoryStream();
@@ -147,17 +147,36 @@ internal static class SyntheticXnb
             int length = Math.Min(frameSize, payload.Length - pos);
             using var block = new MemoryStream();
 
-            // 24-bit block size is written as 16 bits MSB-first followed by 8 bits; the bitstream
-            // loads 16-bit little-endian words and consumes them MSB-first.
-            uint headerBits = firstBlock
-                ? (0u << 31) | (3u << 28) | ((uint)length << 4)
-                : (3u << 29) | ((uint)length << 5);
-            ushort word1 = (ushort)(headerBits >> 16);
-            ushort word2 = (ushort)(headerBits & 0xFFFF);
-            block.WriteByte((byte)(word1 & 0xFF));
-            block.WriteByte((byte)(word1 >> 8));
-            block.WriteByte((byte)(word2 & 0xFF));
-            block.WriteByte((byte)(word2 >> 8));
+            if (firstBlock && intelFilesize != 0)
+            {
+                // Stream header: 1-bit intel flag, 32-bit intel filesize (16+16), then block header (3-bit type,
+                // 24-bit length) padded to 64 bits. Uncompressed blocks follow the header with R0/R1/R2.
+                ulong header64 = (1UL << 63)
+                    | ((ulong)((uint)intelFilesize >> 16) << 47)
+                    | ((ulong)((uint)intelFilesize & 0xFFFF) << 31)
+                    | (3UL << 28)
+                    | ((ulong)length << 4);
+                for (int word = 0; word < 4; word++)
+                {
+                    ushort w = (ushort)(header64 >> (48 - (16 * word)));
+                    block.WriteByte((byte)(w & 0xFF));
+                    block.WriteByte((byte)(w >> 8));
+                }
+            }
+            else
+            {
+                // 24-bit block size is written as 16 bits MSB-first followed by 8 bits; the bitstream
+                // loads 16-bit little-endian words and consumes them MSB-first.
+                uint headerBits = firstBlock
+                    ? (0u << 31) | (3u << 28) | ((uint)length << 4)
+                    : (3u << 29) | ((uint)length << 5);
+                ushort word1 = (ushort)(headerBits >> 16);
+                ushort word2 = (ushort)(headerBits & 0xFFFF);
+                block.WriteByte((byte)(word1 & 0xFF));
+                block.WriteByte((byte)(word1 >> 8));
+                block.WriteByte((byte)(word2 & 0xFF));
+                block.WriteByte((byte)(word2 >> 8));
+            }
 
             // Uncompressed blocks carry R0/R1/R2 as little-endian uint32 values.
             BinaryPrimitives.WriteUInt32LittleEndian(r, 1);

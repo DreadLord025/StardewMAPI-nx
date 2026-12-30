@@ -210,6 +210,22 @@ public sealed class XnbDocumentTests
     }
 
     [Fact]
+    public void Read_LzxDeclaredSizeSmallerThanChunks_FailsWithoutThrowing()
+    {
+        byte[] payload = new byte[0x8000 * 2];
+        new Random(11).NextBytes(payload);
+        byte[] xnb = SyntheticXnb.BuildLzxXnb(payload);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(xnb.AsSpan(10, 4), 128);
+
+        Exception? exception = Record.Exception(() => _ = XnbDocument.Read(xnb));
+        Result<XnbDocument> result = XnbDocument.Read(xnb);
+
+        Assert.Null(exception);
+        Assert.True(result.IsFailure);
+        Assert.Contains("declared decompressed size", result.Error!, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
     public void Read_CorruptedLzxBlockSize_Fails()
     {
         byte[] payload = SyntheticXnb.BuildPayload(

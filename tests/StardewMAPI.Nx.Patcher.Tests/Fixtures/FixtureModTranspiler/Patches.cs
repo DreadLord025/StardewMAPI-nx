@@ -248,7 +248,7 @@ public static class HangingTranspilerPatch
     [HarmonyTranspiler]
     public static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)
     {
-        if (Environment.GetEnvironmentVariable("FIXTURE_MOD_TRANSPILER_HANG") == "1")
+        if (File.Exists(Path.Combine(Path.GetTempPath(), "StardewMAPI.Nx.Patcher.Tests", "hang-transpiler.flag")))
         {
             while (true)
             {

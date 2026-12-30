@@ -43,6 +43,8 @@ internal sealed class FakeProbe : ISystemProbe
 
     public bool IsWindows { get; set; } = true;
 
+    public bool IsMacOS { get; set; }
+
     public void AddFile(string path, string content = "") => _files[Normalize(path)] = content;
 
     public void AddBytes(string path, byte[] content) => _binaryFiles[Normalize(path)] = content;
@@ -106,8 +108,13 @@ internal sealed class FakeProbe : ISystemProbe
 
     public byte[]? ReadAllBytes(string path) => _binaryFiles.TryGetValue(Normalize(path), out var bytes) ? bytes : null;
 
-    public ProcessProbeResult Run(string fileName, IReadOnlyList<string> arguments, int timeoutMs = 8000)
+    public ProcessProbeResult Run(string fileName, IReadOnlyList<string> arguments, int timeoutMs = 8000, CancellationToken cancellationToken = default)
     {
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return ProcessProbeResult.NotFound;
+        }
+
         if (_runs.TryGetValue(RunKey(fileName, arguments), out var result))
         {
             return result;
@@ -164,6 +171,8 @@ internal sealed class FakeRepo
           --docker / --no-docker        Force or disable Docker wrapping
           --docker-image <image>        Toolchain image
           --no-color                    Disable ANSI colors
+          --perf-logging                Force stage_patch performance diagnostics
+          --no-perf-logging             Disable stage_patch performance diagnostics
         """;
 
     public const string NspHelp = BaselineHelp + """
@@ -256,6 +265,8 @@ internal sealed class FakeRepo
 
         probe.SetRun("dotnet", ["--list-runtimes"], new ProcessProbeResult(true, 0,
             "Microsoft.NETCore.App 11.0.1 [C:\\Program Files\\dotnet\\shared\\Microsoft.NETCore.App]\nMicrosoft.WindowsDesktop.App 11.0.1 [C:\\Program Files\\dotnet\\shared\\Microsoft.WindowsDesktop.App]\n", ""));
+        probe.SetRun("dotnet", ["--list-sdks"], new ProcessProbeResult(true, 0,
+            "11.0.101 [C:\\Program Files\\dotnet\\sdk]\n", ""));
         probe.SetRun("dotnet", [cliDll, "build", "--help"], new ProcessProbeResult(true, 0, helpText, ""));
         probe.SetRun("docker", ["--version"], new ProcessProbeResult(true, 0, "Docker version 29.10.1, build c48360f\n", ""));
         probe.SetRun("docker", ["image", "inspect", GuiSettings.DefaultDockerImage, "--format", "{{.Id}}"],

@@ -155,10 +155,13 @@ internal static class GeneratedSourceWriter
 
                     private static void WaitForGameContent()
                     {
-                        try
+                        // Wait until Game1.LoadContent has populated the location and character data tables (title screen).
+                        // The poll budget (12000 * 25 ms = 300 s) matches the startup loading timeout, and a transient
+                        // collection modification while enumerating is retried on the next poll instead of aborting
+                        // the prefetch for the rest of the process.
+                        for (int attempt = 0; attempt < 12000; attempt++)
                         {
-                            // Wait until Game1.LoadContent has populated the location and character data tables (title screen).
-                            for (int attempt = 0; attempt < 2400; attempt++)
+                            try
                             {
                                 var content = global::StardewValley.Game1.content;
                                 var locations = global::StardewValley.Game1.locationData;
@@ -168,12 +171,16 @@ internal static class GeneratedSourceWriter
                                     Schedule(content.RootDirectory, locations, characters);
                                     return;
                                 }
-
-                                global::System.Threading.Thread.Sleep(25);
                             }
-                        }
-                        catch
-                        {
+                            catch (global::System.InvalidOperationException)
+                            {
+                                // The game data tables changed while being enumerated; retry on the next poll.
+                            }
+                            catch
+                            {
+                            }
+
+                            global::System.Threading.Thread.Sleep(25);
                         }
                     }
 
@@ -282,6 +289,12 @@ internal static class GeneratedSourceWriter
                                     "BakedTexture2DReader supports SurfaceFormat.Color, Dxt1, Dxt3 and Dxt5; the XNB requests " + surfaceFormat + ".");
                         }
 
+                        if (width <= 0 || height <= 0 || width > 16384 || height > 16384 || levelCount <= 0 || levelCount > 32)
+                        {
+                            throw new global::Microsoft.Xna.Framework.Content.ContentLoadException(
+                                "BakedTexture2DReader received invalid texture dimensions " + width + "x" + height + " with " + levelCount + " mip level(s).");
+                        }
+
                         global::Microsoft.Xna.Framework.Graphics.Texture2D texture = existingInstance
                             ?? new global::Microsoft.Xna.Framework.Graphics.Texture2D(
                                 global::Microsoft.Xna.Framework.Content.ContentReaderExtensions.GetGraphicsDevice(input),
@@ -292,10 +305,41 @@ internal static class GeneratedSourceWriter
                         for (int level = 0; level < levelCount; level++)
                         {
                             int levelDataSizeInBytes = input.ReadInt32();
-                            byte[] levelData = new byte[levelDataSizeInBytes];
-                            input.Read(levelData, 0, levelDataSizeInBytes);
                             int levelWidth = global::System.Math.Max(width >> level, 1);
                             int levelHeight = global::System.Math.Max(height >> level, 1);
+                            long blocksX = ((long)levelWidth + 3) / 4;
+                            long blocksY = ((long)levelHeight + 3) / 4;
+                            long expectedLevelBytes = surfaceFormat == global::Microsoft.Xna.Framework.Graphics.SurfaceFormat.Color
+                                ? (long)levelWidth * levelHeight * 4
+                                : surfaceFormat == global::Microsoft.Xna.Framework.Graphics.SurfaceFormat.Dxt1
+                                    ? blocksX * blocksY * 8
+                                    : blocksX * blocksY * 16;
+                            if (expectedLevelBytes <= 0 || expectedLevelBytes > 256L * 1024 * 1024)
+                            {
+                                throw new global::Microsoft.Xna.Framework.Content.ContentLoadException(
+                                    "BakedTexture2DReader level " + level + " size " + expectedLevelBytes + " exceeds the supported limit.");
+                            }
+
+                            if (levelDataSizeInBytes < 0 || levelDataSizeInBytes != expectedLevelBytes)
+                            {
+                                throw new global::Microsoft.Xna.Framework.Content.ContentLoadException(
+                                    "BakedTexture2DReader level " + level + " data size " + levelDataSizeInBytes + " does not match the expected " + expectedLevelBytes + " bytes.");
+                            }
+
+                            byte[] levelData = new byte[levelDataSizeInBytes];
+                            int levelRead = 0;
+                            while (levelRead < levelDataSizeInBytes)
+                            {
+                                int read = input.Read(levelData, levelRead, levelDataSizeInBytes - levelRead);
+                                if (read <= 0)
+                                {
+                                    throw new global::Microsoft.Xna.Framework.Content.ContentLoadException(
+                                        "BakedTexture2DReader hit a truncated level " + level + " payload.");
+                                }
+
+                                levelRead += read;
+                            }
+
                             switch (surfaceFormat)
                             {
                                 case global::Microsoft.Xna.Framework.Graphics.SurfaceFormat.Dxt1:
@@ -646,8 +690,26 @@ internal static class GeneratedSourceWriter
                         global::Microsoft.Xna.Framework.Graphics.Effect? existingInstance)
                     {
                         int dataSize = input.ReadInt32();
+                        if (dataSize < 0 || dataSize > 64 * 1024 * 1024)
+                        {
+                            throw new global::Microsoft.Xna.Framework.Content.ContentLoadException(
+                                "BakedEffectReader received invalid effect data size " + dataSize + ".");
+                        }
+
                         byte[] data = new byte[dataSize];
-                        input.Read(data, 0, dataSize);
+                        int dataRead = 0;
+                        while (dataRead < dataSize)
+                        {
+                            int read = input.Read(data, dataRead, dataSize - dataRead);
+                            if (read <= 0)
+                            {
+                                throw new global::Microsoft.Xna.Framework.Content.ContentLoadException(
+                                    "BakedEffectReader hit a truncated effect payload.");
+                            }
+
+                            dataRead += read;
+                        }
+
                         var effect = new global::Microsoft.Xna.Framework.Graphics.Effect(
                             global::Microsoft.Xna.Framework.Content.ContentReaderExtensions.GetGraphicsDevice(input),
                             data,

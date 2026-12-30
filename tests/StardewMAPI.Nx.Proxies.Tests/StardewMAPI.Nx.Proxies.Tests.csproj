@@ -32,6 +32,9 @@
     <ProjectReference Include="Fixtures\DuplicateConsumerA\DuplicateConsumerA.csproj" />
     <ProjectReference Include="Fixtures\DuplicateConsumerB\DuplicateConsumerB.csproj" />
     <ProjectReference Include="Fixtures\NestedConsumer\NestedConsumer.csproj" />
+    <ProjectReference Include="Fixtures\GenericHelperLib\GenericHelperLib.csproj" />
+    <ProjectReference Include="Fixtures\HelperConsumerMod\HelperConsumerMod.csproj" />
+    <ProjectReference Include="Fixtures\GenericOverapproxMod\GenericOverapproxMod.csproj" />
   </ItemGroup>
 
   <!-- Fixture projects live under Fixtures\; they are built through the

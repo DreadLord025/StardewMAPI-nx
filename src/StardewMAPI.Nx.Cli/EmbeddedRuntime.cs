@@ -63,10 +63,17 @@ internal static class EmbeddedRuntime
         var root = Path.GetFullPath(cacheRoot);
         var target = Path.Combine(root, hash[..12]);
         var marker = Path.Combine(target, MarkerFileName);
-        if (File.Exists(marker))
+        if (File.Exists(marker) && IsCacheComplete(target, marker, hash))
         {
             log?.Invoke($"runtime: reusing extracted payload {target}");
+            PruneCache(root, target, log);
             return target;
+        }
+
+        if (File.Exists(marker))
+        {
+            log?.Invoke("runtime: damaged runtime cache detected; re-extracting");
+            TryDeleteDirectory(target);
         }
 
         log?.Invoke($"runtime: extracting embedded payload ({buffered.Length / (1024 * 1024)} MB) to {target} ...");
@@ -75,25 +82,35 @@ internal static class EmbeddedRuntime
         Directory.CreateDirectory(temp);
         try
         {
+            var manifest = new List<string> { hash };
             using (var archive = new ZipArchive(buffered, ZipArchiveMode.Read, leaveOpen: false))
             {
-                ExtractSafe(archive, temp);
+                ExtractSafe(archive, temp, manifest);
             }
 
+            // The .extracted marker stays "<sha256>\n" (compat); the file manifest lives next to it.
             File.WriteAllText(Path.Combine(temp, MarkerFileName), hash + "\n");
+            File.WriteAllText(Path.Combine(temp, MarkerFileName + ".files"), string.Join('\n', manifest.Skip(1)) + "\n");
 
             // A previous run may have died after creating the target directory but before the
             // rename; only a directory with the marker file counts as a complete extraction.
-            if (Directory.Exists(target) && !File.Exists(marker))
+            if (Directory.Exists(target))
             {
-                Directory.Delete(target, recursive: true);
+                if (File.Exists(marker) && IsCacheComplete(target, marker, hash))
+                {
+                    TryDeleteDirectory(temp);
+                    log?.Invoke($"runtime: reusing extracted payload {target}");
+                    return target;
+                }
+
+                TryDeleteDirectory(target);
             }
 
             try
             {
                 Directory.Move(temp, target);
             }
-            catch (IOException) when (File.Exists(marker))
+            catch (IOException) when (File.Exists(marker) && IsCacheComplete(target, marker, hash))
             {
                 // Another instance finished the same extraction concurrently.
                 TryDeleteDirectory(temp);
@@ -102,6 +119,7 @@ internal static class EmbeddedRuntime
             }
 
             log?.Invoke($"runtime: extracted payload to {target}");
+            PruneCache(root, target, log);
             return target;
         }
         catch
@@ -111,7 +129,101 @@ internal static class EmbeddedRuntime
         }
     }
 
-    private static void ExtractSafe(ZipArchive archive, string tempRoot)
+    private static bool IsCacheComplete(string target, string marker, string expectedHash)
+    {
+        try
+        {
+            var markerText = File.ReadAllText(marker).Trim();
+            if (!string.Equals(markerText, expectedHash, StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            var root = Path.GetFullPath(target);
+            var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            var rootWithSeparator = Path.EndsInDirectorySeparator(root) ? root : root + Path.DirectorySeparatorChar;
+            var manifestPath = marker + ".files";
+            if (!File.Exists(manifestPath))
+            {
+                // Legacy marker: require at least one extracted file next to it.
+                return Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories).Any();
+            }
+
+            var lines = File.ReadAllLines(manifestPath);
+            foreach (var line in lines)
+            {
+                if (line.Length == 0)
+                {
+                    continue;
+                }
+
+                var separator = line.IndexOf('\t');
+                if (separator <= 0 || !long.TryParse(line.AsSpan(0, separator), out var size))
+                {
+                    return false;
+                }
+
+                var relative = line[(separator + 1)..];
+                var full = Path.GetFullPath(Path.Combine(root, relative));
+                if (!full.StartsWith(rootWithSeparator, comparison))
+                {
+                    return false;
+                }
+
+                var info = new FileInfo(full);
+                if (!info.Exists || info.Length != size)
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or FormatException)
+        {
+            return false;
+        }
+    }
+
+    // Removes stale extraction temp directories and old content-addressed runtimes.
+    private static void PruneCache(string root, string currentTarget, Action<string>? log)
+    {
+        try
+        {
+            var currentName = Path.GetFileName(currentTarget);
+            foreach (var directory in Directory.EnumerateDirectories(root))
+            {
+                var name = Path.GetFileName(directory);
+                if (string.Equals(name, currentName, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                var isTemp = name.Contains(".tmp-", StringComparison.Ordinal);
+                var isHashDir = name.Length == 12 && name.All(static c => char.IsAsciiHexDigit(c));
+                if (!isTemp && !isHashDir)
+                {
+                    continue;
+                }
+
+                if (isTemp)
+                {
+                    var age = DateTime.UtcNow - Directory.GetLastWriteTimeUtc(directory);
+                    if (age < TimeSpan.FromHours(1))
+                    {
+                        continue;
+                    }
+                }
+
+                TryDeleteDirectory(directory);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+        }
+    }
+
+    private static void ExtractSafe(ZipArchive archive, string tempRoot, List<string> manifest)
     {
         var root = Path.GetFullPath(tempRoot);
         var rootWithSeparator = Path.EndsInDirectorySeparator(root) ? root : root + Path.DirectorySeparatorChar;
@@ -156,6 +268,7 @@ internal static class EmbeddedRuntime
             }
 
             entry.ExtractToFile(destination, overwrite: false);
+            manifest.Add($"{entry.Length}\t{name}");
 
             // Restore the executable bit stored in the zip (Unix hosts only; the Windows GUI
             // ignores permissions and runs the scripts through Git Bash). Zip payloads built on

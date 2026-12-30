@@ -97,4 +97,29 @@ public sealed record BakingOptions
 
     /// <summary>The build configuration passed to <c>dotnet build</c> when <see cref="Compile"/> is set.</summary>
     public string Configuration { get; init; } = "Release";
+
+    /// <summary>
+    /// When <c>true</c>, an invalid or unresolvable mod is skipped with error diagnostics instead of aborting the
+    /// whole bake, so the remaining mods still produce a bootable catalog (per-mod fallback). Per-mod failures
+    /// (manifest validation, entry-type resolution, dependency resolution, duplicate IDs/assembly names) are
+    /// reported against the skipped mod; proxy failures are downgraded to warnings and only affect the broken
+    /// interface. Global errors (invalid options, missing mod root, invalid patch plan, bootstrap failures) are
+    /// still fatal. Defaults to <c>false</c> (strict all-or-nothing behavior); the Baking CLI enables it unless
+    /// <c>--strict</c> is passed.
+    /// </summary>
+    public bool SkipInvalidMods { get; init; }
+
+    /// <summary>
+    /// The no-JIT SMAPI host version that <c>MinimumApiVersion</c> is checked against at bake time (mirrors the
+    /// runtime <c>ModResolver.ValidateManifests</c> check). Defaults to the Switch host version <c>4.5.2</c>;
+    /// set to <c>null</c> to disable the check.
+    /// </summary>
+    public string? HostApiVersion { get; init; } = "4.5.2";
+
+    /// <summary>
+    /// The game version that <c>MinimumGameVersion</c> is checked against at bake time (mirrors the runtime
+    /// <c>ModResolver.ValidateManifests</c> check). Defaults to the Switch host game version <c>1.6.15</c>;
+    /// set to <c>null</c> to disable the check.
+    /// </summary>
+    public string? HostGameVersion { get; init; } = "1.6.15";
 }

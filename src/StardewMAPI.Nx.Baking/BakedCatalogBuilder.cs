@@ -48,68 +48,119 @@ public static class BakedCatalogBuilder
             };
         }
 
-        string outputDirectory = SafeFullPath(options.OutputDirectory) ?? options.OutputDirectory.Trim();
+        string outputDirectory = Path.TrimEndingDirectorySeparator(SafeFullPath(options.OutputDirectory) ?? options.OutputDirectory.Trim());
+        string parentDirectory = Path.GetDirectoryName(outputDirectory) ?? ".";
+        string stagingDirectory = outputDirectory + ".staging-" + Guid.NewGuid().ToString("N");
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
-            Directory.CreateDirectory(outputDirectory);
-            var filesWritten = new List<string>();
+            Directory.CreateDirectory(parentDirectory);
+            Directory.CreateDirectory(stagingDirectory);
+            var stagedRelativeFiles = new List<string>();
 
-            string sourcePath = Path.Combine(outputDirectory, BakedCatalogFiles.CatalogSourceFileName);
-            File.WriteAllText(sourcePath, generation.Source, Utf8NoBom);
-            filesWritten.Add(sourcePath);
+            // Catalog source.
+            WriteStaged(BakedCatalogFiles.CatalogSourceFileName, generation.Source);
+            stagedRelativeFiles.Add(BakedCatalogFiles.CatalogSourceFileName);
 
-            string? apiProxySourcePath = null;
-            string? apiProxyReportPath = null;
+            // Optional generated API proxies + report.
             if (generation.ApiProxySource is not null)
             {
-                apiProxySourcePath = Path.Combine(outputDirectory, BakedCatalogFiles.ApiProxySourceFileName);
-                File.WriteAllText(apiProxySourcePath, generation.ApiProxySource, Utf8NoBom);
-                filesWritten.Add(apiProxySourcePath);
+                WriteStaged(BakedCatalogFiles.ApiProxySourceFileName, generation.ApiProxySource);
+                stagedRelativeFiles.Add(BakedCatalogFiles.ApiProxySourceFileName);
 
                 if (generation.ApiProxyGeneration is { } proxyGeneration)
                 {
-                    apiProxyReportPath = Path.Combine(outputDirectory, ApiProxyIntegration.ReportFileName);
                     ApiProxyGenerationResult reportResult = proxyGeneration with
                     {
-                        SourcePath = apiProxySourcePath,
-                        ReportPath = apiProxyReportPath,
-                        FilesWritten = [apiProxySourcePath, apiProxyReportPath],
+                        SourcePath = Path.Combine(outputDirectory, BakedCatalogFiles.ApiProxySourceFileName),
+                        ReportPath = Path.Combine(outputDirectory, ApiProxyIntegration.ReportFileName),
+                        FilesWritten =
+                        [
+                            Path.Combine(outputDirectory, BakedCatalogFiles.ApiProxySourceFileName),
+                            Path.Combine(outputDirectory, ApiProxyIntegration.ReportFileName),
+                        ],
                     };
-                    File.WriteAllText(apiProxyReportPath, ProxiesJson.SerializeGenerationResult(reportResult) + "\n", Utf8NoBom);
-                    filesWritten.Add(apiProxyReportPath);
+                    WriteStaged(ApiProxyIntegration.ReportFileName, ProxiesJson.SerializeGenerationResult(reportResult) + "\n");
+                    stagedRelativeFiles.Add(ApiProxyIntegration.ReportFileName);
                 }
             }
 
+            // Optional bootstrap + embedded host sources.
+            foreach (BakedGeneratedSource bootstrapSource in generation.BootstrapSources)
+            {
+                WriteStaged(bootstrapSource.FileName, bootstrapSource.Content);
+                stagedRelativeFiles.Add(bootstrapSource.FileName);
+            }
+
+            string projectFileName = BakedCatalogProjectBuilder.GetProjectFileName(options);
+            string projectText = BakedCatalogProjectBuilder.RenderProject(options, generation);
+            WriteStaged(projectFileName, projectText);
+            stagedRelativeFiles.Add(projectFileName);
+
+            if (generation.PatchPlanJson is not null)
+            {
+                WriteStaged(BakedCatalogFiles.PatchPlanFileName, generation.PatchPlanJson + "\n");
+                stagedRelativeFiles.Add(BakedCatalogFiles.PatchPlanFileName);
+            }
+
+            WriteStaged(BakedCatalogFiles.ManifestFileName, BakingJson.SerializeManifest(generation.Manifest) + "\n");
+            stagedRelativeFiles.Add(BakedCatalogFiles.ManifestFileName);
+
+            cancellationToken.ThrowIfCancellationRequested();
+
+            // Commit the staging directory by swapping it into place, so a successful bake contains exactly the
+            // files listed in generatedFiles (stale proxy/bootstrap/patch-plan/bin artifacts are removed) and a
+            // failed write leaves the previous output untouched.
+            string? backupDirectory = null;
+            if (Directory.Exists(outputDirectory))
+            {
+                backupDirectory = outputDirectory + ".old-" + Guid.NewGuid().ToString("N");
+                Directory.Move(outputDirectory, backupDirectory);
+            }
+
+            try
+            {
+                Directory.Move(stagingDirectory, outputDirectory);
+            }
+            catch
+            {
+                if (backupDirectory is not null && !Directory.Exists(outputDirectory))
+                {
+                    try { Directory.Move(backupDirectory, outputDirectory); } catch { /* best effort restore */ }
+                }
+
+                throw;
+            }
+
+            if (backupDirectory is not null)
+            {
+                try { Directory.Delete(backupDirectory, recursive: true); } catch { /* best effort cleanup */ }
+            }
+
+            var filesWritten = stagedRelativeFiles.Select(name => Path.Combine(outputDirectory, name)).ToList();
+            string sourcePath = Path.Combine(outputDirectory, BakedCatalogFiles.CatalogSourceFileName);
+            string projectPath = Path.Combine(outputDirectory, projectFileName);
+            string manifestPath = Path.Combine(outputDirectory, BakedCatalogFiles.ManifestFileName);
+            string? apiProxySourcePath = generation.ApiProxySource is not null
+                ? Path.Combine(outputDirectory, BakedCatalogFiles.ApiProxySourceFileName)
+                : null;
+            string? apiProxyReportPath = generation.ApiProxySource is not null && generation.ApiProxyGeneration is not null
+                ? Path.Combine(outputDirectory, ApiProxyIntegration.ReportFileName)
+                : null;
             string? bootstrapSourcePath = null;
             var hostSourcePaths = new List<string>();
             foreach (BakedGeneratedSource bootstrapSource in generation.BootstrapSources)
             {
-                string bootstrapPath = Path.Combine(outputDirectory, bootstrapSource.FileName);
-                File.WriteAllText(bootstrapPath, bootstrapSource.Content, Utf8NoBom);
-                filesWritten.Add(bootstrapPath);
+                string path = Path.Combine(outputDirectory, bootstrapSource.FileName);
                 if (string.Equals(bootstrapSource.FileName, BootstrapIntegration.EntrySourceFileName, StringComparison.Ordinal))
-                    bootstrapSourcePath = bootstrapPath;
+                    bootstrapSourcePath = path;
                 else
-                    hostSourcePaths.Add(bootstrapPath);
+                    hostSourcePaths.Add(path);
             }
 
-            string projectPath = Path.Combine(outputDirectory, BakedCatalogProjectBuilder.GetProjectFileName(options));
-            string projectText = BakedCatalogProjectBuilder.RenderProject(options, generation);
-            File.WriteAllText(projectPath, projectText, Utf8NoBom);
-            filesWritten.Add(projectPath);
-
-            string? patchPlanPath = null;
-            if (generation.PatchPlanJson is not null)
-            {
-                patchPlanPath = Path.Combine(outputDirectory, BakedCatalogFiles.PatchPlanFileName);
-                File.WriteAllText(patchPlanPath, generation.PatchPlanJson + "\n", Utf8NoBom);
-                filesWritten.Add(patchPlanPath);
-            }
-
-            string manifestPath = Path.Combine(outputDirectory, BakedCatalogFiles.ManifestFileName);
-            File.WriteAllText(manifestPath, BakingJson.SerializeManifest(generation.Manifest) + "\n", Utf8NoBom);
-            filesWritten.Add(manifestPath);
+            string? patchPlanPath = generation.PatchPlanJson is not null
+                ? Path.Combine(outputDirectory, BakedCatalogFiles.PatchPlanFileName)
+                : null;
 
             return new BakingResult
             {
@@ -127,9 +178,28 @@ public static class BakedCatalogBuilder
                 BootstrapSourcePath = bootstrapSourcePath,
                 HostSourcePaths = hostSourcePaths,
             };
+
+            void WriteStaged(string fileName, string content)
+            {
+                string path = Path.Combine(stagingDirectory, fileName);
+                string? directory = Path.GetDirectoryName(path);
+                if (!string.IsNullOrEmpty(directory))
+                    Directory.CreateDirectory(directory);
+                File.WriteAllText(path, content, Utf8NoBom);
+            }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException)
         {
+            try
+            {
+                if (Directory.Exists(stagingDirectory))
+                    Directory.Delete(stagingDirectory, recursive: true);
+            }
+            catch (Exception cleanupEx) when (cleanupEx is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException)
+            {
+                // Best-effort staging cleanup.
+            }
+
             var diagnostics = generation.Diagnostics.ToList();
             diagnostics.Add(new BakingDiagnostic
             {

@@ -119,6 +119,10 @@ public static class ModManifestParser
         var (minGameVersion, parsedMinGameVersion) = ParseOptionalVersion(dto.MinimumGameVersion, "MinimumGameVersion", errors, warnings);
 
         var entryDll = string.IsNullOrWhiteSpace(dto.EntryDll) ? null : dto.EntryDll.Trim();
+        if (entryDll is not null && !IsValidEntryDllFileName(entryDll))
+        {
+            errors.Add("The 'EntryDll' field must be a file name inside the mod folder (no directory separators or invalid filename characters).");
+        }
 
         ContentPackFor? contentPackFor = null;
         var hasContentPackFor = dto.ContentPackFor is not null;
@@ -172,6 +176,10 @@ public static class ModManifestParser
                 else if (ContainsWhitespaceOrComma(dependencyId))
                 {
                     errors.Add($"The '{prefix}.UniqueID' field can't contain whitespace or commas.");
+                }
+                else if (!IsValidSlug(dependencyId))
+                {
+                    errors.Add($"The '{prefix}.UniqueID' field is invalid (IDs must only contain letters, numbers, underscores, periods, or hyphens).");
                 }
 
                 var (dependencyMinVersion, parsedDependencyMinVersion) = ParseOptionalVersion(
@@ -272,6 +280,12 @@ public static class ModManifestParser
             warnings.Add($"{fieldName} '{text}': {warning}");
         }
 
+        // SMAPI's ManifestValidator treats a 0.0.0 version (including 0.0 / 0.0.0.0 normalized) as a missing field.
+        if (parsed.ToString() == "0.0.0")
+        {
+            errors.Add($"The '{fieldName}' field is required (version 0.0.0 is treated as missing by SMAPI).");
+        }
+
         return (text, parsed);
     }
 
@@ -319,6 +333,38 @@ public static class ModManifestParser
         {
             errors.Add($"The '{fieldName}' field can't contain whitespace or commas.");
         }
+        else if (!IsValidSlug(value))
+        {
+            errors.Add($"The '{fieldName}' field is invalid (IDs must only contain letters, numbers, underscores, periods, or hyphens).");
+        }
+    }
+
+    /// <summary>Matches SMAPI's <c>PathUtilities.IsSlug</c>: letters, digits, underscore, period, hyphen.</summary>
+    internal static bool IsValidSlug(string? value)
+    {
+        if (string.IsNullOrEmpty(value))
+            return false;
+
+        foreach (char ch in value)
+        {
+            if (!char.IsLetterOrDigit(ch) && ch is not ('_' or '.' or '-'))
+                return false;
+        }
+
+        return true;
+    }
+
+    private static bool IsValidEntryDllFileName(string entryDll)
+    {
+        if (entryDll.Contains('/') || entryDll.Contains('\\') || entryDll is "." or "..")
+            return false;
+        foreach (char ch in entryDll)
+        {
+            if (ch == '\0' || Path.GetInvalidFileNameChars().Contains(ch))
+                return false;
+        }
+
+        return true;
     }
 
     private static bool ContainsWhitespaceOrComma(string value)

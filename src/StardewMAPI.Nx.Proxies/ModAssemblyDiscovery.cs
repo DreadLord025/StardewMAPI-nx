@@ -66,9 +66,10 @@ public static class ModAssemblyDiscovery
                 continue;
             }
 
-            int before = paths.Count;
+            bool foundAnyManifest = false;
             foreach (string manifestPath in EnumerateManifests(fullDirectory, cancellationToken))
             {
+                foundAnyManifest = true;
                 cancellationToken.ThrowIfCancellationRequested();
                 string manifestDirectory = Path.GetDirectoryName(manifestPath)!;
                 string? entryDll;
@@ -90,14 +91,15 @@ public static class ModAssemblyDiscovery
                 if (string.IsNullOrWhiteSpace(entryDll))
                     continue; // content pack or malformed manifest without EntryDll
 
-                string entryPath = Path.GetFullPath(Path.Combine(manifestDirectory, entryDll.Replace('/', Path.DirectorySeparatorChar).Replace('\\', Path.DirectorySeparatorChar)));
-                if (!File.Exists(entryPath))
+                string? entryPath = ResolveEntryDllPath(manifestDirectory, entryDll);
+                if (entryPath is null)
                 {
+                    string requestedPath = Path.GetFullPath(Path.Combine(manifestDirectory, entryDll.Replace('/', Path.DirectorySeparatorChar).Replace('\\', Path.DirectorySeparatorChar)));
                     diagnostics.Add(new ProxyDiagnostic
                     {
                         Severity = ProxySeverity.Warning,
                         Code = "MOD_ENTRY_DLL_NOT_FOUND",
-                        Message = $"The entry DLL '{entryDll}' referenced by '{manifestPath}' was not found at '{entryPath}'.",
+                        Message = $"The entry DLL '{entryDll}' referenced by '{manifestPath}' was not found at '{requestedPath}'.",
                     });
                     continue;
                 }
@@ -106,9 +108,9 @@ public static class ModAssemblyDiscovery
                     paths.Add(entryPath);
             }
 
-            if (paths.Count == before)
+            if (!foundAnyManifest)
             {
-                // No manifests (or none with an entry DLL): fall back to top-level DLLs in the directory.
+                // No manifests at all in this root: fall back to top-level DLLs in the directory.
                 foreach (string dllPath in Directory.EnumerateFiles(fullDirectory, "*.dll", SearchOption.TopDirectoryOnly).OrderBy(path => path, StringComparer.OrdinalIgnoreCase))
                 {
                     string fullPath = Path.GetFullPath(dllPath);
@@ -138,9 +140,13 @@ public static class ModAssemblyDiscovery
             cancellationToken.ThrowIfCancellationRequested();
             string directory = pending.Pop();
 
-            string manifest = Path.Combine(directory, "manifest.json");
-            if (File.Exists(manifest))
+            string? manifest = FindManifest(directory);
+            if (manifest is not null)
+            {
+                // A folder with a manifest is a mod root; its subfolders are mod content, not separate mods.
                 yield return manifest;
+                continue;
+            }
 
             string[] subdirectories;
             try
@@ -155,10 +161,88 @@ public static class ModAssemblyDiscovery
             Array.Sort(subdirectories, StringComparer.OrdinalIgnoreCase);
             for (int i = subdirectories.Length - 1; i >= 0; i--)
             {
-                string name = Path.GetFileName(subdirectories[i]);
-                if (!SkippedDirectoryNames.Contains(name))
-                    pending.Push(subdirectories[i]);
+                string child = subdirectories[i];
+                string name = Path.GetFileName(child);
+                if (SkippedDirectoryNames.Contains(name) || name.StartsWith('.'))
+                    continue;
+                if (IsReparsePoint(child))
+                    continue;
+                pending.Push(child);
             }
+        }
+    }
+
+    private static string? FindManifest(string directory)
+    {
+        try
+        {
+            string exact = Path.Combine(directory, "manifest.json");
+            if (File.Exists(exact))
+                return exact;
+            foreach (string file in Directory.EnumerateFiles(directory))
+            {
+                if (string.Equals(Path.GetFileName(file), "manifest.json", StringComparison.OrdinalIgnoreCase))
+                    return file;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+        }
+
+        return null;
+    }
+
+    private static bool IsReparsePoint(string directory)
+    {
+        try
+        {
+            return (File.GetAttributes(directory) & FileAttributes.ReparsePoint) != 0;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return true;
+        }
+    }
+
+    private static string? ResolveEntryDllPath(string modDirectory, string entryDll)
+    {
+        try
+        {
+            string normalized = entryDll.Trim().Replace('/', Path.DirectorySeparatorChar).Replace('\\', Path.DirectorySeparatorChar);
+            string current = Path.GetFullPath(modDirectory);
+            foreach (string segment in normalized.Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (segment == ".")
+                    continue;
+                if (segment == "..")
+                    return null;
+                string exact = Path.Combine(current, segment);
+                if (File.Exists(exact) || Directory.Exists(exact))
+                {
+                    current = exact;
+                    continue;
+                }
+
+                string? match = null;
+                foreach (string entry in Directory.EnumerateFileSystemEntries(current))
+                {
+                    if (string.Equals(Path.GetFileName(entry), segment, StringComparison.OrdinalIgnoreCase))
+                    {
+                        match = entry;
+                        break;
+                    }
+                }
+
+                if (match is null)
+                    return null;
+                current = match;
+            }
+
+            return File.Exists(current) ? current : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return null;
         }
     }
 

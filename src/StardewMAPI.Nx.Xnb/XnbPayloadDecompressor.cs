@@ -11,6 +11,9 @@ internal static class XnbPayloadDecompressor
 {
     private const int DefaultFrameSize = 0x8000;
 
+    /// <summary>Upper bound for a decompressed payload accepted by the offline XNB tooling (512 MiB).</summary>
+    internal const int MaxDecompressedSize = 512 * 1024 * 1024;
+
     /// <summary>Decompresses an LZX payload slice using the XNB chunk framing.</summary>
     public static Result<byte[]> DecompressLzx(byte[] fileBytes, int payloadOffset, int compressedSize, int decompressedSize)
     {
@@ -19,18 +22,25 @@ internal static class XnbPayloadDecompressor
             return Result<byte[]>.Fail("Declared decompressed size is negative.");
         }
 
+        if (decompressedSize > MaxDecompressedSize)
+        {
+            return Result<byte[]>.Fail($"Declared decompressed size {decompressedSize} exceeds the {MaxDecompressedSize}-byte limit.");
+        }
+
         if (compressedSize < 0 || payloadOffset < 0 || payloadOffset + compressedSize > fileBytes.Length)
         {
             return Result<byte[]>.Fail("Compressed XNB payload extends past the end of the file.");
         }
 
         var decoder = new LzxDecoder(16);
-        using var output = new MemoryStream(decompressedSize);
+        // Do not reserve the declared capacity up front: a tiny corrupt payload can declare hundreds of MiB.
+        using var output = new MemoryStream(Math.Min(decompressedSize, 64 * 1024));
         using var stream = new MemoryStream(fileBytes, payloadOffset, compressedSize, writable: false);
 
         long pos = 0;
         while (pos < compressedSize)
         {
+            long chunkOffset = pos;
             int hi = stream.ReadByte();
             int lo = stream.ReadByte();
             if (hi < 0 || lo < 0)
@@ -70,12 +80,31 @@ internal static class XnbPayloadDecompressor
                 break;
             }
 
-            if (pos + blockSize > compressedSize)
+            if (frameSize > DefaultFrameSize)
             {
-                return Result<byte[]>.Fail($"LZX chunk block size {blockSize} at offset {pos - 2} exceeds the compressed payload.");
+                return Result<byte[]>.Fail($"LZX chunk frame size {frameSize} at offset {chunkOffset} exceeds the {DefaultFrameSize}-byte window.");
             }
 
-            int rc = decoder.Decompress(stream, blockSize, output, frameSize);
+            if ((long)output.Length + frameSize > decompressedSize)
+            {
+                return Result<byte[]>.Fail($"LZX chunk output {output.Length + (long)frameSize} at offset {chunkOffset} exceeds the declared decompressed size {decompressedSize}.");
+            }
+
+            if (pos + blockSize > compressedSize)
+            {
+                return Result<byte[]>.Fail($"LZX chunk block size {blockSize} at offset {chunkOffset} exceeds the compressed payload.");
+            }
+
+            int rc;
+            try
+            {
+                rc = decoder.Decompress(stream, blockSize, output, frameSize);
+            }
+            catch (Exception ex) when (ex is IOException or ArgumentException or OverflowException or IndexOutOfRangeException or InvalidOperationException)
+            {
+                return Result<byte[]>.Fail($"LZX block decompression failed ({ex.GetType().Name}: {ex.Message}) at compressed offset {pos}.");
+            }
+
             if (rc != 0)
             {
                 return Result<byte[]>.Fail($"LZX block decompression failed (rc={rc}) at compressed offset {pos}.");
@@ -101,9 +130,21 @@ internal static class XnbPayloadDecompressor
             return Result<byte[]>.Fail("Declared decompressed size is negative.");
         }
 
+        if (decompressedSize > MaxDecompressedSize)
+        {
+            return Result<byte[]>.Fail($"Declared decompressed size {decompressedSize} exceeds the {MaxDecompressedSize}-byte limit.");
+        }
+
         if (length < 0 || payloadOffset < 0 || payloadOffset + length > fileBytes.Length)
         {
             return Result<byte[]>.Fail("Compressed XNB payload extends past the end of the file.");
+        }
+
+        // LZ4 can emit at most ~255 output bytes per compressed byte (a 0xFF extension byte adds 255 to a
+        // match run); reject declared sizes that the compressed payload can never produce before allocating.
+        if (decompressedSize > ((long)length * 255) + 16)
+        {
+            return Result<byte[]>.Fail($"Declared LZ4 decompressed size {decompressedSize} cannot be produced by the {length}-byte compressed payload.");
         }
 
         byte[] output = new byte[decompressedSize];
@@ -115,7 +156,7 @@ internal static class XnbPayloadDecompressor
         {
             int token = fileBytes[inPos++];
 
-            int literalLength = token >> 4;
+            long literalLength = token >> 4;
             if (literalLength == 15)
             {
                 int b;
@@ -128,6 +169,10 @@ internal static class XnbPayloadDecompressor
 
                     b = fileBytes[inPos++];
                     literalLength += b;
+                    if (literalLength > decompressedSize - (long)outPos)
+                    {
+                        return Result<byte[]>.Fail("LZ4 literal run overflows the declared decompressed size.");
+                    }
                 }
                 while (b == 255);
             }
@@ -137,14 +182,19 @@ internal static class XnbPayloadDecompressor
                 return Result<byte[]>.Fail("LZ4 literal run extends past the compressed payload.");
             }
 
-            if ((long)outPos + literalLength > decompressedSize)
+            if (literalLength > decompressedSize - (long)outPos)
             {
                 return Result<byte[]>.Fail("LZ4 literal run overflows the declared decompressed size.");
             }
 
-            Buffer.BlockCopy(fileBytes, inPos, output, outPos, literalLength);
-            inPos += literalLength;
-            outPos += literalLength;
+            int literalCount = (int)literalLength;
+            if (literalCount > 0)
+            {
+                Buffer.BlockCopy(fileBytes, inPos, output, outPos, literalCount);
+            }
+
+            inPos += literalCount;
+            outPos += literalCount;
 
             if (inPos >= inEnd)
             {
@@ -163,7 +213,7 @@ internal static class XnbPayloadDecompressor
                 return Result<byte[]>.Fail($"Invalid LZ4 match offset {matchOffset} at output position {outPos}.");
             }
 
-            int matchLength = token & 0x0F;
+            long matchLength = token & 0x0F;
             if (matchLength == 15)
             {
                 int b;
@@ -176,18 +226,23 @@ internal static class XnbPayloadDecompressor
 
                     b = fileBytes[inPos++];
                     matchLength += b;
+                    if (matchLength + 4 > decompressedSize - (long)outPos)
+                    {
+                        return Result<byte[]>.Fail("LZ4 match run overflows the declared decompressed size.");
+                    }
                 }
                 while (b == 255);
             }
 
             matchLength += 4;
-            if ((long)outPos + matchLength > decompressedSize)
+            if (matchLength > decompressedSize - (long)outPos)
             {
                 return Result<byte[]>.Fail("LZ4 match run overflows the declared decompressed size.");
             }
 
+            int matchCount = (int)matchLength;
             int srcPos = outPos - matchOffset;
-            for (int k = 0; k < matchLength; k++)
+            for (int k = 0; k < matchCount; k++)
             {
                 output[outPos++] = output[srcPos++];
             }

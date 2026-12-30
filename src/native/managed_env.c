@@ -78,6 +78,41 @@ int managed_env_parse_line(char *line, char **key_out, char **value_out)
     if (!managed_env_valid_key(key))
         return -1;
 
+    /* StardewMAPI-nx: support quoted values and inline '#'/';' comments (a comment
+     * starts only at the beginning of the value or after whitespace, so values such
+     * as "one;two=2" stay intact). "0 # disable" now yields "0" instead of
+     * "0 # disable", keeping kill switches working. */
+    if (*value == '"' || *value == '\'')
+    {
+        char quote = *value;
+        char *close = strchr(value + 1, quote);
+        if (close == NULL)
+            return -1;
+        char *after = close + 1;
+        while (managed_env_is_space(*after))
+            after++;
+        if (*after != '\0' && *after != '#' && *after != ';')
+            return -1;
+        size_t vlen = (size_t)(close - (value + 1));
+        memmove(value, value + 1, vlen);
+        value[vlen] = '\0';
+    }
+    else
+    {
+        for (char *scan = value; *scan != '\0'; scan++)
+        {
+            if ((*scan == '#' || *scan == ';')
+                && (scan == value || managed_env_is_space(scan[-1])))
+            {
+                *scan = '\0';
+                break;
+            }
+        }
+        size_t vlen = strlen(value);
+        while (vlen > 0 && managed_env_is_space(value[vlen - 1]))
+            value[--vlen] = '\0';
+    }
+
     if (key_out != NULL)
         *key_out = key;
     if (value_out != NULL)
@@ -144,26 +179,38 @@ int managed_env_apply_file(const char *path, managed_env_set_fn set_fn, void *ct
     if (f == NULL)
         return -1;
 
-    char line[MANAGED_ENV_LINE_MAX];
+    /* One extra byte over the 1024-byte line limit so a full-length valid line
+       without a trailing newline is still recognized as complete (and only a
+       line that actually has more bytes after 1024 characters is overlong). */
+    char line[MANAGED_ENV_LINE_MAX + 1];
     while (fgets(line, (int)sizeof(line), f) != NULL)
     {
         size_t len = strlen(line);
-        if (len == sizeof(line) - 1 && line[len - 1] != '\n')
+        if (len == MANAGED_ENV_LINE_MAX && line[len - 1] != '\n')
         {
-            /* Overlong line: consume the rest of it and count it invalid. */
-            int c;
-            do
+            int c = fgetc(f);
+            if (c == '\r')
+                c = fgetc(f); /* accept CRLF after a full-length 1024-byte line */
+            if (c != EOF && c != '\n')
             {
-                c = fgetc(f);
-            } while (c != '\n' && c != EOF);
-            if (out != NULL)
-                out->invalid++;
-            continue;
+                /* Overlong line: consume the rest of it and count it invalid. */
+                do
+                {
+                    c = fgetc(f);
+                } while (c != '\n' && c != EOF);
+                if (out != NULL)
+                    out->invalid++;
+                continue;
+            }
+            /* c == '\n' (line was exactly 1024 bytes + newline) or EOF: complete line. */
         }
 
         managed_env_apply_line(line, set_fn, ctx, out);
     }
 
+    int read_error = ferror(f);
     (void)fclose(f);
+    if (read_error)
+        return -1;
     return 0;
 }

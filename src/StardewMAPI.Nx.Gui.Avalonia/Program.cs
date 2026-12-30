@@ -58,16 +58,22 @@ internal static class Program
     private static (string Root, List<string> Log) PrepareGuiRuntime(System.Reflection.Assembly assembly)
     {
         var log = new List<string>();
-        var environmentRoot = Environment.GetEnvironmentVariable(RepoLocator.RootEnvironmentVariable);
-        if (!string.IsNullOrWhiteSpace(environmentRoot))
+        var environmentRoot = (Environment.GetEnvironmentVariable(RepoLocator.RootEnvironmentVariable) ?? string.Empty).Trim();
+        var hasEnvironmentRoot = environmentRoot.Length > 0;
+        if (hasEnvironmentRoot && RuntimeRootValidation.IsUsable(new SystemProbe(), environmentRoot))
         {
             log.Add($"runtime: {RepoLocator.RootEnvironmentVariable} is set in the environment; using '{environmentRoot}' instead of the embedded runtime.");
-            return (environmentRoot.Trim(), log);
+            return (environmentRoot, log);
+        }
+
+        if (hasEnvironmentRoot)
+        {
+            log.Add($"runtime: warning: {RepoLocator.RootEnvironmentVariable}='{environmentRoot}' is not a StardewMAPI-nx checkout or CLI root; ignoring it.");
         }
 
         if (!EmbeddedRuntime.HasPayload(assembly))
         {
-            return (string.Empty, log);
+            return (hasEnvironmentRoot ? environmentRoot : string.Empty, log);
         }
 
         try
@@ -123,6 +129,13 @@ internal static class Program
     private static async Task<int> RunCliAsync(System.Reflection.Assembly assembly, string[] args)
     {
         var root = Environment.GetEnvironmentVariable(RepoLocator.RootEnvironmentVariable);
+        if (!string.IsNullOrWhiteSpace(root) && !RuntimeRootValidation.IsUsable(new SystemProbe(), root))
+        {
+            Console.Error.WriteLine($"runtime: warning: {RepoLocator.RootEnvironmentVariable}='{root.Trim()}' is not a StardewMAPI-nx checkout or CLI root; ignoring it.");
+            root = null;
+            Environment.SetEnvironmentVariable(RepoLocator.RootEnvironmentVariable, null);
+        }
+
         if (string.IsNullOrWhiteSpace(root))
         {
             if (!EmbeddedRuntime.HasPayload(assembly))

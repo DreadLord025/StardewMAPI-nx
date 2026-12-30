@@ -99,8 +99,38 @@ internal static class ProcessRunner
         {
             await process.WaitForExitAsync(timeoutCts.Token).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        catch (OperationCanceledException)
         {
+            if (ct.IsCancellationRequested)
+            {
+                try
+                {
+                    if (!process.HasExited)
+                    {
+                        process.Kill(entireProcessTree: true);
+                        using var killWait = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                        try
+                        {
+                            await process.WaitForExitAsync(killWait.Token).ConfigureAwait(false);
+                        }
+                        catch (OperationCanceledException)
+                        {
+                        }
+                    }
+                }
+                catch (InvalidOperationException)
+                {
+                }
+                catch (Win32Exception)
+                {
+                }
+                catch (NotSupportedException)
+                {
+                }
+
+                ct.ThrowIfCancellationRequested();
+            }
+
             timedOut = true;
             try
             {
@@ -112,11 +142,6 @@ internal static class ProcessRunner
             catch (Win32Exception)
             {
             }
-        }
-
-        if (ct.IsCancellationRequested)
-        {
-            ct.ThrowIfCancellationRequested();
         }
 
         var stdout = await ReadSafelyAsync(stdoutTask).ConfigureAwait(false);

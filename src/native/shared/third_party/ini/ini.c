@@ -160,14 +160,16 @@ int ini_parse_stream(ini_reader reader, void* stream, ini_handler handler,
 
         lineno++;
 
-        /* If line exceeded INI_MAX_LINE bytes, discard till end of line. */
+        /* If line exceeded INI_MAX_LINE bytes, discard till end of line
+           (StardewMAPI-nx: and skip the truncated line instead of parsing it). */
         if (offset == max_line - 1 && line[offset - 1] != '\n') {
+            if (!error)
+                error = lineno;
             while (reader(abyss, sizeof(abyss), stream) != NULL) {
-                if (!error)
-                    error = lineno;
                 if (abyss[strlen(abyss) - 1] == '\n')
                     break;
             }
+            continue;
         }
 
         start = line;

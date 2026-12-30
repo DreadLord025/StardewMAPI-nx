@@ -11,7 +11,6 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
     <IsPackable>false</IsPackable>
-    <Version>0.1.0</Version>
     <Product>StardewMAPI-nx Builder</Product>
     <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
   </PropertyGroup>

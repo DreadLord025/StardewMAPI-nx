@@ -145,7 +145,7 @@ NO_CONTENT=0
 LZ4_XNB=0
 LZ4_XNB_CATEGORIES=""
 XNB_CLI=""
-DOTNET_BIN="${DOTNET:-dotnet}"
+DOTNET_BIN="${STARDEWMAPI_NX_DOTNET:-${DOTNET:-dotnet}}"
 USER_CONTENT_DIRS=()
 SMAPI_INTERNAL_DIR=""
 SMAPI_INTERNAL_SET=0
@@ -396,16 +396,22 @@ copy_mod_data_dir() {
     local src="${1:?copy_mod_data_dir: source required}"
     local dest="${2:?copy_mod_data_dir: destination required}"
     local target="$dest"
-    if [[ -f "$src/manifest.json" ]]; then
+    if [[ -n "$(manifest_file_in "$src")" ]]; then
         target="$dest/$(basename "$src")"
     fi
-    local rel
+    local rel list
     mkdir -p "$target"
+    list="$(mktemp "${TMPDIR:-/tmp}/stardewmapi-modlist.XXXXXX")" || die "copy_mod_data_dir: cannot create temp file list"
+    if ! (cd "$src" && find . -type f ! -iname '*.dll' ! -iname '*.pdb' -print0) > "$list"; then
+        rm -f "$list"
+        die "copy_mod_data_dir: failed to enumerate mod files under $src"
+    fi
     while IFS= read -r -d '' rel; do
         rel="${rel#./}"
         mkdir -p "$target/$(dirname "$rel")"
-        cp -p "$src/$rel" "$target/$rel"
-    done < <(cd "$src" && find . -type f ! -iname '*.dll' ! -iname '*.pdb' -print0)
+        cp -p "$src/$rel" "$target/$rel" || { rm -f "$list"; die "copy_mod_data_dir: failed to copy $src/$rel"; }
+    done < "$list"
+    rm -f "$list"
 }
 
 # ---------------------------------------------------------------------------
@@ -537,10 +543,12 @@ fi
 # Title / author / version defaults (link-manifest if present).
 link_manifest="$LINK_DIR/link-manifest.json"
 link_manifest_version=""
+link_manifest_title=""
 if [[ -f "$link_manifest" ]]; then
     link_manifest_version="$(sed -n 's/^  "version": "\(.*\)",$/\1/p' "$link_manifest" | head -n 1)"
     if [[ -z "$TITLE" ]]; then
         TITLE="$(sed -n 's/^  "title": "\(.*\)",$/\1/p' "$link_manifest" | head -n 1)"
+        link_manifest_title="$TITLE"
     fi
 fi
 [[ -n "$TITLE" ]] || TITLE="StardewMAPI-nx"
@@ -557,7 +565,7 @@ fi
 if [[ -z "$VERSION" ]]; then
     VERSION="1.00"
 fi
-SAFE_VERSION="$(printf '%s' "$VERSION" | sed 's/[^A-Za-z0-9._-]/_/g')"
+SAFE_VERSION="$(safe_version "$VERSION")"
 
 # Content source and overlays.
 if (( NO_CONTENT )); then
@@ -784,7 +792,14 @@ if [[ -n "$NACPTool" ]]; then
     "$NACPTool" --create "$TITLE" "$AUTHOR" "$VERSION" "$NSP_ROOT/control/control.nacp" --titleid="$TITLE_ID" \
         || die "nacptool failed"
 else
-    warn "nacptool not found; copying link NACP $LINK_NACP (title/author/version come from stage_link)"
+    # nacptool absent: the link NACP can only be reused when it matches the requested metadata.
+    if [[ -n "$link_manifest_version" && "$VERSION" != "$link_manifest_version" ]]; then
+        die "nacptool not found, so the link NACP ($LINK_NACP, version $link_manifest_version) would be published as version '$VERSION'; rebuild stage_link.sh with --version '$VERSION' or provide nacptool"
+    fi
+    if [[ -n "$link_manifest_title" && "$TITLE" != "$link_manifest_title" ]]; then
+        die "nacptool not found, so the link NACP (title '$link_manifest_title') cannot be published as title '$TITLE'; rebuild stage_link.sh with --title '$TITLE' or provide nacptool"
+    fi
+    warn "nacptool not found; copying link NACP $LINK_NACP (title/author/version match the requested metadata)"
     cp "$LINK_NACP" "$NSP_ROOT/control/control.nacp"
 fi
 require_file "$NSP_ROOT/control/control.nacp" "control.nacp was not produced"
@@ -829,6 +844,10 @@ if (( ! NO_CONTENT )); then
         if ! DOTNET_NOLOGO=1 DOTNET_CLI_TELEMETRY_OPTOUT=1 "$DOTNET_BIN" "${lz4_xnb_args[@]}"; then
             die "--lz4-xnb: XNB transcode failed"
         fi
+        # Transcoding rewrote XNB bytes in place: resync every manifest entry against the final Content.
+        python3 "$STARDEWMAPI_NX_REPO_ROOT/scripts/refresh_content_hashes.py" \
+            "$NSP_ROOT/romfs/Content" --sync-all \
+            || die "--lz4-xnb: ContentHashes.json resync failed"
     fi
     require_file "$NSP_ROOT/romfs/Content/ContentHashes.json" "Content/ContentHashes.json missing after staging; provide a complete Content directory or pass --no-content"
     content_files="$(dir_file_count "$NSP_ROOT/romfs/Content")"
@@ -861,8 +880,10 @@ romfs_bytes="$(dir_byte_count "$NSP_ROOT/romfs")"
 icu_sha=""
 if [[ -f "$NSP_ROOT/romfs/icudt77l.dat" ]]; then
     icu_sha="$(sha256 "$NSP_ROOT/romfs/icudt77l.dat")"
+elif [[ "${STARDEWMAPI_NX_ALLOW_MISSING_ICU:-0}" == "1" ]]; then
+    warn "romfs/icudt77l.dat is missing from the link RomFS (allowed by STARDEWMAPI_NX_ALLOW_MISSING_ICU=1)"
 else
-    warn "romfs/icudt77l.dat is missing from the link RomFS (the launcher config expects icu = romfs:/icudt77l.dat)"
+    die "romfs/icudt77l.dat is missing from the link RomFS (the launcher config expects icu = romfs:/icudt77l.dat); fix the link stage or set STARDEWMAPI_NX_ALLOW_MISSING_ICU=1 for a structure-only build"
 fi
 aot_config_sha=""
 if [[ -f "$NSP_ROOT/romfs/aot_config.ini" ]]; then
@@ -887,16 +908,14 @@ require_file "$NSP_RAW" "hacbrewpack succeeded but did not produce $NSP_RAW"
 [[ -s "$NSP_RAW" ]] || die "hacbrewpack produced an empty NSP: $NSP_RAW"
 log "hacbrewpack finished in ${HBP_SECONDS}s: $NSP_RAW ($(file_size "$NSP_RAW") bytes)"
 
-# Publish under the dist naming of stage_package.sh (StardewMAPI-nx-<version>.*).
-mv -f "$NSP_RAW" "$NSP_PATH"
-[[ -s "$NSP_PATH" ]] || die "published NSP is missing or empty: $NSP_PATH"
-nsp_bytes="$(file_size "$NSP_PATH")"
-nsp_sha="$(sha256 "$NSP_PATH")"
-log "Published NSP: $NSP_PATH ($nsp_bytes bytes, sha256 $nsp_sha)"
+# Keep the validated NSP under the NSP stage root; publish it to OUT_DIR only after validation.
+nsp_bytes="$(file_size "$NSP_RAW")"
+nsp_sha="$(sha256 "$NSP_RAW")"
+log "Built NSP: $NSP_RAW ($nsp_bytes bytes, sha256 $nsp_sha); validating before publish"
 
 # 6. Validate the PFS0 container structure with python3 and write pfs0.json.
 log "Validating PFS0 structure"
-python3 - "$NSP_PATH" "$NSP_ROOT/validation/pfs0.json" <<'PY' || die "PFS0 validation failed: $NSP_PATH"
+python3 - "$NSP_RAW" "$NSP_ROOT/validation/pfs0.json" <<'PY' || die "PFS0 validation failed: $NSP_RAW"
 import json, os, struct, sys
 
 path, out = sys.argv[1], sys.argv[2]
@@ -952,10 +971,10 @@ if [[ -n "$HACTOOL" ]]; then
     VAL_DIR="$NSP_ROOT/nca-extract"
     rm -rf "$VAL_DIR"
     mkdir -p "$VAL_DIR"
-    if ! "$HACTOOL" --disablekeywarns -k "$KEYS" -t pfs0 -i "$NSP_PATH" > "$NSP_ROOT/validation/pfs0-info.txt" 2>&1; then
+    if ! "$HACTOOL" --disablekeywarns -k "$KEYS" -t pfs0 -i "$NSP_RAW" > "$NSP_ROOT/validation/pfs0-info.txt" 2>&1; then
         die "hactool PFS0 info failed (see $NSP_ROOT/validation/pfs0-info.txt)"
     fi
-    if ! "$HACTOOL" --disablekeywarns -k "$KEYS" -t pfs0 -x --outdir="$VAL_DIR" "$NSP_PATH" > "$NSP_ROOT/validation/pfs0-extract.txt" 2>&1; then
+    if ! "$HACTOOL" --disablekeywarns -k "$KEYS" -t pfs0 -x --outdir="$VAL_DIR" "$NSP_RAW" > "$NSP_ROOT/validation/pfs0-extract.txt" 2>&1; then
         die "hactool PFS0 extraction failed (see $NSP_ROOT/validation/pfs0-extract.txt)"
     fi
     python3 - "$NSP_ROOT/validation/pfs0-info.txt" "$NSP_ROOT/validation/pfs0.json" <<'PY' || die "hactool PFS0 info does not match the python3 PFS0 parse"
@@ -1034,6 +1053,23 @@ if [[ -f "$BAKE_DIR/bake.json" ]]; then bake_manifest_sha="$(sha256 "$BAKE_DIR/b
 # Record the content-root mode from the patch stage manifest (optional: older patch
 # stages have no contentRoot block). An NSP with embedded Content needs the linked
 # ELF to carry the GamePatcher nsp-content-root pass (stage_patch.sh --content-root).
+# Refuse to package an NSP when the link stage reported a CALL26 layout the Mono runtime
+# cannot execute (over/veneered), unless explicitly allowed for diagnostics.
+if [[ -f "$link_manifest" ]] && command -v python3 >/dev/null 2>&1; then
+    _link_c26="$(python3 - "$link_manifest" <<'PY' 2>/dev/null || true
+import json, sys
+try:
+    data = json.load(open(sys.argv[1], encoding="utf-8"))
+    print((data.get("call26") or {}).get("status") or "")
+except Exception:
+    pass
+PY
+)"
+    if [[ "$_link_c26" == "over" || "$_link_c26" == "veneered" ]] && [[ "${CALL26_ALLOW_OVER:-0}" != "1" ]]; then
+        die "link-manifest call26.status is '${_link_c26}': refusing to package an ELF whose method tables exceed the CALL26 window or use linker veneers (set CALL26_ALLOW_OVER=1 only for diagnostics; see docs/research/call26-mitigation.md)"
+    fi
+fi
+
 patch_content_root_mode=""
 patch_content_root_root=""
 if [[ -f "$PATCH_DIR/patch.json" ]]; then
@@ -1051,8 +1087,8 @@ PY
         IFS=$'\t' read -r patch_content_root_mode patch_content_root_root <<< "$patch_content_root_info" || true
     fi
 fi
-if (( ! NO_CONTENT )) && [[ "$patch_content_root_mode" != "romfs" ]]; then
-    warn "patch manifest contentRoot.mode is '${patch_content_root_mode:-not-recorded}' (expected 'romfs'): the linked ELF was probably built without 'stage_patch.sh --content-root romfs:/Content'; the NSP embeds Content at romfs:/Content but the game will still look for Content on SD (/switch/StardewMAPI-nx/Content)."
+if (( ! NO_CONTENT )) && [[ "$patch_content_root_mode" != "romfs" ]] && [[ "${STARDEWMAPI_NX_ALLOW_CONTENT_ROOT_MISMATCH:-0}" != "1" ]]; then
+    die "patch manifest contentRoot.mode is '${patch_content_root_mode:-not-recorded}' (expected 'romfs'): the linked ELF was built without 'stage_patch.sh --content-root romfs:/Content' and would ignore the embedded Content (set STARDEWMAPI_NX_ALLOW_CONTENT_ROOT_MISMATCH=1 only for structure/debug builds)"
 fi
 build_seconds=$(( $(date +%s) - T0 ))
 install_hint="Install with DBI MTP: paste $NSP_NAME into the MTP storage '5: SD Card install' or '6: NAND install' (Explorer). Fallback: copy to the SD card and use DBI > Browse SD Card > Install. The NSP is unsigned and ticket-less; ES/FS/loader signature patches (UltraNX sys-patch) are required. Saves/logs stay on the SD card under /switch/StardewMAPI-nx."
@@ -1224,9 +1260,22 @@ with open(manifest_path + ".tmp", encoding="utf-8") as f:
     json.load(f)
 os.replace(manifest_path + ".tmp", manifest_path)
 PY
-cp "$MANIFEST_NSP" "$OUT_DIR/nsp-manifest.json"
-python3 -c 'import json,sys; json.load(open(sys.argv[1], encoding="utf-8"))' "$OUT_DIR/nsp-manifest.json" \
-    || die "manifest JSON validation failed: $OUT_DIR/nsp-manifest.json"
+PUBLISH_NSP_TMP="$OUT_DIR/.$NSP_NAME.tmp-$$"
+PUBLISH_MANIFEST_TMP="$OUT_DIR/nsp-manifest.json.tmp-$$"
+cleanup_publish_tmp() {
+    rm -f "$PUBLISH_NSP_TMP" "$PUBLISH_MANIFEST_TMP" "$MANIFEST_NSP.tmp"
+}
+trap cleanup_publish_tmp EXIT
+cp -f "$MANIFEST_NSP" "$PUBLISH_MANIFEST_TMP"
+python3 -c 'import json,sys; json.load(open(sys.argv[1], encoding="utf-8"))' "$PUBLISH_MANIFEST_TMP" \
+    || die "manifest JSON validation failed: $PUBLISH_MANIFEST_TMP"
+python3 -c 'import json,sys; json.load(open(sys.argv[1], encoding="utf-8"))' "$MANIFEST_NSP" \
+    || die "manifest JSON validation failed: $MANIFEST_NSP"
+cp -f "$NSP_RAW" "$PUBLISH_NSP_TMP"
+mv -f "$PUBLISH_NSP_TMP" "$NSP_PATH"
+[[ -s "$NSP_PATH" ]] || die "published NSP is missing or empty: $NSP_PATH"
+log "Published NSP: $NSP_PATH ($nsp_bytes bytes, sha256 $nsp_sha)"
+mv -f "$PUBLISH_MANIFEST_TMP" "$OUT_DIR/nsp-manifest.json"
 
 # 9. Cleanup intermediates unless --keep-work.
 if (( ! KEEP_WORK )); then

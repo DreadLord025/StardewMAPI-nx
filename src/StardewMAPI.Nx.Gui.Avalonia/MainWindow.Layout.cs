@@ -13,6 +13,8 @@ namespace StardewMAPI.Nx.Gui.Avalonia;
 public sealed partial class MainWindow
 {
     private readonly List<ThemedBinding> _themed = [];
+    private readonly List<ThemedBinding> _preflightRowBindings = [];
+    private List<ThemedBinding>? _themedSink;
 
     private ComboBox _themeBox = null!;
     private TextBox _gameDirBox = null!;
@@ -56,6 +58,8 @@ public sealed partial class MainWindow
 
     private Border _capabilityNoticeBorder = null!;
     private TextBlock _capabilityNoticeText = null!;
+    private Border _buildErrorBorder = null!;
+    private TextBlock _buildErrorText = null!;
     private TextBlock _preflightSummaryText = null!;
     private StackPanel _preflightStack = null!;
     private WrapPanel _stagePanel = null!;
@@ -77,7 +81,9 @@ public sealed partial class MainWindow
     private T Themed<T>(T control, AvaloniaProperty property, Func<Palette, IBrush> brush)
         where T : AvaloniaObject
     {
-        _themed.Add(new ThemedBinding(control, property, brush));
+        var binding = new ThemedBinding(control, property, brush);
+        _themed.Add(binding);
+        _themedSink?.Add(binding);
         control.SetValue(property, brush(_palette));
         return control;
     }
@@ -557,7 +563,21 @@ public sealed partial class MainWindow
             RowDefinitions = new RowDefinitions("Auto,Auto,1.25*,Auto,Auto,1.8*"),
         };
 
-        // Capability notices
+        // Inline error banner (rejected builds/validation) + capability notices
+        var noticeStack = new StackPanel();
+        _buildErrorText = ThemedText(string.Empty, p => p.Text, 12);
+        _buildErrorBorder = new Border
+        {
+            Child = _buildErrorText,
+            CornerRadius = new CornerRadius(8),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(12, 8),
+            Margin = new Thickness(0, 0, 0, 10),
+            IsVisible = false,
+        };
+        Themed(_buildErrorBorder, Border.BackgroundProperty, p => p.FailTint);
+        Themed(_buildErrorBorder, Border.BorderBrushProperty, p => p.FailBadgeBg);
+        noticeStack.Children.Add(_buildErrorBorder);
         _capabilityNoticeText = ThemedText(string.Empty, p => p.NoticeText, 12);
         _capabilityNoticeBorder = new Border
         {
@@ -570,8 +590,9 @@ public sealed partial class MainWindow
         };
         Themed(_capabilityNoticeBorder, Border.BackgroundProperty, p => p.NoticeBg);
         Themed(_capabilityNoticeBorder, Border.BorderBrushProperty, p => p.NoticeBorder);
-        Grid.SetRow(_capabilityNoticeBorder, 0);
-        grid.Children.Add(_capabilityNoticeBorder);
+        noticeStack.Children.Add(_capabilityNoticeBorder);
+        Grid.SetRow(noticeStack, 0);
+        grid.Children.Add(noticeStack);
 
         // Preflight header
         var preflightHeader = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), Margin = new Thickness(2, 0, 2, 6) };

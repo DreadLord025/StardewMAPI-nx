@@ -691,6 +691,8 @@ public sealed class HarmonyScanner
             SourceType = type.FullName,
             SourceMethod = method.Name,
             PatchMethodIsStatic = method.IsStatic,
+            PatchMethodIsGeneric = method.HasGenericParameters,
+            SourceTypeIsGeneric = IsInGenericType(type),
             PatchKind = kind,
             Priority = priority,
             Category = category,
@@ -900,6 +902,22 @@ public sealed class HarmonyScanner
         }
 
         return result;
+    }
+
+    private static bool IsInGenericType(TypeDefinition type)
+    {
+        TypeDefinition? current = type;
+        while (current is not null)
+        {
+            if (current.HasGenericParameters)
+            {
+                return true;
+            }
+
+            current = current.DeclaringType;
+        }
+
+        return false;
     }
 
     private static bool TryGetInt(object? value, out int result)

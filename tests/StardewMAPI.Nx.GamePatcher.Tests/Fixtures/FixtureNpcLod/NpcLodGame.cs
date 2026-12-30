@@ -148,6 +148,7 @@ namespace StardewValley
         public bool LastSlowly;
         public int LastSpeedDuringUpdate;
         public int SpeedSetCalls;
+        public bool ThrowOnUpdate;
 
         private int _speed = 2;
 
@@ -165,6 +166,10 @@ namespace StardewValley
         {
             UpdateCalls++;
             LastTime = time;
+            if (ThrowOnUpdate)
+            {
+                throw new InvalidOperationException("npc-update-boom");
+            }
             LastElapsedTicks = time.ElapsedGameTime.Ticks;
             LastTotalTicks = time.TotalGameTime.Ticks;
             LastSlowly = time.IsRunningSlowly;

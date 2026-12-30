@@ -360,6 +360,44 @@ public class ModManifestParserTests
         Assert.Contains(result.Errors, error => error.Contains("whitespace or commas"));
     }
 
+    [Theory]
+    [InlineData("Bad:Id")]
+    [InlineData("Bad/Id")]
+    [InlineData("Bad!Id")]
+    public void Parse_NonSlugUniqueId_ReturnsError(string uniqueId)
+    {
+        var json = TestData.SourceManifest(uniqueId);
+
+        var result = ModManifestParser.Parse(json);
+
+        Assert.False(result.Success);
+        Assert.Contains(result.Errors, error => error.Contains("IDs must only contain letters"));
+    }
+
+    [Theory]
+    [InlineData("0.0.0")]
+    [InlineData("0.0")]
+    public void Parse_ZeroVersion_ReturnsErrorLikeSmapiValidator(string version)
+    {
+        var json = TestData.SourceManifest("Tests.ZeroVersion", version: version);
+
+        var result = ModManifestParser.Parse(json);
+
+        Assert.False(result.Success);
+        Assert.Contains(result.Errors, error => error.Contains("'Version'") && error.Contains("0.0.0"));
+    }
+
+    [Fact]
+    public void Parse_EntryDllWithDirectorySeparator_ReturnsErrorLikeSmapiValidator()
+    {
+        var json = TestData.SourceManifest("Tests.NestedDll", entryDll: "bin/Mod.dll");
+
+        var result = ModManifestParser.Parse(json);
+
+        Assert.False(result.Success);
+        Assert.Contains(result.Errors, error => error.Contains("'EntryDll'") && error.Contains("file name"));
+    }
+
     [Fact]
     public void Parse_DuplicateDependency_Warns()
     {

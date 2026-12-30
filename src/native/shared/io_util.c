@@ -20,14 +20,31 @@
 
 bool io_load_file(const char *path, uint8_t **out_data, size_t *out_size)
 {
+    if (path == NULL || out_data == NULL || out_size == NULL)
+        return false;
+
     FILE *file = fopen(path, "rb");
     if (!file)
         return false;
 
-    fseek(file, 0, SEEK_END);
-    size_t size = ftell(file);
-    fseek(file, 0, SEEK_SET);
+    if (fseek(file, 0, SEEK_END) != 0)
+    {
+        fclose(file);
+        return false;
+    }
+    long pos = ftell(file);
+    if (pos <= 0)
+    {
+        fclose(file);
+        return false;
+    }
+    if (fseek(file, 0, SEEK_SET) != 0)
+    {
+        fclose(file);
+        return false;
+    }
 
+    size_t size = (size_t)pos;
     uint8_t *data = malloc(size);
     if (!data)
     {
@@ -35,8 +52,15 @@ bool io_load_file(const char *path, uint8_t **out_data, size_t *out_size)
         return false;
     }
 
-    fread(data, 1, size, file);
-    fclose(file);
+    size_t got = fread(data, 1, size, file);
+    bool ok = got == size && !ferror(file);
+    if (fclose(file) != 0)
+        ok = false;
+    if (!ok)
+    {
+        free(data);
+        return false;
+    }
 
     *out_data = data;
     *out_size = size;
@@ -180,6 +204,27 @@ static bool file_log_sink_write(void *ctx, const char *data, size_t len)
     return fwrite(data, 1, len, file_log_handle) == len;
 }
 
+/* Called with log_buf_mutex and log_io_mutex held: report lost log bytes once on the debug
+ * channel (svc) instead of silently truncating the SD log. */
+static void log_report_dropped_locked(void)
+{
+    static unsigned long reported = 0;
+    unsigned long dropped = log_active.dropped + log_spare.dropped;
+    if (dropped == reported)
+        return;
+    reported = dropped;
+    char msg[128];
+    int n = snprintf(msg, sizeof(msg),
+        "stardewmapi-nx: WARNING: %lu bytes of launcher log could not be written to the SD card\n", dropped);
+    if (n > 0)
+        svcOutputDebugString(msg, (size_t)n < sizeof(msg) ? (size_t)n : sizeof(msg) - 1);
+}
+
+unsigned long io_log_dropped_bytes(void)
+{
+    return log_active.dropped + log_spare.dropped;
+}
+
 static void log_swap_buffers(void)
 {
     log_sink tmp = log_active;
@@ -211,6 +256,7 @@ static void log_writer_main(void *arg)
         {
             mutexLock(&log_io_mutex);
             (void)log_sink_flush(&log_spare);
+            log_report_dropped_locked();
             mutexUnlock(&log_io_mutex);
 
             mutexLock(&log_buf_mutex);
@@ -235,9 +281,15 @@ static void log_flush_all(void)
     mutexLock(&log_io_mutex);
     if (file_log_handle)
     {
-        (void)log_sink_flush(&log_active);
-        if (!log_spare_busy)
+        // Older data (log_spare, detached by the writer) must always be written before the
+        // newer log_active bytes, even if the writer has not taken the I/O lock yet.
+        if (log_spare_busy)
+        {
             (void)log_sink_flush(&log_spare);
+            log_spare_busy = false;
+        }
+        (void)log_sink_flush(&log_active);
+        log_report_dropped_locked();
     }
     mutexUnlock(&log_io_mutex);
     mutexUnlock(&log_buf_mutex);
@@ -273,22 +325,24 @@ static ssize_t file_log_write(struct _reent *r, void *fd, const char *ptr, size_
 
     // Buffer overflow (producer outpaced the 100 ms writer): flush synchronously for
     // backpressure and to keep line order, then append. Rare: requires > 32 KiB per tick.
+    // If the writer detached log_spare but has not flushed it yet, flush that older buffer
+    // here first (under log_io_mutex) so old lines can never appear after newer ones.
     mutexLock(&log_io_mutex);
-    bool ok;
-    if (!log_spare_busy)
+    bool ok = true;
+    if (log_spare_busy)
     {
-        log_swap_buffers();
-        log_spare_busy = true;
-        ok = log_sink_flush(&log_spare);
+        if (!log_sink_flush(&log_spare))
+            ok = false;
         log_spare_busy = false;
     }
-    else
-    {
-        // The writer owns log_spare; flush log_active in place.
-        ok = log_sink_flush(&log_active);
-    }
+    log_swap_buffers();
+    log_spare_busy = true;
+    if (!log_sink_flush(&log_spare))
+        ok = false;
+    log_spare_busy = false;
     if (!log_sink_put(&log_active, ptr, len))
         ok = false;
+    log_report_dropped_locked();
     mutexUnlock(&log_io_mutex);
     mutexUnlock(&log_buf_mutex);
     return ok ? (ssize_t)len : -1;
@@ -356,9 +410,13 @@ void io_stdio_finish()
         mutexLock(&log_io_mutex);
         if (file_log_handle)
         {
-            (void)log_sink_flush(&log_active);
-            if (!log_spare_busy)
+            if (log_spare_busy)
+            {
                 (void)log_sink_flush(&log_spare);
+                log_spare_busy = false;
+            }
+            (void)log_sink_flush(&log_active);
+            log_report_dropped_locked();
             fflush(file_log_handle);
             fclose(file_log_handle);
             file_log_handle = NULL;

@@ -12,23 +12,23 @@ namespace StardewMAPI.Nx.Patcher;
 /// while the patched target assembly calls the public forwarder in the mod assembly. This is the
 /// AOT-safe equivalent of Harmony's skipVisibility dynamic wrappers.
 /// </summary>
-internal static class PatchForwarders
+internal sealed class PatchForwarders
 {
     public const string ForwarderNamespace = "StardewMAPI.Nx";
     public const string ForwarderTypeName = "PatchForwarders";
 
-    private static readonly List<AssemblyDefinition> _modifiedAssemblies = [];
+    private readonly List<AssemblyDefinition> _modifiedAssemblies = [];
 
-    public static IReadOnlyList<AssemblyDefinition> ModifiedAssemblies => _modifiedAssemblies;
+    public IReadOnlyList<AssemblyDefinition> ModifiedAssemblies => _modifiedAssemblies;
 
-    public static void Reset()
+    public void Reset()
     {
         _modifiedAssemblies.Clear();
     }
 
     /// <summary>Return the method to call from the patched target module: the patch method itself when
     /// it is already publicly accessible, otherwise a public forwarder in the same mod assembly.</summary>
-    public static MethodReference GetCallTarget(ModuleDefinition targetModule, ScannedPatch patch)
+    public MethodReference GetCallTarget(ModuleDefinition targetModule, ScannedPatch patch)
     {
         MethodDefinition patchMethod = patch.Method;
         if (patchMethod.IsPublic && IsEffectivelyPublic(patchMethod.DeclaringType))
@@ -46,7 +46,7 @@ internal static class PatchForwarders
     /// <c>this</c> parameter, or a forwarder whose token no longer names the same method). Returns
     /// true when the assembly was modified.
     /// </summary>
-    public static bool SanitizeForwarders(AssemblyDefinition assembly)
+    public bool SanitizeForwarders(AssemblyDefinition assembly)
     {
         ModuleDefinition module = assembly.MainModule;
         TypeDefinition? forwarderType = module.Types.FirstOrDefault(t => t.Namespace == ForwarderNamespace && t.Name == ForwarderTypeName);
@@ -95,7 +95,7 @@ internal static class PatchForwarders
     /// <summary>Create (or return an existing) public static forwarder for <paramref name="patchMethod"/>
     /// in its own module. The forwarder name is derived from the patch method's metadata token, which is
     /// stable while the method exists, so repeated apply runs reuse the same forwarder.</summary>
-    public static MethodDefinition EnsureForwarder(MethodDefinition patchMethod)
+    public MethodDefinition EnsureForwarder(MethodDefinition patchMethod)
     {
         if (patchMethod.IsGenericInstance || patchMethod.HasGenericParameters)
             throw new InvalidOperationException($"Generic patch method '{patchMethod.FullName}' cannot be forwarded.");
@@ -186,6 +186,14 @@ internal static class PatchForwarders
         il.Append(Instruction.Create(hasThis && patchMethod.IsVirtual && !patchMethod.IsFinal ? OpCodes.Callvirt : OpCodes.Call, patchMethod));
         il.Append(Instruction.Create(OpCodes.Ret));
         forwarder.Body.MaxStackSize = (short)Math.Max(1, forwarder.Parameters.Count);
+        IReadOnlyList<string> verificationErrors = StardewMAPI.Nx.CecilIl.IlVerifier.Verify(forwarder);
+        IReadOnlyList<StardewMAPI.Nx.CecilIl.IlTypeIssue> typeIssues = StardewMAPI.Nx.CecilIl.IlTypeVerifier.Verify(forwarder);
+        if (verificationErrors.Count > 0 || typeIssues.Count > 0)
+        {
+            throw new InvalidOperationException(
+                $"Generated forwarder '{forwarder.FullName}' failed IL verification: {string.Join("; ", verificationErrors.Concat(typeIssues.Select(issue => issue.Message)))}");
+        }
+
         if (!_modifiedAssemblies.Contains(assembly))
             _modifiedAssemblies.Add(assembly);
         return forwarder;
@@ -210,7 +218,7 @@ internal static class PatchForwarders
     /// <see cref="GetCallTarget"/>; this also covers calls emitted by previous transpilers (which may
     /// reference private/internal helper methods of the mod assembly) and any other cross-assembly
     /// references introduced by injection.</summary>
-    public static void RedirectNonPublicModCalls(ModuleDefinition targetModule, IReadOnlyList<AssemblyDefinition> modAssemblies)
+    public void RedirectNonPublicModCalls(ModuleDefinition targetModule, IReadOnlyList<AssemblyDefinition> modAssemblies)
     {
         if (modAssemblies.Count == 0)
             return;

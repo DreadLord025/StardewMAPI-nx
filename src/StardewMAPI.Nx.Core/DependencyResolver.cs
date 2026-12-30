@@ -48,7 +48,7 @@ public static class DependencyResolver
         return result != 0 ? result : string.CompareOrdinal(left, right);
     });
 
-    public static DependencyResolutionResult Resolve(IEnumerable<ModCandidate> candidates)
+    public static DependencyResolutionResult Resolve(IEnumerable<ModCandidate> candidates, bool failOnUnsatisfiedOptionalVersion = false)
     {
         ArgumentNullException.ThrowIfNull(candidates);
 
@@ -145,7 +145,7 @@ public static class DependencyResolver
                     if (dependency.ParsedMinimumVersion is { } minimum &&
                         targetVersion.CompareTo(minimum) < 0)
                     {
-                        if (dependency.IsRequired)
+                        if (dependency.IsRequired || failOnUnsatisfiedOptionalVersion)
                         {
                             node.AddFailure(
                                 $"Requires dependency '{targetId}' >= {minimum}, but version {targetVersion} is installed.");
@@ -167,6 +167,8 @@ public static class DependencyResolver
                     {
                         node.OptionalDependencies.Add(targetId);
                     }
+
+                    node.Dependencies.Add(new DependencyEdge(targetId, dependency.IsRequired));
                 }
                 else if (invalidIds.Contains(declaredId))
                 {
@@ -196,77 +198,137 @@ public static class DependencyResolver
 
         PropagateFailures();
 
-        // Phase 3: find strongly connected components (dependency cycles) among loadable mods.
-        var cycleComponents = FindCycleComponents();
-        foreach (var component in cycleComponents)
+        // Phase 3: dependency-first ordering with SMAPI ModResolver cycle semantics.
+        // Every declared edge (required or optional) is walked in deterministic candidate order; a back-edge to a
+        // mod already being visited closes a cycle and fails only the mod that closes it. A failed optional
+        // dependency is ignored with a warning (SMAPI's ProcessDependencies behavior), while a failed required
+        // dependency fails its dependent transitively.
+        var visitState = new Dictionary<string, DfsState>(StringComparer.OrdinalIgnoreCase);
+        foreach (var uniqueId in validOrder)
         {
-            var members = component.Where(id => !states[id].IsFailed).ToList();
-            if (members.Count < 2)
-            {
-                continue;
-            }
-
-            var cyclePath = FindCyclePath(members);
-            var cycleMessage = cyclePath.Count > 0
-                ? $"Dependency cycle detected: {string.Join(" -> ", cyclePath)}."
-                : $"Dependency cycle detected among mods: {string.Join(", ", members.OrderBy(id => id, IdComparer))}.";
-
-            foreach (var member in members)
-            {
-                states[member].AddFailure(cycleMessage);
-            }
-        }
-
-        PropagateFailures();
-
-        // Phase 4: deterministic topological sort (Kahn's algorithm with alphabetical ready set).
-        List<ModCandidate> loadOrder;
-        while (true)
-        {
-            loadOrder = TopologicalSort(out var remainingIds);
-            if (loadOrder.Count == remainingIds.Count)
-            {
-                break;
-            }
-
-            var orderedIds = new HashSet<string>(
-                loadOrder.Select(candidate => candidate.Manifest!.UniqueID),
-                StringComparer.OrdinalIgnoreCase);
-            var leftovers = remainingIds
-                .Where(id => !orderedIds.Contains(id))
-                .OrderBy(id => id, IdComparer)
-                .ToList();
-
-            if (leftovers.Count == 0)
-            {
-                throw new InvalidOperationException("Dependency resolution failed to order the remaining mods.");
-            }
-
-            var message = $"Dependency cycle detected among mods: {string.Join(", ", leftovers)}.";
-            foreach (var id in leftovers)
-            {
-                states[id].AddFailure(message);
-            }
-
-            PropagateFailures();
+            visitState[uniqueId] = states[uniqueId].IsFailed ? DfsState.Failed : DfsState.Unvisited;
         }
 
         foreach (var uniqueId in validOrder)
         {
-            var node = states[uniqueId];
-            if (node.IsFailed)
+            if (visitState[uniqueId] == DfsState.Unvisited)
             {
-                continue;
+                Visit(uniqueId, new List<string>());
+            }
+        }
+
+        // Phase 4: deterministic topological sort (Kahn's algorithm with alphabetical ready set) over the
+        // remaining loadable mods; edges to failed mods are dropped (optional edges already warned above).
+        List<ModCandidate> loadOrder = TopologicalSort();
+
+        DfsState Visit(string uniqueId, List<string> chain)
+        {
+            NodeState node = states[uniqueId];
+            visitState[uniqueId] = DfsState.Checking;
+            chain.Add(uniqueId);
+            try
+            {
+                foreach (DependencyEdge edge in node.Dependencies)
+                {
+                    if (!states.TryGetValue(edge.Id, out NodeState? target))
+                    {
+                        continue;
+                    }
+
+                    if (visitState[edge.Id] == DfsState.Checking)
+                    {
+                        int start = chain.FindIndex(item => string.Equals(item, edge.Id, StringComparison.OrdinalIgnoreCase));
+                        var cyclePath = new List<string>();
+                        for (int i = start < 0 ? 0 : start; i < chain.Count; i++)
+                        {
+                            cyclePath.Add(chain[i]);
+                        }
+
+                        cyclePath.Add(edge.Id);
+                        node.AddFailure($"Dependency cycle detected: {string.Join(" -> ", cyclePath)}.");
+                        visitState[uniqueId] = DfsState.Failed;
+                        return DfsState.Failed;
+                    }
+
+                    DfsState targetState = visitState[edge.Id] == DfsState.Unvisited
+                        ? Visit(edge.Id, chain)
+                        : visitState[edge.Id];
+                    if (targetState == DfsState.Failed)
+                    {
+                        if (edge.Required)
+                        {
+                            node.AddFailure(
+                                $"Required dependency '{edge.Id}' was skipped: {target.FailureReasons[0]}");
+                            visitState[uniqueId] = DfsState.Failed;
+                            return DfsState.Failed;
+                        }
+
+                        warnings.Add(
+                            $"Mod '{uniqueId}' has optional dependency '{edge.Id}' which was skipped; continuing without it.");
+                    }
+                }
+
+                visitState[uniqueId] = DfsState.Sorted;
+                return DfsState.Sorted;
+            }
+            finally
+            {
+                chain.RemoveAt(chain.Count - 1);
+            }
+        }
+
+        List<ModCandidate> TopologicalSort()
+        {
+            var remainingIds = validOrder.Where(id => !states[id].IsFailed).ToList();
+            var remainingSet = new HashSet<string>(remainingIds, StringComparer.OrdinalIgnoreCase);
+            var indegree = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            var dependents = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+            foreach (var id in remainingIds)
+            {
+                indegree[id] = 0;
+                dependents[id] = [];
             }
 
-            foreach (var optionalId in node.OptionalDependencies.OrderBy(id => id, IdComparer))
+            foreach (var id in remainingIds)
             {
-                if (states.TryGetValue(optionalId, out var optionalTarget) && optionalTarget.IsFailed)
+                foreach (DependencyEdge edge in states[id].Dependencies)
                 {
-                    warnings.Add(
-                        $"Mod '{uniqueId}' has optional dependency '{optionalId}' which was skipped; continuing without it.");
+                    if (!remainingSet.Contains(edge.Id) || string.Equals(edge.Id, id, StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    dependents[edge.Id].Add(id);
+                    indegree[id]++;
                 }
             }
+
+            var ready = new SortedSet<string>(IdComparer);
+            foreach (var id in remainingIds)
+            {
+                if (indegree[id] == 0)
+                {
+                    ready.Add(id);
+                }
+            }
+
+            var order = new List<ModCandidate>(remainingIds.Count);
+            while (ready.Count > 0)
+            {
+                var id = ready.Min!;
+                ready.Remove(id);
+                order.Add(states[id].Candidate);
+                foreach (var dependent in dependents[id].OrderBy(dependentId => dependentId, IdComparer))
+                {
+                    indegree[dependent]--;
+                    if (indegree[dependent] == 0)
+                    {
+                        ready.Add(dependent);
+                    }
+                }
+            }
+
+            return order;
         }
 
         // Phase 5: report skipped dependency failures in deterministic UniqueID order.
@@ -321,172 +383,6 @@ public static class DependencyResolver
             }
         }
 
-        List<List<string>> FindCycleComponents()
-        {
-            var indexCounter = 0;
-            var indices = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-            var lowLinks = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-            var onStack = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var stack = new Stack<string>();
-            var components = new List<List<string>>();
-
-            void StrongConnect(string uniqueId)
-            {
-                indices[uniqueId] = indexCounter;
-                lowLinks[uniqueId] = indexCounter;
-                indexCounter++;
-                stack.Push(uniqueId);
-                onStack.Add(uniqueId);
-
-                foreach (var dependencyId in GetSortedDependencyIds(states[uniqueId]))
-                {
-                    if (!states.TryGetValue(dependencyId, out var dependency) || dependency.IsFailed)
-                    {
-                        continue;
-                    }
-
-                    if (!indices.ContainsKey(dependencyId))
-                    {
-                        StrongConnect(dependencyId);
-                        lowLinks[uniqueId] = Math.Min(lowLinks[uniqueId], lowLinks[dependencyId]);
-                    }
-                    else if (onStack.Contains(dependencyId))
-                    {
-                        lowLinks[uniqueId] = Math.Min(lowLinks[uniqueId], indices[dependencyId]);
-                    }
-                }
-
-                if (lowLinks[uniqueId] != indices[uniqueId])
-                {
-                    return;
-                }
-
-                var component = new List<string>();
-                while (true)
-                {
-                    var member = stack.Pop();
-                    onStack.Remove(member);
-                    component.Add(member);
-                    if (string.Equals(member, uniqueId, StringComparison.OrdinalIgnoreCase))
-                    {
-                        break;
-                    }
-                }
-
-                if (component.Count > 1)
-                {
-                    components.Add(component);
-                }
-            }
-
-            foreach (var uniqueId in validOrder)
-            {
-                if (!states[uniqueId].IsFailed && !indices.ContainsKey(uniqueId))
-                {
-                    StrongConnect(uniqueId);
-                }
-            }
-
-            return components
-                .OrderBy(component => component.OrderBy(id => id, IdComparer).First(), IdComparer)
-                .ToList();
-        }
-
-        List<string> FindCyclePath(List<string> members)
-        {
-            var memberSet = new HashSet<string>(members, StringComparer.OrdinalIgnoreCase);
-            var start = members.OrderBy(id => id, IdComparer).First();
-            var path = new List<string> { start };
-            var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { start };
-
-            bool Visit(string current)
-            {
-                foreach (var dependencyId in GetSortedDependencyIds(states[current]))
-                {
-                    if (!memberSet.Contains(dependencyId))
-                    {
-                        continue;
-                    }
-
-                    if (string.Equals(dependencyId, start, StringComparison.OrdinalIgnoreCase))
-                    {
-                        path.Add(start);
-                        return true;
-                    }
-
-                    if (visited.Add(dependencyId))
-                    {
-                        path.Add(dependencyId);
-                        if (Visit(dependencyId))
-                        {
-                            return true;
-                        }
-
-                        path.RemoveAt(path.Count - 1);
-                    }
-                }
-
-                return false;
-            }
-
-            return Visit(start) ? path : [];
-        }
-
-        List<ModCandidate> TopologicalSort(out List<string> remainingIds)
-        {
-            remainingIds = validOrder.Where(id => !states[id].IsFailed).ToList();
-            var remainingSet = new HashSet<string>(remainingIds, StringComparer.OrdinalIgnoreCase);
-            var indegree = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-            var dependents = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
-
-            foreach (var id in remainingIds)
-            {
-                indegree[id] = 0;
-                dependents[id] = [];
-            }
-
-            foreach (var id in remainingIds)
-            {
-                foreach (var dependencyId in GetSortedDependencyIds(states[id]))
-                {
-                    if (!remainingSet.Contains(dependencyId))
-                    {
-                        continue;
-                    }
-
-                    dependents[dependencyId].Add(id);
-                    indegree[id]++;
-                }
-            }
-
-            var ready = new SortedSet<string>(IdComparer);
-            foreach (var id in remainingIds)
-            {
-                if (indegree[id] == 0)
-                {
-                    ready.Add(id);
-                }
-            }
-
-            var order = new List<ModCandidate>(remainingIds.Count);
-            while (ready.Count > 0)
-            {
-                var id = ready.Min!;
-                ready.Remove(id);
-                order.Add(states[id].Candidate);
-
-                foreach (var dependent in dependents[id].OrderBy(dependentId => dependentId, IdComparer))
-                {
-                    indegree[dependent]--;
-                    if (indegree[dependent] == 0)
-                    {
-                        ready.Add(dependent);
-                    }
-                }
-            }
-
-            return order;
-        }
     }
 
     private static List<ModCandidate> PrepareCandidates(IEnumerable<ModCandidate> candidates)
@@ -631,6 +527,16 @@ public static class DependencyResolver
         };
     }
 
+    private enum DfsState
+    {
+        Unvisited,
+        Checking,
+        Sorted,
+        Failed,
+    }
+
+    private sealed record DependencyEdge(string Id, bool Required);
+
     private sealed class NodeState
     {
         public NodeState(ModCandidate candidate)
@@ -645,6 +551,8 @@ public static class DependencyResolver
         public HashSet<string> RequiredDependencies { get; } = new(StringComparer.OrdinalIgnoreCase);
 
         public HashSet<string> OptionalDependencies { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+        public List<DependencyEdge> Dependencies { get; } = [];
 
         public bool IsFailed => FailureReasons.Count > 0;
 

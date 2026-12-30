@@ -233,6 +233,55 @@ public class DependencyResolverTests
     }
 
     [Fact]
+    public void Resolve_OptionalCycles_DoNotFailAllMembers()
+    {
+        var pureOptional = new[]
+        {
+            TestData.Candidate("Opt.A", dependencies: [("Opt.B", null, false)]),
+            TestData.Candidate("Opt.B", dependencies: [("Opt.A", null, false)]),
+        };
+
+        var pureResult = DependencyResolver.Resolve(pureOptional);
+
+        Assert.Equal(["Opt.A"], LoadIds(pureResult));
+        SkippedMod skippedB = Assert.Single(pureResult.SkippedMods);
+        Assert.Equal("Opt.B", skippedB.UniqueID);
+        Assert.Contains(pureResult.Warnings, warning => warning.Contains("optional dependency 'Opt.B'") && warning.Contains("skipped"));
+        Assert.DoesNotContain(pureResult.SkippedMods, skipped => skipped.UniqueID == "Opt.A");
+
+        var mixed = new[]
+        {
+            TestData.Candidate("Mix.A", dependencies: [("Mix.B", null, false)]),
+            TestData.Candidate("Mix.B", dependencies: [("Mix.A", null, true)]),
+        };
+
+        var mixedResult = DependencyResolver.Resolve(mixed);
+
+        Assert.Equal(["Mix.A"], LoadIds(mixedResult));
+        SkippedMod skippedMixB = Assert.Single(mixedResult.SkippedMods);
+        Assert.Equal("Mix.B", skippedMixB.UniqueID);
+        Assert.Contains(mixedResult.Warnings, warning => warning.Contains("optional dependency 'Mix.B'"));
+    }
+
+    [Fact]
+    public void Resolve_OptionalVersionMismatch_CanFailLikeRuntime()
+    {
+        var candidates = new[]
+        {
+            TestData.Candidate("Opt.Lib", version: "1.5.0"),
+            TestData.Candidate("Opt.User", dependencies: [("Opt.Lib", "2.0.0", false)]),
+        };
+
+        var result = DependencyResolver.Resolve(candidates, failOnUnsatisfiedOptionalVersion: true);
+
+        Assert.False(result.Ok);
+        Assert.Equal(["Opt.Lib"], LoadIds(result));
+        SkippedMod skipped = Assert.Single(result.SkippedMods);
+        Assert.Equal("Opt.User", skipped.UniqueID);
+        Assert.Contains("Requires dependency 'Opt.Lib' >= 2.0.0", skipped.Reason);
+    }
+
+    [Fact]
     public void Resolve_OptionalPresentDependency_IsOrderedBeforeDependent()
     {
         var candidates = new[]

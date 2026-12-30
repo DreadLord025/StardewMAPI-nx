@@ -1,0 +1,115 @@
+diff --git a/src/audio/switch/SDL_switchaudio.c b/src/audio/switch/SDL_switchaudio.c
+index 00aca68..48fa5f8 100644
+--- a/src/audio/switch/SDL_switchaudio.c
++++ b/src/audio/switch/SDL_switchaudio.c
+@@ -43,6 +43,8 @@ static const AudioRendererConfig arConfig =
+         .num_mix_buffers = 2,
+     };
+ 
++static void SWITCHAUDIO_CloseDevice(_THIS);
++
+ static int
+ SWITCHAUDIO_OpenDevice(_THIS, const char *devname)
+ {
+@@ -55,6 +57,7 @@ SWITCHAUDIO_OpenDevice(_THIS, const char *devname)
+     if (this->hidden == NULL) {
+         return SDL_OutOfMemory();
+     }
++    this->hidden->pool_id = -1;
+ 
+     res = audrenInitialize(&arConfig);
+     if (R_FAILED(res)) {
+@@ -64,6 +67,7 @@ SWITCHAUDIO_OpenDevice(_THIS, const char *devname)
+ 
+     res = audrvCreate(&this->hidden->driver, &arConfig, 2);
+     if (R_FAILED(res)) {
++        SWITCHAUDIO_CloseDevice(this);
+         return SDL_SetError("audrvCreate failed (0x%x)", res);
+     }
+     this->hidden->audr_driver = true;
+@@ -77,21 +81,33 @@ SWITCHAUDIO_OpenDevice(_THIS, const char *devname)
+ 
+     size = (u32) ((this->spec.size * 2) + 0xfff) & ~0xfff;
+     this->hidden->pool = memalign(0x1000, size);
++    /* Allocate the staging buffer once (was inside the loop below, leaking one
++     * block per open) and check allocations before handing them to libnx. */
++    this->hidden->buffer_tmp = malloc(this->spec.size);
++    if (this->hidden->pool == NULL || this->hidden->buffer_tmp == NULL) {
++        SWITCHAUDIO_CloseDevice(this);
++        return SDL_OutOfMemory();
++    }
+     for (int i = 0; i < 2; i++) {
+         this->hidden->buffer[i].data_raw = this->hidden->pool;
+         this->hidden->buffer[i].size = this->spec.size * 2;
+         this->hidden->buffer[i].start_sample_offset = i * this->spec.samples;
+         this->hidden->buffer[i].end_sample_offset = this->hidden->buffer[i].start_sample_offset + this->spec.samples;
+-        this->hidden->buffer_tmp = malloc(this->spec.size);
+     }
+ 
+     mpid = audrvMemPoolAdd(&this->hidden->driver, this->hidden->pool, size);
++    if (mpid < 0) {
++        SWITCHAUDIO_CloseDevice(this);
++        return SDL_SetError("audrvMemPoolAdd failed (%d)", mpid);
++    }
++    this->hidden->pool_id = mpid;
+     audrvMemPoolAttach(&this->hidden->driver, mpid);
+ 
+     audrvDeviceSinkAdd(&this->hidden->driver, AUDREN_DEFAULT_DEVICE_NAME, 2, sink_channels);
+ 
+     res = audrenStartAudioRenderer();
+     if (R_FAILED(res)) {
++        SWITCHAUDIO_CloseDevice(this);
+         return SDL_SetError("audrenStartAudioRenderer failed (0x%x)", res);
+     }
+ 
+@@ -199,19 +215,28 @@ static Uint8
+ static void
+ SWITCHAUDIO_CloseDevice(_THIS)
+ {
+-    if (this->hidden->audr_driver) {
+-        audrvClose(&this->hidden->driver);
+-    }
++    if (this->hidden != NULL) {
++        if (this->hidden->audr_driver) {
++            if (this->hidden->pool_id >= 0) {
++                audrvMemPoolDetach(&this->hidden->driver, this->hidden->pool_id);
++            }
++            audrvClose(&this->hidden->driver);
++        }
+ 
+-    if (this->hidden->audr_device) {
+-        audrenExit();
+-    }
++        if (this->hidden->audr_device) {
++            audrenExit();
++        }
+ 
+-    if (this->hidden->buffer_tmp) {
+-        free(this->hidden->buffer_tmp);
+-    }
++        if (this->hidden->buffer_tmp) {
++            free(this->hidden->buffer_tmp);
++        }
++        if (this->hidden->pool) {
++            free(this->hidden->pool);
++        }
+ 
+-    SDL_free(this->hidden);
++        SDL_free(this->hidden);
++        this->hidden = NULL;
++    }
+ }
+ 
+ static void
+diff --git a/src/audio/switch/SDL_switchaudio.h b/src/audio/switch/SDL_switchaudio.h
+index f5e0340..373a92c 100644
+--- a/src/audio/switch/SDL_switchaudio.h
++++ b/src/audio/switch/SDL_switchaudio.h
+@@ -34,6 +34,7 @@ struct SDL_PrivateAudioData
+     AudioDriverWaveBuf buffer[2];
+     void *buffer_tmp;
+     void *pool;
++    int pool_id;
+     bool audr_device;
+     bool audr_driver;
+ };

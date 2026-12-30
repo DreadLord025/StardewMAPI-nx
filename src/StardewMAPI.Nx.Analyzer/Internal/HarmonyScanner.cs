@@ -73,6 +73,20 @@ internal static class HarmonyScanner
                 }
             }
 
+            var classTargets = new List<HarmonyTargetInfo>();
+            if (classTarget.TargetType is not null || classTarget.TargetMethod is not null)
+            {
+                classTargets.Add(classTarget);
+            }
+            else
+            {
+                classTargets.AddRange(ScanMetaTargets(type, cancellationToken));
+                if (classTargets.Count == 0)
+                {
+                    classTargets.Add(HarmonyTargetInfo.Empty);
+                }
+            }
+
             foreach (var method in type.Methods)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -120,27 +134,30 @@ internal static class HarmonyScanner
                     continue;
                 }
 
-                var target = HarmonyTargetInfo.Merge(methodTarget, classTarget);
                 var isGeneric = method.HasGenericParameters || type.HasGenericParameters;
                 var parameterNames = method.Parameters.Select(parameter => parameter.Name ?? string.Empty).ToArray();
                 var parameterTypes = method.Parameters.Select(parameter => parameter.ParameterType.FullName).ToArray();
-                foreach (var kind in kinds.Distinct())
+                foreach (var classTargetItem in classTargets)
                 {
-                    patches.Add(new HarmonyPatchInfo
+                    var target = HarmonyTargetInfo.Merge(methodTarget, classTargetItem);
+                    foreach (var kind in kinds.Distinct())
                     {
-                        PatchType = type.FullName,
-                        PatchMethod = method.Name,
-                        TargetType = target.TargetType,
-                        TargetMethod = target.TargetMethod,
-                        ArgumentTypes = target.ArgumentTypes,
-                        Kind = kind,
-                        IsStatic = method.IsStatic,
-                        ReturnType = method.ReturnType.FullName,
-                        ParameterNames = parameterNames,
-                        ParameterTypes = parameterTypes,
-                        IsGeneric = isGeneric,
-                        HasRoleAttribute = hasRoleAttribute,
-                    });
+                        patches.Add(new HarmonyPatchInfo
+                        {
+                            PatchType = type.FullName,
+                            PatchMethod = method.Name,
+                            TargetType = target.TargetType,
+                            TargetMethod = target.TargetMethod,
+                            ArgumentTypes = target.ArgumentTypes,
+                            Kind = kind,
+                            IsStatic = method.IsStatic,
+                            ReturnType = method.ReturnType.FullName,
+                            ParameterNames = parameterNames,
+                            ParameterTypes = parameterTypes,
+                            IsGeneric = isGeneric,
+                            HasRoleAttribute = hasRoleAttribute,
+                        });
+                    }
                 }
             }
         }
@@ -219,6 +236,105 @@ internal static class HarmonyScanner
         _ => null,
     };
 
+    private static List<HarmonyTargetInfo> ScanMetaTargets(TypeDefinition type, CancellationToken cancellationToken)
+    {
+        var results = new List<HarmonyTargetInfo>();
+        foreach (var method in type.Methods)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!method.IsStatic
+                || !method.HasBody
+                || method.Parameters.Count != 0
+                || method.Name is not ("TargetMethod" or "TargetMethods"))
+            {
+                continue;
+            }
+
+            ScanMetaTargetBody(method, results, cancellationToken);
+            foreach (TypeDefinition nested in method.DeclaringType.NestedTypes)
+            {
+                if (!nested.Name.Contains(method.Name, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                foreach (MethodDefinition nestedMethod in nested.Methods)
+                {
+                    if (nestedMethod.HasBody && nestedMethod.Name == "MoveNext")
+                    {
+                        ScanMetaTargetBody(nestedMethod, results, cancellationToken);
+                    }
+                }
+            }
+        }
+
+        return results
+            .GroupBy(target => (target.TargetType, target.TargetMethod, string.Join(",", target.ArgumentTypes)))
+            .Select(group => group.First())
+            .ToList();
+    }
+
+    private static void ScanMetaTargetBody(MethodDefinition method, List<HarmonyTargetInfo> results, CancellationToken cancellationToken)
+    {
+        TypeReference? lastType = null;
+        string? lastString = null;
+        foreach (var instruction in method.Body.Instructions)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            switch (instruction.Operand)
+            {
+                case TypeReference tokenType when instruction.OpCode.Code == Mono.Cecil.Cil.Code.Ldtoken:
+                    lastType = tokenType;
+                    lastString = null;
+                    break;
+                case MethodReference tokenMethod when instruction.OpCode.Code == Mono.Cecil.Cil.Code.Ldtoken:
+                    AddMetaTarget(results, tokenMethod.DeclaringType, tokenMethod.Name);
+                    lastType = null;
+                    lastString = null;
+                    break;
+                case string literal when instruction.OpCode.Code == Mono.Cecil.Cil.Code.Ldstr:
+                    lastString = literal;
+                    break;
+                case MethodReference called:
+                    string declaring = called.DeclaringType.FullName.Replace('+', '/');
+                    if (declaring == "System.Type"
+                        && called.Name is "GetMethod" or "GetProperty")
+                    {
+                        if (lastType is not null && !string.IsNullOrEmpty(lastString))
+                        {
+                            AddMetaTarget(results, lastType, lastString);
+                        }
+                    }
+                    else if (declaring == "HarmonyLib.AccessTools"
+                        && called.Name is "Method" or "DeclaredMethod" or "PropertyGetter" or "DeclaredPropertyGetter")
+                    {
+                        if (lastType is not null && !string.IsNullOrEmpty(lastString))
+                        {
+                            AddMetaTarget(results, lastType, lastString);
+                        }
+                    }
+                    else if (declaring == "System.Reflection.MethodBase"
+                        && called.Name == "GetMethodFromHandle"
+                        && lastType is not null
+                        && !string.IsNullOrEmpty(lastString))
+                    {
+                        AddMetaTarget(results, lastType, lastString);
+                    }
+
+                    break;
+            }
+        }
+    }
+
+    private static void AddMetaTarget(List<HarmonyTargetInfo> results, TypeReference type, string methodName)
+    {
+        var typeName = CecilHelpers.GetTypeFullName(type);
+        if (!string.IsNullOrWhiteSpace(typeName) && !string.IsNullOrWhiteSpace(methodName))
+        {
+            results.Add(new HarmonyTargetInfo(typeName, methodName, []));
+        }
+    }
+
     private static HarmonyTargetInfo ParseTarget(CustomAttribute attribute)
     {
         string? targetType = null;
@@ -234,6 +350,29 @@ internal static class HarmonyScanner
             var typeName = parameterType is not null
                 ? parameterType.FullName
                 : argument.Type.FullName;
+
+            // HarmonyPatch(string typeName, string methodName[, MethodType]) is the only two-string
+            // constructor: argument 0 is the target type name and argument 1 is the target method name.
+            if (typeName == "System.String"
+                && parameters is not null
+                && index == 0
+                && parameters.Count >= 2
+                && parameters[1].ParameterType.FullName == "System.String")
+            {
+                if (argument.Value is string typeString)
+                {
+                    int comma = typeString.IndexOf(',');
+                    targetType = (comma >= 0 ? typeString[..comma] : typeString).Trim();
+                }
+
+                if (arguments.Count > 1 && arguments[1].Value is string methodString)
+                {
+                    targetMethod = methodString;
+                }
+
+                index++;
+                continue;
+            }
 
             switch (typeName)
             {

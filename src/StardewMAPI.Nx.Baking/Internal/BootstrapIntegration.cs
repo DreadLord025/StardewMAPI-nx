@@ -76,7 +76,10 @@ internal static class BootstrapIntegration
             return new BootstrapStepResult { Failed = true };
         }
 
-        if (string.Equals(renderedBootstrapClassName, renderedCatalogClassName, StringComparison.Ordinal))
+        if (string.Equals(
+                CSharpText.CanonicalIdentifier(renderedBootstrapClassName),
+                CSharpText.CanonicalIdentifier(renderedCatalogClassName),
+                StringComparison.Ordinal))
         {
             diagnostics.Add(Error(
                 "BOOTSTRAP_CLASS_CONFLICT",
@@ -138,8 +141,18 @@ internal static class BootstrapIntegration
         builder.Append("    /// <returns>The process exit code reported by SMAPI (<c>0</c> on a normal exit).</returns>\n");
         builder.Append("    public static int ").Append(EntryPointName).Append("(string[] args)\n");
         builder.Append("    {\n");
-        builder.Append("        return global::").Append(HostNamespace).Append('.').Append(HostBootstrapTypeName)
+        builder.Append("        try\n");
+        builder.Append("        {\n");
+        builder.Append("            return global::").Append(HostNamespace).Append('.').Append(HostBootstrapTypeName)
             .Append(".Run(new global::").Append(renderedNamespace).Append('.').Append(renderedCatalogClassName).Append("(), args);\n");
+        builder.Append("        }\n");
+        builder.Append("        catch (global::System.Exception ex)\n");
+        builder.Append("        {\n");
+        builder.Append("            // A missing AOT-compiled mod assembly or catalog type load failure must be visible on the console\n");
+        builder.Append("            // instead of escaping Main (which the launcher reports only as an unexplained exit).\n");
+        builder.Append("            try { global::System.Console.Error.WriteLine(\"BakedModBootstrap: fatal startup error: \" + ex); } catch { }\n");
+        builder.Append("            return 1;\n");
+        builder.Append("        }\n");
         builder.Append("    }\n");
         builder.Append("}\n");
         return builder.ToString();

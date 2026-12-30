@@ -35,7 +35,7 @@ internal sealed class NoopScreenshotPass : IGamePatchPass
             .ToList();
         if (candidates.Count == 0)
         {
-            return execution.Skipped($"Target method '{Game1Type}.{TargetMethodName}' was not found in this assembly.");
+            return execution.Unsupported($"Target type '{Game1Type}' exists but method '{Game1Type}.{TargetMethodName}' was not found; the game version shape changed and the SkiaSharp screenshot path cannot be disabled.");
         }
 
         List<MethodDefinition> screenshotOverloads = candidates

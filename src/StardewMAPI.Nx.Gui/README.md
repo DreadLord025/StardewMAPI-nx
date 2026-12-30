@@ -121,19 +121,20 @@ extracted from the PC game (`Assets/chicken.ico`, also the window/exe icon via
   folder is set). Disabled fields are skipped for SD-package builds.
 - **Advanced**: `--inputs-dir`, `--docker-image` (default hint
   `stardewmapi-nx-toolchain:20260219-rel3-sdk-net10`), CLI DLL override, repo root override.
-- **Preflight (Doctor)** — read-only, no heavy operations: repo root + stage scripts (a bad
-  repo override warns and names the auto-detected repo), .NET 11 runtime, CLI DLL + capability
+- **Preflight (Doctor)** — read-only, no heavy operations and never creates output/work directories (a missing path is probed through its nearest existing parent): repo root + stage scripts (a bad
+  repo override warns and names the auto-detected repo; `stage_nsp.sh` is required for NSP output and `stage_bake.sh` when a mods folder with mods is selected), .NET 11 runtime and SDK (`dotnet --list-runtimes` + `dotnet --list-sdks`, `STARDEWMAPI_NX_DOTNET` → `DOTNET` → `dotnet`), CLI DLL + capability
   detection via `build --help` (NSP, keys, title/icon, content-root, json-saves, aot-mode,
-  lz4-xnb, full/minimal mod AOT), NSP support, NSP title-ID validity (`nsp-title`), content-root
-  support, `--json-saves` support when checked, `--lz4-xnb` support when checked, AOT mode support + LLVM notes when `Optimized`
-  is selected, mod AOT inputs (`mod-aot`: always OK — Full or Minimal; without a Mods folder it
-  notes that no flag is passed), Docker + toolchain image (`docker image inspect` only; the fix
+  lz4-xnb, perf-logging, full/minimal mod AOT; a failed probe is reported as a probe failure
+  instead of false "flag unsupported" errors), NSP support, NSP title-ID validity (`nsp-title`), content-root
+  support, `--json-saves` support when checked, `--lz4-xnb` support when checked, performance logging (`perf-logging`: warns when an older CLI cannot disable it), AOT mode support + LLVM notes when `Optimized`
+  is selected, mod AOT inputs (`mod-aot`: always OK — Full or Minimal; without mods it
+  notes that no flag is passed), Docker + toolchain image (`docker image inspect` only; daemon-unreachable is distinguished from a missing image; Auto on Linux uses the host toolchain, Force always fails when Docker/daemon is missing; the fix
   hint points at `scripts/docker/build_release_sdk_image.sh` for the default image), built
   patch/bake tool CLIs (the SaveSerialization generator is only required when JSON saves are
   enabled, the ContentReaders tool only when generation is enabled), compat
-  `MonoGame.Framework.dll`, Switch-Smapi no-JIT `StardewModdingAPI.dll`, game folder, mods
+  `MonoGame.Framework.dll`, Switch-Smapi no-JIT `StardewModdingAPI.dll` (required only when the mods folder actually contains mods), game folder, mods
   folder, `prod.keys` (names only, outside repo), icon (256x256 JPEG) + `scripts/nsp/npdm.json`,
-  link inputs folder when `--inputs-dir` is set, writable output/work folders. Each check shows
+  link inputs folder when `--inputs-dir` is set, output/work folders (writable and outside the repository; paths inside the repo fail for both output kinds). Each check shows
   OK / WARN / FAIL / SKIP with a concrete fix hint; failing and warning rows are tinted.
 - **Automatic preflight refresh & quiet startup** — the preflight panel is filled by a quiet
   first run (no log lines, no "Running preflight…" status takeover, no settings write). The log
@@ -153,17 +154,26 @@ extracted from the PC game (`Assets/chicken.ico`, also the window/exe icon via
   frames, neutral = info; classified by `LogClassifier` in Core; last 5000 lines kept,
   selectable/copyable, auto-scrolls), parses `info: stage '<name>':` / `error: stage '<name>'
   failed ...` into stage chips (prepare → patch → bake → aot → link → package → nsp), disables
-  Build/Preflight while running, shows an indeterminate busy bar + elapsed seconds in the status
-  bar, and **Cancel** kills the whole process tree. Pressing **Build** with missing/invalid
-  inputs logs one `error:` line per problem (e.g. game folder, output folder, `prod.keys`) and
-  shows a warning dialog without starting the CLI. On success it reads
+  Build/Preflight while running (the busy gate is claimed synchronously, so a double click
+  during the capability probe or during manual provisioning cannot start a second build),
+  shows an indeterminate busy bar + elapsed seconds in the status bar, and **Cancel** kills the
+  whole process tree. Pressing **Build** with missing/invalid inputs validates the paths/files
+  (game/mods folder, prod.keys, icon, output/work folders) before the CLI (and its auto-provisioner)
+  starts, logs one `error:` line per problem and shows a warning dialog without starting the CLI.
+  On success it reads
   `<output>/build-manifest.json` and lists the output files/artifacts; on failure it shows the
-  exit code and the failed stage/errors. Log toolbar: **Clear**, **Copy log** (clipboard),
+  exit code and the failed stage/errors (a non-stage failure such as SaveSerialization after
+  prepare does not mark the previous stage as failed). After a build finishes the preflight panel
+  is refreshed quietly. Log toolbar: **Clear**, **Copy log** (clipboard),
   **Save log…** (.log/.txt file).
 - **Output/log shortcuts**: **Open output folder**, **Open stage logs folder**
   (`<work folder>\logs`), **Copy output path**.
 - **Settings**: saved automatically on close (and after preflight/theme edits) to
-  `%APPDATA%\StardewMAPI-nx\gui-settings.json` (form values only, never key contents). Older
+  `%APPDATA%\StardewMAPI-nx\gui-settings.json` (form values only, never key contents). Saves use
+  a unique temp file, flush to disk and replace atomically (two instances cannot collide); a
+  failed save is reported in the status bar and closing with unsaved changes asks before
+  discarding them. A malformed settings file is backed up as `gui-settings.json.corrupt-<utc>-*`
+  before defaults are used. Older
   saved defaults are migrated on load: the old base image tag and the old `.NET 9`
   `…-sdk-v9023` default become the current `.NET 10 LTS` Release SDK default, the old default
   version `0.1.0` becomes `1.00`, and removed fields (`author`,

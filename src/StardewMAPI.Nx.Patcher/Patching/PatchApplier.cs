@@ -13,15 +13,6 @@ namespace StardewMAPI.Nx.Patcher;
 /// </summary>
 public sealed class PatchApplier
 {
-    private static readonly HashSet<string> SupportedMethodTypes = new(StringComparer.Ordinal)
-    {
-        "Normal",
-        "Getter",
-        "Setter",
-        "Constructor",
-        "StaticConstructor",
-    };
-
     public PatchApplicationReport Apply(PatchApplyOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
@@ -31,7 +22,6 @@ public sealed class PatchApplier
         }
 
         var outputDirectory = Path.GetFullPath(options.OutputDirectory);
-        Directory.CreateDirectory(outputDirectory);
 
         var report = new PatchApplicationReport
         {
@@ -41,6 +31,20 @@ public sealed class PatchApplier
             TranspilersEnabled = options.EnableTranspilers,
         };
 
+        // Never allow the output directory to be one of the target directories: patched copies must go to a
+        // separate directory so input targets are not overwritten and a second run cannot double-apply.
+        StringComparison pathComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        string normalizedOutput = Path.TrimEndingDirectorySeparator(outputDirectory);
+        foreach (string targetDirectory in report.TargetDirectories)
+        {
+            if (string.Equals(normalizedOutput, Path.TrimEndingDirectorySeparator(targetDirectory), pathComparison))
+            {
+                report.Errors.Add($"Output directory must differ from target directory '{targetDirectory}'; patched copies are written to a separate output directory and target inputs are never modified.");
+                return report;
+            }
+        }
+
+        Directory.CreateDirectory(outputDirectory);
         using var run = new ApplyRun(options, outputDirectory, report);
         return run.Execute();
     }
@@ -60,6 +64,7 @@ public sealed class PatchApplier
         private readonly List<string> _allTargetPaths = [];
         private readonly Dictionary<string, string> _writtenOutputs = new(StringComparer.OrdinalIgnoreCase);
         private readonly HarmonyScanner _scanner = new();
+        private readonly PatchForwarders _forwarders = new();
         private readonly TranspilerHostClient? _transpilerHost;
         private readonly ModOwnerResolver _ownerResolver;
 
@@ -72,6 +77,33 @@ public sealed class PatchApplier
                 ? new TranspilerHostClient(options.TranspilerHostPath, options.TranspilerTimeoutSeconds)
                 : null;
             _ownerResolver = BuildOwnerResolver(options);
+        }
+
+        private static IEnumerable<string> FindManifestsInDirectory(string directory)
+        {
+            string exact = Path.Combine(directory, "manifest.json");
+            if (File.Exists(exact))
+            {
+                yield return exact;
+                yield break;
+            }
+
+            List<string> matches;
+            try
+            {
+                matches = Directory.EnumerateFiles(directory, "*", SearchOption.TopDirectoryOnly)
+                    .Where(file => string.Equals(Path.GetFileName(file), "manifest.json", StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+            {
+                yield break;
+            }
+
+            foreach (string match in matches)
+            {
+                yield return match;
+            }
         }
 
         private static ModOwnerResolver BuildOwnerResolver(PatchApplyOptions options)
@@ -88,10 +120,12 @@ public sealed class PatchApplier
                 var directory = Path.GetDirectoryName(Path.GetFullPath(modPath));
                 for (int depth = 0; depth < 3 && !string.IsNullOrEmpty(directory); depth++)
                 {
-                    var manifest = Path.Combine(directory!, "manifest.json");
-                    if (File.Exists(manifest) && seen.Add(Path.GetFullPath(manifest)))
+                    foreach (var manifest in FindManifestsInDirectory(directory!))
                     {
-                        manifestPaths.Add(manifest);
+                        if (seen.Add(Path.GetFullPath(manifest)))
+                        {
+                            manifestPaths.Add(manifest);
+                        }
                     }
 
                     directory = Path.GetDirectoryName(directory);
@@ -107,7 +141,6 @@ public sealed class PatchApplier
         {
             DiscoverTargetAssemblies();
             ConfigureResolver();
-            PatchForwarders.Reset();
             LoadModsAndScan();
             ProcessPatches();
             WriteOutputs();
@@ -265,7 +298,7 @@ public sealed class PatchApplier
 
                 _modAssemblies.Add(assembly);
                 _modAssemblyPaths[assembly] = fullPath;
-                PatchForwarders.SanitizeForwarders(assembly);
+                _forwarders.SanitizeForwarders(assembly);
                 try
                 {
                     var scan = _scanner.ScanLoadedAssembly(assembly, fullPath);
@@ -397,7 +430,7 @@ public sealed class PatchApplier
                 return false;
             }
 
-            if (!SupportedMethodTypes.Contains(info.TargetMethodType))
+            if (!HarmonyPatchRules.SupportedMethodTypes.Contains(info.TargetMethodType))
             {
                 reason = $"Harmony MethodType '{info.TargetMethodType}' is not supported by the offline patcher prototype";
                 return false;
@@ -641,10 +674,13 @@ public sealed class PatchApplier
                         return false;
                     }
 
-                    nameCandidates = FindNormalMethods(type, requestedName, info.TargetDeclaredOnly);
+                    bool filterNormalParameters = info.TargetParameterTypesSpecified || info.TargetParameterTypes.Count > 0;
+                    nameCandidates = FindNormalMethods(type, requestedName, info.TargetDeclaredOnly, filterNormalParameters ? info.TargetParameterTypes : null);
                     if (nameCandidates.Count == 0)
                     {
-                        reason = $"target method '{type.FullName}::{requestedName}' was not found";
+                        reason = filterNormalParameters
+                            ? $"no overload of '{type.FullName}::{requestedName}' matches parameter types ({string.Join(", ", info.TargetParameterTypes)})"
+                            : $"target method '{type.FullName}::{requestedName}' was not found";
                         return false;
                     }
 
@@ -758,7 +794,7 @@ public sealed class PatchApplier
             return true;
         }
 
-        private static List<MethodDefinition> FindNormalMethods(TypeDefinition type, string name, bool declaredOnly = false)
+        private static List<MethodDefinition> FindNormalMethods(TypeDefinition type, string name, bool declaredOnly = false, IReadOnlyList<string>? expectedParameterTypes = null)
         {
             var found = new List<MethodDefinition>();
             TypeDefinition? current = type;
@@ -767,7 +803,9 @@ public sealed class PatchApplier
             {
                 foreach (var candidate in current.Methods)
                 {
-                    if (!candidate.IsConstructor && candidate.Name == name)
+                    if (!candidate.IsConstructor
+                        && candidate.Name == name
+                        && (expectedParameterTypes is null || ParametersMatch(candidate, expectedParameterTypes)))
                     {
                         found.Add(candidate);
                     }
@@ -891,6 +929,8 @@ public sealed class PatchApplier
             {
                 if (ApplyTranspilerChain(method, context, transpilerPlans, out TranspilerRunInfo? runInfo, out string failureReason))
                 {
+                    if (!context.ModifiedMethods.Contains(method))
+                        context.ModifiedMethods.Add(method);
                     foreach (var item in transpilerPlans)
                     {
                         appliedTranspilers.Add((item.Resolved, runInfo!));
@@ -1008,13 +1048,22 @@ public sealed class PatchApplier
                     activePrefixes.Select(p => p.Plan).ToList(),
                     orderedPostfixes.Select(p => p.Plan).ToList(),
                     activeFinalizers.Select(p => p.Plan).ToList(),
-                    stateResolution);
+                    stateResolution,
+                    _forwarders);
             }
             catch (Exception ex)
             {
                 context.Failed = true;
                 context.FailureReason = ex.Message;
                 _report.Errors.Add($"Failed to inject patches into '{MethodInjector.FormatMethod(method)}' in '{context.SourcePath}': {ex.Message}");
+                foreach (var (transpilerResolved, _) in appliedTranspilers)
+                {
+                    var transpilerEntry = transpilerResolved.Entry;
+                    transpilerEntry.Reason = $"transpiler ran in memory but prefix/postfix/finalizer injection failed; target assembly was not written: {ex.Message}";
+                    transpilerEntry.OutputAssemblyPath = null;
+                    _report.Skipped.Add(transpilerEntry);
+                }
+
                 appliedTranspilers.Clear();
                 foreach (var item in activeEntries)
                 {
@@ -1026,6 +1075,9 @@ public sealed class PatchApplier
 
                 return;
             }
+
+            if (!context.ModifiedMethods.Contains(method))
+                context.ModifiedMethods.Add(method);
 
             foreach (var (resolved, plan) in activeEntries)
             {
@@ -1195,16 +1247,19 @@ public sealed class PatchApplier
                    $"{run.InstructionsAfter} instruction(s), {run.ExceptionHandlers} exception handler(s), {run.NewLocals} new local(s)";
         }
 
+        private sealed record PendingWrite(string TempPath, string Destination, TargetContext? Context);
+
         private void WriteOutputs()
         {
             foreach (var context in _targetContexts.Values)
             {
                 if (context.Dirty && context.Module is not null)
-                    PatchForwarders.RedirectNonPublicModCalls(context.Module, _modAssemblies);
+                    _forwarders.RedirectNonPublicModCalls(context.Module, _modAssemblies);
             }
 
-            WriteModForwarders();
-
+            // Stage every target and modified mod copy to a temporary file first; only when all writes and
+            // verifications succeeded are the temporary files moved into place (input mods stay untouched).
+            var pending = new List<PendingWrite>();
             foreach (var context in _targetContexts.Values.OrderBy(c => c.SourcePath, StringComparer.OrdinalIgnoreCase))
             {
                 if (context.Failed)
@@ -1218,35 +1273,112 @@ public sealed class PatchApplier
                     continue;
                 }
 
-                WriteContext(context);
+                StageWriteContext(context, pending);
+            }
+
+            StageModForwarders(pending);
+
+            if (_report.Errors.Count > 0)
+            {
+                foreach (PendingWrite item in pending)
+                {
+                    TryDelete(item.TempPath);
+                }
+
+                return;
+            }
+
+            for (int i = 0; i < pending.Count; i++)
+            {
+                PendingWrite item = pending[i];
+                try
+                {
+                    ReplaceFileWithRetry(item.TempPath, item.Destination);
+                    if (item.Context is null)
+                    {
+                        _report.ModAssembliesWritten.Add(item.Destination);
+                    }
+                    else
+                    {
+                        _writtenOutputs[item.Destination] = item.Context.SourcePath;
+                        _report.TargetAssembliesWritten.Add(item.Destination);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    for (int j = i; j < pending.Count; j++)
+                    {
+                        TryDelete(pending[j].TempPath);
+                    }
+
+                    _report.Errors.Add($"Failed to write '{item.Destination}': {ex.Message}");
+                    if (item.Context is not null)
+                    {
+                        item.Context.Failed = true;
+                        item.Context.FailureReason = ex.Message;
+                        ReclassifyAppliedAsSkipped(item.Context, $"output write failed; assembly was not written: {ex.Message}");
+                    }
+
+                    break;
+                }
             }
         }
 
-        private void WriteModForwarders()
+        private void StageModForwarders(List<PendingWrite> pending)
         {
-            if (PatchForwarders.ModifiedAssemblies.Count == 0)
+            if (_forwarders.ModifiedAssemblies.Count == 0)
             {
                 return;
             }
 
-            foreach (AssemblyDefinition assembly in PatchForwarders.ModifiedAssemblies)
+            string modsDirectory = Path.Combine(_outputDirectory, "mods");
+            var usedDestinations = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (AssemblyDefinition assembly in _forwarders.ModifiedAssemblies)
             {
-                if (!_modAssemblyPaths.TryGetValue(assembly, out string? destination))
+                if (!_modAssemblyPaths.TryGetValue(assembly, out string? sourcePath))
                 {
                     _report.Errors.Add($"Cannot write patch forwarders for mod assembly '{assembly.Name.Name}': source path is unknown.");
                     continue;
                 }
 
-                string temporaryPath = destination + ".forwarders.tmp-" + Guid.NewGuid().ToString("N");
+                // Patched mod copies (with generated forwarders) go under <output-dir>/mods; the input mod
+                // DLLs supplied via --mod are read-only inputs and are never rewritten in place.
+                string destination = Path.Combine(modsDirectory, Path.GetFileName(sourcePath));
+                if (!usedDestinations.Add(destination))
+                {
+                    _report.Errors.Add($"Cannot write patch forwarders for mod assembly '{assembly.Name.Name}': multiple mod inputs map to '{destination}'.");
+                    continue;
+                }
+
+                string temporaryPath = destination + ".tmp-" + Guid.NewGuid().ToString("N");
                 try
                 {
+                    Directory.CreateDirectory(modsDirectory);
                     assembly.Write(temporaryPath, new WriterParameters { WriteSymbols = false });
-                    ReplaceFileWithRetry(temporaryPath, destination);
+                    using var verify = AssemblyDefinition.ReadAssembly(
+                        temporaryPath,
+                        new ReaderParameters { ReadSymbols = false, InMemory = true });
+                    TypeDefinition? forwarderType = verify.MainModule.GetType(PatchForwarders.ForwarderNamespace + "." + PatchForwarders.ForwarderTypeName);
+                    if (forwarderType is not null)
+                    {
+                        foreach (MethodDefinition forwarder in forwarderType.Methods.Where(static method => method.HasBody))
+                        {
+                            IReadOnlyList<string> errors = StardewMAPI.Nx.CecilIl.IlVerifier.Verify(forwarder);
+                            IReadOnlyList<StardewMAPI.Nx.CecilIl.IlTypeIssue> typeIssues = StardewMAPI.Nx.CecilIl.IlTypeVerifier.Verify(forwarder);
+                            if (errors.Count > 0 || typeIssues.Count > 0)
+                            {
+                                throw new InvalidOperationException(
+                                    $"forwarder '{forwarder.Name}' failed verification: {string.Join("; ", errors.Concat(typeIssues.Select(issue => issue.Message)))}");
+                            }
+                        }
+                    }
+
+                    pending.Add(new PendingWrite(temporaryPath, destination, Context: null));
                 }
                 catch (Exception ex)
                 {
-                    try { File.Delete(temporaryPath); } catch { /* best effort */ }
-                    _report.Errors.Add($"Failed to write patch forwarders into mod assembly '{destination}': {ex.Message}");
+                    TryDelete(temporaryPath);
+                    _report.Errors.Add($"Failed to write patch forwarders into output mod copy '{destination}': {ex.Message}");
                 }
             }
         }
@@ -1278,7 +1410,7 @@ public sealed class PatchApplier
             }
         }
 
-        private void WriteContext(TargetContext context)
+        private void StageWriteContext(TargetContext context, List<PendingWrite> pending)
         {
             var destination = context.OutputPath;
             if (_writtenOutputs.TryGetValue(destination, out var otherSource) &&
@@ -1302,17 +1434,47 @@ public sealed class PatchApplier
 
                 context.Assembly!.Write(temporaryPath, new WriterParameters { WriteSymbols = false });
 
-                // Sanity-read the rewritten file before it replaces/lands at the output path.
+                // Re-read the rewritten file and verify every modified method (depth + type verifiers)
+                // before it can replace/land at the output path.
                 using (var verify = AssemblyDefinition.ReadAssembly(
                            temporaryPath,
                            new ReaderParameters { ReadSymbols = false, InMemory = true }))
                 {
                     _ = verify.Name.Name;
+                    if (context.ModifiedMethods.Count > 0)
+                    {
+                        var writtenMethods = new Dictionary<string, MethodDefinition>(StringComparer.Ordinal);
+                        foreach (TypeDefinition type in verify.MainModule.GetTypes())
+                        {
+                            foreach (MethodDefinition method in type.Methods)
+                            {
+                                if (method.HasBody)
+                                {
+                                    writtenMethods[MethodInjector.FormatMethod(method)] = method;
+                                }
+                            }
+                        }
+
+                        foreach (MethodDefinition modified in context.ModifiedMethods)
+                        {
+                            string display = MethodInjector.FormatMethod(modified);
+                            if (!writtenMethods.TryGetValue(display, out MethodDefinition? written))
+                            {
+                                throw new InvalidOperationException($"modified method '{display}' was not found in the written assembly");
+                            }
+
+                            IReadOnlyList<string> errors = StardewMAPI.Nx.CecilIl.IlVerifier.Verify(written);
+                            IReadOnlyList<StardewMAPI.Nx.CecilIl.IlTypeIssue> typeIssues = StardewMAPI.Nx.CecilIl.IlTypeVerifier.Verify(written);
+                            if (errors.Count > 0 || typeIssues.Count > 0)
+                            {
+                                throw new InvalidOperationException(
+                                    $"written method '{display}' failed IL verification: {string.Join("; ", errors.Concat(typeIssues.Select(issue => issue.Message)).Take(4))}");
+                            }
+                        }
+                    }
                 }
 
-                File.Move(temporaryPath, destination, overwrite: true);
-                _writtenOutputs[destination] = context.SourcePath;
-                _report.TargetAssembliesWritten.Add(destination);
+                pending.Add(new PendingWrite(temporaryPath, destination, context));
             }
             catch (Exception ex)
             {

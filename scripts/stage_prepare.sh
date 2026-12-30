@@ -241,7 +241,7 @@ dll_count="$(find "$STAGE_DIR/game/managed" -maxdepth 1 -type f -name '*.dll' | 
 log "Copied $dll_count managed .dll files and $(( ${#assembly_files[@]} - dll_count )) runtime/config files"
 
 if [[ -n "$MODS_SOURCE" ]]; then
-    if [[ -f "$MODS_SOURCE/manifest.json" ]]; then
+    if [[ -n "$(manifest_file_in "$MODS_SOURCE")" ]]; then
         # The user pointed --mods-dir directly at a single mod folder (for example
         # ".../NPCMapLocations"). Stage it under its own folder name so the baked catalog's
         # host DirectoryPath (<hostModsPath>/<folder>) matches the mirrored romfs Mods tree.
@@ -256,7 +256,7 @@ if [[ -n "$MODS_SOURCE" ]]; then
 else
     log "No mods directory supplied; staged mods/ is empty"
 fi
-mod_manifest_count="$(find "$STAGE_DIR/mods" -type f -name manifest.json 2>/dev/null | wc -l | tr -d ' ')"
+mod_manifest_count="$(find "$STAGE_DIR/mods" -type f -iname manifest.json 2>/dev/null | wc -l | tr -d ' ')"
 
 if (( OVERLAY_PRESENT )); then
     log "Copying Switch assets overlay from $OVERLAY_DIR..."
@@ -267,6 +267,8 @@ fi
 overlay_files="$(dir_file_count "$STAGE_DIR/overlay")"
 
 log "Writing $STAGE_DIR/prepare.json"
+PREPARE_TMP="$STAGE_DIR/prepare.json.tmp-$$"
+trap 'rm -f "$PREPARE_TMP"' EXIT
 {
     printf '{\n'
     printf '  "schema": "stardewmapi-nx.prepare/1",\n'
@@ -322,7 +324,8 @@ log "Writing $STAGE_DIR/prepare.json"
     printf '    "files": %s\n' "$overlay_files"
     printf '  }\n'
     printf '}\n'
-} > "$STAGE_DIR/prepare.json"
+} > "$PREPARE_TMP"
+mv -f "$PREPARE_TMP" "$STAGE_DIR/prepare.json"
 
 log "prepare stage complete: $STAGE_DIR"
 log "manifest: $STAGE_DIR/prepare.json"

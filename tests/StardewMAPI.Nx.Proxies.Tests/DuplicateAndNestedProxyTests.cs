@@ -144,6 +144,42 @@ public sealed class DuplicateAndNestedProxyTests : IDisposable
     }
 
     [Fact]
+    public async Task NestedInterfaceCollections_PreserveNullElementsAndLength()
+    {
+        ApiScanResult scan = ProxyTestData.ScanNestedConsumer();
+        ApiProxyGenerationResult generated = ApiProxyGenerator.Generate(scan);
+        Assert.True(generated.Success, string.Join("\n", generated.Diagnostics));
+
+        _ = await CompileAndRegisterAsync(
+            generated.Source!,
+            "NestedNullProxyAssembly",
+            [ProxyTestData.StubSmapiPath, ProxyTestData.NestedConsumerPath],
+            assemblyAliases: null);
+        try
+        {
+            var fake = new NullElementNestedProvider();
+            Assert.True(BakedApiProxyRegistry.TryCreate<INestedApi>(fake, "fixture.nested.consumer", "fixture.nested", out INestedApi? api));
+            Assert.NotNull(api);
+
+            IList<INestedResult> list = api!.GetResultList();
+            Assert.Equal(3, list.Count);
+            Assert.Null(list[0]);
+            Assert.Equal("b", list[1]!.Value);
+            Assert.Null(list[2]);
+
+            INestedResult[] array = api.GetResultArray();
+            Assert.Equal(3, array.Length);
+            Assert.Null(array[0]);
+            Assert.Equal("arr", array[1]!.Value);
+            Assert.Null(array[2]);
+        }
+        finally
+        {
+            BakedApiProxyRegistry.Clear();
+        }
+    }
+
+    [Fact]
     public async Task NestedInterfaceReturnsAndOuts_RuntimeAdaptsProviderValues()
     {
         ApiScanResult scan = ProxyTestData.ScanNestedConsumer();
@@ -270,6 +306,23 @@ public sealed class DuplicateAndNestedProxyTests : IDisposable
         public List<ProviderResult> GetResultList() => [new("a"), new("b")];
 
         public ProviderResult[] GetResultArray() => [new("arr")];
+    }
+
+    public sealed class NullElementNestedProvider
+    {
+        public ProviderResult? GetResult(string name) => name.Length == 0 ? null : new(name);
+
+        public ProviderResult? Current => null;
+
+        public bool TryGetResult(string name, out ProviderResult? result)
+        {
+            result = null;
+            return false;
+        }
+
+        public List<ProviderResult?> GetResultList() => [null, new("b"), null];
+
+        public ProviderResult?[] GetResultArray() => [null, new("arr"), null];
     }
 
     public sealed class ProviderResult

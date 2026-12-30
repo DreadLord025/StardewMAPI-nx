@@ -274,7 +274,7 @@ TRANSPILER_HOST_ARG=""
 MOD_CONTENT_IMAGES_ARG="${STARDEWMAPI_NX_MOD_CONTENT_IMAGES:-}"
 JIT_SHIM_ARG="${STARDEWMAPI_NX_JIT_SHIM:-}"
 SMAPI_INTERNAL_DIR_ARG="${STARDEWMAPI_NX_SMAPI_INTERNAL_DIR:-}"
-DOTNET_BIN="${DOTNET:-dotnet}"
+DOTNET_BIN="${STARDEWMAPI_NX_DOTNET:-${DOTNET:-dotnet}}"
 VERSION_ARG=""
 NO_COMPILE=0
 MINIMAL_AOT_INPUTS=0
@@ -361,8 +361,14 @@ while [[ $# -gt 0 ]]; do
         --gamepatcher-dll=*)
             GAMEPATCHER_CLI="${1#*=}"; shift ;;
         --patch-newtonsoft)
+            if [[ "${PATCH_NEWTONSOFT_EXPLICIT:-0}" == "1" && "$PATCH_NEWTONSOFT" == "0" ]]; then
+                die "--patch-newtonsoft and --no-patch-newtonsoft are mutually exclusive"
+            fi
             PATCH_NEWTONSOFT=1; PATCH_NEWTONSOFT_EXPLICIT=1; shift ;;
         --no-patch-newtonsoft)
+            if [[ "${PATCH_NEWTONSOFT_EXPLICIT:-0}" == "1" && "$PATCH_NEWTONSOFT" == "1" ]]; then
+                die "--patch-newtonsoft and --no-patch-newtonsoft are mutually exclusive"
+            fi
             PATCH_NEWTONSOFT=0; PATCH_NEWTONSOFT_EXPLICIT=1; shift ;;
         --mod-content-images)
             [[ $# -ge 2 ]] || die "--mod-content-images requires a path"
@@ -387,8 +393,14 @@ while [[ $# -gt 0 ]]; do
         --build-harmony)
             BUILD_HARMONY=1; shift ;;
         --transpilers)
+            if [[ "${TRANSPILERS_FLAG:-}" == "off" ]]; then
+                die "--transpilers and --no-transpilers are mutually exclusive"
+            fi
             TRANSPILERS_FLAG="on"; shift ;;
         --no-transpilers)
+            if [[ "${TRANSPILERS_FLAG:-}" == "on" ]]; then
+                die "--transpilers and --no-transpilers are mutually exclusive"
+            fi
             TRANSPILERS_FLAG="off"; shift ;;
         --transpiler-host)
             [[ $# -ge 2 ]] || die "--transpiler-host requires a path"
@@ -2734,6 +2746,7 @@ AOT_INPUTS_DIR="$OUTPUT_DIR/aot-inputs"
 mkdir -p "$AOT_INPUTS_DIR"
 declare -A AOT_BY_LOWER=()
 declare -a AOT_TSV_LINES=() AOT_SKIPPED_LINES=() AOT_MISSING_LINES=() AOT_EXCLUDED_OPTIONAL=()
+declare -A AOT_SOURCE_BY_LOWER=()
 declare -A GAME_DLL_NAMES=()
 if [[ -d "$AOT_GAME_DIR" ]]; then
     while IFS= read -r -d '' _gfile; do
@@ -2753,9 +2766,22 @@ aot_add_file() {
         return 0
     fi
     if [[ -n "${AOT_BY_LOWER[$lower]:-}" ]]; then
-        log "AOT input duplicate skipped ($role): $name ($src; already added)"
-        AOT_SKIPPED_LINES+=("$name"$'\x1f'"duplicate"$'\x1f'"$src")
-        return 0
+        local previous="${AOT_SOURCE_BY_LOWER[$lower]:-}"
+        local sha_new sha_prev=""
+        sha_new="$(sha256 "$src")"
+        if [[ -n "$previous" && -f "$previous" ]]; then
+            sha_prev="$(sha256 "$previous")"
+        fi
+        if [[ -n "$previous" && "$sha_new" == "$sha_prev" ]]; then
+            log "AOT input duplicate skipped ($role): $name ($src; identical copy already added from $previous)"
+            AOT_SKIPPED_LINES+=("$name"$'\x1f'"duplicate"$'\x1f'"$src")
+            return 0
+        fi
+        error "MOD_DLL_NAME_COLLISION: two different assemblies share the AOT input file name '$name':"
+        error "  - $previous"
+        error "  - $src"
+        log "Rename one of the DLL files (and its manifest.json EntryDll) or remove the duplicate mod, then re-run."
+        exit 1
     fi
     if [[ -n "${GAME_DLL_NAMES[$lower]:-}" || -n "${GAME_DLL_NAMES[$name]:-}" ]]; then
         if [[ "$allow_game_override" == "1" ]]; then
@@ -2778,6 +2804,7 @@ aot_add_file() {
     fi
     bytes="$(file_size "$AOT_INPUTS_DIR/$name")"
     AOT_BY_LOWER["$lower"]="$name"
+    AOT_SOURCE_BY_LOWER["$lower"]="$src"
     AOT_TSV_LINES+=("$name"$'\x1f'"$role"$'\x1f'"$source_kind"$'\x1f'"$src"$'\x1f'"$bytes"$'\x1f'"$sha_src")
     log "AOT input: $name ($role, $bytes B, sha256 ${sha_src:0:12}...)"
 }

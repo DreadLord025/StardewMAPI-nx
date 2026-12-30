@@ -42,9 +42,22 @@ public partial class App : Application
     /// </summary>
     private static string EnsureEmbeddedRuntime(System.Reflection.Assembly assembly)
     {
+        var environmentRoot = (Environment.GetEnvironmentVariable(RepoLocator.RootEnvironmentVariable) ?? string.Empty).Trim();
+        var hasEnvironmentRoot = environmentRoot.Length > 0;
+        if (hasEnvironmentRoot && RuntimeRootValidation.IsUsable(new SystemProbe(), environmentRoot))
+        {
+            // Keep the startup log empty for development checkouts without an embedded payload;
+            // in a release single-file exe report that the explicit root overrides the payload.
+            return EmbeddedRuntime.HasPayload(assembly)
+                ? $"runtime: using {RepoLocator.RootEnvironmentVariable}='{environmentRoot}' from the environment instead of the embedded runtime."
+                : string.Empty;
+        }
+
         if (!EmbeddedRuntime.HasPayload(assembly))
         {
-            return string.Empty;
+            return hasEnvironmentRoot
+                ? $"runtime: warning: {RepoLocator.RootEnvironmentVariable}='{environmentRoot}' is not a StardewMAPI-nx checkout or CLI root."
+                : string.Empty;
         }
 
         try
@@ -54,7 +67,10 @@ public partial class App : Application
             using var payload = EmbeddedRuntime.OpenPayload(assembly);
             var extracted = EmbeddedRuntime.EnsureExtracted(payload, cacheRoot, line => lastLine = line);
             Environment.SetEnvironmentVariable(RepoLocator.RootEnvironmentVariable, extracted);
-            return lastLine.Length > 0 ? lastLine + "; using it as repo root." : $"runtime: bundled release payload at {extracted}";
+            var notice = lastLine.Length > 0 ? lastLine + "; using it as repo root." : $"runtime: bundled release payload at {extracted}";
+            return hasEnvironmentRoot
+                ? $"runtime: ignoring {RepoLocator.RootEnvironmentVariable}='{environmentRoot}' (not a StardewMAPI-nx checkout or CLI root); {notice}"
+                : notice;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or NotSupportedException)
         {

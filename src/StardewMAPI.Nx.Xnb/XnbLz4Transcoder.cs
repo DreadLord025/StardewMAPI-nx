@@ -25,6 +25,9 @@ public static class XnbLz4Transcoder
     private const int MaxOffset = 0xFFFF;
     private const int HashBits = 16;
 
+    /// <summary>Largest decompressed payload MonoGame's runtime LZ4 XNB decoder (Lz4BlockDecoder) accepts.</summary>
+    private const int MaxRuntimeLz4PayloadBytes = 64 * 1024 * 1024;
+
     /// <summary>
     /// Rewrites a compressed XNB as LZ4 (or uncompressed when LZ4 would be larger). An uncompressed input is
     /// returned unchanged. The output is deterministic; callers can compare <see cref="XnbTranscodeResult.Bytes"/>
@@ -54,6 +57,12 @@ public static class XnbLz4Transcoder
         if (header.DeclaredSize < (uint)header.HeaderSize || header.DeclaredSize > (uint)fileBytes.Length)
         {
             return Result<XnbTranscodeResult>.Fail($"Declared XNB size {header.DeclaredSize} is invalid for a {fileBytes.Length}-byte file.");
+        }
+
+        if (header.DecompressedSize > MaxRuntimeLz4PayloadBytes)
+        {
+            return Result<XnbTranscodeResult>.Fail(
+                $"Declared decompressed size {header.DecompressedSize} exceeds the {MaxRuntimeLz4PayloadBytes}-byte runtime LZ4 payload limit; leaving the asset compressed as-is.");
         }
 
         int compressedSize = (int)header.DeclaredSize - header.HeaderSize;

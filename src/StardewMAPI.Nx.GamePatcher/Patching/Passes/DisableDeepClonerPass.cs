@@ -88,7 +88,7 @@ internal sealed class DisableDeepClonerPass : IGamePatchPass
 
             if (setInstanceDefaults is null)
             {
-                return execution.Skipped($"Target method '{GameRunnerType}.SetInstanceDefaults(InstanceGame)' was not found in this assembly.");
+                return execution.Unsupported($"Target method '{GameRunnerType}.SetInstanceDefaults(InstanceGame)' was not found in this assembly; the game version shape changed and the DeepClone call site cannot be patched.");
             }
 
             if (CecilMatch.IsRetOnly(setInstanceDefaults))
@@ -96,7 +96,12 @@ internal sealed class DisableDeepClonerPass : IGamePatchPass
                 return execution.Skipped("Already patched: GameRunner.SetInstanceDefaults is a no-op (ret) and no Force.DeepCloner.DeepClone call remains in game code.");
             }
 
-            return execution.Skipped("No Force.DeepCloner.DeepClone call was found in game code (target not present, already patched, or a different game version).");
+            if (GamePatchExecution.HasAppliedMarker(module, execution.Definition.Id))
+            {
+                return execution.Skipped("Already patched: this assembly carries the disable-deepcloner marker and no Force.DeepCloner.DeepClone call remains in game code.");
+            }
+
+            return execution.Unsupported("No Force.DeepCloner.DeepClone call was found in GameRunner.SetInstanceDefaults (expected IL anchor absent, likely a different game version); refusing to report success without patching.");
         }
 
         int patchedCalls = 0;
@@ -123,6 +128,7 @@ internal sealed class DisableDeepClonerPass : IGamePatchPass
         }
 
         execution.AddDetail($"Module-wide scan of game code (excluding Force.DeepCloner types) found {patchedCalls} DeepClone call(s) in {planned.Select(entry => entry.Method).Distinct().Count()} method(s); all were replaced with nop.");
+        execution.MarkApplied();
         return execution.Applied($"{patchedCalls} Force.DeepCloner.DeepClone call(s) in game code replaced with nop; defaults are assigned directly without LambdaExpression.Compile.");
     }
 

@@ -24,11 +24,13 @@
 #include "sd_names.h"
 #include "content_case.h"
 #include "managed_env.h"
+#include "log_path.h"
 
 #include <dirent.h>
 #include <errno.h>
 #include <malloc.h>
 #include <pthread.h>
+#include <stdarg.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -42,10 +44,84 @@
  * set by aot_config.ini / managed.env / mgruntime-profile.flag); default runs
  * keep the launcher log free of per-second profiling and memory spam.
  */
+static bool launcher_env_flag_enabled(const char *name)
+{
+    const char *value = getenv(name);
+    if (value == NULL)
+        return false;
+    while (*value == ' ' || *value == '\t')
+        value++;
+    size_t len = strlen(value);
+    while (len > 0 && (value[len - 1] == ' ' || value[len - 1] == '\t' || value[len - 1] == '\r' || value[len - 1] == '\n'))
+        len--;
+    if (len == 0)
+        return false;
+    if (len >= 7)
+        return true;
+    char low[8];
+    for (size_t i = 0; i < len; i++)
+    {
+        char c = value[i];
+        low[i] = (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : c;
+    }
+    low[len] = '\0';
+    if (strcmp(low, "0") == 0 || strcmp(low, "false") == 0 || strcmp(low, "off") == 0 || strcmp(low, "no") == 0)
+        return false;
+    return true;
+}
+
 static int launcher_profile_enabled(void)
 {
-    const char *value = getenv("MGRUNTIME_PROFILE");
-    return value != NULL && value[0] != '\0' && !(value[0] == '0' && value[1] == '\0');
+    return launcher_env_flag_enabled("MGRUNTIME_PROFILE");
+}
+
+/*
+ * Messages emitted before application_initialize() opens the per-run launcher
+ * log (managed.env / *.flag notices) are buffered here and flushed to
+ * io_debugf() right after the log redirect is installed, so they appear in
+ * logs/launcher/launcher-*.log instead of only on the debug console.
+ */
+static char g_prelog_env[1024];
+
+static void launcher_env_log(const char *fmt, ...)
+{
+    size_t used = strlen(g_prelog_env);
+    if (used + 2 >= sizeof(g_prelog_env))
+        return;
+    va_list args;
+    va_start(args, fmt);
+    int n = vsnprintf(g_prelog_env + used, sizeof(g_prelog_env) - used, fmt, args);
+    va_end(args);
+    if (n < 0)
+        return;
+    used += (size_t)n;
+    if (used >= sizeof(g_prelog_env))
+        used = sizeof(g_prelog_env) - 1;
+    if (used == 0 || g_prelog_env[used - 1] != '\n')
+    {
+        if (used + 1 < sizeof(g_prelog_env))
+        {
+            g_prelog_env[used++] = '\n';
+            g_prelog_env[used] = '\0';
+        }
+    }
+}
+
+static void launcher_flush_prelog_env(void)
+{
+    char *line = g_prelog_env;
+    while (*line != '\0')
+    {
+        char *nl = strchr(line, '\n');
+        if (nl != NULL)
+            *nl = '\0';
+        if (*line != '\0')
+            io_debugf("%s", line);
+        if (nl == NULL)
+            break;
+        line = nl + 1;
+    }
+    g_prelog_env[0] = '\0';
 }
 
 static void *launcher_mem_monitor(void *arg)
@@ -128,6 +204,13 @@ static void launcher_ensure_sdmc_log_dirs(void)
     (void)mkdir(LAUNCHER_SD_PREFIX LAUNCHER_HOME_DIR "/.local/share", 0777);
     (void)mkdir(LAUNCHER_SD_PREFIX LAUNCHER_HOME_DIR "/.config", 0777);
     (void)mkdir(LAUNCHER_SD_PREFIX LAUNCHER_HOME_DIR "/.cache", 0777);
+
+    /* Retention: keep the newest launcher logs within a bounded total size so
+     * logs/launcher/ cannot fill the SD card over time (the new per-run log is
+     * created afterwards by application_initialize()). */
+    int pruned = log_prune_launcher_logs(LAUNCHER_SD_ROOT "/logs/launcher");
+    if (pruned > 0)
+        io_debugf("stardewmapi-nx: pruned %d old launcher log(s)", pruned);
 }
 
 /*
@@ -276,10 +359,20 @@ static int launcher_files_equal(const char *a_path, const char *b_path)
     return equal;
 }
 
-/* Copy src_path to dst_path (newlib stdio, 128 KiB chunks); return 0 on success. */
+/* Copy src_path to dst_path atomically: write a sibling "<dst>.tmp", flush/close,
+ * then rename over dst_path. On any error the temp file is removed and the previous
+ * dst_path (if any) is left untouched. Return 0 on success. */
 static int launcher_copy_file(const char *src_path, const char *dst_path)
 {
     static unsigned char buf[131072]; /* larger chunk: fewer fsdev write round-trips over MTP/SD */
+    char tmp_path[LAUNCHER_MIRROR_PATH_MAX];
+    int tn = snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", dst_path);
+    if (tn < 0 || tn >= (int)sizeof(tmp_path))
+    {
+        io_debugf("stardewmapi-nx: romfs mirror: destination path too long: %s", dst_path);
+        return -1;
+    }
+
     errno = 0;
     FILE *in = fopen(src_path, "rb");
     if (in == NULL)
@@ -287,11 +380,12 @@ static int launcher_copy_file(const char *src_path, const char *dst_path)
         io_debugf("stardewmapi-nx: romfs mirror: source open failed: %s (errno=%d)", src_path, errno);
         return -1;
     }
+    (void)remove(tmp_path); /* stale temp from an interrupted earlier copy */
     errno = 0;
-    FILE *out = fopen(dst_path, "wb");
+    FILE *out = fopen(tmp_path, "wb");
     if (out == NULL)
     {
-        io_debugf("stardewmapi-nx: romfs mirror: destination open failed: %s (errno=%d)", dst_path, errno);
+        io_debugf("stardewmapi-nx: romfs mirror: destination open failed: %s (errno=%d)", tmp_path, errno);
         (void)fclose(in);
         return -1;
     }
@@ -318,35 +412,57 @@ static int launcher_copy_file(const char *src_path, const char *dst_path)
             break;
         }
     }
-
+    if (ok && fflush(out) != 0)
+        ok = 0;
     if (fclose(out) != 0)
         ok = 0;
     if (fclose(in) != 0)
         ok = 0;
-    return ok ? 0 : -1;
+    if (!ok)
+    {
+        (void)remove(tmp_path);
+        return -1;
+    }
+    if (rename(tmp_path, dst_path) != 0)
+    {
+        /* Some filesystems refuse rename over an existing file: replace it explicitly. */
+        if (remove(dst_path) != 0 || rename(tmp_path, dst_path) != 0)
+        {
+            io_debugf("stardewmapi-nx: romfs mirror: rename %s -> %s failed (errno=%d)", tmp_path, dst_path, errno);
+            (void)remove(tmp_path);
+            return -1;
+        }
+    }
+    return 0;
 }
 
-static void launcher_mirror_romfs_content_manifest(void)
+/* Mirror romfs:/Content/ContentHashes.json to the SD copy atomically. Returns 0 on
+ * success (or when there is no NSP romfs Content), -1 when the copy failed. */
+static int launcher_mirror_romfs_content_manifest(void)
 {
     if (access(LAUNCHER_CONTENT_HASHES_ROMFS, R_OK) != 0)
-        return;
+        return 0;
 
-    (void)setenv(LAUNCHER_CONTENT_ROOT_ENV, LAUNCHER_CONTENT_ROOT_ROMFS, 1);
+    /* Do not overwrite an explicit override from managed.env / [mono] env. */
+    if (getenv(LAUNCHER_CONTENT_ROOT_ENV) == NULL)
+        (void)setenv(LAUNCHER_CONTENT_ROOT_ENV, LAUNCHER_CONTENT_ROOT_ROMFS, 0);
+    else
+        io_debugf("stardewmapi-nx: NSP romfs Content detected, keeping %s=%s",
+                  LAUNCHER_CONTENT_ROOT_ENV, getenv(LAUNCHER_CONTENT_ROOT_ENV));
     (void)mkdir(LAUNCHER_CONTENT_DIR_SD, 0777);
 
     if (launcher_files_equal(LAUNCHER_CONTENT_HASHES_ROMFS, LAUNCHER_CONTENT_HASHES_SD))
     {
         io_debugf("stardewmapi-nx: NSP romfs Content detected, ContentHashes.json already up to date on SD");
-        return;
+        return 0;
     }
     if (launcher_copy_file(LAUNCHER_CONTENT_HASHES_ROMFS, LAUNCHER_CONTENT_HASHES_SD) == 0)
     {
         io_debugf("stardewmapi-nx: NSP romfs Content detected, ContentHashes.json mirrored to SD");
+        return 0;
     }
-    else
-    {
-        io_debugf("stardewmapi-nx: NSP romfs Content detected, failed to mirror ContentHashes.json to SD");
-    }
+    io_debugf("stardewmapi-nx: NSP romfs Content detected, failed to mirror ContentHashes.json to SD (previous SD copy left intact)");
+    return -1;
 }
 
 /*
@@ -570,16 +686,17 @@ static void launcher_mirror_tree(const char *src_dir, const char *dst_dir, launc
     closedir(dir);
 }
 
-static void launcher_mirror_romfs_tree(const char *label, const char *romfs_dir, const char *sd_dir)
+static launcher_mirror_counts launcher_mirror_romfs_tree(const char *label, const char *romfs_dir, const char *sd_dir)
 {
+    launcher_mirror_counts counts = {0, 0, 0, 0};
     if (!launcher_is_dir(romfs_dir))
-        return;
+        return counts;
 
     launcher_mkdir_p(sd_dir);
-    launcher_mirror_counts counts = {0, 0, 0, 0};
     launcher_mirror_tree(romfs_dir, sd_dir, &counts, 0);
     io_debugf("stardewmapi-nx: NSP romfs %s detected, mirrored to SD (%u copied, %u up to date, %u user config kept, %u failed)",
               label, counts.copied, counts.unchanged, counts.user_kept, counts.failed);
+    return counts;
 }
 
 typedef struct
@@ -637,6 +754,21 @@ static void launcher_tree_scan(const char *src_dir, const char *rel_dir, launche
             unsigned long long h = 1469598103934665603ULL;
             h = launcher_fnv1a_update(h, rel_path, strlen(rel_path));
             h = launcher_fnv1a_update(h, &size, sizeof(size));
+            /* Include the file bytes: same-size NSP updates and same-size SD corruption
+               must change the signature, not only path + size. */
+            FILE *f = fopen(src_path, "rb");
+            if (f != NULL)
+            {
+                unsigned char buf[16384];
+                size_t n;
+                while ((n = fread(buf, 1, sizeof(buf), f)) > 0)
+                    h = launcher_fnv1a_update(h, buf, n);
+                (void)fclose(f);
+            }
+            else
+            {
+                h = launcher_fnv1a_update(h, "open-failed", 11);
+            }
             stats->sig ^= h;
             stats->files++;
             stats->bytes += size;
@@ -645,55 +777,91 @@ static void launcher_tree_scan(const char *src_dir, const char *rel_dir, launche
     closedir(dir);
 }
 
-static bool launcher_read_mirror_id(char *out, size_t cap)
+/* Write the mirror marker atomically (temp + rename); "v2" signature includes the
+ * content hash of every RomFS Mods file (path + size + bytes). */
+static void launcher_write_mirror_id(unsigned long long sig, unsigned files, unsigned long long bytes)
 {
-    FILE *f = fopen(LAUNCHER_MODS_MIRROR_ID, "r");
-    if (f == NULL)
-        return false;
-    if (fgets(out, (int)cap, f) == NULL)
-    {
-        (void)fclose(f);
-        return false;
-    }
-    (void)fclose(f);
-    size_t len = strlen(out);
-    while (len > 0 && (out[len - 1] == '\n' || out[len - 1] == '\r'))
-        out[--len] = '\0';
-    return len > 0;
-}
-
-static void launcher_write_mirror_id(unsigned long long sig)
-{
-    FILE *f = fopen(LAUNCHER_MODS_MIRROR_ID, "w");
+    char tmp[LAUNCHER_MIRROR_PATH_MAX];
+    int tn = snprintf(tmp, sizeof(tmp), "%s.tmp", LAUNCHER_MODS_MIRROR_ID);
+    if (tn < 0 || tn >= (int)sizeof(tmp))
+        return;
+    FILE *f = fopen(tmp, "w");
     if (f == NULL)
         return;
-    (void)fprintf(f, "v1 %016llx\n", sig);
-    (void)fclose(f);
+    (void)fprintf(f, "v2 %016llx %u %llu\n", sig, files, bytes);
+    int ok = fflush(f) == 0;
+    if (fclose(f) != 0)
+        ok = 0;
+    if (!ok)
+    {
+        (void)remove(tmp);
+        return;
+    }
+    if (rename(tmp, LAUNCHER_MODS_MIRROR_ID) != 0)
+    {
+        (void)remove(LAUNCHER_MODS_MIRROR_ID);
+        if (rename(tmp, LAUNCHER_MODS_MIRROR_ID) != 0)
+            (void)remove(tmp);
+    }
 }
 
-static void launcher_wait_after_mirror_error(const char *message)
+/*
+ * Show an error overlay and wait for the user. Returns true when the caller may
+ * continue (only when allow_continue and the user pressed A), false when the
+ * applet is closing or the user chose to exit; exiting paths never return.
+ * If the framebuffer overlay cannot be initialised the error is logged and the
+ * caller continues (or exits) without blocking on an invisible prompt. */
+static bool launcher_show_error_wait(const char *title, const char *message, const char *hint, bool allow_continue,
+                                     bool exit_if_overlay_unavailable)
 {
-    overlay_error("Mod data copy to SD failed", message,
-        "Press A to continue anyway, + to exit (details in the launcher log)");
+    if (!overlay_error(title, message, hint))
+    {
+        io_debugf("stardewmapi-nx: error overlay unavailable; %s: %s",
+                  exit_if_overlay_unavailable ? "exiting" : (allow_continue ? "continuing" : "exiting"),
+                  message != NULL ? message : title);
+        if (exit_if_overlay_unavailable)
+        {
+            char full[512];
+            (void)snprintf(full, sizeof(full), "%s: %s", title != NULL ? title : "Error",
+                           message != NULL ? message : "");
+            fatal_error(full); /* error applet / bounded console wait, never returns */
+        }
+        return allow_continue;
+    }
     PadState pad;
     padConfigureInput(1, HidNpadStyleSet_NpadStandard);
     padInitializeDefault(&pad);
     for (;;)
     {
         if (!appletMainLoop())
-            break;
-        padUpdate(&pad);
-        u64 down = padGetButtonsDown(&pad);
-        if (down & HidNpadButton_Plus)
         {
             overlay_end();
             application_force_exit();
             svcExitProcess();
         }
-        if (down & HidNpadButton_A)
-            break;
+        padUpdate(&pad);
+        u64 down = padGetButtonsDown(&pad);
+        if (down & (HidNpadButton_Plus | HidNpadButton_Minus))
+        {
+            overlay_end();
+            if (!allow_continue)
+                return false; /* caller exits with its own status/cleanup */
+            application_force_exit();
+            svcExitProcess();
+        }
+        if (allow_continue && (down & HidNpadButton_A))
+        {
+            overlay_end();
+            return true;
+        }
         svcSleepThread(16000000ULL);
     }
+}
+
+static void launcher_wait_after_mirror_error(const char *message)
+{
+    (void)launcher_show_error_wait("SD card copy failed", message,
+        "Press A to continue anyway, + to exit (details in the launcher log)", true, true);
 }
 
 typedef struct
@@ -882,26 +1050,25 @@ static void launcher_copy_pending(const launcher_pending_list *pending, launcher
     }
 }
 
-static void launcher_mirror_romfs_mod_data(void)
+/* Mirror romfs:/smapi-internal and romfs:/Mods to the SD card. Returns the total
+ * number of files that failed to copy (smapi-internal + Mods); the caller shows
+ * the visible error overlay once for everything. The SD copy is always verified
+ * file-by-file (missing, changed or corrupted files are repaired), so deleted SD
+ * files and same-size changes are no longer hidden by the mirror marker. */
+static unsigned launcher_mirror_romfs_mod_data(void)
 {
-    launcher_mirror_romfs_tree("smapi-internal", LAUNCHER_SMAPI_INTERNAL_ROMFS, LAUNCHER_SMAPI_INTERNAL_SD);
+    g_mp_first_error[0] = '\0';
+    unsigned total_failed = 0;
+    launcher_mirror_counts smapi_counts = launcher_mirror_romfs_tree("smapi-internal", LAUNCHER_SMAPI_INTERNAL_ROMFS, LAUNCHER_SMAPI_INTERNAL_SD);
+    total_failed += smapi_counts.failed;
+    if (smapi_counts.failed > 0)
+        io_debugf("stardewmapi-nx: romfs smapi-internal mirror incomplete (%u failed)", smapi_counts.failed);
 
     if (!launcher_is_dir(LAUNCHER_MODS_ROMFS))
-        return;
+        return total_failed;
 
     launcher_tree_stats stats = {0, 0, 0};
     launcher_tree_scan(LAUNCHER_MODS_ROMFS, "", &stats, 0);
-
-    char marker[64];
-    char expected[64];
-    (void)snprintf(expected, sizeof(expected), "v1 %016llx", stats.sig);
-    if (launcher_is_dir(LAUNCHER_MODS_SD) && launcher_read_mirror_id(marker, sizeof(marker))
-        && strcmp(marker, expected) == 0)
-    {
-        io_debugf("stardewmapi-nx: NSP romfs Mods detected, SD mirror up to date (%u files, %llu bytes, id %016llx)",
-            stats.files, stats.bytes, stats.sig);
-        return;
-    }
 
     bool show_overlay = stats.files > 200 || stats.bytes > (8ULL * 1024ULL * 1024ULL);
     g_mp_tracking = true;
@@ -910,7 +1077,6 @@ static void launcher_mirror_romfs_mod_data(void)
     g_mp_total_bytes = stats.bytes;
     g_mp_files_done = 0;
     g_mp_bytes_done = 0;
-    g_mp_first_error[0] = '\0';
     g_mp_start_ms = launcher_now_ms();
     g_mp_last_paint_ms = 0;
     g_mp_last_log_ms = 0;
@@ -963,20 +1129,21 @@ static void launcher_mirror_romfs_mod_data(void)
 
     g_mp_tracking = false;
     launcher_pending_free(&pending);
+    total_failed += counts.failed;
     if (counts.failed == 0)
     {
-        launcher_write_mirror_id(stats.sig);
+        launcher_write_mirror_id(stats.sig, stats.files, stats.bytes);
     }
     else
     {
         char msg[640];
-        (void)snprintf(msg, sizeof(msg), "%u of %u files could not be copied to the SD card.\n%s",
+        (void)snprintf(msg, sizeof(msg), "%u of %u mod files could not be copied to the SD card.\n%s",
             counts.failed, stats.files,
             g_mp_first_error[0] != '\0' ? g_mp_first_error : "See the launcher log for details.");
         io_debugf("stardewmapi-nx: romfs Mods mirror incomplete: %s", msg);
-        launcher_wait_after_mirror_error(msg);
     }
     overlay_end();
+    return total_failed;
 }
 
 /*
@@ -1019,10 +1186,10 @@ static void launcher_apply_managed_env(void)
         if (managed_env_apply_file(paths[i], launcher_managed_env_setenv, NULL, &result) == 0)
         {
             if (result.invalid > 0)
-                io_debugf("stardewmapi-nx: managed.env: applied %d override(s), ignored %d invalid line(s)",
+                launcher_env_log("stardewmapi-nx: managed.env: applied %d override(s), ignored %d invalid line(s)",
                     result.applied, result.invalid);
             else
-                io_debugf("stardewmapi-nx: managed.env: applied %d override(s)", result.applied);
+                launcher_env_log("stardewmapi-nx: managed.env: applied %d override(s)", result.applied);
             return;
         }
     }
@@ -1040,11 +1207,11 @@ static void launcher_set_managed_env(void)
         { "XDG_CONFIG_HOME", LAUNCHER_HOME_DIR "/.config" },
         { "XDG_CACHE_HOME", LAUNCHER_HOME_DIR "/.cache" },
         { "TMPDIR", LAUNCHER_HOME_DIR "/.cache" },
-        // StardewMAPI-nx: Mesa's on-disk shader cache compresses entries with
-        // libzstd; on the exhausted 1.5 GiB newlib heap ZSTD_compress crashed
-        // during new-game map loads. The cache is optional and only adds SD
-        // writes + memory pressure, so disable it for the Switch runtime.
-        { "MESA_SHADER_CACHE_DISABLE", "true" },
+        // StardewMAPI-nx: MESA_SHADER_CACHE_DISABLE is no longer forced here.
+        // The mgruntime pipeline-cache patch sets it (overwrite=0) only while
+        // the native pipeline cache is active, so MGRUNTIME_PIPELINE_CACHE=0
+        // leaves Mesa's disk cache alone as documented, and an explicit user
+        // value from managed.env / [mono] env is honored.
     };
 
     for (size_t i = 0; i < sizeof(env) / sizeof(env[0]); i++)
@@ -1065,7 +1232,7 @@ static void launcher_set_managed_env(void)
         || access("sdmc:" LAUNCHER_SD_ROOT_DIR "/mgruntime-profile.flag", F_OK) == 0)
     {
         (void)setenv("MGRUNTIME_PROFILE", "1", 1);
-        io_debugf("stardewmapi-nx: " LAUNCHER_SD_ROOT_DIR "/mgruntime-profile.flag present, MGRUNTIME_PROFILE=1 (mg-profile enabled)");
+        launcher_env_log("stardewmapi-nx: " LAUNCHER_SD_ROOT_DIR "/mgruntime-profile.flag present, MGRUNTIME_PROFILE=1 (mg-profile enabled)");
     }
 
     /*
@@ -1081,7 +1248,7 @@ static void launcher_set_managed_env(void)
         || access("sdmc:" LAUNCHER_SD_ROOT_DIR "/smapi-profile.flag", F_OK) == 0)
     {
         (void)setenv("STARDEWMAPI_SMAPI_PROFILE", "1", 1);
-        io_debugf("stardewmapi-nx: " LAUNCHER_SD_ROOT_DIR "/smapi-profile.flag present, STARDEWMAPI_SMAPI_PROFILE=1 (smapi-profile enabled)");
+        launcher_env_log("stardewmapi-nx: " LAUNCHER_SD_ROOT_DIR "/smapi-profile.flag present, STARDEWMAPI_SMAPI_PROFILE=1 (smapi-profile enabled)");
     }
 
     /*
@@ -1094,10 +1261,11 @@ static void launcher_set_managed_env(void)
         || access("sdmc:" LAUNCHER_SD_ROOT_DIR "/smapi-legacy-update.flag", F_OK) == 0)
     {
         (void)setenv("STARDEWMAPI_SMAPI_FAST_UPDATE", "0", 1);
-        io_debugf("stardewmapi-nx: " LAUNCHER_SD_ROOT_DIR "/smapi-legacy-update.flag present, STARDEWMAPI_SMAPI_FAST_UPDATE=0 (legacy SMAPI update paths)");
+        launcher_env_log("stardewmapi-nx: " LAUNCHER_SD_ROOT_DIR "/smapi-legacy-update.flag present, STARDEWMAPI_SMAPI_FAST_UPDATE=0 (legacy SMAPI update paths)");
     }
 
-    /* SD-card KEY=VALUE overrides last; aot_config.ini [mono] env is applied later by mono and wins. */
+    /* SD-card KEY=VALUE overrides last; aot_config.ini [mono] env is applied later during
+     * application_initialize() (before ICU/content/index consumers) and still wins. */
     launcher_apply_managed_env();
 }
 
@@ -1184,7 +1352,10 @@ int main(int argc, char *argv[])
     Result rc = romfsInit();
     if (R_FAILED(rc))
     {
-        io_debugf("stardewmapi-nx: romfsInit failed: %08X", rc);
+        char msg[128];
+        (void)snprintf(msg, sizeof(msg),
+            "Failed to initialize RomFS (romfsInit: 0x%08X).\nThe application data (romfs) is missing or corrupt.", (unsigned)rc);
+        fatal_error(msg);
         return 1;
     }
 
@@ -1194,7 +1365,7 @@ int main(int argc, char *argv[])
      */
     if (chdir("romfs:/") != 0)
     {
-        io_debugf("stardewmapi-nx: chdir(romfs:/) failed");
+        fatal_error("Failed to enter romfs:/ (the RomFS could not be opened).");
         romfsExit();
         return 1;
     }
@@ -1204,6 +1375,9 @@ int main(int argc, char *argv[])
         romfsExit();
         return 1;
     }
+
+    /* Flush messages buffered before stdio was redirected (managed.env, *.flag) into the log. */
+    launcher_flush_prelog_env();
 
     /* Log the launcher and component versions into the per-run launcher log. */
     build_info_log();
@@ -1217,7 +1391,7 @@ int main(int argc, char *argv[])
     sd_names_install();
 
     /* NSP builds: romfs:/Content -> STARDEWMAPI_NX_CONTENT_ROOT + SD manifest mirror. */
-    launcher_mirror_romfs_content_manifest();
+    int content_mirror_failed = launcher_mirror_romfs_content_manifest() != 0;
 
     /*
      * Case-insensitive, backslash-tolerant lookup for romfs:/Content: build the
@@ -1234,16 +1408,41 @@ int main(int argc, char *argv[])
      * /switch/StardewMAPI-nx/Mods). No-op when the RomFS carries no mod data
      * (NRO/SD layout).
      */
-    launcher_mirror_romfs_mod_data();
+    unsigned mirror_failed = launcher_mirror_romfs_mod_data();
+    if (content_mirror_failed || mirror_failed > 0)
+    {
+        char msg[640];
+        (void)snprintf(msg, sizeof(msg), "%u mod-data file(s) could not be copied to the SD card.%s\n%s",
+            mirror_failed,
+            content_mirror_failed ? "\nContentHashes.json mirror failed (previous SD copy left intact)." : "",
+            g_mp_first_error[0] != '\0' ? g_mp_first_error : "See the launcher log for details.");
+        io_debugf("stardewmapi-nx: mirror incomplete: %s", msg);
+        launcher_wait_after_mirror_error(msg);
+    }
 
     /*
      * Read-only import of the official Stardew Valley save data into the
      * desktop-layout Saves folder
      * (sdmc:/switch/StardewMAPI-nx/home/.config/StardewValley/Saves) before
      * Mono starts, then removes the one-shot SD staging folders. Logs to the
-     * per-run launcher log via io_debugf(); never fatal.
+     * per-run launcher log via io_debugf(); problems are surfaced in the overlay
+     * with an option to continue or exit.
      */
-    switch_saves_import();
+    switch_saves_status saves_status = switch_saves_import();
+    if (saves_status.import_failed > 0 || saves_status.unimported || saves_status.console_error)
+    {
+        char smsg[600];
+        (void)snprintf(smsg, sizeof(smsg),
+            "Official save import finished with problems:\n"
+            "imported %u, kept %u, failed %u.%s%s\n"
+            "See saves-import/ and the launcher log on the SD card.",
+            saves_status.imported, saves_status.kept, saves_status.failed,
+            saves_status.console_error ? "\nOfficial console save data could not be imported (mount failed or files invalid)." : "",
+            saves_status.unimported ? "\nsaves-import/ was kept because it still has files not imported." : "");
+        io_debugf("stardewmapi-nx: save import issues: %s", smsg);
+        (void)launcher_show_error_wait("Save import problem", smsg,
+            "Press A to continue anyway, + to exit (details in the launcher log)", true, false);
+    }
     overlay_end();
 
     /*
@@ -1338,12 +1537,36 @@ int main(int argc, char *argv[])
      */
     if (chdir(LAUNCHER_SD_ROOT) != 0)
     {
-        io_debugf("stardewmapi-nx: chdir(" LAUNCHER_SD_ROOT ") failed (managed SD paths will not resolve)");
+        io_debugf("stardewmapi-nx: chdir(" LAUNCHER_SD_ROOT ") failed (errno=%d); creating it and retrying", errno);
+        launcher_mkdir_p(LAUNCHER_SD_ROOT);
+        if (chdir(LAUNCHER_SD_ROOT) != 0)
+        {
+            char cmsg[256];
+            (void)snprintf(cmsg, sizeof(cmsg),
+                "Cannot enter " LAUNCHER_SD_ROOT " (errno=%d).\n"
+                "The SD card is missing, read-only or full; the game cannot use its SD data/saves.", errno);
+            fatal_error(cmsg);
+            return 1;
+        }
     }
 
     io_debugf("stardewmapi-nx: mono_jit_exec");
-    mono_jit_exec(domain, assembly, 1, monoargs);
-    io_debugf("stardewmapi-nx: managed Main returned");
+    int managed_rc = mono_jit_exec(domain, assembly, 1, monoargs);
+    io_debugf("stardewmapi-nx: managed Main returned %d", managed_rc);
+    if (managed_rc != 0)
+    {
+        char emsg[320];
+        (void)snprintf(emsg, sizeof(emsg),
+            "The game stopped with error code %d.\nSee logs/launcher/ and SMAPI-latest.txt on the SD card.",
+            managed_rc);
+        io_debugf("stardewmapi-nx: managed failure: %s", emsg);
+        (void)launcher_show_error_wait("StardewMAPI-nx stopped", emsg,
+            "Press + to exit (details in the launcher log)", false, true);
+        mono_jit_cleanup(domain);
+        romfsExit();
+        application_force_exit_code(managed_rc);
+        return managed_rc;
+    }
 
     mono_jit_cleanup(domain);
 

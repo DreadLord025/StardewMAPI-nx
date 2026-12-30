@@ -85,23 +85,44 @@ public static class BakedModCatalogGenerator
             proxyRegistrations.Add((interfaceType, proxyType));
         }
 
-        // 2. Resolve the mod specs (explicit list or discovery + dependency resolution).
-        IReadOnlyList<BakedModSpec> specs = BakedModSetResolver.Resolve(options, diagnostics);
         if (HasErrors(diagnostics))
             return Failed(diagnostics);
+
+        bool lenient = options.SkipInvalidMods;
+
+        // 2. Resolve the mod specs (explicit list or discovery + dependency resolution).
+        BakedModSetResolution set = BakedModSetResolver.Resolve(options, diagnostics, lenient);
+        if (set.Fatal || (!lenient && HasErrors(diagnostics)))
+            return Failed(diagnostics);
+        IReadOnlyList<BakedModSpec> specs = set.Specs;
 
         cancellationToken.ThrowIfCancellationRequested();
 
-        // 3. Validate each spec, resolve entry types with Cecil and hash the entry DLLs.
+        // 3. Validate each spec, resolve entry types with Cecil and hash the entry DLLs. Publicized DLLs are
+        // tracked so that any later fatal error restores the original source mod bytes.
+        var publicizedFiles = new List<(string Path, byte[] Original)>();
         string[] hostDirectories = AssignHostDirectories(specs, hostModsPath, options.ModRoots, diagnostics);
-        List<BakedResolvedMod> resolvedMods = ResolveMods(specs, hostDirectories, smapiPath, options.PublicizeEntryTypes, BuildEntrySearchDirs(specs, options, additionalReferences), new Dictionary<string, List<(string TypeName, string MethodName)>>(), diagnostics, cancellationToken);
-        if (HasErrors(diagnostics))
+        List<BakedResolvedMod> resolvedMods = ResolveMods(specs, hostDirectories, smapiPath, options, BuildEntrySearchDirs(specs, options, additionalReferences), new Dictionary<string, List<(string TypeName, string MethodName)>>(), publicizedFiles, diagnostics, cancellationToken);
+        if (!lenient && HasErrors(diagnostics))
+        {
+            RestorePublicized(publicizedFiles);
             return Failed(diagnostics);
+        }
+
+        DetectDllNameCollisions(resolvedMods, diagnostics);
+        if (!lenient && HasErrors(diagnostics))
+        {
+            RestorePublicized(publicizedFiles);
+            return Failed(diagnostics);
+        }
 
         // 4. Validate and normalize the optional Harmony patch plan.
         HarmonyPlanValidationResult planResult = HarmonyPlanValidator.Process(options.PatchPlanPath, diagnostics);
-        if (!planResult.Success || HasErrors(diagnostics))
+        if (!planResult.Success || (!lenient && HasErrors(diagnostics)))
+        {
+            RestorePublicized(publicizedFiles);
             return Failed(diagnostics);
+        }
 
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -114,15 +135,21 @@ public static class BakedModCatalogGenerator
             renderedClassName!,
             diagnostics,
             cancellationToken);
-        if (proxyResult.Failed || HasErrors(diagnostics))
+        if (proxyResult.Failed || (!lenient && HasErrors(diagnostics)))
+        {
+            RestorePublicized(publicizedFiles);
             return Failed(diagnostics);
+        }
 
         cancellationToken.ThrowIfCancellationRequested();
 
         // 6. Emit the executable bootstrap entry point and embedded Switch host sources when enabled.
         BootstrapStepResult bootstrapResult = BootstrapIntegration.Run(options, renderedNamespace!, renderedClassName!, diagnostics);
-        if (bootstrapResult.Failed || HasErrors(diagnostics))
+        if (bootstrapResult.Failed || (!lenient && HasErrors(diagnostics)))
+        {
+            RestorePublicized(publicizedFiles);
             return Failed(diagnostics);
+        }
 
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -282,12 +309,16 @@ public static class BakedModCatalogGenerator
         IReadOnlyList<BakedModSpec> specs,
         IReadOnlyList<string> hostDirectories,
         string? smapiAssemblyPath,
-        bool publicizeEntryTypes,
+        BakingOptions options,
         IReadOnlyList<string> entrySearchDirs,
         Dictionary<string, List<(string TypeName, string MethodName)>> appliedPatchMethods,
+        List<(string Path, byte[] Original)> publicizedFiles,
         List<BakingDiagnostic> diagnostics,
         CancellationToken cancellationToken)
     {
+        bool publicizeEntryTypes = options.PublicizeEntryTypes;
+        SemanticVersion? hostApiVersion = ParseHostVersion(options.HostApiVersion);
+        SemanticVersion? hostGameVersion = ParseHostVersion(options.HostGameVersion);
         var resolved = new List<BakedResolvedMod>(specs.Count);
         var seenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var assemblyNameOwners = new Dictionary<string, (string UniqueId, string Path)>(StringComparer.OrdinalIgnoreCase);
@@ -304,6 +335,8 @@ public static class BakedModCatalogGenerator
                 diagnostics.Add(Error("MOD_INVALID", $"Mod at index {i} has no UniqueID."));
             else if (ContainsWhitespaceOrComma(uniqueId))
                 diagnostics.Add(Error("MOD_INVALID", $"UniqueID '{uniqueId}' can't contain whitespace or commas.", modId));
+            else if (!IsValidSlug(uniqueId))
+                diagnostics.Add(Error("MOD_INVALID", $"UniqueID '{uniqueId}' is invalid (IDs must only contain letters, numbers, underscores, periods, or hyphens).", modId));
             else if (!seenIds.Add(uniqueId))
                 diagnostics.Add(Error("DUPLICATE_MOD_ID", $"Duplicate UniqueID '{uniqueId}'; each mod may appear only once in the catalog.", modId));
 
@@ -314,16 +347,40 @@ public static class BakedModCatalogGenerator
             // SMAPI does not require Author (several real mods omit it, e.g. VisitMountVapius); allow an empty author.
             string author = spec.Author?.Trim() ?? string.Empty;
 
-            string? version = ValidateVersion(spec.Version, $"Mod '{uniqueId}' Version", modId, required: true, diagnostics);
-            string? minimumApiVersion = ValidateVersion(spec.MinimumApiVersion, $"Mod '{uniqueId}' MinimumApiVersion", modId, required: false, diagnostics);
-            string? minimumGameVersion = ValidateVersion(spec.MinimumGameVersion, $"Mod '{uniqueId}' MinimumGameVersion", modId, required: false, diagnostics);
+            SemanticVersion? versionParsed = ValidateVersion(spec.Version, $"Mod '{uniqueId}' Version", modId, required: true, diagnostics);
+            string? version = versionParsed?.ToString();
+            SemanticVersion? minimumApiParsed = ValidateVersion(spec.MinimumApiVersion, $"Mod '{uniqueId}' MinimumApiVersion", modId, required: false, diagnostics);
+            string? minimumApiVersion = minimumApiParsed?.ToString();
+            SemanticVersion? minimumGameParsed = ValidateVersion(spec.MinimumGameVersion, $"Mod '{uniqueId}' MinimumGameVersion", modId, required: false, diagnostics);
+            string? minimumGameVersion = minimumGameParsed?.ToString();
+
+            // Mirror ModResolver.ValidateManifests: mods requiring a newer SMAPI or game are rejected at runtime.
+            if (minimumApiParsed is { } minApi && hostApiVersion is { } hostApi && minApi.CompareTo(hostApi) > 0)
+            {
+                diagnostics.Add(Error(
+                    "MOD_INCOMPATIBLE",
+                    $"Mod '{uniqueId}' requires SMAPI {minApi} or later, but the baked host API version is {hostApi}.",
+                    modId));
+            }
+
+            if (minimumGameParsed is { } minGame && hostGameVersion is { } hostGame && minGame.CompareTo(hostGame) > 0)
+            {
+                diagnostics.Add(Error(
+                    "MOD_INCOMPATIBLE",
+                    $"Mod '{uniqueId}' requires Stardew Valley {minGame} or later, but the baked host game version is {hostGame}.",
+                    modId));
+            }
 
             string? contentPackFor = NullIfWhiteSpace(spec.ContentPackFor);
             if (contentPackFor is not null && ContainsWhitespaceOrComma(contentPackFor))
                 diagnostics.Add(Error("MOD_INVALID", $"Mod '{uniqueId}' ContentPackFor '{contentPackFor}' can't contain whitespace or commas.", modId));
-            string? contentPackMinVersion = ValidateVersion(spec.ContentPackForMinimumVersion, $"Mod '{uniqueId}' ContentPackFor.MinimumVersion", modId, required: false, diagnostics);
+            else if (contentPackFor is not null && !IsValidSlug(contentPackFor))
+                diagnostics.Add(Error("MOD_INVALID", $"Mod '{uniqueId}' ContentPackFor '{contentPackFor}' is invalid (IDs must only contain letters, numbers, underscores, periods, or hyphens).", modId));
+            string? contentPackMinVersion = ValidateVersion(spec.ContentPackForMinimumVersion, $"Mod '{uniqueId}' ContentPackFor.MinimumVersion", modId, required: false, diagnostics)?.ToString();
 
             string? entryDll = NullIfWhiteSpace(spec.EntryDll);
+            if (entryDll is not null && !IsValidEntryDllFileName(entryDll))
+                diagnostics.Add(Error("MOD_INVALID", $"Mod '{uniqueId}' EntryDll '{entryDll}' must be a file name inside the mod folder (no directory separators or invalid filename characters).", modId));
             string? explicitEntryType = NullIfWhiteSpace(spec.EntryType);
             string? entryDllPath = NullIfWhiteSpace(spec.EntryDllPath);
 
@@ -344,7 +401,13 @@ public static class BakedModCatalogGenerator
                     continue;
                 }
 
-                string? dependencyMinVersion = ValidateVersion(dependency.MinimumVersion, $"Mod '{uniqueId}' dependency '{dependencyId}' MinimumVersion", modId, required: false, diagnostics);
+                if (!IsValidSlug(dependencyId))
+                {
+                    diagnostics.Add(Error("MOD_INVALID", $"Mod '{uniqueId}' dependency[{d}] UniqueID '{dependencyId}' is invalid (IDs must only contain letters, numbers, underscores, periods, or hyphens).", modId));
+                    continue;
+                }
+
+                string? dependencyMinVersion = ValidateVersion(dependency.MinimumVersion, $"Mod '{uniqueId}' dependency '{dependencyId}' MinimumVersion", modId, required: false, diagnostics)?.ToString();
                 dependencies.Add(new BakedModDependency(dependencyId, dependencyMinVersion, dependency.IsRequired));
             }
 
@@ -410,7 +473,9 @@ public static class BakedModCatalogGenerator
             if (fullEntryDllPath is null)
                 continue;
 
-            if (!File.Exists(fullEntryDllPath))
+            // Switch/SD paths are case-insensitive: resolve the real on-disk path even on case-sensitive hosts.
+            string? existingEntryDllPath = PathUtilities.ResolveExistingPath(fullEntryDllPath);
+            if (existingEntryDllPath is null)
             {
                 diagnostics.Add(Error(
                     "ENTRY_DLL_NOT_FOUND",
@@ -419,6 +484,51 @@ public static class BakedModCatalogGenerator
                 continue;
             }
 
+            fullEntryDllPath = existingEntryDllPath;
+
+            // The emitted project and catalog reference an entry assembly by its simple name
+            // (typeof(global::Namespace.ModEntry)), so two mods cannot share one assembly name:
+            // both catalog entries would bind to the first DLL's entry type. Check this before
+            // publicizing in place so a duplicate mod never mutates its source DLL.
+            string? preAssemblyName = EntryTypeResolver.TryGetAssemblySimpleName(fullEntryDllPath);
+            if (!string.IsNullOrEmpty(preAssemblyName) && assemblyNameOwners.TryGetValue(preAssemblyName, out var claimed))
+            {
+                diagnostics.Add(Error(
+                    "DUPLICATE_ASSEMBLY_NAME",
+                    $"Mod '{uniqueId}' entry assembly '{preAssemblyName}' ('{fullEntryDllPath}') has the same assembly name as mod '{claimed.UniqueId}' ('{claimed.Path}'); the baked catalog can reference only one assembly per simple name.",
+                    modId));
+                continue;
+            }
+
+            List<(string TypeName, string MethodName)>? modPatchMethods = null;
+            if (appliedPatchMethods.Count > 0 && uniqueId.Length > 0)
+                appliedPatchMethods.TryGetValue(uniqueId, out modPatchMethods);
+            byte[]? originalBytes = null;
+            EntryTypeResolution entryResolution = publicizeEntryTypes
+                ? EntryTypeResolver.PublicizeIfNeeded(fullEntryDllPath, explicitEntryType, smapiAssemblyPath, modId ?? uniqueId, out originalBytes, entrySearchDirs, modPatchMethods)
+                : EntryTypeResolver.Resolve(fullEntryDllPath, explicitEntryType, smapiAssemblyPath, modId ?? uniqueId, entrySearchDirs);
+            if (originalBytes is not null)
+                publicizedFiles.Add((fullEntryDllPath, originalBytes));
+            if (!entryResolution.Success)
+            {
+                diagnostics.Add(entryResolution.Error!);
+                continue;
+            }
+
+            string assemblyName = entryResolution.AssemblyName ?? string.Empty;
+            if (preAssemblyName is null && assemblyName.Length > 0 && assemblyNameOwners.TryGetValue(assemblyName, out claimed))
+            {
+                diagnostics.Add(Error(
+                    "DUPLICATE_ASSEMBLY_NAME",
+                    $"Mod '{uniqueId}' entry assembly '{assemblyName}' ('{fullEntryDllPath}') has the same assembly name as mod '{claimed.UniqueId}' ('{claimed.Path}'); the baked catalog can reference only one assembly per simple name.",
+                    modId));
+                continue;
+            }
+
+            if (assemblyName.Length > 0)
+                assemblyNameOwners[assemblyName] = (uniqueId, fullEntryDllPath);
+
+            // Hash the bytes that are actually compiled/AOTed (after any in-place publicize rewrite).
             string hash;
             try
             {
@@ -432,34 +542,6 @@ public static class BakedModCatalogGenerator
                     modId));
                 continue;
             }
-
-            List<(string TypeName, string MethodName)>? modPatchMethods = null;
-            if (appliedPatchMethods.Count > 0 && uniqueId.Length > 0)
-                appliedPatchMethods.TryGetValue(uniqueId, out modPatchMethods);
-            EntryTypeResolution entryResolution = publicizeEntryTypes
-                ? EntryTypeResolver.PublicizeIfNeeded(fullEntryDllPath, explicitEntryType, smapiAssemblyPath, modId ?? uniqueId, entrySearchDirs, modPatchMethods)
-                : EntryTypeResolver.Resolve(fullEntryDllPath, explicitEntryType, smapiAssemblyPath, modId ?? uniqueId, entrySearchDirs);
-            if (!entryResolution.Success)
-            {
-                diagnostics.Add(entryResolution.Error!);
-                continue;
-            }
-
-            // The emitted project and catalog reference an entry assembly by its simple name
-            // (typeof(global::Namespace.ModEntry)), so two mods cannot share one assembly name:
-            // both catalog entries would bind to the first DLL's entry type.
-            string assemblyName = entryResolution.AssemblyName ?? string.Empty;
-            if (assemblyName.Length > 0 && assemblyNameOwners.TryGetValue(assemblyName, out var claimed))
-            {
-                diagnostics.Add(Error(
-                    "DUPLICATE_ASSEMBLY_NAME",
-                    $"Mod '{uniqueId}' entry assembly '{assemblyName}' ('{fullEntryDllPath}') has the same assembly name as mod '{claimed.UniqueId}' ('{claimed.Path}'); the baked catalog can reference only one assembly per simple name.",
-                    modId));
-                continue;
-            }
-
-            if (assemblyName.Length > 0)
-                assemblyNameOwners[assemblyName] = (uniqueId, fullEntryDllPath);
 
             normalizedSpec = normalizedSpec with { EntryDllPath = fullEntryDllPath };
             resolved.Add(new BakedResolvedMod
@@ -602,7 +684,8 @@ public static class BakedModCatalogGenerator
             string directory = Path.GetFullPath(spec.Directory);
             string fullPath = Path.GetFullPath(Path.Combine(directory, entryDll));
             string prefix = directory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
-            StringComparison comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            // Mod trees are SD/FAT style case-insensitive on the Switch host; match that on every build host.
+            StringComparison comparison = StringComparison.OrdinalIgnoreCase;
             if (!fullPath.StartsWith(prefix, comparison))
             {
                 diagnostics.Add(Error(
@@ -636,7 +719,7 @@ public static class BakedModCatalogGenerator
         ContentPackFor = mod.Spec.ContentPackFor,
     };
 
-    private static string? ValidateVersion(
+    private static SemanticVersion? ValidateVersion(
         string? rawValue,
         string context,
         string? modId,
@@ -657,6 +740,13 @@ public static class BakedModCatalogGenerator
             return null;
         }
 
+        // SMAPI's ManifestValidator treats a 0.0.0 version (including 0.0 / 0.0.0.0 normalized) as missing.
+        if (required && parsed.ToString() == "0.0.0")
+        {
+            diagnostics.Add(Error("MOD_INVALID_VERSION", $"{context} '{text}' is treated as missing by SMAPI (0.0.0 is not a valid version).", modId));
+            return null;
+        }
+
         if (parsed.Revision != 0)
         {
             diagnostics.Add(Warning(
@@ -665,8 +755,114 @@ public static class BakedModCatalogGenerator
                 modId));
         }
 
-        return parsed.ToString();
+        return parsed;
     }
+
+    private static SemanticVersion? ParseHostVersion(string? value)
+    {
+        string? text = NullIfWhiteSpace(value);
+        return text is not null && SemanticVersion.TryParse(text, out SemanticVersion parsed) ? parsed : null;
+    }
+
+    private static bool IsValidSlug(string value)
+    {
+        foreach (char ch in value)
+        {
+            if (!char.IsLetterOrDigit(ch) && ch is not ('_' or '.' or '-'))
+                return false;
+        }
+
+        return value.Length > 0;
+    }
+
+    private static bool IsValidEntryDllFileName(string entryDll)
+    {
+        if (entryDll.Contains('/') || entryDll.Contains('\\') || entryDll is "." or "..")
+            return false;
+        foreach (char ch in entryDll)
+        {
+            if (ch == '\0' || Path.GetInvalidFileNameChars().Contains(ch))
+                return false;
+        }
+
+        return true;
+    }
+
+    private static void RestorePublicized(List<(string Path, byte[] Original)> publicizedFiles)
+    {
+        foreach ((string path, byte[] original) in publicizedFiles)
+        {
+            try
+            {
+                File.WriteAllBytes(path, original);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
+            {
+                // Best effort rollback; the original bytes were captured before the in-place rewrite.
+            }
+        }
+    }
+
+    /// <summary>
+    /// stage_bake copies mod DLLs into a single aot-inputs directory keyed by file name; two different mods
+    /// shipping DLLs with the same file name would silently lose one assembly from AOT. Report the collision
+    /// early with both mods named so the build fails loudly (or the diagnostic is surfaced in lenient mode).
+    /// </summary>
+    private static void DetectDllNameCollisions(IReadOnlyList<BakedResolvedMod> resolvedMods, List<BakingDiagnostic> diagnostics)
+    {
+        var owners = new Dictionary<string, (string UniqueId, string Path)>(StringComparer.OrdinalIgnoreCase);
+        foreach (BakedResolvedMod mod in resolvedMods)
+        {
+            if (mod.IsContentPack || string.IsNullOrWhiteSpace(mod.Spec.Directory))
+                continue;
+
+            string directory;
+            try
+            {
+                directory = Path.GetFullPath(mod.Spec.Directory);
+            }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+            {
+                continue;
+            }
+
+            if (!Directory.Exists(directory))
+                continue;
+
+            IEnumerable<string> dlls;
+            try
+            {
+                dlls = Directory.EnumerateFiles(directory, "*.dll", SearchOption.AllDirectories)
+                    .OrderBy(path => path, StringComparer.OrdinalIgnoreCase)
+                    .ToArray();
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                continue;
+            }
+
+            foreach (string dll in dlls)
+            {
+                string fullPath = Path.GetFullPath(dll);
+                string fileName = Path.GetFileName(fullPath);
+                if (owners.TryGetValue(fileName, out var owner))
+                {
+                    if (PathComparerEquals(owner.Path, fullPath) || string.Equals(owner.UniqueId, mod.Spec.UniqueID, StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    diagnostics.Add(Error(
+                        "MOD_DLL_NAME_COLLISION",
+                        $"Mods '{owner.UniqueId}' ('{owner.Path}') and '{mod.Spec.UniqueID}' ('{fullPath}') both ship a DLL named '{fileName}'; the AOT input folder is keyed by file name and would drop one assembly. Rename one of the DLLs so every assembly has a unique file name.",
+                        mod.Spec.UniqueID));
+                    continue;
+                }
+
+                owners[fileName] = (mod.Spec.UniqueID, fullPath);
+            }
+        }
+    }
+
+    private static bool PathComparerEquals(string left, string right)
+        => string.Equals(left, right, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
 
     private static string ComputeSha256(string path)
     {

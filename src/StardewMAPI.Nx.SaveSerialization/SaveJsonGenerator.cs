@@ -49,20 +49,56 @@ public static class SaveJsonGenerator
     public const string ProjectFileName = "SaveSerialization.csproj";
     public const string RuntimeFolderName = "Runtime";
 
+    private const string DefaultNamespace = "StardewMAPI.Nx.SaveSerialization";
+    internal static readonly HashSet<string> ReservedKeywords = new(StringComparer.Ordinal)
+    {
+        "abstract", "as", "base", "bool", "break", "byte", "case", "catch", "char", "checked", "class", "const", "continue",
+        "decimal", "default", "delegate", "do", "double", "else", "enum", "event", "explicit", "extern", "false", "finally",
+        "fixed", "float", "for", "foreach", "goto", "if", "implicit", "in", "int", "interface", "internal", "is", "lock", "long",
+        "namespace", "new", "null", "object", "operator", "out", "override", "params", "private", "protected", "public",
+        "readonly", "ref", "return", "sbyte", "sealed", "short", "sizeof", "stackalloc", "static", "string", "struct", "switch",
+        "this", "throw", "true", "try", "typeof", "uint", "ulong", "unchecked", "unsafe", "ushort", "using", "virtual", "void",
+        "volatile", "while",
+    };
+
     public static SaveSerializationGenerationResult Generate(SaveSerializationGenerationOptions options)
     {
         var errors = new List<string>();
         var warnings = new List<string>();
-        string gamePath = Path.GetFullPath(options.GameAssemblyPath ?? string.Empty);
-        if (!File.Exists(gamePath)) errors.Add($"Game assembly not found: {gamePath}");
-        string outputDir = Path.GetFullPath(options.OutputDirectory ?? string.Empty);
-        if (options.OutputDirectory is null || options.OutputDirectory.Length == 0) errors.Add("Output directory is required.");
+        if (options is null)
+        {
+            errors.Add("Generation options are required.");
+            return new SaveSerializationGenerationResult { Errors = errors };
+        }
+
+        if (string.IsNullOrWhiteSpace(options.GameAssemblyPath)) errors.Add("Game assembly path is required.");
+        if (string.IsNullOrWhiteSpace(options.OutputDirectory)) errors.Add("Output directory is required.");
+        if (string.IsNullOrWhiteSpace(options.RootTypeName)) errors.Add("Root type name is required.");
+        ValidateOptionNames(options, errors);
         if (errors.Count > 0) return new SaveSerializationGenerationResult { Errors = errors };
         try
         {
+            string gamePath;
+            string outputDir;
+            try
+            {
+                gamePath = Path.GetFullPath(options.GameAssemblyPath);
+                outputDir = Path.GetFullPath(options.OutputDirectory);
+            }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException or System.Security.SecurityException)
+            {
+                errors.Add(ex.Message);
+                return new SaveSerializationGenerationResult { Errors = errors };
+            }
+
+            if (!File.Exists(gamePath)) errors.Add($"Game assembly not found: {gamePath}");
+            if (errors.Count > 0) return new SaveSerializationGenerationResult { Errors = errors };
+
+            IReadOnlyList<string> modPaths = options.ModAssemblyPaths ?? [];
+            IReadOnlyList<string> referenceDirs = options.ReferenceDirectories ?? [];
             var warningSet = new HashSet<string>(StringComparer.Ordinal);
-            var loadPaths = new List<string>(options.ModAssemblyPaths);
-            foreach (string rdir in options.ReferenceDirectories)
+            var loadPaths = new List<string>();
+            foreach (string rdir in referenceDirs)
             {
                 if (string.IsNullOrWhiteSpace(rdir) || !Directory.Exists(rdir)) continue;
                 foreach (string dll in Directory.GetFiles(rdir, "*.dll"))
@@ -76,8 +112,10 @@ public static class SaveJsonGenerator
                     loadPaths.Add(dll);
                 }
             }
+            // Real reference assemblies load before mod-bundled copies so a mod cannot shadow them by identity.
+            loadPaths.AddRange(modPaths);
             var scanner = new Scanner(gamePath, loadPaths, warningSet);
-            foreach (string rdir in options.ReferenceDirectories) if (!string.IsNullOrWhiteSpace(rdir)) scanner.ExtraDirs.Add(rdir);
+            foreach (string rdir in referenceDirs) if (!string.IsNullOrWhiteSpace(rdir)) scanner.ExtraDirs.Add(rdir);
             TypeReference root = scanner.FindType(options.RootTypeName) ?? throw new InvalidOperationException($"Root type '{options.RootTypeName}' was not found.");
             var emitter = new Emitter(scanner, options, warningSet);
             string source = emitter.Emit(root);
@@ -97,7 +135,15 @@ public static class SaveJsonGenerator
                 using Stream? stream = typeof(SaveJsonGenerator).Assembly.GetManifestResourceStream("Runtime." + name);
                 if (stream is null) throw new InvalidOperationException($"Embedded runtime source 'Runtime.{name}' was not found.");
                 using var reader = new StreamReader(stream);
-                File.WriteAllText(Path.Combine(runtimeDir, name), reader.ReadToEnd());
+                string runtimeSource = reader.ReadToEnd();
+                if (!string.Equals(options.Namespace, DefaultNamespace, StringComparison.Ordinal))
+                {
+                    // The embedded runtime sources declare the default namespace: re-template them so a custom
+                    // generated namespace still compiles into a self-consistent assembly.
+                    runtimeSource = runtimeSource.Replace(DefaultNamespace, options.Namespace);
+                }
+
+                File.WriteAllText(Path.Combine(runtimeDir, name), runtimeSource);
             }
 
             string sourcePath = Path.Combine(outputDir, SourceFileName);
@@ -119,11 +165,55 @@ public static class SaveJsonGenerator
                 DuplicateTypesSkipped = scanner.SkippedDuplicateTypeCount,
             };
         }
-        catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException or NotSupportedException or BadImageFormatException)
+        catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException or NotSupportedException or BadImageFormatException or ArgumentException or PathTooLongException or System.Security.SecurityException)
         {
             errors.Add(ex.Message);
             return new SaveSerializationGenerationResult { Errors = errors, Warnings = warnings };
         }
+    }
+
+    private static void ValidateOptionNames(SaveSerializationGenerationOptions options, List<string> errors)
+    {
+        string? tfm = options.TargetFramework;
+        if (string.IsNullOrWhiteSpace(tfm) || tfm.Length > 64 || !char.IsLetterOrDigit(tfm[0])
+            || tfm.Any(static c => !(char.IsLetterOrDigit(c) || c is '.' or '-')))
+        {
+            errors.Add($"Invalid target framework '{tfm}'.");
+        }
+
+        string? assemblyName = options.AssemblyName;
+        if (string.IsNullOrWhiteSpace(assemblyName) || assemblyName.Length > 128
+            || !(char.IsLetter(assemblyName[0]) || assemblyName[0] == '_')
+            || assemblyName.Any(static c => !(char.IsLetterOrDigit(c) || c is '_' or '.' or '-'))
+            || assemblyName.Contains("..", StringComparison.Ordinal)
+            || !string.Equals(Path.GetFileName(assemblyName), assemblyName, StringComparison.Ordinal))
+        {
+            errors.Add($"Invalid assembly name '{assemblyName}'.");
+        }
+
+        string? ns = options.Namespace;
+        if (!IsValidNamespace(ns))
+        {
+            errors.Add($"Invalid namespace '{ns}'.");
+        }
+    }
+
+    private static bool IsValidNamespace(string? ns)
+    {
+        if (string.IsNullOrWhiteSpace(ns) || ns.Length > 256) return false;
+        foreach (string part in ns.Split('.'))
+        {
+            if (part.Length == 0) return false;
+            if (!(char.IsLetter(part[0]) || part[0] == '_')) return false;
+            for (int i = 1; i < part.Length; i++)
+            {
+                if (!(char.IsLetterOrDigit(part[i]) || part[i] == '_')) return false;
+            }
+
+            if (ReservedKeywords.Contains(part)) return false;
+        }
+
+        return true;
     }
 }
 
@@ -146,7 +236,8 @@ internal sealed class KindInfo
     public bool ArrayTarget;
     public bool CanAssignCollection;
     public bool HasDefaultCtor;
-    public string? FillMethod; // "Indexer", "Add" or "Batch"
+    public string? NewCs; // concrete container type for settable interface / non-default-constructible collection members
+    public string? FillMethod; // "Indexer", "Add", "Batch", "Enqueue" or "Push"
     public string? BatchCs;
     public bool DictKvEnum;
     public bool DirectAdd;
@@ -164,6 +255,7 @@ internal sealed class MemberModel
     public string DeclaringAssembly = string.Empty;
     public bool CanSet;
     public bool IsField;
+    public bool ReflectiveAccess; // init-only property: read/written through reflection (no CS8852)
     public string? ShouldSerialize;
 }
 
@@ -254,8 +346,11 @@ internal sealed class Scanner
         }
 
         // First loaded wins: the game assembly is loaded before mods / reference-dir copies, so a mod-bundled copy
-        // of a game or framework assembly cannot shadow the real one (or inject duplicate types).
-        if (_assemblies.ContainsKey(asm.Name.Name))
+        // of a game or framework assembly cannot shadow the real one (or inject duplicate types). Deduplicate by
+        // full assembly identity (name + version + culture + public key token), not by simple name: two mods may
+        // legitimately ship different assemblies whose files/names collide.
+        string identityKey = asm.Name.FullName;
+        if (_assemblies.ContainsKey(identityKey))
         {
             SkippedDuplicateAssemblyCount++;
             string identity = asm.Name.Name;
@@ -264,7 +359,7 @@ internal sealed class Scanner
             return;
         }
 
-        _assemblies[asm.Name.Name] = asm;
+        _assemblies[identityKey] = asm;
         LoadedAssemblyCount++;
         foreach (TypeDefinition type in asm.MainModule.GetTypes())
         {
@@ -335,6 +430,15 @@ internal sealed class Scanner
         return tr.FullName.Replace('/', '.');
     }
 
+    public static string EscapeIdent(string name) => SaveJsonGenerator.ReservedKeywords.Contains(name) ? "@" + name : name;
+
+    private static string EscapeFullName(string full)
+    {
+        string[] parts = full.Split('.');
+        for (int i = 0; i < parts.Length; i++) parts[i] = EscapeIdent(parts[i]);
+        return string.Join(".", parts);
+    }
+
     public static string CsName(TypeReference tr)
     {
         if (tr is GenericInstanceType git)
@@ -342,7 +446,7 @@ internal sealed class Scanner
             string elem = git.ElementType.FullName.Replace('/', '.');
             int tick = elem.IndexOf('`');
             if (tick > 0) elem = elem[..tick];
-            var sb = new StringBuilder("global::").Append(elem).Append('<');
+            var sb = new StringBuilder("global::").Append(EscapeFullName(elem)).Append('<');
             for (int i = 0; i < git.GenericArguments.Count; i++)
             {
                 if (i > 0) sb.Append(", ");
@@ -372,11 +476,11 @@ internal sealed class Scanner
                 "System.Single" => "float",
                 "System.Double" => "double",
                 "System.Char" => "char",
-                _ => "global::" + full,
+                _ => "global::" + EscapeFullName(full),
             };
         }
 
-        return "global::" + full;
+        return "global::" + EscapeFullName(full);
     }
 
     public static string TypeKeyOf(TypeReference tr)
@@ -533,7 +637,7 @@ internal sealed class Scanner
             foreach (CustomAttribute ca in type.CustomAttributes)
             {
                 if (ca.AttributeType.FullName != "System.Xml.Serialization.XmlTypeAttribute") continue;
-                if (ca.ConstructorArguments.Count >= 1 && ca.ConstructorArguments[0].Value is string s && s.StartsWith("Mods_", StringComparison.Ordinal))
+                if (IsModsXmlTypeName(ArgValue(ca, "TypeName")) || IsModsXmlTypeName(ConstructorTypeName(ca)))
                 {
                     result.Add(type);
                     break;
@@ -542,6 +646,26 @@ internal sealed class Scanner
         }
 
         return result;
+    }
+
+    private static bool IsModsXmlTypeName(object? value) => value is string s && s.StartsWith("Mods_", StringComparison.Ordinal);
+
+    private static object? ConstructorTypeName(CustomAttribute ca) =>
+        ca.ConstructorArguments.Count >= 1 ? ca.ConstructorArguments[0].Value : null;
+
+    private static object? ArgValue(CustomAttribute ca, string name)
+    {
+        foreach (CustomAttributeNamedArgument arg in ca.Properties)
+        {
+            if (arg.Name == name) return arg.Argument.Value;
+        }
+
+        foreach (CustomAttributeNamedArgument arg in ca.Fields)
+        {
+            if (arg.Name == name) return arg.Argument.Value;
+        }
+
+        return null;
     }
 
     /// <summary>
@@ -561,18 +685,75 @@ internal sealed class Scanner
                 {
                     if (!method.HasBody) continue;
                     Mono.Collections.Generic.Collection<Instruction> instrs = method.Body.Instructions;
+                    var localTypes = new Dictionary<int, TypeReference>();
+                    TypeReference? pendingType = null;
                     for (int i = 0; i < instrs.Count; i++)
                     {
                         Instruction instr = instrs[i];
-                        if (instr.OpCode.Code is not (Code.Call or Code.Callvirt)) continue;
-                        if (instr.Operand is not MethodReference mr || mr.Name != "RegisterSerializerType") continue;
+                        Code code = instr.OpCode.Code;
+                        switch (code)
+                        {
+                            case Code.Ldtoken:
+                                pendingType = instr.Operand as TypeReference;
+                                continue;
+                            case Code.Call:
+                            case Code.Callvirt:
+                                if (instr.Operand is MethodReference getHandle && getHandle.Name == "GetTypeFromHandle")
+                                {
+                                    // ldtoken T; call GetTypeFromHandle -> typeof(T) remains on the symbolic stack.
+                                    continue;
+                                }
+
+                                break;
+                            case Code.Nop:
+                                continue;
+                            case Code.Stloc_0: localTypes[0] = pendingType!; pendingType = null; continue;
+                            case Code.Stloc_1: localTypes[1] = pendingType!; pendingType = null; continue;
+                            case Code.Stloc_2: localTypes[2] = pendingType!; pendingType = null; continue;
+                            case Code.Stloc_3: localTypes[3] = pendingType!; pendingType = null; continue;
+                            case Code.Stloc:
+                            case Code.Stloc_S:
+                                if (instr.Operand is VariableDefinition sv) localTypes[sv.Index] = pendingType!;
+                                pendingType = null;
+                                continue;
+                            case Code.Ldloc_0: pendingType = localTypes.TryGetValue(0, out TypeReference? t0) ? t0 : null; continue;
+                            case Code.Ldloc_1: pendingType = localTypes.TryGetValue(1, out TypeReference? t1) ? t1 : null; continue;
+                            case Code.Ldloc_2: pendingType = localTypes.TryGetValue(2, out TypeReference? t2) ? t2 : null; continue;
+                            case Code.Ldloc_3: pendingType = localTypes.TryGetValue(3, out TypeReference? t3) ? t3 : null; continue;
+                            case Code.Ldloc:
+                            case Code.Ldloc_S:
+                                pendingType = instr.Operand is VariableDefinition lv && localTypes.TryGetValue(lv.Index, out TypeReference? lt) ? lt : null;
+                                continue;
+                        }
+
+                        if (instr.OpCode.Code is not (Code.Call or Code.Callvirt))
+                        {
+                            if (instr.OpCode.FlowControl is FlowControl.Branch or FlowControl.Cond_Branch or FlowControl.Return or FlowControl.Throw)
+                            {
+                                pendingType = null;
+                            }
+
+                            continue;
+                        }
+
+                        if (instr.Operand is not MethodReference mr || mr.Name != "RegisterSerializerType")
+                        {
+                            pendingType = null;
+                            continue;
+                        }
+
                         TypeReference? tokenType = null;
                         if (mr is GenericInstanceMethod gim && gim.GenericArguments.Count == 1)
                         {
                             tokenType = gim.GenericArguments[0];
                         }
+                        else if (pendingType is not null)
+                        {
+                            tokenType = pendingType;
+                        }
                         else
                         {
+                            // Fallback: direct ldtoken within the previous 12 instructions (original heuristic).
                             for (int j = i - 1; j >= 0 && j >= i - 12; j--)
                             {
                                 Instruction prev = instrs[j];
@@ -585,6 +766,7 @@ internal sealed class Scanner
                             }
                         }
 
+                        pendingType = null;
                         if (tokenType is null) continue;
                         string key = FullNameOf(tokenType);
                         if (seen.Add(key)) result.Add(tokenType);
@@ -645,6 +827,26 @@ internal sealed class Scanner
         return def.Methods.Any(m => m.IsConstructor && m.IsPublic && !m.IsStatic && m.Parameters.Count == 0);
     }
 
+    /// <summary>True when the BCL type name resolves on this host to an actual enum (not a struct such as DateTimeOffset).</summary>
+    private static bool IsFrameworkEnum(string fullName)
+    {
+        try
+        {
+            Type? t = Type.GetType(fullName, false) ?? Type.GetType(fullName + ", System.Private.CoreLib", false);
+            return t is not null && t.IsEnum;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static bool HasRequiredMemberAttribute(ICustomAttributeProvider provider) =>
+        provider.HasCustomAttributes && provider.CustomAttributes.Any(a => a.AttributeType.FullName == "System.Runtime.CompilerServices.RequiredMemberAttribute");
+
+    public static bool HasRequiredMembers(TypeDefinition def) =>
+        HasRequiredMemberAttribute(def) || def.Fields.Any(HasRequiredMemberAttribute) || def.Properties.Any(HasRequiredMemberAttribute);
+
     public KindInfo Classify(TypeReference tr, bool enqueue = true)
     {
         string key = FullNameOf(tr);
@@ -681,27 +883,55 @@ internal sealed class Scanner
         if (tr is GenericInstanceType gitB && gitB.GenericArguments.Count >= 1)
         {
             string bcl = gitB.ElementType.FullName;
+            KindInfo? bclElem = null;
             switch (bcl)
             {
                 case "System.Collections.Generic.List`1":
                 case "System.Collections.Generic.HashSet`1":
                 case "System.Collections.Generic.LinkedList`1":
-                case "System.Collections.Generic.Queue`1":
-                case "System.Collections.Generic.Stack`1":
                 case "System.Collections.Generic.IList`1":
                 case "System.Collections.Generic.ICollection`1":
                 case "System.Collections.Generic.ISet`1":
                 case "System.Collections.Generic.IEnumerable`1":
                 case "System.Collections.ObjectModel.Collection`1":
                 case "System.Collections.ObjectModel.ObservableCollection`1":
-                    return new KindInfo
-                    {
-                        Kind = JsonKind.Collection,
-                        CsType = cs,
-                        Type = tr,
-                        Elem = Classify(gitB.GenericArguments[0], enqueue),
-                        HasDefaultCtor = !gitB.ElementType.FullName.StartsWith("System.Collections.Generic.I", StringComparison.Ordinal),
-                    };
+                case "System.Collections.Generic.Queue`1":
+                case "System.Collections.Generic.Stack`1":
+                    bclElem = Classify(gitB.GenericArguments[0], enqueue);
+                    break;
+            }
+
+            if (bclElem is not null)
+            {
+                bool isInterface = bcl.StartsWith("System.Collections.Generic.I", StringComparison.Ordinal);
+                bool isQueue = bcl == "System.Collections.Generic.Queue`1";
+                bool isStack = bcl == "System.Collections.Generic.Stack`1";
+                string? newCs = null;
+                if (bcl is "System.Collections.Generic.IList`1" or "System.Collections.Generic.ICollection`1" or "System.Collections.Generic.IEnumerable`1")
+                {
+                    newCs = "global::System.Collections.Generic.List<" + bclElem.CsType + ">";
+                }
+                else if (bcl == "System.Collections.Generic.ISet`1")
+                {
+                    newCs = "global::System.Collections.Generic.HashSet<" + bclElem.CsType + ">";
+                }
+
+                return new KindInfo
+                {
+                    Kind = JsonKind.Collection,
+                    CsType = cs,
+                    Type = tr,
+                    Elem = bclElem,
+                    HasDefaultCtor = !isInterface,
+                    NewCs = newCs,
+                    FillMethod = isQueue ? "Enqueue" : isStack ? "Push" : null,
+                };
+
+                // Dictionary K/V types are handled below.
+            }
+
+            switch (bcl)
+            {
                 case "System.Collections.Generic.Dictionary`2":
                 case "System.Collections.Generic.SortedDictionary`2":
                 case "System.Collections.Generic.ConcurrentDictionary`2":
@@ -712,7 +942,7 @@ internal sealed class Scanner
                         Type = tr,
                         Key = Classify(gitB.GenericArguments[0], enqueue),
                         Val = Classify(gitB.GenericArguments[1], enqueue),
-                        HasDefaultCtor = !gitB.ElementType.FullName.Contains("Concurrent", StringComparison.Ordinal),
+                        HasDefaultCtor = true,
                         FillMethod = "Indexer",
                         DictKvEnum = true,
                     };
@@ -797,15 +1027,25 @@ internal sealed class Scanner
             bool looksLikeDict = full.Contains("Dictionary", StringComparison.Ordinal) || HasGenericInterface(tr, "System.Collections.Generic.IDictionary`2", out _, out _);
             if (looksLikeDict && keyType is not null && valueType is not null)
             {
+                KindInfo dictKey = Classify(keyType, enqueue);
+                KindInfo dictVal = Classify(valueType, enqueue);
+                string? newCs = null;
+                if (def is null && tr is GenericInstanceType && full.Contains("IDictionary", StringComparison.Ordinal))
+                {
+                    // Framework dictionary interface (IDictionary<K,V>, IReadOnlyDictionary<K,V>): build a Dictionary.
+                    newCs = "global::System.Collections.Generic.Dictionary<" + dictKey.CsType + ", " + dictVal.CsType + ">";
+                }
+
                 var d = new KindInfo
                 {
                     Kind = JsonKind.Dictionary,
                     CsType = cs,
                     Type = tr,
-                    Key = Classify(keyType, enqueue),
-                    Val = Classify(valueType, enqueue),
+                    Key = dictKey,
+                    Val = dictVal,
                     IsValueType = def is not null && def.IsValueType,
-                    HasDefaultCtor = HasPublicParameterlessCtor(tr),
+                    HasDefaultCtor = def is not null && HasPublicParameterlessCtor(tr),
+                    NewCs = newCs,
                     FillMethod = canSetIndexer ? "Indexer" : "Add",
                 };
                 TypeReference? batchParam = FindSingleParamAddParam(tr, keyType, valueType);
@@ -893,8 +1133,15 @@ internal sealed class Scanner
         {
             if (tr.IsValueType && full.StartsWith("System.", StringComparison.Ordinal) && tr is not GenericInstanceType)
             {
-                // Framework enum (e.g. System.DayOfWeek): its definition is not loaded; handle like any other enum.
-                return new KindInfo { Kind = JsonKind.Enum, CsType = cs, Type = tr, IsValueType = true };
+                // Framework value type: only real BCL enums keep the enum wire format; other framework structs
+                // (DateTimeOffset, DateOnly, TimeOnly, Vector3, ...) go through the runtime codec instead of being
+                // emitted as broken enum casts.
+                if (IsFrameworkEnum(full))
+                {
+                    return new KindInfo { Kind = JsonKind.Enum, CsType = cs, Type = tr, IsValueType = true };
+                }
+
+                return new KindInfo { Kind = JsonKind.Reflection, CsType = cs, Type = tr, IsValueType = true };
             }
 
             if (tr is GenericInstanceType && full.StartsWith("System.", StringComparison.Ordinal))
@@ -934,7 +1181,7 @@ internal sealed class Scanner
             // Concrete classes without a public parameterless ctor are constructed with
             // RuntimeHelpers.GetUninitializedObject (the reader prologue still creates settable collections).
             UseUninitialized = !def.IsValueType && !def.IsAbstract && !def.IsInterface
-                && !HasPublicParameterlessCtor(tr) && !full.StartsWith("System.", StringComparison.Ordinal),
+                && ((!HasPublicParameterlessCtor(tr) || HasRequiredMembers(def)) && !full.StartsWith("System.", StringComparison.Ordinal)),
         };
         if (!enqueue)
         {
@@ -1081,6 +1328,7 @@ internal sealed class Emitter
     private readonly List<TypeModel> _models = new();
     private readonly Dictionary<string, List<TypeDefinition>> _derivedCache = new(StringComparer.Ordinal);
     private readonly Dictionary<string, (string Cs, TypeReference Type)> _enumHelpers = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (string Cs, KindInfo Wrapper)> _wrapperHelpers = new(StringComparer.Ordinal);
     private readonly Dictionary<string, int> _hashCache = new(StringComparer.Ordinal);
     private int _indent;
     public int StructCount { get; private set; }
@@ -1192,18 +1440,30 @@ internal sealed class Emitter
         }
 
         EmitEnumHelpers();
+        EmitWrapperHelpers();
         EmitHooksAndPlans(order);
         EmitDynamicHelpers();
-        Line("private static int __parallelWarmup;");
+        Line("private static readonly object __parallelWarmupLock = new object();");
+        Line("private static volatile bool __parallelWarmupDone;");
         Line("public static void WarmupForParallel()");
         Line("{");
         _indent++;
-        Line("if (__parallelWarmup != 0) return;");
-        Line("__parallelWarmup = 1;");
+        Line("if (__parallelWarmupDone) return;");
+        Line("lock (__parallelWarmupLock)");
+        Line("{");
+        _indent++;
+        Line("if (__parallelWarmupDone) return;");
         foreach (string warmupType in _warmupTypes)
         {
-            Line($"_ = new {warmupType}();");
+            // Run static constructors (e.g. SerializableDictionary<,> -> SaveSerializer.GetSerializer, which mutates
+            // an unsynchronized dictionary) on the caller thread before any helper thread parses locations.
+            Line($"global::System.Runtime.CompilerServices.RuntimeHelpers.RunClassConstructor(typeof({warmupType}).TypeHandle);");
         }
+
+        Line($"global::{_options.Namespace}.SaveJsonDynamic.WarmupDynamicTypes();");
+        Line("__parallelWarmupDone = true;");
+        _indent--;
+        Line("}");
         _indent--;
         Line("}");
         Line();
@@ -1240,6 +1500,7 @@ internal sealed class Emitter
                     DeclaringAssembly = declAsm,
                     CanSet = !field.IsInitOnly,
                     IsField = true,
+                    ReflectiveAccess = !IsValidCSharpIdentifier(field.Name),
                     ShouldSerialize = FindShouldSerialize(def, field.Name),
                 }, map, ordered);
             }
@@ -1250,6 +1511,7 @@ internal sealed class Emitter
                 if (prop.HasParameters || prop.Name.Contains('<') || HasXmlIgnore(prop)) continue;
                 if (prop.PropertyType.FullName.StartsWith("System.Xml.Xml", StringComparison.Ordinal)) continue;
                 bool canSet = prop.SetMethod is not null && prop.SetMethod.IsPublic;
+                bool initOnly = canSet && IsInitOnlySetter(prop);
                 AddMember(new MemberModel
                 {
                     Name = prop.Name,
@@ -1259,6 +1521,7 @@ internal sealed class Emitter
                     DeclaringFullName = declFull,
                     DeclaringAssembly = declAsm,
                     CanSet = canSet,
+                    ReflectiveAccess = initOnly || !IsValidCSharpIdentifier(prop.Name),
                     ShouldSerialize = FindShouldSerialize(def, prop.Name),
                 }, map, ordered);
             }
@@ -1276,11 +1539,13 @@ internal sealed class Emitter
             }
             catch (InvalidOperationException ex)
             {
-                // Mod types may expose members that cannot be round-tripped: a type from an assembly outside the
-                // scan set (e.g. SMAPI's StardewModdingAPI.dll: Unlockable.EditMapMode : StardewModdingAPI.PatchMapMode)
-                // or a non-constructible class (e.g. private game class Parrot inside a mod List<Parrot>). XmlSerializer
-                // would reject the type as well; skip the member instead of failing the whole generation.
-                _warnings.Add($"Skipping member '{model.FullName}.{m.Name}' (type '{Scanner.FullNameOf(m.Type)}'): {ex.Message}");
+                // Mod types may expose members that cannot be emitted as typed C# code (a type from an assembly
+                // outside the scan set, e.g. SMAPI's PatchMapMode, or a framework generic value type such as
+                // KeyValuePair<K,V>). Serialize them through the runtime reflection codec instead of dropping the
+                // member silently (which would lose its state on every save/load).
+                m.Kind = ReflectionKind(m.Type);
+                _warnings.Add($"Serializing member '{model.FullName}.{m.Name}' (type '{Scanner.FullNameOf(m.Type)}') through the runtime reflection codec: {ex.Message}");
+                model.Members.Add(m);
                 continue;
             }
 
@@ -1297,7 +1562,9 @@ internal sealed class Emitter
             }
             catch (InvalidOperationException ex)
             {
-                _warnings.Add($"Skipping member '{model.FullName}.{m.Name}' (type '{Scanner.FullNameOf(m.Type)}'): {ex.Message}");
+                m.Kind = ReflectionKind(m.Type);
+                _warnings.Add($"Serializing member '{model.FullName}.{m.Name}' (type '{Scanner.FullNameOf(m.Type)}') through the runtime reflection codec: {ex.Message}");
+                model.Members.Add(m);
                 continue;
             }
 
@@ -1311,15 +1578,15 @@ internal sealed class Emitter
             model.Members.Add(m);
         }
 
-        MemberCount += model.Members.Count;
-        if (!model.IsValueType && !model.IsAbstract && !model.Reflective && !_scanner.HasPublicParameterlessCtor(model.Type) && !model.FullName.StartsWith("System.", StringComparison.Ordinal))
+        TypeDefinition? resolvedDef = _scanner.ResolveDef(model.Type);
+        if (!model.IsValueType && !model.IsAbstract && !model.Reflective && resolvedDef is not null
+            && !model.FullName.StartsWith("System.", StringComparison.Ordinal)
+            && (!_scanner.HasPublicParameterlessCtor(model.Type) || Scanner.HasRequiredMembers(resolvedDef)))
         {
-            // Concrete class without a public parameterless ctor: the reader constructs it through
-            // RuntimeHelpers.GetUninitializedObject (no generation failure, no silent base-type downgrade).
+            // Concrete class without a public parameterless ctor (or with required members): the reader constructs
+            // it through RuntimeHelpers.GetUninitializedObject (no generation failure, no silent base-type downgrade).
             model.UseUninitialized = true;
         }
-
-        TypeDefinition? resolvedDef = _scanner.ResolveDef(model.Type);
         if (!model.Reflective && !model.IsValueType && resolvedDef is not null)
         {
             // Every abstract base class in a reachable save type's inheritance chain is also a polymorphic root:
@@ -1395,6 +1662,34 @@ internal sealed class Emitter
         _scanner.EnsureReflectiveModel(dref);
     }
 
+    private static KindInfo ReflectionKind(TypeReference type) =>
+        new KindInfo { Kind = JsonKind.Reflection, CsType = "object", Type = type };
+
+    private static bool IsInitOnlySetter(PropertyDefinition prop)
+    {
+        MethodDefinition? setter = prop.SetMethod;
+        if (setter is null) return false;
+        TypeReference rt = setter.ReturnType;
+        while (rt is RequiredModifierType rm)
+        {
+            if (rm.ModifierType.FullName == "System.Runtime.CompilerServices.IsExternalInit") return true;
+            rt = rm.ElementType;
+        }
+
+        return false;
+    }
+
+    private static bool IsValidCSharpIdentifier(string name)
+    {
+        if (string.IsNullOrEmpty(name) || !(char.IsLetter(name[0]) || name[0] == '_')) return false;
+        for (int i = 1; i < name.Length; i++)
+        {
+            if (!(char.IsLetterOrDigit(name[i]) || name[i] == '_')) return false;
+        }
+
+        return true;
+    }
+
     private static bool IsFillableInPlace(MemberModel m, KindInfo kind)
     {
         // A get-only array property cannot be assigned or cleared through a setter (readonly fields are replaced
@@ -1465,7 +1760,10 @@ internal sealed class Emitter
             Line($"if (global::{_options.Namespace}.SaveJsonDynamic.WritePlannedValue(w, o)) return;");
         }
 
-        Line($"throw new global::{_options.Namespace}.SaveJsonFormatException(\"Unsupported derived type '\" + o.GetType().FullName + \"' for model '{model.FullName}'.\");");
+        // Unknown derived runtime type (e.g. closed generic instantiation of an open-generic mod type or a type from
+        // an unscanned assembly): serialize through the runtime reflection codec with its $type instead of failing
+        // the whole save.
+        Line($"global::{_options.Namespace}.SaveJsonDynamic.WriteDynamicValue(w, o);");
         _indent--;
         Line("}");
         Line();
@@ -1496,7 +1794,17 @@ internal sealed class Emitter
     {
         foreach (ReflectiveDerivedEntry entry in model.ReflectiveDerived)
         {
-            Line($"if (r.TypeIs({U8Literal(entry.WireFullName)})) return ({cs}?)global::{_options.Namespace}.SaveJsonDynamic.ReadPlannedBody(r, {Literal(entry.WireFullName)});");
+            string p = "__p_" + NextId();
+            // ReadPlannedBody returns SaveJsonRaw when the planned type no longer resolves (removed mod): keep the
+            // raw value from being cast to the base type (InvalidCastException); treat it as an unknown element.
+            Line($"if (r.TypeIs({U8Literal(entry.WireFullName)}))");
+            Line("{");
+            _indent++;
+            Line($"object? {p} = global::{_options.Namespace}.SaveJsonDynamic.ReadPlannedBody(r, {Literal(entry.WireFullName)});");
+            Line($"if ({p} is {cs} {p}_v) return {p}_v;");
+            Line("return default;");
+            _indent--;
+            Line("}");
         }
     }
 
@@ -1533,7 +1841,9 @@ internal sealed class Emitter
 
         if (!model.IsValueType)
         {
-            Line($"if (o.GetType() != typeof({cs})) throw new global::{_options.Namespace}.SaveJsonFormatException(\"Unsupported derived type '\" + o.GetType().FullName + \"' for model '{model.FullName}'.\");");
+            // Unknown derived runtime type (open-generic closed instance, type from an unscanned assembly): write it
+            // through the runtime reflection codec instead of throwing and aborting the save.
+            Line($"if (o.GetType() != typeof({cs})) {{ global::{_options.Namespace}.SaveJsonDynamic.WriteDynamicValue(w, o); return; }}");
         }
 
         Line($"W_{model.Key}_B(w, o);");
@@ -1549,16 +1859,16 @@ internal sealed class Emitter
         Line($"w.Key(\"$type\"); w.Str({Literal(model.FullName)});");
         foreach (MemberModel m in model.Members)
         {
-            if (m.Kind.Kind == JsonKind.Reflection)
+            if (m.Kind.Kind == JsonKind.Reflection || m.ReflectiveAccess)
             {
                 Line($"global::{_options.Namespace}.SaveJsonDynamic.WriteReflectiveMember(w, o, {EmitTypeSpec(m.DeclaringType)}, {Literal(m.Name)}, {BoolLiteral(m.IsField)}, {StringOrNull(m.ShouldSerialize)}, {EmitTypeSpec(m.Type)});");
                 continue;
             }
 
-            string access = "o." + m.Name;
+            string access = "o." + Scanner.EscapeIdent(m.Name);
             if (m.ShouldSerialize is not null)
             {
-                Line($"if ((({m.DeclaringCsType})o).{m.ShouldSerialize}())");
+                Line($"if ((({m.DeclaringCsType})o).{Scanner.EscapeIdent(m.ShouldSerialize)}())");
                 Line("{");
                 _indent++;
             }
@@ -1618,26 +1928,41 @@ internal sealed class Emitter
         else if (model.UseUninitialized) Line($"var o = ({cs})global::System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof({cs}));");
         else Line($"var o = new {cs}();");
         // Prologue: pre-create empty settable collections/dictionaries and arrays so missing JSON members behave like
-        // the XML reader (which always materializes empty collections).
+        // the XML reader (which always materializes empty collections). init-only members are assigned by the
+        // reflection path and must not be assigned here (CS8852).
         foreach (MemberModel m in model.Members)
         {
-            if (!m.CanSet) continue;
+            if (!m.CanSet || m.ReflectiveAccess) continue;
+            string escaped = "o." + Scanner.EscapeIdent(m.Name);
             if (m.Kind.Kind == JsonKind.Collection)
             {
                 if (m.Kind.ArrayTarget)
                 {
-                    Line($"o.{m.Name} = global::System.Array.Empty<{m.Kind.Elem!.CsType}>();");
+                    Line($"{escaped} = global::System.Array.Empty<{m.Kind.Elem!.CsType}>();");
                 }
                 else if (m.Kind.HasDefaultCtor)
                 {
                     TrackWarmupType(m.Kind.CsType);
-                    Line($"o.{m.Name} = new {m.Kind.CsType}();");
+                    Line($"{escaped} = new {m.Kind.CsType}();");
+                }
+                else if (m.Kind.NewCs is not null)
+                {
+                    TrackWarmupType(m.Kind.NewCs);
+                    Line($"{escaped} = new {m.Kind.NewCs}();");
                 }
             }
-            else if (m.Kind.Kind == JsonKind.Dictionary && m.Kind.HasDefaultCtor)
+            else if (m.Kind.Kind == JsonKind.Dictionary)
             {
-                TrackWarmupType(m.Kind.CsType);
-                Line($"o.{m.Name} = new {m.Kind.CsType}();");
+                if (m.Kind.HasDefaultCtor)
+                {
+                    TrackWarmupType(m.Kind.CsType);
+                    Line($"{escaped} = new {m.Kind.CsType}();");
+                }
+                else if (m.Kind.NewCs is not null)
+                {
+                    TrackWarmupType(m.Kind.NewCs);
+                    Line($"{escaped} = new {m.Kind.NewCs}();");
+                }
             }
         }
 
@@ -1668,7 +1993,12 @@ internal sealed class Emitter
                 Line(gi == 0 ? $"if ({cond})" : $"else if ({cond})");
                 Line("{");
                 _indent++;
-                if (m.Kind.Kind == JsonKind.Reflection)
+                string mark = "__m_" + NextId();
+                Line($"global::{_options.Namespace}.JsonIn.Mark {mark} = r.Save();");
+                Line("try");
+                Line("{");
+                _indent++;
+                if (m.Kind.Kind == JsonKind.Reflection || m.ReflectiveAccess)
                 {
                     string declSpec = EmitTypeSpec(m.DeclaringType);
                     string typeSpec = EmitTypeSpec(m.Type);
@@ -1686,8 +2016,18 @@ internal sealed class Emitter
                 }
                 else
                 {
-                    ReadMemberInto(m, "o." + m.Name, model.FullName);
+                    ReadMemberInto(m, "o." + Scanner.EscapeIdent(m.Name), model.FullName);
                 }
+
+                _indent--;
+                Line("}");
+                Line($"catch (global::System.Exception __ex) when (global::{_options.Namespace}.JsonIn.IsRecoverableValueError(__ex))");
+                Line("{");
+                _indent++;
+                Line($"r.Restore({mark});");
+                Line("r.SkipValue();");
+                _indent--;
+                Line("}");
 
                 _indent--;
                 Line("}");
@@ -1799,15 +2139,28 @@ internal sealed class Emitter
 
                 break;
             case JsonKind.ScalarWrapper:
-                if (k.Inner!.Kind is JsonKind.Collection or JsonKind.Dictionary)
                 {
-                    string local = "__wv_" + NextId();
-                    Line($"var {local} = {expr}.Value;");
-                    EmitWriteValue(local, k.Inner);
-                }
-                else
-                {
-                    EmitWriteValue(expr + ".Value", k.Inner);
+                    // Wrapper members are reference types and may legitimately be null: write JSON null instead of
+                    // dereferencing .Value (NullReferenceException broke the whole save).
+                    string wv = "__w_" + NextId();
+                    Line($"var {wv} = {expr};");
+                    Line($"if ((object?){wv} == null) {{ w.Null(); }}");
+                    Line("else");
+                    Line("{");
+                    _indent++;
+                    if (k.Inner!.Kind is JsonKind.Collection or JsonKind.Dictionary)
+                    {
+                        string local = "__wv_" + NextId();
+                        Line($"var {local} = {wv}.Value;");
+                        EmitWriteValue(local, k.Inner);
+                    }
+                    else
+                    {
+                        EmitWriteValue(wv + ".Value", k.Inner);
+                    }
+
+                    _indent--;
+                    Line("}");
                 }
 
                 break;
@@ -1821,13 +2174,30 @@ internal sealed class Emitter
                     Line("{");
                     _indent++;
                     Line("w.BeginArr();");
-                    Line($"foreach (var {it} in {c})");
-                    Line("{");
-                    _indent++;
-                    EmitWriteValue(it, k.Elem!);
+                    if (k.FillMethod == "Push")
+                    {
+                        // Stack<T> enumerates top -> bottom: write bottom -> top so pushing in order rebuilds it.
+                        string items = "__si_" + NextId();
+                        string index = "__ix_" + _lastId;
+                        Line($"var {items} = new global::System.Collections.Generic.List<{k.Elem!.CsType}>({c});");
+                        Line($"for (int {index} = {items}.Count - 1; {index} >= 0; {index}--)");
+                        Line("{");
+                        _indent++;
+                        EmitWriteValue($"{items}[{index}]", k.Elem!);
+                        _indent--;
+                        Line("}");
+                    }
+                    else
+                    {
+                        Line($"foreach (var {it} in {c})");
+                        Line("{");
+                        _indent++;
+                        EmitWriteValue(it, k.Elem!);
 
-                    _indent--;
-                    Line("}");
+                        _indent--;
+                        Line("}");
+                    }
+
                     Line("w.EndArr();");
                     _indent--;
                     Line("}");
@@ -1838,7 +2208,7 @@ internal sealed class Emitter
                 Line($"W_Dyn(w, {expr});");
                 break;
             case JsonKind.Reflection:
-                Line($"global::{_options.Namespace}.SaveJsonDynamic.WriteDynamicValue(w, (object?){expr});");
+                Line($"global::{_options.Namespace}.SaveJsonDynamic.WriteTypedValue(w, (object?){expr}, {EmitTypeSpec(k.Type)});");
                 break;
             case JsonKind.Dictionary:
                 {
@@ -1916,8 +2286,11 @@ internal sealed class Emitter
 
     private void TrackWarmupType(string csType)
     {
-        if (csType.StartsWith("global::StardewValley.SerializableDictionary<", StringComparison.Ordinal))
-            _warmupTypes.Add(csType);
+        // Warm every concrete non-System collection/dictionary/wrapper type the reader can instantiate on a worker
+        // thread (not just the exact SerializableDictionary<,> prefix): subclasses such as StatsDictionary<T> run the
+        // base SerializableDictionary<,> cctor as well.
+        if (string.IsNullOrEmpty(csType) || csType.StartsWith("global::System.", StringComparison.Ordinal)) return;
+        _warmupTypes.Add(csType);
     }
 
     private bool IsParallelLocationsMember(string owner, MemberModel m) =>
@@ -1937,18 +2310,18 @@ internal sealed class Emitter
             // 98 % of the save JSON is this array (80-83 GameLocation objects, Farm alone up to ~1.4 MB); the
             // generated reader hands it to SaveJsonParallel, which slices the array, parses the slices on helper
             // threads (core 1-2 on Switch) and returns the list in declared order.
-            Line($"{target} = global::StardewMAPI.Nx.SaveSerialization.SaveJsonParallel.ReadLocations(r, ReadLocation)!;");
+            Line($"{target} = global::{_options.Namespace}.SaveJsonParallel.ReadLocations(r, ReadLocation)!;");
             return;
         }
         switch (m.Kind.Kind)
         {
             case JsonKind.Collection:
                 {
-                    string c = "__c_" + NextId();
                     KindInfo k = m.Kind;
                     bool replaceReadonlyField = !m.CanSet && m.IsField;
                     if (k.ArrayTarget)
                     {
+                        string c = "__c_" + NextId();
                         string list = "__l_" + _lastId;
                         if (replaceReadonlyField)
                         {
@@ -1985,6 +2358,8 @@ internal sealed class Emitter
                         // Read-only field of a collection type with a default constructor: the XML reader replaces
                         // the field with a fresh instance (the fresh NetDictionary has no owner addedEvent listeners,
                         // matching the XML path); generated code writes the initonly field through Unsafe.AsRef.
+                        string c = "__c_" + NextId();
+                        TrackWarmupType(k.CsType);
                         Line($"var {c} = new {k.CsType}();");
                         Line("if (!r.TryNull() && r.BeginArr()) { do {");
                         _indent++;
@@ -1993,17 +2368,53 @@ internal sealed class Emitter
                         Line("} while (r.NextItem()); }");
                         Line($"global::System.Runtime.CompilerServices.Unsafe.AsRef(in {target}) = {c};");
                     }
-                    else
+                    else if (m.CanSet && !k.HasDefaultCtor)
                     {
-                        Line($"var {c} = {target};");
-                        Line($"if ({c} == null) {{ r.SkipValue(); }}");
-                        if (m.CanSet) Line($"else if (r.TryNull()) {{ {target} = null!; }}");
-                        else Line("else if (r.TryNull()) { }");
-                        Line("else if (r.BeginArr()) { do {");
+                        // Settable interface / non-default-constructible collection member: build a compatible concrete
+                        // container (List<T> / HashSet<T>) and assign it instead of dropping the JSON array.
+                        string c = "__c_" + NextId();
+                        string newCs = k.NewCs ?? ("global::System.Collections.Generic.List<" + k.Elem!.CsType + ">");
+                        if (k.NewCs is not null) TrackWarmupType(newCs);
+                        Line($"if (r.TryNull()) {{ {target} = null!; }}");
+                        Line("else");
+                        Line("{");
+                        _indent++;
+                        Line($"var {c} = new {newCs}();");
+                        Line("if (r.BeginArr()) { do {");
                         _indent++;
                         EmitReadCollectionItem(k.Elem!, c, null, k);
                         _indent--;
                         Line("} while (r.NextItem()); }");
+                        Line($"{target} = {c};");
+                        _indent--;
+                        Line("}");
+                    }
+                    else
+                    {
+                        string c = "__c_" + NextId();
+                        Line($"var {c} = {target};");
+                        Line($"if ({c} == null) {{ r.SkipValue(); }}");
+                        if (m.CanSet) Line($"else if (r.TryNull()) {{ {target} = null!; }}");
+                        else Line("else if (r.TryNull()) { }");
+                        Line("else");
+                        Line("{");
+                        _indent++;
+                        if (!k.DirectAdd && k.FillMethod is null or "Add")
+                        {
+                            Line($"((global::System.Collections.Generic.ICollection<{k.Elem!.CsType}>){c}).Clear();");
+                        }
+                        else if (k.FillMethod is "Enqueue" or "Push")
+                        {
+                            Line($"{c}.Clear();");
+                        }
+
+                        Line("if (r.BeginArr()) { do {");
+                        _indent++;
+                        EmitReadCollectionItem(k.Elem!, c, null, k);
+                        _indent--;
+                        Line("} while (r.NextItem()); }");
+                        _indent--;
+                        Line("}");
                     }
                 }
 
@@ -2022,7 +2433,10 @@ internal sealed class Emitter
                     else
                     {
                         Line($"var {d} = {target};");
-                        Line($"if ({d} == null) throw new global::StardewMAPI.Nx.SaveSerialization.SaveJsonFormatException(\"Dictionary member '{m.Name}' is null.\");");
+                        if (!m.CanSet)
+                        {
+                            Line($"if ({d} == null) throw new global::{_options.Namespace}.SaveJsonFormatException(\"Dictionary member '{m.Name}' is null.\");");
+                        }
                     }
 
                     bool settableMember = !replaceField && m.CanSet;
@@ -2030,115 +2444,41 @@ internal sealed class Emitter
                     {
                         Line($"if (r.TryNull()) {{ {target} = null!; }}");
                         Line("else");
+                        Line("{");
+                        _indent++;
+                        // Null / uninitialized settable dictionary member (e.g. ConcurrentDictionary or an interface
+                        // member): create a compatible container instead of throwing.
+                        Line($"if ({d} == null)");
+                        Line("{");
+                        _indent++;
+                        if (k.HasDefaultCtor || k.NewCs is not null)
+                        {
+                            string newCs = k.NewCs ?? k.CsType;
+                            TrackWarmupType(newCs);
+                            Line($"{d} = new {newCs}();");
+                            Line($"{target} = {d};");
+                        }
+                        else
+                        {
+                            Line($"throw new global::{_options.Namespace}.SaveJsonFormatException(\"Dictionary member '{m.Name}' is null.\");");
+                        }
+
+                        _indent--;
+                        Line("}");
+                        EmitReadDictionaryBody(k, d, stringKey, owner);
+                        _indent--;
+                        Line("}");
                     }
                     else
                     {
                         Line("if (!r.TryNull())");
-                    }
-
-                    Line("{");
-                    _indent++;
-                    if (k.FillMethod == "Batch")
-                    {
-                        string b = "__b_" + NextId();
-                        string bs = k.BatchCs!;
-                        TrackWarmupType(bs);
-                        Line($"{bs}? {b} = null;");
-                        void EmitBatchEntry(string? staticKey)
-                        {
-                            KindInfo val = k.Val!;
-                            string keyE = staticKey ?? "__dk";
-                            if (val.IsValueType || val.Kind == JsonKind.Enum || val.Kind == JsonKind.String)
-                            {
-                                Line($"var __dv_{NextId()} = {ReadExpr(val)};");
-                                Line($"{b} ??= new {bs}(); {b}[{keyE}] = __dv_{_lastId};");
-                            }
-                            else if (val.Kind is JsonKind.Collection or JsonKind.Dictionary)
-                            {
-                                string dv = "__dv_" + NextId();
-                                EmitReadValueIntoLocal(val, dv, owner);
-                                Line($"if ({dv} != null) {{ {b} ??= new {bs}(); {b}[{keyE}] = {dv}; }}");
-                            }
-                            else
-                            {
-                                Line("if (!r.TryNull())");
-                                Line("{");
-                                _indent++;
-                                Line($"var __dv_{NextId()} = {ReadExpr(val)};");
-                                Line($"if (__dv_{_lastId} != null) {{ {b} ??= new {bs}(); {b}[{keyE}] = __dv_{_lastId}; }}");
-                                _indent--;
-                                Line("}");
-                            }
-                        }
-
-                        if (stringKey)
-                        {
-                            Line("if (r.TryBeginObj())");
-                            Line("{");
-                            _indent++;
-                            string bek = "__ek_" + NextId();
-                            Line($"string? {bek};");
-                            Line($"while (({bek} = r.NextKey()) != null)");
-                            Line("{");
-                            _indent++;
-                            EmitBatchEntry(bek + "!");
-                            _indent--;
-                            Line("}");
-                            _indent--;
-                            Line("}");
-                        }
-                        else
-                        {
-                            Line("if (r.BeginArr()) { do {");
-                            _indent++;
-                            Line("r.BeginArr();");
-                            Line($"var __dk = {ReadExpr(k.Key!)};");
-                            Line("r.NextItem();");
-                            EmitBatchEntry(null);
-                            Line("r.EndArr();");
-                            _indent--;
-                            Line("} while (r.NextItem()); }");
-                        }
-
-                        Line($"if ({b} != null) {{ {d}.Add({b}); }}");
-                    }
-                    else if (stringKey)
-                    {
-                        Line("if (r.TryBeginObj())");
                         Line("{");
                         _indent++;
-                        string ek = "__ek_" + NextId();
-                        Line($"string? {ek};");
-                        Line($"while (({ek} = r.NextKey()) != null)");
-                        Line("{");
-                        _indent++;
-                        EmitReadDictValueInto(k, d, keyExpr: ek + "!");
-                        _indent--;
-                        Line("}");
-                        _indent--;
-                        Line("}");
-                    }
-                    else
-                    {
-                        Line("if (r.BeginArr())");
-                        Line("{");
-                        _indent++;
-                        Line("do");
-                        Line("{");
-                        _indent++;
-                        Line("r.BeginArr();");
-                        Line($"var __dk = {ReadExpr(k.Key!)};");
-                        Line("r.NextItem();");
-                        EmitReadDictValueInto(k, d, keyExpr: "__dk");
-                        Line("r.EndArr();");
-                        _indent--;
-                        Line("} while (r.NextItem());");
+                        EmitReadDictionaryBody(k, d, stringKey, owner);
                         _indent--;
                         Line("}");
                     }
 
-                    _indent--;
-                    Line("}");
                     if (replaceField)
                     {
                         Line($"global::System.Runtime.CompilerServices.Unsafe.AsRef(in {target}) = {d};");
@@ -2152,49 +2492,43 @@ internal sealed class Emitter
             case JsonKind.ScalarWrapper:
                 {
                     KindInfo wrapper = m.Kind;
-                    KindInfo inner = wrapper.Inner!;
                     bool assignable = m.CanSet || m.IsField;
-                    if (assignable && wrapper.HasDefaultCtor)
+                    if (assignable)
                     {
-                        // Mirror the XML reader: build a fresh wrapper instance (no owner cleanSet/addedEvent listeners
-                        // attached) and store it into the member (initonly fields through Unsafe.AsRef).
-                        string wv = "__wv_" + NextId();
-                        Line($"{wrapper.CsType} {wv} = new {wrapper.CsType}();");
-                        if (inner.Kind is JsonKind.Collection or JsonKind.Dictionary)
+                        if (m.CanSet) Line($"if (r.TryNull()) {{ {target} = null!; }}");
+                        else Line($"if (r.TryNull()) {{ global::System.Runtime.CompilerServices.Unsafe.AsRef(in {target}) = null!; }}");
+                        Line("else");
+                        Line("{");
+                        _indent++;
+                        if (wrapper.HasDefaultCtor)
                         {
-                            ReadIntoExisting(wv + ".Value", inner, m.Name);
-                        }
-                        else if (inner.IsValueType || inner.Kind == JsonKind.Enum)
-                        {
-                            Line($"{wv}.Value = {ReadExpr(inner)};");
-                        }
-                        else if (inner.Kind == JsonKind.String)
-                        {
-                            Line($"if (r.TryNull()) {{ {wv}.Value = null!; }} else {{ {wv}.Value = r.ReadString(); }}");
+                            // Mirror the XML reader: build a fresh wrapper instance (no owner cleanSet/addedEvent
+                            // listeners attached) and store it into the member (initonly fields through Unsafe.AsRef).
+                            string wv = "__wv_" + NextId();
+                            Line($"{wrapper.CsType} {wv} = new {wrapper.CsType}();");
+                            EmitFillWrapperValue(wv, wrapper, m.Name);
+                            EmitAssign(target, m, wv);
                         }
                         else
                         {
-                            Line($"if (r.TryNull()) {{ {wv}.Value = null!; }} else {{ {wv}.Value = {ReadExpr(inner)}; }}");
+                            string wv = "__wv_" + NextId();
+                            Line($"var {wv} = {target};");
+                            Line($"if ({wv} == null) {{ r.SkipValue(); }}");
+                            Line("else");
+                            Line("{");
+                            _indent++;
+                            EmitFillWrapperValue(wv, wrapper, m.Name);
+                            _indent--;
+                            Line("}");
                         }
 
-                        EmitAssign(target, m, wv);
-                    }
-                    else if (inner.Kind is JsonKind.Collection or JsonKind.Dictionary)
-                    {
-                        // Get-only wrapper property (no replacement possible): fill the existing wrapper's value in place.
-                        ReadIntoExisting(target + ".Value", inner, m.Name);
-                    }
-                    else if (inner.IsValueType || inner.Kind == JsonKind.Enum)
-                    {
-                        Line($"{target}.Value = {ReadExpr(inner)};");
-                    }
-                    else if (inner.Kind == JsonKind.String)
-                    {
-                        Line($"if (r.TryNull()) {{ {target}.Value = null!; }} else {{ {target}.Value = r.ReadString(); }}");
+                        _indent--;
+                        Line("}");
                     }
                     else
                     {
-                        Line($"if (r.TryNull()) {{ {target}.Value = null!; }} else {{ {target}.Value = {ReadExpr(inner)}; }}");
+                        // Get-only wrapper property (no replacement possible): fill the existing wrapper's value.
+                        EmitFillWrapperValue(target, wrapper, m.Name);
                     }
                 }
 
@@ -2210,6 +2544,130 @@ internal sealed class Emitter
                 }
 
                 break;
+        }
+    }
+
+    private void EmitFillWrapperValue(string wrapperExpr, KindInfo wrapper, string memberName)
+    {
+        KindInfo inner = wrapper.Inner!;
+        if (inner.Kind is JsonKind.Collection or JsonKind.Dictionary)
+        {
+            ReadIntoExisting(wrapperExpr + ".Value", inner, memberName);
+        }
+        else if (inner.IsValueType || inner.Kind == JsonKind.Enum)
+        {
+            Line($"{wrapperExpr}.Value = {ReadExpr(inner)};");
+        }
+        else if (inner.Kind == JsonKind.String)
+        {
+            Line($"if (r.TryNull()) {{ {wrapperExpr}.Value = null!; }} else {{ {wrapperExpr}.Value = r.ReadString(); }}");
+        }
+        else
+        {
+            Line($"if (r.TryNull()) {{ {wrapperExpr}.Value = null!; }} else {{ {wrapperExpr}.Value = {ReadExpr(inner)}; }}");
+        }
+    }
+
+    private void EmitReadDictionaryBody(KindInfo k, string d, bool stringKey, string? owner)
+    {
+        if (k.FillMethod == "Batch")
+        {
+            string b = "__b_" + NextId();
+            string bs = k.BatchCs!;
+            TrackWarmupType(bs);
+            Line($"{bs}? {b} = null;");
+            void EmitBatchEntry(string? staticKey)
+            {
+                KindInfo val = k.Val!;
+                string keyE = staticKey ?? "__dk";
+                if (val.IsValueType || val.Kind == JsonKind.Enum || val.Kind == JsonKind.String)
+                {
+                    Line($"var __dv_{NextId()} = {ReadExpr(val)};");
+                    Line($"{b} ??= new {bs}(); {b}[{keyE}] = __dv_{_lastId};");
+                }
+                else if (val.Kind is JsonKind.Collection or JsonKind.Dictionary)
+                {
+                    string dv = "__dv_" + NextId();
+                    EmitReadValueIntoLocal(val, dv, owner);
+                    Line($"if ({dv} != null) {{ {b} ??= new {bs}(); {b}[{keyE}] = {dv}; }}");
+                }
+                else
+                {
+                    Line("if (!r.TryNull())");
+                    Line("{");
+                    _indent++;
+                    Line($"var __dv_{NextId()} = {ReadExpr(val)};");
+                    Line($"if (__dv_{_lastId} != null) {{ {b} ??= new {bs}(); {b}[{keyE}] = __dv_{_lastId}; }}");
+                    _indent--;
+                    Line("}");
+                }
+            }
+
+            if (stringKey)
+            {
+                Line("if (r.TryBeginObj())");
+                Line("{");
+                _indent++;
+                string bek = "__ek_" + NextId();
+                Line($"string? {bek};");
+                Line($"while (({bek} = r.NextKey()) != null)");
+                Line("{");
+                _indent++;
+                EmitBatchEntry(bek + "!");
+                _indent--;
+                Line("}");
+                _indent--;
+                Line("}");
+            }
+            else
+            {
+                Line("if (r.BeginArr()) { do {");
+                _indent++;
+                Line("r.BeginArr();");
+                Line($"var __dk = {ReadExpr(k.Key!)};");
+                Line("r.NextItem();");
+                EmitBatchEntry(null);
+                Line("r.EndArr();");
+                _indent--;
+                Line("} while (r.NextItem()); }");
+            }
+
+            Line($"if ({b} != null) {{ {d}.Add({b}); }}");
+        }
+        else if (stringKey)
+        {
+            Line("if (r.TryBeginObj())");
+            Line("{");
+            _indent++;
+            string ek = "__ek_" + NextId();
+            Line($"string? {ek};");
+            Line($"while (({ek} = r.NextKey()) != null)");
+            Line("{");
+            _indent++;
+            EmitReadDictValueInto(k, d, keyExpr: ek + "!", owner);
+            _indent--;
+            Line("}");
+            _indent--;
+            Line("}");
+        }
+        else
+        {
+            Line("if (r.BeginArr())");
+            Line("{");
+            _indent++;
+            Line("do");
+            Line("{");
+            _indent++;
+            Line("r.BeginArr();");
+            string dk = "__dk_" + NextId();
+            Line($"var {dk} = {ReadExpr(k.Key!)};");
+            Line("r.NextItem();");
+            EmitReadDictValueInto(k, d, keyExpr: dk, owner);
+            Line("r.EndArr();");
+            _indent--;
+            Line("} while (r.NextItem());");
+            _indent--;
+            Line("}");
         }
     }
 
@@ -2234,15 +2692,40 @@ internal sealed class Emitter
                 _indent--;
                 Line("}");
             }
-            else if (k.HasDefaultCtor)
+            else if (k.HasDefaultCtor || k.NewCs is not null)
             {
-                TrackWarmupType(k.CsType);
-                Line($"{k.CsType} {c};");
-                Line($"if (r.TryNull()) {{ {c} = {target}; }}");
+                string newCs = k.NewCs ?? k.CsType;
+                TrackWarmupType(newCs);
+                Line($"if (r.TryNull()) {{ {target} = null!; }}");
                 Line("else");
                 Line("{");
                 _indent++;
-                Line($"{c} = new {k.CsType}();");
+                Line($"var {c} = new {newCs}();");
+                Line("if (r.BeginArr()) { do {");
+                _indent++;
+                EmitReadCollectionItem(k.Elem!, c, null, k);
+                _indent--;
+                Line("} while (r.NextItem()); }");
+                Line($"{target} = {c};");
+                _indent--;
+                Line("}");
+            }
+            else
+            {
+                Line($"var {c} = {target};");
+                Line($"if ({c} == null) {{ r.SkipValue(); }}");
+                Line("else if (!r.TryNull())");
+                Line("{");
+                _indent++;
+                if (!k.DirectAdd && k.FillMethod is null or "Add")
+                {
+                    Line($"((global::System.Collections.Generic.ICollection<{k.Elem!.CsType}>){c}).Clear();");
+                }
+                else if (k.FillMethod is "Enqueue" or "Push")
+                {
+                    Line($"{c}.Clear();");
+                }
+
                 Line("if (r.BeginArr()) { do {");
                 _indent++;
                 EmitReadCollectionItem(k.Elem!, c, null, k);
@@ -2250,21 +2733,34 @@ internal sealed class Emitter
                 Line("} while (r.NextItem()); }");
                 _indent--;
                 Line("}");
-                Line($"if ({c} != null) {{ {target} = {c}; }}");
             }
-            else
+        }
+        else if (k.Kind == JsonKind.Dictionary)
+        {
+            string d = "__wd_" + NextId();
+            bool stringKey = k.Key!.Kind == JsonKind.String;
+            if (k.HasDefaultCtor || k.NewCs is not null)
             {
-                Line($"var {c} = {target};");
-                Line($"if ({c} == null) {{ r.SkipValue(); }}");
+                string newCs = k.NewCs ?? k.CsType;
+                TrackWarmupType(newCs);
+                Line($"if (r.TryNull()) {{ {target} = null!; }}");
                 Line("else");
                 Line("{");
                 _indent++;
-                Line($"((global::System.Collections.Generic.ICollection<{k.Elem!.CsType}>){c}).Clear();");
-                Line("if (r.BeginArr()) { do {");
-                _indent++;
-                EmitReadCollectionItem(k.Elem!, c, null, k);
+                Line($"var {d} = new {newCs}();");
+                EmitReadDictionaryBody(k, d, stringKey, null);
+                Line($"{target} = {d};");
                 _indent--;
-                Line("} while (r.NextItem()); }");
+                Line("}");
+            }
+            else
+            {
+                Line($"var {d} = {target};");
+                Line($"if ({d} == null) {{ r.SkipValue(); }}");
+                Line("else if (!r.TryNull())");
+                Line("{");
+                _indent++;
+                EmitReadDictionaryBody(k, d, stringKey, null);
                 _indent--;
                 Line("}");
             }
@@ -2299,8 +2795,17 @@ internal sealed class Emitter
         }
         else
         {
-            Line($"var __ci_{NextId()} = r.TryNull() ? null! : {ReadExpr(elem)};");
-            Line($"{CastAdd(elem, targetCollection, "__ci_" + _lastId, collKind)};");
+            // Explicit JSON null stays null; a non-null value that reads as null was an unknown/removed $type (or a
+            // failed reflective plan): drop the element instead of leaving a null hole in a typed collection.
+            string v = "__ci_" + NextId();
+            Line($"if (r.TryNull()) {{ {CastAdd(elem, targetCollection, "null!", collKind)}; }}");
+            Line("else");
+            Line("{");
+            _indent++;
+            Line($"var {v} = {ReadExpr(elem)};");
+            Line($"if ({v} != null) {{ {CastAdd(elem, targetCollection, v, collKind)}; }}");
+            _indent--;
+            Line("}");
         }
     }
 
@@ -2372,10 +2877,40 @@ internal sealed class Emitter
                 Line("}");
             }
 
-            Line($"return ({cs})global::System.Enum.Parse(typeof({cs}), __n!, true);");
+            Line($"return global::System.Enum.TryParse<{cs}>(__n, true, out {cs} __ev) ? __ev : default;");
             _indent--;
             Line("}");
             Line($"return ({cs})r.ReadInt64();");
+            _indent--;
+            Line("}");
+            Line();
+        }
+    }
+
+    private string WrapperHelper(KindInfo k)
+    {
+        string cs = k.CsType;
+        string sanitized = cs.Replace("global::", string.Empty);
+        var sb = new StringBuilder(sanitized.Length);
+        foreach (char ch in sanitized) sb.Append(char.IsLetterOrDigit(ch) ? ch : '_');
+        string name = "ReadWrapper_" + sb;
+        if (!_wrapperHelpers.ContainsKey(name)) _wrapperHelpers[name] = (cs, k);
+        return name + "(r)";
+    }
+
+    private void EmitWrapperHelpers()
+    {
+        foreach (var pair in _wrapperHelpers.OrderBy(static p => p.Key, StringComparer.Ordinal))
+        {
+            string name = pair.Key;
+            string cs = pair.Value.Cs;
+            KindInfo wrapper = pair.Value.Wrapper;
+            Line($"private static {cs} {name}(global::{_options.Namespace}.JsonIn r)");
+            Line("{");
+            _indent++;
+            Line($"var __w = new {cs}();");
+            EmitFillWrapperValue("__w", wrapper, name);
+            Line("return __w;");
             _indent--;
             Line("}");
             Line();
@@ -2526,7 +3061,9 @@ internal sealed class Emitter
                     }
                     else
                     {
-                        if (k.HasDefaultCtor) { TrackWarmupType(k.CsType); Line($"{name} = new {k.CsType}();"); } else Line($"{name} = default!;");
+                        if (k.HasDefaultCtor) { TrackWarmupType(k.CsType); Line($"{name} = new {k.CsType}();"); }
+                        else if (k.NewCs is not null) { TrackWarmupType(k.NewCs); Line($"{name} = new {k.NewCs}();"); }
+                        else Line($"{name} = default!;");
                         Line("if (!r.TryNull() && r.BeginArr()) { do {");
                         _indent++;
                         EmitReadCollectionItem(k.Elem!, name, owner, k);
@@ -2539,7 +3076,9 @@ internal sealed class Emitter
             case JsonKind.Dictionary:
                 {
                     if (k.HasDefaultCtor) TrackWarmupType(k.CsType);
-                    Line($"{k.CsType} {name} = {(k.HasDefaultCtor ? "new " + k.CsType + "()" : "default!")};");
+                    string dictNew = k.HasDefaultCtor ? "new " + k.CsType + "()" : k.NewCs is not null ? "new " + k.NewCs + "()" : "default!";
+                    if (k.NewCs is not null) TrackWarmupType(k.NewCs);
+                    Line($"{k.CsType} {name} = {dictNew};");
                     bool stringKey = k.Key!.Kind == JsonKind.String;
                     Line("if (!r.TryNull())");
                     Line("{");
@@ -2609,7 +3148,13 @@ internal sealed class Emitter
 
     private static string CastAdd(KindInfo elem, string collection, string item, KindInfo? collKind = null)
     {
-        if (collKind is not null && collKind.DirectAdd) return collection + ".Add(" + item + ")";
+        if (collKind is not null)
+        {
+            if (collKind.DirectAdd) return collection + ".Add(" + item + ")";
+            if (collKind.FillMethod == "Enqueue") return collection + ".Enqueue(" + item + ")";
+            if (collKind.FillMethod == "Push") return collection + ".Push(" + item + ")";
+        }
+
         return $"((global::System.Collections.Generic.ICollection<{elem.CsType}>){collection}).Add({item})";
     }
 
@@ -2658,7 +3203,9 @@ internal sealed class Emitter
         {
             case JsonKind.String: return "r.ReadString()";
             case JsonKind.Dynamic: return "R_Dyn(r)";
-            case JsonKind.Reflection: return $"global::{_options.Namespace}.SaveJsonDynamic.ReadDynamicValue(r)";
+            case JsonKind.Reflection: return k.IsValueType
+                ? $"(({k.CsType})global::{_options.Namespace}.SaveJsonDynamic.ReadTypedValue(r, {EmitTypeSpec(k.Type)})!)"
+                : $"global::{_options.Namespace}.SaveJsonDynamic.ReadTypedValue(r, {EmitTypeSpec(k.Type)})";
             case JsonKind.Bool: return "r.ReadBool()";
             case JsonKind.Int64: return $"({k.CsType})r.ReadInt64()";
             case JsonKind.UInt64: return $"({k.CsType})r.ReadUInt64()";
@@ -2679,7 +3226,7 @@ internal sealed class Emitter
                 }
 
             case JsonKind.ScalarWrapper:
-                throw new InvalidOperationException("ScalarWrapper read must be handled by the member emitter.");
+                return WrapperHelper(k);
             default:
                 throw new InvalidOperationException("ReadExpr does not support kind " + k.Kind + " at " + _dbg + ".");
         }
@@ -2691,10 +3238,11 @@ internal static class ProjectBuilder
 {
     public static string WriteProject(SaveSerializationGenerationOptions options, string outputDir, string runtimeDir)
     {
+        static string Esc(string? value) => System.Security.SecurityElement.Escape(value ?? string.Empty);
         var sb = new StringBuilder(2048);
         sb.Append("<Project Sdk=\"Microsoft.NET.Sdk\">\n\n  <PropertyGroup>\n");
         sb.Append("    <OutputType>Library</OutputType>\n");
-        sb.Append("    <TargetFramework>").Append(options.TargetFramework).Append("</TargetFramework>\n");
+        sb.Append("    <TargetFramework>").Append(Esc(options.TargetFramework)).Append("</TargetFramework>\n");
         sb.Append("    <LangVersion>latest</LangVersion>\n");
         sb.Append("    <Nullable>enable</Nullable>\n");
         sb.Append("    <ImplicitUsings>disable</ImplicitUsings>\n");
@@ -2703,8 +3251,8 @@ internal static class ProjectBuilder
         sb.Append("    <DebugType>none</DebugType>\n    <DebugSymbols>false</DebugSymbols>\n");
         sb.Append("    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>\n");
         sb.Append("    <NoWarn>CS0162;CS0168;CS0219;CS0414;CS0649;CS0612;CS0618;CS0672;CS0809</NoWarn>\n");
-        sb.Append("    <AssemblyName>").Append(options.AssemblyName).Append("</AssemblyName>\n");
-        sb.Append("    <RootNamespace>").Append(options.Namespace).Append("</RootNamespace>\n");
+        sb.Append("    <AssemblyName>").Append(Esc(options.AssemblyName)).Append("</AssemblyName>\n");
+        sb.Append("    <RootNamespace>").Append(Esc(options.Namespace)).Append("</RootNamespace>\n");
         sb.Append("    <Version>0.1.0</Version>\n    <AssemblyVersion>0.1.0.0</AssemblyVersion>\n    <Product>StardewMAPI-nx</Product>\n");
         sb.Append("  </PropertyGroup>\n\n  <ItemGroup>\n");
         sb.Append("    <Compile Include=\"").Append(SaveJsonGenerator.SourceFileName).Append("\" />\n");
@@ -2716,8 +3264,8 @@ internal static class ProjectBuilder
         sb.Append("  </ItemGroup>\n\n  <ItemGroup>\n");
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var candidates = new List<string> { options.GameAssemblyPath };
-        candidates.AddRange(options.ModAssemblyPaths);
-        foreach (string rdir in options.ReferenceDirectories)
+        candidates.AddRange(options.ModAssemblyPaths ?? []);
+        foreach (string rdir in options.ReferenceDirectories ?? [])
         {
             if (!string.IsNullOrWhiteSpace(rdir) && Directory.Exists(rdir))
             {
@@ -2730,18 +3278,36 @@ internal static class ProjectBuilder
         foreach (string path in candidates)
         {
             if (string.IsNullOrWhiteSpace(path)) continue;
-            string full = Path.GetFullPath(path);
-            string include = Path.GetFileNameWithoutExtension(full);
+            string full;
+            try { full = Path.GetFullPath(path); } catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { continue; }
+            // Deduplicate references by assembly simple name (the C# compiler cannot import two assemblies with the
+            // same simple name at once), not by file name: modX/Helper.dll (assembly ModX) and modY/Helper.dll
+            // (assembly ModY) are distinct references even though both files are called Helper.dll.
+            string? include = ReadAssemblySimpleName(full);
+            if (include is null) continue;
             if (include.StartsWith("System.", StringComparison.Ordinal) || include is "Mono.Cecil" or "SkiaSharp" or "netstandard" or "mscorlib") continue;
             if (!seen.Add(include)) continue;
             string rel = Path.GetRelativePath(outputDir, full).Replace('\\', '/');
-            sb.Append("    <Reference Include=\"").Append(System.Security.SecurityElement.Escape(include)).Append("\">\n");
-            sb.Append("      <HintPath>").Append(System.Security.SecurityElement.Escape(rel)).Append("</HintPath>\n");
+            sb.Append("    <Reference Include=\"").Append(Esc(include)).Append("\">\n");
+            sb.Append("      <HintPath>").Append(Esc(rel)).Append("</HintPath>\n");
             sb.Append("      <Private>false</Private>\n    </Reference>\n");
         }
 
         sb.Append("  </ItemGroup>\n</Project>\n");
         return sb.ToString();
+    }
+
+    private static string? ReadAssemblySimpleName(string path)
+    {
+        try
+        {
+            using AssemblyDefinition? assembly = AssemblyDefinition.ReadAssembly(path, new ReaderParameters { ReadingMode = ReadingMode.Deferred, InMemory = true, ReadSymbols = false });
+            return assembly?.Name.Name;
+        }
+        catch (Exception ex) when (ex is BadImageFormatException or IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException)
+        {
+            return null;
+        }
     }
 
     internal static bool IsManagedAssembly(string path)

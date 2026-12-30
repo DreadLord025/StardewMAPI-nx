@@ -21,6 +21,12 @@ public sealed class HarmonyPatchInfo
     /// <summary>Whether the patch method is static. Only static patch methods are applied offline.</summary>
     public bool PatchMethodIsStatic { get; set; }
 
+    /// <summary>Whether the patch method itself is generic (rejected as permanently unsupported offline).</summary>
+    public bool PatchMethodIsGeneric { get; set; }
+
+    /// <summary>Whether the patch method is declared inside a generic type (rejected as permanently unsupported offline).</summary>
+    public bool SourceTypeIsGeneric { get; set; }
+
     public PatchKind PatchKind { get; set; }
 
     /// <summary>Effective Harmony priority (defaults to <c>Priority.Normal</c> = 400).</summary>

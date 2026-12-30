@@ -130,11 +130,16 @@ public sealed class GuiSettings
         "work");
 
     public static GuiSettings CreateDefault() => new() { WorkDir = DefaultWorkDir() };
+
+    /// <summary>Copies the settings so a build can use an immutable click-time snapshot across awaits.</summary>
+    public GuiSettings Clone() => (GuiSettings)MemberwiseClone();
 }
 
 /// <summary>Loads/saves <see cref="GuiSettings"/> as JSON (default: %APPDATA%\StardewMAPI-nx\gui-settings.json).</summary>
 public static class SettingsStore
 {
+    private static readonly object SaveLock = new();
+
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         WriteIndented = true,
@@ -166,7 +171,7 @@ public static class SettingsStore
             var loaded = JsonSerializer.Deserialize<GuiSettings>(File.ReadAllText(path), JsonOptions);
             if (loaded is null)
             {
-                error = "settings file contains no settings";
+                error = "settings file contains no settings" + DescribeQuarantine(path);
                 return false;
             }
 
@@ -175,8 +180,31 @@ public static class SettingsStore
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or NotSupportedException)
         {
-            error = ex.Message;
+            error = ex.Message + DescribeQuarantine(path);
             return false;
+        }
+    }
+
+    /// <summary>
+    /// Moves an unreadable/malformed settings file aside so the next save does not destroy the
+    /// user's previous values. Best-effort: on IO/permission failure the original error is kept.
+    /// </summary>
+    private static string DescribeQuarantine(string path)
+    {
+        try
+        {
+            if (!File.Exists(path))
+            {
+                return string.Empty;
+            }
+
+            var backup = path + ".corrupt-" + DateTime.UtcNow.ToString("yyyyMMdd-HHmmss") + "-" + Guid.NewGuid().ToString("N")[..6];
+            File.Move(path, backup, overwrite: false);
+            return $"; corrupt settings backed up to {backup}";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            return string.Empty;
         }
     }
 
@@ -246,8 +274,47 @@ public static class SettingsStore
             Directory.CreateDirectory(directory);
         }
 
-        var tempPath = fullPath + ".tmp";
-        File.WriteAllText(tempPath, JsonSerializer.Serialize(settings, JsonOptions));
-        File.Move(tempPath, fullPath, overwrite: true);
+        // Unique temp sibling per save so two GUI instances never share/corrupt one .tmp file;
+        // flush to disk before the atomic replace and always clean up a failed temp file.
+        var tempPath = fullPath + "." + Environment.ProcessId + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            using (var stream = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                JsonSerializer.Serialize(stream, settings, JsonOptions);
+                stream.Flush(flushToDisk: true);
+            }
+
+            // In-process saves are serialized; cross-process replace races are retried briefly
+            // (Windows returns sharing/access violations while another instance replaces the file).
+            lock (SaveLock)
+            {
+                for (var attempt = 0; ; attempt++)
+                {
+                    try
+                    {
+                        File.Move(tempPath, fullPath, overwrite: true);
+                        break;
+                    }
+                    catch (Exception ex) when (attempt < 20 && ex is IOException or UnauthorizedAccessException)
+                    {
+                        Thread.Sleep(10 + attempt * 5);
+                    }
+                }
+            }
+        }
+        finally
+        {
+            try
+            {
+                if (File.Exists(tempPath))
+                {
+                    File.Delete(tempPath);
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+            }
+        }
     }
 }

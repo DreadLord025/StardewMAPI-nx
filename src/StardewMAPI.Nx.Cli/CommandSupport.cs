@@ -24,8 +24,8 @@ internal static class CommandSupport
     public static CommandPaths ResolvePaths(CommandOptions options, bool inspectGame)
     {
         var repositoryRoot = RepoLocator.FindRepositoryRoot();
-        var outputDir = ResolveOutputDir(options.OutputDir);
         var workdir = ResolveWorkdir(options.Workdir);
+        var outputDir = ResolveOutputDir(options.OutputDir, workdir);
         var game = inspectGame || options.GamePath is not null
             ? GameInspector.Inspect(options.GamePath)
             : null;
@@ -71,10 +71,24 @@ internal static class CommandSupport
         return RepoLocator.TryGetFullPath(path) ?? path.Trim();
     }
 
-    public static string ResolveOutputDir(string? outputDir)
+    public static string ResolveOutputDir(string? outputDir, string? workdir = null)
     {
         if (string.IsNullOrWhiteSpace(outputDir))
         {
+            // STARDEWMAPI_NX_OUT_DIR is documented for NSP output and build/plan; honor it for
+            // all output kinds, then default to <workdir>/dist outside the repository.
+            var environmentOutput = Environment.GetEnvironmentVariable("STARDEWMAPI_NX_OUT_DIR");
+            if (!string.IsNullOrWhiteSpace(environmentOutput))
+            {
+                return RepoLocator.TryGetFullPath(environmentOutput) ?? environmentOutput.Trim();
+            }
+
+            if (!string.IsNullOrWhiteSpace(workdir))
+            {
+                var defaultUnderWorkdir = Path.Combine(workdir, "dist");
+                return RepoLocator.TryGetFullPath(defaultUnderWorkdir) ?? defaultUnderWorkdir;
+            }
+
             var defaultPath = RepoLocator.TryGetFullPath(DefaultOutputDirectory);
             if (defaultPath is not null)
             {

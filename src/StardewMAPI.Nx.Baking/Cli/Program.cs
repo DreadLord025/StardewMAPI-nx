@@ -60,10 +60,13 @@ public static class Program
         string? monoGameDll = null;
         string? jsonPath = null;
         string? bootstrapClass = null;
+        string? apiVersion = null;
+        string? gameVersion = null;
         bool compile = false;
         bool enableApiProxies = true;
         bool enableBootstrap = true;
         bool publicizeEntryTypes = false;
+        bool strict = false;
 
         for (int i = 1; i < args.Length; i++)
         {
@@ -107,6 +110,12 @@ public static class Program
             if (arg == "--no-bootstrap")
             {
                 enableBootstrap = false;
+                continue;
+            }
+
+            if (arg == "--strict")
+            {
+                strict = true;
                 continue;
             }
 
@@ -211,6 +220,18 @@ public static class Program
                     proxySearchDirectories.Add(searchDirValue!);
                     break;
 
+                case "--api-version":
+                    if (!TryReadValue(args, ref i, inlineValue, option, error, out string? apiVersionValue))
+                        return ExitUsage;
+                    apiVersion = apiVersionValue;
+                    break;
+
+                case "--game-version":
+                    if (!TryReadValue(args, ref i, inlineValue, option, error, out string? gameVersionValue))
+                        return ExitUsage;
+                    gameVersion = gameVersionValue;
+                    break;
+
                 default:
                     return UsageError(error, $"Unknown option '{option}' for generate.");
             }
@@ -242,6 +263,9 @@ public static class Program
             GameDirectory = gameDirectory,
             MonoGameAssemblyPath = monoGameDll,
             ProxySearchDirectories = proxySearchDirectories,
+            SkipInvalidMods = !strict,
+            HostApiVersion = apiVersion ?? "4.5.2",
+            HostGameVersion = gameVersion ?? "1.6.15",
         };
 
         BakingResult result;
@@ -465,6 +489,9 @@ public static class Program
         writer.WriteLine("  --game-dir <dir>         Stardew Valley game directory providing assembly references for generated proxies.");
         writer.WriteLine("  --monogame-dll <path>    Explicit MonoGame.Framework.dll path overriding the copy in --game-dir.");
         writer.WriteLine("  --search-dir <dir>       Additional directory searched for shared contract assemblies during proxy scanning (repeatable).");
+        writer.WriteLine("  --strict                 Fail the whole bake on any invalid mod or proxy error instead of skipping the offending mod (default: skip invalid mods, bake the rest).");
+        writer.WriteLine("  --api-version <ver>      SMAPI host version checked against MinimumApiVersion (default: 4.5.2).");
+        writer.WriteLine("  --game-version <ver>     Game version checked against MinimumGameVersion (default: 1.6.15).");
         writer.WriteLine();
         writer.WriteLine("Exit codes: 0 success, 1 baking/compilation error, 2 usage error.");
     }

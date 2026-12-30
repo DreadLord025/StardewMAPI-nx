@@ -63,14 +63,15 @@ public sealed class XtileLazyRealDllTests
                 instruction.Operand is MethodReference method && method.Name == "Load" && method.DeclaringType.FullName == "Microsoft.Xna.Framework.Content.ContentManager");
             Assert.Contains(loadTileSheet.Body.Instructions, instruction => instruction.Operand is MethodReference method && method.Name == "Remove");
             Assert.Contains(loadTileSheet.Body.Instructions, instruction => instruction.Operand is FieldReference field && field.Name == "_lastTileSheet");
-            Assert.True(loadTileSheet.Body.Instructions.Count <= 12, $"LoadTileSheet should be a short lazy invalidation, got {loadTileSheet.Body.Instructions.Count} instructions");
+            Assert.True(loadTileSheet.Body.Instructions.Count <= 24, $"LoadTileSheet should be a short lazy invalidation, got {loadTileSheet.Body.Instructions.Count} instructions");
 
             // DrawTile loads through the private helper on a miss and checks for a null texture before drawing.
             Assert.Contains(drawTile.Body.Instructions, instruction => instruction.OpCode.Code == Code.Call && instruction.Operand is MethodReference method && method.Name == "LoadTileSheetTexture");
             Assert.DoesNotContain(drawTile.Body.Instructions, instruction => instruction.OpCode.Code is Code.Call or Code.Callvirt && instruction.Operand is MethodReference method && method.Name == "LoadTileSheet");
 
-            // DisposeTileSheet still removes the binding and now clears the one-entry cache first.
-            Assert.Equal("_lastTileSheet", ((FieldReference)disposeTileSheet.Body.Instructions[2].Operand!).Name);
+            // DisposeTileSheet still removes the binding and now clears the one-entry cache + failed-sheet marker on entry.
+            Assert.Contains(disposeTileSheet.Body.Instructions, instruction => instruction.Operand is FieldReference field && field.Name == "_lastTileSheet" && instruction.OpCode.Code == Code.Stfld);
+            Assert.Contains(disposeTileSheet.Body.Instructions, instruction => instruction.Operand is FieldReference field && field.Name == "_failedTileSheets");
             Assert.Contains(disposeTileSheet.Body.Instructions, instruction => instruction.Operand is MethodReference method && method.Name == "Remove");
 
             // TryLoadTexture: one catch-all handler around ContentManager.Load<Texture2D>.

@@ -76,11 +76,28 @@ namespace StardewMAPI.Nx.SaveSerialization
                 return save ?? throw new SaveJsonFormatException("Save JSON has no root object.");
             }
 
-            // Legacy path: plain XML or already-inflated zlib XML (vanilla reader, unchanged).
-            StardewValley.SaveGame legacy = StardewValley.SaveSerialization.SaveSerializer.Deserialize<StardewValley.SaveGame>(new MemoryStream(data, writable: false));
+            byte[] legacyBytes = data;
+            if (IsZlibHeader(data))
+            {
+                // Raw zlib-compressed legacy XML save (official Switch format): inflate with the same size bound.
+                legacyBytes = DecompressJson(data, 0, data.Length);
+            }
+
+            // Legacy path: plain XML or inflated zlib XML (vanilla reader, unchanged).
+            StardewValley.SaveGame legacy = StardewValley.SaveSerialization.SaveSerializer.Deserialize<StardewValley.SaveGame>(new MemoryStream(legacyBytes, writable: false));
             ResetCachedDisplayNames(legacy);
             return legacy;
         }
+
+        private const int MaxDecompressedBytes = 128 * 1024 * 1024;
+
+        /// <summary>zlib header: CMF/FLG check (deflate, 32K window, no preset dictionary).</summary>
+        private static bool IsZlibHeader(byte[] data) =>
+            data.Length >= 2
+            && (data[0] & 0x0F) == 8
+            && (data[0] >> 4) <= 7
+            && (data[1] & 0x20) == 0
+            && (((data[0] << 8) | data[1]) % 31) == 0;
 
         // Native zlib bridge (src/native/zlib_bridge.c, linked into the Switch launcher): avoids the managed
         // Ionic.Zlib stream for the SJ01 payload. On non-Switch hosts the symbols are absent and the code
@@ -98,7 +115,7 @@ namespace StardewMAPI.Nx.SaveSerialization
 
         private static byte[] CompressJson(byte[] json)
         {
-            if (TryNativeZlib(json, 0, json.Length, compress: true, out byte[]? compressed))
+            if (TryNativeZlib(json, 0, json.Length, compress: true, out byte[]? compressed) == NativeZlibStatus.Ok)
             {
                 return compressed!;
             }
@@ -108,22 +125,69 @@ namespace StardewMAPI.Nx.SaveSerialization
 
         private static byte[] DecompressJson(byte[] container, int offset, int length)
         {
-            if (TryNativeZlib(container, offset, length, compress: false, out byte[]? decompressed))
+            NativeZlibStatus status = TryNativeZlib(container, offset, length, compress: false, out byte[]? decompressed);
+            if (status == NativeZlibStatus.Ok)
             {
-                return decompressed!;
+                if (decompressed!.Length > MaxDecompressedBytes)
+                {
+                    throw new SaveJsonFormatException("Compressed save payload exceeds the allowed size.");
+                }
+
+                return decompressed;
+            }
+
+            if (status == NativeZlibStatus.Failed)
+            {
+                // Native zlib is available and rejected the payload (corrupt data or its output limit): never retry
+                // with the managed inflater (decompression-bomb / OOM protection).
+                throw new SaveJsonFormatException("Compressed save payload is corrupt or exceeds the allowed size.");
             }
 
             byte[] payload = new byte[length];
             Buffer.BlockCopy(container, offset, payload, 0, length);
-            return Ionic.Zlib.ZlibStream.UncompressBuffer(payload);
+            return InflateManagedBounded(payload);
         }
 
-        private static bool TryNativeZlib(byte[] data, int offset, int length, bool compress, out byte[]? result)
+        private static byte[] InflateManagedBounded(byte[] payload)
+        {
+            try
+            {
+                using var input = new MemoryStream(payload, writable: false);
+                using var zlib = new Ionic.Zlib.ZlibStream(input, Ionic.Zlib.CompressionMode.Decompress);
+                using var output = new MemoryStream(Math.Min(Math.Max(payload.Length, 256), 1 << 20));
+                var buffer = new byte[64 * 1024];
+                int read;
+                while ((read = zlib.Read(buffer, 0, buffer.Length)) > 0)
+                {
+                    if (output.Length + read > MaxDecompressedBytes)
+                    {
+                        throw new SaveJsonFormatException("Compressed save payload exceeds the allowed size.");
+                    }
+
+                    output.Write(buffer, 0, read);
+                }
+
+                return output.ToArray();
+            }
+            catch (Exception ex) when (ex is not SaveJsonFormatException and not OutOfMemoryException)
+            {
+                throw new SaveJsonFormatException("Compressed save payload is corrupt: " + ex.Message);
+            }
+        }
+
+        private enum NativeZlibStatus
+        {
+            Unavailable,
+            Failed,
+            Ok,
+        }
+
+        private static NativeZlibStatus TryNativeZlib(byte[] data, int offset, int length, bool compress, out byte[]? result)
         {
             result = null;
             if (Volatile.Read(ref s_NativeZlibState) < 0 || length <= 0 || offset < 0 || offset > data.Length - length)
             {
-                return false;
+                return NativeZlibStatus.Unavailable;
             }
 
             GCHandle pin = default;
@@ -145,12 +209,14 @@ namespace StardewMAPI.Nx.SaveSerialization
 
                 if (status == 0 || buffer == IntPtr.Zero)
                 {
-                    return false;
+                    // The native bridge itself failed: data error or the native output cap was hit.
+                    return NativeZlibStatus.Failed;
                 }
 
-                if (outputLength.ToUInt64() > int.MaxValue)
+                if (outputLength.ToUInt64() > int.MaxValue
+                    || (!compress && outputLength.ToUInt64() > (ulong)MaxDecompressedBytes))
                 {
-                    return false;
+                    return NativeZlibStatus.Failed;
                 }
 
                 byte[] bytes = GC.AllocateUninitializedArray<byte>((int)outputLength.ToUInt64());
@@ -161,12 +227,12 @@ namespace StardewMAPI.Nx.SaveSerialization
 
                 Volatile.Write(ref s_NativeZlibState, 1);
                 result = bytes;
-                return true;
+                return NativeZlibStatus.Ok;
             }
             catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
             {
                 Volatile.Write(ref s_NativeZlibState, -1);
-                return false;
+                return NativeZlibStatus.Unavailable;
             }
             finally
             {

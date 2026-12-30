@@ -158,25 +158,32 @@ internal static class ApiProxyIntegration
             }
         }
 
-        // Mods can ship shared/library DLLs next to their entry DLL; GetApi<T> calls in those need proxies too.
+        bool lenient = options.SkipInvalidMods;
+
+        // Mods can ship shared/library DLLs next to or under their entry DLL folder (e.g. lib/Extra.dll);
+        // GetApi<T> calls in those need proxies too. The AOT pipeline compiles every DLL under the mod folder,
+        // so scan them recursively (excluding nested mod roots, dot-folders and reparse points).
+        var modDirectories = new HashSet<string>(PathComparer);
+        foreach (BakedResolvedMod mod in resolvedMods)
+        {
+            if (mod.IsContentPack)
+                continue;
+            string? root = !string.IsNullOrWhiteSpace(mod.Spec.Directory) ? TryGetFullPath(mod.Spec.Directory) : null;
+            root ??= !string.IsNullOrWhiteSpace(mod.EntryDllPath) ? TryGetFullPath(Path.GetDirectoryName(mod.EntryDllPath)) : null;
+            if (root is not null)
+                modDirectories.Add(root);
+        }
+
+        var secondaryDirectories = new HashSet<string>(PathComparer);
         foreach (BakedResolvedMod mod in resolvedMods)
         {
             if (mod.IsContentPack || string.IsNullOrWhiteSpace(mod.EntryDllPath))
                 continue;
-            string? directory = Path.GetDirectoryName(mod.EntryDllPath);
+            string? directory = !string.IsNullOrWhiteSpace(mod.EntryDllPath) ? TryGetFullPath(Path.GetDirectoryName(mod.EntryDllPath)) : null;
             if (string.IsNullOrEmpty(directory) || !Directory.Exists(directory))
                 continue;
 
-            string[] files;
-            try
-            {
-                files = Directory.GetFiles(directory, "*.dll", SearchOption.TopDirectoryOnly);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                continue;
-            }
-
+            string[] files = EnumerateDllFilesRecursive(directory, modDirectories).ToArray();
             Array.Sort(files, StringComparer.OrdinalIgnoreCase);
             foreach (string file in files)
             {
@@ -198,6 +205,7 @@ internal static class ApiProxyIntegration
                 if (simpleName.Length == 0 || !inputAssemblyNames.Add(simpleName))
                     continue;
                 AddInputPath(fullPath);
+                secondaryDirectories.Add(Path.GetDirectoryName(fullPath)!);
             }
         }
 
@@ -219,9 +227,9 @@ internal static class ApiProxyIntegration
             },
             cancellationToken);
 
-        ApiProxyGenerationResult generation = ApiProxyGenerator.Generate(scan);
+        ApiProxyGenerationResult generation = ApiProxyGenerator.Generate(scan, allowPartial: lenient);
         foreach (ProxyDiagnostic proxyDiagnostic in generation.Diagnostics)
-            diagnostics.Add(MapDiagnostic(proxyDiagnostic, resolvedMods));
+            diagnostics.Add(MapDiagnostic(proxyDiagnostic, resolvedMods, lenient));
 
         if (!generation.Success || generation.Source is null)
             return new ApiProxyStepResult { Failed = true, Generation = generation };
@@ -230,9 +238,17 @@ internal static class ApiProxyIntegration
             return new ApiProxyStepResult { Generation = generation };
 
         string registryTypeName = scan.Plan.Namespace + "." + scan.Plan.RegistryClassName;
-        if (string.Equals(scan.Plan.Namespace, renderedNamespace, StringComparison.Ordinal)
-            && string.Equals(scan.Plan.RegistryClassName, renderedCatalogClassName, StringComparison.Ordinal))
+        if (string.Equals(CSharpText.CanonicalNamespace(scan.Plan.Namespace), CSharpText.CanonicalNamespace(renderedNamespace), StringComparison.Ordinal)
+            && string.Equals(CSharpText.CanonicalIdentifier(scan.Plan.RegistryClassName), CSharpText.CanonicalIdentifier(renderedCatalogClassName), StringComparison.Ordinal))
         {
+            if (lenient)
+            {
+                diagnostics.Add(Warning(
+                    "API_PROXY_CLASS_NAME_CONFLICT",
+                    $"The generated proxy registry class '{registryTypeName}' collides with the generated catalog class name '{renderedCatalogClassName}'; API proxies were skipped."));
+                return new ApiProxyStepResult { Generation = generation };
+            }
+
             diagnostics.Add(Error(
                 "API_PROXY_CLASS_NAME_CONFLICT",
                 $"The generated proxy registry class '{registryTypeName}' collides with the generated catalog class name '{renderedCatalogClassName}'. Use a different Namespace/CatalogClassName."));
@@ -286,7 +302,7 @@ internal static class ApiProxyIntegration
         {
             string names = string.Join(", ", missingGameAssemblies);
             const string hint = "Provide GameDirectory / --game-dir <dir> (with the Stardew Valley assemblies) and/or MonoGameAssemblyPath / --monogame-dll <path>.";
-            if (options.Compile)
+            if (options.Compile && !lenient)
             {
                 diagnostics.Add(Error(
                     "API_PROXY_GAME_REFERENCES_MISSING",
@@ -342,6 +358,8 @@ internal static class ApiProxyIntegration
         AddCandidateDirectory(Path.GetDirectoryName(smapiAssemblyPath));
         AddCandidateDirectory(gameDirectory);
         AddCandidateDirectory(monoGameAssemblyPath is null ? null : Path.GetDirectoryName(monoGameAssemblyPath));
+        foreach (string secondaryDirectory in secondaryDirectories)
+            AddCandidateDirectory(secondaryDirectory);
         foreach (string rawDirectory in options.ProxySearchDirectories)
             AddCandidateDirectory(rawDirectory);
 
@@ -355,6 +373,14 @@ internal static class ApiProxyIntegration
             string? assemblyPath = FindAssemblyPath(declaringAssembly, candidateDirectories, options.AdditionalReferences);
             if (assemblyPath is null)
             {
+                if (lenient)
+                {
+                    diagnostics.Add(Warning(
+                        "API_PROXY_REFERENCE_NOT_FOUND",
+                        $"Couldn't locate the assembly '{declaringAssembly}' that declares proxied interface '{entry.InterfaceFullName}'; API proxies were skipped. Add its directory with --search-dir / ProxySearchDirectories so the emitted project can reference it."));
+                    return new ApiProxyStepResult { Generation = generation };
+                }
+
                 diagnostics.Add(Error(
                     "API_PROXY_REFERENCE_NOT_FOUND",
                     $"Couldn't locate the assembly '{declaringAssembly}' that declares proxied interface '{entry.InterfaceFullName}'. Add its directory with --search-dir / ProxySearchDirectories so the emitted project can reference it."));
@@ -452,6 +478,61 @@ internal static class ApiProxyIntegration
             .ToList();
     }
 
+    private static IEnumerable<string> EnumerateDllFilesRecursive(string root, HashSet<string> modDirectories)
+    {
+        var pending = new Stack<string>();
+        pending.Push(root);
+        while (pending.Count > 0)
+        {
+            string directory = pending.Pop();
+            string[] files;
+            try
+            {
+                files = Directory.GetFiles(directory, "*.dll", SearchOption.TopDirectoryOnly);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                continue;
+            }
+
+            foreach (string file in files)
+                yield return file;
+
+            string[] subdirectories;
+            try
+            {
+                subdirectories = Directory.GetDirectories(directory);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                continue;
+            }
+
+            Array.Sort(subdirectories, StringComparer.OrdinalIgnoreCase);
+            for (int i = subdirectories.Length - 1; i >= 0; i--)
+            {
+                string child = subdirectories[i];
+                string name = Path.GetFileName(child);
+                if (name.StartsWith('.'))
+                    continue;
+                string? fullChild = TryGetFullPath(child);
+                if (fullChild is null || modDirectories.Contains(fullChild))
+                    continue;
+                try
+                {
+                    if ((File.GetAttributes(fullChild) & FileAttributes.ReparsePoint) != 0)
+                        continue;
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    continue;
+                }
+
+                pending.Push(fullChild);
+            }
+        }
+    }
+
     private static bool IsManagedAssembly(string path)
     {
         try
@@ -520,7 +601,7 @@ internal static class ApiProxyIntegration
         return null;
     }
 
-    private static BakingDiagnostic MapDiagnostic(ProxyDiagnostic diagnostic, IReadOnlyList<BakedResolvedMod> mods)
+    private static BakingDiagnostic MapDiagnostic(ProxyDiagnostic diagnostic, IReadOnlyList<BakedResolvedMod> mods, bool downgradeErrors = false)
     {
         string? modId = null;
         if (!string.IsNullOrWhiteSpace(diagnostic.Assembly))
@@ -535,14 +616,18 @@ internal static class ApiProxyIntegration
             }
         }
 
+        BakingSeverity severity = diagnostic.Severity switch
+        {
+            ProxySeverity.Info => BakingSeverity.Info,
+            ProxySeverity.Warning => BakingSeverity.Warning,
+            _ => BakingSeverity.Error,
+        };
+        if (downgradeErrors && severity == BakingSeverity.Error)
+            severity = BakingSeverity.Warning;
+
         return new BakingDiagnostic
         {
-            Severity = diagnostic.Severity switch
-            {
-                ProxySeverity.Info => BakingSeverity.Info,
-                ProxySeverity.Warning => BakingSeverity.Warning,
-                _ => BakingSeverity.Error,
-            },
+            Severity = severity,
             Code = "API_PROXY_" + diagnostic.Code,
             Message = diagnostic.Interface is not null ? $"[{diagnostic.Interface}] {diagnostic.Message}" : diagnostic.Message,
             ModId = modId,

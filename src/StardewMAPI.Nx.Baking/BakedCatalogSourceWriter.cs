@@ -191,9 +191,10 @@ internal static class BakedCatalogSourceWriter
     private static string RenderNullableVersionExpression(string? version)
         => version is null ? "null" : RenderVersionExpression(version);
 
-    /// <summary>Render a manifest extra-field JSON value as an object-literal expression (SMAPI
-    /// IManifest.ExtraFields values are the deserialized JSON values: string/bool/number/null or
-    /// containers). Nested arrays/objects become plain object[]/Dictionary&lt;string, object&gt;.</summary>
+    /// <summary>Render a manifest extra-field JSON value as an object-literal expression. SMAPI's
+    /// IManifest.ExtraFields is a Newtonsoft <c>[JsonExtensionData]</c> dictionary: containers are
+    /// JObject/JArray at runtime, so objects/arrays are emitted via <c>JToken.Parse</c> of the raw JSON
+    /// literal while primitives stay CLR string/bool/number/null values.</summary>
     private static string RenderExtraFieldValue(System.Text.Json.JsonElement value)
     {
         switch (value.ValueKind)
@@ -212,11 +213,8 @@ internal static class BakedCatalogSourceWriter
                     return $"(object){integral}L";
                 return $"(object){value.GetRawText()}d";
             case System.Text.Json.JsonValueKind.Array:
-                return "(object)new object[] { " + string.Join(", ", value.EnumerateArray().Select(RenderExtraFieldValue)) + " }";
             case System.Text.Json.JsonValueKind.Object:
-                return "(object)new global::System.Collections.Generic.Dictionary<string, object> { "
-                    + string.Join(", ", value.EnumerateObject().Select(prop => $"{{ {CSharpText.Quote(prop.Name)}, {RenderExtraFieldValue(prop.Value)} }}"))
-                    + " }";
+                return $"(object)global::Newtonsoft.Json.Linq.JToken.Parse({CSharpText.Quote(value.GetRawText())})";
             default:
                 return "null";
         }

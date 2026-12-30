@@ -34,7 +34,7 @@ namespace StardewMAPI.Nx.GamePatcher.Patching.Passes;
 /// <c>[mono] env</c>.
 /// </para>
 /// </summary>
-internal sealed class ContentCachePass : IGamePatchPass
+internal sealed class ContentCachePass : IModContentImagesPatchPass
 {
     internal const string HelperNamespace = "StardewMAPI.Nx.Diagnostics";
     internal const string HelperTypeName = GamePatchCatalog.ContentCacheHookTypeName;
@@ -64,6 +64,19 @@ internal sealed class ContentCachePass : IGamePatchPass
         if (module.GetType(HelperTypeName) is not null)
         {
             return execution.Skipped($"Already patched: '{HelperTypeName}' is already present in this assembly.");
+        }
+
+        ModContentImagesReference? reference = execution.ModContentImages;
+        if (reference is null)
+        {
+            return execution.Unsupported(
+                $"Pass '{Definition.Id}' requires --mod-content-images <StardewMAPI.Nx.ModContent.dll> so the helper reference uses the real assembly version and its ContentCacheTuning.Tick signature can be validated; refusing to emit an unchecked reference.");
+        }
+
+        if (!execution.XtileDrawCachePatched)
+        {
+            return execution.Unsupported(
+                $"Pass '{Definition.Id}' requires the paired xTile.dll to be patched by 'xtile-draw-cache' (XnaDisplayDevice.PreloadTileSheets/GetLoadedTileSheets helpers called by {TuningTypeName}.{TuningMethodName}); refusing to emit a hook whose xTile calls would fail at runtime.");
         }
 
         TypeDefinition? game1 = module.GetType(Game1TypeName);
@@ -99,7 +112,12 @@ internal sealed class ContentCachePass : IGamePatchPass
             return execution.Unsupported($"Could not resolve/reference '{ContentManagerTypeName}'; refusing to patch.");
         }
 
-        AssemblyNameReference helperAssembly = FindOrAddAssemblyReference(module, HelperAssemblyName, new Version(0, 1, 0, 0));
+        if (!HasContentCacheTuningTick(reference, mapField.FieldType, mapDisplayDevice.FieldType, out string tuningError))
+        {
+            return execution.Unsupported(tuningError);
+        }
+
+        AssemblyNameReference helperAssembly = FindOrAddAssemblyReference(module, reference.AssemblyName, reference.AssemblyVersion);
         var tuningType = new TypeReference("StardewMAPI.Nx.ModContent", "ContentCacheTuning", module, helperAssembly);
         var tuningTick = new MethodReference(TuningMethodName, module.TypeSystem.Void, tuningType)
         {
@@ -162,11 +180,60 @@ internal sealed class ContentCachePass : IGamePatchPass
         return execution.Applied("Content cache tuning hook installed at the entry of Game1.Draw(GameTime) via StardewMAPI.Nx.Diagnostics.ContentCacheHook.Tick() -> StardewMAPI.Nx.ModContent.ContentCacheTuning.Tick(...).");
     }
 
+    private static bool HasContentCacheTuningTick(ModContentImagesReference reference, TypeReference mapType, TypeReference deviceType, out string error)
+    {
+        error = "";
+        try
+        {
+            using AssemblyDefinition helper = AssemblyReader.Read(reference.AssemblyPath);
+            if (!string.Equals(helper.Name.Name, HelperAssemblyName, StringComparison.Ordinal))
+            {
+                error = $"ModContent assembly '{reference.AssemblyPath}' contains assembly '{helper.Name.Name}' but '{HelperAssemblyName}' was expected; refusing to patch.";
+                return false;
+            }
+
+            TypeDefinition? tuning = helper.MainModule.GetType(TuningTypeName);
+            MethodDefinition? tick = tuning is null
+                ? null
+                : tuning.Methods.FirstOrDefault(static method => method.Name == TuningMethodName
+                    && method.IsStatic
+                    && method.IsPublic
+                    && !method.HasGenericParameters
+                    && method.Parameters.Count == 4
+                    && method.ReturnType.FullName == "System.Void");
+            if (tick is null)
+            {
+                error = $"ModContent assembly '{reference.AssemblyPath}' does not contain public static void {TuningTypeName}.{TuningMethodName}({mapType.FullName}, {deviceType.FullName}, {ContentManagerTypeName}, System.Int32); refusing to patch.";
+                return false;
+            }
+
+            string expected0 = mapType.FullName;
+            string expected1 = deviceType.FullName;
+            string actual0 = tick.Parameters[0].ParameterType.FullName;
+            string actual1 = tick.Parameters[1].ParameterType.FullName;
+            string actual2 = tick.Parameters[2].ParameterType.FullName;
+            string actual3 = tick.Parameters[3].ParameterType.FullName;
+            if (actual0 != expected0 || actual1 != expected1 || actual2 != ContentManagerTypeName || actual3 != "System.Int32")
+            {
+                error = $"ModContent assembly '{reference.AssemblyPath}' has {TuningTypeName}.{TuningMethodName}({actual0}, {actual1}, {actual2}, {actual3}) but ({expected0}, {expected1}, {ContentManagerTypeName}, System.Int32) is required; refusing to patch.";
+                return false;
+            }
+
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or BadImageFormatException or NotSupportedException or InvalidOperationException or ArgumentException)
+        {
+            error = $"Failed to read ModContent assembly '{reference.AssemblyPath}': {ex.Message}";
+            return false;
+        }
+    }
+
     private static AssemblyNameReference FindOrAddAssemblyReference(ModuleDefinition module, string name, Version version)
     {
         AssemblyNameReference? existing = module.AssemblyReferences.FirstOrDefault(reference => reference.Name == name);
         if (existing is not null)
         {
+            existing.Version = version;
             return existing;
         }
 

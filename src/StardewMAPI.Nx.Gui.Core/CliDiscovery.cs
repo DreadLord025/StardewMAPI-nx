@@ -117,6 +117,36 @@ public static class PathUtil
         return path;
     }
 
+    /// <summary>Trims whitespace and wrapping double quotes (Windows "Copy as path" paste).</summary>
+    public static string NormalizeInput(string? path) => (path ?? string.Empty).Trim().Trim('"').Trim();
+
+    /// <summary>
+    /// Normalizes a user-entered path and resolves relative values against <paramref name="root"/>
+    /// (the repository root, which is also the CLI working directory) so GUI checks, build
+    /// arguments and post-build output reporting all use the same absolute path.
+    /// </summary>
+    public static string ResolveAgainstRoot(string? path, string? root)
+    {
+        var normalized = NormalizeInput(path);
+        if (normalized.Length == 0)
+        {
+            return string.Empty;
+        }
+
+        if (IsAbsolute(normalized))
+        {
+            return ResolveAbsolute(normalized);
+        }
+
+        if (string.IsNullOrWhiteSpace(root))
+        {
+            return normalized;
+        }
+
+        var combined = CombineRelative(root.Trim(), normalized);
+        return CliLocator.TryGetFullPath(combined) ?? combined;
+    }
+
     /// <summary>Splits <paramref name="relativePath"/> on both '/' and '\' and combines it under <paramref name="root"/> with the platform separator.</summary>
     public static string CombineRelative(string root, string relativePath)
     {
@@ -140,9 +170,40 @@ public sealed record CliInvocation(string FileName, IReadOnlyList<string> Prefix
 {
     public static CliInvocation ForExecutable(string exePath) => new(exePath, []);
 
-    public static CliInvocation ForDotnetDll(string dllPath) => new("dotnet", [dllPath]);
+    /// <summary>
+    /// A <c>.dll</c> CLI is run by the dotnet host resolved from <c>STARDEWMAPI_NX_DOTNET</c> →
+    /// <c>DOTNET</c> → <c>dotnet</c> (not only PATH), matching the CLI's own resolver.
+    /// </summary>
+    public static CliInvocation ForDotnetDll(string dllPath) =>
+        new(ToolResolver.ResolveDotNetExecutable(), [dllPath]);
+
+    public static CliInvocation ForDotnetDll(string dllPath, string dotnetExecutable) =>
+        new(string.IsNullOrWhiteSpace(dotnetExecutable) ? "dotnet" : dotnetExecutable.Trim().Trim('"').Trim(), [dllPath]);
 
     public IReadOnlyList<string> WithArguments(IEnumerable<string> arguments) => [.. PrefixArguments, .. arguments];
+}
+
+/// <summary>Resolves host tool executables with the same precedence as the CLI.</summary>
+public static class ToolResolver
+{
+    public const string DotNetEnvironmentVariable = "STARDEWMAPI_NX_DOTNET";
+    public const string LegacyDotNetEnvironmentVariable = "DOTNET";
+
+    /// <summary>Returns <c>STARDEWMAPI_NX_DOTNET</c> → <c>DOTNET</c> → <c>"dotnet"</c> (trimmed, quotes stripped).</summary>
+    public static string ResolveDotNetExecutable(Func<string, string?>? getEnvironmentVariable = null)
+    {
+        var get = getEnvironmentVariable ?? Environment.GetEnvironmentVariable;
+        foreach (var name in new[] { DotNetEnvironmentVariable, LegacyDotNetEnvironmentVariable })
+        {
+            var value = PathUtil.NormalizeInput(get(name));
+            if (value.Length > 0)
+            {
+                return value;
+            }
+        }
+
+        return "dotnet";
+    }
 }
 
 /// <summary>Locates the repository root and the built <c>stardewmapi-nx.dll</c> (or bundled <c>stardewmapi-nx.exe</c>).</summary>
@@ -151,7 +212,8 @@ public static class CliLocator
     public const string DllFileName = "stardewmapi-nx.dll";
     public const string ExeFileName = "stardewmapi-nx.exe";
     public const string CliProjectRelativeDir = @"src\StardewMAPI.Nx.Cli";
-    public const string BuildCliHint = @"dotnet build src\StardewMAPI.Nx.Cli\StardewMAPI.Nx.Cli.csproj -c Release";
+    // Forward slashes work in both cmd/PowerShell and POSIX shells (the GUI is cross-platform).
+    public const string BuildCliHint = "dotnet build src/StardewMAPI.Nx.Cli/StardewMAPI.Nx.Cli.csproj -c Release";
 
     /// <summary>
     /// A <c>.dll</c> CLI is run as <c>dotnet &lt;path&gt;</c>; anything else (a Windows <c>.exe</c>
@@ -231,7 +293,7 @@ public static class CliLocator
         var published = probe.FindFiles(publishDir, DllFileName, recursive: true);
         if (published.Count > 0)
         {
-            return new CliDllLocation(published[0], "repo publish");
+            return new CliDllLocation(published.OrderBy(static p => p, StringComparer.OrdinalIgnoreCase).First(), "repo publish");
         }
 
         var binDir = Path.Combine(cliProjectDir, "bin");

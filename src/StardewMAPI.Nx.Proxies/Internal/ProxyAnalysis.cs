@@ -888,7 +888,7 @@ internal sealed class ProxyAnalysis
             || ns.StartsWith("Microsoft.", StringComparison.Ordinal);
     }
 
-    private static void ScanRequests(string assemblyName, string? modUniqueId, TypeDefinition type, GenericGetApiResolver genericResolver, List<RawRequest> rawRequests, CancellationToken cancellationToken)
+    private void ScanRequests(string assemblyName, string? modUniqueId, TypeDefinition type, GenericGetApiResolver genericResolver, List<RawRequest> rawRequests, CancellationToken cancellationToken)
     {
         foreach (MethodDefinition method in type.Methods)
         {
@@ -904,18 +904,73 @@ internal sealed class ProxyAnalysis
                     continue;
                 if (instruction.Operand is not MethodReference reference)
                     continue;
-                if (!IsGetApiReference(reference))
+
+                string? requestedUniqueId = TryGetPrecedingString(instructions, i);
+                string callSite = type.FullName + "::" + method.Name;
+
+                if (IsGetApiReference(reference))
+                {
+                    var generic = (GenericInstanceMethod)reference;
+                    TypeReference interfaceType = generic.GenericArguments[0];
+                    if (interfaceType is GenericParameter)
+                    {
+                        IReadOnlyList<TypeReference> candidates = genericResolver.Resolve(interfaceType, cancellationToken);
+                        foreach (TypeReference candidate in candidates)
+                        {
+                            if (!IsProxyableInterfaceCandidate(candidate))
+                                continue;
+                            rawRequests.Add(new RawRequest
+                            {
+                                ConsumerAssembly = assemblyName,
+                                ConsumerModUniqueId = modUniqueId,
+                                InterfaceType = candidate,
+                                RequestedUniqueId = requestedUniqueId,
+                                CallSite = callSite,
+                            });
+                        }
+
+                        // GetApi<TApi>() inside a generic method/type has no statically known interface when the
+                        // generic helper cannot be expanded: skip it instead of reporting INTERFACE_NOT_RESOLVED
+                        // for the placeholder name.
+                        continue;
+                    }
+
+                    if (ContainsGenericParameter(interfaceType))
+                        continue;
+
+                    rawRequests.Add(new RawRequest
+                    {
+                        ConsumerAssembly = assemblyName,
+                        ConsumerModUniqueId = modUniqueId,
+                        InterfaceType = interfaceType,
+                        RequestedUniqueId = requestedUniqueId,
+                        CallSite = callSite,
+                    });
+                    continue;
+                }
+
+                // Generic GetApi<T> pass-through helpers in another assembly (e.g. SpaceShared.ModExtensions.GetApi<T>):
+                // the helper body calls StardewModdingAPI.GetApi<T> with its own generic parameter, so expand the
+                // consumer's closed generic argument here.
+                if (!TryGetHelperGetApiParameter(reference, assemblyName, out int genericKind, out int genericPosition))
                     continue;
 
-                var generic = (GenericInstanceMethod)reference;
-                TypeReference interfaceType = generic.GenericArguments[0];
-                string? requestedUniqueId = TryGetPrecedingString(instructions, i);
-                string? callSite = type.FullName + "::" + method.Name;
-                if (interfaceType is GenericParameter)
+                TypeReference? closedArgument = genericKind == 1
+                    ? (reference is GenericInstanceMethod genericMethod && genericMethod.GenericArguments.Count > genericPosition
+                        ? genericMethod.GenericArguments[genericPosition]
+                        : null)
+                    : (reference.DeclaringType is GenericInstanceType genericDeclaring && genericDeclaring.GenericArguments.Count > genericPosition
+                        ? genericDeclaring.GenericArguments[genericPosition]
+                        : null);
+                if (closedArgument is null)
+                    continue;
+
+                if (closedArgument is GenericParameter)
                 {
-                    IReadOnlyList<TypeReference> candidates = genericResolver.Resolve(interfaceType, cancellationToken);
-                    foreach (TypeReference candidate in candidates)
+                    foreach (TypeReference candidate in genericResolver.Resolve(closedArgument, cancellationToken))
                     {
+                        if (!IsProxyableInterfaceCandidate(candidate))
+                            continue;
                         rawRequests.Add(new RawRequest
                         {
                             ConsumerAssembly = assemblyName,
@@ -926,25 +981,97 @@ internal sealed class ProxyAnalysis
                         });
                     }
 
-                    // GetApi<TApi>() inside a generic method/type has no statically known interface when the
-                    // generic helper cannot be expanded: skip it instead of reporting INTERFACE_NOT_RESOLVED
-                    // for the placeholder name.
                     continue;
                 }
 
-                if (ContainsGenericParameter(interfaceType))
+                if (ContainsGenericParameter(closedArgument))
                     continue;
 
                 rawRequests.Add(new RawRequest
                 {
                     ConsumerAssembly = assemblyName,
                     ConsumerModUniqueId = modUniqueId,
-                    InterfaceType = interfaceType,
+                    InterfaceType = closedArgument,
                     RequestedUniqueId = requestedUniqueId,
                     CallSite = callSite,
                 });
             }
         }
+    }
+
+    private static bool IsProxyableInterfaceCandidate(TypeReference candidate)
+    {
+        TypeReference element = candidate is GenericInstanceType generic ? generic.ElementType : candidate;
+        TypeDefinition? definition = TryResolve(element);
+        if (definition is null)
+            return true; // unresolved candidates are reported by ResolveInterface with an actionable diagnostic
+        return definition.IsInterface && IsEffectivelyPublic(definition);
+    }
+
+    private readonly Dictionary<string, (int Kind, int Position)?> _helperGetApiCache = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Returns (1, method generic parameter position) or (2, declaring type generic parameter position) when
+    /// <paramref name="reference"/> calls a generic helper in another assembly whose body reaches
+    /// <c>StardewModdingAPI.*GetApi&lt;T&gt;</c> with that generic parameter.
+    /// </summary>
+    private bool TryGetHelperGetApiParameter(MethodReference reference, string consumerAssemblyName, out int kind, out int position)
+    {
+        kind = 0;
+        position = 0;
+        MethodReference element = reference is GenericInstanceMethod genericInstance ? genericInstance.ElementMethod : reference;
+        string key = element.FullName;
+        if (!_helperGetApiCache.TryGetValue(key, out (int Kind, int Position)? cached))
+        {
+            cached = FindHelperGetApiParameter(element, consumerAssemblyName);
+            _helperGetApiCache[key] = cached;
+        }
+
+        if (cached is null)
+            return false;
+        kind = cached.Value.Kind;
+        position = cached.Value.Position;
+        return true;
+    }
+
+    private static (int Kind, int Position)? FindHelperGetApiParameter(MethodReference element, string consumerAssemblyName)
+    {
+        if (!element.HasParameters || !element.Parameters.Any(parameter => parameter.ParameterType.FullName == "System.String"))
+            return null;
+
+        MethodDefinition? definition;
+        try
+        {
+            definition = element.Resolve();
+        }
+        catch (Exception ex) when (ex is AssemblyResolutionException or ResolutionException)
+        {
+            definition = null;
+        }
+
+        if (definition is null || !definition.HasBody)
+            return null;
+        if (string.Equals(definition.Module.Assembly.Name.Name, consumerAssemblyName, StringComparison.Ordinal))
+            return null;
+
+        foreach (Instruction instruction in definition.Body.Instructions)
+        {
+            if (instruction.OpCode.Code is not (Code.Call or Code.Callvirt))
+                continue;
+            if (instruction.Operand is not MethodReference callee || !IsGetApiReference(callee))
+                continue;
+            var getApi = (GenericInstanceMethod)callee;
+            if (getApi.GenericArguments[0] is not GenericParameter parameter)
+                continue;
+            if (parameter.Type == GenericParameterType.Method)
+            {
+                return (1, parameter.Position);
+            }
+
+            return (2, parameter.Position);
+        }
+
+        return null;
     }
 
     private static bool ContainsGenericParameter(TypeReference type) => type switch
@@ -1113,8 +1240,8 @@ internal sealed class ProxyAnalysis
             string? directory = Path.GetDirectoryName(assemblyPath);
             if (string.IsNullOrEmpty(directory))
                 return null;
-            string manifestPath = Path.Combine(directory, "manifest.json");
-            if (!File.Exists(manifestPath))
+            string? manifestPath = FindManifestFile(directory);
+            if (manifestPath is null)
                 return null;
 
             using JsonDocument document = JsonDocument.Parse(
@@ -1138,6 +1265,26 @@ internal sealed class ProxyAnalysis
         {
             return null;
         }
+    }
+
+    private static string? FindManifestFile(string directory)
+    {
+        try
+        {
+            string exact = Path.Combine(directory, "manifest.json");
+            if (File.Exists(exact))
+                return exact;
+            foreach (string file in Directory.EnumerateFiles(directory))
+            {
+                if (string.Equals(Path.GetFileName(file), "manifest.json", StringComparison.OrdinalIgnoreCase))
+                    return file;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+        }
+
+        return null;
     }
 
     private static string? TryGetStringProperty(JsonElement element, string name)
@@ -1510,6 +1657,13 @@ internal sealed class ProxyAnalysis
                 return false;
 
             TypeReference propertyType = UnwrapModifiers(property.PropertyType);
+            bool returnsByRef = false;
+            if (propertyType is ByReferenceType byRefProperty)
+            {
+                returnsByRef = true;
+                propertyType = UnwrapModifiers(byRefProperty.ElementType);
+            }
+
             if (!CSharpTypeRenderer.TryRenderType(propertyType, context, global: true, out string renderedType))
             {
                 this._owner.ReportUnsupportedMember(this._interfaceDisplayName, $"Property '{property.Name}' on '{this._interfaceDisplayName}' uses an unsupported type '{property.PropertyType.FullName}'.", isError: true);
@@ -1517,8 +1671,25 @@ internal sealed class ProxyAnalysis
                 return false;
             }
 
+            if (returnsByRef)
+            {
+                if (hasSetter)
+                {
+                    this._owner.ReportUnsupportedMember(this._interfaceDisplayName, $"Property '{property.Name}' on '{this._interfaceDisplayName}' has a by-reference getter and a setter, which can't be proxied.", isError: true);
+                    unsupported = true;
+                    return false;
+                }
+
+                this._owner.ReportUnsupportedMember(
+                    this._interfaceDisplayName,
+                    $"Property '{property.Name}' on '{this._interfaceDisplayName}' returns by reference; the generated proxy throws NotSupportedException for it.",
+                    isError: false);
+            }
+
             var parameters = new List<ApiParameterPlan>();
             var signature = new StringBuilder();
+            if (returnsByRef)
+                signature.Append("ref ");
             signature.Append(DisplayType(propertyType, context)).Append(' ');
             bool isIndexer = property.HasParameters;
             if (isIndexer)
@@ -1555,6 +1726,7 @@ internal sealed class ProxyAnalysis
                 HasGetter = hasGetter,
                 HasSetter = hasSetter,
                 IsIndexer = isIndexer,
+                ReturnsByRef = returnsByRef,
                 Conversion = propertyConversion,
                 AdapterType = propertyAdapterType,
                 Signature = signature.ToString(),

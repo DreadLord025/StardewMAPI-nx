@@ -100,6 +100,9 @@ internal sealed record MacOsProvisionStep
     /// <summary>Executable (relative to <see cref="TargetDir"/>, '/' separated) that must exist after extraction.</summary>
     public string? ExecutableRelativePath { get; init; }
 
+    /// <summary>Top-level directory inside the archive that becomes <see cref="TargetDir"/> (python-build-standalone archives unpack under "python/").</summary>
+    public string? StripRoot { get; init; }
+
     /// <summary>Directories prepended to PATH once the step is ready; "{target}" expands to <see cref="TargetDir"/>.</summary>
     public IReadOnlyList<string> EnvironmentPaths { get; init; } = [];
 
@@ -252,6 +255,8 @@ internal static class MacOsProvisionPlanner
                 ExpectedHash = ProvisionCatalog.PythonSha256(ctx.Arch),
                 HashAlgorithm = "SHA-256",
                 ExecutableRelativePath = "bin/python3",
+                // python-build-standalone install_only archives unpack under a top-level python/ folder.
+                StripRoot = "python",
                 EnvironmentPaths = ["{target}/bin"],
                 EnvironmentVariables = PythonEnvironment(),
             };
@@ -324,9 +329,11 @@ internal static class MacOsProvisionPlanner
                 commands.Add(new MacOsProvisionCommand(brew, ["install", .. packages], TimeSpan.FromMinutes(20)));
             }
 
-            // Fresh install: 4 CPU / 8 GiB so the Mono AOT/link container has headroom; existing
-            // Colima profiles ignore or reject sizing flags, so plain "colima start" is used then.
-            commands.Add(packages.Count > 0
+            // Fresh Colima install: 4 CPU / 8 GiB so the Mono AOT/link container has headroom; existing
+            // Colima profiles ignore or reject sizing flags, so plain "colima start" is used then
+            // (even if the Docker CLI package was installed in this run).
+            var freshColima = probe.ColimaPath is null;
+            commands.Add(freshColima
                 ? new MacOsProvisionCommand("colima", ["start", "--cpu", "4", "--memory", "8"], TimeSpan.FromMinutes(10))
                 : new MacOsProvisionCommand("colima", ["start"], TimeSpan.FromMinutes(10)));
             return new MacOsProvisionStep
@@ -658,7 +665,7 @@ internal static partial class ToolProvisioner
             {
                 throw;
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or HttpRequestException or OperationCanceledException or NotSupportedException or ArgumentException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or HttpRequestException or OperationCanceledException or NotSupportedException or ArgumentException or TimeoutException or InvalidOperationException)
             {
                 Log($"{step.Title}: automatic provisioning FAILED - {ex.Message}");
                 results.Add(new MacOsProvisionStepResult(step.Id, step.Title, "failed", ex.Message));
@@ -749,8 +756,18 @@ internal static partial class ToolProvisioner
         {
             log($"  Extracting to {target} ...");
             await host.ExtractArchiveAsync(archive, temp, ct).ConfigureAwait(false);
+            var stagedRoot = temp;
+            if (!string.IsNullOrWhiteSpace(step.StripRoot))
+            {
+                stagedRoot = Path.Combine(temp, step.StripRoot!.Replace('/', Path.DirectorySeparatorChar));
+                if (!Directory.Exists(stagedRoot))
+                {
+                    throw new InvalidDataException($"archive did not contain the expected top-level directory '{step.StripRoot}'.");
+                }
+            }
+
             var executableRelative = (step.ExecutableRelativePath ?? string.Empty).Replace('/', Path.DirectorySeparatorChar);
-            var executable = Path.Combine(temp, executableRelative);
+            var executable = Path.Combine(stagedRoot, executableRelative);
             if (executableRelative.Length > 0 && !File.Exists(executable))
             {
                 throw new InvalidDataException($"archive did not contain the expected executable '{step.ExecutableRelativePath}'.");
@@ -761,7 +778,12 @@ internal static partial class ToolProvisioner
                 Directory.Delete(target, recursive: true);
             }
 
-            Directory.Move(temp, target);
+            Directory.Move(stagedRoot, target);
+            if (!string.Equals(stagedRoot, temp, StringComparison.Ordinal))
+            {
+                TryDeleteDirectory(temp);
+            }
+
             File.WriteAllText(Path.Combine(target, ".provisioned"), $"{step.Id}\n{url}\n{expected}\n");
         }
         catch
@@ -1129,6 +1151,27 @@ internal sealed class MacOsSystemProvisionHost : IMacOsProvisionHost
 
     public async Task DownloadAsync(string url, string destination, Action<string> progress, CancellationToken ct)
     {
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                await DownloadOnceAsync(url, destination, progress, ct).ConfigureAwait(false);
+                return;
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                throw new TimeoutException($"download timed out after 30 minutes: {url}");
+            }
+            catch (Exception ex) when (attempt < 3 && !ct.IsCancellationRequested && ex is HttpRequestException or IOException)
+            {
+                progress($"download attempt {attempt}/3 failed ({ex.Message}); retrying");
+                await Task.Delay(TimeSpan.FromSeconds(2 * attempt), ct).ConfigureAwait(false);
+            }
+        }
+    }
+
+    private async Task DownloadOnceAsync(string url, string destination, Action<string> progress, CancellationToken ct)
+    {
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeoutCts.CancelAfter(TimeSpan.FromMinutes(30));
         using var response = await Http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, timeoutCts.Token).ConfigureAwait(false);
@@ -1174,26 +1217,23 @@ internal sealed class MacOsSystemProvisionHost : IMacOsProvisionHost
         }
     }
 
-    public async Task ExtractArchiveAsync(string archivePath, string destinationDirectory, CancellationToken ct)
+    public Task ExtractArchiveAsync(string archivePath, string destinationDirectory, CancellationToken ct)
     {
-        var result = await RunAsync("tar", ["-xzf", archivePath, "-C", destinationDirectory], null, TimeSpan.FromMinutes(10), ct).ConfigureAwait(false);
-        if (result.Success)
+        // Use the managed SafeTarExtractor instead of system tar: it rejects absolute/.. paths and
+        // escaping symlink/hardlink targets, and removes the external tar dependency on macOS.
+        try
         {
-            return;
+            SafeTarExtractor.ExtractTarGz(archivePath, destinationDirectory);
+            return Task.CompletedTask;
         }
-
-        if (!result.Started)
+        catch (InvalidDataException)
         {
-            throw new InvalidOperationException($"tar could not be started: {result.Error ?? "not found"}");
+            throw;
         }
-
-        if (result.TimedOut)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException)
         {
-            throw new TimeoutException($"tar timed out extracting {archivePath}.");
+            throw new InvalidDataException($"extracting {archivePath} failed: {ex.Message}", ex);
         }
-
-        var detail = ProcessRunner.FirstMeaningfulLine(result.StandardError, 200);
-        throw new InvalidDataException($"tar exited with code {result.ExitCode}{(detail.Length > 0 ? $": {detail}" : ".")}");
     }
 
     private async Task<string?> TryVersionAsync(string fileName, CancellationToken ct)

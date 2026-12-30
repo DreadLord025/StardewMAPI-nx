@@ -83,7 +83,7 @@ public sealed class CatalogAndJsonTests
         Assert.NotNull(roundTripped.Game);
         Assert.Equal(report.Game!.Sha256, roundTripped.Game!.Sha256);
         Assert.Equal(
-            ExpectedPassIds.Where(id => id is not ("disable-newtonsoft-dynamic-delegates" or "register-baked-content-readers" or "nsp-content-root" or "use-managed-mod-content-images" or "smapi-lazy-tilesheet-probe" or "compress-saves-zlib" or "json-saves" or "save-timing" or "fps-profile" or "switch-osk" or "xtile-draw-cache" or "aot-jit-shim")).ToArray(),
+            ExpectedPassIds.Where(id => id is not ("disable-newtonsoft-dynamic-delegates" or "register-baked-content-readers" or "nsp-content-root" or "use-managed-mod-content-images" or "smapi-lazy-tilesheet-probe" or "compress-saves-zlib" or "json-saves" or "save-timing" or "fps-profile" or "switch-osk" or "xtile-draw-cache" or "content-cache" or "aot-jit-shim")).ToArray(),
             roundTripped.Passes.Select(pass => pass.Id).ToArray());
         Assert.All(roundTripped.Passes, pass => Assert.Equal(GamePatchStatus.Available, pass.Status));
         Assert.All(roundTripped.Passes, pass => Assert.NotEmpty(pass.Changes));
@@ -140,7 +140,7 @@ public sealed class CatalogAndJsonTests
         Assert.Equal(3, roundTripped.Summary.AssembliesTargeted);
         Assert.Equal(2, roundTripped.Summary.AssembliesPresent);
         Assert.Equal(0, roundTripped.Summary.AssembliesWritten);
-        Assert.Equal(14, roundTripped.Summary.PassesAvailable);
+        Assert.Equal(13, roundTripped.Summary.PassesAvailable);
         Assert.Equal(1, roundTripped.Summary.PassesSkipped);
         Assert.True(roundTripped.Succeeded);
         Assert.DoesNotContain("\"succeeded\"", json, StringComparison.Ordinal);
@@ -161,6 +161,6 @@ public sealed class CatalogAndJsonTests
         GamePatchReport? loaded = GamePatcherJson.Deserialize<GamePatchReport>(File.ReadAllText(path));
         Assert.NotNull(loaded);
         Assert.Equal("scan", loaded.Operation);
-        Assert.Equal(13, loaded.Passes.Count);
+        Assert.Equal(12, loaded.Passes.Count);
     }
 }

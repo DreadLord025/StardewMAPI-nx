@@ -117,24 +117,37 @@ MGRUNTIME_PROFILE=1
 ```
 
 `launcher_set_managed_env()` applies it with `setenv(KEY, VALUE, 1)` after the built-in defaults
-(`HOME`, XDG dirs, `TMPDIR`, `MESA_SHADER_CACHE_DISABLE`) and after the `*.flag` toggles, and logs
-`stardewmapi-nx: managed.env: applied N override(s)` (plus `, ignored M invalid line(s)` if any). Keys must
-match `[A-Za-z_][A-Za-z0-9_]*`; values are taken verbatim (trimmed of surrounding whitespace); a leading
-UTF-8 BOM and CRLF line endings are accepted; malformed/overlong (>1023 byte) lines are skipped. A missing
-file is silently ignored. Precedence: built-in defaults < `*.flag` files < `managed.env` <
-`aot_config.ini [mono] env` (applied later by mono). Parser: `src/native/managed_env.{c,h}`; host check:
-`bash tests/native/managed_env_check.sh`.
+(`HOME`, XDG dirs, `TMPDIR`) and after the `*.flag` toggles, and logs
+`stardewmapi-nx: managed.env: applied N override(s)` (plus `, ignored M invalid line(s)` if any) into the
+per-run launcher log. Keys must match `[A-Za-z_][A-Za-z0-9_]*`; values are trimmed of surrounding
+whitespace, may be wrapped in matching single/double quotes (quotes are removed; `#`/`;` inside quotes are
+kept), and an unquoted inline `#`/`;` comment that starts at the value or after whitespace is stripped
+(`STARDEWMAPI_CONTENT_CACHE=0 # disable` sets `0`). A leading UTF-8 BOM and CRLF line endings are accepted;
+malformed/overlong (>1024 byte) lines are skipped. A missing file is silently ignored. Precedence:
+built-in defaults < `*.flag` files < `managed.env` < `aot_config.ini [mono] env` (exported during
+`application_initialize()` before ICU/content-index/managed consumers read the environment). Parser:
+`src/native/managed_env.{c,h}`; host check: `bash tests/native/managed_env_check.sh`.
 
 Nothing is read from or written under `sdmc:/stardew/` any more. There is no
 legacy-data migration: the official console save data is imported read-only
-from the Switch NAND at every boot by `switch_saves.c` into the new `Saves`
-path above. After that import pass `staging_cleanup()` removes
-`official-save-data/` (even when the save was already present in `Saves/`),
-removes `saves-import/` once everything in it was imported or already present,
-and removes a legacy `tmp/` directory left by older builds. Persistent folders
-(`home/`, `Mods/`, `logs/`, `smapi-internal/`, `Content/`) are never touched.
-If an import from `saves-import/` fails (or it holds files not recognized as a
-save), that folder is kept intact so the user can fix/remove it and reboot.
+from the Switch NAND at every boot by `switch_saves.c` (all official-title
+Account/Primary save data of this console; never mounted read-write) into the
+new `Saves` path above. Imported files are validated: `SaveGameInfo` must be
+well-formed `<Farmer>` XML and the main save must inflate (zlib) / parse as
+well-formed `<SaveGame>` XML; corrupt, empty or truncated files are rejected
+and never promoted. When the final pair is missing/invalid the game's backup
+suffixes are tried in order (`""` -> `_old` -> `_STARDEWVALLEYSAVETMP`) and
+`_old`/temp backups are copied alongside. After the import pass
+`staging_cleanup()` removes `official-save-data/` (even when the save was
+already present in `Saves/`), removes `saves-import/` only when everything in
+it was imported (known DBI/JKSV dot-files and `startup_preferences` are
+ignored), and removes a legacy `tmp/` directory left by older builds.
+Persistent folders (`home/`, `Mods/`, `logs/`, `smapi-internal/`, `Content/`)
+are never touched. If an import from `saves-import/` fails, a save was only
+"kept" because `Saves/<name>` already exists, or the folder still holds extra
+files that were not imported, `saves-import/` is kept intact so the user can
+fix/remove it and reboot. Import/mirror problems are also shown in the error
+overlay (A continue / + exit) instead of being log-only.
 
 ### Startup build info
 
@@ -193,9 +206,12 @@ file_io_redirect = sdmc:/switch/StardewMAPI-nx/logs/launcher/launcher-%Y%m%d-%H%
   historical append behaviour (`LAUNCHER_LOG=...` fixed-path overrides and the
   hello/overlay smoke configs still work). `LAUNCHER_LOG` may itself contain
   strftime tokens.
-- Expansion failure (result longer than `LOG_PATH_MAX` = 512 bytes, no unique
-  name): `application_initialize()` logs the template with `io_debugf` and
-  calls `fatal_error("Failed to expand file_io_redirect path")`.
+- Expansion/redirect failure (result longer than `LOG_PATH_MAX` = 512 bytes, no
+  unique name, or the log file cannot be opened on a full/read-only SD card):
+  `application_initialize()` logs the problem and falls back to `io_stdio_to_svc()`
+  (svc debug output) and keeps launching; a diagnostic log failure is not fatal.
+  A bounded set of the newest `logs/launcher/launcher-*.log` files is retained
+  (20 files / 32 MiB, at least 3) to stop unbounded growth on the SD card.
 
 **Why `logs/launcher/` and not `logs/launcher.log`:** on hardware with mods NSP,
 SMAPI `SCore.PurgeNormalLogs()` (`SCore.cs:2708-2734`) enumerates

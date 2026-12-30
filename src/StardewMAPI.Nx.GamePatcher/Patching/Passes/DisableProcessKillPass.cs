@@ -76,7 +76,12 @@ internal sealed class DisableProcessKillPass : IGamePatchPass
 
         if (planned.Count == 0)
         {
-            return execution.Skipped("No Process.GetCurrentProcess().Kill() call was found in StardewValley.GameRunner methods (target not present, already patched, or a different game version).");
+            if (GamePatchExecution.HasAppliedMarker(module, execution.Definition.Id))
+            {
+                return execution.Skipped("Already patched: this assembly carries the disable-process-kill marker and no Process.GetCurrentProcess().Kill() call remains in GameRunner.");
+            }
+
+            return execution.Unsupported("No Process.GetCurrentProcess().Kill() call was found in StardewValley.GameRunner methods (expected IL anchor absent, likely a different game version); refusing to report success without patching.");
         }
 
         foreach (IGrouping<MethodDefinition, (MethodDefinition Method, Instruction GetCurrentProcess, Instruction Kill)> group in planned.GroupBy(entry => entry.Method))
@@ -97,6 +102,7 @@ internal sealed class DisableProcessKillPass : IGamePatchPass
             execution.AddDetail($"'{IlFormatting.MethodDisplayName(group.Key)}' now runs only ExecuteForInstances and returns; Process.Kill is no longer called.");
         }
 
+        execution.MarkApplied();
         return execution.Applied($"{planned.Count} Process.GetCurrentProcess().Kill() call(s) in the GameRunner exit path replaced with nop; the exit handler lets Game.Run return normally.");
     }
 }

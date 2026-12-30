@@ -131,6 +131,104 @@ public sealed class ProvisioningGuiTests
     }
 
     [Fact]
+    public void ProvisionedTools_Discover_PicksHighestSemanticVersion()
+    {
+        using var temp = new TemporaryDirectory();
+        var tools = temp.Combine("tools");
+        var dotnetOld = Path.Combine(tools, "dotnet", "9.0.100");
+        var dotnetNew = Path.Combine(tools, "dotnet", "11.0.101");
+        var pythonOld = Path.Combine(tools, "python", "3.9.8", "python");
+        var pythonNew = Path.Combine(tools, "python", "3.12.16", "python");
+        var existing = new HashSet<string>
+        {
+            Path.Combine(dotnetOld, "dotnet.exe"),
+            Path.Combine(dotnetNew, "dotnet.exe"),
+            Path.Combine(pythonOld, "python.exe"),
+            Path.Combine(pythonNew, "python.exe"),
+        };
+
+        var discovered = ProvisionedTools.Discover(
+            tools,
+            isWindows: true,
+            fileExists: path => existing.Contains(path),
+            getDirectories: path => path switch
+            {
+                _ when path == Path.Combine(tools, "dotnet") => [dotnetOld, dotnetNew],
+                _ when path == Path.Combine(tools, "python") => [Path.Combine(tools, "python", "3.9.8"), Path.Combine(tools, "python", "3.12.16")],
+                _ => [],
+            });
+
+        Assert.Equal(dotnetNew, discovered.Variables["DOTNET_ROOT"]);
+        Assert.Equal(Path.Combine(dotnetNew, "dotnet.exe"), discovered.Variables["STARDEWMAPI_NX_DOTNET"]);
+        Assert.Equal(Path.Combine(pythonNew, "python.exe"), discovered.Variables["STARDEWMAPI_NX_PYTHON"]);
+    }
+
+    [Fact]
+    public void ProvisionedTools_ApplyToProcess_PreservesUserVariables_AndAppendsMissingPathEntries()
+    {
+        using var temp = new TemporaryDirectory();
+        var tools = temp.Combine("tools");
+        var dotnetDir = Path.Combine(tools, "dotnet", "11.0.101");
+        var pythonDir = Path.Combine(tools, "python", "3.12.16", "python");
+        Directory.CreateDirectory(dotnetDir);
+        Directory.CreateDirectory(pythonDir);
+        File.WriteAllText(Path.Combine(dotnetDir, OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet"), "fake");
+        File.WriteAllText(Path.Combine(pythonDir, OperatingSystem.IsWindows() ? "python.exe" : "bin"), "fake");
+        if (!OperatingSystem.IsWindows())
+        {
+            Directory.CreateDirectory(Path.Combine(pythonDir, "bin"));
+            File.WriteAllText(Path.Combine(pythonDir, "bin", "python3"), "fake");
+        }
+
+        var env = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["DOTNET"] = "/custom/dotnet",
+            ["PATH"] = "/usr/bin" + Path.PathSeparator + "/bin",
+        };
+        string? Get(string name) => env.TryGetValue(name, out var value) ? value : null;
+        void Set(string name, string? value)
+        {
+            if (value is null) env.Remove(name); else env[name] = value;
+        }
+
+        ProvisionedTools.ApplyToProcess(tools, OperatingSystem.IsWindows(), Get, Set);
+
+        Assert.Equal("/custom/dotnet", env["DOTNET"]); // user override preserved
+        Assert.True(env.TryGetValue("STARDEWMAPI_NX_DOTNET", out var provisionedDotnet));
+        Assert.EndsWith(OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet", provisionedDotnet);
+        Assert.Equal(dotnetDir, env["DOTNET_ROOT"]);
+        var pathEntries = env["PATH"].Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(["/usr/bin", "/bin"], pathEntries.Take(2));
+        Assert.Contains(dotnetDir, pathEntries);
+        Assert.True(pathEntries.Length > 2);
+    }
+
+    [Fact]
+    public void OperationGate_AllowsOnlyOneConcurrentOperation()
+    {
+        var gate = new OperationGate();
+        Assert.False(gate.IsActive);
+        Assert.True(gate.TryEnter());
+        Assert.True(gate.IsActive);
+        Assert.False(gate.TryEnter());
+
+        var contenders = 0;
+        Parallel.For(0, 8, _ =>
+        {
+            if (gate.TryEnter())
+            {
+                Interlocked.Increment(ref contenders);
+            }
+        });
+        Assert.Equal(0, contenders);
+
+        gate.Exit();
+        Assert.False(gate.IsActive);
+        Assert.True(gate.TryEnter());
+        gate.Exit();
+    }
+
+    [Fact]
     public void ProvisionedTools_Discover_EmptyWhenNothingInstalled()
     {
         using var temp = new TemporaryDirectory();
@@ -245,6 +343,8 @@ public sealed class ProvisioningGuiTests
         Assert.DoesNotContain("net11.0-windows", csproj);
         Assert.DoesNotContain("WindowsDesktop", csproj);
         Assert.Contains("StardewMAPI.Nx.release-payload.zip", csproj);
+        // The version comes from src/Directory.Build.props (no stale 0.1.0 override).
+        Assert.DoesNotContain("<Version>", csproj);
 
         var solution = File.ReadAllText(Path.Combine(dir.FullName, "StardewMAPI-nx.sln"));
         Assert.Contains("StardewMAPI.Nx.Gui.Avalonia\\StardewMAPI.Nx.Gui.Avalonia.csproj", solution);

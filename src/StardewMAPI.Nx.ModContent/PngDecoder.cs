@@ -10,7 +10,10 @@ namespace StardewMAPI.Nx.ModContent;
 /// </summary>
 internal static class PngDecoder
 {
-    public const int MaxPixels = 64 * 1024 * 1024;
+    // Switch/host safety budget: 16M pixels caps one Color[]/RGBA buffer at 64 MiB.
+    public const int MaxPixels = 16 * 1024 * 1024;
+    // Decoded working set (RGBA output + inflated scanlines) accepted by the managed decoder.
+    internal const long MaxWorkingBytes = 96L * 1024 * 1024;
     private const int MaxDimension = 65535;
 
     private static readonly byte[] Signature = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
@@ -256,6 +259,7 @@ internal static class PngDecoder
                     }
 
                     ValidateColorType(header.ColorType, header.BitDepth);
+                    ValidateWorkingSet((int)w, (int)h, BitsPerPixel(header.ColorType, header.BitDepth));
                     header.Interlace = interlace;
                     seenIhdr = true;
                     break;
@@ -394,6 +398,32 @@ internal static class PngDecoder
         if (!valid)
         {
             throw new InvalidDataException($"PNG: unsupported color type {colorType} with bit depth {bitDepth}.");
+        }
+    }
+
+    private static void ValidateWorkingSet(int width, int height, int bitsPerPixel)
+    {
+        long pixels = (long)width * height;
+        long rowBytes = ((long)width * bitsPerPixel + 7) >> 3;
+        long workingBytes = (pixels * 4) + ((long)height * (1 + rowBytes));
+        if (workingBytes > MaxWorkingBytes)
+        {
+            throw new InvalidDataException($"PNG: image {width}x{height} needs {workingBytes} bytes of working memory, exceeding the supported {MaxWorkingBytes} byte working-set limit.");
+        }
+    }
+
+    /// <summary>Validates the output dimensions for decoders that allocate a <see cref="Color"/> array (native PNG/WebP).</summary>
+    internal static void ValidateOutputDimensions(int width, int height)
+    {
+        if (width <= 0 || height <= 0 || (long)width * height > MaxPixels)
+        {
+            throw new InvalidDataException($"Image {width}x{height} exceeds the supported {MaxPixels} pixel limit.");
+        }
+
+        long bytes = (long)width * height * 4;
+        if (bytes > MaxWorkingBytes)
+        {
+            throw new InvalidDataException($"Image {width}x{height} needs {bytes} bytes of pixel memory, exceeding the supported {MaxWorkingBytes} byte limit.");
         }
     }
 

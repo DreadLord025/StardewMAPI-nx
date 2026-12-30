@@ -89,9 +89,19 @@ internal sealed class JsonSavesPass : IOptInPatchPass
         }
 
         Mono.Collections.Generic.Collection<Instruction> instructions = moveNext.Body.Instructions;
-        if (instructions.Any(static instruction => IsCodecCall(instruction, WriteMethodName)))
+        Mono.Collections.Generic.Collection<Instruction> readInstructions = tryReadSaveFile.Body.Instructions;
+        bool writePatched = instructions.Any(static instruction => IsCodecCall(instruction, WriteMethodName));
+        bool readPatched = readInstructions.Any(static instruction => IsCodecCall(instruction, DeserializeMethodName));
+        if (writePatched || readPatched)
         {
-            return execution.Skipped($"Already patched: {IlFormatting.MethodDisplayName(moveNext)} already calls {SaveCodecTypeName}.{WriteMethodName}(Stream, SaveGame).");
+            if (writePatched && readPatched)
+            {
+                return execution.Skipped($"Already patched: {IlFormatting.MethodDisplayName(moveNext)} calls {SaveCodecTypeName}.{WriteMethodName}(Stream, SaveGame) and {IlFormatting.MethodDisplayName(tryReadSaveFile)} calls {SaveCodecTypeName}.{DeserializeMethodName}(Stream).");
+            }
+
+            string missing = writePatched ? "load path (TryReadSaveFile) still uses SaveSerializer.Deserialize<SaveGame>" : "write path (MoveNext) still uses SaveSerializer.Serialize<SaveGame>";
+            return execution.Unsupported(
+                $"Partially patched input: {IlFormatting.MethodDisplayName(moveNext)} already calls {SaveCodecTypeName}.{WriteMethodName}(Stream, SaveGame) or {IlFormatting.MethodDisplayName(tryReadSaveFile)} already calls {SaveCodecTypeName}.{DeserializeMethodName}(Stream), but the {missing}; refusing to skip or half-patch, repair the input assembly first.");
         }
 
         // --- locate the main-save XML block in MoveNext ------------------------------------------------
@@ -276,12 +286,6 @@ internal sealed class JsonSavesPass : IOptInPatchPass
         }
 
         // --- locate the Deserialize<SaveGame>(Stream) call in TryReadSaveFile ---------------------------
-        Mono.Collections.Generic.Collection<Instruction> readInstructions = tryReadSaveFile.Body.Instructions;
-        if (readInstructions.Any(static instruction => IsCodecCall(instruction, DeserializeMethodName)))
-        {
-            return execution.Skipped($"Already patched: {IlFormatting.MethodDisplayName(tryReadSaveFile)} already calls {SaveCodecTypeName}.{DeserializeMethodName}(Stream).");
-        }
-
         int deserializeIndex = -1;
         for (int i = 0; i < readInstructions.Count; i++)
         {

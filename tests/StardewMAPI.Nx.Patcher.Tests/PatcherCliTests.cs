@@ -74,8 +74,8 @@ public sealed class PatcherCliTests
             Assert.That(entries, Is.Not.Null);
             var parsedEntries = entries!;
             Assert.That(parsedEntries, Has.Count.EqualTo(46));
-            Assert.That(parsedEntries.Count(e => e.Status == HarmonyPlanPatchStatus.Unsupported), Is.EqualTo(3));
-            Assert.That(parsedEntries.Count(e => e.Status == HarmonyPlanPatchStatus.Skipped), Is.EqualTo(43));
+            Assert.That(parsedEntries.Count(e => e.Status == HarmonyPlanPatchStatus.Unsupported), Is.EqualTo(4));
+            Assert.That(parsedEntries.Count(e => e.Status == HarmonyPlanPatchStatus.Skipped), Is.EqualTo(42));
 
             var full = HarmonyPlanJson.DeserializePlan(File.ReadAllText(fullJson));
             Assert.That(full, Is.Not.Null);

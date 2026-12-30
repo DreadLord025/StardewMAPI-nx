@@ -31,6 +31,7 @@
     <Compile Include="..\..\src\StardewMAPI.Nx.SaveSerialization\Runtime\JsonOut.cs" Link="Runtime\JsonOut.cs" />
     <Compile Include="..\..\src\StardewMAPI.Nx.SaveSerialization\Runtime\JsonIn.cs" Link="Runtime\JsonIn.cs" />
     <Compile Include="..\..\src\StardewMAPI.Nx.SaveSerialization\Runtime\SaveJsonDynamic.cs" Link="Runtime\SaveJsonDynamic.cs" />
+    <Compile Include="..\..\src\StardewMAPI.Nx.SaveSerialization\Runtime\SaveJsonParallel.cs" Link="Runtime\SaveJsonParallel.cs" />
   </ItemGroup>
 
 </Project>

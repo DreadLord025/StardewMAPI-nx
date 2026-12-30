@@ -30,11 +30,27 @@ public static class XnbContentScanner
             return Result<XnbContentReport>.Fail($"Content root directory not found: {fullRoot}");
         }
 
-        string[] files = Directory
-            .EnumerateFiles(fullRoot, "*", SearchOption.AllDirectories)
-            .Where(static path => string.Equals(Path.GetExtension(path), ".xnb", StringComparison.OrdinalIgnoreCase))
-            .OrderBy(static path => path, StringComparer.OrdinalIgnoreCase)
-            .ToArray();
+        string[] files;
+        try
+        {
+            files = Directory
+                .EnumerateFiles(
+                    fullRoot,
+                    "*",
+                    new EnumerationOptions
+                    {
+                        RecurseSubdirectories = true,
+                        IgnoreInaccessible = true,
+                        AttributesToSkip = 0,
+                    })
+                .Where(static path => string.Equals(Path.GetExtension(path), ".xnb", StringComparison.OrdinalIgnoreCase))
+                .OrderBy(static path => path, StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            return Result<XnbContentReport>.Fail($"Unable to enumerate content root '{fullRoot}': {ex.Message}");
+        }
 
         var platforms = new Counter();
         var versions = new Counter();
@@ -60,7 +76,7 @@ public static class XnbContentScanner
             {
                 fileSize = new FileInfo(file).Length;
             }
-            catch (IOException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 fileSize = 0;
             }
@@ -72,7 +88,7 @@ public static class XnbContentScanner
             {
                 result = XnbDocument.Read(file);
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (ex is not OutOfMemoryException)
             {
                 result = Result<XnbDocument>.Fail($"Unable to read file: {ex.Message}");
             }

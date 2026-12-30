@@ -336,6 +336,13 @@ internal static class ApiNameScanner
             return true;
         }
 
+        if (name.Equals("System.Drawing.Common", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("System.Drawing", StringComparison.OrdinalIgnoreCase))
+        {
+            // Desktop GDI+ imaging assembly: not part of the Switch runtime, reported as UNSUPPORTED_SYSTEM_DRAWING.
+            return false;
+        }
+
         return name.StartsWith("System.", StringComparison.Ordinal)
             || name.StartsWith("StardewModdingAPI.", StringComparison.Ordinal)
             || name.StartsWith("SwitchSMAPI.", StringComparison.Ordinal)
@@ -360,6 +367,11 @@ internal static class ApiNameScanner
         if (IsPrefix(assemblyName, "System.Management"))
         {
             return new("System.Management", "WMI", "Windows Management Instrumentation (WMI) is not available on Switch.");
+        }
+
+        if (IsPrefix(assemblyName, "System.Drawing.Common"))
+        {
+            return new("System.Drawing.Common", "Graphics", "System.Drawing.Common desktop imaging (GDI+) is not available on Switch; only System.Drawing.Primitives value types (Color, Point, Rectangle, Size, ...) are supported.");
         }
 
         if (IsPrefix(assemblyName, "System.ServiceProcess"))
@@ -420,8 +432,27 @@ internal static class ApiNameScanner
             return new("Steamworks", "Platform", "Steamworks is not available in a Switch homebrew build.");
         }
 
+        if (fullName.StartsWith("System.Drawing.", StringComparison.Ordinal)
+            && !SystemDrawingPrimitivesTypes.Contains(fullName))
+        {
+            return new("System.Drawing.Common", "Graphics", $"Desktop imaging type '{fullName}' (System.Drawing.Common/GDI+) is not available on Switch; only System.Drawing.Primitives value types (Color, Point, Rectangle, Size, ...) are supported.");
+        }
+
         return null;
     }
+
+    private static readonly HashSet<string> SystemDrawingPrimitivesTypes = new(StringComparer.Ordinal)
+    {
+        "System.Drawing.Color",
+        "System.Drawing.ColorConverter",
+        "System.Drawing.KnownColor",
+        "System.Drawing.Point",
+        "System.Drawing.PointF",
+        "System.Drawing.Rectangle",
+        "System.Drawing.RectangleF",
+        "System.Drawing.Size",
+        "System.Drawing.SizeF",
+    };
 
     public static string? ClassifyNativeLibrary(string moduleName)
     {
@@ -472,6 +503,7 @@ internal static class ApiNameScanner
         "SkiaSharp" => "UNSUPPORTED_SKIASHARP",
         "System.Management" => "UNSUPPORTED_SYSTEM_MANAGEMENT",
         "System.ServiceProcess" => "UNSUPPORTED_SERVICE_PROCESS",
+        "System.Drawing.Common" => "UNSUPPORTED_SYSTEM_DRAWING",
         _ => "UNSUPPORTED_API",
     };
 

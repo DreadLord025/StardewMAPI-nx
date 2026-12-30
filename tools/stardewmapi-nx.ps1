@@ -71,26 +71,37 @@ if ($env:STARDEWMAPI_NX_CLI_DLL) {
         Fail "STARDEWMAPI_NX_CLI_DLL does not exist: $cliDll"
     }
 } elseif ($env:STARDEWMAPI_NX_USE_DOTNET_RUN -ne '1') {
-    # The csproj sets AssemblyName=stardewmapi-nx. Also accept the project-name
-    # DLL for builds produced before that setting existed.
-    $patterns = @(
-        (Join-Path $projectDir 'bin\Release\*\stardewmapi-nx.dll'),
-        (Join-Path $projectDir 'bin\Release\*\publish\stardewmapi-nx.dll'),
-        (Join-Path $projectDir 'bin\Release\*\StardewMAPI.Nx.Cli.dll'),
-        (Join-Path $projectDir 'bin\Release\*\publish\StardewMAPI.Nx.Cli.dll'),
-        (Join-Path $projectDir 'bin\Debug\*\stardewmapi-nx.dll'),
-        (Join-Path $projectDir 'bin\Debug\*\publish\stardewmapi-nx.dll'),
-        (Join-Path $projectDir 'bin\Debug\*\StardewMAPI.Nx.Cli.dll'),
-        (Join-Path $projectDir 'bin\Debug\*\publish\StardewMAPI.Nx.Cli.dll')
-    )
-    foreach ($pattern in $patterns) {
-        $match = Get-ChildItem -Path $pattern -File -ErrorAction SilentlyContinue |
-            Sort-Object FullName |
-            Select-Object -First 1
-        if ($match) {
-            $cliDll = $match.FullName
-            break
+    # Prefer the DLL built for the project's current TargetFramework; never select a stale
+    # older-TFM build (net10.0) just because it sorts first lexicographically.
+    $tfm = $null
+    if (Test-Path -LiteralPath $project -PathType Leaf) {
+        $match = Select-String -LiteralPath $project -Pattern '<TargetFramework>([^<]+)</TargetFramework>' | Select-Object -First 1
+        if ($match) { $tfm = $match.Matches[0].Groups[1].Value }
+    }
+    $projectNameDlls = @('stardewmapi-nx.dll', 'StardewMAPI.Nx.Cli.dll')
+    $found = @()
+    foreach ($config in @('Release', 'Debug')) {
+        if ($tfm) {
+            foreach ($name in $projectNameDlls) {
+                foreach ($sub in @('', 'publish')) {
+                    $candidate = if ($sub) { Join-Path $projectDir "bin\$config\$tfm\$sub\$name" } else { Join-Path $projectDir "bin\$config\$tfm\$name" }
+                    if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+                        $found += Get-Item -LiteralPath $candidate
+                    }
+                }
+            }
+        } else {
+            foreach ($name in $projectNameDlls) {
+                foreach ($sub in @('', 'publish')) {
+                    $pattern = if ($sub) { Join-Path $projectDir "bin\$config\*\$sub\$name" } else { Join-Path $projectDir "bin\$config\*\$name" }
+                    $found += @(Get-ChildItem -Path $pattern -File -ErrorAction SilentlyContinue)
+                }
+            }
         }
+    }
+    $best = $found | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
+    if ($best) {
+        $cliDll = $best.FullName
     }
 }
 

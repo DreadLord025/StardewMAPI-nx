@@ -116,10 +116,11 @@ public class ModDiscoveryTests
         var result = ModDiscovery.Discover(temp.PathOf("Mods"));
 
         var candidate = Assert.Single(result.Candidates);
+        Assert.Single(result.Candidates);
         Assert.Null(candidate.DllPath);
         Assert.False(candidate.IsValid);
-        Assert.Contains(candidate.Errors, error => error.Contains("escapes the mod directory"));
-        Assert.Equal(ModKind.SourceMod, candidate.Kind);
+        Assert.Null(candidate.Manifest);
+        Assert.Contains(candidate.Errors, error => error.Contains("EntryDll") && error.Contains("file name"));
     }
 
     [Fact]
@@ -138,7 +139,26 @@ public class ModDiscoveryTests
         Assert.False(candidate.IsValid);
         Assert.Contains(
             candidate.Errors,
-            error => error.Contains("must be relative") || error.Contains("relative to the mod directory"));
+            error => error.Contains("EntryDll") && error.Contains("file name"));
+    }
+
+    [Fact]
+    public void Discover_CaseInsensitiveManifestAndEntryDll_ResolvesLikeSwitchHost()
+    {
+        using var temp = new TempDirectory();
+        temp.CreateFile(
+            "Mods/CaseMod/Manifest.json",
+            TestData.SourceManifest("Tests.Case", entryDll: "modentry.dll"));
+        temp.CreateFile("Mods/CaseMod/ModEntry.dll");
+
+        var result = ModDiscovery.Discover(temp.PathOf("Mods"));
+
+        Assert.Empty(result.Errors);
+        var candidate = Assert.Single(result.Candidates);
+        Assert.True(candidate.IsValid, string.Join("; ", candidate.Errors));
+        Assert.Equal("Tests.Case", candidate.UniqueID);
+        Assert.NotNull(candidate.DllPath);
+        Assert.True(File.Exists(candidate.DllPath));
     }
 
     [Fact]

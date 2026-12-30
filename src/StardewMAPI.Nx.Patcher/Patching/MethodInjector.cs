@@ -1,6 +1,8 @@
 using System.Globalization;
 using Mono.Cecil;
 using Mono.Cecil.Cil;
+using CecilIlVerifier = StardewMAPI.Nx.CecilIl.IlVerifier;
+using CecilIlTypeVerifier = StardewMAPI.Nx.CecilIl.IlTypeVerifier;
 
 namespace StardewMAPI.Nx.Patcher;
 
@@ -146,10 +148,13 @@ internal static class MethodInjector
 
                 if (parameterType is ByReferenceType byRef)
                 {
-                    if (TypeCompat.IsValueType(byRef.ElementType) || !TypeCompat.IsAssignable(targetType, byRef.ElementType))
+                    // Managed pointers are invariant in IL: ldarga this pushes DeclaringType& only, which is
+                    // valid solely when the patch expects exactly that type. A base/interface element type would
+                    // emit Derived& where Base& is required (verifier-rejected / unsound writeback).
+                    if (!TypeCompat.IsSameType(byRef.ElementType, targetType))
                     {
                         unsupported = true;
-                        reason = $"patch parameter '__instance' of type '{parameterType.FullName}' is not compatible with target type '{targetType.FullName}'";
+                        reason = $"patch parameter '__instance' of type '{parameterType.FullName}' is not compatible with target type '{targetType.FullName}' (ref __instance must match the target declaring type exactly)";
                         return false;
                     }
 
@@ -558,16 +563,28 @@ internal static class MethodInjector
         IReadOnlyList<PatchInjectionPlan> prefixPlans,
         IReadOnlyList<PatchInjectionPlan> postfixPlans,
         IReadOnlyList<PatchInjectionPlan> finalizerPlans,
-        StateResolution stateResolution)
+        StateResolution stateResolution,
+        PatchForwarders forwarders)
     {
         int returnPoints = method.Body.HasExceptionHandlers
-            ? EmitForExceptionHandlers(method, targetModule, prefixPlans, postfixPlans, finalizerPlans, stateResolution)
+            ? EmitForExceptionHandlers(method, targetModule, prefixPlans, postfixPlans, finalizerPlans, stateResolution, forwarders)
             : finalizerPlans.Count > 0
-                ? EmitWithFinalizers(method, targetModule, prefixPlans, postfixPlans, finalizerPlans, stateResolution)
-                : EmitWithoutFinalizers(method, targetModule, prefixPlans, postfixPlans, stateResolution);
+                ? EmitWithFinalizers(method, targetModule, prefixPlans, postfixPlans, finalizerPlans, stateResolution, forwarders)
+                : EmitWithoutFinalizers(method, targetModule, prefixPlans, postfixPlans, stateResolution, forwarders);
         // Injected instructions shift branch targets: a short branch that fitted before can overflow its
         // sbyte delta (Cecil then writes a wrapped offset and the reader yields a null operand -> invalid IL).
         WidenShortBranches(method);
+
+        // Verify the injected body before it is marked Applied/written: an invalid injection (stack/branch/EH
+        // or type error) must reject the target instead of failing later in Mono AOT or at runtime.
+        IReadOnlyList<string> verificationErrors = CecilIlVerifier.Verify(method);
+        IReadOnlyList<StardewMAPI.Nx.CecilIl.IlTypeIssue> typeIssues = CecilIlTypeVerifier.Verify(method);
+        if (verificationErrors.Count > 0 || typeIssues.Count > 0)
+        {
+            string details = string.Join("; ", verificationErrors.Concat(typeIssues.Select(issue => issue.Message)).Take(4));
+            throw new InvalidOperationException($"Injected IL for '{FormatMethod(method)}' failed verification: {details}");
+        }
+
         return returnPoints;
     }
 
@@ -607,6 +624,8 @@ internal static class MethodInjector
 
         public required ModuleDefinition Module { get; init; }
 
+        public required PatchForwarders Forwarders { get; init; }
+
         public VariableDefinition? ResultLocal { get; set; }
 
         /// <summary>Temporary locals for patch parameters whose `ref __result` element type is a base type of the target return type.</summary>
@@ -632,10 +651,11 @@ internal static class MethodInjector
         StateResolution stateResolution,
         bool needsResultLocal,
         bool needsException,
-        IReadOnlyList<PatchInjectionPlan> prefixPlans)
+        IReadOnlyList<PatchInjectionPlan> prefixPlans,
+        PatchForwarders forwarders)
     {
         var body = method.Body;
-        var context = new EmitContext { Method = method, Module = targetModule };
+        var context = new EmitContext { Method = method, Module = targetModule, Forwarders = forwarders };
         bool isVoid = IsVoid(method.ReturnType);
 
         if (needsResultLocal && !isVoid)
@@ -956,7 +976,8 @@ internal static class MethodInjector
         IReadOnlyList<PatchInjectionPlan> prefixPlans,
         IReadOnlyList<PatchInjectionPlan> postfixPlans,
         IReadOnlyList<PatchInjectionPlan> finalizerPlans,
-        StateResolution stateResolution)
+        StateResolution stateResolution,
+        PatchForwarders forwarders)
     {
         MethodBody body = method.Body;
         body.InitLocals = true;
@@ -966,7 +987,7 @@ internal static class MethodInjector
         bool rewritesReturns = postfixPlans.Count > 0 || hasFinalizers;
         bool needsResultLocal = !isVoid && (prefixPlans.Count > 0 || postfixPlans.Count > 0 || hasFinalizers);
         var allPlans = prefixPlans.Concat(postfixPlans).Concat(finalizerPlans).ToList();
-        var context = CreateContext(method, targetModule, allPlans, stateResolution, needsResultLocal, needsException: hasFinalizers, prefixPlans);
+        var context = CreateContext(method, targetModule, allPlans, stateResolution, needsResultLocal, needsException: hasFinalizers, prefixPlans, forwarders);
         var exceptionType = new TypeReference("System", "Exception", targetModule, targetModule.TypeSystem.CoreLibrary);
 
         // The single join point after the original body: rets leave here; with finalizers it is the start
@@ -1244,7 +1265,8 @@ internal static class MethodInjector
         ModuleDefinition targetModule,
         IReadOnlyList<PatchInjectionPlan> prefixPlans,
         IReadOnlyList<PatchInjectionPlan> postfixPlans,
-        StateResolution stateResolution)
+        StateResolution stateResolution,
+        PatchForwarders forwarders)
     {
         var body = method.Body;
         body.InitLocals = true;
@@ -1252,7 +1274,7 @@ internal static class MethodInjector
         bool isVoid = IsVoid(method.ReturnType);
         bool needsResultLocal = !isVoid && (prefixPlans.Count > 0 || postfixPlans.Count > 0);
         var allPlans = prefixPlans.Concat(postfixPlans).ToList();
-        var context = CreateContext(method, targetModule, allPlans, stateResolution, needsResultLocal, needsException: false, prefixPlans);
+        var context = CreateContext(method, targetModule, allPlans, stateResolution, needsResultLocal, needsException: false, prefixPlans, forwarders);
 
         Instruction originalStart = body.Instructions[0];
 
@@ -1323,14 +1345,15 @@ internal static class MethodInjector
         IReadOnlyList<PatchInjectionPlan> prefixPlans,
         IReadOnlyList<PatchInjectionPlan> postfixPlans,
         IReadOnlyList<PatchInjectionPlan> finalizerPlans,
-        StateResolution stateResolution)
+        StateResolution stateResolution,
+        PatchForwarders forwarders)
     {
         var body = method.Body;
         body.InitLocals = true;
 
         bool isVoid = IsVoid(method.ReturnType);
         var allPlans = prefixPlans.Concat(postfixPlans).Concat(finalizerPlans).ToList();
-        var context = CreateContext(method, targetModule, allPlans, stateResolution, needsResultLocal: !isVoid, needsException: true, prefixPlans);
+        var context = CreateContext(method, targetModule, allPlans, stateResolution, needsResultLocal: !isVoid, needsException: true, prefixPlans, forwarders);
         var afterTry = Instruction.Create(OpCodes.Nop);
 
         // Rewrite every original ret: run postfixes (if any) with the result local,
@@ -1411,12 +1434,10 @@ internal static class MethodInjector
             {
                 body.Instructions.Add(Instruction.Create(OpCodes.Stloc, context.ExceptionLocal!));
             }
-            else if (!plan.FinalizerHasByRefException)
-            {
-                // void finalizer without ref __exception swallows any exception.
-                body.Instructions.Add(Instruction.Create(OpCodes.Ldnull));
-                body.Instructions.Add(Instruction.Create(OpCodes.Stloc, context.ExceptionLocal!));
-            }
+            // Void finalizer without ref __exception: runs cleanup and leaves the original exception in
+            // place (Harmony semantics on every target shape, matching EmitForExceptionHandlers); only
+            // returning null from an Exception-returning finalizer or setting ref __exception = null/other
+            // swallows or replaces it.
         }
 
         var returnLabel = isVoid
@@ -1531,7 +1552,7 @@ internal static class MethodInjector
             EmitLoad(block, binding, plan, context);
         }
 
-        MethodReference patchReference = PatchForwarders.GetCallTarget(context.Module, plan.Resolved.ScannedPatch);
+        MethodReference patchReference = context.Forwarders.GetCallTarget(context.Module, plan.Resolved.ScannedPatch);
         block.Add(Instruction.Create(OpCodes.Call, patchReference));
 
         // Write back `ref Base __result` parameters through a temporary local of the base/interface type.

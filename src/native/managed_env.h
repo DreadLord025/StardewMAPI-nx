@@ -30,8 +30,10 @@ typedef struct managed_env_result
 /*
  * Parses one line in place: strips CR/LF and surrounding whitespace (and a
  * leading UTF-8 BOM on the first line), skips blank and '#' comment lines,
- * splits at the first '=', trims the key and leading value whitespace and
- * validates the key as [A-Za-z_][A-Za-z0-9_]*.
+ * splits at the first '=', trims the key and leading value whitespace, strips
+ * matching surrounding quotes and an unquoted inline '#'/';' comment (a comment
+ * starts at the value start or after whitespace), and validates the key as
+ * [A-Za-z_][A-Za-z0-9_]*.
  * Returns 1 when a key/value pair was found, 0 for blank/comment, -1 invalid.
  */
 int managed_env_parse_line(char *line, char **key_out, char **value_out);
@@ -40,10 +42,11 @@ int managed_env_parse_line(char *line, char **key_out, char **value_out);
 void managed_env_apply_buffer(char *text, managed_env_set_fn set_fn, void *ctx, managed_env_result *out);
 
 /*
- * Opens path, reads lines (one per fgets chunk up to 1024 bytes; longer lines
- * are consumed and counted invalid) and applies each valid KEY=VALUE line via
- * set_fn. Returns 0 when the file was opened and read, -1 when it could not be
- * opened (missing file is not an error for the launcher, it just logs nothing).
+ * Opens path, reads lines (lines up to 1024 bytes are valid; longer lines are
+ * consumed and counted invalid) and applies each valid KEY=VALUE line via
+ * set_fn. Returns 0 when the file was opened and fully read, -1 when it could
+ * not be opened or a read error occurred (missing file is not an error for the
+ * launcher, it just logs nothing).
  */
 int managed_env_apply_file(const char *path, managed_env_set_fn set_fn, void *ctx, managed_env_result *out);
 

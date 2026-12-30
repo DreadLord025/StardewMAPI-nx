@@ -143,6 +143,48 @@ public sealed class CliAppTests
     }
 
     [Fact]
+    public void Run_Scan_InvalidJsonPath_Returns1WithoutThrowing()
+    {
+        using var temp = new TempDirectory();
+        temp.WriteBytes(
+            "Content/Texture.xnb",
+            SyntheticXnb.BuildUncompressedXnb(SyntheticXnb.XnaTexture2DReader, SyntheticXnb.TextureData(0, 8, 8, 1)));
+
+        (int exitCode, _, string stderr) = Run("scan", Path.Combine(temp.Root, "Content"), "--json", "bad\0report.json");
+
+        Assert.Equal(1, exitCode);
+        Assert.Contains("error:", stderr, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Run_Lz4_MalformedDeclaredSize_ReportsFailureAndContinues()
+    {
+        using var temp = new TempDirectory();
+        byte[] bad = new byte[20];
+        bad[0] = (byte)'X';
+        bad[1] = (byte)'N';
+        bad[2] = (byte)'B';
+        bad[3] = (byte)'w';
+        bad[4] = 5;
+        bad[5] = XnbFormat.FlagLz4;
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(bad.AsSpan(6, 4), (uint)bad.Length);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(bad.AsSpan(10, 4), int.MaxValue);
+        string badPath = temp.WriteBytes("Content/Bad.xnb", bad);
+
+        byte[] payload = SyntheticXnb.BuildPayload(
+            SyntheticXnb.XnaStringReader,
+            SyntheticXnb.StringData("hello hello hello hello hello hello hello hello"));
+        string goodPath = temp.WriteBytes("Content/Maps/Good.xnb", SyntheticXnb.BuildLzxXnb(payload));
+
+        (int exitCode, _, string stderr) = Run("lz4", Path.Combine(temp.Root, "Content"), "--apply");
+
+        Assert.Equal(3, exitCode);
+        Assert.Contains("Bad.xnb", stderr, StringComparison.Ordinal);
+        Assert.Equal(0x40, File.ReadAllBytes(badPath)[5]);
+        Assert.Equal(0x41, File.ReadAllBytes(goodPath)[5]);
+    }
+
+    [Fact]
     public void Run_Lz4_DryRunThenApply_TranscodesOnlySelectedCategories()
     {
         using var temp = new TempDirectory();

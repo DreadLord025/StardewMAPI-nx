@@ -9,9 +9,13 @@
  */
 #include "log_path.h"
 
+#include <dirent.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
+#include <utime.h>
+#include <unistd.h>
 
 static int failures;
 
@@ -103,6 +107,64 @@ int main(void)
         CHECK(log_path_resolve(tmpl, now, tiny, sizeof(tiny)) == -1);
         CHECK(log_path_resolve(NULL, now, out, sizeof(out)) == -1);
         CHECK(log_path_resolve(tmpl, now, out, 0) == -1);
+    }
+
+    /* 6. Launcher log retention: keep newest N files within a total-size budget,
+          never touch files outside the launcher-*.log pattern. */
+    {
+        const char *dir = "log_path_prune_tmp";
+        (void)rmdir(dir);
+        CHECK(mkdir(dir, 0777) == 0);
+        char path[256];
+        struct utimbuf stamp;
+        for (int i = 0; i < 30; i++)
+        {
+            (void)snprintf(path, sizeof(path), "%s/launcher-%02d.log", dir, i);
+            FILE *f = fopen(path, "wb");
+            CHECK(f != NULL);
+            if (f != NULL)
+            {
+                (void)fputs("0123456789", f);
+                (void)fclose(f);
+            }
+            stamp.actime = (time_t)(1700000000 + i * 60);
+            stamp.modtime = stamp.actime;
+            CHECK(utime(path, &stamp) == 0);
+        }
+        const char *other = "log_path_prune_tmp/other.log";
+        const char *notlog = "log_path_prune_tmp/launcher-keep.txt";
+        CHECK(touch(other) == 0);
+        CHECK(touch(notlog) == 0);
+
+        /* 30 files, keep 20: the 10 oldest go. */
+        CHECK(log_prune_launcher_logs(dir) == 10);
+        CHECK(access("log_path_prune_tmp/launcher-00.log", F_OK) != 0);
+        CHECK(access("log_path_prune_tmp/launcher-09.log", F_OK) != 0);
+        CHECK(access("log_path_prune_tmp/launcher-10.log", F_OK) == 0);
+        CHECK(access("log_path_prune_tmp/launcher-29.log", F_OK) == 0);
+        CHECK(access(other, F_OK) == 0);
+        CHECK(access(notlog, F_OK) == 0);
+
+        /* A tiny byte budget trims further but always keeps at least 3 files. */
+        CHECK(log_prune_dir(dir, "launcher-", ".log", 100, 1) == 17);
+        CHECK(access("log_path_prune_tmp/launcher-26.log", F_OK) != 0);
+        CHECK(access("log_path_prune_tmp/launcher-27.log", F_OK) == 0);
+        CHECK(access("log_path_prune_tmp/launcher-28.log", F_OK) == 0);
+        CHECK(access("log_path_prune_tmp/launcher-29.log", F_OK) == 0);
+        CHECK(access(other, F_OK) == 0);
+        CHECK(access(notlog, F_OK) == 0);
+
+        /* Missing directory is not an error. */
+        CHECK(log_prune_launcher_logs("log_path_prune_missing_dir") == 0);
+
+        for (int i = 27; i < 30; i++)
+        {
+            (void)snprintf(path, sizeof(path), "%s/launcher-%02d.log", dir, i);
+            (void)remove(path);
+        }
+        (void)remove(other);
+        (void)remove(notlog);
+        (void)rmdir(dir);
     }
 
     if (failures != 0)

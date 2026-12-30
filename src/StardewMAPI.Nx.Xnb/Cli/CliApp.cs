@@ -89,7 +89,17 @@ public static class CliApp
             return FailUsage(stderr, "Missing required argument <content-dir>.");
         }
 
-        Result<XnbContentReport> scan = XnbContentScanner.Scan(contentRoot);
+        Result<XnbContentReport> scan;
+        try
+        {
+            scan = XnbContentScanner.Scan(contentRoot);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            stderr.WriteLine($"error: {ex.Message}");
+            return 1;
+        }
+
         if (scan.IsFailure)
         {
             stderr.WriteLine($"error: {scan.Error}");
@@ -146,7 +156,7 @@ public static class CliApp
                 File.WriteAllText(jsonPath, JsonSerializer.Serialize(report, XnbJsonContext.Default.XnbContentReport));
                 stdout.WriteLine($"Wrote JSON report: {Path.GetFullPath(jsonPath)}");
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or PathTooLongException)
             {
                 stderr.WriteLine($"error: unable to write '{jsonPath}': {ex.Message}");
                 return 1;
@@ -290,12 +300,31 @@ public static class CliApp
             return 1;
         }
 
-        string root = Path.GetFullPath(contentRoot);
+        string root;
+        List<string> files;
+        try
+        {
+            root = Path.GetFullPath(contentRoot);
+            files = Directory.EnumerateFiles(
+                    root,
+                    "*.xnb",
+                    new EnumerationOptions
+                    {
+                        RecurseSubdirectories = true,
+                        IgnoreInaccessible = true,
+                        AttributesToSkip = 0,
+                    })
+                .OrderBy(static path => path, StringComparer.Ordinal)
+                .ToList();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            stderr.WriteLine($"error: unable to enumerate content directory '{contentRoot}': {ex.Message}");
+            return 1;
+        }
+
         var stats = new SortedDictionary<string, (int Seen, int Changed, long InBytes, long OutBytes, long PayloadBytes)>(StringComparer.OrdinalIgnoreCase);
         var failures = new List<(string Path, string Error)>();
-        var files = Directory.EnumerateFiles(root, "*.xnb", SearchOption.AllDirectories)
-            .OrderBy(static path => path, StringComparer.Ordinal)
-            .ToList();
 
         foreach (string file in files)
         {
@@ -318,7 +347,17 @@ public static class CliApp
                 continue;
             }
 
-            Result<XnbTranscodeResult> result = XnbLz4Transcoder.ToLz4(input);
+            Result<XnbTranscodeResult> result;
+            try
+            {
+                result = XnbLz4Transcoder.ToLz4(input);
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                failures.Add((relative, ex.Message));
+                continue;
+            }
+
             if (result.IsFailure)
             {
                 // Non-compressed or unrecognised XNB files are not errors for this tool.

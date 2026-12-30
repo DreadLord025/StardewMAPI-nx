@@ -24,12 +24,12 @@ public sealed class ZlibSavesPassTests
 
         GamePatchReport without = GamePatcher.Scan(input);
         Assert.Empty(without.Errors);
-        Assert.Equal(13, without.Passes.Count);
+        Assert.Equal(12, without.Passes.Count);
         Assert.DoesNotContain(without.Passes, pass => pass.Id == PassId);
 
         GamePatchReport with = GamePatcher.Scan(input, new GamePatcherApplyOptions { ZlibSaves = true });
         Assert.Empty(with.Errors);
-        Assert.Equal(14, with.Passes.Count);
+        Assert.Equal(13, with.Passes.Count);
         GamePatchResult pass = TestAssert.Pass(with, PassId);
         Assert.Equal(GamePatchStatus.Available, pass.Status);
         GamePatchChange change = Assert.Single(pass.Changes);
@@ -145,7 +145,7 @@ public sealed class ZlibSavesPassTests
         GamePatchReport report = GamePatcher.Apply(input, workspace.PathOf("out"), new GamePatcherApplyOptions { ZlibSaves = true });
 
         Assert.Empty(report.Errors);
-        Assert.Equal(14, report.Passes.Count);
+        Assert.Equal(13, report.Passes.Count);
         Assert.All(report.Passes, pass => Assert.Equal(GamePatchStatus.Applied, pass.Status));
         TestAssert.Pass(report, PassId);
         Assert.True(report.Output!.Verified);
@@ -155,7 +155,7 @@ public sealed class ZlibSavesPassTests
         // Second apply with the same options: the zlib pass reports Skipped (already patched); output is copied bit-identically.
         GamePatchReport second = GamePatcher.Apply(outputPath, workspace.PathOf("out2"), new GamePatcherApplyOptions { ZlibSaves = true });
         Assert.Empty(second.Errors);
-        Assert.Equal(14, second.Passes.Count);
+        Assert.Equal(13, second.Passes.Count);
         GamePatchResult secondZlib = TestAssert.Pass(second, PassId);
         Assert.Equal(GamePatchStatus.Skipped, secondZlib.Status);
         Assert.Contains("already patched", secondZlib.Reason, StringComparison.OrdinalIgnoreCase);
@@ -176,7 +176,7 @@ public sealed class ZlibSavesPassTests
         GamePatchReport report = GamePatcher.Scan(TestWorkspace.LibraryAssemblyPath, new GamePatcherApplyOptions { ZlibSaves = true });
 
         Assert.Empty(report.Errors);
-        Assert.Equal(14, report.Passes.Count);
+        Assert.Equal(13, report.Passes.Count);
         GamePatchResult pass = TestAssert.Pass(report, PassId);
         Assert.Equal(GamePatchStatus.Skipped, pass.Status);
         Assert.Contains("StardewValley.SaveGame", pass.Reason, StringComparison.Ordinal);
@@ -272,10 +272,10 @@ public sealed class ZlibSavesPassTests
         (int exitCode, string stdout, string stderr) = RunCli("apply", "--game-dir", input, "--output-dir", workspace.PathOf("out"), "--zlib-saves", "--json", reportPath);
         Assert.Equal(0, exitCode);
         Assert.Equal(string.Empty, stderr);
-        Assert.Contains("Passes: 14 applied, 0 skipped, 0 unsupported", stdout, StringComparison.Ordinal);
+        Assert.Contains("Passes: 13 applied, 0 skipped, 0 unsupported", stdout, StringComparison.Ordinal);
         GamePatchReport? report = GamePatcherJson.Deserialize<GamePatchReport>(File.ReadAllText(reportPath));
         Assert.NotNull(report);
-        Assert.Equal(14, report!.Passes.Count);
+        Assert.Equal(13, report!.Passes.Count);
         Assert.Equal(GamePatchStatus.Applied, TestAssert.Pass(report, PassId).Status);
         Assert.True(report.Output!.Verified);
 
@@ -294,7 +294,7 @@ public sealed class ZlibSavesPassTests
         (int exitCode3, string stdout3, string stderr3) = RunCli("apply", "--game-dir", input, "--output-dir", workspace.PathOf("out3"), "--json", reportPath3);
         Assert.Equal(0, exitCode3);
         Assert.Equal(string.Empty, stderr3);
-        Assert.Contains("Passes: 13 applied, 0 skipped, 0 unsupported", stdout3, StringComparison.Ordinal);
+        Assert.Contains("Passes: 12 applied, 0 skipped, 0 unsupported", stdout3, StringComparison.Ordinal);
         GamePatchReport? report3 = GamePatcherJson.Deserialize<GamePatchReport>(File.ReadAllText(reportPath3));
         Assert.NotNull(report3);
         Assert.DoesNotContain(report3!.Passes, pass => pass.Id == PassId);

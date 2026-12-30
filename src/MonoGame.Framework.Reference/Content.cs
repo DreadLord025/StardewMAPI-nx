@@ -22,8 +22,8 @@ namespace Microsoft.Xna.Framework.Content
             lock (PendingLock)
             {
                 PendingDisposals.Add(resource);
+                Volatile.Write(ref _pendingCount, PendingDisposals.Count);
             }
-            Interlocked.Increment(ref _pendingCount);
         }
 
         public static int Pump()
@@ -38,9 +38,14 @@ namespace Microsoft.Xna.Framework.Content
                 lock (PendingLock)
                 {
                     if (PendingDisposals.Count == 0)
+                    {
+                        Volatile.Write(ref _pendingCount, 0);
                         break;
+                    }
+
                     batch = PendingDisposals.ToArray();
                     PendingDisposals.Clear();
+                    Volatile.Write(ref _pendingCount, 0);
                 }
 
                 foreach (IDisposable resource in batch)
@@ -57,7 +62,6 @@ namespace Microsoft.Xna.Framework.Content
                 }
             }
 
-            Interlocked.Exchange(ref _pendingCount, 0);
             return disposed;
         }
     }
@@ -69,6 +73,7 @@ namespace Microsoft.Xna.Framework.Content
     /// </summary>
     public class ContentManager
     {
+        private readonly object _contentLock = new();
         private readonly List<IDisposable> _disposableAssets = new();
         private bool _disposed;
         private HashSet<string>? _evictionSweepSeen;
@@ -81,83 +86,159 @@ namespace Microsoft.Xna.Framework.Content
 
         protected Dictionary<string, object> LoadedAssets { get; } = new(StringComparer.OrdinalIgnoreCase);
 
-        public int LoadedAssetCount => LoadedAssets.Count;
+        public int LoadedAssetCount
+        {
+            get { lock (_contentLock) return LoadedAssets.Count; }
+        }
 
         public void Dispose()
         {
-            _disposed = true;
+            lock (_contentLock)
+            {
+                if (_disposed)
+                    return;
+                Unload();
+                _disposed = true;
+            }
+        }
+
+        public virtual void Unload()
+        {
+            List<IDisposable> toDispose;
+            lock (_contentLock)
+            {
+                toDispose = new List<IDisposable>(_disposableAssets);
+                _disposableAssets.Clear();
+                LoadedAssets.Clear();
+            }
+
+            foreach (IDisposable disposable in toDispose)
+                disposable.Dispose();
+        }
+
+        internal void RecordDisposable(IDisposable disposable)
+        {
+            if (disposable == null)
+                return;
+            lock (_contentLock)
+            {
+                if (!_disposableAssets.Contains(disposable))
+                    _disposableAssets.Add(disposable);
+            }
+        }
+
+        private static bool IsProtectedName(ICollection<string>? protectedNames, string key)
+        {
+            if (protectedNames == null || protectedNames.Count == 0)
+                return false;
+            if (protectedNames.Contains(key))
+                return true;
+            foreach (string name in protectedNames)
+            {
+                if (string.IsNullOrEmpty(name))
+                    continue;
+                if (key.Length > name.Length &&
+                    (key.StartsWith(name + ".", StringComparison.OrdinalIgnoreCase) ||
+                     key.StartsWith(name + "_international", StringComparison.OrdinalIgnoreCase)))
+                {
+                    return true;
+                }
+            }
+            return false;
         }
 
         public List<string> SelectIdleAssets(Type? assetType, ICollection<string>? protectedNames, IList<string>? extraCandidates, int maxCandidates, out int scanned)
         {
             scanned = 0;
             var candidates = new List<string>();
-            if (_disposed || assetType == null)
+            lock (_contentLock)
+            {
+                if (_disposed || assetType == null || maxCandidates <= 0)
+                    return candidates;
+
+                HashSet<string>? seen = _evictionSweepSeen;
+                var candidateSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+                if (extraCandidates != null)
+                {
+                    for (int i = 0; i < extraCandidates.Count && candidates.Count < maxCandidates; i++)
+                    {
+                        string assetName = extraCandidates[i];
+                        if (string.IsNullOrEmpty(assetName))
+                            continue;
+                        string key = assetName.Replace('\\', '/');
+                        if (IsProtectedName(protectedNames, key))
+                            continue;
+                        if (candidateSet.Add(key) && LoadedAssets.ContainsKey(key))
+                            candidates.Add(key);
+                        // Localized cache keys (AssetName.<locale> / _international) are not in the
+                        // protected/released lists under the authored name: match them by prefix.
+                        foreach (string loadedKey in LoadedAssets.Keys)
+                        {
+                            if (candidates.Count >= maxCandidates)
+                                break;
+                            if (loadedKey.Length <= key.Length)
+                                continue;
+                            if (!(loadedKey.StartsWith(key + ".", StringComparison.OrdinalIgnoreCase) ||
+                                  loadedKey.StartsWith(key + "_international", StringComparison.OrdinalIgnoreCase)))
+                                continue;
+                            if (IsProtectedName(protectedNames, loadedKey) || !assetType.IsInstanceOfType(LoadedAssets[loadedKey]))
+                                continue;
+                            if (candidateSet.Add(loadedKey))
+                                candidates.Add(loadedKey);
+                        }
+                    }
+                }
+
+                HashSet<string>? referenced = _evictionReferenced;
+                var currentKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                int idleAdded = 0;
+                bool skippedReferenced = false;
+                foreach (KeyValuePair<string, object> entry in LoadedAssets)
+                {
+                    currentKeys.Add(entry.Key);
+                    scanned++;
+                    if (candidates.Count >= maxCandidates)
+                        continue;
+                    if (entry.Value == null || !assetType.IsInstanceOfType(entry.Value))
+                        continue;
+                    if (IsProtectedName(protectedNames, entry.Key))
+                        continue;
+                    if (seen == null || !seen.Contains(entry.Key))
+                        continue;
+                    if (referenced != null && referenced.Contains(entry.Key))
+                    {
+                        skippedReferenced = true;
+                        continue;
+                    }
+                    if (candidateSet.Add(entry.Key))
+                    {
+                        candidates.Add(entry.Key);
+                        idleAdded++;
+                    }
+                }
+
+                _evictionSweepSeen = currentKeys;
+                if (idleAdded == 0 && skippedReferenced && candidates.Count == 0)
+                    _evictionReferenced = null;
                 return candidates;
-
-            HashSet<string>? seen = _evictionSweepSeen;
-            var candidateSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-            if (extraCandidates != null)
-            {
-                for (int i = 0; i < extraCandidates.Count; i++)
-                {
-                    string assetName = extraCandidates[i];
-                    if (string.IsNullOrEmpty(assetName))
-                        continue;
-                    string key = assetName.Replace('\\', '/');
-                    if (protectedNames != null && protectedNames.Contains(key))
-                        continue;
-                    if (candidateSet.Add(key))
-                        candidates.Add(key);
-                }
             }
-
-            HashSet<string>? referenced = _evictionReferenced;
-            var currentKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            int idleAdded = 0;
-            bool skippedReferenced = false;
-            foreach (KeyValuePair<string, object> entry in LoadedAssets)
-            {
-                currentKeys.Add(entry.Key);
-                scanned++;
-                if (idleAdded >= maxCandidates)
-                    continue;
-                if (entry.Value == null || !assetType.IsInstanceOfType(entry.Value))
-                    continue;
-                if (protectedNames != null && protectedNames.Contains(entry.Key))
-                    continue;
-                if (seen == null || !seen.Contains(entry.Key))
-                    continue;
-                if (referenced != null && referenced.Contains(entry.Key))
-                {
-                    skippedReferenced = true;
-                    continue;
-                }
-                if (candidateSet.Add(entry.Key))
-                {
-                    candidates.Add(entry.Key);
-                    idleAdded++;
-                }
-            }
-
-            _evictionSweepSeen = currentKeys;
-            if (idleAdded == 0 && skippedReferenced)
-                _evictionReferenced = null;
-            return candidates;
         }
 
         public int EvictUnreferencedAssets(IList<string>? assetKeys, Type? assetType)
         {
-            if (_disposed || assetKeys == null || assetKeys.Count == 0 || assetType == null)
-                return 0;
+            lock (_contentLock)
+            {
+                if (_disposed || assetKeys == null || assetKeys.Count == 0 || assetType == null)
+                    return 0;
 
-            var keys = new List<string>(assetKeys.Count);
-            var weak = new List<WeakReference>(assetKeys.Count);
-            PrepareEviction(assetKeys, assetType, keys, weak);
-            if (keys.Count == 0)
-                return 0;
-            return FinishEviction(weak, keys);
+                var keys = new List<string>(assetKeys.Count);
+                var weak = new List<WeakReference>(assetKeys.Count);
+                PrepareEviction(assetKeys, assetType, keys, weak);
+                if (keys.Count == 0)
+                    return 0;
+                return FinishEviction(weak, keys);
+            }
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
@@ -187,22 +268,42 @@ namespace Microsoft.Xna.Framework.Content
             CollectForEviction();
 
             int evicted = 0;
-            HashSet<string>? referenced = null;
-            for (int i = 0; i < weak.Count; i++)
+            HashSet<string> referenced = _evictionReferenced != null
+                ? new HashSet<string>(_evictionReferenced, StringComparer.OrdinalIgnoreCase)
+                : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            try
             {
-                object? target = weak[i].Target;
-                if (target != null)
+                for (int i = 0; i < weak.Count; i++)
                 {
-                    LoadedAssets[keys[i]] = target;
-                    referenced ??= new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                    referenced.Add(keys[i]);
+                    object? target = weak[i].Target;
+                    if (target != null)
+                    {
+                        LoadedAssets[keys[i]] = target;
+                        if (target is IDisposable disposable && !_disposableAssets.Contains(disposable))
+                            _disposableAssets.Add(disposable);
+                        referenced.Add(keys[i]);
+                    }
+                    else
+                    {
+                        evicted++;
+                    }
                 }
-                else
-                {
-                    evicted++;
-                }
+                _evictionReferenced = referenced.Count > 0 ? referenced : null;
             }
-            _evictionReferenced = referenced;
+            catch
+            {
+                // Never leave removed entries/ownership lost if the restore step fails.
+                for (int i = 0; i < weak.Count; i++)
+                {
+                    object? target = weak[i].Target;
+                    if (target == null)
+                        continue;
+                    LoadedAssets[keys[i]] = target;
+                    if (target is IDisposable disposable && !_disposableAssets.Contains(disposable))
+                        _disposableAssets.Add(disposable);
+                }
+                throw;
+            }
 
             if (evicted > 0)
             {

@@ -22,6 +22,9 @@ internal sealed class TargetContext
     public string? FailureReason { get; set; }
 
     public List<PatchApplicationEntry> AppliedEntries { get; } = [];
+
+    /// <summary>Target methods whose bodies were rewritten (transpiler/prefix/postfix/finalizer); re-verified after writing.</summary>
+    public List<MethodDefinition> ModifiedMethods { get; } = [];
 }
 
 /// <summary>A patch whose target assembly/type/method has been successfully resolved.</summary>

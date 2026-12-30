@@ -1,0 +1,2272 @@
+diff --git a/MonoGame.Framework/Audio/DynamicSoundEffectInstance.cs b/MonoGame.Framework/Audio/DynamicSoundEffectInstance.cs
+index f90a535..4c43dc8 100644
+--- a/MonoGame.Framework/Audio/DynamicSoundEffectInstance.cs
++++ b/MonoGame.Framework/Audio/DynamicSoundEffectInstance.cs
+@@ -253,7 +253,9 @@ namespace Microsoft.Xna.Framework.Audio
+                 throw new ArgumentException("Buffer may not be null or empty.");
+             if (count <= 0)
+                 throw new ArgumentException("Number of bytes must be greater than zero.");
+-            if ((offset + count) > buffer.Length)
++            if (offset < 0)
++                throw new ArgumentOutOfRangeException(nameof(offset), "Offset into the buffer cannot be negative.");
++            if (count > buffer.Length || offset > buffer.Length - count)
+                 throw new ArgumentException("Buffer is shorter than the specified number of bytes from the offset.");
+ 
+             // Ensure that the buffer length and start position match alignment.
+diff --git a/MonoGame.Framework/Audio/SoundEffect.cs b/MonoGame.Framework/Audio/SoundEffect.cs
+index 7314bea..22735cd 100644
+--- a/MonoGame.Framework/Audio/SoundEffect.cs
++++ b/MonoGame.Framework/Audio/SoundEffect.cs
+@@ -35,12 +35,14 @@ namespace Microsoft.Xna.Framework.Audio
+         private const long OggBufferBudgetBytes = 48L * 1024 * 1024;
+         private const int OggEvictIdleMs = 15000;
+         private const long OggLogIntervalTicks = TimeSpan.TicksPerSecond * 3;
++        internal static readonly object AudioStateLock = new object();
+         private static readonly List<WeakReference<SoundEffect>> _oggRegistry = new List<WeakReference<SoundEffect>>();
+         private static long _oggLoadedBytes;
+         private static long _lastOggLogTicks;
+         private long _oggDecodedBytes;
+         private long _oggTrackedBytes;
+         private long _oggLastUseTicks;
++        private readonly List<WeakReference<SoundEffectInstance>> _instances = new List<WeakReference<SoundEffectInstance>>();
+ 
+         #endregion
+ 
+@@ -99,12 +101,20 @@ namespace Microsoft.Xna.Framework.Audio
+         /// (SoundEffect.FromStream with vorbis: true) on first use.
+         /// </summary>
+         internal unsafe void EnsureOggBuffer()
++        {
++            lock (AudioStateLock)
++                EnsureOggBufferLocked();
++        }
++
++        private unsafe void EnsureOggBufferLocked()
+         {
+             if (Buffer != null)
+             {
+                 _oggLastUseTicks = DateTime.UtcNow.Ticks;
+                 return;
+             }
++            if (_isDisposed)
++                return;
+ 
+             bool fileBacked = _oggFileName != null;
+             byte[] oggBytes = null;
+@@ -118,35 +128,41 @@ namespace Microsoft.Xna.Framework.Audio
+             if (oggBytes == null)
+                 return;
+ 
+-            if (fileBacked)
+-            {
+-                long estimate = oggBytes.Length;
+-                if (_oggDecodedBytes > estimate)
+-                    estimate = _oggDecodedBytes;
++            // Real decoded PCM size (Vorbis header + last granule position) instead of the compressed
++            // file size / fixed 44.1 kHz stereo guess, so the 48 MB budget bounds actual PCM memory.
++            long decodedEstimate = EstimateVorbisPcmBytes(oggBytes);
++            long estimate = decodedEstimate > 0 ? decodedEstimate : Math.Max(oggBytes.Length, _oggDecodedBytes);
++            if (estimate < oggBytes.Length)
++                estimate = oggBytes.Length;
+ 
+-                EvictIdleOggBuffers();
+-                while (_oggLoadedBytes + estimate > OggBufferBudgetBytes)
+-                {
+-                    if (!TryEvictOldestOggBuffer(this))
+-                        break;
+-                }
++            EvictIdleOggBuffersLocked();
++            while (_oggLoadedBytes + estimate > OggBufferBudgetBytes)
++            {
++                if (!TryEvictOldestOggBufferLocked(this))
++                    break;
+             }
+ 
+             PlatformInitializeVorbis(oggBytes, out _duration);
+ 
+             long now = DateTime.UtcNow.Ticks;
+-            long decoded = (long)(_duration.TotalSeconds * 44100.0 * 4.0);
++            long decoded = decodedEstimate > 0
++                ? decodedEstimate
++                : (long)(_duration.TotalSeconds * 44100.0 * 4.0);
+             if (decoded < oggBytes.Length)
+                 decoded = oggBytes.Length;
+-            _oggDecodedBytes = decoded;
+-            if (fileBacked)
++            while (_oggLoadedBytes + decoded > OggBufferBudgetBytes)
+             {
+-                _oggTrackedBytes = decoded;
+-                _oggLoadedBytes += decoded;
+-                _oggLastUseTicks = now;
+-                RegisterOggBuffer(this);
++                if (!TryEvictOldestOggBufferLocked(this))
++                    break;
+             }
+ 
++            _oggDecodedBytes = decoded;
++            _oggTrackedBytes = decoded;
++            _oggLoadedBytes += decoded;
++            _oggLastUseTicks = now;
++            if (fileBacked)
++                RegisterOggBufferLocked(this);
++
+             if (now - _lastOggLogTicks >= OggLogIntervalTicks)
+             {
+                 _lastOggLogTicks = now;
+@@ -156,10 +172,86 @@ namespace Microsoft.Xna.Framework.Audio
+             }
+         }
+ 
++        /// <summary>
++        /// Computes the decoded 16-bit PCM byte count from the Ogg Vorbis identification header
++        /// (sample rate/channels) and the last granule position. Returns 0 when the stream is unusual.
++        /// </summary>
++        private static long EstimateVorbisPcmBytes(byte[] ogg)
++        {
++            try
++            {
++                if (ogg == null || ogg.Length < 28 ||
++                    ogg[0] != (byte)'O' || ogg[1] != (byte)'g' || ogg[2] != (byte)'g' || ogg[3] != (byte)'S')
++                    return 0;
++                int pos = 0;
++                int channels = 0;
++                int sampleRate = 0;
++                uint serial = 0;
++                long lastGranule = -1;
++                bool haveIdentification = false;
++                int guard = 0;
++                while (pos + 27 <= ogg.Length && guard++ < 100000)
++                {
++                    if (ogg[pos] != (byte)'O' || ogg[pos + 1] != (byte)'g' || ogg[pos + 2] != (byte)'g' || ogg[pos + 3] != (byte)'S')
++                        break;
++                    long granule = (long)(ogg[pos + 6]
++                        | ((long)ogg[pos + 7] << 8)
++                        | ((long)ogg[pos + 8] << 16)
++                        | ((long)ogg[pos + 9] << 24)
++                        | ((long)ogg[pos + 10] << 32)
++                        | ((long)ogg[pos + 11] << 40)
++                        | ((long)ogg[pos + 12] << 48)
++                        | ((long)ogg[pos + 13] << 56));
++                    uint pageSerial = (uint)(ogg[pos + 14] | (ogg[pos + 15] << 8) | (ogg[pos + 16] << 16) | (ogg[pos + 17] << 24));
++                    int segments = ogg[pos + 26];
++                    int segTable = pos + 27;
++                    if (segTable + segments > ogg.Length)
++                        break;
++                    int payload = 0;
++                    for (int i = 0; i < segments; i++)
++                        payload += ogg[segTable + i];
++                    int payloadStart = segTable + segments;
++                    if (payloadStart + payload > ogg.Length)
++                        break;
++                    if (!haveIdentification && payload >= 30 &&
++                        ogg[payloadStart] == 1 &&
++                        ogg[payloadStart + 1] == (byte)'v' && ogg[payloadStart + 2] == (byte)'o' &&
++                        ogg[payloadStart + 3] == (byte)'r' && ogg[payloadStart + 4] == (byte)'b' &&
++                        ogg[payloadStart + 5] == (byte)'i' && ogg[payloadStart + 6] == (byte)'s')
++                    {
++                        channels = ogg[payloadStart + 11];
++                        sampleRate = ogg[payloadStart + 12] | (ogg[payloadStart + 13] << 8)
++                            | (ogg[payloadStart + 14] << 16) | (ogg[payloadStart + 15] << 24);
++                        serial = pageSerial;
++                        haveIdentification = true;
++                    }
++                    if (haveIdentification && pageSerial == serial && granule > 0)
++                        lastGranule = granule;
++                    pos = payloadStart + payload;
++                }
++
++                if (!haveIdentification || channels <= 0 || channels > 8 || sampleRate < 4000 || sampleRate > 192000 || lastGranule <= 0)
++                    return 0;
++                long bytes = lastGranule * channels * 2L;
++                if (bytes <= 0 || bytes > 1024L * 1024 * 1024)
++                    return 0;
++                return bytes;
++            }
++            catch
++            {
++                return 0;
++            }
++        }
++
+         // StardewMAPI-nx: evicts decoded PCM buffers of file-backed OGG effects
+-        // that have been idle for at least OggEvictIdleMs and have no active
+-        // instances.
++        // that have been idle for at least OggEvictIdleMs and have no live instances.
+         internal static unsafe void EvictIdleOggBuffers()
++        {
++            lock (AudioStateLock)
++                EvictIdleOggBuffersLocked();
++        }
++
++        private static unsafe void EvictIdleOggBuffersLocked()
+         {
+             long now = DateTime.UtcNow.Ticks;
+             long idleTicks = OggEvictIdleMs * TimeSpan.TicksPerMillisecond;
+@@ -173,14 +265,14 @@ namespace Microsoft.Xna.Framework.Audio
+                     _oggRegistry.RemoveAt(i);
+                     continue;
+                 }
+-                if (effect.Buffer == null || effect._oggTrackedBytes <= 0)
++                if (effect._oggFileName == null || effect.Buffer == null || effect._oggTrackedBytes <= 0)
+                     continue;
+                 if (now - effect._oggLastUseTicks < idleTicks)
+                     continue;
+                 if (CountActiveInstances(effect) > 0)
+                     continue;
+                 freed += effect._oggTrackedBytes;
+-                effect.ReleaseOggBuffer();
++                effect.ReleaseOggBufferLocked();
+                 _oggRegistry.RemoveAt(i);
+                 evicted++;
+             }
+@@ -194,7 +286,7 @@ namespace Microsoft.Xna.Framework.Audio
+ 
+         // Evicts the least-recently-used inactive decoded OGG buffer (no idle
+         // minimum; used to stay within OggBufferBudgetBytes before a decode).
+-        private static unsafe bool TryEvictOldestOggBuffer(SoundEffect exclude)
++        private static unsafe bool TryEvictOldestOggBufferLocked(SoundEffect exclude)
+         {
+             int best = -1;
+             long bestTicks = long.MaxValue;
+@@ -205,7 +297,7 @@ namespace Microsoft.Xna.Framework.Audio
+                     continue;
+                 if (ReferenceEquals(effect, exclude))
+                     continue;
+-                if (effect.Buffer == null || effect._oggTrackedBytes <= 0)
++                if (effect._oggFileName == null || effect.Buffer == null || effect._oggTrackedBytes <= 0)
+                     continue;
+                 if (effect._oggLastUseTicks >= bestTicks)
+                     continue;
+@@ -221,7 +313,7 @@ namespace Microsoft.Xna.Framework.Audio
+             if (!_oggRegistry[best].TryGetTarget(out victim) || victim == null)
+                 return false;
+             long freed = victim._oggTrackedBytes;
+-            victim.ReleaseOggBuffer();
++            victim.ReleaseOggBufferLocked();
+             _oggRegistry.RemoveAt(best);
+ 
+             long now = DateTime.UtcNow.Ticks;
+@@ -234,7 +326,7 @@ namespace Microsoft.Xna.Framework.Audio
+             return true;
+         }
+ 
+-        private static void RegisterOggBuffer(SoundEffect effect)
++        private static void RegisterOggBufferLocked(SoundEffect effect)
+         {
+             for (int i = _oggRegistry.Count - 1; i >= 0; i--)
+             {
+@@ -247,7 +339,7 @@ namespace Microsoft.Xna.Framework.Audio
+             _oggRegistry.Add(new WeakReference<SoundEffect>(effect));
+         }
+ 
+-        private void ReleaseOggBuffer()
++        private void ReleaseOggBufferLocked()
+         {
+             if (_oggTrackedBytes > 0)
+             {
+@@ -256,13 +348,71 @@ namespace Microsoft.Xna.Framework.Audio
+                     _oggLoadedBytes = 0;
+                 _oggTrackedBytes = 0;
+             }
++            _oggDecodedBytes = 0;
+             _oggLastUseTicks = 0;
++            InvalidateInstanceBuffersLocked();
+             PlatformReleaseOggBuffer();
+         }
+ 
++        private void InvalidateInstanceBuffersLocked()
++        {
++            for (int i = _instances.Count - 1; i >= 0; i--)
++            {
++                SoundEffectInstance instance;
++                if (!_instances[i].TryGetTarget(out instance) || instance == null || instance.IsDisposed)
++                {
++                    _instances.RemoveAt(i);
++                    continue;
++                }
++                instance.BoundBuffer = IntPtr.Zero;
++            }
++        }
++
++        internal void RegisterInstance(SoundEffectInstance instance)
++        {
++            lock (AudioStateLock)
++            {
++                for (int i = _instances.Count - 1; i >= 0; i--)
++                {
++                    SoundEffectInstance existing;
++                    if (!_instances[i].TryGetTarget(out existing) || existing == null || existing.IsDisposed || !ReferenceEquals(existing._effect, this))
++                    {
++                        _instances.RemoveAt(i);
++                        continue;
++                    }
++                    if (ReferenceEquals(existing, instance))
++                        return;
++                }
++                _instances.Add(new WeakReference<SoundEffectInstance>(instance));
++            }
++        }
++
++        internal bool HasLiveInstances()
++        {
++            lock (AudioStateLock)
++            {
++                for (int i = _instances.Count - 1; i >= 0; i--)
++                {
++                    SoundEffectInstance existing;
++                    if (!_instances[i].TryGetTarget(out existing) || existing == null || existing.IsDisposed || !ReferenceEquals(existing._effect, this))
++                    {
++                        _instances.RemoveAt(i);
++                        continue;
++                    }
++                    return true;
++                }
++                return false;
++            }
++        }
++
+         internal static int CountActiveInstances(SoundEffect effect)
+         {
+-            return SoundEffectInstancePool.CountInstances(effect);
++            int pooled = SoundEffectInstancePool.CountInstances(effect);
++            // Also treat any live (created/stopped/unplayed) SoundEffectInstance as active: a voice bound to
++            // this buffer must never outlive it.
++            if (pooled > 0 || effect.HasLiveInstances())
++                return pooled > 1 ? pooled : 1;
++            return 0;
+         }
+ 
+         // Only used from SoundEffectReader.
+@@ -446,10 +596,9 @@ namespace Microsoft.Xna.Framework.Audio
+         public SoundEffectInstance CreateInstance()
+         {
+             var inst = new SoundEffectInstance();
+-            PlatformSetupInstance(inst);
+-
+             inst._isPooled = false;
+             inst._effect = this;
++            PlatformSetupInstance(inst);
+ 
+             return inst;
+         }
+@@ -792,10 +941,23 @@ namespace Microsoft.Xna.Framework.Audio
+         /// not at that time.  Unmanaged resources should always be released.</remarks>
+         void Dispose(bool disposing)
+         {
+-            if (!_isDisposed)
++            lock (AudioStateLock)
+             {
+-                SoundEffectInstancePool.StopPooledInstances(this);
+-                PlatformDispose(disposing);
++                if (_isDisposed)
++                    return;
++
++                _isDisposed = true;
++                if (disposing)
++                {
++                    SoundEffectInstancePool.StopPooledInstances(this);
++                    PlatformDispose(true);
++                }
++                else
++                {
++                    // Finalizer: PlatformDispose(false) hands the native MGA_Buffer to ContentEviction for
++                    // main-thread destruction instead of leaking it or touching audio state off-thread.
++                    PlatformDispose(false);
++                }
+                 if (_oggTrackedBytes > 0)
+                 {
+                     _oggLoadedBytes -= _oggTrackedBytes;
+@@ -803,7 +965,9 @@ namespace Microsoft.Xna.Framework.Audio
+                         _oggLoadedBytes = 0;
+                     _oggTrackedBytes = 0;
+                 }
+-                _isDisposed = true;
++                _oggDecodedBytes = 0;
++                _oggLastUseTicks = 0;
++                _instances.Clear();
+             }
+         }
+ 
+diff --git a/MonoGame.Framework/Audio/SoundEffectInstance.cs b/MonoGame.Framework/Audio/SoundEffectInstance.cs
+index b752b9a..6dc947f 100644
+--- a/MonoGame.Framework/Audio/SoundEffectInstance.cs
++++ b/MonoGame.Framework/Audio/SoundEffectInstance.cs
+@@ -180,6 +180,8 @@ namespace Microsoft.Xna.Framework.Audio
+             if (!_isXAct)
+                 PlatformSetVolume(_volume * SoundEffect.MasterVolume);
+ 
++            if (_effect != null)
++                _effect.PrepareInstanceForPlayback(this);
+             PlatformPlay();
+             SoundEffectInstancePool.Remove(this);
+         }
+@@ -188,6 +190,8 @@ namespace Microsoft.Xna.Framework.Audio
+         /// <remarks>Only has effect on a SoundEffectInstance in a paused state.</remarks>
+         public virtual void Resume()
+         {
++            if (_effect != null && !_isDynamic)
++                _effect.PrepareInstanceForPlayback(this);
+             PlatformResume();
+         }
+ 
+diff --git a/MonoGame.Framework/Audio/Xact/WaveBank.cs b/MonoGame.Framework/Audio/Xact/WaveBank.cs
+index 3267341..57c4541 100644
+--- a/MonoGame.Framework/Audio/Xact/WaveBank.cs
++++ b/MonoGame.Framework/Audio/Xact/WaveBank.cs
+@@ -125,7 +125,8 @@ namespace Microsoft.Xna.Framework.Audio
+             _waveBankFileName = waveBankFilename;
+ 
+             BinaryReader reader = new BinaryReader(AudioEngine.OpenStream(waveBankFilename));
+-
++            try
++            {
+             reader.ReadBytes(4);
+ 
+             _version = wavebankheader.Version = reader.ReadInt32();
+@@ -268,7 +269,11 @@ namespace Microsoft.Xna.Framework.Audio
+                 }
+             }
+ 
+-            reader.Dispose();
++            }
++            finally
++            {
++                reader.Dispose();
++            }
+ 
+             // StardewMAPI-nx: keep the parsed entry metadata and load each
+             // entry's SoundEffect lazily on first playback (see EnsureSound).
+@@ -374,6 +379,8 @@ namespace Microsoft.Xna.Framework.Audio
+         // least-recently-used entries that have no active instances.
+         private SoundEffect EnsureSound(int trackIndex)
+         {
++            lock (SoundEffect.AudioStateLock)
++            {
+             var sound = _sounds[trackIndex];
+             if (sound != null)
+             {
+@@ -460,9 +467,11 @@ namespace Microsoft.Xna.Framework.Audio
+             }
+ 
+             return effect;
++            }
+         }
+ 
+         // Evicts one cached entry if no instance of it is currently active.
++        // Caller holds SoundEffect.AudioStateLock (EnsureSound).
+         private void EvictAt(int index)
+         {
+             var victim = _sounds[index];
+@@ -513,10 +522,13 @@ namespace Microsoft.Xna.Framework.Audio
+ 
+             if (disposing)
+             {
+-                if (_sounds != null)
++                lock (SoundEffect.AudioStateLock)
+                 {
+-                    foreach (var s in _sounds)
+-                        s?.Dispose();
++                    if (_sounds != null)
++                    {
++                        foreach (var s in _sounds)
++                            s?.Dispose();
++                    }
+                 }
+ 
+                 IsPrepared = false;
+diff --git a/MonoGame.Framework/Content/ContentEviction.cs b/MonoGame.Framework/Content/ContentEviction.cs
+index f186b1b..7a1db84 100644
+--- a/MonoGame.Framework/Content/ContentEviction.cs
++++ b/MonoGame.Framework/Content/ContentEviction.cs
+@@ -42,11 +42,13 @@ namespace Microsoft.Xna.Framework.Content
+             if (resource == null)
+                 return;
+ 
++            // Keep the count and the queue consistent under the same lock: no post-lock reset may
++            // overwrite an increment from a concurrent finalizer enqueue.
+             lock (PendingLock)
+             {
+                 PendingDisposals.Add(resource);
++                Volatile.Write(ref _pendingCount, PendingDisposals.Count);
+             }
+-            Interlocked.Increment(ref _pendingCount);
+         }
+ 
+         /// <summary>Disposes every finalized resource queued since the last pump on the calling (main) thread.</summary>
+@@ -63,9 +65,13 @@ namespace Microsoft.Xna.Framework.Content
+                 lock (PendingLock)
+                 {
+                     if (PendingDisposals.Count == 0)
++                    {
++                        Volatile.Write(ref _pendingCount, 0);
+                         break;
++                    }
+                     batch = PendingDisposals.ToArray();
+                     PendingDisposals.Clear();
++                    Volatile.Write(ref _pendingCount, 0);
+                 }
+ 
+                 foreach (IDisposable resource in batch)
+@@ -82,7 +88,6 @@ namespace Microsoft.Xna.Framework.Content
+                 }
+             }
+ 
+-            Interlocked.Exchange(ref _pendingCount, 0);
+             return disposed;
+         }
+     }
+diff --git a/MonoGame.Framework/Content/ContentManager.Eviction.cs b/MonoGame.Framework/Content/ContentManager.Eviction.cs
+index 08a779f..a1b8c95 100644
+--- a/MonoGame.Framework/Content/ContentManager.Eviction.cs
++++ b/MonoGame.Framework/Content/ContentManager.Eviction.cs
+@@ -15,16 +15,39 @@ namespace Microsoft.Xna.Framework.Content
+     /// </summary>
+     public partial class ContentManager
+     {
++        /// <summary>Guards the asset dictionaries/lists against concurrent background loads during a sweep.</summary>
++        private readonly object _contentLock = new object();
++
+         /// <summary>Asset keys observed by the previous idle sweep (a key becomes an idle candidate on the sweep after it was first seen).</summary>
+         private HashSet<string> _evictionSweepSeen;
+ 
+-        /// <summary>Keys that survived the last weak-reference test (still referenced elsewhere); the next idle selection skips them so they cannot starve other candidates.</summary>
++        /// <summary>Keys proven referenced by weak-reference tests; accumulated across sweeps so permanently referenced assets do not churn through every batch.</summary>
+         private HashSet<string> _evictionReferenced;
+ 
+         /// <summary>Gets the number of entries in the loaded-asset cache.</summary>
+         public int LoadedAssetCount
+         {
+-            get { return loadedAssets.Count; }
++            get { lock (_contentLock) return loadedAssets.Count; }
++        }
++
++        private static bool IsProtectedName(ICollection<string> protectedNames, string key)
++        {
++            if (protectedNames == null || protectedNames.Count == 0)
++                return false;
++            if (protectedNames.Contains(key))
++                return true;
++            foreach (string name in protectedNames)
++            {
++                if (string.IsNullOrEmpty(name))
++                    continue;
++                // Localized tilesheet cache keys are stored as "<authored name>.<locale>" or
++                // "<authored name>_international"; protect them when the authored name is protected.
++                if (key.Length > name.Length &&
++                    (key.StartsWith(name + ".", StringComparison.OrdinalIgnoreCase) ||
++                     key.StartsWith(name + "_international", StringComparison.OrdinalIgnoreCase)))
++                    return true;
++            }
++            return false;
+         }
+ 
+         /// <summary>
+@@ -38,73 +61,94 @@ namespace Microsoft.Xna.Framework.Content
+         /// <param name="assetType">The asset runtime type to consider (for example <c>typeof(Texture2D)</c>).</param>
+         /// <param name="protectedNames">Normalized asset keys that must never be considered (for example the tilesheets of the current location); may be <see langword="null"/>.</param>
+         /// <param name="extraCandidates">Normalized asset keys to test first (for example tilesheets released by a location change); may be <see langword="null"/>.</param>
+-        /// <param name="maxCandidates">The maximum number of idle cache entries added.</param>
++        /// <param name="maxCandidates">The maximum number of candidates (extra + idle cache entries) added.</param>
+         /// <param name="scanned">The number of cache entries inspected.</param>
+         /// <returns>Normalized asset keys to test with <see cref="EvictUnreferencedAssets"/>.</returns>
+         public List<string> SelectIdleAssets(Type assetType, ICollection<string> protectedNames, IList<string> extraCandidates, int maxCandidates, out int scanned)
+         {
+             scanned = 0;
+             var candidates = new List<string>();
+-            if (disposed || assetType == null)
++            lock (_contentLock)
+             {
+-                return candidates;
+-            }
++                if (disposed || assetType == null || maxCandidates <= 0)
++                {
++                    return candidates;
++                }
+ 
+-            HashSet<string> seen = _evictionSweepSeen;
+-            var candidateSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
++                HashSet<string> seen = _evictionSweepSeen;
++                var candidateSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+ 
+-            if (extraCandidates != null)
+-            {
+-                for (int i = 0; i < extraCandidates.Count; i++)
++                if (extraCandidates != null)
+                 {
+-                    string assetName = extraCandidates[i];
+-                    if (string.IsNullOrEmpty(assetName))
+-                        continue;
+-                    string key = assetName.Replace('\\', '/');
+-                    if (protectedNames != null && protectedNames.Contains(key))
+-                        continue;
+-                    if (candidateSet.Add(key))
+-                        candidates.Add(key);
++                    for (int i = 0; i < extraCandidates.Count && candidates.Count < maxCandidates; i++)
++                    {
++                        string assetName = extraCandidates[i];
++                        if (string.IsNullOrEmpty(assetName))
++                            continue;
++                        string key = assetName.Replace('\\', '/');
++                        if (IsProtectedName(protectedNames, key))
++                            continue;
++                        if (loadedAssets.ContainsKey(key) && candidateSet.Add(key))
++                            candidates.Add(key);
++                        // Localized cache keys (AssetName.<locale> / _international) are not in the
++                        // protected/released lists under the authored name: match them by prefix too.
++                        foreach (string loadedKey in loadedAssets.Keys)
++                        {
++                            if (candidates.Count >= maxCandidates)
++                                break;
++                            if (loadedKey.Length <= key.Length)
++                                continue;
++                            if (!(loadedKey.StartsWith(key + ".", StringComparison.OrdinalIgnoreCase) ||
++                                  loadedKey.StartsWith(key + "_international", StringComparison.OrdinalIgnoreCase)))
++                                continue;
++                            object loadedAsset;
++                            if (!loadedAssets.TryGetValue(loadedKey, out loadedAsset) || loadedAsset == null || !assetType.IsInstanceOfType(loadedAsset))
++                                continue;
++                            if (IsProtectedName(protectedNames, loadedKey))
++                                continue;
++                            if (candidateSet.Add(loadedKey))
++                                candidates.Add(loadedKey);
++                        }
++                    }
+                 }
+-            }
+ 
+-            HashSet<string> referenced = _evictionReferenced;
+-            var currentKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+-            int idleAdded = 0;
+-            bool skippedReferenced = false;
+-            foreach (KeyValuePair<string, object> entry in loadedAssets)
+-            {
+-                currentKeys.Add(entry.Key);
+-                scanned++;
+-                if (idleAdded >= maxCandidates)
+-                    continue;
+-                if (entry.Value == null || !assetType.IsInstanceOfType(entry.Value))
+-                    continue;
+-                if (protectedNames != null && protectedNames.Contains(entry.Key))
+-                    continue;
+-                if (seen == null || !seen.Contains(entry.Key))
+-                    continue;
+-                if (referenced != null && referenced.Contains(entry.Key))
++                HashSet<string> referenced = _evictionReferenced;
++                var currentKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
++                int idleAdded = 0;
++                bool skippedReferenced = false;
++                foreach (KeyValuePair<string, object> entry in loadedAssets)
+                 {
+-                    // Still referenced during the previous weak-reference test: do not let it consume a
+-                    // candidate slot again before the other idle entries had their turn.
+-                    skippedReferenced = true;
+-                    continue;
++                    currentKeys.Add(entry.Key);
++                    scanned++;
++                    if (candidates.Count >= maxCandidates)
++                        continue;
++                    if (entry.Value == null || !assetType.IsInstanceOfType(entry.Value))
++                        continue;
++                    if (IsProtectedName(protectedNames, entry.Key))
++                        continue;
++                    if (seen == null || !seen.Contains(entry.Key))
++                        continue;
++                    if (referenced != null && referenced.Contains(entry.Key))
++                    {
++                        // Still referenced during a previous weak-reference test: skip it.
++                        skippedReferenced = true;
++                        continue;
++                    }
++                    if (candidateSet.Add(entry.Key))
++                    {
++                        candidates.Add(entry.Key);
++                        idleAdded++;
++                    }
+                 }
+-                if (candidateSet.Add(entry.Key))
++
++                _evictionSweepSeen = currentKeys;
++                if (idleAdded == 0 && skippedReferenced && candidates.Count == 0)
+                 {
+-                    candidates.Add(entry.Key);
+-                    idleAdded++;
++                    // Everything idle was just proven referenced: retest those entries on the next sweep.
++                    _evictionReferenced = null;
+                 }
++                return candidates;
+             }
+-
+-            _evictionSweepSeen = currentKeys;
+-            if (idleAdded == 0 && skippedReferenced)
+-            {
+-                // Everything idle was just proven referenced: retest those entries on the next sweep.
+-                _evictionReferenced = null;
+-            }
+-            return candidates;
+         }
+ 
+         /// <summary>
+@@ -115,10 +159,11 @@ namespace Microsoft.Xna.Framework.Content
+         /// <para>
+         /// For every key the entry is removed from <c>loadedAssets</c> (and the disposable list) and tracked
+         /// through a weak reference. After a full GC a still-alive object proves an external strong reference
+-        /// (game state, a mod field, a local on the stack, ...): the entry is restored unchanged. An
+-        /// unreferenced object stays removed; a later cache miss reloads it through the normal content
+-        /// pipeline. For <see cref="Graphics.Texture2D"/> the native GPU resource is released by the deferred
+-        /// main-thread finalizer pump (<see cref="ContentEviction.Pump"/>), never on the GC finalizer thread.
++        /// (game state, a mod field, a local on the stack, ...): the entry is restored unchanged, including its
++        /// disposable registration. An unreferenced object stays removed; a later cache miss reloads it through
++        /// the normal content pipeline. For <see cref="Graphics.Texture2D"/> the native GPU resource is released
++        /// by the deferred main-thread finalizer pump (<see cref="ContentEviction.Pump"/>), never on the GC
++        /// finalizer thread.
+         /// </para>
+         /// <para>
+         /// Call from the main thread. The callers must not hold references to candidate assets in their own
+@@ -131,15 +176,18 @@ namespace Microsoft.Xna.Framework.Content
+         /// <returns>The number of entries evicted from the cache.</returns>
+         public int EvictUnreferencedAssets(IList<string> assetKeys, Type assetType)
+         {
+-            if (disposed || assetKeys == null || assetKeys.Count == 0 || assetType == null)
+-                return 0;
+-
+-            var keys = new List<string>(assetKeys.Count);
+-            var weak = new List<WeakReference>(assetKeys.Count);
+-            PrepareEviction(assetKeys, assetType, keys, weak);
+-            if (keys.Count == 0)
+-                return 0;
+-            return FinishEviction(weak, keys);
++            lock (_contentLock)
++            {
++                if (disposed || assetKeys == null || assetKeys.Count == 0 || assetType == null)
++                    return 0;
++
++                var keys = new List<string>(assetKeys.Count);
++                var weak = new List<WeakReference>(assetKeys.Count);
++                PrepareEviction(assetKeys, assetType, keys, weak);
++                if (keys.Count == 0)
++                    return 0;
++                return FinishEviction(weak, keys);
++            }
+         }
+ 
+         /// <summary>Removes the candidate entries from the cache and records weak references (this frame is gone before the GC runs).</summary>
+@@ -173,24 +221,46 @@ namespace Microsoft.Xna.Framework.Content
+             CollectForEviction();
+ 
+             int evicted = 0;
+-            HashSet<string> referenced = null;
+-            for (int i = 0; i < weak.Count; i++)
++            HashSet<string> referenced = _evictionReferenced != null
++                ? new HashSet<string>(_evictionReferenced, StringComparer.OrdinalIgnoreCase)
++                : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
++            try
+             {
+-                object target = weak[i].Target;
+-                if (target != null)
++                for (int i = 0; i < weak.Count; i++)
+                 {
+-                    // Somebody outside the cache still uses this asset: restore the entry, never dispose it.
+-                    loadedAssets[keys[i]] = target;
+-                    if (referenced == null)
+-                        referenced = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+-                    referenced.Add(keys[i]);
++                    object target = weak[i].Target;
++                    if (target != null)
++                    {
++                        // Somebody outside the cache still uses this asset: restore the entry and its
++                        // disposable registration, never dispose it.
++                        loadedAssets[keys[i]] = target;
++                        var disposable = target as IDisposable;
++                        if (disposable != null && !disposableAssets.Contains(disposable))
++                            disposableAssets.Add(disposable);
++                        referenced.Add(keys[i]);
++                    }
++                    else
++                    {
++                        evicted++;
++                    }
+                 }
+-                else
++                _evictionReferenced = referenced.Count > 0 ? referenced : null;
++            }
++            catch
++            {
++                // Never leave removed entries/ownership lost if the restore step fails.
++                for (int i = 0; i < weak.Count; i++)
+                 {
+-                    evicted++;
++                    object target = weak[i].Target;
++                    if (target == null)
++                        continue;
++                    loadedAssets[keys[i]] = target;
++                    var disposable = target as IDisposable;
++                    if (disposable != null && !disposableAssets.Contains(disposable))
++                        disposableAssets.Add(disposable);
+                 }
++                throw;
+             }
+-            _evictionReferenced = referenced;
+ 
+             if (evicted > 0)
+             {
+diff --git a/MonoGame.Framework/Content/ContentManager.cs b/MonoGame.Framework/Content/ContentManager.cs
+index 257483a..443f177 100644
+--- a/MonoGame.Framework/Content/ContentManager.cs
++++ b/MonoGame.Framework/Content/ContentManager.cs
+@@ -359,21 +359,26 @@ namespace Microsoft.Xna.Framework.Content
+             // The dictionary will ignore case differences
+             var key = assetName.Replace('\\', '/');
+ 
+-            // Check for a previously loaded asset first
+-            object asset = null;
+-            if (loadedAssets.TryGetValue(key, out asset))
++            // StardewMAPI-nx: serialize cache lookups/stores with the idle-eviction sweeps
++            // (a background mod content load must not mutate loadedAssets while a sweep runs).
++            lock (_contentLock)
+             {
+-                if (asset is T)
++                // Check for a previously loaded asset first
++                object asset = null;
++                if (loadedAssets.TryGetValue(key, out asset))
+                 {
+-                    return (T)asset;
++                    if (asset is T)
++                    {
++                        return (T)asset;
++                    }
+                 }
+-            }
+ 
+-            // Load the asset.
+-            result = ReadAsset<T>(assetName, null);
+-            loadedAssets[key] = result;
++                // Load the asset.
++                result = ReadAsset<T>(assetName, null);
++                loadedAssets[key] = result;
+ 
+-            return result;
++                return result;
++            }
+ 		}
+ 
+         /// <summary />
+@@ -576,28 +581,35 @@ namespace Microsoft.Xna.Framework.Content
+                 throw new ContentLoadException("LZ4 XNB '" + originalAssetName + "': invalid declared decompressed size " + decompressedSize + " (compressed " + compressedSize + " bytes).");
+             }
+ 
+-            byte[] compressed = new byte[compressedSize];
+-            int read = 0;
+-            while (read < compressedSize)
++            try
+             {
+-                int n = stream.Read(compressed, read, compressedSize - read);
+-                if (n <= 0)
+-                    break;
+-                read += n;
+-            }
++                byte[] compressed = new byte[compressedSize];
++                int read = 0;
++                while (read < compressedSize)
++                {
++                    int n = stream.Read(compressed, read, compressedSize - read);
++                    if (n <= 0)
++                        break;
++                    read += n;
++                }
+ 
+-            if (read != compressedSize)
+-            {
+-                throw new ContentLoadException("LZ4 XNB '" + originalAssetName + "': truncated payload, expected " + compressedSize + " compressed bytes but read " + read + " (decompressed size " + decompressedSize + ", first compressed bytes " + Lz4BlockDecoder.DescribeFirstBytes(compressed, 8) + ").");
+-            }
++                if (read != compressedSize)
++                {
++                    throw new ContentLoadException("LZ4 XNB '" + originalAssetName + "': truncated payload, expected " + compressedSize + " compressed bytes but read " + read + " (decompressed size " + decompressedSize + ", first compressed bytes " + Lz4BlockDecoder.DescribeFirstBytes(compressed, 8) + ").");
++                }
++
++                byte[] payload = new byte[decompressedSize];
++                if (!Lz4BlockDecoder.TryDecompress(compressed, 0, compressedSize, payload, out int written, out string error) || written != decompressedSize)
++                {
++                    throw new ContentLoadException("LZ4 XNB '" + originalAssetName + "': " + (error ?? "decoded length mismatch") + " (compressed " + compressedSize + " bytes, declared decompressed " + decompressedSize + ", decoded " + written + ", first compressed bytes " + Lz4BlockDecoder.DescribeFirstBytes(compressed, 8) + ", first decoded bytes " + Lz4BlockDecoder.DescribeFirstBytes(payload, 8) + ").");
++                }
+ 
+-            byte[] payload = new byte[decompressedSize];
+-            if (!Lz4BlockDecoder.TryDecompress(compressed, 0, compressedSize, payload, out int written, out string error) || written != decompressedSize)
++                return new MemoryStream(payload, 0, payload.Length, writable: false);
++            }
++            catch (OutOfMemoryException ex)
+             {
+-                throw new ContentLoadException("LZ4 XNB '" + originalAssetName + "': " + (error ?? "decoded length mismatch") + " (compressed " + compressedSize + " bytes, declared decompressed " + decompressedSize + ", decoded " + written + ", first compressed bytes " + Lz4BlockDecoder.DescribeFirstBytes(compressed, 8) + ", first decoded bytes " + Lz4BlockDecoder.DescribeFirstBytes(payload, 8) + ").");
++                throw new ContentLoadException("LZ4 XNB '" + originalAssetName + "': not enough memory to decode declared decompressed size " + decompressedSize + " (compressed " + compressedSize + " bytes).", ex);
+             }
+-
+-            return new MemoryStream(payload, 0, payload.Length, writable: false);
+         }
+ 
+         internal bool ImageFileExists(string assetName)
+@@ -661,8 +673,11 @@ namespace Microsoft.Xna.Framework.Content
+ 
+             // Avoid recording disposable objects twice. ReloadAsset will try to record the disposables again.
+             // We don't know which asset recorded which disposable so just guard against storing multiple of the same instance.
+-            if (!disposableAssets.Contains(disposable))
+-                disposableAssets.Add(disposable);
++            lock (_contentLock)
++            {
++                if (!disposableAssets.Contains(disposable))
++                    disposableAssets.Add(disposable);
++            }
+         }
+ 
+         /// <summary />
+@@ -722,16 +737,22 @@ namespace Microsoft.Xna.Framework.Content
+         /// </remarks>
+ 		public virtual void Unload()
+ 		{
++		    List<IDisposable> toDispose;
++		    lock (_contentLock)
++		    {
++		        toDispose = new List<IDisposable>(disposableAssets);
++		        disposableAssets.Clear();
++		        loadedAssets.Clear();
++		    }
++
+ 		    // Look for disposable assets.
+-		    foreach (var disposable in disposableAssets)
++		    foreach (var disposable in toDispose)
+ 		    {
+ 		        if (disposable != null)
+                 {
+ 		            disposable.Dispose();
+                 }
+ 		    }
+-			disposableAssets.Clear();
+-		    loadedAssets.Clear();
+         }
+ 
+         /// <summary>
+@@ -766,19 +787,24 @@ namespace Microsoft.Xna.Framework.Content
+             // The dictionary will ignore case differences
+             var key = assetName.Replace('\\', '/');
+ 
+-            //Check if the asset exists
+-            object asset;
+-            if (loadedAssets.TryGetValue(key, out asset))
++            lock (_contentLock)
+             {
+-                //Check if it's disposable and remove it from the disposable list if so
+-                var disposable = asset as IDisposable;
+-                if (disposable != null)
++                //Check if the asset exists
++                object asset;
++                if (loadedAssets.TryGetValue(key, out asset))
+                 {
+-                    disposable.Dispose();
+-                    disposableAssets.Remove(disposable);
+-                }
++                    //Check if it's disposable and remove it from the disposable list if so
++                    var disposable = asset as IDisposable;
++                    if (disposable != null)
++                    {
++                        disposableAssets.Remove(disposable);
++                        loadedAssets.Remove(key);
++                        disposable.Dispose();
++                        return;
++                    }
+ 
+-                loadedAssets.Remove(key);
++                    loadedAssets.Remove(key);
++                }
+             }
+         }
+ 
+diff --git a/MonoGame.Framework/Content/Lz4BlockDecoder.cs b/MonoGame.Framework/Content/Lz4BlockDecoder.cs
+index d34f12b..9af4682 100644
+--- a/MonoGame.Framework/Content/Lz4BlockDecoder.cs
++++ b/MonoGame.Framework/Content/Lz4BlockDecoder.cs
+@@ -19,8 +19,8 @@ namespace Microsoft.Xna.Framework.Content
+     /// <summary>Single-pass, bounds-checked raw LZ4 block decoder (StardewMAPI-nx).</summary>
+     internal static class Lz4BlockDecoder
+     {
+-        /// <summary>Largest XNB payload accepted by the managed content path (64 MiB).</summary>
+-        internal const int MaxPayloadBytes = 64 * 1024 * 1024;
++        /// <summary>Largest XNB payload accepted by the managed content path (512 MiB, matching XnbDocument's offline limit).</summary>
++        internal const int MaxPayloadBytes = 512 * 1024 * 1024;
+ 
+         /// <summary>
+         /// Decodes <paramref name="length"/> raw-LZ4 bytes at <paramref name="inputOffset"/> into
+@@ -65,6 +65,11 @@ namespace Microsoft.Xna.Framework.Content
+                         }
+ 
+                         b = input[inPos++];
++                        if (literalLength > int.MaxValue - b)
++                        {
++                            error = "LZ4 literal length overflows at input offset " + (inPos - inputOffset);
++                            return false;
++                        }
+                         literalLength += b;
+                     }
+                     while (b == 255);
+@@ -119,11 +124,21 @@ namespace Microsoft.Xna.Framework.Content
+                         }
+ 
+                         b = input[inPos++];
++                        if (matchLength > int.MaxValue - 4 - b)
++                        {
++                            error = "LZ4 match length overflows at input offset " + (inPos - inputOffset);
++                            return false;
++                        }
+                         matchLength += b;
+                     }
+                     while (b == 255);
+                 }
+ 
++                if (matchLength > int.MaxValue - 4)
++                {
++                    error = "LZ4 match length overflows at input offset " + (inPos - inputOffset);
++                    return false;
++                }
+                 matchLength += 4;
+                 if (matchLength > outEnd - outPos)
+                 {
+diff --git a/MonoGame.Framework/Content/XnbPrefetch.cs b/MonoGame.Framework/Content/XnbPrefetch.cs
+index 0f8d1af..c5895d9 100644
+--- a/MonoGame.Framework/Content/XnbPrefetch.cs
++++ b/MonoGame.Framework/Content/XnbPrefetch.cs
+@@ -82,6 +82,8 @@ namespace Microsoft.Xna.Framework.Content
+             public bool Keep;
+             public int State;
+             public long RetainedBytes;
++            public long SourceLength;
++            public long SourceWriteTicksUtc;
+         }
+ 
+         private sealed class Job
+@@ -101,6 +103,7 @@ namespace Microsoft.Xna.Framework.Content
+         private static readonly object Gate = new object();
+         private static readonly Dictionary<string, Entry> Entries = new Dictionary<string, Entry>(StringComparer.OrdinalIgnoreCase);
+         private static readonly Queue<string> RetainedOrder = new Queue<string>();
++        private static readonly Queue<string> OneShotOrder = new Queue<string>();
+         private static readonly Queue<Job> Jobs = new Queue<Job>();
+ 
+         private static readonly bool Enabled = ReadSwitchEnabled();
+@@ -114,6 +117,7 @@ namespace Microsoft.Xna.Framework.Content
+         private static long retainedBytes;
+         private static long batchStarted;
+         private static int entryCount;
++        private static int generation;
+ 
+         // Counters (read by GetStatsLine; updated with Interlocked).
+         private static long statJobs;
+@@ -204,6 +208,8 @@ namespace Microsoft.Xna.Framework.Content
+             if (!Enabled || string.IsNullOrEmpty(contentRootDirectory) || mapAssetNames == null || mapAssetNames.Length == 0)
+                 return false;
+ 
++            // Hold Gate for the whole check + root/locale snapshot + enqueue + worker start so two
++            // concurrent callers cannot both pass the worker check or overwrite each other's root.
+             lock (Gate)
+             {
+                 if (workerRunning || Jobs.Count > 0)
+@@ -211,26 +217,23 @@ namespace Microsoft.Xna.Framework.Content
+                 rootDirectory = contentRootDirectory;
+                 localeSuffix = NormalizeLocale(locale);
+                 batchStarted = Stopwatch.GetTimestamp();
+-            }
+ 
+-            // Maps are never localized in the game's content (only their tilesheets are).
+-            for (int i = 0; i < mapAssetNames.Length; i++)
+-            {
+-                if (!string.IsNullOrEmpty(mapAssetNames[i]))
+-                    EnqueueAsset(mapAssetNames[i], isMap: true, resolveLocalized: false);
+-            }
++                // Maps are never localized in the game's content (only their tilesheets are).
++                for (int i = 0; i < mapAssetNames.Length; i++)
++                {
++                    if (!string.IsNullOrEmpty(mapAssetNames[i]))
++                        EnqueueAsset(mapAssetNames[i], isMap: true, resolveLocalized: false);
++                }
+ 
+-            if (extraAssetNames != null)
+-            {
+-                for (int i = 0; i < extraAssetNames.Length; i++)
++                if (extraAssetNames != null)
+                 {
+-                    if (!string.IsNullOrEmpty(extraAssetNames[i]))
+-                        EnqueueAsset(extraAssetNames[i], isMap: false, resolveLocalized: true);
++                    for (int i = 0; i < extraAssetNames.Length; i++)
++                    {
++                        if (!string.IsNullOrEmpty(extraAssetNames[i]))
++                            EnqueueAsset(extraAssetNames[i], isMap: false, resolveLocalized: true);
++                    }
+                 }
+-            }
+ 
+-            lock (Gate)
+-            {
+                 if (Jobs.Count == 0)
+                     return false;
+                 workerRunning = true;
+@@ -335,6 +338,7 @@ namespace Microsoft.Xna.Framework.Content
+                     // behind the queue. The worker skips claimed entries.
+                     entry.State = (int)EntryState.Claimed;
+                     Entries.Remove(key);
++                    Interlocked.Decrement(ref entryCount);
+                     entry.Done.Set();
+                     Interlocked.Increment(ref statClaimed);
+                     return null;
+@@ -377,6 +381,15 @@ namespace Microsoft.Xna.Framework.Content
+                     return null;
+                 }
+ 
++                if (!IsEntryCurrent(key, entry))
++                {
++                    // The file was replaced/removed since it was prefetched (even if the size matches): drop the
++                    // retained payload and let the caller load the current bytes from disk.
++                    RemoveEntryLocked(key, entry);
++                    Interlocked.Increment(ref statSizeMismatch);
++                    return null;
++                }
++
+                 if (entry.Keep)
+                 {
+                     Interlocked.Increment(ref statHitsRetained);
+@@ -390,6 +403,22 @@ namespace Microsoft.Xna.Framework.Content
+             }
+         }
+ 
++        private static bool IsEntryCurrent(string key, Entry entry)
++        {
++            try
++            {
++                var info = new FileInfo(key);
++                if (!info.Exists)
++                    return false;
++                return info.Length == entry.SourceLength
++                    && info.LastWriteTimeUtc.Ticks == entry.SourceWriteTicksUtc;
++            }
++            catch
++            {
++                return false;
++            }
++        }
++
+         private static void RemoveEntryLocked(string key, Entry entry)
+         {
+             if (Entries.TryGetValue(key, out Entry current) && ReferenceEquals(current, entry))
+@@ -413,6 +442,9 @@ namespace Microsoft.Xna.Framework.Content
+         private static void WorkerLoop()
+         {
+             int processedInBatch = 0;
++            int workerGeneration;
++            lock (Gate)
++                workerGeneration = generation;
+             while (true)
+             {
+                 Job job;
+@@ -420,6 +452,18 @@ namespace Microsoft.Xna.Framework.Content
+                 {
+                     if (Jobs.Count == 0)
+                     {
++                        if (workerGeneration == generation)
++                        {
++                            // Release every unconsumed one-shot payload: unrequested textures/sprites must not stay
++                            // cached for the process lifetime outside the byte budget.
++                            while (OneShotOrder.Count > 0)
++                            {
++                                string key = OneShotOrder.Dequeue();
++                                Entry oneShot;
++                                if (Entries.TryGetValue(key, out oneShot) && oneShot.State == (int)EntryState.Ready && !oneShot.Keep)
++                                    RemoveEntryLocked(key, oneShot);
++                            }
++                        }
+                         workerRunning = false;
+                         if (processedInBatch > 0 && LogEnabled)
+                         {
+@@ -441,7 +485,7 @@ namespace Microsoft.Xna.Framework.Content
+                 bool processed;
+                 try
+                 {
+-                    processed = ProcessJob(job);
++                    processed = ProcessJob(job, workerGeneration);
+                 }
+                 catch
+                 {
+@@ -455,7 +499,7 @@ namespace Microsoft.Xna.Framework.Content
+             }
+         }
+ 
+-        private static bool ProcessJob(Job job)
++        private static bool ProcessJob(Job job, int workerGeneration)
+         {
+             Entry entry;
+             lock (Gate)
+@@ -472,8 +516,17 @@ namespace Microsoft.Xna.Framework.Content
+             byte[] payload = null;
+             bool exists = false;
+             bool compressed = false;
++            long sourceLength = 0;
++            long sourceWriteTicksUtc = 0;
+             try
+             {
++                // Capture the file identity before reading so a later replacement is detected in TakeDecompressed.
++                var sourceInfo = new FileInfo(job.Key);
++                if (sourceInfo.Exists)
++                {
++                    sourceLength = sourceInfo.Length;
++                    sourceWriteTicksUtc = sourceInfo.LastWriteTimeUtc.Ticks;
++                }
+                 exists = TryReadFile(job.Key, out fileBytes);
+                 if (exists)
+                 {
+@@ -496,7 +549,7 @@ namespace Microsoft.Xna.Framework.Content
+             {
+                 lock (Gate)
+                 {
+-                    if (entry.State == (int)EntryState.Claimed)
++                    if (entry.State == (int)EntryState.Claimed || workerGeneration != generation)
+                         return false;
+                     RemoveEntryLocked(job.Key, entry);
+                 }
+@@ -528,32 +581,40 @@ namespace Microsoft.Xna.Framework.Content
+ 
+             lock (Gate)
+             {
+-                if (entry.State == (int)EntryState.Claimed)
+-                    return false; // the loading thread already decoded this asset itself; drop our result
++                if (entry.State == (int)EntryState.Claimed || workerGeneration != generation)
++                    return false; // the loading thread already decoded this asset itself (or Clear ran); drop our result
+ 
+                 entry.Payload = payload;
+                 entry.State = (int)EntryState.Ready;
++                entry.SourceLength = sourceLength;
++                entry.SourceWriteTicksUtc = sourceWriteTicksUtc;
+                 entry.Done.Set();
+ 
++                // Budget every Ready payload (maps and one-shot assets alike) so prefetched bytes can never
++                // accumulate outside STARDEWMAPI_XNB_CACHE_MB. Maps are trimmed last because they are reused.
++                entry.RetainedBytes = payload.Length;
++                retainedBytes += payload.Length;
+                 if (entry.Keep && CacheBudgetBytes > 0)
+                 {
+-                    // Retain the payload after use (maps: re-requested on every load because xTileContent is
+-                    // recreated; held until the byte budget is exceeded, oldest first).
+-                    entry.RetainedBytes = payload.Length;
+-                    retainedBytes += payload.Length;
+                     RetainedOrder.Enqueue(job.Key);
+-                    TrimRetainedLocked();
+                 }
+                 else
+                 {
+                     entry.Keep = false;
++                    OneShotOrder.Enqueue(job.Key);
+                 }
++                TrimRetainedLocked();
+             }
+ 
+             Interlocked.Increment(ref statDecoded);
+ 
+             if (tilesheets != null && tilesheets.Count > 0)
+             {
++                lock (Gate)
++                {
++                    if (workerGeneration != generation)
++                        return true;
++                }
+                 for (int i = 0; i < tilesheets.Count; i++)
+                 {
+                     Interlocked.Increment(ref statTilesheetsQueued);
+@@ -566,19 +627,32 @@ namespace Microsoft.Xna.Framework.Content
+ 
+         private static void TrimRetainedLocked()
+         {
++            // Evict oldest unconsumed one-shot payloads first, then oldest retained maps if still over budget.
++            while (retainedBytes > CacheBudgetBytes && OneShotOrder.Count > 0)
++                EvictQueuedLocked(OneShotOrder.Dequeue(), requireNotKeep: true);
+             while (retainedBytes > CacheBudgetBytes && RetainedOrder.Count > 0)
+-            {
+-                string oldestKey = RetainedOrder.Dequeue();
+-                if (!Entries.TryGetValue(oldestKey, out Entry oldest))
+-                    continue;
+-                if (oldest.State != (int)EntryState.Ready || oldest.RetainedBytes <= 0)
+-                    continue;
+-                Entries.Remove(oldestKey);
+-                Interlocked.Decrement(ref entryCount);
+-                retainedBytes -= oldest.RetainedBytes;
+-                oldest.RetainedBytes = 0;
+-                oldest.Keep = false;
+-            }
++                EvictQueuedLocked(RetainedOrder.Dequeue(), requireNotKeep: false);
++        }
++
++        private static void EvictQueuedLocked(string key, bool requireNotKeep)
++        {
++            Entry oldest;
++            if (!Entries.TryGetValue(key, out oldest))
++                return;
++            if (oldest.State != (int)EntryState.Ready || oldest.RetainedBytes <= 0)
++                return;
++            if (requireNotKeep && oldest.Keep)
++                return;
++            Entries.Remove(key);
++            Interlocked.Decrement(ref entryCount);
++            retainedBytes -= oldest.RetainedBytes;
++            if (retainedBytes < 0)
++                retainedBytes = 0;
++            oldest.RetainedBytes = 0;
++            oldest.Payload = null;
++            oldest.Keep = false;
++            oldest.State = (int)EntryState.Failed;
++            oldest.Done.Set();
+         }
+ 
+         private static bool TryReadFile(string fullPath, out byte[] bytes)
+@@ -983,8 +1057,10 @@ namespace Microsoft.Xna.Framework.Content
+         /// <summary>Drops all queued jobs and cached payloads (diagnostics / tests).</summary>
+         public static void Clear()
+         {
++            Thread oldWorker;
+             lock (Gate)
+             {
++                generation++;
+                 Jobs.Clear();
+                 foreach (KeyValuePair<string, Entry> pair in Entries)
+                 {
+@@ -994,9 +1070,24 @@ namespace Microsoft.Xna.Framework.Content
+ 
+                 Entries.Clear();
+                 RetainedOrder.Clear();
++                OneShotOrder.Clear();
+                 retainedBytes = 0;
+                 Interlocked.Exchange(ref entryCount, 0);
+-                workerRunning = false;
++                oldWorker = worker;
++            }
++
++            // Wait for an in-flight worker to observe the cleared queues/generation before a new batch may start:
++            // two workers must never consume the shared Jobs/Entries tables concurrently.
++            if (oldWorker != null && oldWorker != Thread.CurrentThread && oldWorker.IsAlive)
++                oldWorker.Join(2000);
++
++            lock (Gate)
++            {
++                if (worker == oldWorker && (oldWorker == null || !oldWorker.IsAlive))
++                {
++                    worker = null;
++                    workerRunning = false;
++                }
+             }
+         }
+ 
+diff --git a/MonoGame.Framework/Game.cs b/MonoGame.Framework/Game.cs
+index d6b8134..f7c06da 100644
+--- a/MonoGame.Framework/Game.cs
++++ b/MonoGame.Framework/Game.cs
+@@ -590,7 +590,7 @@ namespace Microsoft.Xna.Framework
+                 // We only have a precision timer on Windows, so other platforms may still overshoot
+ #if WINDOWS && !DESKTOPGL
+                 MonoGame.Framework.Utilities.TimerHelper.SleepForNoMoreThan(sleepTime);
+-#elif DESKTOPGL || ANDROID || IOS
++#elif DESKTOPGL || ANDROID || IOS || NATIVE || STARDEWMAPI_NX
+                 if (sleepTime >= 2.0)
+                     System.Threading.Thread.Sleep(1);
+ #endif
+@@ -598,6 +598,10 @@ namespace Microsoft.Xna.Framework
+                 goto RetryTick;
+             }
+ 
++            // StardewMAPI-nx: always drain GC-finalized textures on the main thread, independent of the
++            // optional GamePatcher content-cache hook and of whether a location is loaded (title screen).
++            Microsoft.Xna.Framework.Content.ContentEviction.Pump();
++
+             // Do not allow any update to take longer than our maximum.
+             if (_accumulatedElapsedTime > _maxElapsedTime)
+                 _accumulatedElapsedTime = _maxElapsedTime;
+diff --git a/MonoGame.Framework/Graphics/Effect/SpriteEffect.cs b/MonoGame.Framework/Graphics/Effect/SpriteEffect.cs
+index daa840d..31c0b8f 100644
+--- a/MonoGame.Framework/Graphics/Effect/SpriteEffect.cs
++++ b/MonoGame.Framework/Graphics/Effect/SpriteEffect.cs
+@@ -23,12 +23,6 @@ namespace Microsoft.Xna.Framework.Graphics
+         private Matrix _lastMatrix;
+         private bool _hasLastMatrix;
+ 
+-        // StardewMAPI-nx hot-path perf (hotpath3): remember the TransformMatrix value that produced
+-        // _lastMatrix so a per-frame Apply with the same transform (e.g. the lightmap batch, which
+-        // passes a transformMatrix to Begin) does not redo a 4x4 matrix multiply.
+-        private Matrix _lastTransform;
+-        private bool _hasLastTransform;
+-
+         /// <summary>
+         /// Creates a new SpriteEffect.
+         /// </summary>
+@@ -76,7 +70,6 @@ namespace Microsoft.Xna.Framework.Graphics
+         protected internal override void OnApply()
+         {
+             var vp = GraphicsDevice.Viewport;
+-            bool projectionChanged = false;
+             if ((vp.Width != _lastViewport.Width) || (vp.Height != _lastViewport.Height))
+             {
+                 // Normal 3D cameras look into the -z direction (z = 1 is in front of z = 0). The
+@@ -91,17 +84,14 @@ namespace Microsoft.Xna.Framework.Graphics
+                 }
+ 
+                 _lastViewport = vp;
+-                projectionChanged = true;
+             }
+ 
+             if (TransformMatrix.HasValue)
+             {
+                 Matrix transform = TransformMatrix.GetValueOrDefault();
+-                if (_hasLastMatrix && !projectionChanged && _hasLastTransform && transform.Equals(_lastTransform))
+-                    return;
+-
+-                _lastTransform = transform;
+-                _hasLastTransform = true;
++                // Compare the computed matrix against the last uploaded one: a preceding untransformed
++                // Apply updates _lastMatrix to the plain projection, so caching only the last transform
++                // would wrongly skip re-uploading transform * projection.
+                 Matrix matrix = transform * _projection;
+                 if (!_hasLastMatrix || !matrix.Equals(_lastMatrix))
+                 {
+diff --git a/MonoGame.Framework/Graphics/Shader/Shader.cs b/MonoGame.Framework/Graphics/Shader/Shader.cs
+index 6345c4d..6cec849 100644
+--- a/MonoGame.Framework/Graphics/Shader/Shader.cs
++++ b/MonoGame.Framework/Graphics/Shader/Shader.cs
+@@ -122,7 +122,11 @@ namespace Microsoft.Xna.Framework.Graphics
+             }
+ 
+             var shaderLength = reader.ReadInt32();
++            if (shaderLength <= 0 || shaderLength > 16 * 1024 * 1024)
++                throw new InvalidDataException("Shader bytecode length " + shaderLength + " is invalid.");
+             var shaderBytecode = reader.ReadBytes(shaderLength);
++            if (shaderBytecode.Length != shaderLength)
++                throw new InvalidDataException("Shader bytecode is truncated.");
+ 
+             var samplerCount = (int)reader.ReadByte();
+             Samplers = new SamplerInfo[samplerCount];
+diff --git a/MonoGame.Framework/Graphics/Texture2D.cs b/MonoGame.Framework/Graphics/Texture2D.cs
+index 29ed251..727ce84 100644
+--- a/MonoGame.Framework/Graphics/Texture2D.cs
++++ b/MonoGame.Framework/Graphics/Texture2D.cs
+@@ -298,7 +298,9 @@ namespace Microsoft.Xna.Framework.Graphics
+         /// <param name="other">The texture to copy from.</param>
+         public void CopyFromTexture(Texture2D other)
+         {
+-            Color[] data = new Color[other.width * other.height];
++            // Size the readback from the allocated dimensions (ValidateParams/GetData default rect
++            // use ActualWidth/ActualHeight) so textures resized with SetImageSize copy cleanly.
++            Color[] data = new Color[other.ActualWidth * other.ActualHeight];
+             other.GetData(data);
+             width = other.width;
+             height = other.height;
+@@ -906,7 +908,7 @@ namespace Microsoft.Xna.Framework.Graphics
+ 
+         internal Color[] GetColorData()
+         {
+-            int colorDataLength = Width * Height;
++            int colorDataLength = ActualWidth * ActualHeight;
+             var colorData = new Color[colorDataLength];
+ 
+             switch (Format)
+diff --git a/MonoGame.Framework/Graphics/Vertices/IndexBuffer.cs b/MonoGame.Framework/Graphics/Vertices/IndexBuffer.cs
+index afb2f73..0ea39e0 100644
+--- a/MonoGame.Framework/Graphics/Vertices/IndexBuffer.cs
++++ b/MonoGame.Framework/Graphics/Vertices/IndexBuffer.cs
+@@ -196,8 +196,16 @@ namespace Microsoft.Xna.Framework.Graphics
+         {
+             if (data == null)
+                 throw new ArgumentNullException("data");
+-            if (data.Length < (startIndex + elementCount))
++            if (offsetInBytes < 0)
++                throw new ArgumentOutOfRangeException("offsetInBytes", "The offset must be non-negative.");
++            if (startIndex < 0)
++                throw new ArgumentOutOfRangeException("startIndex", "The start index must be non-negative.");
++            if (elementCount <= 0 || ((long)startIndex + elementCount) > data.Length)
+                 throw new InvalidOperationException("The array specified in the data parameter is not the correct size for the amount of data requested.");
++            var elementSizeInBytes = ReflectionHelpers.FastSizeOf<T>();
++            var bufferSize = (long)IndexCount * (IndexElementSize == IndexElementSize.SixteenBits ? 2 : 4);
++            if ((long)offsetInBytes + ((long)elementCount * elementSizeInBytes) > bufferSize)
++                throw new InvalidOperationException("The requested data is larger than the index buffer.");
+             if (BufferUsage == BufferUsage.WriteOnly)
+                 throw new NotSupportedException("This IndexBuffer was created with a usage type of BufferUsage.WriteOnly. Calling GetData on a resource that was created with BufferUsage.WriteOnly is not supported.");
+ 
+@@ -290,9 +298,18 @@ namespace Microsoft.Xna.Framework.Graphics
+         {
+             if (data == null)
+                 throw new ArgumentNullException("data");
+-            if (data.Length < (startIndex + elementCount))
++            if (offsetInBytes < 0)
++                throw new ArgumentOutOfRangeException("offsetInBytes", "The offset must be non-negative.");
++            if (startIndex < 0)
++                throw new ArgumentOutOfRangeException("startIndex", "The start index must be non-negative.");
++            if (elementCount <= 0 || ((long)startIndex + elementCount) > data.Length)
+                 throw new InvalidOperationException("The array specified in the data parameter is not the correct size for the amount of data requested.");
+ 
++            var elementSizeInBytes = ReflectionHelpers.FastSizeOf<T>();
++            var bufferSize = (long)IndexCount * (IndexElementSize == IndexElementSize.SixteenBits ? 2 : 4);
++            if ((long)offsetInBytes + ((long)elementCount * elementSizeInBytes) > bufferSize)
++                throw new InvalidOperationException("The index data is larger than the index buffer.");
++
+             PlatformSetData<T>(offsetInBytes, data, startIndex, elementCount, options);
+         }
+ 	}
+diff --git a/MonoGame.Framework/Graphics/Vertices/VertexBuffer.cs b/MonoGame.Framework/Graphics/Vertices/VertexBuffer.cs
+index d663565..cfd57c5 100644
+--- a/MonoGame.Framework/Graphics/Vertices/VertexBuffer.cs
++++ b/MonoGame.Framework/Graphics/Vertices/VertexBuffer.cs
+@@ -129,14 +129,18 @@ namespace Microsoft.Xna.Framework.Graphics
+             var vertexByteSize = VertexCount * VertexDeclaration.VertexStride;
+             if (vertexStride > vertexByteSize)
+                 throw new ArgumentOutOfRangeException("vertexStride", "Vertex stride can not be larger than the vertex buffer size.");
++            if (offsetInBytes < 0)
++                throw new ArgumentOutOfRangeException("offsetInBytes", "The offset must be non-negative.");
++            if (startIndex < 0)
++                throw new ArgumentOutOfRangeException("startIndex", "The start index must be non-negative.");
+ 
+             if (data == null)
+                 throw new ArgumentNullException("data");
+-            if (data.Length < (startIndex + elementCount))
++            if (elementCount <= 0 || ((long)startIndex + elementCount) > data.Length)
+                 throw new ArgumentOutOfRangeException("elementCount", "This parameter must be a valid index within the array.");
+             if (BufferUsage == BufferUsage.WriteOnly)
+                 throw new NotSupportedException("Calling GetData on a resource that was created with BufferUsage.WriteOnly is not supported.");
+-			if (elementCount > 1 && elementCount * vertexStride > vertexByteSize)
++            if ((long)offsetInBytes + ((long)elementCount * vertexStride) > vertexByteSize)
+                 throw new InvalidOperationException("The array is not the correct size for the amount of data requested.");
+ 
+             PlatformGetData<T>(offsetInBytes, data, startIndex, elementCount, vertexStride);
+@@ -252,13 +256,18 @@ namespace Microsoft.Xna.Framework.Graphics
+             if (vertexStride == 0)
+                 vertexStride = elementSizeInBytes;
+ 
++            if (offsetInBytes < 0)
++                throw new ArgumentOutOfRangeException("offsetInBytes", "The offset must be non-negative.");
++            if (startIndex < 0)
++                throw new ArgumentOutOfRangeException("startIndex", "The start index must be non-negative.");
++
+             var vertexByteSize = VertexCount * VertexDeclaration.VertexStride;
+             if (vertexStride > vertexByteSize)
+                 throw new ArgumentOutOfRangeException("vertexStride", "Vertex stride can not be larger than the vertex buffer size.");
+ 
+-            if (startIndex + elementCount > data.Length || elementCount <= 0)
++            if (elementCount <= 0 || ((long)startIndex + elementCount) > data.Length)
+                 throw new ArgumentOutOfRangeException("data","The array specified in the data parameter is not the correct size for the amount of data requested.");
+-            if (elementCount > 1 && (elementCount * vertexStride > bufferSize))
++            if ((long)offsetInBytes + ((long)elementCount * vertexStride) > bufferSize)
+                 throw new InvalidOperationException("The vertex stride is larger than the vertex buffer.");
+             if (vertexStride < elementSizeInBytes)
+                 throw new ArgumentOutOfRangeException("The vertex stride must be greater than or equal to the size of the specified data (" + elementSizeInBytes + ").");
+diff --git a/MonoGame.Framework/Media/Song.cs b/MonoGame.Framework/Media/Song.cs
+index 98792f8..1ce65f6 100644
+--- a/MonoGame.Framework/Media/Song.cs
++++ b/MonoGame.Framework/Media/Song.cs
+@@ -104,10 +104,7 @@ namespace Microsoft.Xna.Framework.Media
+         {
+             if (!disposed)
+             {
+-                if (disposing)
+-                {
+-                    PlatformDispose(disposing);
+-                }
++                PlatformDispose(disposing);
+ 
+                 disposed = true;
+             }
+diff --git a/MonoGame.Framework/Platform/Native/DynamicSoundEffectInstance.Native.cs b/MonoGame.Framework/Platform/Native/DynamicSoundEffectInstance.Native.cs
+index 45775c1..29dd865 100644
+--- a/MonoGame.Framework/Platform/Native/DynamicSoundEffectInstance.Native.cs
++++ b/MonoGame.Framework/Platform/Native/DynamicSoundEffectInstance.Native.cs
+@@ -57,13 +57,19 @@ public sealed partial class DynamicSoundEffectInstance : SoundEffectInstance
+ 
+     private unsafe void PlatformDispose(bool disposing)
+     {
+-        if (disposing)
++        BoundBuffer = IntPtr.Zero;
++        if (Voice != null)
+         {
+-            if (Voice != null)
++            if (disposing)
+             {
+                 MGA.Voice_Destroy(Voice);
+-                Voice = null;
+             }
++            else
++            {
++                // Finalizer thread: queue the native voice for main-thread destruction.
++                Microsoft.Xna.Framework.Content.ContentEviction.EnqueueFinalized(new DeferredVoiceRelease((IntPtr)Voice));
++            }
++            Voice = null;
+         }
+     }
+ 
+diff --git a/MonoGame.Framework/Platform/Native/Image.Interop.cs b/MonoGame.Framework/Platform/Native/Image.Interop.cs
+index ea4f37d..529d338 100644
+--- a/MonoGame.Framework/Platform/Native/Image.Interop.cs
++++ b/MonoGame.Framework/Platform/Native/Image.Interop.cs
+@@ -48,6 +48,10 @@ internal static unsafe partial class MGI
+         int height,
+         out byte* png,
+         out int pngBytes);
++
++    [DllImport(MGP.MonoGameNativeDLL, EntryPoint = "MGI_FreeBuffer", ExactSpelling = true)]
++    public static extern void FreeBuffer(
++        byte* buffer);
+ }
+ 
+ 
+diff --git a/MonoGame.Framework/Platform/Native/OcclusionQuery.Native.cs b/MonoGame.Framework/Platform/Native/OcclusionQuery.Native.cs
+index 06a4e77..5a345e5 100644
+--- a/MonoGame.Framework/Platform/Native/OcclusionQuery.Native.cs
++++ b/MonoGame.Framework/Platform/Native/OcclusionQuery.Native.cs
+@@ -2,16 +2,42 @@
+ // This file is subject to the terms and conditions defined in
+ // file 'LICENSE.txt', which is part of this source code package.
+ 
++using System;
++using System.Threading;
++using Microsoft.Xna.Framework.Content;
+ using MonoGame.Interop;
+ 
+ namespace Microsoft.Xna.Framework.Graphics;
+ 
++// Main-thread destruction of a native MGG_OcclusionQuery queued by a GC finalizer (see ContentEviction).
++internal sealed class DeferredOcclusionQueryRelease : IDisposable
++{
++    private IntPtr _device;
++    private IntPtr _query;
++
++    public DeferredOcclusionQueryRelease(IntPtr device, IntPtr query)
++    {
++        _device = device;
++        _query = query;
++    }
++
++    public unsafe void Dispose()
++    {
++        IntPtr device = Interlocked.Exchange(ref _device, IntPtr.Zero);
++        IntPtr query = Interlocked.Exchange(ref _query, IntPtr.Zero);
++        if (device != IntPtr.Zero && query != IntPtr.Zero)
++            MGG.OcclusionQuery_Destroy((MGG_GraphicsDevice*)device, (MGG_OcclusionQuery*)query);
++    }
++}
++
+ partial class OcclusionQuery
+ {
+     internal unsafe MGG_OcclusionQuery* Handle;
++    private IntPtr _deviceHandle;
+ 
+     private unsafe void PlatformConstruct()
+     {
++        _deviceHandle = (IntPtr)GraphicsDevice.Handle;
+         Handle = MGG.OcclusionQuery_Create(GraphicsDevice.Handle);
+     }
+ 
+@@ -34,9 +60,12 @@ partial class OcclusionQuery
+     {
+         if (!IsDisposed)
+         {
+-            if (disposing)
++            if (Handle != null)
+             {
+-                MGG.OcclusionQuery_Destroy(GraphicsDevice.Handle, Handle);
++                if (disposing)
++                    MGG.OcclusionQuery_Destroy((MGG_GraphicsDevice*)_deviceHandle, Handle);
++                else
++                    ContentEviction.EnqueueFinalized(new DeferredOcclusionQueryRelease(_deviceHandle, (IntPtr)Handle));
+                 Handle = null;
+             }
+         }
+diff --git a/MonoGame.Framework/Platform/Native/Song.Native.cs b/MonoGame.Framework/Platform/Native/Song.Native.cs
+index b5aa42f..8d02482 100644
+--- a/MonoGame.Framework/Platform/Native/Song.Native.cs
++++ b/MonoGame.Framework/Platform/Native/Song.Native.cs
+@@ -3,11 +3,30 @@
+ // file 'LICENSE.txt', which is part of this source code package.
+ 
+ using System;
++using System.Threading;
+ using Microsoft.Xna.Framework.Audio;
+ using MonoGame.Interop;
+ 
+ namespace Microsoft.Xna.Framework.Media;
+ 
++// Main-thread destruction of a native MGM_Song queued by a GC finalizer (see ContentEviction).
++internal sealed class DeferredSongRelease : IDisposable
++{
++    private IntPtr _song;
++
++    public DeferredSongRelease(IntPtr song)
++    {
++        _song = song;
++    }
++
++    public unsafe void Dispose()
++    {
++        IntPtr song = Interlocked.Exchange(ref _song, IntPtr.Zero);
++        if (song != IntPtr.Zero)
++            MGM.Song_Destroy((MGM_Song*)song);
++    }
++}
++
+ public sealed partial class Song : IEquatable<Song>, IDisposable
+ {
+     private unsafe MGM_Song* _song;
+@@ -28,11 +47,20 @@ public sealed partial class Song : IEquatable<Song>, IDisposable
+ 
+     private unsafe void PlatformDispose(bool disposing)
+     {
+-        Stop();
++        if (disposing)
++            Stop();
+ 
+         if (_song != null)
+         {
+-            MGM.Song_Destroy(_song);
++            if (disposing)
++            {
++                MGM.Song_Destroy(_song);
++            }
++            else
++            {
++                // Finalizer thread: queue the native song for main-thread destruction.
++                Microsoft.Xna.Framework.Content.ContentEviction.EnqueueFinalized(new DeferredSongRelease((IntPtr)_song));
++            }
+             _song = null;
+         }
+     }
+diff --git a/MonoGame.Framework/Platform/Native/SoundEffect.Native.cs b/MonoGame.Framework/Platform/Native/SoundEffect.Native.cs
+index a5b4c6b..f130f03 100644
+--- a/MonoGame.Framework/Platform/Native/SoundEffect.Native.cs
++++ b/MonoGame.Framework/Platform/Native/SoundEffect.Native.cs
+@@ -4,6 +4,7 @@
+ 
+ using System;
+ using System.IO;
++using System.Threading;
+ using MonoGame.Interop;
+ 
+ 
+@@ -37,40 +38,109 @@ public partial class SoundEffect
+ 
+     private void PlatformLoadAudioStream(Stream s, out TimeSpan duration)
+     {
++        const int MaxWavChunkBytes = 256 * 1024 * 1024;
+         using (var reader = new BinaryReader(s))
+         {
+-            var riff = reader.ReadBytes(4);
+-            reader.ReadBytes(8);
++            byte[] riff;
++            byte[] waveHeader;
++            try
++            {
++                riff = reader.ReadBytes(4);
++                waveHeader = reader.ReadBytes(8);
++            }
++            catch (EndOfStreamException ex)
++            {
++                throw new InvalidDataException("WAV: truncated RIFF header.", ex);
++            }
++
++            if (riff.Length != 4 || riff[0] != (byte)'R' || riff[1] != (byte)'I' || riff[2] != (byte)'F' || riff[3] != (byte)'F'
++                || waveHeader.Length != 8 || waveHeader[4] != (byte)'W' || waveHeader[5] != (byte)'A' || waveHeader[6] != (byte)'V' || waveHeader[7] != (byte)'E')
++                throw new InvalidDataException("WAV: not a RIFF/WAVE stream.");
+ 
+             byte[] waveData = null;
+             byte[] headerData = null;
+-            byte[] dpdsData = null;
+ 
+-            // Read chunks.
+-            for (;;)
++            try
+             {
+-                var name = reader.ReadBytes(4);
+-                var len = reader.ReadInt32();
+-                if (len == -1)
+-                    break;
+-
+-                var isData = name[0] == 'd' && name[1] == 'a' && name[2] == 't' && name[3] == 'a';
+-                var isFormat = name[0] == 'f' && name[1] == 'm' && name[2] == 't' && name[3] == ' ';
+-                var isDpDs = name[0] == 'd' && name[1] == 'p' && name[2] == 'd' && name[3] == 's';
+-
+-                if (isData)
+-                    waveData = reader.ReadBytes(len);
+-                else if (isFormat)
+-                    headerData = reader.ReadBytes(len);
+-                else if (isDpDs)
+-                    dpdsData = reader.ReadBytes(len);
+-                else
+-                    reader.ReadBytes(len);
++                // Read chunks.
++                for (;;)
++                {
++                    var name = reader.ReadBytes(4);
++                    if (name.Length != 4)
++                        break;
++                    var len = reader.ReadInt32();
++                    if (len == -1)
++                        break;
++                    if (len < 0 || len > MaxWavChunkBytes)
++                        throw new InvalidDataException("WAV: invalid chunk length " + len + ".");
++
++                    var isData = name[0] == 'd' && name[1] == 'a' && name[2] == 't' && name[3] == 'a';
++                    var isFormat = name[0] == 'f' && name[1] == 'm' && name[2] == 't' && name[3] == ' ';
++                    var isDpDs = name[0] == 'd' && name[1] == 'p' && name[2] == 'd' && name[3] == 's';
++
++                    var chunk = reader.ReadBytes(len);
++                    if (chunk.Length != len)
++                        throw new InvalidDataException("WAV: truncated chunk data.");
++
++                    if (isData)
++                        waveData = chunk;
++                    else if (isFormat)
++                        headerData = chunk;
++                    else if (isDpDs)
++                    {
++                        // cue points are unused by the runtime.
++                    }
++
++                    if (waveData != null && headerData != null)
++                        break;
++                }
++            }
++            catch (EndOfStreamException ex)
++            {
++                throw new InvalidDataException("WAV: truncated chunk header.", ex);
++            }
+ 
+-                if (waveData != null && headerData != null)
++            if (headerData == null || headerData.Length < 16)
++                throw new InvalidDataException("WAV: missing or too small 'fmt ' chunk.");
++            if (waveData == null || waveData.Length == 0)
++                throw new InvalidDataException("WAV: missing or empty 'data' chunk.");
++
++            int formatTag = BitConverter.ToInt16(headerData, 0) & 0xFFFF;
++            int channels = BitConverter.ToInt16(headerData, 2);
++            int sampleRate = BitConverter.ToInt32(headerData, 4);
++            int blockAlign = BitConverter.ToInt16(headerData, 12);
++            int bitsPerSample = BitConverter.ToInt16(headerData, 14);
++            if (channels <= 0 || channels > 8)
++                throw new InvalidDataException("WAV: invalid channel count " + channels + ".");
++            if (sampleRate <= 0 || sampleRate > 192000)
++                throw new InvalidDataException("WAV: invalid sample rate " + sampleRate + ".");
++            if (blockAlign <= 0)
++                throw new InvalidDataException("WAV: invalid block alignment " + blockAlign + ".");
++
++            switch (formatTag)
++            {
++                case 1: // PCM
++                case 3: // IEEE float
++                    if (bitsPerSample != 8 && bitsPerSample != 16 && bitsPerSample != 24 && bitsPerSample != 32)
++                        throw new InvalidDataException("WAV: unsupported PCM sample size " + bitsPerSample + " bits.");
++                    if (blockAlign < channels * (bitsPerSample / 8))
++                        throw new InvalidDataException("WAV: block alignment " + blockAlign + " is smaller than one sample frame.");
++                    break;
++                case 2: // MS ADPCM
++                    if (bitsPerSample <= 0 || bitsPerSample > 32)
++                        throw new InvalidDataException("WAV: invalid ADPCM sample size " + bitsPerSample + " bits.");
++                    break;
++                case 0x161: // WMAudio2
++                    if (bitsPerSample <= 0 || bitsPerSample > 64)
++                        throw new InvalidDataException("WAV: invalid WMA sample size " + bitsPerSample + " bits.");
+                     break;
++                default:
++                    throw new NotSupportedException("WAV: unsupported format tag 0x" + formatTag.ToString("X") + ".");
+             }
+ 
++            if (channels <= 0 || sampleRate <= 0 || bitsPerSample <= 0)
++                throw new InvalidDataException("WAV: invalid format header.");
++
+             unsafe
+             {
+                 Buffer = MGA.Buffer_Create(System);
+@@ -146,29 +216,84 @@ public partial class SoundEffect
+         }
+     }
+ 
++    // Main-thread destruction of a native MGA_Buffer queued by a GC finalizer (see ContentEviction).
++    private sealed class DeferredBufferRelease : IDisposable
++    {
++        private IntPtr _buffer;
++
++        public DeferredBufferRelease(IntPtr buffer)
++        {
++            _buffer = buffer;
++        }
++
++        public unsafe void Dispose()
++        {
++            IntPtr buffer = Interlocked.Exchange(ref _buffer, IntPtr.Zero);
++            if (buffer != IntPtr.Zero)
++                MGA.Buffer_Destroy((MGA_Buffer*)buffer);
++        }
++    }
++
+     private unsafe void PlatformSetupInstance(SoundEffectInstance instance)
+     {
+-        // StardewMAPI-nx: decode a lazy OggStreamSoundEffect file on first playback.
+-        EnsureOggBuffer();
++        lock (AudioStateLock)
++        {
++            // StardewMAPI-nx: decode a lazy OggStreamSoundEffect file on first playback.
++            EnsureOggBufferLocked();
++
++            // If the instance came from the pool then it could
++            // already have a valid voice assigned.
+ 
+-        // If the instance came from the pool then it could
+-        // already have a valid voice assigned.
++            if (instance.Voice == null)
++                instance.Voice = MGA.Voice_Create(System);
++
++            MGA.Voice_SetBuffer(instance.Voice, Buffer);
++            instance.BoundBuffer = (IntPtr)Buffer;
++            RegisterInstance(instance);
++        }
++    }
++
++    // StardewMAPI-nx: called from SoundEffectInstance.Play/Resume before MGA.Voice_Play. If the
++    // lazily-decoded OGG buffer was evicted (or was replaced after a re-decode), re-decode it and
++    // rebind the voice so a held instance can never submit a freed MGA_Buffer to FAudio.
++    internal unsafe void PrepareInstanceForPlayback(SoundEffectInstance instance)
++    {
++        lock (AudioStateLock)
++        {
++            if (_isDisposed)
++                throw new ObjectDisposedException("SoundEffect");
++            if (_oggFileName == null && _oggData == null)
++                return;
+ 
+-        if (instance.Voice == null)
+-            instance.Voice = MGA.Voice_Create(System);
++            EnsureOggBufferLocked();
++            if (Buffer == null)
++                throw new InvalidOperationException("Failed to decode Ogg Vorbis sound data.");
+ 
+-        MGA.Voice_SetBuffer(instance.Voice, Buffer);
++            if (instance.Voice == null)
++                instance.Voice = MGA.Voice_Create(System);
++            if (instance.BoundBuffer != (IntPtr)Buffer)
++            {
++                MGA.Voice_SetBuffer(instance.Voice, Buffer);
++                instance.BoundBuffer = (IntPtr)Buffer;
++            }
++            RegisterInstance(instance);
++            _oggLastUseTicks = DateTime.UtcNow.Ticks;
++        }
+     }
+ 
+     private unsafe void PlatformDispose(bool disposing)
+     {
+-        if (disposing)
++        if (Buffer != null)
+         {
+-            if (Buffer != null)
++            if (disposing)
+             {
+                 MGA.Buffer_Destroy(Buffer);
+-                Buffer = null;
+             }
++            else
++            {
++                Microsoft.Xna.Framework.Content.ContentEviction.EnqueueFinalized(new DeferredBufferRelease((IntPtr)Buffer));
++            }
++            Buffer = null;
+         }
+     }
+ 
+diff --git a/MonoGame.Framework/Platform/Native/SoundEffectInstance.Native.cs b/MonoGame.Framework/Platform/Native/SoundEffectInstance.Native.cs
+index c1e0a4a..983f8f0 100644
+--- a/MonoGame.Framework/Platform/Native/SoundEffectInstance.Native.cs
++++ b/MonoGame.Framework/Platform/Native/SoundEffectInstance.Native.cs
+@@ -3,14 +3,34 @@
+ // file 'LICENSE.txt', which is part of this source code package.
+ 
+ using System;
++using System.Threading;
+ using MonoGame.Interop;
+ 
+ 
+ namespace Microsoft.Xna.Framework.Audio;
+ 
++// Main-thread destruction of a native MGA_Voice queued by a GC finalizer (see ContentEviction).
++internal sealed class DeferredVoiceRelease : IDisposable
++{
++    private IntPtr _voice;
++
++    public DeferredVoiceRelease(IntPtr voice)
++    {
++        _voice = voice;
++    }
++
++    public unsafe void Dispose()
++    {
++        IntPtr voice = Interlocked.Exchange(ref _voice, IntPtr.Zero);
++        if (voice != IntPtr.Zero)
++            MGA.Voice_Destroy((MGA_Voice*)voice);
++    }
++}
++
+ public partial class SoundEffectInstance : IDisposable
+ {
+     internal unsafe MGA_Voice* Voice;
++    internal IntPtr BoundBuffer;
+ 
+ 
+     private unsafe void PlatformApply3D(AudioListener listener, AudioEmitter emitter)
+@@ -106,6 +126,7 @@ public partial class SoundEffectInstance : IDisposable
+ 
+     internal unsafe void PlatformClearBuffer()
+     {
++        BoundBuffer = IntPtr.Zero;
+         if (Voice != null)
+         {
+             MGA.Voice_Destroy(Voice);
+@@ -115,13 +136,19 @@ public partial class SoundEffectInstance : IDisposable
+ 
+     private unsafe void PlatformDispose(bool disposing)
+     {
+-        if (disposing)
++        BoundBuffer = IntPtr.Zero;
++        if (Voice != null)
+         {
+-            if (Voice != null)
++            if (disposing)
+             {
+                 MGA.Voice_Destroy(Voice);
+-                Voice = null;
+             }
++            else
++            {
++                // Finalizer thread: queue the native voice for main-thread destruction.
++                Microsoft.Xna.Framework.Content.ContentEviction.EnqueueFinalized(new DeferredVoiceRelease((IntPtr)Voice));
++            }
++            Voice = null;
+         }
+     }
+ }
+diff --git a/MonoGame.Framework/Platform/Native/Texture2D.Native.cs b/MonoGame.Framework/Platform/Native/Texture2D.Native.cs
+index 6a1efcb..d0ec27e 100644
+--- a/MonoGame.Framework/Platform/Native/Texture2D.Native.cs
++++ b/MonoGame.Framework/Platform/Native/Texture2D.Native.cs
+@@ -392,80 +392,143 @@ public partial class Texture2D : Texture
+ 
+     private unsafe void PlatformSaveAsJpeg(Stream stream, int width, int height)
+     {
++        if (stream == null)
++            throw new ArgumentNullException(nameof(stream));
+         Color[] data = GetColorData();
++        if (data.Length == 0)
++            throw new InvalidOperationException("Texture has no pixel data to save.");
++        if (width <= 0 || height <= 0 || (long)width * height > data.Length)
++            throw new ArgumentOutOfRangeException(nameof(width), "Width and height must describe a region inside the texture.");
+ 
+         fixed (Color* ptr = &data[0])
+         {
+-            byte* jpg;
+-            int jpgBytes;
+-
+-            // 91% is sort of a magic number that makes our unit tests
+-            // pass (meaning resulting images are good quality) but the
+-            // compressed file size is a little larger.
+-            MGI.WriteJpg((byte*)ptr, data.Length, width, height, 91, out jpg, out jpgBytes);
+-
+-            stream.Write(new ReadOnlySpan<byte>(jpg, jpgBytes));
++            byte* jpg = null;
++            int jpgBytes = 0;
++            try
++            {
++                // 91% is sort of a magic number that makes our unit tests
++                // pass (meaning resulting images are good quality) but the
++                // compressed file size is a little larger.
++                MGI.WriteJpg((byte*)ptr, data.Length, width, height, 91, out jpg, out jpgBytes);
++                if (jpg == null || jpgBytes <= 0)
++                    throw new InvalidOperationException("Failed to encode the JPEG image.");
++
++                stream.Write(new ReadOnlySpan<byte>(jpg, jpgBytes));
++            }
++            finally
++            {
++                if (jpg != null)
++                    MGI.FreeBuffer(jpg);
++            }
+         }
+     }
+ 
+     private unsafe void PlatformSaveAsPng(Stream stream, int width, int height)
+     {
++        if (stream == null)
++            throw new ArgumentNullException(nameof(stream));
+         Color[] data = GetColorData();
++        if (data.Length == 0)
++            throw new InvalidOperationException("Texture has no pixel data to save.");
++        if (width <= 0 || height <= 0 || (long)width * height > data.Length)
++            throw new ArgumentOutOfRangeException(nameof(width), "Width and height must describe a region inside the texture.");
+ 
+         fixed (Color* ptr = &data[0])
+         {
+-            byte* png;
+-            int pngBytes;
++            byte* png = null;
++            int pngBytes = 0;
++            try
++            {
++                MGI.WritePng((byte*)ptr, data.Length, width, height, out png, out pngBytes);
++                if (png == null || pngBytes <= 0)
++                    throw new InvalidOperationException("Failed to encode the PNG image.");
++
++                stream.Write(new ReadOnlySpan<byte>(png, pngBytes));
++            }
++            finally
++            {
++                if (png != null)
++                    MGI.FreeBuffer(png);
++            }
++        }
++    }
+ 
+-            MGI.WritePng((byte*)ptr, data.Length, width, height, out png, out pngBytes);
++    private static byte[] ReadStreamFully(Stream stream)
++    {
++        if (stream == null)
++            throw new ArgumentNullException(nameof(stream));
++        const int MaxTextureStreamBytes = 64 * 1024 * 1024;
++        if (stream.CanSeek)
++        {
++            long remaining = stream.Length - stream.Position;
++            if (remaining < 0 || remaining > MaxTextureStreamBytes)
++                throw new InvalidOperationException("Texture stream length is invalid or too large.");
++        }
+ 
+-            stream.Write(new ReadOnlySpan<byte>(png, pngBytes));
++        using (var memory = new MemoryStream())
++        {
++            byte[] buffer = new byte[8192];
++            int read;
++            while ((read = stream.Read(buffer, 0, buffer.Length)) > 0)
++            {
++                if (memory.Length + read > MaxTextureStreamBytes)
++                    throw new InvalidOperationException("Texture stream is too large.");
++                memory.Write(buffer, 0, read);
++            }
++            return memory.ToArray();
+         }
+     }
+ 
+     private unsafe void PlatformReload(Stream stream)
+     {
+-        var dataLength = (int)stream.Length;
+-        var streamTemp = new byte[dataLength];
+-        stream.Read(streamTemp, 0, dataLength);
+-
+-        var handle = GCHandle.Alloc(streamTemp, GCHandleType.Pinned);
+-
+-        byte* rgba;
+-        int width, height;
++        byte[] streamTemp = ReadStreamFully(stream);
++        if (streamTemp.Length == 0)
++            throw new InvalidDataException("Texture stream is empty.");
+ 
++        byte* rgba = null;
+         try
+         {
+-            MGI.ReadRGBA(
+-                (byte*)handle.AddrOfPinnedObject(),
+-                dataLength,
+-                ProcessorType.ZeroTransparentPixels,
+-                out width,
+-                out height,
+-                out rgba);
++            int width, height;
++            fixed (byte* dataPtr = streamTemp)
++            {
++                MGI.ReadRGBA(
++                    dataPtr,
++                    streamTemp.Length,
++                    ProcessorType.ZeroTransparentPixels,
++                    out width,
++                    out height,
++                    out rgba);
++            }
+ 
+             if (rgba == null)
+-                return;
++                throw new InvalidDataException("Texture stream does not contain a valid image.");
++
++            long dataBytesLong = (long)width * height * 4;
++            if (width <= 0 || height <= 0 || dataBytesLong > int.MaxValue)
++                throw new InvalidDataException("Reloaded image dimensions are invalid or too large.");
++            if (width != ActualWidth || height != ActualHeight)
++                throw new InvalidOperationException($"Reloaded image size {width}x{height} does not match the texture size {ActualWidth}x{ActualHeight}.");
++            if (Handle == null)
++                throw new ObjectDisposedException(nameof(Texture2D));
++
++            MGG.Texture_SetData(
++                GraphicsDevice.Handle,
++                Handle,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                rgba,
++                (int)dataBytesLong);
+         }
+         finally
+         {
+-            handle.Free();
++            if (rgba != null)
++                MGI.FreeRGBA(rgba);
+         }
+-
+-        MGG.Texture_SetData(
+-            GraphicsDevice.Handle,
+-            Handle,
+-            0,
+-            0,
+-            0,
+-            0,
+-            0,
+-            0,
+-            0,
+-            0,
+-            rgba,
+-            width * height);
+-
+-        MGI.FreeRGBA(rgba);
+     }
+ }
+diff --git a/MonoGame.Framework/Platform/Native/TitleContainer.Interop.cs b/MonoGame.Framework/Platform/Native/TitleContainer.Interop.cs
+index e4a3fa0..77a5315 100644
+--- a/MonoGame.Framework/Platform/Native/TitleContainer.Interop.cs
++++ b/MonoGame.Framework/Platform/Native/TitleContainer.Interop.cs
+@@ -41,15 +41,26 @@ internal unsafe class ReadOnlyAssetStream : Stream
+ 
+     public override int Read(byte[] buffer, int offset, int count)
+     {
+-        if (_position + count > _length)
++        if (buffer == null)
++            throw new ArgumentNullException(nameof(buffer));
++        if (offset < 0)
++            throw new ArgumentOutOfRangeException(nameof(offset), "Non-negative number required.");
++        if (count < 0)
++            throw new ArgumentOutOfRangeException(nameof(count), "Non-negative number required.");
++        if (offset > buffer.Length - count)
++            throw new ArgumentException("Offset and count exceed the buffer bounds.");
++        if (_asset == null)
++            throw new ObjectDisposedException(nameof(ReadOnlyAssetStream));
++        if (count == 0 || _position >= _length)
++            return 0;
++        if (count > _length - _position)
+             count = (int)(_length - _position);
+-
+-        if (count == 0)
++        if (count <= 0)
+             return 0;
+ 
+         int bytesRead;
+         fixed (byte* b = buffer)
+-            bytesRead = MG.AssetRead(_asset, b, count);
++            bytesRead = MG.AssetRead(_asset, b + offset, count);
+         _position += bytesRead;
+ 
+         return bytesRead;

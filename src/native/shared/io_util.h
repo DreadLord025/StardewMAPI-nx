@@ -23,6 +23,9 @@ int io_stdio_to_file(const char* filename);
 // Stops the background log writer, flushes the buffered log data and closes the log file.
 void io_stdio_finish();
 
+// Bytes dropped by the buffered log writer after SD write failures (diagnostic only).
+unsigned long io_log_dropped_bytes(void);
+
 void io_debugf(const char *fmt, ...);
 
 char* io_strdup(const char* str);

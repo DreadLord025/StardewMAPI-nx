@@ -176,7 +176,34 @@ public sealed class ShimDynamicMethod : MethodInfo
         throw new NotSupportedException("JitShim: DynamicMethod.ReturnTypeCustomAttributes is not supported.");
 
     /// <inheritdoc />
-    public override ParameterInfo[] GetParameters() => Array.Empty<ParameterInfo>();
+    public override ParameterInfo[] GetParameters()
+    {
+        if (_parameterTypes.Length == 0)
+            return Array.Empty<ParameterInfo>();
+
+        var result = new ParameterInfo[_parameterTypes.Length];
+        lock (_gate)
+        {
+            for (int i = 0; i < _parameterTypes.Length; i++)
+            {
+                int oneBasedPosition = i + 1;
+                ShimParameter? defined = null;
+                for (int p = _parameters.Count - 1; p >= 0; p--)
+                {
+                    if (_parameters[p].Position == oneBasedPosition)
+                    {
+                        defined = _parameters[p];
+                        break;
+                    }
+                }
+
+                string? name = string.IsNullOrEmpty(defined?.Name) ? null : defined!.Name;
+                result[i] = new ShimParameterInfo(this, i, _parameterTypes[i], defined?.Attributes ?? ParameterAttributes.None, name);
+            }
+        }
+
+        return result;
+    }
 
     /// <inheritdoc />
     public override MethodInfo GetBaseDefinition() => this;
@@ -228,4 +255,41 @@ public sealed class ShimDynamicMethod : MethodInfo
 
     /// <inheritdoc />
     public override string ToString() => $"ShimDynamicMethod {_name}";
+}
+
+/// <summary><see cref="ParameterInfo"/> view of a <see cref="ShimDynamicMethod"/> parameter (constructor types + <c>DefineParameter</c> metadata).</summary>
+internal sealed class ShimParameterInfo : ParameterInfo
+{
+    private readonly MemberInfo _member;
+    private readonly int _position;
+    private readonly Type _parameterType;
+    private readonly ParameterAttributes _attributes;
+    private readonly string? _name;
+
+    internal ShimParameterInfo(MemberInfo member, int position, Type parameterType, ParameterAttributes attributes, string? name)
+    {
+        _member = member;
+        _position = position;
+        _parameterType = parameterType;
+        _attributes = attributes;
+        _name = name;
+    }
+
+    public override Type ParameterType => _parameterType;
+
+    public override ParameterAttributes Attributes => _attributes;
+
+    public override string? Name => _name;
+
+    public override int Position => _position;
+
+    public override MemberInfo Member => _member;
+
+    public override object[] GetCustomAttributes(bool inherit) => Array.Empty<object>();
+
+    public override object[] GetCustomAttributes(Type attributeType, bool inherit) => Array.Empty<object>();
+
+    public override bool IsDefined(Type attributeType, bool inherit) => false;
+
+    public override string ToString() => $"{_parameterType.Name} {_name ?? $"arg{_position}"}";
 }

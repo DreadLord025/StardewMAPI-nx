@@ -123,6 +123,98 @@ public sealed class ReleaseBundleTests
     }
 
     [Fact]
+    public void EnsureExtracted_ReExtracts_WhenCacheIsDamagedOrMarkerTampered()
+    {
+        using var temp = new TemporaryDirectory();
+        var cache = temp.Combine("runtime");
+        var payload = Zip(("scripts/stage_prepare.sh", "#!/bin/sh\n"), ("bin/stardewmapi-nx.exe", "MZ"));
+
+        var extracted = EmbeddedRuntime.EnsureExtracted(new MemoryStream(payload), cache, null);
+        var script = Path.Combine(extracted, "scripts", "stage_prepare.sh");
+        var marker = Path.Combine(extracted, EmbeddedRuntime.MarkerFileName);
+
+        // Same-size content tampering must be detected via the per-file hash in the marker manifest.
+        File.WriteAllText(script, "#!/bin/evi\n");
+        var logs = new List<string>();
+        var repaired = EmbeddedRuntime.EnsureExtracted(new MemoryStream(payload), cache, logs.Add);
+        Assert.Equal(extracted, repaired);
+        Assert.Equal("#!/bin/sh\n", File.ReadAllText(script));
+        Assert.Contains(logs, line => line.Contains("damaged", StringComparison.OrdinalIgnoreCase));
+
+        // Deleted file with marker still present must trigger a repair too.
+        File.Delete(Path.Combine(extracted, "bin", "stardewmapi-nx.exe"));
+        var logs2 = new List<string>();
+        EmbeddedRuntime.EnsureExtracted(new MemoryStream(payload), cache, logs2.Add);
+        Assert.True(File.Exists(Path.Combine(extracted, "bin", "stardewmapi-nx.exe")));
+        Assert.Contains(logs2, line => line.Contains("damaged", StringComparison.OrdinalIgnoreCase));
+
+        // Wrong marker payload hash must not be trusted.
+        File.WriteAllText(marker, "deadbeef\n");
+        var logs3 = new List<string>();
+        EmbeddedRuntime.EnsureExtracted(new MemoryStream(payload), cache, logs3.Add);
+        Assert.Contains(logs3, line => line.Contains("damaged", StringComparison.OrdinalIgnoreCase));
+
+        var logs4 = new List<string>();
+        EmbeddedRuntime.EnsureExtracted(new MemoryStream(payload), cache, logs4.Add);
+        Assert.Contains(logs4, line => line.Contains("reusing", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void EnsureExtracted_ConcurrentCalls_AreSerialized_AndReplaceStaleTargetOnce()
+    {
+        using var temp = new TemporaryDirectory();
+        var cache = temp.Combine("runtime");
+        var payload = Zip(("bin/stardewmapi-nx.exe", "MZ"), ("scripts/stage_prepare.sh", "#!/bin/sh\n"));
+        var target = ExpectedCacheDir(cache, payload);
+        Directory.CreateDirectory(target);
+        File.WriteAllText(Path.Combine(target, "stale.txt"), "stale");
+
+        var results = new System.Collections.Concurrent.ConcurrentBag<string>();
+        var errors = new System.Collections.Concurrent.ConcurrentBag<Exception>();
+        Parallel.For(0, 4, _ =>
+        {
+            try
+            {
+                results.Add(EmbeddedRuntime.EnsureExtracted(new MemoryStream(payload), cache, null));
+            }
+            catch (Exception ex)
+            {
+                errors.Add(ex);
+            }
+        });
+
+        Assert.Empty(errors);
+        Assert.Equal(4, results.Count);
+        Assert.All(results, result => Assert.Equal(target, result));
+        Assert.Equal("MZ", File.ReadAllText(Path.Combine(target, "bin", "stardewmapi-nx.exe")));
+        Assert.Equal("#!/bin/sh\n", File.ReadAllText(Path.Combine(target, "scripts", "stage_prepare.sh")));
+        Assert.True(File.Exists(Path.Combine(target, EmbeddedRuntime.MarkerFileName)));
+        Assert.False(File.Exists(Path.Combine(target, "stale.txt")));
+        Assert.Single(Directory.GetDirectories(cache));
+    }
+
+    [Fact]
+    public void EnsureExtracted_CleansStaleTempDirectories_AndKeepsFreshOnes()
+    {
+        using var temp = new TemporaryDirectory();
+        var cache = temp.Combine("runtime");
+        var payload = Zip(("a.txt", "hello"));
+        var target = ExpectedCacheDir(cache, payload);
+        var staleTemp = Path.Combine(Path.GetDirectoryName(target)!, Path.GetFileName(target) + ".tmp-stale");
+        var freshTemp = Path.Combine(Path.GetDirectoryName(target)!, Path.GetFileName(target) + ".tmp-fresh");
+        Directory.CreateDirectory(staleTemp);
+        Directory.CreateDirectory(freshTemp);
+        Directory.SetLastWriteTimeUtc(staleTemp, DateTime.UtcNow.AddHours(-2));
+
+        var logs = new List<string>();
+        EmbeddedRuntime.EnsureExtracted(new MemoryStream(payload), cache, logs.Add);
+
+        Assert.False(Directory.Exists(staleTemp));
+        Assert.True(Directory.Exists(freshTemp));
+        Assert.Contains(logs, line => line.Contains("stale", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
     public void BundledCliExe_IsFoundProbedAndUsedByPreflightAndModScan()
     {
         using var temp = new TemporaryDirectory();

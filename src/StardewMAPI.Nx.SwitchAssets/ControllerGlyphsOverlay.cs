@@ -517,7 +517,10 @@ public static class ControllerGlyphsOverlay
 
     private static string? FindEnclosingGitWorkTree(string path)
     {
-        string? current = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(Path.GetFullPath(path)));
+        string fullPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+        // An existing directory (including a work-tree root that is passed directly as the output path) must be
+        // checked itself, not only its parent; a file or not-yet-created path starts at its parent directory.
+        string? current = Directory.Exists(fullPath) ? fullPath : Path.GetDirectoryName(fullPath);
         while (!string.IsNullOrEmpty(current))
         {
             string dotGit = Path.Combine(current, ".git");

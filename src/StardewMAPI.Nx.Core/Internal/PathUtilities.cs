@@ -4,8 +4,10 @@ namespace StardewMAPI.Nx.Core;
 
 /// <summary>
 /// Path normalization and case-aware resolution helpers shared by the inspector components.
+/// Mod trees are authored for SD/FAT (case-insensitive), so lookups match names case-insensitively
+/// on every host OS.
 /// </summary>
-internal static class PathUtilities
+public static class PathUtilities
 {
     public static StringComparison PathComparison =>
         OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
@@ -77,8 +79,8 @@ internal static class PathUtilities
     }
 
     /// <summary>
-    /// Resolves a file directly inside <paramref name="directory"/>, using a case-insensitive
-    /// fallback on Windows only.
+    /// Resolves a file directly inside <paramref name="directory"/>, falling back to a case-insensitive
+    /// match on every platform.
     /// </summary>
     public static string? ResolveFile(string directory, string relativeFile)
     {
@@ -95,11 +97,6 @@ internal static class PathUtilities
         if (File.Exists(combined))
         {
             return combined;
-        }
-
-        if (!OperatingSystem.IsWindows())
-        {
-            return null;
         }
 
         try
@@ -128,8 +125,75 @@ internal static class PathUtilities
     }
 
     /// <summary>
-    /// Resolves a directory directly inside <paramref name="directory"/>, using a case-insensitive
-    /// fallback on Windows only.
+    /// Resolves an existing file or directory path by matching each segment case-insensitively,
+    /// returning the real on-disk path (with actual casing) or <c>null</c> when a segment is missing.
+    /// </summary>
+    public static string? ResolveExistingPath(string fullPath)
+    {
+        try
+        {
+            string normalized = Path.GetFullPath(fullPath);
+            if (File.Exists(normalized) || Directory.Exists(normalized))
+                return normalized;
+
+            string? root = Path.GetPathRoot(normalized);
+            if (string.IsNullOrEmpty(root))
+                return null;
+
+            string remainder = normalized[root.Length..];
+            string[] segments = remainder.Split(
+                [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar],
+                StringSplitOptions.RemoveEmptyEntries);
+            string current = root;
+            foreach (string segment in segments)
+            {
+                if (segment == ".")
+                    continue;
+                if (segment == "..")
+                {
+                    current = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(current)) ?? root;
+                    continue;
+                }
+
+                string exact = Path.Combine(current, segment);
+                if (File.Exists(exact) || Directory.Exists(exact))
+                {
+                    current = exact;
+                    continue;
+                }
+
+                string? match = null;
+                try
+                {
+                    foreach (string entry in Directory.EnumerateFileSystemEntries(current))
+                    {
+                        if (string.Equals(Path.GetFileName(entry), segment, StringComparison.OrdinalIgnoreCase))
+                        {
+                            match = entry;
+                            break;
+                        }
+                    }
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+                {
+                    return null;
+                }
+
+                if (match is null)
+                    return null;
+                current = match;
+            }
+
+            return File.Exists(current) || Directory.Exists(current) ? current : null;
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException or IOException or UnauthorizedAccessException or SecurityException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Resolves a file directly inside <paramref name="directory"/>, matching case-insensitively on every platform.
     /// </summary>
     public static string? ResolveDirectory(string directory, string name)
     {
@@ -145,11 +209,6 @@ internal static class PathUtilities
 
         if (Directory.Exists(combined))
         {
-            if (!OperatingSystem.IsWindows())
-            {
-                return combined;
-            }
-
             try
             {
                 foreach (var candidate in Directory.EnumerateDirectories(directory))
@@ -166,11 +225,6 @@ internal static class PathUtilities
             }
 
             return combined;
-        }
-
-        if (!OperatingSystem.IsWindows())
-        {
-            return null;
         }
 
         try

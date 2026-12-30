@@ -150,6 +150,76 @@ public sealed class ScannerTests
     }
 
     [Fact]
+    public void Scan_CrossAssemblyGenericGetApiHelper_ExpandsClosedInterface()
+    {
+        string helperPath = Path.Combine(ProxyTestData.TestBinDirectory, "GenericHelperLib.dll");
+        string consumerPath = Path.Combine(ProxyTestData.TestBinDirectory, "HelperConsumerMod.dll");
+
+        ApiScanResult result = ApiProxyScanner.Scan(
+            [helperPath, consumerPath],
+            new ApiScanOptions { SearchDirectories = [ProxyTestData.TestBinDirectory] });
+
+        Assert.True(result.Report.Success, string.Join("\n", result.Report.Diagnostics));
+        Assert.Empty(result.Report.Diagnostics);
+        ApiRequestInfo request = Assert.Single(result.Report.Requests);
+        Assert.Equal("FixtureHelperConsumer.IConsumerApi", request.InterfaceFullName);
+        Assert.Equal("consumer.target", request.RequestedUniqueId);
+        Assert.Equal("FixtureHelperConsumer.ModEntry::Entry", request.CallSite);
+        Assert.True(request.InterfaceResolved);
+        ApiProxyPlanEntry entry = Assert.Single(result.Plan.Interfaces);
+        Assert.Equal(["HelperConsumerMod"], entry.RequestedBy);
+        Assert.Equal(["consumer.target"], entry.RequestedUniqueIds);
+    }
+
+    [Fact]
+    public void Scan_GenericOverapprox_IgnoresNonInterfaceUsesAndSeparatesOverloads()
+    {
+        string path = Path.Combine(ProxyTestData.TestBinDirectory, "GenericOverapproxMod.dll");
+
+        ApiScanResult result = ApiProxyScanner.Scan(
+            [path],
+            new ApiScanOptions { SearchDirectories = [ProxyTestData.TestBinDirectory] });
+
+        Assert.True(result.Report.Success, string.Join("\n", result.Report.Diagnostics));
+        Assert.DoesNotContain(result.Report.Diagnostics, item => item.Code == "NOT_AN_INTERFACE");
+        Assert.Equal(
+            ["FixtureGenericOverapprox.IGoodApi", "FixtureGenericOverapprox.IOtherApi"],
+            result.Plan.Interfaces.Select(entry => entry.InterfaceFullName).OrderBy(name => name, StringComparer.Ordinal).ToArray());
+        Assert.DoesNotContain(result.Plan.Interfaces, entry => entry.InterfaceFullName.Contains("Settings", StringComparison.Ordinal));
+        Assert.Equal(2, result.Report.Requests.Count(request => request.InterfaceFullName == "FixtureGenericOverapprox.IGoodApi"));
+        Assert.Single(result.Report.Requests, request => request.InterfaceFullName == "FixtureGenericOverapprox.IOtherApi");
+        Assert.All(result.Report.Requests, request => Assert.True(request.InterfaceResolved));
+    }
+
+    [Fact]
+    public void Scan_EscapedNamespace_IsAcceptedConsistentlyWithBaking()
+    {
+        ApiScanResult result = ApiProxyScanner.Scan(
+            [ProxyTestData.ConsumerModPath],
+            new ApiScanOptions
+            {
+                SearchDirectories = [ProxyTestData.TestBinDirectory],
+                Namespace = "@Foo",
+            });
+
+        Assert.True(result.Report.Success, string.Join("\n", result.Report.Diagnostics));
+        Assert.Equal("@Foo", result.Plan.Namespace);
+        ApiProxyGenerationResult generated = ApiProxyGenerator.Generate(result);
+        Assert.True(generated.Success, string.Join("\n", generated.Diagnostics));
+        Assert.Contains("namespace @Foo;", generated.Source, StringComparison.Ordinal);
+
+        ApiScanResult invalid = ApiProxyScanner.Scan(
+            [ProxyTestData.ConsumerModPath],
+            new ApiScanOptions
+            {
+                SearchDirectories = [ProxyTestData.TestBinDirectory],
+                Namespace = "@@Foo",
+            });
+        Assert.False(invalid.Report.Success);
+        Assert.Contains(invalid.Report.Diagnostics, item => item.Code == "INVALID_NAMESPACE");
+    }
+
+    [Fact]
     public void Scan_ProviderMod_FindsGetApiProviderAndInterface()
     {
         ApiScanResult result = ApiProxyScanner.Scan(
@@ -326,15 +396,23 @@ public sealed class ScannerTests
         Assert.Equal("FixtureUnsupportedShapeMod.IUnsafePointerApi", error.Interface);
         Assert.DoesNotContain(result.Plan.Interfaces, entry => entry.InterfaceFullName == "FixtureUnsupportedShapeMod.IUnsafePointerApi");
 
-        ProxyDiagnostic warning = Assert.Single(result.Report.Diagnostics, item => item.Code == "UNSUPPORTED_MEMBER");
-        Assert.Equal(ProxySeverity.Warning, warning.Severity);
-        Assert.Equal("FixtureUnsupportedShapeMod.IRefReturnApi", warning.Interface);
+        List<ProxyDiagnostic> warnings = result.Report.Diagnostics
+            .Where(item => item.Code == "UNSUPPORTED_MEMBER" && item.Severity == ProxySeverity.Warning)
+            .ToList();
+        Assert.Equal(3, warnings.Count);
+        Assert.All(warnings, warning => Assert.Equal("FixtureUnsupportedShapeMod.IRefReturnApi", warning.Interface));
 
         ApiProxyPlanEntry refEntry = Assert.Single(result.Plan.Interfaces);
         ApiMemberPlan getSlot = Assert.Single(refEntry.Members, member => member.Name == "GetSlot");
         Assert.Equal(ApiMemberKind.Method, getSlot.Kind);
         Assert.True(getSlot.ReturnsByRef);
         Assert.Equal("ref int", "ref " + getSlot.ReturnType);
+        ApiMemberPlan counter = Assert.Single(refEntry.Members, member => member.Name == "Counter");
+        Assert.Equal(ApiMemberKind.Property, counter.Kind);
+        Assert.True(counter.ReturnsByRef);
+        ApiMemberPlan indexer = Assert.Single(refEntry.Members, member => member.IsIndexer);
+        Assert.True(indexer.ReturnsByRef);
+        Assert.Equal("ref int", "ref " + indexer.ReturnType);
     }
 
     [Fact]

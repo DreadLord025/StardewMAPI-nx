@@ -244,4 +244,54 @@ public sealed class CliDiscoveryTests
         var onlyOn = CliCapabilities.ParseBuildHelp("--perf-logging    Force stage_patch performance diagnostics");
         Assert.False(onlyOn.SupportsPerfLogging);
     }
+
+    [Fact]
+    public void ToolResolver_PrefersStarDewDotnetThenDotnetThenPath()
+    {
+        Assert.Equal("/opt/dotnet11/dotnet", ToolResolver.ResolveDotNetExecutable(name => name switch
+        {
+            "STARDEWMAPI_NX_DOTNET" => "/opt/dotnet11/dotnet",
+            "DOTNET" => "/usr/bin/dotnet",
+            _ => null,
+        }));
+        Assert.Equal(@"C:\dotnet\dotnet.exe", ToolResolver.ResolveDotNetExecutable(name => name switch
+        {
+            "DOTNET" => "\"C:\\dotnet\\dotnet.exe\"",
+            _ => null,
+        }));
+        Assert.Equal("dotnet", ToolResolver.ResolveDotNetExecutable(_ => null));
+        Assert.Equal("dotnet", ToolResolver.ResolveDotNetExecutable(_ => "  "));
+    }
+
+    [Fact]
+    public void CliInvocation_ForDotnetDll_UsesResolvedHost()
+    {
+        var explicitHost = CliInvocation.ForDotnetDll("/repo/stardewmapi-nx.dll", "/opt/dotnet/dotnet");
+        Assert.Equal("/opt/dotnet/dotnet", explicitHost.FileName);
+        Assert.Equal(["/repo/stardewmapi-nx.dll"], explicitHost.PrefixArguments);
+
+        var fallback = CliInvocation.ForDotnetDll("/repo/stardewmapi-nx.dll", " ");
+        Assert.Equal("dotnet", fallback.FileName);
+    }
+
+    [Fact]
+    public void RuntimeRootValidation_RejectsStaleRoots_AndAcceptsRepoOrBundledCli()
+    {
+        using var temp = new TemporaryDirectory();
+        var probe = new FakeProbe();
+
+        var stale = temp.Combine("stale-root");
+        probe.AddDirectory(stale);
+        Assert.False(RuntimeRootValidation.IsUsable(probe, stale));
+        Assert.False(RuntimeRootValidation.IsUsable(probe, temp.Combine("missing-root")));
+        Assert.False(RuntimeRootValidation.IsUsable(probe, null));
+
+        var repo = FakeRepo.Create(temp, FakeRepo.NspHelp);
+        Assert.True(RuntimeRootValidation.IsUsable(repo.Probe, repo.Root));
+
+        var extracted = temp.Combine("extracted");
+        probe.AddDirectory(extracted);
+        probe.AddFile(Path.Combine(extracted, "bin", "stardewmapi-nx.exe"));
+        Assert.True(RuntimeRootValidation.IsUsable(probe, extracted));
+    }
 }

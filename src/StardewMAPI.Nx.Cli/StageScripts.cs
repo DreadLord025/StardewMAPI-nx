@@ -158,6 +158,13 @@ internal static class StageScripts
         builder.Append("# Arguments were pre-filled from build-plan.json; set STARDEWMAPI_NX_REPO_ROOT to override the checkout.\n");
         builder.Append("set -euo pipefail\n\n");
 
+        // On Windows a bare "bash" may resolve to the WSL launcher (System32/WindowsApps).
+        // Re-exec once through the resolved Git Bash path when the CLI provides it.
+        builder.Append("if [[ -z \"${STARDEWMAPI_NX_WRAPPER_REEXEC:-}\" && -n \"${STARDEWMAPI_NX_BASH:-}\" ]]; then\n");
+        builder.Append("  export STARDEWMAPI_NX_WRAPPER_REEXEC=1\n");
+        builder.Append("  exec \"$STARDEWMAPI_NX_BASH\" \"$0\"\n");
+        builder.Append("fi\n\n");
+
         builder.Append($"DEFAULT_REPO_ROOT={BashQuote(plan.RepoRoot ?? ".")}\n");
         builder.Append($"REPO_ROOT=\"${{{RepoRootEnvironmentVariable}:-$DEFAULT_REPO_ROOT}}\"\n");
         builder.Append($"STAGE_SCRIPT=\"$REPO_ROOT/{stage.CanonicalScript}\"\n");
@@ -415,9 +422,15 @@ internal static class StageScripts
 
     private static string FormatArgument(string argument)
     {
-        if (argument.StartsWith("${STARDEWMAPI_NX_", StringComparison.Ordinal) || IsShellFlag(argument))
+        if (IsShellFlag(argument))
         {
             return argument;
+        }
+
+        if (argument.StartsWith("${STARDEWMAPI_NX_", StringComparison.Ordinal))
+        {
+            // Keep the parameter expansion live but quoted so paths with spaces do not split.
+            return $"\"{argument}\"";
         }
 
         return BashQuote(argument);

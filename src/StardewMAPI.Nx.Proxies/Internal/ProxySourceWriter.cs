@@ -269,9 +269,9 @@ internal static class ProxySourceWriter
                         var list = new global::System.Collections.Generic.List<T>();
                         foreach (object? item in enumerable)
                         {
+                            // Preserve slots: null elements (and unconvertible ones, already reported) stay null.
                             T? converted = ConvertInterface<T>(item, sourceModId, targetModId, interfaceName, memberName);
-                            if (converted is not null)
-                                list.Add(converted!);
+                            list.Add(converted!);
                         }
 
                         return list.ToArray();
@@ -292,17 +292,16 @@ internal static class ProxySourceWriter
                     {
                         foreach (object? item in enumerable)
                         {
+                            // Preserve slots: null elements (and unconvertible ones, already reported) stay null.
                             T? converted = ConvertInterface<T>(item, sourceModId, targetModId, interfaceName, memberName);
-                            if (converted is not null)
-                                list.Add(converted!);
+                            list.Add(converted!);
                         }
 
                         return list;
                     }
 
                     T? single = ConvertInterface<T>(value, sourceModId, targetModId, interfaceName, memberName);
-                    if (single is not null)
-                        list.Add(single!);
+                    list.Add(single!);
                     return list;
                 }
             }
@@ -450,7 +449,7 @@ internal static class ProxySourceWriter
         string declaring = member.DeclaringInterface;
         string rawName = member.Name;
         string name = CSharpTypeRenderer.EscapeIdentifier(rawName);
-        string returnType = member.ReturnType;
+        string returnType = member.ReturnsByRef ? "ref " + member.ReturnType : member.ReturnType;
 
         builder.Append("    ").Append(returnType).Append(' ').Append(declaring).Append('.');
         if (member.IsIndexer)
@@ -464,6 +463,14 @@ internal static class ProxySourceWriter
         {
             builder.Append("        get\n");
             builder.Append("        {\n");
+            if (member.ReturnsByRef)
+            {
+                builder.Append("            throw new global::System.NotSupportedException(\"Ref-returning interface members aren't supported by generated API proxies.\");\n");
+                builder.Append("        }\n");
+                builder.Append("    }\n");
+                return;
+            }
+
             var arguments = new List<(string Expression, string Type)>();
             foreach (ApiParameterPlan parameter in member.Parameters)
                 arguments.Add((CSharpTypeRenderer.EscapeIdentifier(parameter.Name, "arg"), parameter.Type));

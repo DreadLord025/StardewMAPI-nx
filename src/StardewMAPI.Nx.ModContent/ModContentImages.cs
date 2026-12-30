@@ -40,15 +40,33 @@ public static class ModContentImages
     /// <summary>Decodes PNG or WebP bytes (desktop SkiaSharp accepts both, including WebP data named .png).</summary>
     public static Color[] DecodeImage(ReadOnlySpan<byte> image, out int width, out int height)
     {
-        if (image.Length >= 12 &&
-            image[0] == 'R' && image[1] == 'I' && image[2] == 'F' && image[3] == 'F' &&
-            image[8] == 'W' && image[9] == 'E' && image[10] == 'B' && image[11] == 'P')
+        if (IsWebp(image))
         {
             return DecodeWebp(image.ToArray(), out width, out height);
         }
 
         return DecodePng(image, out width, out height);
     }
+
+    /// <summary>Byte-array overload that decodes WebP in place without an extra full-file copy.</summary>
+    internal static Color[] DecodeImage(byte[] image, out int width, out int height)
+    {
+        ArgumentNullException.ThrowIfNull(image);
+        if (IsWebp(image))
+        {
+            return DecodeWebp(image, out width, out height);
+        }
+
+        return DecodePng(image, out width, out height);
+    }
+
+    private static bool IsWebp(ReadOnlySpan<byte> image) =>
+        image.Length >= 12 &&
+        image[0] == 'R' && image[1] == 'I' && image[2] == 'F' && image[3] == 'F' &&
+        image[8] == 'W' && image[9] == 'E' && image[10] == 'B' && image[11] == 'P';
+
+    // 0 = untried, 1 = native bridge answered, -1 = unavailable (desktop hosts have no mgruntime symbols).
+    private static int s_NativeWebpState;
 
     /// <summary>
     /// Decodes WebP (VP8/VP8L/VP8X) via the native libwebp bridge linked into the
@@ -57,28 +75,49 @@ public static class ModContentImages
     /// </summary>
     public static Color[] DecodeWebp(byte[] webp, out int width, out int height)
     {
+        ArgumentNullException.ThrowIfNull(webp);
+        width = 0;
+        height = 0;
+        if (Volatile.Read(ref s_NativeWebpState) < 0)
+            throw new InvalidDataException("The data is not a valid or supported WebP image.");
+
         GCHandle srcPin = GCHandle.Alloc(webp, GCHandleType.Pinned);
         GCHandle dstPin = default;
         try
         {
-            if (NativeWebpInfo(srcPin.AddrOfPinnedObject(), (UIntPtr)webp.Length, out int w, out int h) == 0 ||
-                w <= 0 || h <= 0 || (long)w * h > PngDecoder.MaxPixels)
+            int w, h;
+            try
             {
+                if (NativeWebpInfo(srcPin.AddrOfPinnedObject(), (UIntPtr)webp.Length, out w, out h) == 0 ||
+                    w <= 0 || h <= 0)
+                {
+                    Volatile.Write(ref s_NativeWebpState, 1);
+                    throw new InvalidDataException("The data is not a valid or supported WebP image.");
+                }
+
+                Volatile.Write(ref s_NativeWebpState, 1);
+                PngDecoder.ValidateOutputDimensions(w, h);
+
+                Color[] pixels = GC.AllocateUninitializedArray<Color>(checked(w * h));
+                dstPin = GCHandle.Alloc(pixels, GCHandleType.Pinned);
+                int dw, dh;
+                if (NativeWebpDecodeInto(srcPin.AddrOfPinnedObject(), (UIntPtr)webp.Length, dstPin.AddrOfPinnedObject(), (UIntPtr)pixels.Length, out dw, out dh) == 0 ||
+                    dw != w || dh != h)
+                {
+                    throw new InvalidDataException("The data is not a valid or supported WebP image.");
+                }
+
+                width = dw;
+                height = dh;
+                return pixels;
+            }
+            catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
+            {
+                Volatile.Write(ref s_NativeWebpState, -1);
                 width = 0;
                 height = 0;
                 throw new InvalidDataException("The data is not a valid or supported WebP image.");
             }
-
-            Color[] pixels = GC.AllocateUninitializedArray<Color>(checked(w * h));
-            dstPin = GCHandle.Alloc(pixels, GCHandleType.Pinned);
-            if (NativeWebpDecodeInto(srcPin.AddrOfPinnedObject(), (UIntPtr)webp.Length, dstPin.AddrOfPinnedObject(), (UIntPtr)pixels.Length, out width, out height) == 0)
-            {
-                width = 0;
-                height = 0;
-                throw new InvalidDataException("The data is not a valid or supported WebP image.");
-            }
-
-            return pixels;
         }
         finally
         {
@@ -127,8 +166,19 @@ public static class ModContentImages
             {
                 IntPtr data = (IntPtr)source;
                 if (NativePngInfo(data, (UIntPtr)png.Length, out int w, out int h) == 0 ||
-                    w <= 0 || h <= 0 || (long)w * h > PngDecoder.MaxPixels)
+                    w <= 0 || h <= 0)
                 {
+                    Volatile.Write(ref s_NativePngState, 1);
+                    return false;
+                }
+
+                try
+                {
+                    PngDecoder.ValidateOutputDimensions(w, h);
+                }
+                catch (InvalidDataException)
+                {
+                    // Let the managed decoder report the limit error with PNG-prefixed diagnostics.
                     Volatile.Write(ref s_NativePngState, 1);
                     return false;
                 }
@@ -136,7 +186,8 @@ public static class ModContentImages
                 Color[] decoded = GC.AllocateUninitializedArray<Color>(checked(w * h));
                 fixed (Color* target = decoded)
                 {
-                    if (NativePngDecodeInto(data, (UIntPtr)png.Length, (IntPtr)target, (UIntPtr)decoded.Length, out int dw, out int dh) != 0 &&
+                    int dw, dh;
+                if (NativePngDecodeInto(data, (UIntPtr)png.Length, (IntPtr)target, (UIntPtr)decoded.Length, out dw, out dh) != 0 &&
                         dw == w && dh == h)
                     {
                         Volatile.Write(ref s_NativePngState, 1);

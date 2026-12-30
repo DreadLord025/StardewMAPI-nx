@@ -118,7 +118,19 @@ internal static class CliApplication
             {
                 if (!options.DryRun)
                 {
+                    // Only require a container when a selected build stage will actually run inside Docker.
                     var needContainer = !string.Equals(options.DockerMode, "never", StringComparison.OrdinalIgnoreCase);
+                    if (needContainer && !string.Equals(options.DockerMode, "always", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var repoRoot = RepoLocator.FindRepositoryRoot();
+                        var scriptsDir = CommandSupport.ResolveOptionalPath(options.ScriptsDir) ??
+                                         (repoRoot is null ? null : Path.Combine(repoRoot, "scripts"));
+                        var usesAnyDockerStage = new[] { "aot", "link", "nsp" }
+                            .Where(stage => stage != "nsp" || options.Nsp)
+                            .Any(stage => BuildOrchestrator.ShouldUseDocker(options, stage, repoRoot, scriptsDir));
+                        needContainer = usesAnyDockerStage;
+                    }
+
                     var outcome = await ProvisionBeforeAsync(options, diagnostics, needContainer, ct).ConfigureAwait(false);
                     if (!outcome.Succeeded)
                     {

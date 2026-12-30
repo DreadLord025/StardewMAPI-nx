@@ -19,8 +19,9 @@ void overlay_begin(const char *title);
 /* Draw the progress screen (title, status line, ASCII bar with percent, detail, note). */
 void overlay_progress(const char *title, const char *status, unsigned percent, const char *detail, const char *note);
 
-/* Draw an error/warning screen that stays visible until the caller ends the overlay. */
-void overlay_error(const char *title, const char *message, const char *hint);
+/* Draw an error/warning screen that stays visible until the caller ends the overlay.
+ * Returns true when the screen was actually drawn (false = framebuffer/console init failed). */
+bool overlay_error(const char *title, const char *message, const char *hint);
 
 /* Tear down the overlay framebuffer (call before Mono/MonoGame starts). */
 void overlay_end(void);

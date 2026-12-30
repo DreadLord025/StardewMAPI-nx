@@ -144,6 +144,38 @@ public sealed class StageProgressParserTests
     }
 
     [Fact]
+    public void Finish_AuxiliaryFailureAfterStage_DoesNotMarkPreviousStageFailed()
+    {
+        var parser = new StageProgressParser(nspMode: true);
+        parser.Feed("info: stage 'prepare': bash stage_prepare.sh --workdir /w");
+        Assert.Empty(parser.Feed("error: SaveSerialization generation failed with exit code 1 (log: /w/logs/save-json.log)."));
+        Assert.True(parser.HadAuxiliaryFailure);
+        Assert.Contains("SaveSerialization", parser.AuxiliaryFailureLine);
+
+        var updates = parser.Finish(1, cancelled: false);
+
+        Assert.Equal(StageStatus.Completed, parser[BuildStage.Prepare]);
+        Assert.NotEqual(StageStatus.Failed, parser[BuildStage.Prepare]);
+        Assert.Contains(new StageUpdate(BuildStage.Prepare, StageStatus.Completed), updates);
+        Assert.Equal(StageStatus.Skipped, parser[BuildStage.Patch]);
+    }
+
+    [Fact]
+    public void Finish_ExplicitStageFailure_StillFailsStageEvenAfterAuxiliaryError()
+    {
+        var parser = new StageProgressParser();
+        parser.Feed("info: stage 'aot': docker run ...");
+        parser.Feed("error: something auxiliary failed");
+        parser.Feed("error: stage 'aot' failed with exit code 7 (log: /w/logs/aot.log).");
+
+        var updates = parser.Finish(7, cancelled: false);
+
+        Assert.Equal(StageStatus.Failed, parser[BuildStage.Aot]);
+        Assert.Equal(StageStatus.Skipped, parser[BuildStage.Link]);
+        Assert.DoesNotContain(updates, update => update.Stage == BuildStage.Aot && update.Status != StageStatus.Failed);
+    }
+
+    [Fact]
     public void DisplayName_IsLowercaseStageName()
     {
         Assert.Equal("prepare", StageProgressParser.DisplayName(BuildStage.Prepare));

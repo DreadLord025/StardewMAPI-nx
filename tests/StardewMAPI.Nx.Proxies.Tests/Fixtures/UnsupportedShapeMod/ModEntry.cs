@@ -13,6 +13,10 @@ public interface IRefReturnApi
 {
     ref int GetSlot();
 
+    ref int Counter { get; }
+
+    ref int this[int index] { get; }
+
     int Count { get; }
 }
 

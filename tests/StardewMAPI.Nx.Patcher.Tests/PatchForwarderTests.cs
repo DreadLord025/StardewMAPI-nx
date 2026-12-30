@@ -13,16 +13,13 @@ namespace StardewMAPI.Nx.Patcher.Tests;
 [TestFixture]
 public sealed class PatchForwarderTests
 {
-    [TearDown]
-    public void TearDown() => PatchForwarders.Reset();
-
     [Test]
     public void EnsureForwarder_InstanceMethod_GeneratesTypeValidStaticForwarder()
     {
-        PatchForwarders.Reset();
+        var forwarders = new PatchForwarders();
         using AssemblyDefinition assembly = CreateModAssembly(out TypeDefinition holder, out MethodDefinition destroyCrop);
 
-        MethodDefinition forwarder = PatchForwarders.EnsureForwarder(destroyCrop);
+        MethodDefinition forwarder = forwarders.EnsureForwarder(destroyCrop);
 
         Assert.That(forwarder.IsStatic, Is.True);
         Assert.That(forwarder.Parameters, Has.Count.EqualTo(2));
@@ -34,16 +31,16 @@ public sealed class PatchForwarderTests
         Assert.That(StardewMAPI.Nx.CecilIl.IlTypeVerifier.Verify(forwarder), Is.Empty);
 
         // A second call reuses the valid forwarder.
-        Assert.That(PatchForwarders.EnsureForwarder(destroyCrop), Is.SameAs(forwarder));
+        Assert.That(forwarders.EnsureForwarder(destroyCrop), Is.SameAs(forwarder));
         Assert.That(forwarder.DeclaringType!.Methods.Count(m => m.Name == forwarder.Name), Is.EqualTo(1));
     }
 
     [Test]
     public void EnsureForwarder_ReplacesStaleInstanceForwarderWithoutThisParameter()
     {
-        PatchForwarders.Reset();
+        var forwarders = new PatchForwarders();
         using AssemblyDefinition assembly = CreateModAssembly(out _, out MethodDefinition destroyCrop);
-        MethodDefinition first = PatchForwarders.EnsureForwarder(destroyCrop);
+        MethodDefinition first = forwarders.EnsureForwarder(destroyCrop);
         string name = first.Name;
         TypeDefinition forwarderType = first.DeclaringType!;
         forwarderType.Methods.Remove(first);
@@ -59,7 +56,7 @@ public sealed class PatchForwarderTests
         forwarderType.Methods.Add(stale);
         Assert.That(StardewMAPI.Nx.CecilIl.IlTypeVerifier.Verify(stale), Is.Not.Empty);
 
-        MethodDefinition replacement = PatchForwarders.EnsureForwarder(destroyCrop);
+        MethodDefinition replacement = forwarders.EnsureForwarder(destroyCrop);
 
         Assert.That(replacement, Is.Not.SameAs(stale));
         Assert.That(forwarderType.Methods.Count(m => m.Name == name), Is.EqualTo(1));
@@ -72,19 +69,18 @@ public sealed class PatchForwarderTests
     [Test]
     public void SanitizeForwarders_RemovesStaleForwardersAndKeepsValidOnes()
     {
-        PatchForwarders.Reset();
+        var forwarders = new PatchForwarders();
         using AssemblyDefinition assembly = AssemblyDefinition.ReadAssembly(
             Path.Combine(AppContext.BaseDirectory, "FixtureModTranspiler.dll"),
             new ReaderParameters { InMemory = true });
         MethodDefinition target = assembly.MainModule.GetType("FixtureModTranspiler.LinearReplacePatch")!.Methods.Single(m => m.Name == "Transpiler");
-        MethodDefinition valid = PatchForwarders.EnsureForwarder(target);
+        MethodDefinition valid = forwarders.EnsureForwarder(target);
         string validName = valid.Name;
         var stale = new MethodDefinition("F_7FFFFFFF", MethodAttributes.Public | MethodAttributes.Static | MethodAttributes.HideBySig, assembly.MainModule.TypeSystem.Void);
         stale.Body.GetILProcessor().Append(Instruction.Create(OpCodes.Ret));
         valid.DeclaringType!.Methods.Add(stale);
 
-        PatchForwarders.Reset();
-        Assert.That(PatchForwarders.SanitizeForwarders(assembly), Is.True);
+        Assert.That(forwarders.SanitizeForwarders(assembly), Is.True);
         MethodDefinition[] remaining = valid.DeclaringType.Methods.ToArray();
         Assert.That(remaining.Select(m => m.Name), Is.EqualTo(new[] { validName }));
         Assert.That(remaining[0].Parameters.Count, Is.EqualTo(target.Parameters.Count));
@@ -93,7 +89,7 @@ public sealed class PatchForwarderTests
     [Test]
     public void RedirectNonPublicModCalls_InstanceCallvirt_BecomesStaticCallWithSameStack()
     {
-        PatchForwarders.Reset();
+        var forwarders = new PatchForwarders();
         using AssemblyDefinition modAssembly = CreateModAssembly(out _, out _);
         using AssemblyDefinition targetAssembly = AssemblyDefinition.CreateAssembly(
             new AssemblyNameDefinition("FixtureForwarderTarget", new Version(1, 0, 0, 0)),
@@ -115,7 +111,7 @@ public sealed class PatchForwarderTests
         callerType.Methods.Add(caller);
 
         Assert.That(StardewMAPI.Nx.CecilIl.IlTypeVerifier.Verify(caller), Is.Empty, "fixture call should be valid before rewriting");
-        PatchForwarders.RedirectNonPublicModCalls(targetModule, [modAssembly]);
+        forwarders.RedirectNonPublicModCalls(targetModule, [modAssembly]);
 
         Instruction call = caller.Body.Instructions.Single(i => i.OpCode.Code is Code.Call or Code.Callvirt);
         var target = (MethodReference)call.Operand;

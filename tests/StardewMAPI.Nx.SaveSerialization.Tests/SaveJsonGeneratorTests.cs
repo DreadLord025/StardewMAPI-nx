@@ -435,18 +435,20 @@ public sealed class SaveJsonGeneratorTests : IDisposable
     }
 
     [Fact]
-    public void UnresolvedMemberType_IsSkippedWithWarning_MemberOfKnownTypeStillEmitted()
+    public void UnresolvedMemberType_IsSerializedThroughReflection_MemberOfKnownTypeStillEmitted()
     {
         string modExt = CreateModWithUnresolvedMember();
         SaveSerializationGenerationResult result = Generate(modExt);
         Assert.True(result.Success, string.Join("; ", result.Errors));
-        // SaveGame + Item + ModExt.ExtItem; the SMAPI-typed member is skipped, the rest of the mod type is kept.
+        // SaveGame + Item + ModExt.ExtItem; the SMAPI-typed member goes through the runtime reflection codec.
         Assert.Equal(3, result.TypeCount);
-        Assert.Contains(result.Warnings, w => w.Contains("Skipping member 'ModExt.ExtItem.Mode' (type 'StardewModdingAPI.PatchMapMode'): Type 'StardewModdingAPI.PatchMapMode' is not defined", StringComparison.Ordinal));
+        Assert.Contains(result.Warnings, w => w.Contains("Serializing member 'ModExt.ExtItem.Mode' (type 'StardewModdingAPI.PatchMapMode') through the runtime reflection codec:", StringComparison.Ordinal));
         string source = ReadSource(result);
         Assert.Contains("global::ModExt.ExtItem", source);
         Assert.Contains("\"Keep\"", source);
-        Assert.DoesNotContain("\"Mode\"", source);
+        Assert.Contains("\"Mode\"", source);
+        Assert.Contains("SaveJsonDynamic.WriteReflectiveMember", source);
+        Assert.Contains("SaveJsonDynamic.ReadReflectiveMember", source);
     }
 
     [Fact]
@@ -522,16 +524,18 @@ public sealed class SaveJsonGeneratorTests : IDisposable
     }
 
     [Fact]
-    public void FrameworkGenericValueTypeMember_IsSkippedWithWarning_NotEmittedAsEnum()
+    public void FrameworkGenericValueTypeMember_IsSerializedThroughReflection_NotEmittedAsEnum()
     {
         string modKvp = CreateModWithKeyValuePairMember();
         SaveSerializationGenerationResult result = Generate(modKvp);
         Assert.True(result.Success, string.Join("; ", result.Errors));
         Assert.Equal(3, result.TypeCount);
-        Assert.Contains(result.Warnings, w => w.Contains("Skipping member 'ModKvp.KvpHolder.Next' (type 'System.Collections.Generic.KeyValuePair`2<System.String,System.Int32>')", StringComparison.Ordinal));
+        Assert.Contains(result.Warnings, w => w.Contains("Serializing member 'ModKvp.KvpHolder.Next' (type 'System.Collections.Generic.KeyValuePair`2<System.String,System.Int32>') through the runtime reflection codec:", StringComparison.Ordinal));
         string source = ReadSource(result);
         Assert.DoesNotContain("ReadEnum_System_Collections_Generic_KeyValuePair", source);
-        Assert.DoesNotContain("\"Next\"", source);
+        Assert.Contains("\"Next\"", source);
+        Assert.Contains("SaveJsonDynamic.WriteReflectiveMember", source);
+        Assert.Contains("SaveJsonDynamic.ReadReflectiveMember", source);
     }
 
     [Fact]

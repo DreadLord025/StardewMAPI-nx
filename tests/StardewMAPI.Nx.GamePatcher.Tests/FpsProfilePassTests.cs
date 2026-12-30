@@ -29,20 +29,20 @@ public sealed class FpsProfilePassTests
 
         GamePatchReport without = GamePatcher.Scan(input);
         Assert.Empty(without.Errors);
-        Assert.Equal(13, without.Passes.Count);
+        Assert.Equal(12, without.Passes.Count);
         Assert.DoesNotContain(without.Passes, pass => pass.Id == PassId);
 
         // The save-timing option must not pull in the fps-profile pass.
         GamePatchReport withTiming = GamePatcher.Scan(input, new GamePatcherApplyOptions { SaveTiming = true });
         Assert.Empty(withTiming.Errors);
-        Assert.Equal(14, withTiming.Passes.Count);
+        Assert.Equal(13, withTiming.Passes.Count);
         Assert.DoesNotContain(withTiming.Passes, pass => pass.Id == PassId);
 
         // The fps-profile option selects only the fps-profile pass; the small fixture has no game loop methods,
         // so the pass reports Unsupported (its targets are validated before any edit).
         GamePatchReport withProfile = GamePatcher.Scan(input, new GamePatcherApplyOptions { FpsProfile = true });
         Assert.Empty(withProfile.Errors);
-        Assert.Equal(14, withProfile.Passes.Count);
+        Assert.Equal(13, withProfile.Passes.Count);
         Assert.DoesNotContain(withProfile.Passes, pass => pass.Id == GamePatchCatalog.SaveTimingId);
         GamePatchResult profile = TestAssert.Pass(withProfile, PassId);
         Assert.Equal(GamePatchStatus.Unsupported, profile.Status);
@@ -50,7 +50,7 @@ public sealed class FpsProfilePassTests
 
         GamePatchReport withBoth = GamePatcher.Scan(input, new GamePatcherApplyOptions { SaveTiming = true, FpsProfile = true });
         Assert.Empty(withBoth.Errors);
-        Assert.Equal(15, withBoth.Passes.Count);
+        Assert.Equal(14, withBoth.Passes.Count);
         Assert.Contains(withBoth.Passes, pass => pass.Id == GamePatchCatalog.SaveTimingId);
         Assert.Contains(withBoth.Passes, pass => pass.Id == PassId);
     }
@@ -129,6 +129,9 @@ public sealed class FpsProfilePassTests
         Assert.NotNull(helper.Methods.SingleOrDefault(m => m.Name == "Print" && m.Parameters.Count == 1));
         Assert.NotNull(helper.Methods.SingleOrDefault(m => m.Name == "Init" && m.Parameters.Count == 0));
         Assert.NotNull(helper.Methods.SingleOrDefault(m => m.Name == "Scale" && m.Parameters.Count == 2));
+        MethodDefinition safeWrite = helper.Methods.SingleOrDefault(m => m.Name == "SafeWriteLine" && m.Parameters.Count == 1) ?? throw new InvalidOperationException("SafeWriteLine missing");
+        Assert.Contains(safeWrite.Body.ExceptionHandlers, handler => handler.HandlerType == ExceptionHandlerType.Catch);
+        Assert.Contains(helper.Methods.Where(m => m.HasBody).SelectMany(m => m.Body.Instructions), i => i.OpCode.Code == Code.Call && i.Operand is MethodReference mr && mr.Name == "SafeWriteLine");
         FieldDefinition maxField = helper.Fields.SingleOrDefault(f => f.Name == "max") ?? throw new InvalidOperationException("max field missing");
         Assert.Equal("System.Int64[]", maxField.FieldType.FullName);
         Assert.NotNull(helper.Fields.SingleOrDefault(f => f.Name == "allocLast"));

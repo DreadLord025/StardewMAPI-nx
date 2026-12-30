@@ -346,7 +346,7 @@ NATIVESTUBS_POLICY=""
 TRANSPILERS_FLAG=""
 TRANSPILER_HOST_ARG=""
 SMAPI_DIR_ARG=""
-DOTNET_BIN="${DOTNET:-dotnet}"
+DOTNET_BIN="${STARDEWMAPI_NX_DOTNET:-${DOTNET:-dotnet}}"
 DRY_RUN=0
 CLEAN=0
 
@@ -422,8 +422,14 @@ while [[ $# -gt 0 ]]; do
         --nativestubs-policy=*)
             NATIVESTUBS_POLICY="${1#*=}"; shift ;;
         --transpilers)
+            if [[ "${TRANSPILERS_FLAG:-}" == "off" ]]; then
+                die "--transpilers and --no-transpilers are mutually exclusive"
+            fi
             TRANSPILERS_FLAG="on"; shift ;;
         --no-transpilers)
+            if [[ "${TRANSPILERS_FLAG:-}" == "on" ]]; then
+                die "--transpilers and --no-transpilers are mutually exclusive"
+            fi
             TRANSPILERS_FLAG="off"; shift ;;
         --transpiler-host)
             [[ $# -ge 2 ]] || die "--transpiler-host requires a path"
@@ -1035,6 +1041,7 @@ rm -rf "$PATCHED_MANAGED" "$GAMEPATCHER_RAW" "$GAMEPATCHER_REPORT" "$GAMEPATCHER
     "$OUTPUT_DIR/patch-plan.json" "$OUTPUT_DIR/patch-plan-full.json" \
     "$NATIVE_STUBS_DIR" "$NATIVE_STUBS_LOG" "$NATIVE_STUBS_SCAN_DIR" \
     "$GENERATED_NATIVE_STUBS_POLICY" \
+    "$OUTPUT_DIR/game-patch-passes.json" \
     "$OUTPUT_DIR/patch.log" "$SUMMARY_PATH"
 mkdir -p "$OUTPUT_DIR"
 
@@ -1075,6 +1082,89 @@ if (( gamepatcher_status != 0 )); then
 fi
 if [[ ! -f "$GAMEPATCHER_REPORT" ]]; then
     warn "game patcher succeeded but did not write the expected report: $GAMEPATCHER_REPORT"
+fi
+
+# Mandatory pass gate: required GamePatcher passes must be Applied (or already patched);
+# Unsupported/Skipped required passes must not produce a "successful" build.
+GAMEPATCH_PASS_SUMMARY="$OUTPUT_DIR/game-patch-passes.json"
+if [[ -f "$GAMEPATCHER_REPORT" ]]; then
+    if ! command -v python3 >/dev/null 2>&1; then
+        die "python3 is required to verify the GamePatcher pass report ($GAMEPATCHER_REPORT)"
+    fi
+    GP_CONTENT_ROOT="$CONTENT_ROOT_SET" \
+    GP_CONTENT_READERS="$([[ -n "$CONTENT_READERS" ]] && echo 1 || echo 0)" \
+    GP_JSON_SAVES="$JSON_SAVES" \
+    GP_ZLIB_SAVES="$ZLIB_SAVES" \
+    GP_SWITCH_OSK="$SWITCH_OSK" \
+    GP_FPS_PROFILE="$FPS_PROFILE" \
+    GP_SAVE_TIMING="$SAVE_TIMING" \
+    python3 - "$GAMEPATCHER_REPORT" "$GAMEPATCH_PASS_SUMMARY" <<'PY' || die "required GamePatcher pass(es) did not apply; refusing to ship an unpatched game assembly (see $GAMEPATCHER_REPORT)"
+import json, os, sys
+
+report_path, out_path = sys.argv[1], sys.argv[2]
+with open(report_path, encoding="utf-8") as handle:
+    report = json.load(handle)
+e = os.environ
+
+
+def flag(name):
+    return e.get(name, "0") == "1"
+
+
+core = {
+    "stub-sdk",
+    "disable-process-kill",
+    "disable-lz4-compression",
+    "add-item-should-serialize-overrides",
+}
+requested = {
+    "nsp-content-root": flag("GP_CONTENT_ROOT"),
+    "register-baked-content-readers": flag("GP_CONTENT_READERS"),
+    "json-saves": flag("GP_JSON_SAVES"),
+    "compress-saves-zlib": flag("GP_ZLIB_SAVES"),
+    "switch-osk": flag("GP_SWITCH_OSK"),
+    "fps-profile": flag("GP_FPS_PROFILE"),
+    "save-timing": flag("GP_SAVE_TIMING"),
+}
+mandatory = core | {name for name, wanted in requested.items() if wanted}
+status_names = {0: "available", 1: "applied", 2: "skipped", 3: "unsupported"}
+failures = []
+statuses = {}
+
+for assembly in report.get("assemblies") or report.get("Assemblies") or []:
+    target = assembly.get("targetAssembly") or assembly.get("TargetAssembly") or "?"
+    present = assembly.get("present", assembly.get("Present", True))
+    inner = assembly.get("report") or assembly.get("Report") or {}
+    for item in inner.get("passes") or inner.get("Passes") or []:
+        pid = item.get("id") or item.get("Id") or "?"
+        raw = item.get("status", item.get("Status"))
+        if isinstance(raw, int):
+            raw = status_names.get(raw, str(raw))
+        status = str(raw).lower()
+        reason = str(item.get("reason") or item.get("Reason") or "")
+        statuses[pid] = status
+        if not present:
+            continue
+        if status == "unsupported":
+            failures.append(f"{target}:{pid} is Unsupported ({reason})")
+        elif target == "Stardew Valley" and pid in mandatory:
+            if status == "applied":
+                continue
+            if status == "skipped" and "already" in reason.lower():
+                continue
+            failures.append(f"{target}:{pid} is {status} ({reason})")
+
+with open(out_path, "w", encoding="utf-8", newline="\n") as handle:
+    json.dump({"passes": statuses, "failed": failures}, handle, indent=2, sort_keys=True)
+    handle.write("\n")
+
+if failures:
+    for failure in failures:
+        print(f"error: mandatory GamePatcher pass did not apply: {failure}", file=sys.stderr)
+    sys.exit(1)
+PY
+elif (( CONTENT_ROOT_SET )); then
+    die "game patcher report missing ($GAMEPATCHER_REPORT); cannot verify the required nsp-content-root pass"
 fi
 
 # Seed the complete managed set with the prepared assemblies, then overlay the
@@ -1353,6 +1443,13 @@ log "Writing $SUMMARY_PATH"
         printf '  "gamePatcherLog": "gamepatcher.log",\n'
     else
         printf '  "gamePatcherLog": null,\n'
+    fi
+    if [[ -f "$GAMEPATCH_PASS_SUMMARY" ]]; then
+        printf '  "gamePatchPasses": '
+        tr -d '\n' < "$GAMEPATCH_PASS_SUMMARY"
+        printf ',\n'
+    else
+        printf '  "gamePatchPasses": null,\n'
     fi
     printf '  "gamePatcherOutputs": ['
     if (( ${#game_raw_dlls[@]} > 0 )); then
