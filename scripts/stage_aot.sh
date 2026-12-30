@@ -394,6 +394,8 @@ case "${AOT_DEDUP:-0}" in
     *) die "AOT_DEDUP must be 1 or 0 (got '$AOT_DEDUP')" ;;
 esac
 DEDUP_CONTAINER_NAME="aot-instances.dll"
+LLVM_AOT_ARG_SET=0
+AOT_DEDUP_ARG_SET=0
 declare -a EXTRA_DIRS_ARGS=()
 
 while [[ $# -gt 0 ]]; do
@@ -461,25 +463,25 @@ while [[ $# -gt 0 ]]; do
             fi
             BCL_PATCH_MODE="disabled"; shift ;;
         --aot-dedup)
-            if [[ "${AOT_DEDUP_ENABLED:-}" == "0" ]]; then
+            if [[ "$AOT_DEDUP_ARG_SET" == "1" && "$AOT_DEDUP_ENABLED" == "0" ]]; then
                 die "--aot-dedup and --no-aot-dedup are mutually exclusive"
             fi
-            AOT_DEDUP_ENABLED=1; shift ;;
+            AOT_DEDUP_ENABLED=1; AOT_DEDUP_ARG_SET=1; shift ;;
         --no-aot-dedup)
-            if [[ "${AOT_DEDUP_ENABLED:-}" == "1" ]]; then
+            if [[ "$AOT_DEDUP_ARG_SET" == "1" && "$AOT_DEDUP_ENABLED" == "1" ]]; then
                 die "--aot-dedup and --no-aot-dedup are mutually exclusive"
             fi
-            AOT_DEDUP_ENABLED=0; shift ;;
+            AOT_DEDUP_ENABLED=0; AOT_DEDUP_ARG_SET=1; shift ;;
         --llvm)
-            if [[ "${LLVM_AOT:-}" == "0" ]]; then
+            if [[ "$LLVM_AOT_ARG_SET" == "1" && "$LLVM_AOT" == "0" ]]; then
                 die "--llvm and --no-llvm are mutually exclusive"
             fi
-            LLVM_AOT=1; shift ;;
+            LLVM_AOT=1; LLVM_AOT_ARG_SET=1; shift ;;
         --no-llvm)
-            if [[ "${LLVM_AOT:-}" == "1" ]]; then
+            if [[ "$LLVM_AOT_ARG_SET" == "1" && "$LLVM_AOT" == "1" ]]; then
                 die "--llvm and --no-llvm are mutually exclusive"
             fi
-            LLVM_AOT=0; shift ;;
+            LLVM_AOT=0; LLVM_AOT_ARG_SET=1; shift ;;
         --llvm-aot-dir)
             [[ $# -ge 2 ]] || die "--llvm-aot-dir requires a path"
             LLVM_AOT_DIR_ARG="$2"; shift 2 ;;

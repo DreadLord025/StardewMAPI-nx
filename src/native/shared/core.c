@@ -2,6 +2,7 @@
 #include "log_path.h"
 #include "dl_shim.h"
 #include "overlay.h"
+#include "io_util.h"
 #include <ctype.h>
 #include <errno.h>
 #include <unistd.h>
@@ -138,6 +139,10 @@ void fatal_error(const char *message)
     io_debugf("--- Fatal error ---");
     if (message)
         io_debugf("%s", message);
+
+    // fatal_error exits via svcExitProcess()/application_force_exit(), which bypass
+    // atexit(): flush the buffered launcher log first so the fatal message is not lost.
+    io_log_flush();
 
     // Full-application mode: system error applet (survives a dead SDL/Vulkan/console state).
     if (!is_applet)
@@ -598,6 +603,9 @@ void application_force_exit_code(int code)
     // This forces libnx to always use applet exit + svcExitProcess
     // Just calling svcExitProcess() will show an application error message while this exits "cleanly"
     __nx_applet_exit_mode = 1;
+    // Flush buffered launcher log lines: the libnx exit path does not run atexit()
+    // and the background writer thread may not get another 100 ms tick.
+    io_log_flush();
     // Terminate cleanly-enough, propagating a failure exit code to the caller
     exit(code);
 }

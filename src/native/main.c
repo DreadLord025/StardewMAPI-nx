@@ -1444,6 +1444,7 @@ int main(int argc, char *argv[])
             "Press A to continue anyway, + to exit (details in the launcher log)", true, false);
     }
     overlay_end();
+    io_log_flush();
 
     /*
      * Make the trimmed RomFS DLLs resolvable after the cwd moves to the SD
@@ -1500,7 +1501,11 @@ int main(int argc, char *argv[])
     }
 
     io_debugf("stardewmapi-nx: mono_jit_init");
+    io_log_flush();
+    io_log_set_synchronous(true);
     MonoDomain *domain = mono_jit_init("embedded_mono");
+    io_log_set_synchronous(false);
+    io_log_flush();
     if (domain == NULL)
     {
         fatal_error("Failed to initialize mono domain\n");
@@ -1508,6 +1513,7 @@ int main(int argc, char *argv[])
     }
 
     launcher_start_mem_monitor();
+    io_log_flush();
 
     char *assembly_name = g_config.default_assembly;
     if (assembly_name == NULL || assembly_name[0] == '\0')

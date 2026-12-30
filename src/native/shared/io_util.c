@@ -194,6 +194,7 @@ static bool log_mutex_ready = false;
 static Thread log_writer;
 static bool log_writer_started = false;
 static bool log_writer_stop = false;
+static bool log_force_sync = false;
 static bool log_spare_busy = false; // log_spare is being written (log_buf_mutex)
 
 static bool file_log_sink_write(void *ctx, const char *data, size_t len)
@@ -295,6 +296,16 @@ static void log_flush_all(void)
     mutexUnlock(&log_buf_mutex);
 }
 
+void io_log_flush(void)
+{
+    log_flush_all();
+}
+
+void io_log_set_synchronous(bool synchronous)
+{
+    log_force_sync = synchronous;
+}
+
 static ssize_t file_log_write(struct _reent *r, void *fd, const char *ptr, size_t len)
 {
     if (len == 0)
@@ -307,9 +318,9 @@ static ssize_t file_log_write(struct _reent *r, void *fd, const char *ptr, size_
         return -1;
     }
 
-    if (!log_writer_started)
+    if (!log_writer_started || log_force_sync)
     {
-        // threadCreate failed: keep the old synchronous write-through behaviour.
+        // threadCreate failed or synchronous early-startup mode: write-through.
         bool ok = fwrite(ptr, 1, len, file_log_handle) == len;
         mutexUnlock(&log_buf_mutex);
         return ok ? (ssize_t)len : -1;

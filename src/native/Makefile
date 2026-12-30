@@ -512,9 +512,15 @@ $(ELF): $(LAUNCHER_OBJS) $(SHARED_OBJS) $(EXTRA_OBJS) $(NATIVE_OVERLAY_OBJS) $(N
 
 # Staged RomFS files are prerequisites of the NRO: changing aot_config.ini, the
 # ICU data, DLLs or Content/ (or adding/removing a file) reruns elf2nro.
-ROMFS_FILES := $(shell [ -d "$(ROMFS_DIR)" ] && find "$(ROMFS_DIR)" -type f 2>/dev/null)
+# A phony prerequisite is used instead of listing the files: make splits
+# prerequisites on whitespace, while game assets include spaces (for example
+# 'Stardew Valley.dll'), which would produce bogus targets like
+# 'romfs/Stardew'. Re-running elf2nro on every link is cheap.
+.PHONY: romfs-changed
+romfs-changed:
+	@:
 
-$(NRO): $(ELF) $(ROMFS_FILES) | $(BUILD_DIR) check-sdk install-romfs-config
+$(NRO): $(ELF) romfs-changed | $(BUILD_DIR) check-sdk install-romfs-config
 	@if [ -n "$(strip $(ICON))" ] && [ ! -f "$(ICON)" ]; then \
 		echo "ERROR: icon file not found: $(ICON)" >&2; exit 1; \
 	fi

@@ -1011,6 +1011,11 @@ static bool save_mirror_from_console(save_tally *tally, bool *had_error)
             s64 count = 0;
             rc = fsSaveDataInfoReaderRead(&reader, infos, 16, &count);
             if (R_FAILED(rc)) {
+                /* Some FS implementations (e.g. NeXium) report end-of-list as
+                 * result 1 with count 0 instead of result 0; a console with no
+                 * Stardew save must not be reported as a failed save import. */
+                if (rc == 1 && count <= 0)
+                    break;
                 io_debugf("switch-saves: fsSaveDataInfoReaderRead -> %08X", rc);
                 if (had_error != NULL)
                     *had_error = true;

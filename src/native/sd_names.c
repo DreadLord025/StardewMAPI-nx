@@ -101,8 +101,25 @@ static bool sd_encode_path(const char *path, char *out, size_t cap)
     return true;
 }
 
+/* Paths can reach the devoptab with the device prefix still attached (for
+ * example mkdir("sdmc:/switch/...") from the launcher's early bring-up). The
+ * ':' of a leading "sdmc:" belongs to the device name, never to a file name:
+ * encoding it produced bogus "sdmc%3A/..." directories, so strip the prefix
+ * and let the newlib device prefix be resolved normally. */
+static const char *sd_strip_device_prefix(const char *path)
+{
+    if (path != NULL && strncmp(path, "sdmc:", 5) == 0)
+    {
+        path += 5;
+        if (path[0] == '\0')
+            return "/";
+    }
+    return path;
+}
+
 static const char *sd_encode(struct _reent *r, const char *path, char *out, size_t cap)
 {
+    path = sd_strip_device_prefix(path);
     if (sd_encode_path(path, out, cap))
         return out;
     if (r != NULL)
