@@ -1035,13 +1035,11 @@ internal sealed class JsonSavesPass : IOptInPatchPass
         il.Emit(OpCodes.Brtrue, open);
         il.Emit(OpCodes.Ldc_I4_0);
         il.Emit(OpCodes.Ret);
-        il.Append(open);
-        il.Emit(OpCodes.Ldarg_0);
+        il.Append(open); // ldarg.0 (path)
         il.Emit(OpCodes.Call, fileOpenRead);
         il.Emit(OpCodes.Stloc, streamLocal);
 
-        il.Append(tryStart);
-        il.Emit(OpCodes.Ldc_I4_4);
+        il.Append(tryStart); // ldc.i4.4 (header length)
         il.Emit(OpCodes.Newarr, module.TypeSystem.Byte);
         il.Emit(OpCodes.Stloc, headerLocal);
         il.Emit(OpCodes.Ldloc, streamLocal);
@@ -1106,8 +1104,7 @@ internal sealed class JsonSavesPass : IOptInPatchPass
         moveIl.Emit(OpCodes.Call, isSj01);
         moveIl.Emit(OpCodes.Brtrue, doMove);
         moveIl.Append(afterBackup);
-        moveIl.Append(doMove);
-        moveIl.Emit(OpCodes.Ldarg_0);
+        moveIl.Append(doMove); // ldarg.0 (finalDataPath)
         moveIl.Emit(OpCodes.Ldarg_1);
         moveIl.Emit(OpCodes.Ldc_I4_1);
         moveIl.Emit(OpCodes.Call, fileMove);
