@@ -10,7 +10,7 @@
     <ContinuousIntegrationBuild Condition="'$(CI)' == 'true'">true</ContinuousIntegrationBuild>
     <Product>StardewMAPI-nx</Product>
     <Company>StardewMAPI-nx contributors</Company>
-    <Version>1.1.3-hotfix</Version>
+    <Version>1.2.0</Version>
   </PropertyGroup>
 
 </Project>
