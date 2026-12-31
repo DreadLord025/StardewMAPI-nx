@@ -15,7 +15,7 @@
 
 StardewMAPI-nx is an independent homebrew project for personal use. It never touches the official eShop title and ships no game files, mod binaries or console keys: you point it at your own Stardew Valley 1.6.x install, your mods and (for NSP output) your `prod.keys`.
 
-> **Status: stable, v1.1.2-hotfix.** Verified on a real Switch V2 (HOS 23.6.0, Atmosphère/UltraNX) with SMAPI, Content Patcher, Harmony mods, SVE, FTM, JSON saves and the system FPS counter.
+> **Status: stable, v1.1.3-hotfix.** Verified on a real Switch V2 (HOS 23.6.0, Atmosphère/UltraNX) with SMAPI, Content Patcher, Harmony mods, SVE, FTM, JSON saves and the system FPS counter.
 
 <a id="features"></a>
 
@@ -29,7 +29,7 @@ StardewMAPI-nx is an independent homebrew project for personal use. It never tou
 - **Switch integration:** the real system on-screen keyboard for every text field, Switch controller glyphs, system FPS counter in Status Monitor / Horizon OC (via SaltyNX NX-FPS), and an optional SD file `managed.env` for runtime tuning without rebuilding.
 - **GUI and CLI everywhere.** Single-file releases for Windows (WPF Builder), Linux and macOS (Avalonia Builder + the same binary as CLI) with embedded runtime payload and automatic provisioning of missing host tools.
 
-### Performance and loading highlights (1.1.2-hotfix)
+### Performance and loading highlights (1.1.3-hotfix)
 
 - **LLVM AOT + generic deduplication** on .NET 10 LTS: smaller and faster compiled code.
 - **NPC update LOD:** NPCs, monsters and other characters in locations you are not currently in update at a reduced rate with scaled movement speed.
@@ -305,7 +305,7 @@ The CLI help (`--help`, `build --help`, `provision --help`, ...) lists the optio
 
 ## Roadmap
 
-The project is stable at 1.1.2-hotfix. Future work is incremental: larger mod collections and more dynamic Harmony/transpiler patterns, further loading and frame-time tuning, and general polish.
+The project is stable at 1.1.3-hotfix. Future work is incremental: larger mod collections and more dynamic Harmony/transpiler patterns, further loading and frame-time tuning, and general polish.
 
 <a id="credits"></a>
 

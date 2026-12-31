@@ -10,7 +10,7 @@
     <LangVersion>latest</LangVersion>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
-    <Version>1.1.2-hotfix</Version>
+    <Version>1.1.3-hotfix</Version>
     <IsPackable>false</IsPackable>
   </PropertyGroup>
 

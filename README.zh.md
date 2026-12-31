@@ -15,7 +15,7 @@
 
 StardewMAPI-nx 是一个面向个人使用的独立 Homebrew 项目。它不会修改官方 eShop 版本，也不包含任何游戏文件、模组二进制或主机密钥：你需要提供自己的 Stardew Valley 1.6.x 安装、模组，以及（构建 NSP 时的）`prod.keys`。
 
-> **状态：stable，版本 1.1.2-hotfix。** 已在真实 Switch V2（HOS 23.6.0，Atmosphère/UltraNX）上验证通过，覆盖 SMAPI、Content Patcher、Harmony 模组、SVE、FTM、JSON 存档和系统 FPS 计数器。
+> **状态：stable，版本 1.1.3-hotfix。** 已在真实 Switch V2（HOS 23.6.0，Atmosphère/UltraNX）上验证通过，覆盖 SMAPI、Content Patcher、Harmony 模组、SVE、FTM、JSON 存档和系统 FPS 计数器。
 
 <a id="features"></a>
 
@@ -29,7 +29,7 @@ StardewMAPI-nx 是一个面向个人使用的独立 Homebrew 项目。它不会�
 - **Switch 集成：** 所有文本输入框使用真正的系统屏幕键盘，Switch 按键图标，Status Monitor / Horizon OC 中的系统 FPS 计数器（通过 SaltyNX NX-FPS），以及可选的 SD 文件 `managed.env`（无需重新构建即可调整运行时参数）。
 - **全平台 GUI 与 CLI。** Windows（WPF Builder）、Linux 与 macOS（Avalonia Builder，同一二进制也可作为 CLI）提供单文件发布版，内置运行时载荷并自动配置缺失的宿主工具。
 
-### 性能与加载优化（1.1.2-hotfix）
+### 性能与加载优化（1.1.3-hotfix）
 
 - **LLVM AOT + 泛型实例去重**（.NET 10 LTS）：代码更小、更快。
 - **NPC 更新 LOD：** 不在玩家当前地点的 NPC、怪物和其他角色以较低频率更新，并同步缩放移动速度。
@@ -305,7 +305,7 @@ chmod +x stardewmapi-nx-macos-arm64
 
 ## 路线图
 
-项目在 1.1.2-hotfix 版本进入稳定状态。后续为渐进式改进：更大的模组集合与更多动态 Harmony/转译器模式、进一步优化加载与帧时间，以及整体打磨。
+项目在 1.1.3-hotfix 版本进入稳定状态。后续为渐进式改进：更大的模组集合与更多动态 Harmony/转译器模式、进一步优化加载与帧时间，以及整体打磨。
 
 <a id="credits"></a>
 
