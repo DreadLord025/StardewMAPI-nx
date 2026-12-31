@@ -172,6 +172,24 @@ public sealed class ScannerTests
     }
 
     [Fact]
+    public void Scan_CrossAssemblyGenericGetApiHelper_SelfCallDoesNotPoisonConsumerCache()
+    {
+        string helperPath = Path.Combine(ProxyTestData.TestBinDirectory, "GenericHelperLib.dll");
+        string consumerPath = Path.Combine(ProxyTestData.TestBinDirectory, "HelperConsumerMod.dll");
+
+        // Scan the helper (which calls its own GetApi<T> helper) before the external consumer.
+        ApiScanResult result = ApiProxyScanner.Scan(
+            [helperPath, consumerPath],
+            new ApiScanOptions { SearchDirectories = [ProxyTestData.TestBinDirectory] });
+
+        Assert.True(result.Report.Success, string.Join("\n", result.Report.Diagnostics));
+        ApiProxyPlanEntry entry = Assert.Single(result.Plan.Interfaces);
+        Assert.Equal("FixtureHelperConsumer.IConsumerApi", entry.InterfaceFullName);
+        Assert.Equal(["HelperConsumerMod"], entry.RequestedBy);
+        Assert.Equal(["consumer.target"], entry.RequestedUniqueIds);
+    }
+
+    [Fact]
     public void Scan_GenericOverapprox_IgnoresNonInterfaceUsesAndSeparatesOverloads()
     {
         string path = Path.Combine(ProxyTestData.TestBinDirectory, "GenericOverapproxMod.dll");

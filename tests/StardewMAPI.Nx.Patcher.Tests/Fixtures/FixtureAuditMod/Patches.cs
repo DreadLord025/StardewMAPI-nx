@@ -79,4 +79,47 @@ public static class PlainVoidFinalizer
     }
 }
 
+[HarmonyPatch(typeof(MultiCtor), MethodType.Constructor)]
+public static class MultiCtorPrefix
+{
+    [HarmonyPrefix]
+    public static void Prefix()
+    {
+    }
+}
+
+[HarmonyPatch(typeof(OneParamCtor), MethodType.Constructor)]
+public static class OneParamCtorPrefix
+{
+    [HarmonyPrefix]
+    public static void Prefix()
+    {
+    }
+}
+
+[HarmonyPatch(typeof(Overloaded), "Bar")]
+public static class OverloadedBarPrefix
+{
+    [HarmonyPrefix]
+    public static void Prefix()
+    {
+    }
+}
+
+[HarmonyPatch(typeof(Derived), nameof(Derived.Baz))]
+public static class SharedStatePatch
+{
+    [HarmonyPrefix]
+    public static void Prefix(int __state)
+    {
+        _ = __state;
+    }
+
+    [HarmonyPostfix]
+    public static void Postfix(int __state)
+    {
+        _ = __state;
+    }
+}
+
 

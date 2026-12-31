@@ -303,6 +303,9 @@ SAFE_VERSION="$(safe_version "$VERSION")"
 SD_FINAL="$OUT_DIR/sdcard"
 SD_ROOT="$OUT_DIR/.sdcard-staging-$$"
 SD_OLD="$OUT_DIR/.sdcard-old-$$"
+MANIFEST_TMP="$OUT_DIR/package-manifest.json.tmp-$$"
+SD_BACKUP_ACTIVE=0
+PACKAGE_COMMITTED=0
 log "Work directory: $WORKDIR"
 log "Prepare stage: $PREPARE_DIR"
 log "Link stage: $LINK_DIR"
@@ -312,13 +315,52 @@ log "Output directory: $OUT_DIR"
 log "SD staging root: $SD_FINAL"
 
 # Build the SD staging tree in a temporary sibling, then swap it into place only after the
-# whole package (including metadata) succeeded; a failed build keeps the previous good output.
+# whole package (including metadata) succeeded. The previous sdcard/ is restored on any failure
+# before package-manifest.json is published; a failed build keeps the previous good output.
 cleanup_package() {
-    rm -rf "$SD_ROOT" "$SD_OLD"
+    if (( ! PACKAGE_COMMITTED )) && (( SD_BACKUP_ACTIVE )) && [[ -e "$SD_OLD" ]]; then
+        rm -rf "$SD_FINAL"
+        if mv "$SD_OLD" "$SD_FINAL" 2>/dev/null; then
+            SD_BACKUP_ACTIVE=0
+        fi
+    fi
+    rm -rf "$SD_ROOT"
+    rm -f "$MANIFEST_TMP"
+    if (( PACKAGE_COMMITTED )) && (( SD_BACKUP_ACTIVE )); then
+        rm -rf "$SD_OLD"
+        SD_BACKUP_ACTIVE=0
+    fi
 }
 trap cleanup_package EXIT
-rm -rf "$SD_ROOT" "$SD_OLD"
-mkdir -p "$OUT_DIR" "$SD_ROOT/switch" "$SD_ROOT/switch/StardewMAPI-nx/Content"
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+mkdir -p "$OUT_DIR"
+# Recover an orphaned previous sdcard from a hard-killed swap, then prune stale staging/backup
+# trees whose owning PID is gone (hard kill leaves hundreds of MB behind otherwise).
+if [[ ! -e "$SD_FINAL" ]]; then
+    for _orphan_old in "$OUT_DIR"/.sdcard-old-*; do
+        [[ -d "$_orphan_old" ]] || continue
+        if mv "$_orphan_old" "$SD_FINAL" 2>/dev/null; then
+            log "Recovered previous sdcard from an interrupted swap: $_orphan_old"
+            break
+        fi
+    done
+fi
+for _stale in "$OUT_DIR"/.sdcard-staging-* "$OUT_DIR"/.sdcard-old-* "$OUT_DIR"/package-manifest.json.tmp-*; do
+    [[ -e "$_stale" ]] || continue
+    _stale_pid="${_stale##*-}"
+    if [[ "$_stale_pid" =~ ^[0-9]+$ ]] && kill -0 "$_stale_pid" 2>/dev/null; then
+        continue
+    fi
+    rm -rf "$_stale"
+done
+for _stale_manifest in "$OUT_DIR"/package-manifest.json.*.tmp; do
+    [[ -e "$_stale_manifest" ]] || continue
+    rm -f "$_stale_manifest"
+done
+rm -rf "$SD_ROOT"
+mkdir -p "$SD_ROOT/switch" "$SD_ROOT/switch/StardewMAPI-nx/Content"
 
 # 1. Files explicitly destined for the SD card (configs, icons, mods-builtin.json, etc.).
 if [[ -d "$PREPARE_DIR/overlay/sdcard" ]]; then
@@ -414,6 +456,24 @@ else
         log "Copying staged mods into switch/StardewMAPI-nx/Mods..."
         copy_mod_full_dir "$PREPARE_DIR/mods" "$SD_ROOT/switch/StardewMAPI-nx/Mods"
     fi
+    # Forwarder-bearing patched mod copies (stage_patch.sh <patch>/patched-mods) replace the
+    # original mod DLLs in unbaked packages so patched targets can resolve generated forwarders.
+    if [[ -d "$PATCH_DIR/patched-mods" && -d "$SD_ROOT/switch/StardewMAPI-nx/Mods" ]]; then
+        shopt -s nullglob
+        _patched_overlay_count=0
+        for _pm_dll in "$PATCH_DIR/patched-mods"/*.dll; do
+            _pm_base="$(basename "$_pm_dll")"
+            while IFS= read -r _pm_dest; do
+                [[ -n "$_pm_dest" ]] || continue
+                cp -f "$_pm_dll" "$_pm_dest" || die "failed to overlay patched mod copy $_pm_dll -> $_pm_dest"
+                _patched_overlay_count=$((_patched_overlay_count + 1))
+            done < <(find "$SD_ROOT/switch/StardewMAPI-nx/Mods" -type f -name "$_pm_base" 2>/dev/null)
+        done
+        shopt -u nullglob
+        if (( _patched_overlay_count > 0 )); then
+            log "Overlaid $_patched_overlay_count patched mod copy(ies) from $PATCH_DIR/patched-mods"
+        fi
+    fi
     for _dir in "${resolved_user_mods_data[@]}"; do
         log "Staging mod data (no *.dll/*.pdb) from $_dir into switch/StardewMAPI-nx/Mods..."
         copy_mod_data_dir "$_dir" "$SD_ROOT/switch/StardewMAPI-nx/Mods"
@@ -428,7 +488,7 @@ done
 smapi_internal_present=0
 smapi_internal_files=0
 smapi_internal_bytes=0
-if [[ -d "$BAKE_DIR/smapi-internal" && "$(dir_file_count "$BAKE_DIR/smapi-internal")" != "0" ]]; then
+if (( BAKED )) && [[ -d "$BAKE_DIR/smapi-internal" && "$(dir_file_count "$BAKE_DIR/smapi-internal")" != "0" ]]; then
     log "Copying SMAPI internal files from $BAKE_DIR/smapi-internal into switch/StardewMAPI-nx/smapi-internal..."
     mkdir -p "$SD_ROOT/switch/StardewMAPI-nx/smapi-internal"
     cp -a "$BAKE_DIR/smapi-internal/." "$SD_ROOT/switch/StardewMAPI-nx/smapi-internal/"
@@ -519,7 +579,7 @@ builtin_sha="$(sha256 "$BUILTIN_MODS_PATH")"
 builtin_bytes="$(file_size "$BUILTIN_MODS_PATH")"
 prepare_sha="$(sha256 "$PREPARE_DIR/prepare.json")"
 bake_sha=""
-if [[ -f "$BAKE_DIR/bake.json" ]]; then
+if (( BAKED )) && [[ -f "$BAKE_DIR/bake.json" ]]; then
     bake_sha="$(sha256 "$BAKE_DIR/bake.json")"
 fi
 
@@ -556,16 +616,22 @@ log "Writing $SD_ROOT/switch/StardewMAPI-nx/version.json"
     printf '}\n'
 } > "$SD_ROOT/switch/StardewMAPI-nx/version.json"
 
-# Swap the fully assembled staging tree into the final sdcard/ only now.
+# Swap the fully assembled staging tree into the final sdcard/ only now. The previous good tree
+# stays in SD_OLD until package-manifest.json is written and validated.
 rm -rf "$SD_OLD"
-if [[ -d "$SD_FINAL" ]]; then
+if [[ -e "$SD_FINAL" ]]; then
     mv "$SD_FINAL" "$SD_OLD"
+    SD_BACKUP_ACTIVE=1
 fi
-mv "$SD_ROOT" "$SD_FINAL"
-rm -rf "$SD_OLD"
+if ! mv "$SD_ROOT" "$SD_FINAL"; then
+    if (( SD_BACKUP_ACTIVE )) && [[ ! -e "$SD_FINAL" && -e "$SD_OLD" ]]; then
+        mv "$SD_OLD" "$SD_FINAL" || true
+        SD_BACKUP_ACTIVE=0
+    fi
+    die "failed to publish the assembled sdcard tree to $SD_FINAL (previous package kept)"
+fi
 
 log "Writing $OUT_DIR/package-manifest.json"
-MANIFEST_TMP="$OUT_DIR/package-manifest.json.tmp-$$"
 {
     printf '{\n'
     printf '  "schema": "stardewmapi-nx.package/1",\n'
@@ -598,8 +664,12 @@ MANIFEST_TMP="$OUT_DIR/package-manifest.json.tmp-$$"
     printf '\n  ]\n'
     printf '}\n'
 } > "$MANIFEST_TMP"
-python3 -c 'import json,sys; json.load(open(sys.argv[1], encoding="utf-8"))' "$MANIFEST_TMP" >/dev/null 2>&1 || true
-mv -f "$MANIFEST_TMP" "$OUT_DIR/package-manifest.json"
+python3 -c 'import json,sys; json.load(open(sys.argv[1], encoding="utf-8"))' "$MANIFEST_TMP" >/dev/null \
+    || die "package-manifest.json failed JSON validation ($MANIFEST_TMP)"
+mv -f "$MANIFEST_TMP" "$OUT_DIR/package-manifest.json" || die "failed to publish package-manifest.json"
+PACKAGE_COMMITTED=1
+rm -rf "$SD_OLD"
+SD_BACKUP_ACTIVE=0
 
 log "packaged SD layout: $SD_FINAL"
 log "  NRO: $SD_FINAL/switch/StardewMAPI-nx.nro ($nro_bytes bytes, sha256 $nro_sha)"

@@ -238,29 +238,64 @@ public sealed class PreflightTests
         using var temp = new TemporaryDirectory();
         var repo = FakeRepo.Create(temp, FakeRepo.NspHelp);
         repo.Probe.SetRun("docker", ["--version"], ProcessProbeResult.NotFound);
+        static string? NoEnv(string name) => null;
 
-        Assert.Equal(CheckStatus.Fail, Find(PreflightChecker.Check(repo.Request(), repo.Probe), "docker").Status);
+        Assert.Equal(CheckStatus.Fail, Find(PreflightChecker.Check(repo.Request(), repo.Probe, getEnvironmentVariable: NoEnv), "docker").Status);
 
-        repo.Probe.IsWindows = false; // Linux host: Auto uses the host toolchain
-        var linuxAuto = Find(PreflightChecker.Check(repo.Request(), repo.Probe), "docker");
-        Assert.Equal(CheckStatus.Skipped, linuxAuto.Status);
-        Assert.Contains("host toolchain", linuxAuto.Detail);
+        repo.Probe.IsWindows = false; // Linux host: Auto uses Docker unless BOTH native toolchains are present
+        var linuxAuto = Find(PreflightChecker.Check(repo.Request(), repo.Probe, getEnvironmentVariable: NoEnv), "docker");
+        Assert.Equal(CheckStatus.Fail, linuxAuto.Status);
 
-        var linuxForce = Find(PreflightChecker.Check(repo.Request() with { Docker = DockerMode.Force }, repo.Probe), "docker");
+        string? OnlyDevkit(string name) => name == "DEVKITPRO" ? "/opt/devkitpro" : null;
+        Assert.Equal(CheckStatus.Fail, Find(PreflightChecker.Check(repo.Request(), repo.Probe, getEnvironmentVariable: OnlyDevkit), "docker").Status);
+        Assert.True(PreflightChecker.AutoUsesDocker(repo.Probe, OnlyDevkit));
+
+        string? BothToolchains(string name) => name switch
+        {
+            "DEVKITPRO" => "/opt/devkitpro",
+            "MONO_NX_SDK" => "/opt/mono-nx-sdk",
+            _ => null,
+        };
+        var linuxNative = Find(PreflightChecker.Check(repo.Request(), repo.Probe, getEnvironmentVariable: BothToolchains), "docker");
+        Assert.Equal(CheckStatus.Skipped, linuxNative.Status);
+        Assert.Contains("host toolchain", linuxNative.Detail);
+        Assert.False(PreflightChecker.AutoUsesDocker(repo.Probe, BothToolchains));
+
+        var linuxForce = Find(PreflightChecker.Check(repo.Request() with { Docker = DockerMode.Force }, repo.Probe, getEnvironmentVariable: NoEnv), "docker");
         Assert.Equal(CheckStatus.Fail, linuxForce.Status);
 
         repo.Probe.IsMacOS = true; // macOS Auto wraps stages in Docker, so a missing CLI fails
-        Assert.Equal(CheckStatus.Fail, Find(PreflightChecker.Check(repo.Request(), repo.Probe), "docker").Status);
+        Assert.Equal(CheckStatus.Fail, Find(PreflightChecker.Check(repo.Request(), repo.Probe, getEnvironmentVariable: NoEnv), "docker").Status);
 
         repo.Probe.IsWindows = true;
         repo.Probe.IsMacOS = false;
         repo.Probe.SetRun("docker", ["--version"], new ProcessProbeResult(true, 0, "Docker version 29.10.1, build c48360f\n", ""));
         repo.Probe.SetRun("docker", ["image", "inspect", GuiSettings.DefaultDockerImage, "--format", "{{.Id}}"],
             new ProcessProbeResult(true, 1, string.Empty, "Cannot connect to the Docker daemon at npipe:////./pipe/dockerDesktopLinuxEngine. Is the docker daemon running?"));
-        var daemon = Find(PreflightChecker.Check(repo.Request(), repo.Probe), "docker");
+        var daemon = Find(PreflightChecker.Check(repo.Request(), repo.Probe, getEnvironmentVariable: NoEnv), "docker");
         Assert.Equal(CheckStatus.Fail, daemon.Status);
         Assert.Contains("daemon", daemon.Detail, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("not present", daemon.Detail);
+    }
+
+    [Fact]
+    public void Docker_ResolvesConfiguredEngine_FromDockerAndEngineEnvironmentVariables()
+    {
+        using var temp = new TemporaryDirectory();
+        var repo = FakeRepo.Create(temp, FakeRepo.NspHelp);
+        repo.Probe.SetRun("podman", ["--version"], new ProcessProbeResult(true, 0, "podman version 5.2.0\n", ""));
+        repo.Probe.SetRun("podman", ["image", "inspect", GuiSettings.DefaultDockerImage, "--format", "{{.Id}}"],
+            new ProcessProbeResult(true, 0, "sha256:abcdef0123456789\n", ""));
+        string? Get(string name) => name == "DOCKER" ? "podman" : null;
+
+        var report = PreflightChecker.Check(repo.Request(), repo.Probe, getEnvironmentVariable: Get);
+
+        var docker = Find(report, "docker");
+        Assert.Equal(CheckStatus.Ok, docker.Status);
+        Assert.Contains("podman", docker.Detail);
+        Assert.Equal("podman", PreflightChecker.ResolveContainerEngine(Get));
+        Assert.Equal("/usr/bin/podman", PreflightChecker.ResolveContainerEngine(name => name == "STARDEWMAPI_NX_ENGINE" ? "/usr/bin/podman" : null));
+        Assert.Equal("docker", PreflightChecker.ResolveContainerEngine(_ => null));
     }
 
     [Fact]
@@ -911,5 +946,47 @@ public sealed class PreflightTests
         repo.Probe.MarkUnwritable(repo.OutputDir);
         var unwritable = PreflightChecker.ValidateBuildInputs(Make(), repo.Root, repo.Probe);
         Assert.Contains(unwritable, error => error.Contains("Not writable", StringComparison.Ordinal));
+
+        // Repo/stage-script, link inputs and content-root checks are part of the GUI build gate too.
+        var missingInputs = PreflightChecker.ValidateBuildInputs(Make() with { InputsDir = temp.Combine("no-inputs") }, repo.Root, repo.Probe);
+        Assert.Contains(missingInputs, error => error.Contains("Link inputs folder", StringComparison.Ordinal));
+
+        var badContentRoot = PreflightChecker.ValidateBuildInputs(Make() with { ContentRoot = "romfs:/bad root" }, repo.Root, repo.Probe);
+        Assert.Contains(badContentRoot, error => error.Contains("content-root", StringComparison.OrdinalIgnoreCase));
+
+        var noRepo = PreflightChecker.ValidateBuildInputs(Make() with { OutputKind = OutputKind.SdPackage }, resolvedRepoRoot: null, repo.Probe);
+        Assert.Contains(noRepo, error => error.Contains("Repository", StringComparison.OrdinalIgnoreCase));
+
+        repo.Probe.RemoveFile(Path.Combine(repo.Root, "scripts", "stage_nsp.sh"));
+        var missingStageScript = PreflightChecker.ValidateBuildInputs(Make(), repo.Root, repo.Probe);
+        Assert.Contains(missingStageScript, error => error.Contains("stage_nsp.sh", StringComparison.Ordinal));
+
+        repo.Probe.AddFile(Path.Combine(repo.Root, "scripts", "stage_nsp.sh"));
+        repo.Probe.RemoveFile(Path.Combine(repo.Root, "scripts", "stage_bake.sh"));
+        Assert.Contains(PreflightChecker.ValidateBuildInputs(Make(), repo.Root, repo.Probe), error => error.Contains("stage_bake.sh", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Mods_NestedManifestCountsAsModsPresent_AndEmptyFolderDoesNot()
+    {
+        using var temp = new TemporaryDirectory();
+        var repo = FakeRepo.Create(temp, FakeRepo.NspHelp);
+        repo.Probe.RemoveFile(Path.Combine(repo.ModsDir, "MyMod", "manifest.json"));
+        repo.Probe.AddDirectory(Path.Combine(repo.ModsDir, "Group"));
+        repo.Probe.AddDirectory(Path.Combine(repo.ModsDir, "Group", "GroupedMod"));
+        repo.Probe.AddFile(Path.Combine(repo.ModsDir, "Group", "GroupedMod", "manifest.json"), "{}");
+
+        var grouped = PreflightChecker.Check(repo.Request(), repo.Probe);
+        Assert.Equal(CheckStatus.Ok, Find(grouped, "smapi").Status);
+        Assert.Contains("Full mod AOT inputs", Find(grouped, "mod-aot").Detail);
+        Assert.True(ModScanner.HasAnyMod(repo.ModsDir, repo.Probe));
+
+        repo.Probe.RemoveFile(Path.Combine(repo.ModsDir, "Group", "GroupedMod", "manifest.json"));
+        repo.Probe.RemoveFile(Path.Combine(repo.ModsDir, "MyMod"));
+        repo.Probe.RemoveFile(PreflightChecker.SmapiPath(repo.Root));
+        var empty = PreflightChecker.Check(repo.Request(), repo.Probe);
+        Assert.Equal(CheckStatus.Warn, Find(empty, "smapi").Status);
+        Assert.Contains("No mods found", Find(empty, "mod-aot").Detail);
+        Assert.False(ModScanner.HasAnyMod(repo.ModsDir, repo.Probe));
     }
 }

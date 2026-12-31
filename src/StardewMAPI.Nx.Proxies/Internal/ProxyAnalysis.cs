@@ -1020,7 +1020,7 @@ internal sealed class ProxyAnalysis
         kind = 0;
         position = 0;
         MethodReference element = reference is GenericInstanceMethod genericInstance ? genericInstance.ElementMethod : reference;
-        string key = element.FullName;
+        string key = consumerAssemblyName + "|" + element.FullName;
         if (!_helperGetApiCache.TryGetValue(key, out (int Kind, int Position)? cached))
         {
             cached = FindHelperGetApiParameter(element, consumerAssemblyName);
@@ -1245,7 +1245,7 @@ internal sealed class ProxyAnalysis
                 return null;
 
             using JsonDocument document = JsonDocument.Parse(
-                File.ReadAllText(manifestPath),
+                ProxyManifestReader.ReadText(manifestPath),
                 new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
             JsonElement root = document.RootElement;
             if (root.ValueKind != JsonValueKind.Object)

@@ -87,9 +87,16 @@ internal sealed class XtileDrawCachePass : IGamePatchPass
             return execution.Skipped($"Target type '{DeviceTypeName}' was not found in this assembly.");
         }
 
-        if (device.Fields.Any(field => field.Name == LastTileSheetFieldName))
+        bool completeExisting = HasCompletePatchShape(device);
+        if (completeExisting)
         {
-            return execution.Skipped($"Already patched: '{DeviceTypeName}' already has the '{LastTileSheetFieldName}' cache field.");
+            return execution.Skipped($"Already patched: '{DeviceTypeName}' already has the '{LastTileSheetFieldName}' cache field and all lazy-load/content-cache helper methods.");
+        }
+
+        if (HasAnyPatchMarker(device))
+        {
+            return execution.Unsupported(
+                $"Partially patched/legacy input: '{DeviceTypeName}' carries some xtile-draw-cache markers (cache fields/helper methods) but not the complete expected shape (fields {LastTileSheetFieldName}/{LastTextureFieldName}/{FailedTileSheetsFieldName}, helpers {LoadTileSheetTextureMethodName}/{TryLoadTextureMethodName}/{GetSeasonalAlternativeMethodName}/{PreloadTileSheetsMethodName}/{GetLoadedTileSheetsMethodName}); repair the input xTile.dll first.");
         }
 
         MethodDefinition? drawTile = FindSingleMethod(device, "DrawTile", static parameters => parameters.Count == 3);
@@ -1552,5 +1559,83 @@ internal sealed class XtileDrawCachePass : IGamePatchPass
 
         variable = null!;
         return false;
+    }
+
+    /// <summary>
+    /// Gets whether <c>XnaDisplayDevice</c> carries the complete xtile-draw-cache shape: all cache fields, all
+    /// lazy-loading/eviction helper methods with the expected signatures, a DrawTile body that uses the cache
+    /// fields, and a lazy LoadTileSheet that no longer calls ContentManager.Load. Used for idempotency and by the
+    /// main-assembly content-cache gate so a legacy/partial marker is never trusted as "already patched".
+    /// </summary>
+    internal static bool HasCompletePatchShape(TypeDefinition device)
+    {
+        bool hasLastTileSheet = device.Fields.Any(field => field.Name == LastTileSheetFieldName && field.FieldType.FullName == TileSheetTypeName);
+        bool hasLastTexture = device.Fields.Any(field => field.Name == LastTextureFieldName && field.FieldType.FullName == TextureTypeName);
+        bool hasFailed = device.Fields.Any(field => field.Name == FailedTileSheetsFieldName);
+        if (!hasLastTileSheet || !hasLastTexture || !hasFailed)
+        {
+            return false;
+        }
+
+        bool hasLoadTileSheetTexture = device.Methods.Any(method => method.Name == LoadTileSheetTextureMethodName
+            && method.HasBody
+            && !method.IsStatic
+            && method.Parameters.Count == 1
+            && method.Parameters[0].ParameterType.FullName == TileSheetParameterType
+            && method.ReturnType.FullName == TextureTypeName);
+        bool hasTryLoadTexture = device.Methods.Any(method => method.Name == TryLoadTextureMethodName
+            && method.HasBody
+            && !method.IsStatic
+            && method.Parameters.Count == 1
+            && method.Parameters[0].ParameterType.FullName == "System.String"
+            && method.ReturnType.FullName == TextureTypeName);
+        bool hasGetSeasonalAlternative = device.Methods.Any(method => method.Name == GetSeasonalAlternativeMethodName
+            && method.HasBody
+            && method.IsStatic
+            && method.Parameters.Count == 2
+            && method.Parameters[0].ParameterType.FullName == "System.String"
+            && method.Parameters[1].ParameterType.FullName == "System.Int32"
+            && method.ReturnType.FullName == "System.String");
+        bool hasPreloadTileSheets = device.Methods.Any(method => method.Name == PreloadTileSheetsMethodName
+            && method.HasBody
+            && method.IsPublic
+            && !method.IsStatic
+            && method.Parameters.Count == 1
+            && method.Parameters[0].ParameterType.FullName == MapTypeName
+            && method.ReturnType.MetadataType == MetadataType.Void);
+        bool hasGetLoadedTileSheets = device.Methods.Any(method => method.Name == GetLoadedTileSheetsMethodName
+            && method.HasBody
+            && method.IsPublic
+            && !method.IsStatic
+            && method.Parameters.Count == 0
+            && method.ReturnType is ArrayType array && array.ElementType.FullName == TileSheetTypeName);
+        if (!hasLoadTileSheetTexture || !hasTryLoadTexture || !hasGetSeasonalAlternative || !hasPreloadTileSheets || !hasGetLoadedTileSheets)
+        {
+            return false;
+        }
+
+        MethodDefinition? drawTile = device.Methods.FirstOrDefault(method => method.Name == "DrawTile" && method.HasBody && method.Parameters.Count == 3);
+        bool drawUsesCache = drawTile is not null
+            && drawTile.Body.Instructions.Any(instruction => instruction.Operand is FieldReference field
+                && field.DeclaringType.FullName == DeviceTypeName
+                && field.Name is LastTileSheetFieldName or LastTextureFieldName);
+        if (!drawUsesCache)
+        {
+            return false;
+        }
+
+        MethodDefinition? loadTileSheet = device.Methods.FirstOrDefault(method => method.Name == "LoadTileSheet" && method.HasBody && method.Parameters.Count == 1);
+        bool loadIsLazy = loadTileSheet is not null
+            && !loadTileSheet.Body.Instructions.Any(instruction => instruction.Operand is MethodReference called
+                && called.DeclaringType.FullName == ContentManagerTypeName
+                && called.Name == "Load");
+        return loadIsLazy;
+    }
+
+    private static bool HasAnyPatchMarker(TypeDefinition device)
+    {
+        bool fieldMarker = device.Fields.Any(field => field.Name is LastTileSheetFieldName or LastTextureFieldName or FailedTileSheetsFieldName);
+        bool methodMarker = device.Methods.Any(method => method.Name is LoadTileSheetTextureMethodName or TryLoadTextureMethodName or GetSeasonalAlternativeMethodName or PreloadTileSheetsMethodName or GetLoadedTileSheetsMethodName);
+        return fieldMarker || methodMarker;
     }
 }

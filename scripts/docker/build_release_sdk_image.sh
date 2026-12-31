@@ -93,7 +93,7 @@ while (( $# > 0 )); do
     esac
 done
 
-DOCKER_BIN="${DOCKER:-docker}"
+DOCKER_BIN="$(resolve_container_engine)"
 if ! command -v "$DOCKER_BIN" >/dev/null 2>&1; then
     die "'$DOCKER_BIN' not found; Docker (or Podman with DOCKER=podman) is required to build the toolchain image"
 fi

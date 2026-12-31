@@ -289,10 +289,26 @@ internal static class GeneratedSourceWriter
                                     "BakedTexture2DReader supports SurfaceFormat.Color, Dxt1, Dxt3 and Dxt5; the XNB requests " + surfaceFormat + ".");
                         }
 
-                        if (width <= 0 || height <= 0 || width > 16384 || height > 16384 || levelCount <= 0 || levelCount > 32)
+                        if (width <= 0 || height <= 0 || width > BakedDxt.MaxDimension || height > BakedDxt.MaxDimension || levelCount <= 0 || levelCount > 32)
                         {
                             throw new global::Microsoft.Xna.Framework.Content.ContentLoadException(
                                 "BakedTexture2DReader received invalid texture dimensions " + width + "x" + height + " with " + levelCount + " mip level(s).");
+                        }
+
+                        // Bound the decoded RGBA allocation (all mip levels) before reading any compressed level data.
+                        // A 16384x16384 Dxt1 level packed in 128 MB would otherwise expand to a 1 GiB byte[].
+                        long totalDecodedBytes = 0;
+                        for (int mip = 0; mip < levelCount; mip++)
+                        {
+                            long mipWidth = global::System.Math.Max(width >> mip, 1);
+                            long mipHeight = global::System.Math.Max(height >> mip, 1);
+                            totalDecodedBytes += mipWidth * mipHeight * 4;
+                        }
+
+                        if (totalDecodedBytes <= 0 || totalDecodedBytes > BakedDxt.MaxDecodedBytes)
+                        {
+                            throw new global::Microsoft.Xna.Framework.Content.ContentLoadException(
+                                "BakedTexture2DReader decoded texture size " + totalDecodedBytes + " bytes exceeds the supported limit of " + BakedDxt.MaxDecodedBytes + " bytes (" + width + "x" + height + " with " + levelCount + " mip level(s)).");
                         }
 
                         global::Microsoft.Xna.Framework.Graphics.Texture2D texture = existingInstance
@@ -314,7 +330,7 @@ internal static class GeneratedSourceWriter
                                 : surfaceFormat == global::Microsoft.Xna.Framework.Graphics.SurfaceFormat.Dxt1
                                     ? blocksX * blocksY * 8
                                     : blocksX * blocksY * 16;
-                            if (expectedLevelBytes <= 0 || expectedLevelBytes > 256L * 1024 * 1024)
+                            if (expectedLevelBytes <= 0 || expectedLevelBytes > BakedDxt.MaxDecodedBytes)
                             {
                                 throw new global::Microsoft.Xna.Framework.Content.ContentLoadException(
                                     "BakedTexture2DReader level " + level + " size " + expectedLevelBytes + " exceeds the supported limit.");
@@ -368,9 +384,30 @@ internal static class GeneratedSourceWriter
                 [global::System.CodeDom.Compiler.GeneratedCodeAttribute("StardewMAPI.Nx.ContentReaders", "0.1.0")]
                 internal static class BakedDxt
                 {
+                    internal const int MaxDimension = 4096;
+                    internal const long MaxDecodedBytes = 64L * 1024 * 1024;
+
+                    private static byte[] AllocateDecodedBuffer(int width, int height)
+                    {
+                        if (width <= 0 || height <= 0 || width > MaxDimension || height > MaxDimension)
+                        {
+                            throw new global::Microsoft.Xna.Framework.Content.ContentLoadException(
+                                "BakedDxt received invalid texture dimensions " + width + "x" + height + ".");
+                        }
+
+                        long decodedBytes = (long)width * height * 4;
+                        if (decodedBytes <= 0 || decodedBytes > MaxDecodedBytes)
+                        {
+                            throw new global::Microsoft.Xna.Framework.Content.ContentLoadException(
+                                "BakedDxt decoded texture size " + decodedBytes + " bytes exceeds the supported limit of " + MaxDecodedBytes + " bytes.");
+                        }
+
+                        return new byte[(int)decodedBytes];
+                    }
+
                     public static byte[] DecompressDxt1(byte[] imageData, int width, int height)
                     {
-                        byte[] imageDataOut = new byte[width * height * 4];
+                        byte[] imageDataOut = AllocateDecodedBuffer(width, height);
                         using (var imageStream = new global::System.IO.MemoryStream(imageData, false))
                         using (var imageReader = new global::System.IO.BinaryReader(imageStream))
                         {
@@ -434,7 +471,7 @@ internal static class GeneratedSourceWriter
 
                     public static byte[] DecompressDxt3(byte[] imageData, int width, int height)
                     {
-                        byte[] imageDataOut = new byte[width * height * 4];
+                        byte[] imageDataOut = AllocateDecodedBuffer(width, height);
                         using (var imageStream = new global::System.IO.MemoryStream(imageData, false))
                         using (var imageReader = new global::System.IO.BinaryReader(imageStream))
                         {
@@ -515,7 +552,7 @@ internal static class GeneratedSourceWriter
 
                     public static byte[] DecompressDxt5(byte[] imageData, int width, int height)
                     {
-                        byte[] imageDataOut = new byte[width * height * 4];
+                        byte[] imageDataOut = AllocateDecodedBuffer(width, height);
                         using (var imageStream = new global::System.IO.MemoryStream(imageData, false))
                         using (var imageReader = new global::System.IO.BinaryReader(imageStream))
                         {

@@ -33,11 +33,10 @@ public sealed class PatchApplier
 
         // Never allow the output directory to be one of the target directories: patched copies must go to a
         // separate directory so input targets are not overwritten and a second run cannot double-apply.
-        StringComparison pathComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-        string normalizedOutput = Path.TrimEndingDirectorySeparator(outputDirectory);
+        // Canonical comparison resolves junctions/symlinks/8.3 aliases (the lexical path alone is bypassable).
         foreach (string targetDirectory in report.TargetDirectories)
         {
-            if (string.Equals(normalizedOutput, Path.TrimEndingDirectorySeparator(targetDirectory), pathComparison))
+            if (CanonicalPath.AreEqual(outputDirectory, targetDirectory))
             {
                 report.Errors.Add($"Output directory must differ from target directory '{targetDirectory}'; patched copies are written to a separate output directory and target inputs are never modified.");
                 return report;
@@ -197,8 +196,8 @@ public sealed class PatchApplier
                         continue;
                     }
 
-                    if (!string.Equals(fullDirectory, _outputDirectory, StringComparison.OrdinalIgnoreCase) &&
-                        IsStrictlyUnder(fullPath, _outputDirectory))
+                    if (!CanonicalPath.AreEqual(fullDirectory, _outputDirectory) &&
+                        CanonicalPath.IsStrictlyUnder(fullPath, _outputDirectory))
                     {
                         // Never treat previous patcher output as an input target.
                         continue;
@@ -684,6 +683,17 @@ public sealed class PatchApplier
                         return false;
                     }
 
+                    if (!filterNormalParameters && nameCandidates.Count > 1)
+                    {
+                        // Harmony/AccessTools.Method retries with Type.EmptyTypes on an ambiguous match:
+                        // when a parameterless overload exists, it is the deterministic target.
+                        List<MethodDefinition> parameterless = nameCandidates.Where(static candidate => candidate.Parameters.Count == 0).ToList();
+                        if (parameterless.Count == 1)
+                        {
+                            nameCandidates = parameterless;
+                        }
+                    }
+
                     break;
 
                 case "Getter":
@@ -719,10 +729,15 @@ public sealed class PatchApplier
                     break;
 
                 case "Constructor":
-                    nameCandidates = type.Methods.Where(m => m.IsConstructor && !m.IsStatic).ToList();
+                    bool constructorTypesSpecified = info.TargetParameterTypesSpecified || info.TargetParameterTypes.Count > 0;
+                    nameCandidates = type.Methods
+                        .Where(m => m.IsConstructor && !m.IsStatic && (!constructorTypesSpecified ? m.Parameters.Count == 0 : true))
+                        .ToList();
                     if (nameCandidates.Count == 0)
                     {
-                        reason = $"target type '{type.FullName}' has no instance constructor";
+                        reason = constructorTypesSpecified
+                            ? $"target type '{type.FullName}' has no instance constructor"
+                            : $"target type '{type.FullName}' has no parameterless constructor";
                         return false;
                     }
 
@@ -1247,7 +1262,7 @@ public sealed class PatchApplier
                    $"{run.InstructionsAfter} instruction(s), {run.ExceptionHandlers} exception handler(s), {run.NewLocals} new local(s)";
         }
 
-        private sealed record PendingWrite(string TempPath, string Destination, TargetContext? Context);
+        private sealed record PendingWrite(string TempPath, string Destination, TargetContext? Context, string? SourcePath = null);
 
         private void WriteOutputs()
         {
@@ -1283,20 +1298,31 @@ public sealed class PatchApplier
                 foreach (PendingWrite item in pending)
                 {
                     TryDelete(item.TempPath);
+                    if (item.Context is not null)
+                    {
+                        ReclassifyAppliedAsSkipped(item.Context, $"output was not written: another error aborted the write ({string.Join("; ", _report.Errors.Take(2))})");
+                    }
                 }
 
                 return;
             }
 
-            for (int i = 0; i < pending.Count; i++)
+            // Commit patched mod copies first: if a mod copy write fails, no target assembly claiming to call
+            // its forwarders has been committed yet and all remaining target entries can be reclassified.
+            var commitOrder = pending.OrderBy(static item => item.Context is null ? 0 : 1).ToList();
+            for (int i = 0; i < commitOrder.Count; i++)
             {
-                PendingWrite item = pending[i];
+                PendingWrite item = commitOrder[i];
                 try
                 {
                     ReplaceFileWithRetry(item.TempPath, item.Destination);
                     if (item.Context is null)
                     {
                         _report.ModAssembliesWritten.Add(item.Destination);
+                        if (item.SourcePath is not null)
+                        {
+                            _report.ModAssemblySources[item.Destination] = item.SourcePath;
+                        }
                     }
                     else
                     {
@@ -1306,17 +1332,17 @@ public sealed class PatchApplier
                 }
                 catch (Exception ex)
                 {
-                    for (int j = i; j < pending.Count; j++)
-                    {
-                        TryDelete(pending[j].TempPath);
-                    }
-
                     _report.Errors.Add($"Failed to write '{item.Destination}': {ex.Message}");
-                    if (item.Context is not null)
+                    for (int j = i; j < commitOrder.Count; j++)
                     {
-                        item.Context.Failed = true;
-                        item.Context.FailureReason = ex.Message;
-                        ReclassifyAppliedAsSkipped(item.Context, $"output write failed; assembly was not written: {ex.Message}");
+                        PendingWrite pendingItem = commitOrder[j];
+                        TryDelete(pendingItem.TempPath);
+                        if (pendingItem.Context is not null)
+                        {
+                            pendingItem.Context.Failed = true;
+                            pendingItem.Context.FailureReason = ex.Message;
+                            ReclassifyAppliedAsSkipped(pendingItem.Context, $"output write failed; assembly was not written: {ex.Message}");
+                        }
                     }
 
                     break;
@@ -1342,9 +1368,26 @@ public sealed class PatchApplier
                 }
 
                 // Patched mod copies (with generated forwarders) go under <output-dir>/mods; the input mod
-                // DLLs supplied via --mod are read-only inputs and are never rewritten in place.
-                string destination = Path.Combine(modsDirectory, Path.GetFileName(sourcePath));
-                if (!usedDestinations.Add(destination))
+                // DLLs supplied via --mod are read-only inputs and are never rewritten in place. When
+                // --mods-dir is known and the mod lives under it, mirror its relative layout instead of
+                // flattening every mod to its file name.
+                string relativePath = Path.GetFileName(sourcePath);
+                if (!string.IsNullOrWhiteSpace(_options.ModsDirectory))
+                {
+                    string modsRoot = Path.GetFullPath(_options.ModsDirectory!);
+                    string fullSource = Path.GetFullPath(sourcePath);
+                    if (CanonicalPath.IsStrictlyUnder(fullSource, modsRoot))
+                    {
+                        string candidate = Path.GetRelativePath(modsRoot, fullSource);
+                        if (!Path.IsPathRooted(candidate) && !candidate.Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar]).Contains(".."))
+                        {
+                            relativePath = candidate;
+                        }
+                    }
+                }
+
+                string destination = Path.Combine(modsDirectory, relativePath);
+                if (!usedDestinations.Add(destination) || !CanonicalPath.IsStrictlyUnder(destination, modsDirectory))
                 {
                     _report.Errors.Add($"Cannot write patch forwarders for mod assembly '{assembly.Name.Name}': multiple mod inputs map to '{destination}'.");
                     continue;
@@ -1373,7 +1416,7 @@ public sealed class PatchApplier
                         }
                     }
 
-                    pending.Add(new PendingWrite(temporaryPath, destination, Context: null));
+                    pending.Add(new PendingWrite(temporaryPath, destination, Context: null, sourcePath));
                 }
                 catch (Exception ex)
                 {
@@ -1420,6 +1463,15 @@ public sealed class PatchApplier
                 context.FailureReason = $"output path collision with '{otherSource}'";
                 _report.Errors.Add($"Failed to write patched target assembly '{destination}': output path collision with '{otherSource}'");
                 ReclassifyAppliedAsSkipped(context, $"output path collision; assembly was not written: {destination}");
+                return;
+            }
+
+            if (CanonicalPath.AreEqual(destination, context.SourcePath) || CanonicalPath.IsStrictlyUnder(destination, _outputDirectory) is false)
+            {
+                context.Failed = true;
+                context.FailureReason = $"output path '{destination}' resolves outside the output directory or onto input '{context.SourcePath}'";
+                _report.Errors.Add($"Failed to write patched target assembly '{destination}': output path '{destination}' resolves outside the output directory or onto input '{context.SourcePath}'");
+                ReclassifyAppliedAsSkipped(context, $"output path resolves onto input or outside output directory; assembly was not written: {destination}");
                 return;
             }
 
@@ -1474,6 +1526,7 @@ public sealed class PatchApplier
                     }
                 }
 
+                _writtenOutputs[destination] = context.SourcePath;
                 pending.Add(new PendingWrite(temporaryPath, destination, context));
             }
             catch (Exception ex)
@@ -1672,12 +1725,8 @@ public sealed class PatchApplier
             }
         }
 
-        private static bool IsStrictlyUnder(string filePath, string directory)
-        {
-            var normalizedDirectory = directory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) +
-                                      Path.DirectorySeparatorChar;
-            return filePath.StartsWith(normalizedDirectory, StringComparison.OrdinalIgnoreCase);
-        }
+        private static bool IsStrictlyUnder(string filePath, string directory) =>
+            CanonicalPath.IsStrictlyUnder(filePath, directory);
 
         private static void TryDelete(string path)
         {

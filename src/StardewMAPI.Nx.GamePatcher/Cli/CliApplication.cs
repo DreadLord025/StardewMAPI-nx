@@ -428,6 +428,7 @@ public static class CliApplication
         // even when --output-dir is nested inside the game directory (it belongs to the chosen output location).
         string fullOutputDir = Path.GetFullPath(outputDir);
         bool directoryInput = Directory.Exists(gameDir);
+        string? singleInputAssembly = null;
         if (directoryInput)
         {
             if (!TryResolveGameAssemblyPath(gameDir, out _, out string? resolveError))
@@ -441,10 +442,14 @@ public static class CliApplication
             stderr.WriteLine(Invariant($"error: {fileResolveError}"));
             return ExitError;
         }
+        else
+        {
+            singleInputAssembly = resolvedAssembly;
+        }
 
         string inputDirectory = directoryInput
             ? Path.GetFullPath(gameDir)
-            : Path.GetDirectoryName(Path.GetFullPath(TryResolveGameAssemblyPath(gameDir, out string singleAssembly, out _) ? singleAssembly : gameDir)) ?? string.Empty;
+            : Path.GetDirectoryName(Path.GetFullPath(singleInputAssembly!)) ?? string.Empty;
         string preReportTarget = reportPath is not null
             ? Path.GetFullPath(reportPath)
             : Path.Combine(fullOutputDir, "game-patch-report.json");
@@ -454,6 +459,19 @@ public static class CliApplication
         {
             stderr.WriteLine(Invariant($"error: refusing to write the report inside the game/input directory ('{preReportTarget}')."));
             return ExitError;
+        }
+
+        // Refuse a report path that would overwrite a planned patched output assembly after a successful apply.
+        foreach (string plannedOutput in GetPlannedOutputAssemblies(directoryInput, inputDirectory, fullOutputDir, singleInputAssembly))
+        {
+            if (string.Equals(
+                    GamePatcher.CanonicalizeDirectoryPath(plannedOutput),
+                    GamePatcher.CanonicalizeDirectoryPath(preReportTarget),
+                    OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+            {
+                stderr.WriteLine(Invariant($"error: refusing to write the report over planned output assembly '{plannedOutput}'."));
+                return ExitError;
+            }
         }
 
         if (directoryInput)
@@ -466,10 +484,7 @@ public static class CliApplication
             return ReportDiagnostics(setReport, stderr) ? ExitError : ExitSuccess;
         }
 
-        GamePatchReport report = GamePatcher.Apply(
-            TryResolveGameAssemblyPath(gameDir, out string singleInputPath, out _) ? singleInputPath : gameDir,
-            outputDir,
-            options);
+        GamePatchReport report = GamePatcher.Apply(singleInputAssembly!, outputDir, options);
 
         string reportTarget = preReportTarget;
         GamePatcherJson.WriteFile(reportTarget, report);
@@ -613,6 +628,47 @@ public static class CliApplication
         return true;
     }
 
+    private static IEnumerable<string> GetPlannedOutputAssemblies(bool directoryInput, string inputDirectory, string outputDirectory, string? singleInputAssembly)
+    {
+        if (!directoryInput)
+        {
+            if (singleInputAssembly is not null)
+            {
+                yield return Path.Combine(outputDirectory, Path.GetFileName(singleInputAssembly));
+            }
+
+            yield break;
+        }
+
+        var targetFileNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { GamePatcher.DefaultGameAssemblyFileName };
+        foreach (GamePatchDefinition definition in GamePatcher.Passes)
+        {
+            if (!string.IsNullOrEmpty(definition.TargetAssembly))
+            {
+                targetFileNames.Add(definition.TargetAssembly + ".dll");
+            }
+        }
+
+        foreach (string fileName in targetFileNames)
+        {
+            string? present = null;
+            try
+            {
+                present = Directory.EnumerateFiles(inputDirectory, "*", SearchOption.TopDirectoryOnly)
+                    .FirstOrDefault(path => string.Equals(Path.GetFileName(path), fileName, StringComparison.OrdinalIgnoreCase));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Validation/report collision check is best-effort if the input directory cannot be enumerated.
+            }
+
+            if (present is not null)
+            {
+                yield return Path.Combine(outputDirectory, Path.GetFileName(present));
+            }
+        }
+    }
+
     private static bool IsInsideDirectory(string filePath, string directory)
     {
         if (string.IsNullOrEmpty(directory))
@@ -681,11 +737,9 @@ public static class CliApplication
         bool failed = false;
         foreach (GamePatchResult pass in passes)
         {
-            if (GamePatcher.IsOptionalPass(pass.Id))
-            {
-                continue;
-            }
-
+            // Every pass present in an apply report was explicitly requested (--pass / enabling flag) or
+            // auto-enabled by a supplied prerequisite; opt-in/conditional passes are not emitted otherwise,
+            // so a non-"already patched" Unsupported/Skipped result always fails the requested apply.
             bool alreadyPatched = pass.Status == GamePatchStatus.Skipped
                 && pass.Reason.Contains("already patched", StringComparison.OrdinalIgnoreCase);
             if (pass.Status is GamePatchStatus.Applied or GamePatchStatus.Available || alreadyPatched)

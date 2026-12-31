@@ -1,4 +1,4 @@
-using System.Security.Cryptography;
+﻿using System.Security.Cryptography;
 using Mono.Cecil;
 using Mono.Cecil.Cil;
 
@@ -28,8 +28,11 @@ public static class SystemReflectionMetadataBclPatch
         ArgumentException.ThrowIfNullOrWhiteSpace(outputAssembly);
         string inputPath = Path.GetFullPath(inputAssembly);
         string outputPath = Path.GetFullPath(outputAssembly);
-        if (string.Equals(inputPath, outputPath, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+        if (BclAtomicOutput.PathsReferToSameLocation(inputPath, outputPath))
+        {
             return Failed(inputPath, $"Output path must differ from the input path; the input assembly is never modified: '{inputPath}'.");
+        }
+
         if (!File.Exists(inputPath))
             return Failed(inputPath, $"Input assembly not found: {inputPath}");
 
@@ -107,7 +110,7 @@ public static class SystemReflectionMetadataBclPatch
                     outputPath,
                     temp => File.WriteAllBytes(temp, inputBytes),
                     Verify,
-                    out byte[]? alreadyBytes);
+                    out byte[]? alreadyBytes, inputPath);
                 if (alreadyErrors.Count > 0)
                 {
                     return Failed(inputPath, [.. alreadyErrors]);
@@ -122,7 +125,7 @@ public static class SystemReflectionMetadataBclPatch
                 outputPath,
                 temp => File.WriteAllBytes(temp, patchedBytes),
                 Verify,
-                out byte[]? patchedOutputBytes);
+                out byte[]? patchedOutputBytes, inputPath);
             if (verifyErrors.Count > 0)
             {
                 return Failed(inputPath, [.. verifyErrors]);

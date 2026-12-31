@@ -269,16 +269,16 @@ chmod +x stardewmapi-nx-macos-arm64
 | Опция | Назначение |
 | --- | --- |
 | `--game-dir <dir>` (алиасы `--game`, `--path`) | Папка установки Stardew Valley. |
-| `--mods-dir <dir>` (алиас `--mods`, можно повторять) | Корневые папки модов; при наличии моды запекаются. |
+| `--mods-dir <dir>` (алиас `--mods`) | Mod root folder; `build`/`plan` accept one root (multiple roots fail with `MULTIPLE_MODS_ROOTS`); baked when present. |
 | `--workdir <dir>` | Рабочая/кэш-папка стадий (по умолчанию `~/.cache/stardewmapi-nx`). |
-| `--out-dir <dir>` (алиасы `--output`, `-o`) | Папка результатов: `build-manifest.json`, `nsp-manifest.json`, `.nsp` или `sdcard/`. |
+| `--out-dir <dir>` (алиасы `--output`, `-o`) | Output directory for `build-manifest.json`, `nsp-manifest.json`, the `.nsp` or `sdcard/` (default: `STARDEWMAPI_NX_OUT_DIR` or `<workdir>/dist`). |
 | `--nsp` / `--keys <path>` | Запустить стадию упаковки NSP; путь к `prod.keys` (только чтение, никогда не копируется и не печатается). |
 | `--json-saves` | Сгенерировать `SaveSerialization.dll` и перевести основное сохранение на типизированный JSON (`SJ01` + zlib). |
 | `--no-bake` | Пропустить стадию bake, даже если моды есть. |
 | `--aot-mode fast\|optimized` | Профиль AOT: `fast` (по умолчанию) или `optimized` (LLVM AOT + дедупликация generic-кода; сборка дольше, код меньше и быстрее). |
 | `--lz4-xnb` | Транскодировать XNB LZX → чистый LZ4 на стадии package/NSP (по умолчанию выключено). |
 | `--perf-logging` / `--no-perf-logging` | Принудительно включить или выключить диагностику производительности stage_patch (`--fps-profile` + `--save-timing`); в справке CLI указано, что для прямых CLI-сборок они включены по умолчанию, а GUI-сборки передают `--no-perf-logging`, если не включена галочка *Performance logging*. |
-| `--docker` / `--no-docker` | Принудительно включить или выключить запуск стадий aot/link/nsp в Docker (по умолчанию auto на не-Linux хостах). |
+| `--docker` / `--no-docker` | Force or disable Docker wrapping of the aot/link/nsp stages (default: auto - Docker on Windows/macOS, and on Linux without both devkitPro and mono-nx SDK). |
 | `--fresh` | Перезапустить prepare с нуля (`stage_prepare.sh --clean`). |
 | `--json`, `--dry-run`, `--help`, `--version` | JSON-вывод, печать плана без записи файлов, справка, версия. |
 

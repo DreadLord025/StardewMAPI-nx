@@ -14,6 +14,8 @@ internal static class PngDecoder
     public const int MaxPixels = 16 * 1024 * 1024;
     // Decoded working set (RGBA output + inflated scanlines) accepted by the managed decoder.
     internal const long MaxWorkingBytes = 96L * 1024 * 1024;
+    // Compressed input/IDAT budget: one accepted working set worth of bytes at most.
+    internal const int MaxInputBytes = (int)MaxWorkingBytes;
     private const int MaxDimension = 65535;
 
     private static readonly byte[] Signature = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
@@ -40,9 +42,43 @@ internal static class PngDecoder
     /// <summary>Decodes a PNG file into straight RGBA8 bytes (4 bytes per pixel, row-major, top-to-bottom).</summary>
     public static byte[] DecodeRgba(ReadOnlySpan<byte> png, out int width, out int height)
     {
-        PngHeader header = Parse(png, out byte[] idat);
+        if (png.Length > MaxInputBytes)
+        {
+            throw new InvalidDataException($"PNG: input {png.Length} bytes exceeds the supported {MaxInputBytes} byte input limit.");
+        }
+
+        PngHeader header = Parse(png, out List<IdatSlice> idatSlices);
         width = header.Width;
         height = header.Height;
+
+        ReadOnlySpan<byte> idat;
+        if (idatSlices.Count == 1)
+        {
+            idat = png.Slice(idatSlices[0].Offset, idatSlices[0].Length);
+        }
+        else if (idatSlices.Count == 0)
+        {
+            idat = ReadOnlySpan<byte>.Empty;
+        }
+        else
+        {
+            int total = 0;
+            for (int i = 0; i < idatSlices.Count; i++)
+            {
+                total = checked(total + idatSlices[i].Length);
+            }
+
+            byte[] combined = new byte[total];
+            int offset = 0;
+            for (int i = 0; i < idatSlices.Count; i++)
+            {
+                IdatSlice slice = idatSlices[i];
+                png.Slice(slice.Offset, slice.Length).CopyTo(combined.AsSpan(offset, slice.Length));
+                offset += slice.Length;
+            }
+
+            idat = combined;
+        }
 
         int bitsPerPixel = BitsPerPixel(header.ColorType, header.BitDepth);
         int filterBpp = Math.Max(1, bitsPerPixel >> 3);
@@ -81,7 +117,19 @@ internal static class PngDecoder
         return rgba;
     }
 
-    private static void DecodeInterlaced(PngHeader header, byte[] idat, byte[] rgba, int bitsPerPixel, int filterBpp)
+    private readonly struct IdatSlice
+    {
+        public IdatSlice(int offset, int length)
+        {
+            Offset = offset;
+            Length = length;
+        }
+
+        public int Offset { get; }
+        public int Length { get; }
+    }
+
+    private static void DecodeInterlaced(PngHeader header, ReadOnlySpan<byte> idat, byte[] rgba, int bitsPerPixel, int filterBpp)
     {
         int width = header.Width;
         int height = header.Height;
@@ -161,7 +209,7 @@ internal static class PngDecoder
         }
     }
 
-    private static PngHeader Parse(ReadOnlySpan<byte> png, out byte[] idat)
+    private static PngHeader Parse(ReadOnlySpan<byte> png, out List<IdatSlice> idatSlices)
     {
         if (png.Length < 8 || !png[..8].SequenceEqual(Signature))
         {
@@ -173,8 +221,10 @@ internal static class PngDecoder
         bool seenIend = false;
         bool seenPlte = false;
         bool seenIdat = false;
+        long maxIdatBytes = 0;
+        long totalIdatBytes = 0;
+        var slices = new List<IdatSlice>();
         int pos = 8;
-        using var compressed = new MemoryStream();
 
         while (pos < png.Length)
         {
@@ -196,7 +246,8 @@ internal static class PngDecoder
             }
 
             ReadOnlySpan<byte> typeBytes = png.Slice(pos + 4, 4);
-            ReadOnlySpan<byte> data = png.Slice(pos + 8, length);
+            int chunkDataOffset = pos + 8;
+            ReadOnlySpan<byte> data = png.Slice(chunkDataOffset, length);
             uint expectedCrc = BinaryPrimitives.ReadUInt32BigEndian(png.Slice(pos + 8 + length, 4));
             uint actualCrc = Crc32(png.Slice(pos + 4, 4 + length));
             string type = Encoding.ASCII.GetString(typeBytes);
@@ -259,7 +310,14 @@ internal static class PngDecoder
                     }
 
                     ValidateColorType(header.ColorType, header.BitDepth);
-                    ValidateWorkingSet((int)w, (int)h, BitsPerPixel(header.ColorType, header.BitDepth));
+                    int headerBitsPerPixel = BitsPerPixel(header.ColorType, header.BitDepth);
+                    ValidateWorkingSet((int)w, (int)h, headerBitsPerPixel);
+
+                    // Bound compressed IDAT data near the expected inflated scanline size (+64 KiB
+                    // minimum slack, 6.25% for larger images) so a tiny 1x1 PNG cannot carry a huge IDAT.
+                    long expectedRaw = ComputeRawBytes((int)w, (int)h, headerBitsPerPixel, interlace != 0);
+                    long idatLimit = expectedRaw + Math.Max(64L * 1024, expectedRaw / 16);
+                    maxIdatBytes = Math.Min(MaxInputBytes, idatLimit);
                     header.Interlace = interlace;
                     seenIhdr = true;
                     break;
@@ -339,7 +397,17 @@ internal static class PngDecoder
                         throw new InvalidDataException("PNG: palette image has no PLTE chunk before IDAT.");
                     }
 
-                    compressed.Write(data);
+                    if ((long)totalIdatBytes + length > maxIdatBytes)
+                    {
+                        throw new InvalidDataException($"PNG: compressed image data ({((long)totalIdatBytes + length)} bytes) exceeds the supported {maxIdatBytes} byte limit for a {header.Width}x{header.Height} image.");
+                    }
+
+                    totalIdatBytes += length;
+                    if (length > 0)
+                    {
+                        slices.Add(new IdatSlice(chunkDataOffset, length));
+                    }
+
                     seenIdat = true;
                     break;
 
@@ -382,8 +450,33 @@ internal static class PngDecoder
             throw new InvalidDataException("PNG: missing IEND chunk (truncated file).");
         }
 
-        idat = compressed.ToArray();
+        idatSlices = slices;
         return header;
+    }
+
+    private static long ComputeRawBytes(int width, int height, int bitsPerPixel, bool interlaced)
+    {
+        if (!interlaced)
+        {
+            long rowBytes = ((long)width * bitsPerPixel + 7) >> 3;
+            return (long)height * (1 + rowBytes);
+        }
+
+        long total = 0;
+        for (int pass = 0; pass < 7; pass++)
+        {
+            int pw = width <= PassXStart[pass] ? 0 : (width - PassXStart[pass] + PassXStep[pass] - 1) / PassXStep[pass];
+            int ph = height <= PassYStart[pass] ? 0 : (height - PassYStart[pass] + PassYStep[pass] - 1) / PassYStep[pass];
+            if (pw == 0 || ph == 0)
+            {
+                continue;
+            }
+
+            long rowBytes = ((long)pw * bitsPerPixel + 7) >> 3;
+            total += (long)ph * (1 + rowBytes);
+        }
+
+        return total;
     }
 
     private static void ValidateColorType(int colorType, int bitDepth)

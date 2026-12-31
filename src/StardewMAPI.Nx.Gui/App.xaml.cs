@@ -28,9 +28,9 @@ public partial class App : Application
         }
 
         StartupNotice = EnsureEmbeddedRuntime(assembly);
-        SettingsStore.TryLoad(SettingsStore.DefaultPath, out var settings, out _);
+        SettingsStore.TryLoad(SettingsStore.DefaultPath, out var settings, out var loadError);
         ThemeManager.Apply(ThemeSupport.IsDark(settings.Theme, ThemeSupport.IsSystemLightTheme()));
-        var window = new MainWindow();
+        var window = new MainWindow(settings, loadError);
         MainWindow = window;
         window.Show();
     }

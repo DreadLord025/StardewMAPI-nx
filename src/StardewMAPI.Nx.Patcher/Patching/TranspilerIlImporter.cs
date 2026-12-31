@@ -75,6 +75,8 @@ internal sealed class TranspilerBodySnapshot
 internal static class TranspilerIlImporter
 {
     private const int MaxResultInstructions = 200000;
+    private const int MaxResultLocals = 4096;
+    private const int MaxNewLocals = 4096;
 
     private static readonly Dictionary<ushort, OpCode> OpCodesByValue = BuildOpCodeTable();
 
@@ -183,11 +185,27 @@ internal static class TranspilerIlImporter
         // 3. Collect new local types (index >= original local count) and resolve them.
         int originalLocalCount = body.Variables.Count;
         var localTypes = new SortedDictionary<int, (string Type, string? Assembly)>();
-        foreach (TranspilerLocal local in result.Locals ?? [])
+        List<TranspilerLocal> declaredLocals = result.Locals ?? [];
+        if (declaredLocals.Count > MaxResultLocals)
         {
-            if (!string.IsNullOrEmpty(local.Type))
+            return Fail($"transpiler declared {declaredLocals.Count} locals (limit {MaxResultLocals})");
+        }
+
+        foreach (TranspilerLocal local in declaredLocals)
+        {
+            if (local.Index < 0)
             {
-                localTypes[local.Index] = (local.Type, local.Assembly);
+                return Fail($"transpiler declared local V_{local.Index} with a negative index");
+            }
+
+            if (string.IsNullOrEmpty(local.Type))
+            {
+                continue;
+            }
+
+            if (!localTypes.TryAdd(local.Index, (local.Type, local.Assembly)))
+            {
+                return Fail($"transpiler declared local V_{local.Index} more than once");
             }
         }
 
@@ -195,7 +213,17 @@ internal static class TranspilerIlImporter
         {
             if (dto.Operand is { Kind: "local", Int: not null, Type: not null } localOperand)
             {
+                if (localOperand.Int.Value < 0 || localOperand.Int.Value > int.MaxValue)
+                {
+                    return Fail($"local operand V_{localOperand.Int.Value} has an invalid index");
+                }
+
                 int localIndex = (int)localOperand.Int.Value;
+                if (localIndex >= originalLocalCount && localIndex - originalLocalCount >= MaxNewLocals)
+                {
+                    return Fail($"local V_{localIndex} exceeds the new-local limit (original locals: {originalLocalCount}, limit {MaxNewLocals} new locals)");
+                }
+
                 if (localIndex >= originalLocalCount && !localTypes.ContainsKey(localIndex))
                 {
                     localTypes[localIndex] = (localOperand.Type, localOperand.Assembly);
@@ -207,6 +235,11 @@ internal static class TranspilerIlImporter
         if (localTypes.Count > 0)
         {
             int highestIndex = localTypes.Keys.Max();
+            if ((long)highestIndex - originalLocalCount + 1 > MaxNewLocals)
+            {
+                return Fail($"transpiler new local index V_{highestIndex} exceeds the limit ({MaxNewLocals} new locals from original count {originalLocalCount})");
+            }
+
             for (int localIndex = originalLocalCount; localIndex <= highestIndex; localIndex++)
             {
                 if (!localTypes.TryGetValue(localIndex, out var localType))

@@ -102,12 +102,17 @@ public static class BakedModCatalogGenerator
         // tracked so that any later fatal error restores the original source mod bytes.
         var publicizedFiles = new List<(string Path, byte[] Original)>();
         string[] hostDirectories = AssignHostDirectories(specs, hostModsPath, options.ModRoots, diagnostics);
+        try
+        {
         List<BakedResolvedMod> resolvedMods = ResolveMods(specs, hostDirectories, smapiPath, options, BuildEntrySearchDirs(specs, options, additionalReferences), new Dictionary<string, List<(string TypeName, string MethodName)>>(), publicizedFiles, diagnostics, cancellationToken);
         if (!lenient && HasErrors(diagnostics))
         {
             RestorePublicized(publicizedFiles);
             return Failed(diagnostics);
         }
+
+        if (lenient)
+            resolvedMods = PruneDependentsOfSkippedMods(specs, resolvedMods, publicizedFiles, diagnostics);
 
         DetectDllNameCollisions(resolvedMods, diagnostics);
         if (!lenient && HasErrors(diagnostics))
@@ -221,7 +226,14 @@ public static class BakedModCatalogGenerator
             ApiProxyGeneration = proxyResult.Generation,
             ApiProxyReferences = proxyResult.References,
             BootstrapSources = bootstrapResult.Sources,
+            PublicizedFiles = publicizedFiles,
         };
+        }
+        catch (Exception)
+        {
+            RestorePublicized(publicizedFiles);
+            throw;
+        }
     }
 
     /// <summary>
@@ -508,7 +520,12 @@ public static class BakedModCatalogGenerator
                 ? EntryTypeResolver.PublicizeIfNeeded(fullEntryDllPath, explicitEntryType, smapiAssemblyPath, modId ?? uniqueId, out originalBytes, entrySearchDirs, modPatchMethods)
                 : EntryTypeResolver.Resolve(fullEntryDllPath, explicitEntryType, smapiAssemblyPath, modId ?? uniqueId, entrySearchDirs);
             if (originalBytes is not null)
-                publicizedFiles.Add((fullEntryDllPath, originalBytes));
+            {
+                if (entryResolution.Success)
+                    publicizedFiles.Add((fullEntryDllPath, originalBytes));
+                else
+                    RestoreBytes(fullEntryDllPath, originalBytes);
+            }
             if (!entryResolution.Success)
             {
                 diagnostics.Add(entryResolution.Error!);
@@ -518,6 +535,7 @@ public static class BakedModCatalogGenerator
             string assemblyName = entryResolution.AssemblyName ?? string.Empty;
             if (preAssemblyName is null && assemblyName.Length > 0 && assemblyNameOwners.TryGetValue(assemblyName, out claimed))
             {
+                RestoreAndForget(fullEntryDllPath, publicizedFiles);
                 diagnostics.Add(Error(
                     "DUPLICATE_ASSEMBLY_NAME",
                     $"Mod '{uniqueId}' entry assembly '{assemblyName}' ('{fullEntryDllPath}') has the same assembly name as mod '{claimed.UniqueId}' ('{claimed.Path}'); the baked catalog can reference only one assembly per simple name.",
@@ -536,6 +554,7 @@ public static class BakedModCatalogGenerator
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
             {
+                RestoreAndForget(fullEntryDllPath, publicizedFiles);
                 diagnostics.Add(Error(
                     "ENTRY_DLL_READ_FAILED",
                     $"Could not read entry DLL '{fullEntryDllPath}' for mod '{uniqueId}': {ex.Message}",
@@ -788,18 +807,101 @@ public static class BakedModCatalogGenerator
         return true;
     }
 
-    private static void RestorePublicized(List<(string Path, byte[] Original)> publicizedFiles)
+    /// <summary>
+    /// Lenient-mode dependency propagation after per-mod resolution: when a mod is dropped during
+    /// ResolveMods (version incompatibility, entry resolution failure, duplicate assembly, unreadable DLL),
+    /// drop every surviving mod that transitively requires it (explicit required dependencies and
+    /// ContentPackFor) with a diagnostic instead of emitting a catalog with unresolved required deps.
+    /// </summary>
+    private static List<BakedResolvedMod> PruneDependentsOfSkippedMods(
+        IReadOnlyList<BakedModSpec> specs,
+        List<BakedResolvedMod> resolved,
+        List<(string Path, byte[] Original)> publicizedFiles,
+        List<BakingDiagnostic> diagnostics)
+    {
+        var survivingIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (BakedResolvedMod mod in resolved)
+            survivingIds.Add(mod.Spec.UniqueID);
+
+        var droppedIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (BakedModSpec spec in specs)
+        {
+            string id = spec.UniqueID?.Trim() ?? string.Empty;
+            if (id.Length > 0 && !survivingIds.Contains(id))
+                droppedIds.Add(id);
+        }
+
+        bool changed = true;
+        while (changed)
+        {
+            changed = false;
+            for (int i = resolved.Count - 1; i >= 0; i--)
+            {
+                BakedResolvedMod mod = resolved[i];
+                string? missingDependency = null;
+                foreach (BakedModDependency dependency in mod.Spec.Dependencies)
+                {
+                    if (!dependency.IsRequired)
+                        continue;
+                    string id = dependency.UniqueID?.Trim() ?? string.Empty;
+                    if (id.Length > 0 && droppedIds.Contains(id))
+                    {
+                        missingDependency = id;
+                        break;
+                    }
+                }
+
+                if (missingDependency is null && !string.IsNullOrWhiteSpace(mod.Spec.ContentPackFor))
+                {
+                    string id = mod.Spec.ContentPackFor.Trim();
+                    if (droppedIds.Contains(id))
+                        missingDependency = id;
+                }
+
+                if (missingDependency is null)
+                    continue;
+
+                resolved.RemoveAt(i);
+                droppedIds.Add(mod.Spec.UniqueID);
+                if (mod.EntryDllPath is not null)
+                    RestoreAndForget(mod.EntryDllPath, publicizedFiles);
+                diagnostics.Add(Warning(
+                    "MOD_DEPENDENCY_SKIPPED",
+                    $"Mod '{mod.Spec.UniqueID}' was skipped because its required dependency '{missingDependency}' was skipped.",
+                    NullIfWhiteSpace(mod.Spec.UniqueID)));
+                changed = true;
+            }
+        }
+
+        return resolved;
+    }
+
+    internal static void RestorePublicized(IReadOnlyList<(string Path, byte[] Original)> publicizedFiles)
     {
         foreach ((string path, byte[] original) in publicizedFiles)
+            RestoreBytes(path, original);
+    }
+
+    private static void RestoreBytes(string path, byte[] original)
+    {
+        try
         {
-            try
-            {
-                File.WriteAllBytes(path, original);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
-            {
-                // Best effort rollback; the original bytes were captured before the in-place rewrite.
-            }
+            File.WriteAllBytes(path, original);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
+        {
+            // Best effort rollback; the original bytes were captured before the in-place rewrite.
+        }
+    }
+
+    private static void RestoreAndForget(string path, List<(string Path, byte[] Original)> publicizedFiles)
+    {
+        for (int i = publicizedFiles.Count - 1; i >= 0; i--)
+        {
+            if (!PathComparerEquals(publicizedFiles[i].Path, path))
+                continue;
+            RestoreBytes(publicizedFiles[i].Path, publicizedFiles[i].Original);
+            publicizedFiles.RemoveAt(i);
         }
     }
 

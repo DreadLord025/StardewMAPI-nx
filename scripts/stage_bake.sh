@@ -241,7 +241,8 @@ Build the CLIs once with:
   dotnet build src/StardewMAPI.Nx.GamePatcher/Cli/StardewMAPI.Nx.GamePatcher.Cli.csproj -c Release
   dotnet build src/StardewMAPI.Nx.ModContent/StardewMAPI.Nx.ModContent.csproj -c Release
   dotnet build external/Switch-Smapi/upstream/SMAPI/src/SMAPI/SMAPI.csproj -c Release \
-    -p:GamePath="<Stardew Valley>" -p:CopyToGameFolder=false -p:SMAPI_NO_JIT=true -t:Rebuild
+    -p:GamePath="<Stardew Valley>" -p:CopyToGameFolder=false -p:SMAPI_NO_JIT=true \
+    -p:StardewMapiModContentPath="<repo>/src/StardewMAPI.Nx.ModContent/bin/Release/net6.0/StardewMAPI.Nx.ModContent.dll" -t:Rebuild
   dotnet build external/Switch-Smapi/upstream/SMAPI/src/0Harmony/0Harmony.csproj -c Release
 
 Exit status:
@@ -461,6 +462,7 @@ PREPARE_DIR="${PREPARE_DIR:-$(stage_dir_for "$WORKDIR" prepare)}"
 PREPARE_DIR="$(abspath "$PREPARE_DIR")"
 PATCH_DIR="${PATCH_DIR:-$(stage_dir_for "$WORKDIR" patch)}"
 PATCH_DIR="$(abspath "$PATCH_DIR")"
+PATCHED_MODS_DIR="$PATCH_DIR/patched-mods"
 OUTPUT_DIR="${OUTPUT_DIR:-$(stage_dir_for "$WORKDIR" bake)}"
 OUTPUT_DIR="$(abspath "$OUTPUT_DIR")"
 ensure_outside_repo "$OUTPUT_DIR" "bake stage directory" STARDEWMAPI_NX_ALLOW_WORKDIR_IN_REPO
@@ -535,7 +537,7 @@ fi
 if [[ ! -f "$SMAPI_DLL" ]]; then
     error "no-JIT StardewModdingAPI.dll not found: $SMAPI_DLL"
     log "Build it once with:"
-    log "  dotnet build external/Switch-Smapi/upstream/SMAPI/src/SMAPI/SMAPI.csproj -c Release -p:GamePath=\"<Stardew Valley>\" -p:CopyToGameFolder=false -p:SMAPI_NO_JIT=true -t:Rebuild"
+    log "  dotnet build external/Switch-Smapi/upstream/SMAPI/src/SMAPI/SMAPI.csproj -c Release -p:GamePath=\"<Stardew Valley>\" -p:CopyToGameFolder=false -p:SMAPI_NO_JIT=true -p:StardewMapiModContentPath=\"<repo>/src/StardewMAPI.Nx.ModContent/bin/Release/net6.0/StardewMAPI.Nx.ModContent.dll\" -t:Rebuild"
     log "Or pass --smapi-dll PATH / --smapi-dir PATH (or set STARDEWMAPI_NX_SMAPI_DLL / STARDEWMAPI_NX_SMAPI_DIR)."
     missing_prereq "no-JIT StardewModdingAPI.dll not found: $SMAPI_DLL"
 fi
@@ -615,12 +617,22 @@ try:
         data = handle.read()
 except OSError:
     sys.exit(2)
-sys.exit(0 if (b"IBakedModCatalog" in data and b"EmbeddedEntry" in data) else 1)
+# IBakedModCatalog/EmbeddedEntry prove the no-JIT SMAPI host; the ModContent bridge reference
+# (toast/loading progress overlay) only compiles in with -p:StardewMapiModContentPath.
+ok = b"IBakedModCatalog" in data and b"EmbeddedEntry" in data
+bridge = b"StardewMAPI.Nx.ModContent" in data or b"ToastOverlay" in data
+sys.exit(0 if ok and bridge else 3 if ok else 1)
 PY
 }
-if ! smapi_has_nojit_contract "$SMAPI_DLL"; then
+smapi_contract_status=0
+smapi_has_nojit_contract "$SMAPI_DLL" || smapi_contract_status=$?
+if (( smapi_contract_status == 3 )); then
+    error "StardewModdingAPI.dll is a no-JIT build but lacks the StardewMAPI.Nx.ModContent error/loading bridge: $SMAPI_DLL"
+    log "Rebuild with -p:SMAPI_NO_JIT=true -p:StardewMapiModContentPath=<repo>/src/StardewMAPI.Nx.ModContent/bin/Release/net6.0/StardewMAPI.Nx.ModContent.dll (see --help). Without it toasts and loading progress compile to no-ops."
+    missing_prereq "StardewModdingAPI.dll has no ModContent bridge (StardewMapiModContentPath missing)"
+elif (( smapi_contract_status != 0 )); then
     error "StardewModdingAPI.dll does not look like the SMAPI_NO_JIT build (missing StardewModdingAPI.Hosting.IBakedModCatalog/EmbeddedEntry): $SMAPI_DLL"
-    log "Rebuild with -p:SMAPI_NO_JIT=true (see --help). The desktop build cannot host a baked catalog."
+    log "Rebuild with -p:SMAPI_NO_JIT=true -p:StardewMapiModContentPath=\"<repo>/src/StardewMAPI.Nx.ModContent/bin/Release/net6.0/StardewMAPI.Nx.ModContent.dll\" (see --help). The desktop build cannot host a baked catalog."
     missing_prereq "StardewModdingAPI.dll is not a no-JIT build"
 fi
 
@@ -640,7 +652,9 @@ if [[ -f "$SMAPI_PATCHED_DIR/StardewModdingAPI.dll" ]]; then
 fi
 smapi_source_path() {
     local dep="$1"
-    if [[ -f "$SMAPI_PATCHED_DIR/$dep" ]]; then
+    # Only use the patch-stage patched SMAPI copies when the patched main DLL passed the no-JIT +
+    # ModContent bridge contract; a rejected/stale smapi-patched file must not shadow SMAPI_DIR.
+    if [[ -n "$SMAPI_PATCHED_SOURCE" && -f "$SMAPI_PATCHED_DIR/$dep" ]]; then
         printf '%s\n' "$SMAPI_PATCHED_DIR/$dep"
     else
         printf '%s\n' "$SMAPI_DIR/$dep"
@@ -657,7 +671,7 @@ done
 if (( ${#SMAPI_MISSING_CORE[@]} > 0 )); then
     error "SMAPI directory is missing runtime dependency(ies): ${SMAPI_MISSING_CORE[*]} (dir: $SMAPI_DIR)"
     log "The no-JIT SMAPI build output must contain StardewModdingAPI.dll plus SMAPI.Toolkit.dll, SMAPI.Toolkit.CoreInterfaces.dll and Newtonsoft.Json.dll."
-    log "Build it with: dotnet build external/Switch-Smapi/upstream/SMAPI/src/SMAPI/SMAPI.csproj -c Release -p:GamePath=\"<Stardew Valley>\" -p:CopyToGameFolder=false -p:SMAPI_NO_JIT=true -t:Rebuild"
+    log "Build it with: dotnet build external/Switch-Smapi/upstream/SMAPI/src/SMAPI/SMAPI.csproj -c Release -p:GamePath=\"<Stardew Valley>\" -p:CopyToGameFolder=false -p:SMAPI_NO_JIT=true -p:StardewMapiModContentPath=\"<repo>/src/StardewMAPI.Nx.ModContent/bin/Release/net6.0/StardewMAPI.Nx.ModContent.dll\" -t:Rebuild"
     missing_prereq "SMAPI runtime dependency missing: ${SMAPI_MISSING_CORE[*]}"
 fi
 # Additional non-game SMAPI runtime dependencies shipped in the SMAPI bin folder.
@@ -1214,6 +1228,26 @@ FRAMEWORK_DLL_NAMES = {
 framework_skips = []
 
 
+def is_runtime_dll(name):
+    lower = name.lower()
+    if lower in FRAMEWORK_DLL_NAMES:
+        return True
+    if lower.startswith(("api-ms-win-", "ext-ms-win-", "msvcp", "vcruntime", "concrt")):
+        return True
+    if lower in ("hostfxr.dll", "hostpolicy.dll", "coreclr.dll", "clrjit.dll", "clretwrc.dll", "mscorrc.dll",
+                 "msquic.dll", "dbgshim.dll", "windowsbase.dll", "presentationcore.dll",
+                 "presentationframework.dll", "windowsformsintegration.dll", "microsoft.csharp.dll"):
+        return True
+    if lower.startswith(("mscordaccore", "mscordbi", "microsoft.visualbasic", "microsoft.win32.", "microsoft.diasymreader.native.")):
+        return True
+    # Third-party game libraries that happen to live under System.* / Microsoft.* stay mod DLLs.
+    if lower.startswith(("system.data.hashfunction.", "microsoft.extensions.")):
+        return False
+    if lower.startswith(("system.", "microsoft.")):
+        return True
+    return False
+
+
 def strip_json_noise(text):
     # SMAPI reads manifests with Newtonsoft.Json, which tolerates // and /* */ comments and trailing commas.
     # Python's json module is strict, so strip those (outside strings) before parsing: 55/137 manifests in a
@@ -1373,7 +1407,7 @@ for manifest_path in manifest_entries:
                 if key in claimed:
                     continue
                 claimed.add(key)
-                if name.lower() in FRAMEWORK_DLL_NAMES:
+                if is_runtime_dll(name):
                     framework_skips.append({"path": path, "name": name, "modDir": mod_dir, "modUniqueId": record["uniqueId"]})
                     continue
                 mod_dlls.append({"path": path, "name": name, "kind": "dependency"})
@@ -1394,7 +1428,7 @@ for root, dirs, files in os.walk(mods_dir):
         if key in claimed:
             continue
         claimed.add(key)
-        if name.lower() in FRAMEWORK_DLL_NAMES:
+        if is_runtime_dll(name):
             framework_skips.append({"path": path, "name": name, "modDir": "", "modUniqueId": ""})
             continue
         loose.append({"path": path, "name": name, "kind": "loose"})
@@ -2193,6 +2227,56 @@ if (( PATCHED_GAME_DIFFERS )); then
 fi
 log "AOT game dir: $AOT_GAME_DIR"
 
+# --- Patched mod copies (patch forwarders / widened visibility) --------------
+# Patcher apply writes modified mod assemblies under <output-dir>/mods (stage_patch.sh copies
+# them to <patch>/patched-mods; standalone bake owns <bake>/patched-game/mods). AOT inputs must
+# use those copies, otherwise patched targets call forwarders that do not exist in the original
+# mod DLL. Fail when a report lists written mod copies that were not staged.
+declare -A MOD_EFFECTIVE_PATH=()
+resolve_patched_mod_path() {
+    local original="$1" base
+    base="$(basename "$original")"
+    if [[ -f "$PATCHED_GAME_DIR/mods/$base" ]]; then
+        printf '%s' "$PATCHED_GAME_DIR/mods/$base"
+    elif [[ -f "$PATCHED_MODS_DIR/$base" ]]; then
+        printf '%s' "$PATCHED_MODS_DIR/$base"
+    else
+        printf '%s' "$original"
+    fi
+}
+_bake_report="$OUTPUT_DIR/patch-application-report.json"
+if [[ -f "$_bake_report" ]]; then
+    _written_mods="$(python3 - "$_bake_report" <<'PY'
+import json
+import sys
+try:
+    data = json.load(open(sys.argv[1], encoding="utf-8-sig"))
+    for item in data.get("modAssembliesWritten") or []:
+        if isinstance(item, str) and item:
+            print(item)
+except Exception:
+    pass
+PY
+)"
+    if [[ -n "$_written_mods" ]]; then
+        while IFS= read -r _written_mod; do
+            [[ -n "$_written_mod" ]] || continue
+            _mod_base="$(basename "$_written_mod")"
+            if [[ ! -f "$PATCHED_GAME_DIR/mods/$_mod_base" && ! -f "$PATCHED_MODS_DIR/$_mod_base" ]]; then
+                error "Patcher wrote patched mod copy '$_written_mod' but it is not staged under $PATCHED_GAME_DIR/mods or $PATCHED_MODS_DIR; patched targets would reference missing forwarders"
+                exit 1
+            fi
+        done <<< "$_written_mods"
+    fi
+fi
+for _orig_mod in "${MOD_DLL_PATHS[@]}"; do
+    _effective_mod="$(resolve_patched_mod_path "$_orig_mod")"
+    if [[ "$_effective_mod" != "$_orig_mod" ]]; then
+        MOD_EFFECTIVE_PATH["$_orig_mod"]="$_effective_mod"
+        log "Using patched mod copy for AOT inputs: $_effective_mod (original: $_orig_mod)"
+    fi
+done
+
 # --- Step d: bake the mod catalog -----------------------------------------
 CATALOG_DIR="$OUTPUT_DIR/catalog"
 BAKING_RESULT="$OUTPUT_DIR/baking-result.json"
@@ -2765,6 +2849,19 @@ aot_add_file() {
         AOT_MISSING_LINES+=("$name"$'\x1f'"$role"$'\x1f'"$src")
         return 0
     fi
+    if [[ "$source_kind" == "mod" ]]; then
+        case "$lower" in
+            api-ms-win-*|ext-ms-win-*|msvcp*|vcruntime*|concrt*|hostfxr.dll|hostpolicy.dll|coreclr.dll|clrjit.dll|clretwrc.dll|mscordaccore*|mscordbi*|mscorrc.dll|msquic.dll|dbgshim.dll|windowsbase.dll|presentationcore.dll|presentationframework.dll|windowsformsintegration.dll|microsoft.csharp.dll|microsoft.visualbasic*|microsoft.win32.*|microsoft.diasymreader.native.*)
+                log "AOT input skipped (mod, runtime/BCL assembly): $name"
+                AOT_SKIPPED_LINES+=("$name"$'\x1f'"runtime"$'\x1f'"$src")
+                return 0 ;;
+            system.data.hashfunction.*|microsoft.extensions.*) ;;
+            system.*|microsoft.*)
+                log "AOT input skipped (mod, runtime/BCL assembly): $name"
+                AOT_SKIPPED_LINES+=("$name"$'\x1f'"runtime"$'\x1f'"$src")
+                return 0 ;;
+        esac
+    fi
     if [[ -n "${AOT_BY_LOWER[$lower]:-}" ]]; then
         local previous="${AOT_SOURCE_BY_LOWER[$lower]:-}"
         local sha_new sha_prev=""
@@ -2884,6 +2981,7 @@ if (( ${#MOD_DLL_PATHS[@]} > 0 )); then
     while IFS=$'\x1f' read -r _managed _path; do
         [[ -n "$_path" ]] || continue
         _name="$(basename "$_path")"
+        _effective_path="${MOD_EFFECTIVE_PATH[$_path]:-$_path}"
         if [[ "$_managed" == "1" ]]; then
             _kind="${MOD_KIND_BY_PATH[$_path]:-dependency}"
             if [[ "$_kind" == "entry" ]]; then
@@ -2891,7 +2989,7 @@ if (( ${#MOD_DLL_PATHS[@]} > 0 )); then
             else
                 _role="mod-dependency"
             fi
-            aot_add_file "$_path" "$_role" "mod"
+            aot_add_file "$_effective_path" "$_role" "mod"
         else
             log "AOT input skipped (mod, non-managed PE): $_path"
             AOT_SKIPPED_LINES+=("$_name"$'\x1f'"nonManaged"$'\x1f'"$_path")

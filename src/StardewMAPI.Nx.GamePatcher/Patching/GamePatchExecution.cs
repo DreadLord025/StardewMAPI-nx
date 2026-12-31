@@ -11,7 +11,7 @@ public sealed class GamePatchExecution
     private readonly List<GamePatchChange> _changes = [];
     private readonly List<string> _details = [];
 
-    internal GamePatchExecution(AssemblyDefinition assembly, GamePatchDefinition definition, ContentReadersReference? contentReaders = null, string? contentRoot = null, ModContentImagesReference? modContentImages = null, bool xtileDrawCachePatched = false)
+    internal GamePatchExecution(AssemblyDefinition assembly, GamePatchDefinition definition, ContentReadersReference? contentReaders = null, string? contentRoot = null, ModContentImagesReference? modContentImages = null, bool xtileDrawCachePatched = false, string? inputDirectory = null, string? outputDirectory = null, IReadOnlyList<string>? referenceDirectories = null, string? saveSerializationPath = null)
     {
         ArgumentNullException.ThrowIfNull(assembly);
         ArgumentNullException.ThrowIfNull(definition);
@@ -22,7 +22,19 @@ public sealed class GamePatchExecution
         ContentRoot = contentRoot;
         ModContentImages = modContentImages;
         XtileDrawCachePatched = xtileDrawCachePatched;
+        InputDirectory = inputDirectory;
+        OutputDirectory = outputDirectory;
+        ReferenceDirectories = referenceDirectories;
+        SaveSerializationPath = saveSerializationPath;
     }
+
+    internal string? InputDirectory { get; }
+
+    internal string? OutputDirectory { get; }
+
+    internal IReadOnlyList<string>? ReferenceDirectories { get; }
+
+    internal string? SaveSerializationPath { get; }
 
     /// <summary>Gets the assembly being patched (in memory; never the input file).</summary>
     public AssemblyDefinition Assembly { get; }

@@ -28,7 +28,7 @@ binary bundled under `bin/`:
 | `src/native/**` | repo `src/native/` (launcher C sources, Makefile, ld scripts) | `stage_link.sh` |
 | `native/monogame-compat/out/MonoGame.Framework.dll` (+ `.sha256`, `effects/**`) | gitignored build output (`native/monogame-compat/build.sh`) | `BuildOrchestrator.ResolveMonogameDll`, `stage_patch.sh` |
 | `external/Switch-Smapi/**` | tracked source snapshot + built no-JIT SMAPI outputs (`upstream/SMAPI/src/SMAPI/bin/Release`, `0Harmony`, optional managed SDK folders/sdk/) | `BuildOrchestrator.ResolveSmapi`, `stage_bake.sh`, `stage_patch.sh` |
-| `inputs/**` | `--inputs-dir` / `$INPUTS_DIR` / `<repo>/inputs` / `<repo>/../build-final/inputs` | `stage_link.sh` (`MGRUNTIME_*`, `VULKAN_*`), `stage_aot.sh` |
+| `inputs/**` | `--inputs-dir` / `$INPUTS_DIR` / `<repo>/inputs` (required) | `stage_link.sh` (`MGRUNTIME_*`, `VULKAN_*`), `stage_aot.sh` |
 | `assets/**` | repo `assets/` when `assets/switch` exists | `stage_prepare.sh` default overlay |
 
 Each arch gets its own payload zip because `bin/stardewmapi-nx` is an arch-specific native apphost
@@ -50,9 +50,9 @@ The script (bash 3.2 compatible, ASCII, LF):
    `external/Switch-Smapi` must contain the source snapshot and the no-JIT SMAPI build outputs;
    `SMAPI_DIR` points at another checkout that has them. The gitignored
    `native/monogame-compat/out/MonoGame.Framework.dll` must be built first (or passed via
-   `MONOGAME_DLL`). Link inputs are resolved from `--inputs-dir`, `$INPUTS_DIR`, `<repo>/inputs`
-   or the relative fallback `<repo>/../build-final/inputs`; a missing directory prints a warning
-   and leaves `payload/inputs` empty. No personal absolute path is baked in.
+   `MONOGAME_DLL`). Link inputs are resolved from `--inputs-dir`, `$INPUTS_DIR` or `<repo>/inputs`;
+   a missing or incomplete directory aborts the script with an error (no `payload/inputs` fallback).
+   No personal absolute path is baked in.
 3. Per arch, publishes the plain self-contained CLI (same publish settings as before, without a
    payload) and copies `stardewmapi-nx` to `payload/bin/stardewmapi-nx` (`chmod +x`), then zips
    the payload with `python3`/`python` (sorted entries, fixed timestamps, deflate level 9) or
@@ -240,10 +240,10 @@ the system file manager and clipboard. `STARDEWMAPI_NX_NO_PROVISION=1` disables 
   application, command failure handling, hash mismatch cleanup, cached-archive re-verification,
   auto-provision gate, help text for `provision`/`setup`, doctor default emulator path). No test
   downloads anything or starts real processes (fake `IProvisionHost`).
-- `bash scripts/build_release_macos.sh --inputs-dir ../build-final/inputs` (cross-publish from
+- `bash scripts/build_release_macos.sh --inputs-dir <inputs-dir>` (cross-publish from
   Windows Git Bash): exit 0, payload zip 91,835,854 bytes, both binaries produced, codesign and
   headless check skipped with notes. Measured artifacts (2026-12-25, local inputs from
-  `build-final/inputs`, `Switch-Smapi` snapshot + no-JIT outputs copied from the main checkout):
+  passed `--inputs-dir`, `Switch-Smapi` snapshot + no-JIT outputs copied from the main checkout):
 
   | Artifact | Size | SHA-256 |
   | --- | --- | --- |

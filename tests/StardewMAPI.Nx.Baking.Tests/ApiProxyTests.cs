@@ -23,6 +23,12 @@ public sealed class ApiProxyTests : IDisposable
         BakedApiProxyRegistry.Clear();
     }
 
+    private static void CopyFixture(TempDirectory temp, string relativeDirectory, string fixtureDll)
+    {
+        string directory = temp.CreateDirectory(relativeDirectory);
+        File.Copy(BakingTestData.FixtureAssemblyPath(fixtureDll), Path.Combine(directory, fixtureDll), overwrite: true);
+    }
+
     [Fact]
     public void Generate_ConsumerMod_GeneratesProxyFilesManifestAndCatalogDelegation()
     {
@@ -242,25 +248,46 @@ public sealed class ApiProxyTests : IDisposable
     }
 
     [Fact]
-    public void Generate_GameConsumer_WithoutGameDirectory_WarnsAndSkipsProxies()
+    public void Generate_GameConsumer_WithoutGameDirectory_StrictFails_LenientSkipsOnlyThatInterface()
     {
         using var temp = new TempDirectory("proxy-game-missing");
-        string modsRoot = BakingTestData.CreateSingleModRoot(temp, "fixture.gamemenu", "FixtureModGameConsumer.dll");
+        string modsRoot = temp.CreateDirectory("mods");
+        CopyFixture(temp, "mods/GameMenu", "FixtureModGameConsumer.dll");
+        temp.CreateFile("mods/GameMenu/manifest.json", BakingTestData.SourceManifest("fixture.gamemenu", entryDll: "FixtureModGameConsumer.dll"));
 
-        BakedCatalogGenerationResult result = BakedModCatalogGenerator.Generate(new BakingOptions
+        var strict = BakedModCatalogGenerator.Generate(new BakingOptions
+        {
+            ModRoots = [modsRoot],
+            OutputDirectory = temp.PathOf("out-strict"),
+            SmapiAssemblyPath = BakingTestData.StubSmapiPath,
+        });
+
+        Assert.False(strict.Success);
+        BakingDiagnostic strictDiagnostic = Assert.Single(strict.Diagnostics, item => item.Code == "API_PROXY_GAME_REFERENCES_MISSING");
+        Assert.Equal(BakingSeverity.Error, strictDiagnostic.Severity);
+        Assert.Contains("Stardew Valley.dll", strictDiagnostic.Message);
+
+        // Mixed pack: a healthy GMCM proxy must survive in lenient mode when another interface needs game refs.
+        temp.CreateDirectory("mods/Consumer");
+        CopyFixture(temp, "mods/Consumer", "FixtureModConsumer.dll");
+        temp.CreateFile("mods/Consumer/manifest.json", BakingTestData.SourceManifest("fixture.consumer", entryDll: "FixtureModConsumer.dll"));
+
+        BakedCatalogGenerationResult lenient = BakedModCatalogGenerator.Generate(new BakingOptions
         {
             ModRoots = [modsRoot],
             OutputDirectory = temp.PathOf("out"),
             SmapiAssemblyPath = BakingTestData.StubSmapiPath,
+            SkipInvalidMods = true,
         });
 
-        Assert.True(result.Success, string.Join("\n", result.Diagnostics));
-        Assert.Contains(result.Diagnostics, diagnostic => diagnostic.Code == "API_PROXY_GAME_REFERENCES_MISSING" && diagnostic.Severity == BakingSeverity.Warning);
-        Assert.Null(result.ApiProxySource);
-        Assert.NotNull(result.ApiProxyGeneration);
-        Assert.Single(result.ApiProxyGeneration!.Plan.Interfaces);
-        Assert.Null(result.Manifest!.ApiProxies);
-        Assert.Contains("// No interface proxies were registered by the baker.", result.Source);
+        Assert.True(lenient.Success, string.Join("\n", lenient.Diagnostics));
+        Assert.Contains(lenient.Diagnostics, diagnostic => diagnostic.Code == "API_PROXY_GAME_REFERENCES_MISSING" && diagnostic.Severity == BakingSeverity.Warning);
+        Assert.NotNull(lenient.ApiProxySource);
+        Assert.Contains("IGenericModConfigMenuApi", lenient.ApiProxySource);
+        Assert.DoesNotContain("FixtureModGameConsumer", lenient.ApiProxySource);
+        Assert.NotNull(lenient.Manifest!.ApiProxies);
+        BakedCatalogApiProxyRecord proxy = Assert.Single(lenient.Manifest.ApiProxies.Interfaces);
+        Assert.Equal("FixtureConsumerMod.IGenericModConfigMenuApi", proxy.Interface);
     }
 
     [Fact]

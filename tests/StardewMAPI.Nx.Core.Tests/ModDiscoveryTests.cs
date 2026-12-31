@@ -196,6 +196,23 @@ public class ModDiscoveryTests
     }
 
     [Fact]
+    public void Discover_ManifestOverSizeLimit_ReturnsCandidateWithDiagnostic()
+    {
+        using var temp = new TempDirectory();
+        var path = temp.PathOf("Mods/Huge/manifest.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllBytes(path, Enumerable.Repeat((byte)' ', ModManifestParser.MaxManifestBytes + 1).ToArray());
+        temp.CreateFile("Mods/Huge/Mod.dll");
+
+        var result = ModDiscovery.Discover(temp.PathOf("Mods"));
+
+        var candidate = Assert.Single(result.Candidates);
+        Assert.False(candidate.IsValid);
+        Assert.Null(candidate.Manifest);
+        Assert.Contains(candidate.Errors, error => error.Contains("exceeds", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void Discover_MultipleRoots_ScansAllRoots()
     {
         using var temp = new TempDirectory();

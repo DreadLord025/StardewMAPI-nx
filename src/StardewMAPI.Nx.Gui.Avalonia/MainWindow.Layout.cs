@@ -439,10 +439,10 @@ public sealed partial class MainWindow
         sheet.Children.Add(CheckField(_perfLoggingCheck,
             "Off by default: enables --fps-profile (1 Hz frame-profile lines) and --save-timing (load/save marks) in the launcher log. Unchecked passes --no-perf-logging."));
 
-        _dockerBox = MakeCombo(["Auto (Docker on Windows/macOS)", "Force Docker (--docker)", "Disable Docker (--no-docker)"],
-            "Auto uses Docker on Windows/macOS; Force adds --docker; Disable adds --no-docker and uses the host bash + devkitPro toolchain.", onDiscrete);
+        _dockerBox = MakeCombo(["Auto (Docker unless Linux has devkitPro + mono-nx)", "Force Docker (--docker)", "Disable Docker (--no-docker)"],
+            "Auto uses Docker on Windows/macOS and on Linux unless both devkitPro and the mono-nx SDK are installed; Force adds --docker; Disable adds --no-docker and uses the host bash + devkitPro toolchain.", onDiscrete);
         sheet.Children.Add(Field("Docker (aot / link / nsp stages)", _dockerBox,
-            "Auto = Docker on Windows/macOS. Disable needs host bash + devkitPro (and an LLVM-enabled SDK for Optimized AOT)."));
+            "Auto = Docker on Windows/macOS and on Linux without a complete native devkitPro + mono-nx toolchain. Disable needs host bash + devkitPro (and an LLVM-enabled SDK for Optimized AOT)."));
 
         _contentRootBox = MakeTextBox("Passed as --content-root when the CLI advertises it. Empty = CLI default (NSP builds default to romfs:/Content).", onText);
         sheet.Children.Add(Field("Content root (optional, e.g. romfs:/Content)", _contentRootBox,
@@ -529,7 +529,7 @@ public sealed partial class MainWindow
             RowDefinitions = new RowDefinitions("Auto,Auto"),
             Margin = new Thickness(0, 8, 0, 0),
         };
-        _btnCancel = MakeButton("Cancel build", OnCancelClicked, "Stop the build and kill its whole process tree.", 12);
+        _btnCancel = MakeButton("Cancel build", OnCancelClicked, "Stop the build, remove its containers and kill its whole process tree.", 12);
         _btnOpenOutput = MakeButton("Open output folder", () => OpenDirectory(CurrentOutputPath(), "output folder"), "Open the output folder in the system file manager.", 12);
         _btnOpenLogs = MakeButton("Open stage logs", () => OpenDirectory(GetLogsDirectory(), "stage logs folder"), "Open <work folder>/logs with the per-stage build logs.", 12);
         _btnCopyOutput = MakeButton("Copy output path", () => _ = CopyOutputPathAsync(), "Copy the output folder path to the clipboard.", 12);

@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text;
 using StardewMAPI.Nx.SaveSerialization;
@@ -290,5 +291,170 @@ public sealed class SaveSerializationRuntimeFixTests
         Assert.Equal("boom", ex.Message);
         // Helper threads must have been joined before ReadLocations unwound.
         Assert.Equal(0, Volatile.Read(ref active));
+    }
+
+    [Fact]
+    public void ReadLocations_DropsMalformedElementKeepsValid()
+    {
+        byte[] bytes = Encoding.UTF8.GetBytes("[42,{\"$type\":\"Keep\",\"Pad\":\"" + new string('x', 70_000) + "\"},{\"$type\":\"Bad\"}]");
+        var r = new JsonIn(bytes, 0, bytes.Length);
+        List<StardewValley.GameLocation>? list = SaveJsonParallel.ReadLocations(r, slice =>
+        {
+            int h = slice.BeginTypedObj(); // non-object element 42 throws SaveJsonFormatException
+            if (h == JsonIn.TypeNull) return null;
+            string? name = slice.LastTypeName();
+            if (name == "Bad") throw new SaveJsonFormatException("bad element");
+            slice.SkipObjectBody();
+            return name == "Keep" ? new StardewValley.GameLocation { Name = name } : null;
+        });
+        Assert.NotNull(list);
+        Assert.Single(list!);
+        Assert.Equal("Keep", list![0].Name);
+    }
+
+    [Fact]
+    public void ReadLocations_RejectsExcessiveElementCount()
+    {
+        var sb = new StringBuilder();
+        sb.Append('[');
+        for (int i = 0; i < 4100; i++)
+        {
+            if (i > 0) sb.Append(',');
+            sb.Append("null");
+        }
+
+        sb.Append(']');
+        byte[] bytes = Encoding.UTF8.GetBytes(sb.ToString());
+        var r = new JsonIn(bytes, 0, bytes.Length);
+        Assert.Throws<SaveJsonFormatException>(() => SaveJsonParallel.ReadLocations(r, _ => null));
+    }
+
+    [Fact]
+    public void JsonIn_ReadStringValue_RejectsContainersAndKeepsReaderAligned()
+    {
+        byte[] bytes = Encoding.UTF8.GetBytes("{\"a\":{\"b\":1},\"c\":\"ok\",\"n\":123,\"t\":true}");
+        var r = new JsonIn(bytes, 0, bytes.Length);
+        Assert.True(r.TryBeginObj());
+        Assert.Equal("a", r.NextKey());
+        JsonIn.Mark mark = r.Save();
+        Assert.Throws<SaveJsonFormatException>(() => r.ReadString());
+        r.Restore(mark);
+        r.SkipValue();
+        Assert.Equal("c", r.NextKey());
+        Assert.Equal("ok", r.ReadString());
+        Assert.Equal("n", r.NextKey());
+        Assert.Equal("123", r.ReadString());
+        Assert.Equal("t", r.NextKey());
+        Assert.Equal("true", r.ReadString());
+
+        byte[] arr = Encoding.UTF8.GetBytes("{\"a\":[1,2],\"c\":\"ok\"}");
+        var r2 = new JsonIn(arr, 0, arr.Length);
+        Assert.True(r2.TryBeginObj());
+        Assert.Equal("a", r2.NextKey());
+        Assert.Throws<SaveJsonFormatException>(() => r2.ReadString());
+        JsonIn.Mark m2 = r2.Save();
+        r2.Restore(m2);
+        r2.SkipValue();
+        Assert.Equal("c", r2.NextKey());
+        Assert.Equal("ok", r2.ReadString());
+    }
+
+    [Fact]
+    public void JsonIn_DecodesEscapedKeysAndTypeName()
+    {
+        byte[] bytes = Encoding.UTF8.GetBytes("{\"$type\":\"\\u0053tardewValley.SaveGame\",\"\\u006cocations\":[],\"a\\\"b\":1}");
+        var r = new JsonIn(bytes, 0, bytes.Length);
+        int h = r.BeginTypedObj();
+        Assert.NotEqual(0, h);
+        Assert.Equal("StardewValley.SaveGame", r.LastTypeName());
+        Assert.True(r.TypeIs("StardewValley.SaveGame"u8));
+        int kh = r.NextKeyHash();
+        Assert.NotEqual(0, kh);
+        Assert.True(r.KeyIs("locations"u8));
+        r.SkipValue();
+        Assert.Equal("a\"b", r.NextKey());
+        Assert.Equal(1, r.ReadInt64());
+        Assert.Null(r.NextKey());
+    }
+
+    [Fact]
+    public void IsRecoverableValueError_IncludesReflectionFailures()
+    {
+        Assert.True(JsonIn.IsRecoverableValueError(new MemberAccessException("x")));
+        Assert.True(JsonIn.IsRecoverableValueError(new TargetInvocationException(new InvalidOperationException())));
+    }
+
+    [Fact]
+    public void DynamicForbiddenTypesAndWrappers_DoNotInstantiateOrPoisonSave()
+    {
+        RegisterPlans();
+        const string runtimeTypeJson = "{\"$type\":\"System.RuntimeType\",\"x\":1}";
+        byte[] bytes = Encoding.UTF8.GetBytes(runtimeTypeJson);
+        object? read = SaveJsonDynamic.ReadDynamicValue(new JsonIn(bytes, 0, bytes.Length));
+        var raw = Assert.IsType<SaveJsonRaw>(read);
+        var w = new JsonOut(256);
+        SaveJsonDynamic.WriteDynamicValue(w, raw);
+        Assert.Contains("System.RuntimeType", Encoding.UTF8.GetString(w.ToArray()));
+
+        byte[] iface = Encoding.UTF8.GetBytes("{\"$type\":\"System.IDisposable\"}");
+        Assert.IsType<SaveJsonRaw>(SaveJsonDynamic.ReadDynamicValue(new JsonIn(iface, 0, iface.Length)));
+
+        byte[] wrap = Encoding.UTF8.GetBytes("{\"$type\":\"$wrap\",\"$t\":\"System.Text.StringBuilder, System.Private.CoreLib\",\"$v\":\"x\"}");
+        Assert.Throws<SaveJsonFormatException>(() => SaveJsonDynamic.ReadDynamicValue(new JsonIn(wrap, 0, wrap.Length)));
+
+        // Non-serializable runtime values degrade to JSON null instead of throwing and aborting the save.
+        var w2 = new JsonOut(64);
+        SaveJsonDynamic.WriteDynamicValue(w2, typeof(int));
+        Assert.Equal("null", Encoding.UTF8.GetString(w2.ToArray()));
+    }
+
+    [Fact]
+    public void DynamicUnknownTypeFlood_UsesBoundedNegativeCache()
+    {
+        RegisterPlans();
+        FieldInfo? cacheField = typeof(SaveJsonDynamic).GetField("TypeCache", BindingFlags.NonPublic | BindingFlags.Static);
+        FieldInfo? negativeField = typeof(SaveJsonDynamic).GetField("s_NegativeTypeCache", BindingFlags.NonPublic | BindingFlags.Static);
+        Assert.NotNull(cacheField);
+        Assert.NotNull(negativeField);
+        var cache = (System.Collections.IDictionary)cacheField!.GetValue(null)!;
+        int before = cache.Count;
+        for (int i = 0; i < 2000; i++)
+        {
+            byte[] bytes = Encoding.UTF8.GetBytes("{\"$type\":\"Nope.Missing" + i + "\",\"A\":1}");
+            object? read = SaveJsonDynamic.ReadDynamicValue(new JsonIn(bytes, 0, bytes.Length));
+            Assert.IsType<SaveJsonRaw>(read);
+        }
+
+        int after = cache.Count;
+        int negatives = (int)negativeField!.GetValue(null)!;
+        Assert.True(negatives <= 256, "negative TypeCache counter exceeded bound: " + negatives);
+        Assert.True(after - before < 1500, "TypeCache grew unboundedly by " + (after - before));
+    }
+
+    [Fact]
+    public void DynamicMultiDimensionalArray_PreservesRankAndShape()
+    {
+        int[,] grid = { { 1, 2, 3 }, { 4, 5, 6 } };
+        object? read = RoundTripObject(grid);
+        int[,] arr = Assert.IsType<int[,]>(read);
+        Assert.Equal(2, arr.GetLength(0));
+        Assert.Equal(3, arr.GetLength(1));
+        Assert.Equal(1, arr[0, 0]);
+        Assert.Equal(5, arr[1, 1]);
+        Assert.Equal(6, arr[1, 2]);
+    }
+
+    [Fact]
+    public void DynamicNullDictionaryValuesAndNestedNulls_RoundTrip()
+    {
+        var values = new Dictionary<string, object?>
+        {
+            ["gone"] = null,
+            ["list"] = new List<int?> { null, 2 },
+        };
+        object? read = RoundTripObject(values);
+        var dict = Assert.IsType<Dictionary<string, object?>>(read);
+        Assert.True(dict.ContainsKey("gone"));
+        Assert.Null(dict["gone"]);
     }
 }

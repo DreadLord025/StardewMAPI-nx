@@ -83,6 +83,27 @@ public static class ModScanner
         AllowTrailingCommas = true,
     };
 
+    /// <summary>Finds mod folders (a manifest.json at the root, in a direct child or in a nested/grouped subfolder).</summary>
+    public static IReadOnlyList<string> FindModDirectories(string? modsDir, ISystemProbe probe, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(probe);
+        cancellationToken.ThrowIfCancellationRequested();
+        var root = PathUtil.NormalizeInput(modsDir);
+        if (root.Length == 0 || !probe.DirectoryExists(root))
+        {
+            return [];
+        }
+
+        var results = new List<string>();
+        var visited = new HashSet<string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        Discover(root, isRoot: true, depth: 0, results, probe, visited, cancellationToken);
+        return results;
+    }
+
+    /// <summary>True when <paramref name="modsDir"/> contains at least one manifest.json (root, direct child or nested/grouped folder).</summary>
+    public static bool HasAnyMod(string? modsDir, ISystemProbe probe, CancellationToken cancellationToken = default) =>
+        FindModDirectories(modsDir, probe, cancellationToken).Count > 0;
+
     /// <summary>Lightweight manifest scan (no CLI or assembly analysis required).</summary>
     public static ModScanResult Scan(string? modsDir, ISystemProbe probe, CancellationToken cancellationToken = default)
     {
@@ -370,18 +391,9 @@ public static class ModScanner
             return;
         }
 
-        // Guard against symlink/junction cycles: visit each canonical directory at most once.
-        string key;
-        try
-        {
-            key = Path.GetFullPath(directory).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-        }
-        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException or IOException)
-        {
-            key = directory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-        }
-
-        if (!visited.Add(key))
+        // Guard against symlink/junction cycles: skip reparse-point children (links/junctions) and
+        // visit each resolved directory at most once.
+        if (!visited.Add(GetVisitKey(directory)))
         {
             return;
         }
@@ -394,7 +406,55 @@ public static class ModScanner
 
         foreach (var child in probe.GetDirectories(directory).OrderBy(static dir => dir, StringComparer.OrdinalIgnoreCase))
         {
+            if (IsReparsePoint(child))
+            {
+                continue;
+            }
+
             Discover(child, isRoot: false, depth + 1, results, probe, visited, cancellationToken);
+        }
+    }
+
+    private static bool IsReparsePoint(string path)
+    {
+        try
+        {
+            if (!Directory.Exists(path))
+            {
+                return false;
+            }
+
+            return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or System.Security.SecurityException)
+        {
+            return false;
+        }
+    }
+
+    private static string GetVisitKey(string directory)
+    {
+        try
+        {
+            var full = Path.GetFullPath(directory);
+            try
+            {
+                var target = new DirectoryInfo(full).ResolveLinkTarget(returnFinalTarget: true);
+                if (target is not null)
+                {
+                    full = Path.GetFullPath(target.FullName);
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or PlatformNotSupportedException)
+            {
+                // Not a link or the target could not be resolved; fall back to the lexical path.
+            }
+
+            return Path.TrimEndingDirectorySeparator(full);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException or IOException)
+        {
+            return Path.TrimEndingDirectorySeparator(directory);
         }
     }
 

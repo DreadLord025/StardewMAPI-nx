@@ -193,14 +193,69 @@ public sealed class ProvisioningGuiTests
 
         ProvisionedTools.ApplyToProcess(tools, OperatingSystem.IsWindows(), Get, Set);
 
-        Assert.Equal("/custom/dotnet", env["DOTNET"]); // user override preserved
-        Assert.True(env.TryGetValue("STARDEWMAPI_NX_DOTNET", out var provisionedDotnet));
-        Assert.EndsWith(OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet", provisionedDotnet);
-        Assert.Equal(dotnetDir, env["DOTNET_ROOT"]);
+        Assert.Equal("/custom/dotnet", env["DOTNET"]); // user override wins: no conflicting STARDEWMAPI_NX_DOTNET alias is injected
+        Assert.False(env.ContainsKey("STARDEWMAPI_NX_DOTNET"));
+        Assert.False(env.ContainsKey("DOTNET_ROOT"));
         var pathEntries = env["PATH"].Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries);
         Assert.Equal(["/usr/bin", "/bin"], pathEntries.Take(2));
-        Assert.Contains(dotnetDir, pathEntries);
-        Assert.True(pathEntries.Length > 2);
+        Assert.DoesNotContain(dotnetDir, pathEntries);
+        Assert.Contains(pythonDir, pathEntries);
+    }
+
+    [Fact]
+    public void ProvisionedTools_ApplyToProcess_InjectsDotnetWhenUserHasNotConfiguredIt()
+    {
+        using var temp = new TemporaryDirectory();
+        var tools = temp.Combine("tools");
+        var dotnetDir = Path.Combine(tools, "dotnet", "11.0.101");
+        var pythonDir = Path.Combine(tools, "python", "3.12.16", "python");
+        Directory.CreateDirectory(dotnetDir);
+        Directory.CreateDirectory(Path.Combine(pythonDir, "bin"));
+        var dotnetExe = Path.Combine(dotnetDir, OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet");
+        var pythonExe = OperatingSystem.IsWindows() ? Path.Combine(pythonDir, "python.exe") : Path.Combine(pythonDir, "bin", "python3");
+        File.WriteAllText(dotnetExe, "fake");
+        File.WriteAllText(pythonExe, "fake");
+
+        var env = new Dictionary<string, string>(StringComparer.Ordinal) { ["PATH"] = "/usr/bin" };
+        string? Get(string name) => env.TryGetValue(name, out var value) ? value : null;
+        void Set(string name, string? value)
+        {
+            if (value is null) env.Remove(name); else env[name] = value;
+        }
+
+        ProvisionedTools.ApplyToProcess(tools, OperatingSystem.IsWindows(), Get, Set);
+
+        Assert.Equal(dotnetExe, env["DOTNET"]);
+        Assert.Equal(dotnetExe, env["STARDEWMAPI_NX_DOTNET"]);
+        Assert.Equal(dotnetDir, env["DOTNET_ROOT"]);
+        Assert.Contains(dotnetDir, env["PATH"].Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries));
+        Assert.Contains(Path.GetDirectoryName(pythonExe)!, env["PATH"].Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries));
+    }
+
+    [Fact]
+    public void ProvisionedTools_Discover_ExposesUnversionedMacOsLayouts()
+    {
+        using var temp = new TemporaryDirectory();
+        var tools = temp.Combine("tools");
+        var dotnetDir = Path.Combine(tools, "dotnet");
+        var pythonRoot = Path.Combine(tools, "python");
+        var existing = new[]
+        {
+            Path.Combine(dotnetDir, "dotnet"),
+            Path.Combine(pythonRoot, "bin", "python3"),
+        };
+
+        var discovered = ProvisionedTools.Discover(
+            tools,
+            isWindows: false,
+            fileExists: path => existing.Contains(path),
+            getDirectories: _ => []);
+
+        Assert.Equal(dotnetDir, discovered.Variables["DOTNET_ROOT"]);
+        Assert.Equal(Path.Combine(dotnetDir, "dotnet"), discovered.Variables["STARDEWMAPI_NX_DOTNET"]);
+        Assert.Equal(Path.Combine(pythonRoot, "bin", "python3"), discovered.Variables["STARDEWMAPI_NX_PYTHON"]);
+        Assert.Contains(dotnetDir, discovered.PathDirectories);
+        Assert.Contains(Path.Combine(pythonRoot, "bin"), discovered.PathDirectories);
     }
 
     [Fact]

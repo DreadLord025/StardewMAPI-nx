@@ -19,6 +19,11 @@ internal sealed class CompressSavesZlibPass : IOptInPatchPass
     internal const string MoveNextMethodName = "MoveNext";
     internal const string ZlibStreamTypeName = "Ionic.Zlib.ZlibStream";
     internal const string CompressBufferMethodName = "CompressBuffer";
+    internal const string SaveSerializerTypeName = "StardewValley.SaveSerialization.SaveSerializer";
+    internal const string StreamTypeName = "System.IO.Stream";
+    internal const string ZlibFallbackReaderTypeName = "StardewMAPI.Nx.Diagnostics.SaveFallbackReader";
+    internal const string ZlibFallbackReaderMethodName = "Deserialize";
+    internal const string LoadGameMenuTypeName = "StardewValley.Menus.LoadGameMenu";
 
     public GamePatchDefinition Definition { get; } = new(
         GamePatchCatalog.CompressSavesZlibId,
@@ -112,6 +117,36 @@ internal sealed class CompressSavesZlibPass : IOptInPatchPass
         FieldReference streamFieldRef = foundStreamField!;
         FieldReference bufferFieldRef = foundBufferField!;
         int writeCallIndex = writeStartIndex + 9;
+
+        // The LoadGameMenu fallback reader (used when SaveGameInfo is missing/corrupt) calls
+        // SaveSerializer.Deserialize<SaveGame>(Stream) directly via a delegate and therefore lacks the vanilla
+        // 0x78 zlib auto-detect of SaveGame.TryReadSaveFile. Redirect that ldftn to a helper in this assembly
+        // that peeks the first byte, wraps a zlib stream in Ionic.Zlib.ZlibStream(Decompress) and then calls
+        // the XML serializer, so zlib main saves are still listed when SaveGameInfo is unreadable.
+        bool hasLoadGameMenu = module.GetType("StardewValley.Menus.LoadGameMenu") is not null;
+        var fallbackSites = FindFallbackLdftnSites(module);
+        if (fallbackSites.Count > 1)
+        {
+            return execution.Unsupported(
+                $"Found {fallbackSites.Count} fallback 'ldftn {SaveSerializerTypeName}.Deserialize<{SaveGameTypeName}>(Stream)' sites; expected at most one. Refusing to patch.");
+        }
+
+        if (hasLoadGameMenu && fallbackSites.Count == 0)
+        {
+            return execution.Unsupported(
+                $"Type 'StardewValley.Menus.LoadGameMenu' exists but no fallback 'ldftn {SaveSerializerTypeName}.Deserialize<{SaveGameTypeName}>(Stream)' site was found; refusing to patch (zlib saves with a corrupt/missing SaveGameInfo would stay hidden).");
+        }
+
+        MethodDefinition? fallbackHelper = null;
+        if (fallbackSites.Count == 1)
+        {
+            fallbackHelper = TryAddZlibFallbackHelper(module, saveGame, out string helperError);
+            if (fallbackHelper is null)
+            {
+                return execution.Unsupported(helperError);
+            }
+        }
+
         string editDescription =
             $"Insert buffer1 = {ZlibStreamTypeName}.{CompressBufferMethodName}(buffer1) (ldarg.0; ldarg.0; ldfld {bufferFieldRef.Name}; call {CompressBufferMethodName}(byte[]); stfld {bufferFieldRef.Name}) "
             + $"before fstream.Write(buffer1, 0, buffer1.Length), so the main save file is written zlib-compressed; SaveGameInfo stays plain XML.";
@@ -154,10 +189,43 @@ internal sealed class CompressSavesZlibPass : IOptInPatchPass
             }
         });
 
+        if (fallbackSites.Count == 1 && fallbackHelper is not null)
+        {
+            (MethodDefinition fallbackMethod, Instruction fallbackInstruction) = fallbackSites[0];
+            execution.CommitEdit(
+                fallbackMethod,
+                $"Redirect LoadGameMenu fallback delegate ldftn {SaveSerializerTypeName}.Deserialize<{SaveGameTypeName}>(Stream) to {ZlibFallbackReaderTypeName}.{ZlibFallbackReaderMethodName}(Stream) (0x78 zlib auto-detect) in {IlFormatting.MethodDisplayName(fallbackMethod)}",
+                editor =>
+                {
+                    Instruction? target = null;
+                    foreach (Instruction candidate in editor.Instructions)
+                    {
+                        if (ReferenceEquals(candidate, fallbackInstruction))
+                        {
+                            target = candidate;
+                            break;
+                        }
+                    }
+
+                    if (target is null)
+                    {
+                        throw new InvalidOperationException($"{IlFormatting.MethodDisplayName(fallbackMethod)} no longer contains the located fallback ldftn.");
+                    }
+
+                    target.Operand = fallbackHelper;
+                });
+        }
+
         execution.AddDetail(
             $"Inserted 5 instructions before instruction index {writeStartIndex} in {IlFormatting.MethodDisplayName(moveNext)} (state machine '{stateMachine.Name}'): "
             + $"ldarg.0; ldarg.0; ldfld {bufferFieldRef.Name}; call System.Byte[] {ZlibStreamTypeName}::{CompressBufferMethodName}(System.Byte[]); stfld {bufferFieldRef.Name}, "
             + $"immediately before the Stream::Write at index {writeCallIndex} (fstream field {streamFieldRef.Name}).");
+        if (fallbackSites.Count == 1)
+        {
+            execution.AddDetail(
+                $"Redirected the LoadGameMenu fallback ldftn {SaveSerializerTypeName}.Deserialize<{SaveGameTypeName}>(Stream) in {IlFormatting.MethodDisplayName(fallbackSites[0].Method)} to {ZlibFallbackReaderTypeName}.{ZlibFallbackReaderMethodName}(Stream), which inflates a 0x78 zlib main save with Ionic.Zlib.ZlibStream before XML deserialization.");
+        }
+
         return execution.Applied(
             "StardewValley.SaveGame.getSaveEnumerator() now compresses the main save buffer with Ionic.Zlib.ZlibStream.CompressBuffer before fstream.Write(buffer1, 0, buffer1.Length); "
             + "the main save file is written as a zlib stream (first byte 0x78, like the official Switch save) while SaveGameInfo, temp renames and _old backups stay plain XML.");
@@ -228,6 +296,121 @@ internal sealed class CompressSavesZlibPass : IOptInPatchPass
         }
 
         return true;
+    }
+
+    private static List<(MethodDefinition Method, Instruction Instruction)> FindFallbackLdftnSites(ModuleDefinition module)
+    {
+        var sites = new List<(MethodDefinition, Instruction)>();
+        foreach (TypeDefinition type in module.GetTypes())
+        {
+            foreach (MethodDefinition method in type.Methods)
+            {
+                if (!method.HasBody)
+                {
+                    continue;
+                }
+
+                foreach (Instruction instruction in method.Body.Instructions)
+                {
+                    if (instruction.OpCode.Code == Code.Ldftn
+                        && instruction.Operand is GenericInstanceMethod generic
+                        && generic.ElementMethod.DeclaringType.FullName == SaveSerializerTypeName
+                        && generic.ElementMethod.Name == "Deserialize"
+                        && generic.GenericArguments.Count == 1
+                        && generic.GenericArguments[0].FullName == SaveGameTypeName)
+                    {
+                        sites.Add((method, instruction));
+                    }
+                }
+            }
+        }
+
+        return sites;
+    }
+
+    private static MethodDefinition? TryAddZlibFallbackHelper(ModuleDefinition module, TypeDefinition saveGame, out string error)
+    {
+        error = "";
+        if (module.GetType(ZlibFallbackReaderTypeName) is not null)
+        {
+            error = $"Module already contains '{ZlibFallbackReaderTypeName}' but the LoadGameMenu fallback ldftn is not patched; refusing to continue.";
+            return null;
+        }
+
+        TypeDefinition? zlibStreamType = module.GetType(ZlibStreamTypeName);
+        TypeDefinition? compressionModeType = module.GetType("Ionic.Zlib.CompressionMode");
+        TypeDefinition? serializerType = module.GetType(SaveSerializerTypeName);
+        MethodDefinition? zlibCtor = zlibStreamType?.Methods.FirstOrDefault(static method => method.IsConstructor
+            && !method.IsStatic
+            && method.Parameters.Count == 2
+            && method.Parameters[0].ParameterType.FullName == StreamTypeName
+            && method.Parameters[1].ParameterType.FullName == "Ionic.Zlib.CompressionMode");
+        MethodDefinition? serializerDeserialize = serializerType?.Methods.FirstOrDefault(static method => method.IsStatic
+            && method.Name == "Deserialize"
+            && method.HasGenericParameters
+            && method.GenericParameters.Count == 1
+            && method.Parameters.Count == 1
+            && method.Parameters[0].ParameterType.FullName == StreamTypeName);
+        if (zlibCtor is null || compressionModeType is null || serializerDeserialize is null)
+        {
+            error = $"Could not locate the '{(zlibStreamType is null ? ZlibStreamTypeName : "Ionic.Zlib.ZlibStream::.ctor(Stream, CompressionMode)")}' / '{SaveSerializerTypeName}.Deserialize<T>(Stream)' shape required for the LoadGameMenu zlib fallback helper; refusing to patch.";
+            return null;
+        }
+
+        IMetadataScope coreLibrary = module.TypeSystem.CoreLibrary;
+        TypeReference streamType = module.GetTypeReferences().FirstOrDefault(reference => reference.FullName == StreamTypeName)
+            ?? new TypeReference("System.IO", "Stream", module, coreLibrary);
+        var helperType = new TypeDefinition(
+            "StardewMAPI.Nx.Diagnostics",
+            "SaveFallbackReader",
+            TypeAttributes.Public | TypeAttributes.Abstract | TypeAttributes.Sealed | TypeAttributes.BeforeFieldInit,
+            module.TypeSystem.Object);
+        var deserialize = new MethodDefinition(
+            ZlibFallbackReaderMethodName,
+            MethodAttributes.Public | MethodAttributes.Static | MethodAttributes.HideBySig,
+            saveGame);
+        deserialize.Parameters.Add(new ParameterDefinition("stream", ParameterAttributes.None, streamType));
+        deserialize.Body = new MethodBody(deserialize) { InitLocals = true, MaxStackSize = 4 };
+        var firstByte = new VariableDefinition(module.TypeSystem.Int32);
+        deserialize.Body.Variables.Add(firstByte);
+
+        var readByte = new MethodReference("ReadByte", module.TypeSystem.Int32, streamType) { HasThis = true };
+        var setPosition = new MethodReference("set_Position", module.TypeSystem.Void, streamType) { HasThis = true };
+        setPosition.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int64));
+        var genericDeserialize = new GenericInstanceMethod(serializerDeserialize);
+        genericDeserialize.GenericArguments.Add(saveGame);
+
+        ILProcessor il = deserialize.Body.GetILProcessor();
+        Instruction plain = Instruction.Create(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Callvirt, readByte);
+        il.Emit(OpCodes.Stloc, firstByte);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldc_I4_0);
+        il.Emit(OpCodes.Conv_I8);
+        il.Emit(OpCodes.Callvirt, setPosition);
+        il.Emit(OpCodes.Ldloc, firstByte);
+        il.Emit(OpCodes.Ldc_I4_S, (sbyte)120);
+        il.Emit(OpCodes.Bne_Un, plain);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldc_I4_1); // CompressionMode.Decompress
+        il.Emit(OpCodes.Newobj, zlibCtor);
+        il.Emit(OpCodes.Starg, deserialize.Parameters[0]);
+        il.Append(plain);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Call, genericDeserialize);
+        il.Emit(OpCodes.Ret);
+
+        helperType.Methods.Add(deserialize);
+        module.Types.Add(helperType);
+        IReadOnlyList<string> errors = IlVerifier.Verify(deserialize);
+        if (errors.Count > 0)
+        {
+            throw new InvalidOperationException($"Generated zlib fallback helper '{deserialize.FullName}' failed IL verification: {string.Join("; ", errors)}");
+        }
+
+        _ = compressionModeType;
+        return deserialize;
     }
 
     private static bool IsStateMachineFieldLoad(Instruction instruction, TypeDefinition stateMachine, string fieldTypeFullName, out FieldReference? field)

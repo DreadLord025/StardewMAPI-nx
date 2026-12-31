@@ -81,7 +81,18 @@ internal sealed class AotJitShimPass : IOptInPatchPass
                     }
                     else if (IsExpressionCompile(mr))
                     {
-                        hasExpressionCompile = true;
+                        if (instruction.OpCode.Code is Code.Ldftn or Code.Ldvirtftn)
+                        {
+                            unsupported.Add($"method group '{mr.Name}' in '{method.Name}' is used as a delegate operand (ldftn/ldvirtftn); the shim only rewrites direct call sites");
+                        }
+                        else
+                        {
+                            hasExpressionCompile = true;
+                        }
+                    }
+                    else if (IsDynamicMethodMember(mr, "CreateDelegate") && instruction.OpCode.Code is Code.Ldftn or Code.Ldvirtftn)
+                    {
+                        unsupported.Add($"DynamicMethod.CreateDelegate method group in '{method.Name}' is used as a delegate operand (ldftn/ldvirtftn)");
                     }
                 }
             }
@@ -106,12 +117,12 @@ internal sealed class AotJitShimPass : IOptInPatchPass
             {
                 ValidateSwappedMember(reference, rootType, method, unsupported);
             }
+        }
 
-            if (unsupported.Count > 0)
-            {
-                string examples = string.Join("; ", unsupported.Distinct(StringComparer.Ordinal).Take(4));
-                return execution.Unsupported($"Unsupported reflection-emit/expression shape: {examples}");
-            }
+        if (unsupported.Count > 0)
+        {
+            string examples = string.Join("; ", unsupported.Distinct(StringComparer.Ordinal).Take(4));
+            return execution.Unsupported($"Unsupported reflection-emit/expression shape: {examples}");
         }
 
         var refs = new ShimRefs(module) { SwapEmit = hasDynamicMethod };
@@ -629,7 +640,9 @@ internal sealed class AotJitShimPass : IOptInPatchPass
             }
 
             // 1. Expression<TDelegate>.Compile() / LambdaExpression.Compile() -> ExprShim.
-            if (IsExpressionCompile(mr))
+            // Only direct calls may be retargeted: ldftn/ldvirtftn method-group operands have a different stack shape.
+            bool directCall = instruction.OpCode.Code is Code.Call or Code.Callvirt;
+            if (directCall && IsExpressionCompile(mr))
             {
                 MethodReference replacement = BuildExpressionReplacement(mr, refs);
                 changed = true;
@@ -643,7 +656,7 @@ internal sealed class AotJitShimPass : IOptInPatchPass
             }
 
             // 2. DynamicMethod.CreateDelegate<TDelegate>() -> typed Bindings binder.
-            if (IsDynamicMethodMember(mr, "CreateDelegate") && mr is GenericInstanceMethod gim && gim.GenericArguments.Count == 1)
+            if (directCall && IsDynamicMethodMember(mr, "CreateDelegate") && mr is GenericInstanceMethod gim && gim.GenericArguments.Count == 1)
             {
                 MethodReference replacement = BuildBindingsDelegateReplacement(gim.GenericArguments[0], refs, typedOnly: true);
                 changed = true;
@@ -657,7 +670,7 @@ internal sealed class AotJitShimPass : IOptInPatchPass
             }
 
             // 3. DynamicMethod.CreateDelegate(typeof(Func<...>)) -> typed Bindings binder (ldtoken + GetTypeFromHandle removed).
-            if (IsDynamicMethodMember(mr, "CreateDelegate") && mr.Parameters.Count == 1 && mr.Parameters[0].ParameterType.FullName == "System.Type")
+            if (directCall && IsDynamicMethodMember(mr, "CreateDelegate") && mr.Parameters.Count == 1 && mr.Parameters[0].ParameterType.FullName == "System.Type")
             {
                 MethodReference? typedReplacement = TryBuildTypedCreateDelegateReplacement(body, index, refs);
                 if (typedReplacement is not null)

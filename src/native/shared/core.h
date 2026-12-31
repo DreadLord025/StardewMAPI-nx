@@ -59,6 +59,7 @@ bool application_initialize(const char* configFile);
 void application_configure_mono();
 
 void application_terminate();
+void application_terminate_code(int code);
 
 void application_force_exit();
 void application_force_exit_code(int code);

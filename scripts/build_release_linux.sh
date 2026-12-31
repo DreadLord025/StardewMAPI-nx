@@ -92,9 +92,15 @@ fi
 sln="$REPO_ROOT/StardewMAPI-nx.sln"
 [[ -f "$sln" ]] || die "StardewMAPI-nx.sln not found under $REPO_ROOT; run this script from a repository checkout."
 
-# Link inputs: explicit option/env, <repo>/inputs, else the sibling build-final/inputs checkout
-# (resolved relative to the repository root, never an absolute developer path).
-if [[ -z "$inputs_dir" || ! -d "$inputs_dir" ]]; then
+# Link inputs: --inputs-dir -> $INPUTS_DIR -> <repo>/inputs.
+if [[ -n "$INPUTS_DIR_ARG" ]]; then
+    inputs_dir="$(abspath_from_repo "$INPUTS_DIR_ARG")"
+elif [[ -n "${INPUTS_DIR:-}" ]]; then
+    inputs_dir="$(abspath_from_repo "$INPUTS_DIR")"
+else
+    inputs_dir="$REPO_ROOT/inputs"
+fi
+if [[ ! -d "$inputs_dir" ]]; then
     die "link inputs not found (pass --inputs-dir, set INPUTS_DIR, or place them under <repo>/inputs with mgruntime, turbo/lib and vulkan-headers)"
 fi
 for _input_rel in mgruntime turbo/lib vulkan-headers; do
@@ -204,7 +210,7 @@ copy_tree "$REPO_ROOT/native/monogame-compat/effects" "$payload/native/monogame-
 smapi_target="$payload/external/Switch-Smapi"
 smapi_build_dll="upstream/SMAPI/src/SMAPI/bin/Release/StardewModdingAPI.dll"
 if [[ ! -f "$smapi_artifacts/$smapi_build_dll" ]]; then
-    die "No-JIT SMAPI build outputs not found at $smapi_artifacts/$smapi_build_dll. Build external/Switch-Smapi with -p:SMAPI_NO_JIT=true first (or pass --switch-smapi-artifact-dir)."
+    die "No-JIT SMAPI build outputs not found at $smapi_artifacts/$smapi_build_dll. Build external/Switch-Smapi with -p:SMAPI_NO_JIT=true -p:StardewMapiModContentPath=<repo>/src/StardewMAPI.Nx.ModContent/bin/Release/net6.0/StardewMAPI.Nx.ModContent.dll first (or pass --switch-smapi-artifact-dir)."
 fi
 if [[ ! -f "$smapi_source/README.md" || ! -f "$smapi_source/src/managed/SwitchSMAPI/SwitchSMAPI.csproj" ]]; then
     die "Switch-Smapi source snapshot not found under $smapi_source. Run 'git submodule update --init --recursive' first (or pass --switch-smapi-dir)."

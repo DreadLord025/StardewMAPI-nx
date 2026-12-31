@@ -204,16 +204,25 @@ namespace StardewMAPI.Nx.SaveSerialization
 
     public delegate bool SaveJsonTypedReader(JsonIn r, Type t, out object? value);
 
+    public delegate Type? SaveJsonWireTypeResolver(string wireName);
+
     /// <summary>Runtime reflection/dynamic value codec with generated typed-dispatch hooks.</summary>
     public static class SaveJsonDynamic
     {
         public static SaveJsonTypedWriter? TryWriteTyped;
         public static SaveJsonTypedReader? TryReadTyped;
+        public static SaveJsonWireTypeResolver? WireTypeResolver;
 
         public static void SetHooks(SaveJsonTypedWriter writeTyped, SaveJsonTypedReader readTyped)
         {
             TryWriteTyped = writeTyped;
             TryReadTyped = readTyped;
+        }
+
+        /// <summary>Registers the generated wire-name ("$type") to runtime Type resolver (closed generics included).</summary>
+        public static void SetWireTypeResolver(SaveJsonWireTypeResolver resolver)
+        {
+            WireTypeResolver = resolver;
         }
 
         private static readonly object Sync = new object();
@@ -307,6 +316,9 @@ namespace StardewMAPI.Nx.SaveSerialization
             }
         }
 
+        private const int MaxNegativeTypeCache = 256;
+        private static int s_NegativeTypeCache;
+
         public static Type? ResolveNamed(string fullName, string? assemblyName)
         {
             string key = fullName + "|" + (assemblyName ?? string.Empty);
@@ -321,10 +333,16 @@ namespace StardewMAPI.Nx.SaveSerialization
             Type? t = ResolveNamedCore(fullName, assemblyName);
             lock (Sync)
             {
-                TypeCache[key] = t;
                 if (t != null)
                 {
+                    TypeCache[key] = t;
                     TypeCache[t.FullName + "|" + (assemblyName ?? string.Empty)] = t;
+                }
+                else if (s_NegativeTypeCache < MaxNegativeTypeCache)
+                {
+                    // Bound the negative cache: unknown wire names in untrusted saves must not grow it without limit.
+                    TypeCache[key] = null;
+                    s_NegativeTypeCache++;
                 }
             }
 
@@ -336,6 +354,23 @@ namespace StardewMAPI.Nx.SaveSerialization
             if (string.IsNullOrEmpty(fullName))
             {
                 return null;
+            }
+
+            SaveJsonWireTypeResolver? resolver = WireTypeResolver;
+            if (resolver != null && assemblyName == null)
+            {
+                try
+                {
+                    Type? hookType = resolver(fullName);
+                    if (hookType != null)
+                    {
+                        return hookType;
+                    }
+                }
+                catch
+                {
+                    // fall through to reflection lookup
+                }
             }
 
             if (!string.IsNullOrEmpty(assemblyName))
@@ -393,26 +428,19 @@ namespace StardewMAPI.Nx.SaveSerialization
                 }
             }
 
-            // Nested types are written with '.' in the wire name in some places and '+' in CLR names; match on the
-            // normalized name as a last resort (cached by the caller).
-            foreach (Assembly a in loaded)
+            // Never call Assembly.GetTypes() per unknown wire name (a small save with thousands of unique unknown
+            // $type values would force full assembly scans). Nested types written with '.' separators are resolved by
+            // probing the bounded set of '+' variants via Assembly.GetType (cheap, no full type enumeration).
+            string[] dotted = fullName.Split('.');
+            for (int nested = 1; nested < dotted.Length; nested++)
             {
-                Type[] types;
-                try
+                string variant = string.Join(".", dotted, 0, dotted.Length - nested) + "+" + string.Join("+", dotted, dotted.Length - nested, nested);
+                foreach (Assembly a in loaded)
                 {
-                    types = a.GetTypes();
-                }
-                catch
-                {
-                    continue;
-                }
-
-                foreach (Type type in types)
-                {
-                    string? n = type.FullName;
-                    if (n != null && n.Replace('+', '.') == fullName)
+                    Type? t = GetTypeSafe(a, variant);
+                    if (t != null)
                     {
-                        return type;
+                        return t;
                     }
                 }
             }
@@ -441,6 +469,23 @@ namespace StardewMAPI.Nx.SaveSerialization
                 if (fn != null && (fn == name || fn.Replace('+', '.') == name))
                 {
                     return u;
+                }
+            }
+
+            SaveJsonWireTypeResolver? resolver = WireTypeResolver;
+            if (resolver != null)
+            {
+                try
+                {
+                    Type? hookType = resolver(name);
+                    if (hookType != null)
+                    {
+                        return hookType;
+                    }
+                }
+                catch
+                {
+                    // fall through to reflection lookup
                 }
             }
 
@@ -653,6 +698,12 @@ namespace StardewMAPI.Nx.SaveSerialization
                     return;
                 }
 
+                if (declaredType.IsArray && declaredType.GetArrayRank() > 1)
+                {
+                    WriteMultiDimArray(w, (Array)o);
+                    return;
+                }
+
                 if (TryGetDictionaryTypes(declaredType, out Type? keyType, out Type? valType))
                 {
                     WriteDictionary(w, o, keyType!, valType!);
@@ -684,10 +735,14 @@ namespace StardewMAPI.Nx.SaveSerialization
                 return;
             }
 
-            if (o is Delegate || o is Type || o is MemberInfo || t.IsPointer || t == typeof(IntPtr) || t == typeof(UIntPtr)
+            if (o is Delegate || o is Type || o is MemberInfo || o is System.Threading.Thread
+                || t.IsPointer || t == typeof(IntPtr) || t == typeof(UIntPtr)
                 || t == typeof(Type) || t.IsByRef || t.IsGenericTypeDefinition)
             {
-                throw new SaveJsonFormatException("Value of type '" + (t.FullName ?? t.Name) + "' cannot be serialized in a dynamic slot.");
+                // Degrade a non-serializable runtime object to JSON null instead of aborting the whole save
+                // (a single captured Delegate/Type/Thread value must not poison every later save).
+                w.Null();
+                return;
             }
 
             if (IsWrapperType(t))
@@ -706,6 +761,12 @@ namespace StardewMAPI.Nx.SaveSerialization
             if (TryGetDictionaryTypes(t, out Type? kt, out Type? vt))
             {
                 WriteTaggedDictionary(w, o, kt ?? typeof(object), vt ?? typeof(object));
+                return;
+            }
+
+            if (t.IsArray && t.GetArrayRank() > 1)
+            {
+                WriteMultiDimArray(w, (Array)o);
                 return;
             }
 
@@ -851,6 +912,36 @@ namespace StardewMAPI.Nx.SaveSerialization
 
         private static bool IsCollectionTag(string tag) =>
             tag is "$array" or "$list" or "$hashset" or "$queue" or "$stack" or "$linkedlist" or "$sortedset" or "$collection" or "$observable";
+
+        private static void WriteMultiDimArray(JsonOut w, Array arr)
+        {
+            Type? elem = arr.GetType().GetElementType();
+            int rank = arr.Rank;
+            w.BeginObj();
+            w.Key("$type");
+            w.Str("$array");
+            w.Key("$elem");
+            w.Str(elem == null || elem == typeof(object) ? string.Empty : (elem.AssemblyQualifiedName ?? string.Empty));
+            w.Key("$rank");
+            w.Int64(rank);
+            w.Key("$dims");
+            w.BeginArr();
+            for (int d = 0; d < rank; d++)
+            {
+                w.Int64(arr.GetLength(d));
+            }
+
+            w.EndArr();
+            w.Key("$v");
+            w.BeginArr();
+            foreach (object? item in arr)
+            {
+                WriteValue(w, item, elem);
+            }
+
+            w.EndArr();
+            w.EndObj();
+        }
 
         private static void WriteTaggedCollection(JsonOut w, object o, Type t)
         {
@@ -1211,9 +1302,46 @@ namespace StardewMAPI.Nx.SaveSerialization
                     return ReadDynamicWrapper(r);
                 }
 
+                SaveJsonTypePlan? wirePlan = FindPlan(typeName, null);
+                if (wirePlan != null)
+                {
+                    Type? pt = wirePlan.ResolveType();
+                    if (pt != null && TryReadTyped != null && TryReadTyped(r, pt, out object? ptyped))
+                    {
+                        return ptyped;
+                    }
+
+                    return ReadPlanBody(r, wirePlan);
+                }
+
                 Type? resolved = ResolveWireType(typeName, declaredType);
                 if (resolved != null)
                 {
+                    if (IsForbiddenDynamicType(resolved))
+                    {
+                        // Arbitrary runtime types (abstract/interface/Type/MemberInfo/Delegate/Thread) must not be
+                        // instantiated from save data; preserve raw in an object slot, drop in a typed slot.
+                        if (declaredType == null)
+                        {
+                            return new SaveJsonRaw(r.CaptureRawObject());
+                        }
+
+                        r.SkipObjectBody();
+                        r.LastDropped = true;
+                        return null;
+                    }
+
+                    if (declaredType != null)
+                    {
+                        Type? target = Nullable.GetUnderlyingType(declaredType) ?? declaredType;
+                        if (!target.IsAssignableFrom(resolved))
+                        {
+                            r.SkipObjectBody();
+                            r.LastDropped = true;
+                            return null;
+                        }
+                    }
+
                     if (resolved.IsEnum || IsDeclaredScalarType(resolved))
                     {
                         return ReadTaggedScalarBody(r, resolved);
@@ -1408,6 +1536,7 @@ namespace StardewMAPI.Nx.SaveSerialization
         {
             string? typeName = null;
             Type? wrapperType = null;
+            bool invalidWrapper = false;
             object? value = null;
             string? key;
             while ((key = r.NextKey()) != null)
@@ -1416,6 +1545,12 @@ namespace StardewMAPI.Nx.SaveSerialization
                 {
                     typeName = r.ReadString();
                     wrapperType = ResolveAqn(typeName);
+                    if (wrapperType != null && !IsWrapperType(wrapperType))
+                    {
+                        // $wrap may only target real wrapper types, never arbitrary loaded types.
+                        invalidWrapper = true;
+                        wrapperType = null;
+                    }
                 }
                 else if (key == "$v")
                 {
@@ -1426,6 +1561,11 @@ namespace StardewMAPI.Nx.SaveSerialization
                 {
                     r.SkipValue();
                 }
+            }
+
+            if (invalidWrapper)
+            {
+                throw new SaveJsonFormatException("$wrap target '" + typeName + "' is not a supported wrapper type.");
             }
 
             if (wrapperType == null)
@@ -1442,12 +1582,34 @@ namespace StardewMAPI.Nx.SaveSerialization
         {
             Type? elemType = null;
             List<object?>? items = null;
+            int rank = 0;
+            int[]? dims = null;
             string? key;
             while ((key = r.NextKey()) != null)
             {
                 if (key == "$elem")
                 {
                     elemType = ResolveAqn(r.ReadString());
+                }
+                else if (key == "$rank")
+                {
+                    rank = (int)r.ReadInt64();
+                }
+                else if (key == "$dims")
+                {
+                    var dl = new List<int>();
+                    if (r.BeginArr())
+                    {
+                        do
+                        {
+                            int len = (int)r.ReadInt64();
+                            if (len < 0 || len > 1_000_000) throw new SaveJsonFormatException("Invalid array dimension.");
+                            dl.Add(len);
+                        }
+                        while (r.NextItem());
+                    }
+
+                    dims = dl.ToArray();
                 }
                 else if (key == "$v")
                 {
@@ -1476,6 +1638,32 @@ namespace StardewMAPI.Nx.SaveSerialization
             Type element = elemType ?? typeof(object);
             if (tag == "$array")
             {
+                if (dims != null && dims.Length > 0)
+                {
+                    int rk = rank > 0 ? rank : dims.Length;
+                    if (rk != dims.Length)
+                    {
+                        throw new SaveJsonFormatException("Invalid array rank/dimensions.");
+                    }
+
+                    Array md = Array.CreateInstance(element, dims);
+                    int[] idx = new int[rk];
+                    int count = Math.Min(items.Count, md.Length);
+                    for (int i = 0; i < count; i++)
+                    {
+                        int rem = i;
+                        for (int d = rk - 1; d >= 0; d--)
+                        {
+                            idx[d] = rem % dims[d];
+                            rem /= dims[d];
+                        }
+
+                        md.SetValue(items[i], idx);
+                    }
+
+                    return md;
+                }
+
                 Array arr = Array.CreateInstance(element, items.Count);
                 for (int i = 0; i < items.Count; i++)
                 {
@@ -2175,6 +2363,11 @@ namespace StardewMAPI.Nx.SaveSerialization
 
         private static object CreateInstance(Type t)
         {
+            if (IsForbiddenDynamicType(t))
+            {
+                throw new SaveJsonFormatException("Cannot instantiate type '" + (t.FullName ?? t.Name) + "'.");
+            }
+
             if (t.IsValueType)
             {
                 return Activator.CreateInstance(t)!;
@@ -2194,6 +2387,123 @@ namespace StardewMAPI.Nx.SaveSerialization
             }
 
             return RuntimeHelpers.GetUninitializedObject(t);
+        }
+
+        private static bool IsForbiddenDynamicType(Type t)
+        {
+            if (t.IsAbstract || t.IsInterface || t.IsGenericTypeDefinition || t.ContainsGenericParameters || t.IsPointer || t.IsByRef)
+            {
+                return true;
+            }
+
+            if (typeof(Delegate).IsAssignableFrom(t) || typeof(Type).IsAssignableFrom(t) || typeof(MemberInfo).IsAssignableFrom(t))
+            {
+                return true;
+            }
+
+            return typeof(System.Threading.Thread).IsAssignableFrom(t) || t == typeof(IntPtr) || t == typeof(UIntPtr);
+        }
+
+        /// <summary>
+        /// Reads the body of a typed-slot object whose <c>$type</c> was not handled by the generated dispatch (unknown
+        /// derived runtime type / closed generic instance / removed mod). Uses the generated wire resolver, plan
+        /// registry and exact-type typed hook, never the generic GetTypes() scan.
+        /// </summary>
+        public static object? ReadDynamicObjectBody(JsonIn r, Type? expectedBase)
+        {
+            string? typeName = r.LastTypeName();
+            object? value;
+            if (typeName == null)
+            {
+                value = ReadObjectAfterType(r, expectedBase);
+            }
+            else
+            {
+                SaveJsonTypePlan? plan = FindPlan(typeName, null);
+                if (plan != null)
+                {
+                    Type? pt = plan.ResolveType();
+                    if (pt != null && TryReadTyped != null && TryReadTyped(r, pt, out object? ptyped))
+                    {
+                        value = ptyped;
+                    }
+                    else
+                    {
+                        value = ReadPlanBody(r, plan);
+                    }
+                }
+                else
+                {
+                    Type? resolved = ResolveWireType(typeName, expectedBase);
+                    if (resolved == null || IsForbiddenDynamicType(resolved))
+                    {
+                        r.SkipObjectBody();
+                        return null;
+                    }
+
+                    if (TryReadTyped != null && TryReadTyped(r, resolved, out object? typed))
+                    {
+                        value = typed;
+                    }
+                    else
+                    {
+                        SaveJsonTypePlan? p2 = FindPlan(typeName, resolved);
+                        if (p2 != null)
+                        {
+                            value = ReadPlanBody(r, p2);
+                        }
+                        else
+                        {
+                            value = ReadUnplannedObjectBody(r, resolved);
+                        }
+                    }
+                }
+            }
+
+            if (value == null)
+            {
+                return null;
+            }
+
+            if (expectedBase != null && !expectedBase.IsAssignableFrom(value.GetType()))
+            {
+                return null;
+            }
+
+            return value;
+        }
+
+        private static object? ReadObjectAfterType(JsonIn r, Type? declaredType)
+        {
+            if (declaredType != null)
+            {
+                Type dt = Nullable.GetUnderlyingType(declaredType) ?? declaredType;
+                if (IsForbiddenDynamicType(dt))
+                {
+                    r.SkipObjectBody();
+                    return null;
+                }
+
+                if (dt.IsEnum || IsDeclaredScalarType(dt))
+                {
+                    return ReadScalarValue(r, dt);
+                }
+
+                if (TryReadTyped != null && TryReadTyped(r, dt, out object? typed))
+                {
+                    return typed;
+                }
+
+                SaveJsonTypePlan? plan = FindPlan(null, dt);
+                if (plan != null)
+                {
+                    return ReadPlanBody(r, plan);
+                }
+
+                return ReadUnplannedObjectBody(r, dt);
+            }
+
+            return new SaveJsonRaw(r.CaptureRawObject());
         }
 
         private static bool IsTypeInitializationFailure(Exception ex)

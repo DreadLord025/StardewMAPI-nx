@@ -7,12 +7,12 @@ name: Release bundle
 #     upstream/SMAPI/src/SMAPI/bin/Release and upstream/SMAPI/src/0Harmony/bin/Release
 #     (these are build artifacts, not tracked files);
 #   - link inputs in <repo>/inputs (mgruntime, turbo, vulkan-headers).
-# A stock hosted windows-latest runner has neither, so scripts/build_release.ps1 stops with a
-# clear error there unless a preparatory step provides them (or a self-hosted runner is used).
+# Manual-only: a stock hosted windows-latest runner has neither, so scripts/build_release.ps1
+# stops with a clear error there. Run this workflow from a self-hosted/prepared Windows runner
+# (or one with those prerequisites provisioned) via workflow_dispatch; pushing a v* tag no
+# longer triggers a guaranteed-failing build/publish.
 
 on:
-  push:
-    tags: ["v*"]
   workflow_dispatch:
 
 permissions:
@@ -51,6 +51,7 @@ jobs:
   publish-release:
     name: Attach release assets
     needs: build-release
+    # Manual releases only publish when dispatched on a tag ref (refs/tags/v*).
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:

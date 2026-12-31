@@ -87,6 +87,14 @@ public sealed record GamePatcherApplyOptions
     /// </summary>
     public bool SwitchOsk { get; init; }
 
+    /// <summary>
+    /// Optional explicit path to the generated <c>SaveSerialization.dll</c> helper required by the
+    /// <c>json-saves</c> pass. When omitted the helper is located next to the input/output assembly,
+    /// in the reference directories, via <c>STARDEWMAPI_NX_SAVE_SERIALIZATION</c>, or in the
+    /// <c>save-serialization</c> sibling stage directory.
+    /// </summary>
+    public string? SaveSerializationPath { get; init; }
+
     /// <summary>Gets the default options that apply every pass.</summary>
     public static GamePatcherApplyOptions All { get; } = new();
 }

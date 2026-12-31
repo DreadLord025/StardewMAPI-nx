@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <stdarg.h>
 #include <string.h>
+#include <ctype.h>
 #include <switch.h>
 
 #include <unistd.h>
@@ -70,8 +71,48 @@ bool io_load_file(const char *path, uint8_t **out_data, size_t *out_size)
 static uint8_t *icudt771_dat = NULL;
 static size_t icudt771_dat_size = 0;
 
+/* Parse a boolean environment variable with the same spelling as the config
+ * bools (true/1/yes/on); unset, empty, 0/false/no/off and anything else are
+ * false. */
+static bool io_env_bool(const char *name)
+{
+    const char *value = getenv(name);
+    if (value == NULL)
+        return false;
+    while (*value != '\0' && isspace((unsigned char)*value))
+        value++;
+    size_t len = strlen(value);
+    while (len > 0 && isspace((unsigned char)value[len - 1]))
+        len--;
+    if (len >= 2 && (value[0] == '"' || value[0] == '\'') && value[len - 1] == value[0])
+    {
+        value++;
+        len -= 2;
+        while (len > 0 && isspace((unsigned char)value[len - 1]))
+            len--;
+    }
+    char tmp[8];
+    if (len == 0 || len >= sizeof(tmp))
+        return false;
+    for (size_t i = 0; i < len; i++)
+        tmp[i] = (char)tolower((unsigned char)value[i]);
+    tmp[len] = '\0';
+    return strcmp(tmp, "true") == 0 || strcmp(tmp, "1") == 0
+        || strcmp(tmp, "yes") == 0 || strcmp(tmp, "on") == 0;
+}
+
 int io_init_libicu(const char* icudata_path, bool log)
 {
+    /* DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1/true/yes/on switches .NET to
+     * invariant globalization; "0"/"false"/unset is NOT invariant (ICU is
+     * required). In invariant mode ICU data is not loaded at all, so invariant
+     * builds can ship without icudt77l.dat. */
+    if (io_env_bool("DOTNET_SYSTEM_GLOBALIZATION_INVARIANT"))
+    {
+        if (log) io_debugf("ICU disabled: DOTNET_SYSTEM_GLOBALIZATION_INVARIANT is enabled\n");
+        return 1;
+    }
+
     if (!io_load_file(icudata_path, &icudt771_dat, &icudt771_dat_size))
     {
         if (log) io_debugf("Failed to load ICU data file from %s\n", icudata_path);
@@ -85,6 +126,9 @@ int io_init_libicu(const char* icudata_path, bool log)
     if (U_FAILURE(status))
     {
         if (log) io_debugf("Failed to initialize ICU data: %s\n", u_errorName(status));
+        free(icudt771_dat);
+        icudt771_dat = NULL;
+        icudt771_dat_size = 0;
         return 0;
     }
 
@@ -94,16 +138,14 @@ int io_init_libicu(const char* icudata_path, bool log)
 
     // This check in particular is very convenient to verify that everything is loaded when using trimmed data files
     // Previously without it this function would pass but then .NET would fail due to missing data
-    UVersionInfo cldrVersion;
+    UVersionInfo cldrVersion = { 0, 0, 0, 0 };
+    status = U_ZERO_ERROR;
     ulocdata_getCLDRVersion(cldrVersion, &status);
     if (U_FAILURE(status))
     {
-        if (log) 
+        if (log)
             io_debugf("Failed to get CLDR version: %s\n", u_errorName(status));
-        
-        // Ignore initialization errors in case we're running in invariant mode
-        if (!getenv("DOTNET_SYSTEM_GLOBALIZATION_INVARIANT"))
-            return 0;
+        return 0;
     }
 
     if (log) io_debugf("CLDR version: %d.%d.%d.%d\n",
@@ -536,18 +578,62 @@ int io_stdio_to_file(const char* filename)
     return 0;
 }
 
+/* Longest io_debugf line we allocate dynamically; longer messages fall back to
+ * the truncated stack buffer instead of unbounded allocation. */
+#define IO_DEBUGF_MAX_DYNAMIC (256u * 1024u)
+
 void io_debugf(const char *fmt, ...)
 {
     char buffer[512];
+    char *heap_buffer = NULL;
+    const char *text = buffer;
+    size_t text_len = 0;
+
     va_list args;
     va_start(args, fmt);
-    vsnprintf(buffer, sizeof(buffer), fmt, args);
+    va_list args_copy;
+    va_copy(args_copy, args);
+    int needed = vsnprintf(buffer, sizeof(buffer), fmt, args);
     va_end(args);
+    if (needed < 0)
+    {
+        va_end(args_copy);
+        return;
+    }
+    if ((size_t)needed < sizeof(buffer))
+    {
+        text_len = (size_t)needed;
+    }
+    else
+    {
+        size_t cap = (size_t)needed + 1u;
+        if (cap <= IO_DEBUGF_MAX_DYNAMIC && (heap_buffer = (char *)malloc(cap)) != NULL)
+        {
+            int written = vsnprintf(heap_buffer, cap, fmt, args_copy);
+            if (written >= 0 && (size_t)written < cap)
+            {
+                text = heap_buffer;
+                text_len = (size_t)written;
+            }
+            else
+            {
+                free(heap_buffer);
+                heap_buffer = NULL;
+                text_len = strlen(buffer);
+            }
+        }
+        else
+        {
+            text_len = strlen(buffer);
+        }
+    }
+    va_end(args_copy);
 
     if (!isSvcRedirect)
-        svcOutputDebugString(buffer, strlen(buffer));
+        svcOutputDebugString(text, text_len);
 
-    printf("%s\n", buffer);
+    printf("%s\n", text);
+    free(heap_buffer);
 }
 
 char* io_strdup(const char* str)

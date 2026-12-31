@@ -36,6 +36,11 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer _modScanTimer;
 
     private GuiSettings _settings = GuiSettings.CreateDefault();
+    private readonly GuiSettings _startupSettings;
+    private readonly string? _startupLoadError;
+    private string _resolvedRepoRoot = string.Empty;
+    private string? _settingsSaveError;
+    private Task<BuildProcessResult>? _activeRunTask;
     private CliCapabilities _capabilities = CliCapabilities.None;
     private bool _capabilitiesKnown;
     private CancellationTokenSource? _operationCts;
@@ -57,13 +62,22 @@ public partial class MainWindow : Window
     private string _lastOutputDir = string.Empty;
     private int _modScanVersion;
 
-    public MainWindow()
+    public MainWindow(GuiSettings settings, string? loadError)
     {
+        _startupSettings = settings;
+        _startupLoadError = loadError;
         InitializeComponent();
-        // Fit the window on smaller / high-DPI displays (e.g. 1080p at 125% = 1536x864 DIPs) and center it.
+        // Fit the window on smaller / high-DPI displays (e.g. 1080p at 150% has ~672 DIPs of work
+        // height, less than the 680 minimum) and center it inside the work area.
         var workArea = SystemParameters.WorkArea;
-        Width = Math.Min(Width, Math.Max(MinWidth, workArea.Width - 32));
-        Height = Math.Min(Height, Math.Max(MinHeight, workArea.Height - 32));
+        var fit = WindowSizing.Fit(Width, Height, MinWidth, MinHeight, workArea.Left, workArea.Top, workArea.Width, workArea.Height);
+        MinWidth = fit.MinWidth;
+        MinHeight = fit.MinHeight;
+        Width = fit.Width;
+        Height = fit.Height;
+        WindowStartupLocation = WindowStartupLocation.Manual;
+        Left = fit.Left;
+        Top = fit.Top;
         LogBox.Document.PagePadding = new Thickness(12, 10, 12, 10);
         LogBox.Document.TextAlignment = TextAlignment.Left;
         LogBox.Document.FontFamily = (FontFamily)FindResource("MonoFont");
@@ -96,9 +110,9 @@ public partial class MainWindow : Window
             // Tools installed by an earlier provision run live in <data>/tools; expose them to
             // this process so the startup preflight sees them without another manual preflight.
             ProvisionedTools.ApplyToProcess(UserDataPaths.ResolveToolsRoot());
-            SettingsStore.TryLoad(SettingsStore.DefaultPath, out var loaded, out var loadError);
-            _settings = loaded;
+            _settings = _startupSettings;
             _loaded = true;
+            _resolvedRepoRoot = RepoLocator.FindRepoRoot(new SystemProbe(), _settings.RepoRoot, Environment.GetEnvironmentVariable(RepoLocator.RootEnvironmentVariable)) ?? string.Empty;
             LoadControlsFromSettings(_settings);
             _stageParser = new StageProgressParser(nspMode: OutputKindBox.SelectedIndex == 0);
             RebuildStageRows(_stageParser);
@@ -107,10 +121,10 @@ public partial class MainWindow : Window
                 AppendLog(App.StartupNotice);
             }
 
-            if (loadError is not null)
+            if (_startupLoadError is not null)
             {
                 // Startup keeps the log empty; report the settings problem in the status bar instead.
-                SetStatus($"Settings could not be loaded ({loadError}); defaults restored.");
+                SetStatus($"Settings could not be loaded ({_startupLoadError}); defaults restored.");
             }
 
             Microsoft.Win32.SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
@@ -165,6 +179,16 @@ public partial class MainWindow : Window
             _operationCts?.Cancel();
         }
         catch (ObjectDisposedException)
+        {
+        }
+
+        // Let the cancelled runner finish killing its process tree and removing any Docker/Podman
+        // container before the app exits (the run task completes without the UI dispatcher).
+        try
+        {
+            _activeRunTask?.Wait(TimeSpan.FromSeconds(6));
+        }
+        catch (Exception ex) when (ex is AggregateException or OperationCanceledException or ObjectDisposedException)
         {
         }
     }
@@ -356,10 +380,11 @@ public partial class MainWindow : Window
             {
                 var probe = new SystemProbe();
                 var repoRoot = RepoLocator.FindRepoRoot(probe, repoRootOverride, Environment.GetEnvironmentVariable(RepoLocator.RootEnvironmentVariable));
+                var resolvedModsDir = PathUtil.ResolveAgainstRoot(modsDir, repoRoot);
                 var location = CliLocator.FindCliDll(probe, repoRoot, cliDllOverride);
                 return location.Path is null
-                    ? ModScanner.Scan(modsDir, probe, cts.Token)
-                    : ModScanner.ScanWithCli(modsDir, location.Path, probe, cancellationToken: cts.Token);
+                    ? ModScanner.Scan(resolvedModsDir, probe, cts.Token)
+                    : ModScanner.ScanWithCli(resolvedModsDir, location.Path, probe, cancellationToken: cts.Token);
             }, cts.Token);
         }
         catch (OperationCanceledException)
@@ -683,13 +708,26 @@ public partial class MainWindow : Window
 
             AppendLog("> " + invocation.FileName + " " + BuildArguments.FormatForDisplay(args));
             AppendLog("provision: checking host tools; missing tools are downloaded and configured automatically (set STARDEWMAPI_NX_NO_PROVISION=1 to skip).");
-            var result = await _runner.RunAsync(
+            var runTask = _runner.RunAsync(
                 invocation.FileName,
                 args,
                 repoRoot,
                 environment,
                 line => Dispatcher.BeginInvoke(new Action(() => AppendLog(line.Text))),
                 cts.Token);
+            _activeRunTask = runTask;
+            BuildProcessResult result;
+            try
+            {
+                result = await runTask;
+            }
+            finally
+            {
+                if (ReferenceEquals(_activeRunTask, runTask))
+                {
+                    _activeRunTask = null;
+                }
+            }
 
             if (result.Cancelled)
             {
@@ -731,6 +769,11 @@ public partial class MainWindow : Window
     {
         _capabilities = report.Capabilities;
         _capabilitiesKnown = true;
+        if (report.RepoRoot is not null)
+        {
+            _resolvedRepoRoot = report.RepoRoot;
+        }
+
         _preflightRows.Clear();
         foreach (var check in report.Checks)
         {
@@ -742,9 +785,10 @@ public partial class MainWindow : Window
         _lastPreflightSummary = $"{okCount} ok, {report.WarningCount} warning(s), {report.FailureCount} failure(s), {skippedCount} skipped";
         PreflightSummaryText.Text = _lastPreflightSummary;
         UpdateOptionStates();
+        var settingsSaved = true;
         if (persist)
         {
-            SaveSettingsQuietly();
+            settingsSaved = SaveSettingsQuietly();
         }
 
         _lastAppliedPreflightRequest = request;
@@ -770,6 +814,11 @@ public partial class MainWindow : Window
         if (updateStatus)
         {
             SetStatus(_lastPreflightStatus);
+            if (!settingsSaved)
+            {
+                // Keep the settings-save failure visible instead of hiding it behind the preflight status.
+                SetStatus(_settingsSaveError ?? "Settings could not be saved.");
+            }
         }
     }
 
@@ -989,6 +1038,11 @@ public partial class MainWindow : Window
 
         _capabilities = capabilities;
         _capabilitiesKnown = true;
+        if (repoRoot is not null)
+        {
+            _resolvedRepoRoot = repoRoot;
+        }
+
         UpdateOptionStates();
         if (capabilityError is not null)
         {
@@ -1006,6 +1060,14 @@ public partial class MainWindow : Window
         }
 
         var request = BuildRequest.FromSettings(settings, repoRoot);
+        var modsPresent = await Task.Run(() => ModScanner.HasAnyMod(request.ModsDir, new SystemProbe()));
+        if (cts.IsCancellationRequested)
+        {
+            SetStatus("Build cancelled.");
+            return;
+        }
+
+        request = request with { ModsPresent = modsPresent };
         var built = BuildArguments.Build(request, capabilities);
 
         if (!built.IsValid)
@@ -1086,13 +1148,26 @@ public partial class MainWindow : Window
 
         SetStatus("Building...");
 
-        var result = await _runner.RunAsync(
+        var runTask = _runner.RunAsync(
             invocation.FileName,
             fullArgs,
             repoRoot,
             environment,
             line => Dispatcher.BeginInvoke(new Action(() => HandleOutputLine(line))),
             cts.Token);
+        _activeRunTask = runTask;
+        BuildProcessResult result;
+        try
+        {
+            result = await runTask;
+        }
+        finally
+        {
+            if (ReferenceEquals(_activeRunTask, runTask))
+            {
+                _activeRunTask = null;
+            }
+        }
 
         _statusTimer.Stop();
         _buildStopwatch.Stop();
@@ -1171,7 +1246,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        AppendLog("cancelling... killing the process tree.");
+        AppendLog("cancelling... stopping the build and removing its containers.");
         SetStatus("Cancelling...");
         BtnCancel.IsEnabled = false;
         BtnCancel.Content = "Cancelling...";
@@ -1184,7 +1259,10 @@ public partial class MainWindow : Window
         }
     }
 
-    private string CurrentOutputPath() => _lastOutputDir.Length > 0 ? _lastOutputDir : OutputDirBox.Text.Trim();
+    private string ResolveAgainstRepoRoot(string path) =>
+        PathUtil.ResolveAgainstRoot(path, _resolvedRepoRoot.Length > 0 ? _resolvedRepoRoot : null);
+
+    private string CurrentOutputPath() => _lastOutputDir.Length > 0 ? _lastOutputDir : ResolveAgainstRepoRoot(OutputDirBox.Text);
 
     private bool OutputDirectoryExists()
     {
@@ -1195,7 +1273,7 @@ public partial class MainWindow : Window
     private string GetLogsDirectory()
     {
         var work = string.IsNullOrWhiteSpace(WorkDirBox.Text) ? GuiSettings.DefaultWorkDir() : WorkDirBox.Text.Trim();
-        return Path.Combine(work, "logs");
+        return Path.Combine(ResolveAgainstRepoRoot(work), "logs");
     }
 
     private void BtnOpenOutput_Click(object sender, RoutedEventArgs e) => OpenDirectory(CurrentOutputPath(), "output folder");
@@ -1572,12 +1650,14 @@ public partial class MainWindow : Window
         try
         {
             SettingsStore.Save(SettingsStore.DefaultPath, _settings);
+            _settingsSaveError = null;
             return true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
+            _settingsSaveError = "Settings could not be saved to " + SettingsStore.DefaultPath + ": " + ex.Message;
             AppendLog("warning: could not save settings: " + ex.Message);
-            SetStatus("Settings could not be saved to " + SettingsStore.DefaultPath + ": " + ex.Message);
+            SetStatus(_settingsSaveError);
             return false;
         }
     }

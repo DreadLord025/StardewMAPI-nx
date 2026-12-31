@@ -66,9 +66,31 @@ public static class LoadingScreen
     private static int _explicitTotal;
     private static int _renderThreadId;
     private static Func<long>? _clockOverride;
+    private static int _hideHolds;
 
     /// <summary>Whether a loading session is active (between Show and Hide).</summary>
     public static bool IsActive => _active;
+
+    /// <summary>Pin the current loading session open so normal <c>Game1.Draw</c> calls to <see cref="Hide"/> are ignored (e.g. while a save load pump yields frames). Balanced with <see cref="Release"/>.</summary>
+    public static void Hold()
+    {
+        lock (Sync)
+        {
+            _hideHolds++;
+        }
+    }
+
+    /// <summary>Release a hold created by <see cref="Hold"/>.</summary>
+    public static void Release()
+    {
+        lock (Sync)
+        {
+            if (_hideHolds > 0)
+            {
+                _hideHolds--;
+            }
+        }
+    }
 
     /// <summary>Queue a non-blocking error/warning toast (see <see cref="ToastOverlay.Notify"/>). Never throws.</summary>
     public static void Notify(string? title, string? message, bool isError = true, int durationMs = 10_000)
@@ -269,7 +291,7 @@ public static class LoadingScreen
     {
         lock (Sync)
         {
-            if (!_active)
+            if (!_active || _hideHolds > 0)
             {
                 return;
             }
@@ -705,7 +727,18 @@ public static class LoadingScreen
             _sessionStartMs = 0;
             _explicitDone = 0;
             _explicitTotal = 0;
+            _hideHolds = 0;
             _clockOverride = null;
+        }
+    }
+
+    /// <summary>Current session title (tests).</summary>
+    internal static string TitleForTests
+    {
+        get
+        {
+            lock (Sync)
+                return _title;
         }
     }
 

@@ -66,6 +66,8 @@ public sealed class BuildArgumentsTests
 
         public string ContentRoot { get; set; } = string.Empty;
 
+        public bool ModsPresent { get; set; } = true;
+
         public BuildRequest Build() => new()
         {
             RepoRoot = RepoRoot,
@@ -90,6 +92,7 @@ public sealed class BuildArgumentsTests
             DockerImage = DockerImage,
             InputsDir = InputsDir,
             ContentRoot = ContentRoot,
+            ModsPresent = ModsPresent,
         };
     }
 
@@ -216,6 +219,26 @@ public sealed class BuildArgumentsTests
             Assert.True(result.IsValid, string.Join("; ", result.Errors));
             Assert.Contains(result.Warnings, warning => warning.Contains("--no-perf-logging", StringComparison.Ordinal));
             Assert.DoesNotContain("--mods-dir", result.Arguments);
+            Assert.DoesNotContain("--full-aot-inputs", result.Arguments);
+            Assert.DoesNotContain("--minimal-aot-inputs", result.Arguments);
+        }
+    }
+
+    [Fact]
+    public void ModAot_EmptyModsFolder_WithModsPresentFalse_PassesNoFlag()
+    {
+        foreach (var mode in new[] { ModAotMode.Full, ModAotMode.Minimal })
+        {
+            var result = BuildArguments.Build(Request(b =>
+            {
+                b.OutputKind = OutputKind.SdPackage;
+                b.ModAot = mode;
+                b.ModsDir = @"C:\mods";
+                b.ModsPresent = false;
+            }), CliCapabilities.None);
+
+            Assert.True(result.IsValid, string.Join("; ", result.Errors));
+            Assert.Contains("--mods-dir", result.Arguments);
             Assert.DoesNotContain("--full-aot-inputs", result.Arguments);
             Assert.DoesNotContain("--minimal-aot-inputs", result.Arguments);
         }

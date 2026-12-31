@@ -2,6 +2,17 @@ using System.Reflection;
 
 namespace HarmonyLib;
 
+public enum MethodType
+{
+    Normal = 0,
+    Getter = 1,
+    Setter = 2,
+    Constructor = 3,
+    StaticConstructor = 4,
+    Enumerator = 5,
+    Async = 6,
+}
+
 [AttributeUsage(AttributeTargets.Class | AttributeTargets.Method | AttributeTargets.Assembly, AllowMultiple = true)]
 public class HarmonyAttribute : Attribute
 {
@@ -31,6 +42,18 @@ public class HarmonyPatch : HarmonyAttribute
     }
 
     public HarmonyPatch(string typeName, string methodName)
+    {
+    }
+
+    public HarmonyPatch(Type declaringType, MethodType methodType)
+    {
+    }
+
+    public HarmonyPatch(Type declaringType, string methodName, MethodType methodType)
+    {
+    }
+
+    public HarmonyPatch(string typeName, string methodName, MethodType methodType)
     {
     }
 }

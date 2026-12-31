@@ -52,7 +52,7 @@ HOST_OS="$(uname -s)"
 HOST_ARCH="$(uname -m)"
 
 usage() {
-    sed -n '2,37p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,38p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 log() { printf '%s\n' "$*"; }
@@ -277,7 +277,7 @@ fi
 SMAPI_ROOT="${SMAPI_DIR:-$REPO_ROOT/external/Switch-Smapi}"
 SMAPI_BUILD_DLL="upstream/SMAPI/src/SMAPI/bin/Release/StardewModdingAPI.dll"
 if [ ! -f "$SMAPI_ROOT/$SMAPI_BUILD_DLL" ]; then
-    die "no-JIT SMAPI build outputs not found at $SMAPI_ROOT/$SMAPI_BUILD_DLL. Run 'git submodule update --init --recursive', build external/Switch-Smapi with -p:SMAPI_NO_JIT=true, or pass SMAPI_DIR=<dir>."
+    die "no-JIT SMAPI build outputs not found at $SMAPI_ROOT/$SMAPI_BUILD_DLL. Run 'git submodule update --init --recursive', build external/Switch-Smapi with -p:SMAPI_NO_JIT=true -p:StardewMapiModContentPath=<repo>/src/StardewMAPI.Nx.ModContent/bin/Release/net6.0/StardewMAPI.Nx.ModContent.dll, or pass SMAPI_DIR=<dir>."
 fi
 if [ ! -f "$SMAPI_ROOT/README.md" ] || [ ! -f "$SMAPI_ROOT/src/managed/SwitchSMAPI/SwitchSMAPI.csproj" ]; then
     die "Switch-Smapi source snapshot not found under $SMAPI_ROOT. Run 'git submodule update --init --recursive' or pass SMAPI_DIR=<dir>."

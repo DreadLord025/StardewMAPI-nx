@@ -53,6 +53,9 @@ internal sealed record OrchestratedStage(
     string? SkipReason)
 {
     public IReadOnlyList<DockerMount> DockerMounts { get; init; } = [];
+
+    /// <summary>Container name fixed at plan time so execution, cleanup and manifest use the same value.</summary>
+    public string? DockerContainerName { get; init; }
 }
 
 /// <summary>Resolved work-directory layout shared with the stage scripts.</summary>
@@ -212,6 +215,11 @@ internal static class BuildOrchestrator
         "STARDEWMAPI_NX_JOBS",
         "STARDEWMAPI_NX_PINVOKE_STUBS",
         "STARDEWMAPI_NX_ALLOW_OUT_IN_REPO",
+        "STARDEWMAPI_NX_ALLOW_WORKDIR_IN_REPO",
+        "STARDEWMAPI_NX_ALLOW_MISSING_ICU",
+        "STARDEWMAPI_NX_ALLOW_CONTENT_ROOT_MISMATCH",
+        "CALL26_ALLOW_OVER",
+        "CALL26_ALLOW_UNMEASURED",
         .. LinkHookVariables,
     ];
 
@@ -228,7 +236,51 @@ internal static class BuildOrchestrator
         "VULKAN_HEADERS_DIR",
     };
 
-    private static string ResolveContainerEngine()
+    /// <summary>Forwards the documented Docker-stage environment variables from the host process.</summary>
+    internal static void PopulateDockerForwardedEnvironment(Dictionary<string, string> environment)
+    {
+        foreach (var variable in DockerForwardedVariables)
+        {
+            if (environment.ContainsKey(variable))
+            {
+                continue;
+            }
+
+            var value = Environment.GetEnvironmentVariable(variable);
+            if (!string.IsNullOrEmpty(value))
+            {
+                environment[variable] = value;
+            }
+        }
+    }
+
+    /// <summary>Forwards and container-translates the Docker-stage environment for standalone commands.</summary>
+    internal static void PopulateDockerEnvironment(Dictionary<string, string> environment, string workdir, string? inputsDir, string? repoRoot)
+    {
+        PopulateDockerForwardedEnvironment(environment);
+        foreach (var key in environment.Keys.Where(DockerPathVariables.Contains).ToArray())
+        {
+            var value = environment[key];
+            if (IsContainerPath(value))
+            {
+                continue;
+            }
+
+            var mapped = MapDockerPathVariableValue(key, value, workdir, inputsDir, repoRoot);
+            if (mapped is not null)
+            {
+                environment[key] = mapped;
+            }
+            else
+            {
+                environment.Remove(key);
+            }
+        }
+
+        environment["STARDEWMAPI_NX_WORKDIR"] = "/workdir";
+    }
+
+    internal static string ResolveContainerEngine()
     {
         var docker = Environment.GetEnvironmentVariable("DOCKER");
         if (!string.IsNullOrWhiteSpace(docker))
@@ -324,7 +376,7 @@ internal static class BuildOrchestrator
         // A reused prepare stage is only safe when its recorded inputs still match this invocation.
         if (validate && prepareSkip is not null)
         {
-            var mismatch = CheckPrepareFreshness(prepareJsonPath, gameDir, modsRoots, plan.OverlayDir);
+            var mismatch = CheckPrepareFreshness(prepareJsonPath, gameDir, modsRoots, plan.OverlayDir, repoRoot);
             if (mismatch is not null)
             {
                 AddError(
@@ -332,6 +384,16 @@ internal static class BuildOrchestrator
                     $"The existing prepare stage does not match the current inputs ({mismatch}); rerun with --fresh to rebuild the prepare stage.",
                     1);
             }
+        }
+
+        if (validate && string.IsNullOrWhiteSpace(options.Version) == false && !IsSafeVersionString(version))
+        {
+            AddError("VERSION_INVALID", $"Version '{version}' contains unsupported characters; use ASCII letters, digits and . _ + - only.", 1);
+        }
+
+        if (validate && !string.IsNullOrWhiteSpace(options.Title) && !IsSafeMetadataString(options.Title.Trim()))
+        {
+            AddError("TITLE_INVALID", "Title must not contain control characters, quotes, backslashes, '$' or backticks.", 1);
         }
 
         // ContentReaders: explicit DLL, generated via the ContentReaders CLI, or disabled.
@@ -528,9 +590,11 @@ internal static class BuildOrchestrator
             patchArgs.AddRange(["--nativestubs-dll", tools.NativeStubsDll.Path!]);
         }
 
-        if (smapi.Path is not null && smapi.Kind == "dir")
+        if (smapi.Path is not null)
         {
-            patchArgs.AddRange(["--smapi-dir", smapi.Path]);
+            // stage_patch.sh probes the SMAPI build directory for transpiler/host resolution; an
+            // explicit --smapi-dll override must drive the patch stage too (not the default tree).
+            patchArgs.AddRange(["--smapi-dir", smapi.Kind == "dir" ? smapi.Path : Path.GetDirectoryName(smapi.Path)!]);
         }
 
         if (monogameDll is not null)
@@ -666,7 +730,15 @@ internal static class BuildOrchestrator
             aotArgs.Add("--aot-dedup");
         }
 
-        var linkArgs = new List<string> { "--workdir", layout.Workdir, "--version", version };
+        var linkTitleIdRaw = string.IsNullOrWhiteSpace(options.TitleId) ? NspSupport.DefaultTitleId : options.TitleId.Trim();
+        var linkTitleId = linkTitleIdRaw.StartsWith("0x", StringComparison.OrdinalIgnoreCase) ? linkTitleIdRaw[2..] : linkTitleIdRaw;
+        linkTitleId = linkTitleId.ToLowerInvariant();
+        if (!NspSupport.IsValidTitleId(linkTitleId))
+        {
+            linkTitleId = NspSupport.DefaultTitleId;
+        }
+
+        var linkArgs = new List<string> { "--workdir", layout.Workdir, "--version", version, "--title-id", linkTitleId };
         var packageArgs = new List<string>
         {
             "--workdir",
@@ -773,20 +845,11 @@ internal static class BuildOrchestrator
             {
                 PopulateLinkEnvironment(environment, bakeUsed, inputsDir, useDocker);
             }
-            else if (name == "nsp")
-            {
-                // NSP paths are passed as arguments; only the workdir env is set below for Docker.
-            }
             else if (useDocker)
             {
-                foreach (var variable in DockerForwardedVariables)
-                {
-                    var value = Environment.GetEnvironmentVariable(variable);
-                    if (!string.IsNullOrEmpty(value))
-                    {
-                        environment[variable] = value;
-                    }
-                }
+                // Every Docker-wrapped stage (aot/link/package/nsp) receives the allow/override and
+                // path hook variables documented by the stage scripts.
+                PopulateDockerForwardedEnvironment(environment);
             }
 
             if (useDocker)
@@ -813,12 +876,12 @@ internal static class BuildOrchestrator
                         continue;
                     }
 
-                    var mapped = MapHostPathToContainer(value, layout.Workdir, inputsDir, repoRoot);
+                    var mapped = MapDockerPathVariableValue(key, value, layout.Workdir, inputsDir, repoRoot);
                     if (mapped is not null)
                     {
                         environment[key] = mapped;
                     }
-                    else if (Path.IsPathRooted(value))
+                    else
                     {
                         environment.Remove(key);
                         if (validate)
@@ -853,7 +916,10 @@ internal static class BuildOrchestrator
                 environment["STARDEWMAPI_NX_WORKDIR"] = "/workdir";
             }
 
-            var stage = new OrchestratedStage(name, order, canonical, scriptPath, arguments, environment, useDocker, skip);
+            var stage = new OrchestratedStage(name, order, canonical, scriptPath, arguments, environment, useDocker, skip)
+            {
+                DockerContainerName = useDocker ? $"stardewmapi-{name}-{Guid.NewGuid():N}" : null,
+            };
             if (name == "nsp" && nspBuild is not null)
             {
                 stage = stage with { DockerMounts = nspBuild.Mounts };
@@ -864,6 +930,20 @@ internal static class BuildOrchestrator
 
         if (validate)
         {
+            // Docker-wrapped stages only see /workdir; a build dir outside it would make the
+            // container arguments unmappable.
+            var buildDirEnv = Environment.GetEnvironmentVariable("STARDEWMAPI_NX_BUILD_DIR");
+            if (!string.IsNullOrWhiteSpace(buildDirEnv) &&
+                stages.Any(static stage => stage.UseDocker && stage.SkipReason is null) &&
+                !PathsEqual(Path.GetFullPath(buildDirEnv.Trim()), layout.Workdir) &&
+                !IsUnder(Path.GetFullPath(buildDirEnv.Trim()), layout.Workdir))
+            {
+                AddError(
+                    "DOCKER_BUILD_DIR_OUTSIDE_WORKDIR",
+                    $"STARDEWMAPI_NX_BUILD_DIR={buildDirEnv} is outside the work directory ({layout.Workdir}); Docker-wrapped stages only mount the work directory at /workdir. Move STARDEWMAPI_NX_BUILD_DIR under the workdir or pass --no-docker.",
+                    1);
+            }
+
             ValidateScripts(stages, repoRoot, scriptsDir, AddError);
             if (stages.Any(static stage => stage.UseDocker && stage.SkipReason is null))
             {
@@ -949,6 +1029,42 @@ internal static class BuildOrchestrator
         var overallStart = DateTimeOffset.UtcNow;
         var overallStopwatch = Stopwatch.StartNew();
 
+        if (plan.Errors.Length > 0 || state.Errors.Count > 0)
+        {
+            var allErrors = new List<string>();
+            foreach (var planError in plan.Errors)
+            {
+                allErrors.Add($"[{planError.Code}] {planError.Message}");
+            }
+
+            foreach (var error in state.Errors)
+            {
+                allErrors.Add($"[{error.Code}] {error.Message}");
+                ui.Error(error.Message);
+            }
+
+            var exitCode = plan.Errors.Length > 0 ? 1 : state.HighestExitCode;
+            var abortedStages = state.Stages.Select(static stage => ToStageDto(stage, status: "skipped", skipReason: stage.SkipReason ?? "not run: preflight failed")).ToArray();
+            var aborted = ToManifest(state, plan, success: false, dryRun: false, stages: abortedStages, contentReaders: ToContentReadersDto(state.ContentReaders, null), artifacts: []) with
+            {
+                Errors = [.. allErrors],
+                StartedAt = overallStart.ToString("O"),
+                FinishedAt = DateTimeOffset.UtcNow.ToString("O"),
+                DurationMs = overallStopwatch.ElapsedMilliseconds,
+            };
+            // Never create/mutate a rejected output directory inside the repository; other preflight
+            // failures only report the aborted manifest without clearing the previous bake cache.
+            var rejectedRepoOutput = state.RepoRoot is not null &&
+                NspSupport.TryIsInsideRepo(Path.GetFullPath(outputDir), state.RepoRoot) &&
+                !string.Equals(Environment.GetEnvironmentVariable("STARDEWMAPI_NX_ALLOW_OUT_IN_REPO"), "1", StringComparison.Ordinal);
+            if (!rejectedRepoOutput)
+            {
+                await TryWriteManifestAsync(outputDir, aborted, ct).ConfigureAwait(false);
+            }
+
+            return (aborted, exitCode);
+        }
+
         try
         {
             Directory.CreateDirectory(outputDir);
@@ -981,39 +1097,15 @@ internal static class BuildOrchestrator
             TryDeleteDirectory(state.Layout.BakeDir);
         }
 
-        if (plan.Errors.Length > 0 || state.Errors.Count > 0)
-        {
-            var allErrors = new List<string>();
-            foreach (var planError in plan.Errors)
-            {
-                allErrors.Add($"[{planError.Code}] {planError.Message}");
-            }
-
-            foreach (var error in state.Errors)
-            {
-                allErrors.Add($"[{error.Code}] {error.Message}");
-                ui.Error(error.Message);
-            }
-
-            var exitCode = plan.Errors.Length > 0 ? 1 : state.HighestExitCode;
-            var abortedStages = state.Stages.Select(static stage => ToStageDto(stage, status: "skipped", skipReason: stage.SkipReason ?? "not run: preflight failed")).ToArray();
-            var aborted = ToManifest(state, plan, success: false, dryRun: false, stages: abortedStages, contentReaders: ToContentReadersDto(state.ContentReaders, null), artifacts: []) with
-            {
-                Errors = [.. allErrors],
-                StartedAt = overallStart.ToString("O"),
-                FinishedAt = DateTimeOffset.UtcNow.ToString("O"),
-                DurationMs = overallStopwatch.ElapsedMilliseconds,
-            };
-            await TryWriteManifestAsync(outputDir, aborted, ct).ConfigureAwait(false);
-            return (aborted, exitCode);
-        }
-
         // Keep the plan JSON next to the manifest (best effort).
         await TryWriteTextAsync(Path.Combine(outputDir, "build-plan.json"), CliJson.Serialize(plan) + "\n", ct).ConfigureAwait(false);
 
         var stageDtos = new List<BuildStageResultDto>(state.Stages.Count);
         BuildContentReadersDto contentReadersDto = ToContentReadersDto(state.ContentReaders, null);
         var exitCodeResult = 0;
+        var contentReadersRunning = false;
+        try
+        {
 
         // Optional preparatory step: generate ContentReaders.dll before the patch stage.
         if (state.ContentReaders.Mode == "generated" && state.ContentReaders.Command.Length > 0)
@@ -1024,12 +1116,14 @@ internal static class BuildOrchestrator
                 ui.Info($"ContentReaders: generating {state.ContentReaders.Path} (log: {logPath})");
             }
 
+            contentReadersRunning = true;
             var run = await RunLoggedAsync(
                 state.ContentReaders.Command,
                 new Dictionary<string, string>(StringComparer.Ordinal),
                 state.RepoRoot ?? state.Layout.Workdir,
                 logPath,
                 ct).ConfigureAwait(false);
+            contentReadersRunning = false;
             if (!run.Started || run.ExitCode != 0)
             {
                 var message = run.Started
@@ -1158,8 +1252,6 @@ internal static class BuildOrchestrator
             ? state.RepoRoot
             : Environment.CurrentDirectory;
 
-        try
-        {
         foreach (var stage in state.Stages)
         {
             ct.ThrowIfCancellationRequested();
@@ -1238,6 +1330,15 @@ internal static class BuildOrchestrator
         }
         catch (OperationCanceledException)
         {
+            if (contentReadersRunning && contentReadersDto.Error is null)
+            {
+                contentReadersDto = contentReadersDto with
+                {
+                    Error = "Build cancelled during ContentReaders generation.",
+                    Log = Path.Combine(state.Layout.LogsDir, "content-readers.log"),
+                };
+            }
+
             foreach (var remaining in state.Stages.Where(remaining => !stageDtos.Any(dto => dto.Order == remaining.Order)))
             {
                 stageDtos.Add(ToStageDto(remaining, status: "skipped", skipReason: "cancelled"));
@@ -1459,73 +1560,336 @@ internal static class BuildOrchestrator
         return false;
     }
 
+    private static bool IsContainerPath(string value) =>
+        value.StartsWith("/workdir", StringComparison.Ordinal) ||
+        value.StartsWith("/inputs", StringComparison.Ordinal) ||
+        value.StartsWith("/repo", StringComparison.Ordinal);
+
+    private static string? MapDockerPathVariableValue(string key, string value, string workdir, string? inputsDir, string? repoRoot)
+    {
+        if (key is "AOT_EXTRA_DIRS" or "EXTRA_SOURCES")
+        {
+            var isList = key == "AOT_EXTRA_DIRS";
+            var parts = isList
+                ? value.Split(',', StringSplitOptions.None)
+                : value.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            for (var index = 0; index < parts.Length; index++)
+            {
+                var part = parts[index].Trim();
+                if (part.Length == 0)
+                {
+                    parts[index] = part;
+                    continue;
+                }
+
+                if (IsContainerPath(part) || !Path.IsPathRooted(part))
+                {
+                    parts[index] = part;
+                    continue;
+                }
+
+                var mapped = MapHostPathToContainer(part, workdir, inputsDir, repoRoot);
+                if (mapped is null)
+                {
+                    return null;
+                }
+
+                parts[index] = mapped;
+            }
+
+            return isList ? string.Join(',', parts) : string.Join(' ', parts);
+        }
+
+        if (IsContainerPath(value) || !Path.IsPathRooted(value))
+        {
+            return value;
+        }
+
+        return MapHostPathToContainer(value, workdir, inputsDir, repoRoot);
+    }
+
     private static string? MapHostPathToContainer(string value, string workdir, string? inputsDir, string? repoRoot) =>
         TryMapHostPath(value, workdir, inputsDir, repoRoot, out var mapped) ? mapped : null;
 
-    private static string? CheckPrepareFreshness(string prepareJsonPath, string? gameDir, string[] modsRoots, string? overlayDir)
+    internal static bool IsSafeVersionString(string value) =>
+        value.Length > 0 && value.All(static c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '+' or '-');
+
+    internal static bool IsSafeMetadataString(string value) =>
+        value.All(static c => !char.IsControl(c) && c is not ('$' or '`' or '"' or '\\'));
+
+    private static string? EffectiveOverlayDir(string? overlayDir, string? repoRoot)
     {
+        string? candidate = overlayDir;
+        if (string.IsNullOrWhiteSpace(candidate))
+        {
+            var env = Environment.GetEnvironmentVariable("STARDEWMAPI_NX_OVERLAY_DIR");
+            if (!string.IsNullOrWhiteSpace(env))
+            {
+                candidate = RepoLocator.TryGetFullPath(env.Trim()) ?? env.Trim();
+            }
+            else if (!string.IsNullOrWhiteSpace(repoRoot))
+            {
+                candidate = Path.Combine(repoRoot, "assets", "switch");
+            }
+        }
+
+        return !string.IsNullOrWhiteSpace(candidate) && Directory.Exists(candidate) ? candidate : null;
+    }
+
+    private static bool IsGameTopLevelFile(string name) =>
+        name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) ||
+        name.EndsWith(".json", StringComparison.OrdinalIgnoreCase) ||
+        name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ||
+        name.EndsWith(".config", StringComparison.OrdinalIgnoreCase);
+
+    private static string ComputeTreeFingerprint(string directory, bool topLevelOnly)
+    {
+        if (string.IsNullOrWhiteSpace(directory) || !Directory.Exists(directory))
+        {
+            return "none";
+        }
+
+        var lines = new List<string>();
+        void AddEntry(string fullPath, string relative)
+        {
+            try
+            {
+                var info = new FileInfo(fullPath);
+                if (!info.Exists)
+                {
+                    return;
+                }
+
+                var mtime = new DateTimeOffset(info.LastWriteTimeUtc).ToUnixTimeSeconds();
+                lines.Add($"{relative}\t{info.Length}\t{mtime}");
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
+            {
+            }
+        }
+
+        void Walk(string current, string prefix, int depth)
+        {
+            if (depth > 128)
+            {
+                return;
+            }
+
+            string[] files;
+            string[] dirs;
+            try
+            {
+                files = Directory.GetFiles(current);
+                dirs = Directory.GetDirectories(current);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
+            {
+                return;
+            }
+
+            foreach (var file in files)
+            {
+                var name = Path.GetFileName(file);
+                if (topLevelOnly && (depth > 0 || !IsGameTopLevelFile(name)))
+                {
+                    continue;
+                }
+
+                AddEntry(file, prefix.Length == 0 ? name : prefix + "/" + name);
+            }
+
+            if (topLevelOnly)
+            {
+                return;
+            }
+
+            foreach (var dir in dirs)
+            {
+                try
+                {
+                    if ((File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0)
+                    {
+                        continue;
+                    }
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
+                {
+                    continue;
+                }
+
+                var name = Path.GetFileName(dir);
+                Walk(dir, prefix.Length == 0 ? name : prefix + "/" + name, depth + 1);
+            }
+        }
+
+        Walk(Path.GetFullPath(directory), string.Empty, 0);
+        lines.Sort(StringComparer.Ordinal);
+        var builder = new StringBuilder();
+        foreach (var line in lines)
+        {
+            builder.Append(line).Append('\n');
+        }
+
+        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(builder.ToString())));
+    }
+
+    private static string? CompareRecordedFingerprint(JsonElement parent, string? childProperty, string directory, bool topLevel, string label)
+    {
+        var block = parent;
+        if (childProperty is not null)
+        {
+            if (!parent.TryGetProperty(childProperty, out block) || block.ValueKind != JsonValueKind.Object)
+            {
+                return $"prepare.json has no {label} block";
+            }
+        }
+
+        var recorded = block.TryGetProperty("fingerprint", out var fingerprint) && fingerprint.ValueKind == JsonValueKind.String
+            ? fingerprint.GetString()
+            : null;
+        if (string.IsNullOrWhiteSpace(recorded))
+        {
+            return $"prepare.json has no {label} fingerprint; rerun with --fresh to refresh the prepare stage";
+        }
+
+        if (!Directory.Exists(directory))
+        {
+            return $"{label} directory missing: {directory}";
+        }
+
+        if (!string.Equals(recorded, ComputeTreeFingerprint(directory, topLevel), StringComparison.Ordinal))
+        {
+            return $"{label} contents changed in '{directory}'";
+        }
+
+        return null;
+    }
+
+    private static string? CheckPrepareFreshness(string prepareJsonPath, string? gameDir, string[] modsRoots, string? overlayDir, string? repoRoot)
+    {
+        JsonDocument document;
         try
         {
-            using var document = JsonDocument.Parse(File.ReadAllText(prepareJsonPath));
+            document = JsonDocument.Parse(File.ReadAllText(prepareJsonPath));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or ArgumentException)
+        {
+            return $"prepare.json could not be read or parsed ({ex.Message})";
+        }
+
+        using (document)
+        {
             var root = document.RootElement;
             if (root.ValueKind != JsonValueKind.Object)
             {
-                return null;
+                return "prepare.json is not a JSON object";
             }
+
+            var schema = root.TryGetProperty("schema", out var schemaElement) && schemaElement.ValueKind == JsonValueKind.String
+                ? schemaElement.GetString()
+                : null;
+            var currentSchema = string.Equals(schema, "stardewmapi-nx.prepare/1", StringComparison.Ordinal);
 
             // Legacy/minimal manifests (tests, older builds) carry no source fields: keep skipping.
             var hasSourceInfo = root.TryGetProperty("game", out var gameBlock) && gameBlock.ValueKind == JsonValueKind.Object &&
                                 gameBlock.TryGetProperty("source", out _);
             if (!hasSourceInfo)
             {
-                return null;
+                return currentSchema ? "prepare.json is missing game.source" : null;
             }
 
-            if (gameDir is not null &&
-                gameBlock.TryGetProperty("source", out var gameSource) &&
+            if (gameDir is not null && gameBlock.TryGetProperty("source", out var gameSource) &&
                 gameSource.ValueKind == JsonValueKind.String &&
                 !PathsEqual(gameSource.GetString()!, gameDir))
             {
                 return $"game directory changed from '{gameSource.GetString()}' to '{gameDir}'";
             }
 
-            if (root.TryGetProperty("mods", out var modsBlock) && modsBlock.ValueKind == JsonValueKind.Object &&
-                modsBlock.TryGetProperty("source", out var modsSource))
+            if (currentSchema && gameDir is not null)
             {
-                var recorded = modsSource.ValueKind == JsonValueKind.String ? modsSource.GetString() : null;
-                var expected = modsRoots.Length > 0
-                    ? modsRoots[0]
-                    : gameDir is not null && Directory.Exists(Path.Combine(gameDir, "Mods"))
-                        ? Path.Combine(gameDir, "Mods")
-                        : null;
-                if (!string.IsNullOrWhiteSpace(recorded) && expected is not null && !PathsEqual(recorded!, expected))
+                var gameMismatch = CompareRecordedFingerprint(gameBlock, "content", Path.Combine(gameDir, "Content"), topLevel: false, "game Content")
+                    ?? CompareRecordedFingerprint(gameBlock, "assemblies", gameDir, topLevel: true, "game managed assemblies");
+                if (gameMismatch is not null)
                 {
-                    return $"mods directory changed from '{recorded}' to '{expected}'";
-                }
-
-                if (string.IsNullOrWhiteSpace(recorded) && expected is not null)
-                {
-                    return $"mods were added ({expected}) since prepare ran without mods";
-                }
-
-                if (!string.IsNullOrWhiteSpace(recorded) && expected is null)
-                {
-                    return $"mods were removed since prepare ran with '{recorded}'";
+                    return gameMismatch;
                 }
             }
 
-            if (overlayDir is not null &&
-                root.TryGetProperty("overlay", out var overlayBlock) && overlayBlock.ValueKind == JsonValueKind.Object &&
-                overlayBlock.TryGetProperty("source", out var overlaySource) &&
-                overlaySource.ValueKind == JsonValueKind.String &&
-                !PathsEqual(overlaySource.GetString()!, overlayDir))
+            if (!root.TryGetProperty("mods", out var modsBlock) || modsBlock.ValueKind != JsonValueKind.Object)
             {
-                return $"overlay changed from '{overlaySource.GetString()}' to '{overlayDir}'";
+                return currentSchema ? "prepare.json is missing the mods block" : null;
             }
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or ArgumentException)
-        {
-            return null;
+
+            var recordedMods = modsBlock.TryGetProperty("source", out var modsSource) && modsSource.ValueKind == JsonValueKind.String
+                ? modsSource.GetString()
+                : null;
+            var expectedMods = modsRoots.Length > 0
+                ? modsRoots[0]
+                : gameDir is not null && Directory.Exists(Path.Combine(gameDir, "Mods"))
+                    ? Path.Combine(gameDir, "Mods")
+                    : null;
+            // Omitting both --game-dir and --mods-dir reuses the recorded prepare as-is.
+            var reuseAsIs = modsRoots.Length == 0 && gameDir is null;
+            if (!reuseAsIs)
+            {
+                if (!string.IsNullOrWhiteSpace(recordedMods) && expectedMods is not null && !PathsEqual(recordedMods!, expectedMods))
+                {
+                    return $"mods directory changed from '{recordedMods}' to '{expectedMods}'";
+                }
+
+                if (string.IsNullOrWhiteSpace(recordedMods) && expectedMods is not null)
+                {
+                    return $"mods were added ({expectedMods}) since prepare ran without mods";
+                }
+
+                if (!string.IsNullOrWhiteSpace(recordedMods) && expectedMods is null)
+                {
+                    return $"mods were removed since prepare ran with '{recordedMods}'";
+                }
+            }
+
+            var effectiveMods = expectedMods ?? (reuseAsIs ? recordedMods : null);
+            if (currentSchema && !string.IsNullOrWhiteSpace(effectiveMods))
+            {
+                var modsMismatch = CompareRecordedFingerprint(modsBlock, null, effectiveMods!, topLevel: false, "mods");
+                if (modsMismatch is not null)
+                {
+                    return modsMismatch;
+                }
+            }
+
+            if (!root.TryGetProperty("overlay", out var overlayBlock) || overlayBlock.ValueKind != JsonValueKind.Object)
+            {
+                return currentSchema ? "prepare.json is missing the overlay block" : null;
+            }
+
+            var recordedOverlay = overlayBlock.TryGetProperty("source", out var overlaySource) && overlaySource.ValueKind == JsonValueKind.String
+                ? overlaySource.GetString()
+                : null;
+            var effectiveOverlay = EffectiveOverlayDir(overlayDir, repoRoot);
+            if (string.IsNullOrWhiteSpace(recordedOverlay) && effectiveOverlay is not null)
+            {
+                return $"overlay was added ({effectiveOverlay}) since prepare ran without an overlay";
+            }
+
+            if (!string.IsNullOrWhiteSpace(recordedOverlay) && effectiveOverlay is null)
+            {
+                return $"overlay was removed since prepare ran with '{recordedOverlay}'";
+            }
+
+            if (!string.IsNullOrWhiteSpace(recordedOverlay) && effectiveOverlay is not null && !PathsEqual(recordedOverlay!, effectiveOverlay))
+            {
+                return $"overlay changed from '{recordedOverlay}' to '{effectiveOverlay}'";
+            }
+
+            if (currentSchema && effectiveOverlay is not null)
+            {
+                var overlayMismatch = CompareRecordedFingerprint(overlayBlock, null, effectiveOverlay, topLevel: false, "overlay");
+                if (overlayMismatch is not null)
+                {
+                    return overlayMismatch;
+                }
+            }
         }
 
         return null;
@@ -1685,6 +2049,23 @@ internal static class BuildOrchestrator
         }
     }
 
+    internal static bool HasNativeLinuxToolchain()
+    {
+        bool DirectoryExistsEnvOrDefault(string envName, string fallback)
+        {
+            var env = Environment.GetEnvironmentVariable(envName);
+            if (!string.IsNullOrWhiteSpace(env))
+            {
+                return Directory.Exists(env.Trim());
+            }
+
+            return Directory.Exists(fallback);
+        }
+
+        return DirectoryExistsEnvOrDefault("DEVKITPRO", "/opt/devkitpro") &&
+               DirectoryExistsEnvOrDefault("MONO_NX_SDK", "/opt/mono-nx-sdk");
+    }
+
     internal static bool ShouldUseDocker(CommandOptions options, string stageName, string? repoRoot, string? scriptsDir)
     {
         if (stageName is not ("aot" or "link" or "nsp"))
@@ -1704,12 +2085,9 @@ internal static class BuildOrchestrator
 
         if (OperatingSystem.IsLinux())
         {
-            // On Linux, default to Docker unless a native devkitPro + mono-nx SDK toolchain is present.
-            var hasNativeToolchain =
-                Directory.Exists("/opt/devkitpro") ||
-                Directory.Exists("/opt/mono-nx-sdk") ||
-                !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("DEVKITPRO")) ||
-                !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("MONO_NX_SDK"));
+            // On Linux, default to Docker unless the complete native devkitPro + mono-nx SDK
+            // toolchain is actually present (both halves, existing directories).
+            var hasNativeToolchain = HasNativeLinuxToolchain();
             return !hasNativeToolchain && repoRoot is not null && scriptsDir is not null &&
                    PathsEqual(scriptsDir, Path.Combine(repoRoot, "scripts"));
         }
@@ -1764,7 +2142,7 @@ internal static class BuildOrchestrator
             return [state.BashPath, stage.ScriptPath, .. stage.Arguments];
         }
 
-        var containerName = $"stardewmapi-{stage.Name}-{Guid.NewGuid():N}";
+        var containerName = stage.DockerContainerName ?? $"stardewmapi-{stage.Name}-{Guid.NewGuid():N}";
         var argv = new List<string>
         {
             ResolveContainerEngine(),
@@ -2094,6 +2472,23 @@ internal static class BuildOrchestrator
         }
 
         return artifacts;
+    }
+
+    internal static async Task WriteCancelledBuildManifestAsync(string outputDir, string workdir, string version)
+    {
+        var now = DateTimeOffset.UtcNow.ToString("O");
+        var manifest = new BuildManifestDto
+        {
+            Success = false,
+            DryRun = false,
+            Version = version,
+            Workdir = workdir,
+            OutputDir = Path.GetFullPath(outputDir),
+            Errors = ["Build cancelled."],
+            StartedAt = now,
+            FinishedAt = now,
+        };
+        await TryWriteTextAsync(Path.Combine(outputDir, "build-manifest.json"), CliJson.Serialize(manifest) + "\n", CancellationToken.None).ConfigureAwait(false);
     }
 
     private static async Task TryWriteManifestAsync(string outputDir, BuildManifestDto manifest, CancellationToken ct)
@@ -2426,20 +2821,60 @@ internal static class BuildOrchestrator
     {
         foreach (var root in roots)
         {
-            try
+            if (DirectoryHasModManifest(root, depth: 0))
             {
-                // A single mod folder selected directly (manifest.json at the root) is a mod
-                // even when the mod has no subdirectories (for example just manifest.json + DLL).
-                if (Directory.Exists(root) &&
-                    (File.Exists(Path.Combine(root, "manifest.json")) || Directory.EnumerateDirectories(root).Any()))
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    // Mirrors the GUI/Core manifest-based discovery (Preflight/ModScanner.HasAnyMod): a folder is a
+    // mods source only when it contains a manifest.json itself or in a nested folder, not merely
+    // because it has an empty/unrelated subdirectory.
+    private static bool DirectoryHasModManifest(string directory, int depth)
+    {
+        if (depth > 16)
+        {
+            return false;
+        }
+
+        try
+        {
+            if (!Directory.Exists(directory))
+            {
+                return false;
+            }
+
+            if (Directory.EnumerateFiles(directory).Any(static file => string.Equals(Path.GetFileName(file), "manifest.json", StringComparison.OrdinalIgnoreCase)))
+            {
+                return true;
+            }
+
+            foreach (var subdirectory in Directory.EnumerateDirectories(directory))
+            {
+                try
+                {
+                    if ((File.GetAttributes(subdirectory) & FileAttributes.ReparsePoint) != 0)
+                    {
+                        continue;
+                    }
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
+                {
+                    continue;
+                }
+
+                if (DirectoryHasModManifest(subdirectory, depth + 1))
                 {
                     return true;
                 }
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                // Ignore unreadable roots; the scanner already warned about them.
-            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Ignore unreadable roots; the scanner already warned about them.
         }
 
         return false;
@@ -2470,10 +2905,66 @@ internal static class BuildOrchestrator
     private static string? RepoRootOrNull(string? path) =>
         string.IsNullOrWhiteSpace(path) ? null : RepoLocator.TryGetFullPath(path) ?? path.Trim();
 
+    internal static string RealPath(string path)
+    {
+        try
+        {
+            var full = Path.GetFullPath(path);
+            var root = Path.GetPathRoot(full);
+            if (string.IsNullOrEmpty(root))
+            {
+                return full;
+            }
+
+            var current = root;
+            var segments = full[root.Length..].Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries);
+            foreach (var segment in segments)
+            {
+                var next = Path.Combine(current, segment);
+                try
+                {
+                    FileSystemInfo info = Directory.Exists(next) ? new DirectoryInfo(next) : new FileInfo(next);
+                    if (info.Exists || Directory.Exists(next))
+                    {
+                        var target = info.ResolveLinkTarget(returnFinalTarget: true);
+                        if (target is not null)
+                        {
+                            next = Path.GetFullPath(target.FullName);
+                        }
+                    }
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+                {
+                }
+
+                current = next;
+            }
+
+            return current;
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return path;
+        }
+    }
+
     internal static bool PathsEqual(string left, string right)
     {
         var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-        return string.Equals(Path.GetFullPath(left).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar), Path.GetFullPath(right).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar), comparison);
+        static string Trim(string path) => Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        if (string.Equals(Trim(left), Trim(right), comparison))
+        {
+            return true;
+        }
+
+        try
+        {
+            return string.Equals(Trim(RealPath(left)), Trim(RealPath(right)), comparison);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return false;
+        }
     }
 
     internal static bool IsUnder(string path, string root)
@@ -2584,6 +3075,7 @@ internal static class BuildOrchestrator
             return new StageRun(false, -1, false, ex.Message, [], stopwatch.ElapsedMilliseconds, startedAt.ToString("O"), DateTimeOffset.UtcNow.ToString("O"));
         }
 
+        var logWriteFailed = false;
         async Task PumpAsync(StreamReader reader)
         {
             try
@@ -2598,12 +3090,18 @@ internal static class BuildOrchestrator
 
                     lock (gate)
                     {
-                        try
+                        if (!logWriteFailed)
                         {
-                            logWriter?.WriteLine(line);
-                        }
-                        catch (ObjectDisposedException)
-                        {
+                            try
+                            {
+                                logWriter?.WriteLine(line);
+                            }
+                            catch (Exception ex) when (ex is IOException or ObjectDisposedException or UnauthorizedAccessException)
+                            {
+                                // Never stop draining the child's pipes on a log write failure: a full
+                                // pipe would block the stage forever.
+                                logWriteFailed = true;
+                            }
                         }
 
                         tail.Enqueue(line);
@@ -2645,7 +3143,8 @@ internal static class BuildOrchestrator
             }
 
             // Killing the local docker/podman CLI does not stop the container it started; remove it
-            // so a cancelled build stops writing into the workdir/output dir.
+            // so a cancelled build stops writing into the workdir/output dir. Cleanup must not be
+            // linked to the already-cancelled build token.
             await TryRemoveContainerAsync(argv, logWriter is null ? TextWriter.Null : logWriter, ct).ConfigureAwait(false);
             logWriter?.Dispose();
             throw;
@@ -2657,6 +3156,15 @@ internal static class BuildOrchestrator
         string[] tailLines;
         lock (gate)
         {
+            if (logWriteFailed)
+            {
+                tail.Enqueue($"[log] warning: failed to write stage log '{logPath}'; continuing with stdout/stderr capture only");
+                while (tail.Count > TailLineCount)
+                {
+                    tail.Dequeue();
+                }
+            }
+
             tailLines = [.. tail];
         }
 
@@ -2665,6 +3173,7 @@ internal static class BuildOrchestrator
 
     private static async Task TryRemoveContainerAsync(IReadOnlyList<string> argv, TextWriter log, CancellationToken ct)
     {
+        _ = ct; // Deliberately independent of the cancelled build token.
         if (argv.Count == 0)
         {
             return;
@@ -2685,30 +3194,34 @@ internal static class BuildOrchestrator
             return;
         }
 
+        var containerName = argv[nameIndex];
         try
         {
             var startInfo = new ProcessStartInfo
             {
                 FileName = argv[0],
                 UseShellExecute = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
+                RedirectStandardOutput = false,
+                RedirectStandardError = false,
                 CreateNoWindow = true,
             };
             startInfo.ArgumentList.Add("rm");
             startInfo.ArgumentList.Add("-f");
-            startInfo.ArgumentList.Add(argv[nameIndex]);
+            startInfo.ArgumentList.Add(containerName);
             using var cleanup = Process.Start(startInfo);
             if (cleanup is null)
             {
+                LogContainerCleanup(log, $"[cancelled] failed to start container cleanup for {containerName}");
                 return;
             }
 
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeout.CancelAfter(TimeSpan.FromSeconds(15));
+            // Use an independent 15 s budget so cleanup runs even though the build token is cancelled.
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            var removed = false;
             try
             {
                 await cleanup.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
+                removed = cleanup.ExitCode == 0;
             }
             catch (OperationCanceledException)
             {
@@ -2721,20 +3234,25 @@ internal static class BuildOrchestrator
                 }
             }
 
-            lock (log)
-            {
-                try
-                {
-                    log.WriteLine($"[cancelled] stopped container {argv[nameIndex]}");
-                }
-                catch (ObjectDisposedException)
-                {
-                }
-            }
+            LogContainerCleanup(log, removed
+                ? $"[cancelled] stopped container {containerName}"
+                : $"[cancelled] failed to remove container {containerName} (cleanup exit code {(cleanup.HasExited ? cleanup.ExitCode.ToString() : "timeout")})");
         }
         catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or IOException or UnauthorizedAccessException or NotSupportedException)
         {
             // Best effort: the container may already be gone.
+            LogContainerCleanup(log, $"[cancelled] failed to remove container {containerName}: {ex.Message}");
+        }
+    }
+
+    private static void LogContainerCleanup(TextWriter log, string message)
+    {
+        try
+        {
+            log.WriteLine(message);
+        }
+        catch (Exception ex) when (ex is ObjectDisposedException or IOException)
+        {
         }
     }
 

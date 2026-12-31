@@ -269,16 +269,16 @@ chmod +x stardewmapi-nx-macos-arm64
 | Опція | Призначення |
 | --- | --- |
 | `--game-dir <dir>` (аліаси `--game`, `--path`) | Тека встановлення Stardew Valley. |
-| `--mods-dir <dir>` (аліас `--mods`, можна повторювати) | Кореневі теки модів; за наявності моди запікаються. |
+| `--mods-dir <dir>` (аліас `--mods`) | Mod root folder; `build`/`plan` accept one root (multiple roots fail with `MULTIPLE_MODS_ROOTS`); baked when present. |
 | `--workdir <dir>` | Робоча/кеш-тека стадій (типово `~/.cache/stardewmapi-nx`). |
-| `--out-dir <dir>` (аліаси `--output`, `-o`) | Тека результатів: `build-manifest.json`, `nsp-manifest.json`, `.nsp` або `sdcard/`. |
+| `--out-dir <dir>` (аліаси `--output`, `-o`) | Output directory for `build-manifest.json`, `nsp-manifest.json`, the `.nsp` or `sdcard/` (default: `STARDEWMAPI_NX_OUT_DIR` or `<workdir>/dist`). |
 | `--nsp` / `--keys <path>` | Запустити стадію пакування NSP; шлях до `prod.keys` (лише читання, ніколи не копіюється й не друкується). |
 | `--json-saves` | Згенерувати `SaveSerialization.dll` і перевести основне збереження на типізований JSON (`SJ01` + zlib). |
 | `--no-bake` | Пропустити стадію bake, навіть якщо моди є. |
 | `--aot-mode fast\|optimized` | Профіль AOT: `fast` (типово) або `optimized` (LLVM AOT + дедуплікація generic-коду; збирання довше, код менший і швидший). |
 | `--lz4-xnb` | Транскодувати XNB LZX → чистий LZ4 на стадії package/NSP (типово вимкнено). |
 | `--perf-logging` / `--no-perf-logging` | Примусово увімкнути або вимкнути діагностику продуктивності stage_patch (`--fps-profile` + `--save-timing`); у довідці CLI зазначено, що для прямих CLI-збірок вони увімкнені типово, а GUI-збірки передають `--no-perf-logging`, якщо не позначено *Performance logging*. |
-| `--docker` / `--no-docker` | Примусово увімкнути або вимкнути запуск стадій aot/link/nsp у Docker (типово auto на не-Linux хостах). |
+| `--docker` / `--no-docker` | Force or disable Docker wrapping of the aot/link/nsp stages (default: auto - Docker on Windows/macOS, and on Linux without both devkitPro and mono-nx SDK). |
 | `--fresh` | Перезапустити prepare з нуля (`stage_prepare.sh --clean`). |
 | `--json`, `--dry-run`, `--help`, `--version` | JSON-вивід, друк плану без запису файлів, довідка, версія. |
 

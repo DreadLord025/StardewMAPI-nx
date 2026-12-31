@@ -580,6 +580,16 @@ internal static partial class ToolProvisioner
         if (needContainer)
         {
             EngineProbe? engine = null;
+            var configuredEngine = ResolveConfiguredEngine();
+            if (configuredEngine is not null)
+            {
+                var configured = configuredEngine.Value;
+                engine = configured.Kind == "podman" && IsUnder(configured.Executable, toolsRoot)
+                    ? await ProbePodmanExecutableAsync(configured.Executable, toolsRoot, null, ct).ConfigureAwait(false)
+                    : await ProbeEngineAsync(configured.Kind, configured.Executable, ct, ProbeEnvironment(configured.Kind, configured.Executable, toolsRoot)).ConfigureAwait(false);
+            }
+            else
+            {
             var provisionedPodman = ProvisionedExecutablePath(toolsRoot, ProvisionToolKind.Podman, platform);
             if (provisionedPodman is not null)
             {
@@ -610,6 +620,7 @@ internal static partial class ToolProvisioner
                         engine = probe;
                     }
                 }
+            }
             }
 
             if (engine is not null)
@@ -879,9 +890,48 @@ internal static partial class ToolProvisioner
         return env;
     }
 
-    private static async Task<EngineProbe> ProbeEngineAsync(string kind, string executable, CancellationToken ct)
+    /// <summary>Resolves an explicit container engine from DOCKER → STARDEWMAPI_NX_ENGINE, if set.</summary>
+    internal static (string Kind, string Executable)? ResolveConfiguredEngine()
     {
-        var versionResult = await ProcessRunner.RunAsync(executable, ["--version"], TimeSpan.FromSeconds(8), ct).ConfigureAwait(false);
+        var configured = Environment.GetEnvironmentVariable("DOCKER");
+        if (string.IsNullOrWhiteSpace(configured))
+        {
+            configured = Environment.GetEnvironmentVariable(EngineEnvironmentVariable);
+        }
+
+        if (string.IsNullOrWhiteSpace(configured))
+        {
+            return null;
+        }
+
+        var value = configured.Trim();
+        string resolved;
+        if (File.Exists(value))
+        {
+            resolved = value;
+        }
+        else
+        {
+            var name = value;
+            if (name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".bat", StringComparison.OrdinalIgnoreCase))
+            {
+                name = Path.GetFileNameWithoutExtension(name);
+            }
+
+            resolved = FindExecutableOnPath(name) ?? value;
+        }
+
+        var kind = (value + " " + resolved).Contains("podman", StringComparison.OrdinalIgnoreCase) ? "podman" : "docker";
+        return (kind, resolved);
+    }
+
+    private static async Task<EngineProbe> ProbeEngineAsync(
+        string kind,
+        string executable,
+        CancellationToken ct,
+        IReadOnlyDictionary<string, string>? environment = null)
+    {
+        var versionResult = await ProcessRunner.RunAsync(executable, ["--version"], TimeSpan.FromSeconds(8), ct, environment: environment).ConfigureAwait(false);
         if (!versionResult.Started)
         {
             return new EngineProbe(kind, executable, null, false, versionResult.Error ?? "failed to start");
@@ -895,7 +945,7 @@ internal static partial class ToolProvisioner
             return new EngineProbe(kind, executable, version, false, "--version timed out");
         }
 
-        var info = await ProcessRunner.RunAsync(executable, ["info"], TimeSpan.FromSeconds(15), ct).ConfigureAwait(false);
+        var info = await ProcessRunner.RunAsync(executable, ["info"], TimeSpan.FromSeconds(15), ct, environment: environment).ConfigureAwait(false);
         if (info.Success)
         {
             return new EngineProbe(kind, executable, version, true, null);
@@ -920,7 +970,22 @@ internal static partial class ToolProvisioner
             return false;
         }
 
-        var bash = FindExecutableOnPath("bash") ?? "bash";
+        var bash = BuildOrchestrator.ResolveBash();
+        if (string.IsNullOrWhiteSpace(bash))
+        {
+            bash = "bash";
+        }
+
+        if (OperatingSystem.IsWindows() &&
+            (bash.Equals("bash", StringComparison.OrdinalIgnoreCase) ||
+             bash.Contains("System32", StringComparison.OrdinalIgnoreCase) ||
+             bash.Contains("WindowsApps", StringComparison.OrdinalIgnoreCase) ||
+             !File.Exists(bash)))
+        {
+            log.WriteLine($"{Prefix}error: Git Bash was not found (the WSL bash.exe stub in System32/WindowsApps is not supported). Install Git for Windows or set STARDEWMAPI_NX_BASH, then re-run 'stardewmapi-nx provision'");
+            return false;
+        }
+
         var timeoutSeconds = ReadTimeout(ImageTimeoutEnvironmentVariable, DefaultImageBuildTimeoutSeconds);
         log.WriteLine($"{Prefix}running: DOCKER={engineCommand} {bash} {script}");
         log.WriteLine($"{Prefix}building the toolchain image with {engineKind}; this can take a while (timeout {timeoutSeconds}s)");
@@ -993,16 +1058,25 @@ internal static partial class ToolProvisioner
         {
             await process.WaitForExitAsync(timeoutCts.Token).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        catch (OperationCanceledException)
         {
-            timedOut = true;
             try
             {
-                process.Kill(entireProcessTree: true);
+                if (!process.HasExited)
+                {
+                    process.Kill(entireProcessTree: true);
+                }
             }
             catch (Exception ex) when (ex is InvalidOperationException or Win32Exception or NotSupportedException)
             {
             }
+
+            if (ct.IsCancellationRequested)
+            {
+                ct.ThrowIfCancellationRequested();
+            }
+
+            timedOut = true;
         }
 
         if (ct.IsCancellationRequested)

@@ -24,17 +24,18 @@ public static class ToastOverlay
     private const int DefaultFadeMs = 2_000;
     private const int MaxTitleChars = 56;
     private const int MaxMessageChars = 180;
+    private const long DrawRetryIntervalMs = 5_000;
 
     private static readonly object Sync = new();
     private static readonly List<Entry> Entries = new();
     private static Func<long>? ClockOverride;
     private static long LastClockMs;
+    private static long NextSequence;
 
     private static Texture2D? _pixel;
     private static SpriteBatch? _batch;
     private static GraphicsDevice? _device;
-    private static GraphicsDevice? _failedDevice;
-    private static bool _drawFailed;
+    private static readonly ToastDrawFailureGuard DrawGuard = new(DrawRetryIntervalMs);
 
     private sealed class Entry
     {
@@ -43,6 +44,7 @@ public static class ToastOverlay
         public bool IsError;
         public long FirstMs;
         public long LastMs;
+        public long Sequence;
         public int DurationMs = DefaultDurationMs;
         public int Count = 1;
     }
@@ -92,13 +94,14 @@ public static class ToastOverlay
                 {
                     if (Entries.Count >= MaxStoredEntries)
                     {
+                        // Evict the least-recently-updated entry (same order as display: LastMs, then insertion sequence).
                         int oldestIndex = 0;
-                        long oldest = long.MaxValue;
-                        for (int i = 0; i < Entries.Count; i++)
+                        for (int i = 1; i < Entries.Count; i++)
                         {
-                            if (Entries[i].FirstMs < oldest)
+                            Entry candidate = Entries[i];
+                            Entry current = Entries[oldestIndex];
+                            if (candidate.LastMs < current.LastMs || (candidate.LastMs == current.LastMs && candidate.Sequence < current.Sequence))
                             {
-                                oldest = Entries[i].FirstMs;
                                 oldestIndex = i;
                             }
                         }
@@ -113,6 +116,7 @@ public static class ToastOverlay
                         IsError = isError,
                         FirstMs = now,
                         LastMs = now,
+                        Sequence = ++NextSequence,
                         DurationMs = duration,
                     });
                     added = true;
@@ -164,18 +168,17 @@ public static class ToastOverlay
                 return;
             }
 
-            if (_drawFailed && ReferenceEquals(_failedDevice, device))
+            if (DrawGuard.ShouldSkip(device, Now()))
             {
-                return; // don't retry a broken device every frame; a new device resets the failure state
+                return; // transient failure: skip while the same device is still failing, retry after the interval
             }
 
             if (_pixel is null || _batch is null || !ReferenceEquals(_device, device) || _pixel.IsDisposed || _batch.IsDisposed)
             {
-                _drawFailed = false;
-                _failedDevice = null;
+                DrawGuard.Clear();
                 if (!EnsureResources(device))
                 {
-                    _failedDevice = device;
+                    DrawGuard.RecordFailure(device, Now());
                     return;
                 }
             }
@@ -199,8 +202,7 @@ public static class ToastOverlay
         }
         catch (Exception ex)
         {
-            _drawFailed = true;
-            _failedDevice = device;
+            DrawGuard.RecordFailure(device, Now());
             DisposeResources();
             Log("toast draw failed: " + ex.Message);
         }
@@ -221,21 +223,20 @@ public static class ToastOverlay
             {
                 PruneExpiredLocked(now);
                 Entry[] visible = ActiveOrderedLocked(now);
-                int hidden = Math.Max(0, ActiveCountLocked(now) - MaxVisibleEntries);
                 if (visible.Length == 0)
                 {
                     return;
                 }
 
-                // ActiveOrderedLocked returns newest first; draw oldest first so the newest sits at the top.
+                // ActiveOrderedLocked returns newest first; draw in that order so the newest sits at the top.
                 var items = new List<Entry>();
                 int take = Math.Min(MaxVisibleEntries, visible.Length);
-                for (int i = take - 1; i >= 0; i--)
+                for (int i = 0; i < take; i++)
                 {
                     items.Add(visible[i]);
                 }
 
-                DrawItems(batch, pixel, width, height, items, now, hidden);
+                DrawItems(batch, pixel, width, height, items, now, BuildOverflowLabel(visible, take));
             }
         }
         catch
@@ -244,17 +245,57 @@ public static class ToastOverlay
         }
     }
 
-    private static void DrawItems(SpriteBatch batch, Texture2D pixel, int width, int height, List<Entry> items, long now, int hidden)
+    private readonly record struct ToastLayout(int Scale, int MarginX, int MarginY, int MaxPanelWidth, int MaxChars, int Padding, int LineHeight, int AccentWidth, int Gap);
+
+    private static ToastLayout ComputeLayout(int width, int height)
     {
         int scale = Math.Clamp(width / 400, 2, 5);
         int marginX = Math.Max(16, width / 48);
         int marginY = Math.Max(12, height / 36);
         int maxPanelWidth = Math.Max(160, Math.Min(width - (2 * marginX), (int)(width * 0.42)));
-        int maxChars = Math.Max(16, maxPanelWidth / (6 * scale));
         int padding = 5 * scale;
         int lineHeight = 8 * scale;
         int accentWidth = Math.Max(3, 2 * scale);
         int gap = 3 * scale;
+        // Reserve the accent strip and both paddings so wrapped text always fits inside the panel.
+        int availableTextWidth = Math.Max(0, maxPanelWidth - accentWidth - (2 * padding) + scale);
+        int maxChars = Math.Max(8, availableTextWidth / (6 * scale));
+        return new ToastLayout(scale, marginX, marginY, maxPanelWidth, maxChars, padding, lineHeight, accentWidth, gap);
+    }
+
+    private static string BuildOverflowLabel(Entry[] ordered, int visibleCount)
+    {
+        int hidden = ordered.Length - visibleCount;
+        if (hidden <= 0)
+        {
+            return "";
+        }
+
+        bool anyError = false;
+        for (int i = visibleCount; i < ordered.Length; i++)
+        {
+            if (ordered[i].IsError)
+            {
+                anyError = true;
+                break;
+            }
+        }
+
+        return "+" + hidden.ToString(CultureInfo.InvariantCulture) + (anyError ? " MORE ERROR(S) - SEE LOG" : " MORE WARNING(S) - SEE LOG");
+    }
+
+    private static void DrawItems(SpriteBatch batch, Texture2D pixel, int width, int height, List<Entry> items, long now, string overflowLabel)
+    {
+        ToastLayout layout = ComputeLayout(width, height);
+        int scale = layout.Scale;
+        int marginX = layout.MarginX;
+        int marginY = layout.MarginY;
+        int maxPanelWidth = layout.MaxPanelWidth;
+        int maxChars = layout.MaxChars;
+        int padding = layout.Padding;
+        int lineHeight = layout.LineHeight;
+        int accentWidth = layout.AccentWidth;
+        int gap = layout.Gap;
         int y = marginY;
 
         Color errorAccent = new(232, 92, 84);
@@ -320,9 +361,9 @@ public static class ToastOverlay
             y += panelHeight + gap;
         }
 
-        if (hidden > 0)
+        if (overflowLabel.Length > 0)
         {
-            string more = "+" + hidden.ToString(CultureInfo.InvariantCulture) + " MORE ERROR(S) - SEE LOG";
+            string more = overflowLabel;
             int textWidth = Math.Min(maxPanelWidth, more.Length * 6 * scale - scale);
             int panelWidth = textWidth + (2 * padding);
             int panelHeight = (2 * padding) + lineHeight - (2 * scale);
@@ -394,6 +435,8 @@ public static class ToastOverlay
             Entries.Clear();
             ClockOverride = null;
             LastClockMs = 0;
+            NextSequence = 0;
+            DrawGuard.Clear();
         }
     }
 
@@ -417,22 +460,12 @@ public static class ToastOverlay
             }
         }
 
-        active.Sort(static (a, b) => b.LastMs.CompareTo(a.LastMs));
-        return active.ToArray();
-    }
-
-    private static int ActiveCountLocked(long now)
-    {
-        int count = 0;
-        foreach (Entry entry in Entries)
+        active.Sort(static (a, b) =>
         {
-            if (now - entry.LastMs < entry.DurationMs)
-            {
-                count++;
-            }
-        }
-
-        return count;
+            int byTime = b.LastMs.CompareTo(a.LastMs);
+            return byTime != 0 ? byTime : b.Sequence.CompareTo(a.Sequence);
+        });
+        return active.ToArray();
     }
 
     private static void PruneExpiredLocked(long now)
@@ -540,10 +573,15 @@ public static class ToastOverlay
         }
     }
 
+    /// <summary>Apply fade alpha for MonoGame's default premultiplied <c>BlendState.AlphaBlend</c> (scales RGB and A together).</summary>
     private static Color WithAlpha(Color color, float alpha)
     {
-        byte a = (byte)Math.Clamp((int)Math.Round(color.A * Math.Clamp(alpha, 0f, 1f)), 0, 255);
-        return new Color(color.R, color.G, color.B, a);
+        float a = Math.Clamp(alpha, 0f, 1f) * (color.A / 255f);
+        byte r = (byte)Math.Clamp((int)Math.Round(color.R * a), 0, 255);
+        byte g = (byte)Math.Clamp((int)Math.Round(color.G * a), 0, 255);
+        byte b = (byte)Math.Clamp((int)Math.Round(color.B * a), 0, 255);
+        byte aa = (byte)Math.Clamp((int)Math.Round(255f * a), 0, 255);
+        return new Color(r, g, b, aa);
     }
 
     private static bool EnsureResources(GraphicsDevice device)
@@ -559,7 +597,6 @@ public static class ToastOverlay
             _device = device;
             _pixel = newPixel;
             _batch = newBatch;
-            _drawFailed = false;
             return true;
         }
         catch
@@ -567,7 +604,6 @@ public static class ToastOverlay
             try { newBatch?.Dispose(); } catch { /* ignore */ }
             try { newPixel?.Dispose(); } catch { /* ignore */ }
             DisposeResources();
-            _drawFailed = true;
             return false;
         }
     }
@@ -609,6 +645,89 @@ public static class ToastOverlay
     }
 
     internal static string GlyphForTests(char c) => OverlayFont.Glyph(c);
+
+    internal static Color WithAlphaForTests(Color color, float alpha) => WithAlpha(color, alpha);
+
+    /// <summary>Titles in top-to-bottom draw order (tests).</summary>
+    internal static string[] DrawOrderTitlesForTests()
+    {
+        lock (Sync)
+        {
+            long now = Now();
+            PruneExpiredLocked(now);
+            Entry[] visible = ActiveOrderedLocked(now);
+            int take = Math.Min(MaxVisibleEntries, visible.Length);
+            var result = new string[take];
+            for (int i = 0; i < take; i++)
+                result[i] = visible[i].Title;
+            return result;
+        }
+    }
+
+    /// <summary>Overflow label that the next draw would render (tests).</summary>
+    internal static string OverflowLabelForTests()
+    {
+        lock (Sync)
+        {
+            long now = Now();
+            PruneExpiredLocked(now);
+            Entry[] visible = ActiveOrderedLocked(now);
+            return BuildOverflowLabel(visible, Math.Min(MaxVisibleEntries, visible.Length));
+        }
+    }
+
+    /// <summary>Layout metrics used by DrawItems for the given viewport (tests).</summary>
+    internal static (int Scale, int MarginX, int MarginY, int MaxPanelWidth, int MaxChars, int Padding, int LineHeight, int AccentWidth, int Gap) LayoutMetricsForTests(int width, int height)
+    {
+        ToastLayout layout = ComputeLayout(width, height);
+        return (layout.Scale, layout.MarginX, layout.MarginY, layout.MaxPanelWidth, layout.MaxChars, layout.Padding, layout.LineHeight, layout.AccentWidth, layout.Gap);
+    }
+}
+
+/// <summary>Tracks a transient toast draw failure per graphics device and allows retrying after a backoff instead of disabling the overlay forever.</summary>
+internal sealed class ToastDrawFailureGuard
+{
+    private readonly long RetryIntervalMs;
+    private object? FailedDevice;
+    private long FailedAtMs;
+
+    public ToastDrawFailureGuard(long retryIntervalMs)
+    {
+        this.RetryIntervalMs = Math.Max(0, retryIntervalMs);
+    }
+
+    /// <summary>Get whether drawing for <paramref name="device"/> should be skipped at <paramref name="nowMs"/>.</summary>
+    public bool ShouldSkip(object device, long nowMs)
+    {
+        if (this.FailedDevice is null)
+            return false;
+
+        if (!ReferenceEquals(this.FailedDevice, device))
+        {
+            this.Clear();
+            return false;
+        }
+
+        if (nowMs - this.FailedAtMs >= this.RetryIntervalMs)
+        {
+            this.Clear(); // retry allowed
+            return false;
+        }
+
+        return true;
+    }
+
+    public void RecordFailure(object device, long nowMs)
+    {
+        this.FailedDevice = device;
+        this.FailedAtMs = nowMs;
+    }
+
+    public void Clear()
+    {
+        this.FailedDevice = null;
+        this.FailedAtMs = 0;
+    }
 }
 
 /// <summary>Shared ASCII text cleanup for the loading screen and error toasts.</summary>
@@ -813,6 +932,16 @@ internal static class OverlayFont
         '<' => "....." + "...#." + "..#.." + ".#..." + "..#.." + "...#." + ".....",
         '>' => "....." + ".#..." + "..#.." + "...#." + "..#.." + ".#..." + ".....",
         '|' => "..#.." + "..#.." + "..#.." + "..#.." + "..#.." + "..#.." + "..#..",
-        _ => "...................................",
+        '$' => "..#.." + ".####" + "#.#.." + ".###." + "..#.#" + "####." + "..#..",
+        '[' => "..###" + "..#.." + "..#.." + "..#.." + "..#.." + "..#.." + "..###",
+        '\\' => "#...." + "#...." + ".#..." + "..#.." + "...#." + "....#" + "....#",
+        ']' => "###.." + "..#.." + "..#.." + "..#.." + "..#.." + "..#.." + "###..",
+        '^' => "..#.." + ".#.#." + "#...#" + "....." + "....." + "....." + ".....",
+        '`' => ".#..." + "..#.." + "...#." + "....." + "....." + "....." + ".....",
+        '{' => "...#." + "..#.." + "..#.." + ".#..." + "..#.." + "..#.." + "...#.",
+        '}' => ".#..." + "..#.." + "..#.." + "...#." + "..#.." + "..#.." + ".#...",
+        '~' => "....." + "....." + ".##.#" + "#..#." + "....." + "....." + ".....",
+        ' ' => "...................................",
+        _ => c >= 0x21 && c <= 0x7E ? ".###." + "#...#" + "....#" + "...#." + "..#.." + "....." + "..#.." : "...................................",
     };
 }

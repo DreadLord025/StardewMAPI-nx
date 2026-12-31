@@ -25,6 +25,11 @@ public static class ModContentImages
     {
         ArgumentNullException.ThrowIfNull(file);
 
+        if (file.Length > PngDecoder.MaxInputBytes)
+        {
+            throw new InvalidDataException($"Failed to load {file.FullName}. This doesn't seem to be a valid PNG image.");
+        }
+
         byte[] bytes = File.ReadAllBytes(file.FullName);
         try
         {
@@ -40,6 +45,11 @@ public static class ModContentImages
     /// <summary>Decodes PNG or WebP bytes (desktop SkiaSharp accepts both, including WebP data named .png).</summary>
     public static Color[] DecodeImage(ReadOnlySpan<byte> image, out int width, out int height)
     {
+        if (image.Length > PngDecoder.MaxInputBytes)
+        {
+            throw new InvalidDataException($"Image input {image.Length} bytes exceeds the supported {PngDecoder.MaxInputBytes} byte input limit.");
+        }
+
         if (IsWebp(image))
         {
             return DecodeWebp(image.ToArray(), out width, out height);
@@ -52,6 +62,11 @@ public static class ModContentImages
     internal static Color[] DecodeImage(byte[] image, out int width, out int height)
     {
         ArgumentNullException.ThrowIfNull(image);
+        if (image.Length > PngDecoder.MaxInputBytes)
+        {
+            throw new InvalidDataException($"Image input {image.Length} bytes exceeds the supported {PngDecoder.MaxInputBytes} byte input limit.");
+        }
+
         if (IsWebp(image))
         {
             return DecodeWebp(image, out width, out height);
@@ -78,6 +93,10 @@ public static class ModContentImages
         ArgumentNullException.ThrowIfNull(webp);
         width = 0;
         height = 0;
+        if (webp.Length > PngDecoder.MaxInputBytes)
+        {
+            throw new InvalidDataException("The data is not a valid or supported WebP image.");
+        }
         if (Volatile.Read(ref s_NativeWebpState) < 0)
             throw new InvalidDataException("The data is not a valid or supported WebP image.");
 
@@ -223,6 +242,11 @@ public static class ModContentImages
     /// <exception cref="InvalidDataException">The data is not a valid or supported PNG image.</exception>
     public static Color[] DecodePng(ReadOnlySpan<byte> png, out int width, out int height)
     {
+        if (png.Length > PngDecoder.MaxInputBytes)
+        {
+            throw new InvalidDataException($"PNG: input {png.Length} bytes exceeds the supported {PngDecoder.MaxInputBytes} byte input limit.");
+        }
+
         if (TryDecodeNativePng(png, out Color[]? nativePixels, out width, out height))
         {
             return nativePixels!;

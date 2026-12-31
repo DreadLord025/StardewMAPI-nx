@@ -519,6 +519,7 @@ public sealed class CliTests
     {
         using var workspace = new TestWorkspace();
         workspace.CopyFixtureToGameDirectory("Stardew Valley.dll");
+        workspace.CopyXtileFixtureToGameDirectory();
         workspace.CopyStardewModdingApiFixtureToGameDirectory();
         string helper = workspace.CopyModContentImagesFixtureTo("helper/StardewMAPI.Nx.ModContent.dll");
         string outputDirectory = workspace.PathOf("out");

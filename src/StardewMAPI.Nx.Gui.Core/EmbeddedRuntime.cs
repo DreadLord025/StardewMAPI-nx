@@ -70,6 +70,9 @@ public static class EmbeddedRuntime
         var marker = Path.Combine(target, MarkerFileName);
 
         using var extractionLock = AcquireLock(cacheRoot, root);
+        // We hold the per-cache cross-process lock, so every .tmp-*/.stale-* sibling is an abandoned
+        // extraction from a crashed/killed run: clean them on both the reuse and re-extract paths.
+        PruneStaleTempDirectories(root, log);
         if (File.Exists(marker))
         {
             if (IsCacheComplete(target, marker, hash))
@@ -81,8 +84,6 @@ public static class EmbeddedRuntime
             log?.Invoke($"runtime: damaged runtime cache detected at {target}; re-extracting");
             TryDeleteDirectory(target);
         }
-
-        PruneStaleTempDirectories(root, log);
 
         log?.Invoke($"runtime: extracting embedded payload ({buffered.Length / (1024 * 1024)} MB) to {target} ...");
         var temp = target + ".tmp-" + Guid.NewGuid().ToString("N");
@@ -260,7 +261,10 @@ public static class EmbeddedRuntime
         return Convert.ToHexStringLower(SHA256.HashData(stream));
     }
 
-    /// <summary>Removes leftover extraction temp directories (never other published runtime versions).</summary>
+    /// <summary>
+    /// Removes leftover extraction temp directories (never other published runtime versions).
+    /// Called while holding the per-cache lock, so no live extraction can own these siblings.
+    /// </summary>
     private static void PruneStaleTempDirectories(string root, Action<string>? log)
     {
         try
@@ -273,14 +277,11 @@ public static class EmbeddedRuntime
                     continue;
                 }
 
-                var age = DateTime.UtcNow - Directory.GetLastWriteTimeUtc(directory);
-                if (age < TimeSpan.FromHours(1))
-                {
-                    continue;
-                }
-
                 TryDeleteDirectory(directory);
-                log?.Invoke($"runtime: removed stale extraction temp directory {name}");
+                if (!Directory.Exists(directory))
+                {
+                    log?.Invoke($"runtime: removed stale extraction temp directory {name}");
+                }
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

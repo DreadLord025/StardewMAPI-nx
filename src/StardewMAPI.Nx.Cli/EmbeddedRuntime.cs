@@ -63,6 +63,8 @@ internal static class EmbeddedRuntime
         var root = Path.GetFullPath(cacheRoot);
         var target = Path.Combine(root, hash[..12]);
         var marker = Path.Combine(target, MarkerFileName);
+        Directory.CreateDirectory(root);
+        using var cacheLock = AcquireExtractionLock(root);
         if (File.Exists(marker) && IsCacheComplete(target, marker, hash))
         {
             log?.Invoke($"runtime: reusing extracted payload {target}");
@@ -77,7 +79,6 @@ internal static class EmbeddedRuntime
         }
 
         log?.Invoke($"runtime: extracting embedded payload ({buffered.Length / (1024 * 1024)} MB) to {target} ...");
-        Directory.CreateDirectory(root);
         var temp = target + ".tmp-" + Guid.NewGuid().ToString("N");
         Directory.CreateDirectory(temp);
         try
@@ -145,11 +146,13 @@ internal static class EmbeddedRuntime
             var manifestPath = marker + ".files";
             if (!File.Exists(manifestPath))
             {
-                // Legacy marker: require at least one extracted file next to it.
-                return Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories).Any();
+                // Legacy caches without the per-file manifest cannot prove payload completeness:
+                // treat them as damaged and re-extract instead of counting the marker as payload.
+                return false;
             }
 
             var lines = File.ReadAllLines(manifestPath);
+            var entries = 0;
             foreach (var line in lines)
             {
                 if (line.Length == 0)
@@ -157,13 +160,25 @@ internal static class EmbeddedRuntime
                     continue;
                 }
 
-                var separator = line.IndexOf('\t');
-                if (separator <= 0 || !long.TryParse(line.AsSpan(0, separator), out var size))
+                entries++;
+                var fields = line.Split('\t', 3);
+                if (fields.Length < 2 || !long.TryParse(fields[0], out var size))
                 {
                     return false;
                 }
 
-                var relative = line[(separator + 1)..];
+                string relative;
+                string? expectedSha = null;
+                if (fields.Length == 3)
+                {
+                    expectedSha = fields[1];
+                    relative = fields[2];
+                }
+                else
+                {
+                    relative = fields[1];
+                }
+
                 var full = Path.GetFullPath(Path.Combine(root, relative));
                 if (!full.StartsWith(rootWithSeparator, comparison))
                 {
@@ -175,9 +190,19 @@ internal static class EmbeddedRuntime
                 {
                     return false;
                 }
+
+                if (expectedSha is not null)
+                {
+                    using var stream = File.OpenRead(full);
+                    var actualSha = Convert.ToHexStringLower(SHA256.HashData(stream));
+                    if (!string.Equals(actualSha, expectedSha, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return false;
+                    }
+                }
             }
 
-            return true;
+            return entries > 0;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or FormatException)
         {
@@ -185,9 +210,29 @@ internal static class EmbeddedRuntime
         }
     }
 
-    // Removes stale extraction temp directories and old content-addressed runtimes.
+    private static FileStream AcquireExtractionLock(string root)
+    {
+        var lockPath = Path.TrimEndingDirectorySeparator(root) + ".lock";
+        var deadline = DateTime.UtcNow + TimeSpan.FromMinutes(2);
+        while (true)
+        {
+            try
+            {
+                return new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            }
+            catch (IOException) when (DateTime.UtcNow < deadline)
+            {
+                Thread.Sleep(100);
+            }
+        }
+    }
+
+    // Removes stale extraction temp directories. Other hash directories are intentionally kept:
+    // an older running GUI/CLI instance may still use them (README documents no automatic cleanup).
     private static void PruneCache(string root, string currentTarget, Action<string>? log)
     {
+        _ = currentTarget;
+        _ = log;
         try
         {
             var currentName = Path.GetFileName(currentTarget);
@@ -199,20 +244,15 @@ internal static class EmbeddedRuntime
                     continue;
                 }
 
-                var isTemp = name.Contains(".tmp-", StringComparison.Ordinal);
-                var isHashDir = name.Length == 12 && name.All(static c => char.IsAsciiHexDigit(c));
-                if (!isTemp && !isHashDir)
+                if (!name.Contains(".tmp-", StringComparison.Ordinal))
                 {
                     continue;
                 }
 
-                if (isTemp)
+                var age = DateTime.UtcNow - Directory.GetLastWriteTimeUtc(directory);
+                if (age < TimeSpan.FromHours(1))
                 {
-                    var age = DateTime.UtcNow - Directory.GetLastWriteTimeUtc(directory);
-                    if (age < TimeSpan.FromHours(1))
-                    {
-                        continue;
-                    }
+                    continue;
                 }
 
                 TryDeleteDirectory(directory);
@@ -268,7 +308,13 @@ internal static class EmbeddedRuntime
             }
 
             entry.ExtractToFile(destination, overwrite: false);
-            manifest.Add($"{entry.Length}\t{name}");
+            string fileSha;
+            using (var extracted = File.OpenRead(destination))
+            {
+                fileSha = Convert.ToHexStringLower(SHA256.HashData(extracted));
+            }
+
+            manifest.Add($"{entry.Length}\t{fileSha}\t{name}");
 
             // Restore the executable bit stored in the zip (Unix hosts only; the Windows GUI
             // ignores permissions and runs the scripts through Git Bash). Zip payloads built on

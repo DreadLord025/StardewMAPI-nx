@@ -74,13 +74,24 @@ def discover_mod_manifests(mods_dir):
     if root_manifest is not None:
         return [(mods_dir, root_manifest)]
 
-    def scan(directory, is_root):
+    root_real = os.path.realpath(mods_dir)
+    visited = {os.path.normcase(root_real)}
+
+    def scan(directory, is_root, depth=0):
+        if depth > 64:
+            return
         if not is_root and os.path.basename(os.path.normpath(directory)).startswith("."):
             return
         files, subdirs = _split_relevant(directory)
         if is_root or (subdirs and not files):
             for _, sub in sorted(subdirs, key=lambda item: (item[0].lower(), item[0])):
-                scan(sub, False)
+                real = os.path.realpath(sub)
+                key = os.path.normcase(real)
+                # Skip directory symlink loops and links that escape the mods root.
+                if key in visited or not _inside(real, root_real):
+                    continue
+                visited.add(key)
+                scan(sub, False, depth + 1)
             return
         # Mod folder (has relevant files or no subfolders): stop descending, record manifest if present.
         manifest = next((path for name, path in files if name.lower() == "manifest.json"), None)
@@ -172,6 +183,38 @@ def read_manifest_fields(manifest_path):
     return {}
 
 
+# Pipeline-supplied framework libraries and .NET runtime/BCL assemblies must never be treated
+# as mod DLLs even when a mod bundles a copy (keeps SDK assemblies authoritative for AOT/patches).
+FRAMEWORK_DLL_NAMES = {
+    "0harmony.dll", "stardewmoddingapi.dll", "smapi.toolkit.dll", "smapi.toolkit.coreinterfaces.dll",
+    "newtonsoft.json.dll", "newtonsoft.json.bson.dll", "mono.cecil.dll", "mono.cecil.pdb.dll",
+    "mono.cecil.mdb.dll", "mono.cecil.rocks.dll", "monomod.runtimedetour.dll", "monomod.utils.dll",
+    "monomod.ilhelpers.dll", "monomod.backports.dll", "monomod.common.dll", "skiasharp.dll",
+    "bakedmods.dll", "netstandard.dll", "mscorlib.dll", "tmxtile.dll", "pathoschild.http.client.dll",
+    "markdig.dll", "system.net.http.formatting.dll", "htmlagilitypack.dll", "pintail.dll",
+    "vdfconverter.dll",
+}
+
+
+def is_runtime_dll(name):
+    lower = name.lower()
+    if lower in FRAMEWORK_DLL_NAMES:
+        return True
+    if lower.startswith(("api-ms-win-", "ext-ms-win-", "msvcp", "vcruntime", "concrt")):
+        return True
+    if lower in ("hostfxr.dll", "hostpolicy.dll", "coreclr.dll", "clrjit.dll", "clretwrc.dll", "mscorrc.dll",
+                 "msquic.dll", "dbgshim.dll", "windowsbase.dll", "presentationcore.dll",
+                 "presentationframework.dll", "windowsformsintegration.dll", "microsoft.csharp.dll"):
+        return True
+    if lower.startswith(("mscordaccore", "mscordbi", "microsoft.visualbasic", "microsoft.win32.", "microsoft.diasymreader.native.")):
+        return True
+    if lower.startswith(("system.data.hashfunction.", "microsoft.extensions.")):
+        return False
+    if lower.startswith(("system.", "microsoft.")):
+        return True
+    return False
+
+
 def _norm(path):
     return os.path.normcase(os.path.normpath(path))
 
@@ -213,7 +256,7 @@ def collect_mod_dlls(mods_dir):
                     dirs[:] = []
                     continue
             for name in sorted(files):
-                if name.lower().endswith(".dll"):
+                if name.lower().endswith(".dll") and not is_runtime_dll(name):
                     candidates.append(os.path.join(root, name))
         for path in candidates:
             key = _norm(path)

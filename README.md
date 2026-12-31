@@ -264,21 +264,21 @@ Add `--dry-run` to print the planned stages without writing anything; `--help` o
 
 ### CLI options, results and exit codes (all platforms)
 
-The CLI help (`--help`, `build --help`, `provision --help`, ...) is the full reference. Common options:
+The CLI help (`--help`, `build --help`, `provision --help`, ...) lists the options and defaults. Common options:
 
 | Option | Meaning |
 | --- | --- |
 | `--game-dir <dir>` (aliases `--game`, `--path`) | Stardew Valley install folder. |
-| `--mods-dir <dir>` (alias `--mods`, repeatable) | Mod root folder(s); baked when present. |
+| `--mods-dir <dir>` (alias `--mods`) | Mod root folder; `build`/`plan` accept one root (multiple roots fail with `MULTIPLE_MODS_ROOTS`); baked when present. |
 | `--workdir <dir>` | Work/cache directory for the stages (default `~/.cache/stardewmapi-nx`). |
-| `--out-dir <dir>` (aliases `--output`, `-o`) | Output directory for `build-manifest.json`, `nsp-manifest.json`, the `.nsp` or `sdcard/`. |
+| `--out-dir <dir>` (aliases `--output`, `-o`) | Output directory for `build-manifest.json`, `nsp-manifest.json`, the `.nsp` or `sdcard/` (default: `STARDEWMAPI_NX_OUT_DIR` or `<workdir>/dist`). |
 | `--nsp` / `--keys <path>` | Run the NSP packaging stage; `prod.keys` path (read-only, never copied or printed). |
 | `--json-saves` | Generate `SaveSerialization.dll` and switch the main save to typed JSON (`SJ01` + zlib). |
 | `--no-bake` | Skip the bake stage even when mods are present. |
 | `--aot-mode fast\|optimized` | AOT profile: `fast` (default) or `optimized` (LLVM AOT + generic dedup; slower build, smaller/faster code). |
 | `--lz4-xnb` | Transcode XNB payloads LZX → raw LZ4 at package/NSP time (off by default). |
 | `--perf-logging` / `--no-perf-logging` | Force or disable stage_patch performance diagnostics (`--fps-profile` + `--save-timing`); the CLI help notes these are on by default for direct CLI builds, while GUI builds pass `--no-perf-logging` unless *Performance logging* is enabled. |
-| `--docker` / `--no-docker` | Force or disable Docker wrapping of the aot/link/nsp stages (default: auto on non-Linux hosts). |
+| `--docker` / `--no-docker` | Force or disable Docker wrapping of the aot/link/nsp stages (default: auto - Docker on Windows/macOS, and on Linux without both devkitPro and mono-nx SDK). |
 | `--fresh` | Re-run prepare from scratch (`stage_prepare.sh --clean`). |
 | `--json`, `--dry-run`, `--help`, `--version` | JSON output, print the plan without writing anything, help, version. |
 

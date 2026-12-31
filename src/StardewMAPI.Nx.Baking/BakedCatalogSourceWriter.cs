@@ -211,7 +211,22 @@ internal static class BakedCatalogSourceWriter
             case System.Text.Json.JsonValueKind.Number:
                 if (value.TryGetInt64(out long integral))
                     return $"(object){integral}L";
-                return $"(object){value.GetRawText()}d";
+                {
+                    string raw = value.GetRawText();
+                    if (double.TryParse(raw, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double parsed))
+                    {
+                        if (double.IsPositiveInfinity(parsed))
+                            return "(object)double.PositiveInfinity";
+                        if (double.IsNegativeInfinity(parsed))
+                            return "(object)double.NegativeInfinity";
+                        if (double.IsFinite(parsed))
+                            return $"(object){parsed.ToString("R", System.Globalization.CultureInfo.InvariantCulture)}d";
+                    }
+
+                    // Number is not representable as a finite double literal (e.g. 1e1000 or huge decimal);
+                    // emit null rather than invalid C# that breaks the whole bake.
+                    return "null";
+                }
             case System.Text.Json.JsonValueKind.Array:
             case System.Text.Json.JsonValueKind.Object:
                 return $"(object)global::Newtonsoft.Json.Linq.JToken.Parse({CSharpText.Quote(value.GetRawText())})";

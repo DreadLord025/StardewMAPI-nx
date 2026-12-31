@@ -40,9 +40,13 @@ public static class Program
             return 2;
         }
 
-        // The worker executes mod-provided build-time code. Harden the process before loading any mod assembly:
-        // drop non-essential environment variables (so tokens/secrets are not readable by transpiler code),
-        // switch to a fresh temporary working directory, and keep the client-side timeout/kill-tree in place.
+        // The worker executes mod-provided build-time code. Re-exec once with a minimal, freshly built
+        // environment so startup secrets are not present in /proc/self/environ, then drop non-essential
+        // variables, switch to a fresh temporary working directory, and keep the client-side timeout/kill-tree.
+        int? reexecExitCode = TranspilerSandbox.TryReexecWithCleanEnvironment(args);
+        if (reexecExitCode is not null)
+            return reexecExitCode.Value;
+
         TranspilerSandbox.Harden();
 
         Console.Error.WriteLine(

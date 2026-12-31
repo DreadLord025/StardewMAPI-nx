@@ -573,9 +573,12 @@ internal sealed class ModScanSession
                 {
                     RecordGetApiRequestForInterface(candidate, targetUniqueId, type, method, offset);
                 }
-
-                return;
             }
+
+            // An open generic parameter with no closed instantiation in this module cannot be resolved here
+            // (e.g. a helper library whose derived mod closes TApi in another assembly): defer instead of
+            // recording an unresolved concrete request that falsely blocks the helper/mod.
+            return;
         }
 
         RecordGetApiRequestForInterface(interfaceType, targetUniqueId, type, method, offset);
@@ -1246,6 +1249,15 @@ internal sealed class ModScanSession
         }
     }
 
+    private static readonly HashSet<string> SupportedHarmonyMethodTypes = new(StringComparer.Ordinal)
+    {
+        "Normal",
+        "Getter",
+        "Setter",
+        "Constructor",
+        "StaticConstructor",
+    };
+
     private void EvaluateHarmonyPatches()
     {
         foreach (var patch in _harmonyPatches)
@@ -1254,6 +1266,17 @@ internal sealed class ModScanSession
             var target = patch.TargetType is null
                 ? "(unknown target)"
                 : $"{patch.TargetType}.{patch.TargetMethod ?? "?"}";
+
+            if (!SupportedHarmonyMethodTypes.Contains(patch.TargetMethodType))
+            {
+                AddIssue(
+                    IssueSeverity.Error,
+                    "HARMONY_METHOD_TYPE_UNSUPPORTED",
+                    $"Harmony {patch.Kind} patch '{site}' -> '{target}' uses Harmony MethodType '{patch.TargetMethodType}', which the offline Patcher does not support (only Normal, Getter, Setter, Constructor and StaticConstructor are supported).",
+                    "Target a regular method/constructor (Normal/Getter/Setter/Constructor/StaticConstructor) or convert the patch to a supported prefix/postfix/finalizer instead of Enumerator/Async.",
+                    AnalysisGates.Harmony);
+                continue;
+            }
 
             if (patch.Kind == HarmonyPatchKind.Transpiler)
             {
@@ -1821,7 +1844,7 @@ internal sealed class ModScanSession
                 AddIssue(
                     IssueSeverity.Error,
                     "TARGET_FRAMEWORK_UNSUPPORTED",
-                    $"Target framework '{tfm}' targets .NET Framework; the Switch runtime uses the .NET 9 BCL with SMAPI 4.5.2 (net6.0+).",
+                    $"Target framework '{tfm}' targets .NET Framework; the Switch runtime uses the .NET 10 BCL with SMAPI 4.5.2 (net6.0+).",
                     "Rebuild the mod for net6.0 or later.",
                     AnalysisGates.Framework);
             }
@@ -1852,8 +1875,8 @@ internal sealed class ModScanSession
                         AddIssue(
                             IssueSeverity.Error,
                             "TARGET_FRAMEWORK_NEWER_UNSUPPORTED",
-                            $"Target framework '{tfm}' targets .NET {netCoreVersion.Major}.{netCoreVersion.Minor}, which is newer than the Switch runtime's bundled .NET 9 BCL (net9.0); the mod may reference APIs/ABI that do not exist at runtime.",
-                            "Rebuild the mod for net9.0 or earlier (net6.0 through net9.0 are supported).",
+                            $"Target framework '{tfm}' targets .NET {netCoreVersion.Major}.{netCoreVersion.Minor}, which is newer than the Switch runtime's bundled .NET 10 BCL (net10.0); the mod may reference APIs/ABI that do not exist at runtime.",
+                            "Rebuild the mod for net10.0 or earlier (net6.0 through net10.0 are supported).",
                             AnalysisGates.Framework);
                     }
                 }
@@ -2130,7 +2153,7 @@ internal sealed class ModScanSession
         return (PngContentProbe.NonPng, "non-PNG");
     }
 
-    private static readonly Version SupportedNetCoreVersion = new(9, 0);
+    private static readonly Version SupportedNetCoreVersion = new(10, 0);
 
     private static bool TryParseNetCoreVersion(string frameworkName, out Version version)
     {

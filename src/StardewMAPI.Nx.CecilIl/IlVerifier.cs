@@ -136,6 +136,55 @@ internal static class IlVerifier
                 errors.Add("exception handler HandlerStart must precede HandlerEnd");
             }
         }
+
+        // Handler regions must be disjoint or properly nested: partial overlap (for example an original
+        // handler ending at afterTry colliding with an appended outer catch handler) is invalid IL even
+        // though each boundary is a valid instruction.
+        var regions = new List<(int Start, int End, int Index)>();
+        for (int i = 0; i < body.ExceptionHandlers.Count; i++)
+        {
+            ExceptionHandler handler = body.ExceptionHandlers[i];
+            Instruction? regionStart = handler.HandlerType == ExceptionHandlerType.Filter && handler.FilterStart is not null
+                ? handler.FilterStart
+                : handler.HandlerStart;
+            if (regionStart is null || !indexByInstruction.TryGetValue(regionStart, out int startIndex))
+            {
+                continue;
+            }
+
+            int endIndex = body.Instructions.Count;
+            if (handler.HandlerEnd is not null && indexByInstruction.TryGetValue(handler.HandlerEnd, out int explicitEnd))
+            {
+                endIndex = explicitEnd;
+            }
+
+            if (startIndex >= endIndex)
+            {
+                continue;
+            }
+
+            regions.Add((startIndex, endIndex, i));
+        }
+
+        for (int a = 0; a < regions.Count; a++)
+        {
+            for (int b = a + 1; b < regions.Count; b++)
+            {
+                (int aStart, int aEnd, int aIndex) = regions[a];
+                (int bStart, int bEnd, int bIndex) = regions[b];
+                bool overlaps = aStart < bEnd && bStart < aEnd;
+                if (!overlaps)
+                {
+                    continue;
+                }
+
+                bool nested = (aStart <= bStart && bEnd <= aEnd) || (bStart <= aStart && aEnd <= bEnd);
+                if (!nested)
+                {
+                    errors.Add($"exception handler regions #{aIndex} [{aStart},{aEnd}) and #{bIndex} [{bStart},{bEnd}) partially overlap");
+                }
+            }
+        }
     }
 
     private static void ValidateVariableAndArgument(MethodDefinition method, Instruction instruction, List<string> errors)

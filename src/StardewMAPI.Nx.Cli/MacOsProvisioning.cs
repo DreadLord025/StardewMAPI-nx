@@ -1014,6 +1014,21 @@ internal sealed class MacOsSystemProvisionHost : IMacOsProvisionHost
         var dockerReady = false;
         var imagePresent = false;
         var containerKind = "docker";
+        var configuredEngine = ToolProvisioner.ResolveConfiguredEngine();
+        if (configuredEngine is not null)
+        {
+            dockerPath = configuredEngine.Value.Executable;
+            containerKind = configuredEngine.Value.Kind;
+            var info = await RunAsync(dockerPath, ["info"], null, TimeSpan.FromSeconds(12), ct).ConfigureAwait(false);
+            dockerReady = info.Success;
+            if (dockerReady)
+            {
+                var inspect = await RunAsync(dockerPath, ["image", "inspect", "--format", "{{.Id}}", MacOsProvisionPlanner.ToolchainImage], null, TimeSpan.FromSeconds(15), ct).ConfigureAwait(false);
+                imagePresent = inspect.Success;
+            }
+        }
+        else
+        {
         if (dockerPath is not null)
         {
             var info = await RunAsync(dockerPath, ["info", "--format", "{{.ServerVersion}}"], null, TimeSpan.FromSeconds(12), ct).ConfigureAwait(false);
@@ -1042,6 +1057,7 @@ internal sealed class MacOsSystemProvisionHost : IMacOsProvisionHost
                     imagePresent = inspect.Success;
                 }
             }
+        }
         }
 
         return new MacOsProvisionProbe
@@ -1119,23 +1135,36 @@ internal sealed class MacOsSystemProvisionHost : IMacOsProvisionHost
         {
             await process.WaitForExitAsync(timeoutCts.Token).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        catch (OperationCanceledException)
         {
-            timedOut = true;
             try
             {
-                process.Kill(entireProcessTree: true);
+                if (!process.HasExited)
+                {
+                    process.Kill(entireProcessTree: true);
+                }
             }
-            catch (InvalidOperationException)
+            catch (Exception ex) when (ex is InvalidOperationException or Win32Exception or NotSupportedException)
             {
             }
-            catch (Win32Exception)
-            {
-            }
+
+            ct.ThrowIfCancellationRequested();
+            timedOut = true;
         }
 
         if (ct.IsCancellationRequested)
         {
+            try
+            {
+                if (!process.HasExited)
+                {
+                    process.Kill(entireProcessTree: true);
+                }
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or Win32Exception or NotSupportedException)
+            {
+            }
+
             ct.ThrowIfCancellationRequested();
         }
 

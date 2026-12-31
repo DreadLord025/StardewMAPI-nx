@@ -41,6 +41,29 @@ public sealed class InspectorsTests
     }
 
     [Fact]
+    public void Keys_DerivationForm_IsValid_AndBareNameLinesWithoutEqualsAreRejected()
+    {
+        const string derivation = """
+            header_kek_source = 00112233445566778899aabbccddeeff
+            header_key_source = ffeeddccbbaa99887766554433221100
+            key_area_key_application_source = 00112233445566778899aabbccddeeff
+            aes_kek_generation_source = ffeeddccbbaa99887766554433221100
+            aes_key_generation_source = 00112233445566778899aabbccddeeff
+            """;
+        var derived = KeysFileInspector.Inspect(derivation);
+        Assert.True(derived.IsValid);
+        Assert.Empty(derived.MissingNames);
+
+        var bare = KeysFileInspector.Inspect("header_key\nkey_area_key_application_00\n");
+        Assert.False(bare.IsValid);
+        Assert.Equal(["header_key", "key_area_key_application_00"], bare.MissingNames);
+
+        var bareWithOneReal = KeysFileInspector.Inspect("header_key\nkey_area_key_application_00 = 00\n");
+        Assert.False(bareWithOneReal.IsValid);
+        Assert.Equal(["header_key"], bareWithOneReal.MissingNames);
+    }
+
+    [Fact]
     public void Jpeg_ParsesSofDimensions()
     {
         Assert.Equal((256, 256), JpegInspector.TryGetDimensions(TestIcons.Jpeg(256, 256)));

@@ -114,8 +114,11 @@ public static class ProvisionedTools
             return ProvisionedToolEnvironment.Empty;
         }
 
-        // .NET SDK: tools/dotnet/<version>/dotnet(.exe)
+        // .NET SDK: tools/dotnet/<version>/dotnet(.exe), or the unversioned macOS layout
+        // tools/dotnet/dotnet(.exe) (MacOsProvisioning installs DotnetRoot = tools/dotnet).
         var dotnetExeName = isWindows ? "dotnet.exe" : "dotnet";
+        string? dotnetDir = null;
+        string? dotnetExe = null;
         foreach (var versionDir in Descending(getDirectories(Path.Combine(toolsRoot, "dotnet"))))
         {
             var exe = Path.Combine(versionDir, dotnetExeName);
@@ -124,16 +127,35 @@ public static class ProvisionedTools
                 continue;
             }
 
-            variables["DOTNET_ROOT"] = versionDir;
-            variables["DOTNET"] = exe;
-            variables["STARDEWMAPI_NX_DOTNET"] = exe;
-            variables["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1";
-            variables["DOTNET_NOLOGO"] = "1";
-            AddUnique(pathDirs, versionDir);
+            dotnetDir = versionDir;
+            dotnetExe = exe;
             break;
         }
 
-        // Python: tools/python/<version>/python/bin/python3 (Unix) or .../python/python.exe (Windows)
+        if (dotnetExe is null)
+        {
+            var unversionedDir = Path.Combine(toolsRoot, "dotnet");
+            var exe = Path.Combine(unversionedDir, dotnetExeName);
+            if (fileExists(exe))
+            {
+                dotnetDir = unversionedDir;
+                dotnetExe = exe;
+            }
+        }
+
+        if (dotnetExe is not null && dotnetDir is not null)
+        {
+            variables["DOTNET_ROOT"] = dotnetDir;
+            variables["DOTNET"] = dotnetExe;
+            variables["STARDEWMAPI_NX_DOTNET"] = dotnetExe;
+            variables["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1";
+            variables["DOTNET_NOLOGO"] = "1";
+            AddUnique(pathDirs, dotnetDir);
+        }
+
+        // Python: tools/python/<version>/python/bin/python3 (Unix) or .../python/python.exe (Windows),
+        // or the unversioned macOS layout tools/python/bin/python3 (PythonRoot = tools/python).
+        string? pythonExe = null;
         foreach (var versionDir in Descending(getDirectories(Path.Combine(toolsRoot, "python"))))
         {
             var root = Path.Combine(versionDir, "python");
@@ -146,9 +168,23 @@ public static class ProvisionedTools
                 continue;
             }
 
-            variables["STARDEWMAPI_NX_PYTHON"] = exe;
-            AddUnique(pathDirs, Path.GetDirectoryName(exe)!);
+            pythonExe = exe;
             break;
+        }
+
+        if (pythonExe is null)
+        {
+            var root = Path.Combine(toolsRoot, "python");
+            var candidates = isWindows
+                ? new[] { Path.Combine(root, "python.exe"), Path.Combine(root, "python3.exe") }
+                : new[] { Path.Combine(root, "bin", "python3"), Path.Combine(root, "python3") };
+            pythonExe = candidates.FirstOrDefault(fileExists);
+        }
+
+        if (pythonExe is not null)
+        {
+            variables["STARDEWMAPI_NX_PYTHON"] = pythonExe;
+            AddUnique(pathDirs, Path.GetDirectoryName(pythonExe)!);
         }
 
         if (!isWindows)
@@ -197,8 +233,20 @@ public static class ProvisionedTools
         ArgumentNullException.ThrowIfNull(getEnvironmentVariable);
         ArgumentNullException.ThrowIfNull(setEnvironmentVariable);
         var discovered = Discover(toolsRoot, isWindows);
+        // A user-configured dotnet (any of DOTNET / DOTNET_ROOT / STARDEWMAPI_NX_DOTNET) wins: do not
+        // inject a conflicting higher-priority alias or the portable SDK's PATH entry.
+        var userDotnetConfigured = new[] { "DOTNET", "STARDEWMAPI_NX_DOTNET", "DOTNET_ROOT" }
+            .Any(name => !string.IsNullOrWhiteSpace(getEnvironmentVariable(name)));
+        var dotnetDir = discovered.Variables.TryGetValue("DOTNET_ROOT", out var dotnetRoot)
+            ? dotnetRoot
+            : discovered.Variables.TryGetValue("DOTNET", out var dotnetExecutable) ? Path.GetDirectoryName(dotnetExecutable) : null;
         foreach (var (key, value) in discovered.Variables)
         {
+            if (userDotnetConfigured && key is "DOTNET" or "STARDEWMAPI_NX_DOTNET" or "DOTNET_ROOT")
+            {
+                continue;
+            }
+
             if (string.IsNullOrWhiteSpace(getEnvironmentVariable(key)))
             {
                 setEnvironmentVariable(key, value);
@@ -217,6 +265,12 @@ public static class ProvisionedTools
         var changed = false;
         foreach (var directory in discovered.PathDirectories)
         {
+            if (userDotnetConfigured && dotnetDir is not null
+                && PathComparer.Equals(directory.TrimEnd(Path.DirectorySeparatorChar), dotnetDir.TrimEnd(Path.DirectorySeparatorChar)))
+            {
+                continue;
+            }
+
             if (!current.Any(entry => PathComparer.Equals(entry.TrimEnd(Path.DirectorySeparatorChar), directory.TrimEnd(Path.DirectorySeparatorChar))))
             {
                 current.Add(directory);

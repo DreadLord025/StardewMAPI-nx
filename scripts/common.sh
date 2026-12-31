@@ -127,6 +127,105 @@ sha256() {
     fi
 }
 
+# sha256_stdin -> lowercase hex digest of stdin.
+sha256_stdin() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum | awk '{print $1}'
+    elif command -v shasum >/dev/null 2>&1; then
+        cat | shasum -a 256 | awk '{print $1}'
+    elif command -v openssl >/dev/null 2>&1; then
+        cat | openssl dgst -sha256 | sed 's/^.*= //'
+    else
+        die "sha256_stdin: none of sha256sum, shasum or openssl is available"
+    fi
+}
+
+# tree_fingerprint <dir> [top] -> SHA-256 over sorted "relative<TAB>size<TAB>mtime" lines.
+# "top" restricts the fingerprint to top-level *.dll/*.json/*.exe/*.config files.
+# Mirrors BuildOrchestrator.ComputeTreeFingerprint in the CLI (prepare freshness check).
+tree_fingerprint() {
+    local dir="${1:?tree_fingerprint: directory required}"
+    local mode="${2:-tree}"
+    if [[ ! -d "$dir" ]]; then
+        printf 'none'
+        return 0
+    fi
+    if command -v python3 >/dev/null 2>&1; then
+        python3 - "$dir" "$mode" <<'PY'
+import hashlib
+import os
+import sys
+
+root = sys.argv[1].rstrip("/\\") or sys.argv[1]
+mode = sys.argv[2]
+lines = []
+if mode == "top":
+    try:
+        names = os.listdir(root)
+    except OSError:
+        names = []
+    for name in names:
+        full = os.path.join(root, name)
+        if not os.path.isfile(full):
+            continue
+        if not name.lower().endswith((".dll", ".json", ".exe", ".config")):
+            continue
+        try:
+            st = os.stat(full)
+        except OSError:
+            continue
+        lines.append("%s\t%d\t%d" % (name, st.st_size, int(st.st_mtime)))
+else:
+    for cur, dirs, files in os.walk(root, followlinks=False):
+        dirs[:] = sorted(d for d in dirs if not os.path.islink(os.path.join(cur, d)))
+        for name in files:
+            full = os.path.join(cur, name)
+            rel = os.path.relpath(full, root).replace("\\", "/")
+            try:
+                st = os.stat(full)
+            except OSError:
+                continue
+            lines.append("%s\t%d\t%d" % (rel, st.st_size, int(st.st_mtime)))
+lines.sort()
+digest = hashlib.sha256()
+for line in lines:
+    digest.update((line + "\n").encode("utf-8", "surrogateescape"))
+sys.stdout.write(digest.hexdigest())
+PY
+        return 0
+    fi
+
+    local listing
+    if [[ "$mode" == "top" ]]; then
+        listing="$(cd "$dir" && for f in *.dll *.json *.exe *.config; do
+            [[ -f "$f" ]] || continue
+            printf '%s\n' "$f"
+        done | LC_ALL=C sort)"
+    else
+        listing="$(cd "$dir" && find . -type f -print 2>/dev/null | sed 's|^\./||' | LC_ALL=C sort)"
+    fi
+    local out="" rel full size mtime
+    while IFS= read -r rel; do
+        [[ -n "$rel" ]] || continue
+        full="$dir/$rel"
+        size="$(stat -c %s -- "$full" 2>/dev/null || wc -c < "$full" | tr -d ' ')"
+        mtime="$(stat -c %Y -- "$full" 2>/dev/null || stat -f %m -- "$full" 2>/dev/null || printf '0')"
+        out="${out}${rel}"$'\t'"${size}"$'\t'"${mtime}"$'\n'
+    done <<< "$listing"
+    printf '%s' "$out" | sha256_stdin
+}
+
+# resolve_container_engine -> container engine executable: DOCKER > STARDEWMAPI_NX_ENGINE > docker.
+resolve_container_engine() {
+    if [[ -n "${DOCKER:-}" ]]; then
+        printf '%s\n' "${DOCKER}"
+    elif [[ -n "${STARDEWMAPI_NX_ENGINE:-}" ]]; then
+        printf '%s\n' "${STARDEWMAPI_NX_ENGINE}"
+    else
+        printf '%s\n' "docker"
+    fi
+}
+
 # Normalize a path into the host's canonical namespace. On MSYS/Git Bash native
 # Windows paths (C:/...) and POSIX paths (/c/...) must compare identically.
 abspath() {

@@ -35,10 +35,11 @@ public sealed class ZlibSavesRealDllTests
         Assert.Equal(13, with.Passes.Count);
         GamePatchResult pass = TestAssert.Pass(with, PassId);
         Assert.Equal(GamePatchStatus.Available, pass.Status);
-        GamePatchChange change = Assert.Single(pass.Changes);
-        Assert.Equal(MoveNextDisplayName, change.Method);
+        Assert.Equal(2, pass.Changes.Count);
+        GamePatchChange change = pass.Changes.Single(candidate => candidate.Method == MoveNextDisplayName);
         Assert.Equal(change.InstructionsBefore + 5, change.InstructionsAfter);
         Assert.Contains("CompressBuffer", change.Edit, StringComparison.Ordinal);
+        Assert.Contains(pass.Changes, candidate => candidate.Method.Contains("LoadGameMenu", StringComparison.Ordinal) && candidate.Edit.Contains("SaveFallbackReader", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -61,12 +62,13 @@ public sealed class ZlibSavesRealDllTests
         GamePatchResult pass = Assert.Single(report.Passes);
         Assert.Equal(PassId, pass.Id);
         Assert.Equal(GamePatchStatus.Applied, pass.Status);
-        GamePatchChange change = Assert.Single(pass.Changes);
-        Assert.Equal(MoveNextDisplayName, change.Method);
+        Assert.Equal(2, pass.Changes.Count);
+        GamePatchChange change = pass.Changes.Single(candidate => candidate.Method == MoveNextDisplayName);
         Assert.Equal(822, change.InstructionsBefore);
         Assert.Equal(827, change.InstructionsAfter);
         Assert.Contains("CompressBuffer", change.Edit, StringComparison.Ordinal);
         Assert.Contains(pass.Details, detail => detail.Contains("Inserted 5 instructions before instruction index 662", StringComparison.Ordinal));
+        Assert.Contains(pass.Details, detail => detail.Contains("SaveFallbackReader", StringComparison.Ordinal));
         Assert.NotNull(report.Output);
         Assert.True(report.Output!.Verified);
         Assert.Equal(inputHash, TestWorkspace.Sha256OfFile(input));
@@ -165,6 +167,13 @@ public sealed class ZlibSavesRealDllTests
             Assert.Equal(inputTryReadSaveFile, DescribeBody(tryRead));
             Assert.Contains(tryRead.Body.Instructions, instruction => instruction.OpCode.Code == Code.Ldc_I4_S && instruction.Operand is sbyte value && value == 120);
             Assert.Contains(tryRead.Body.Instructions, instruction => instruction.OpCode.Code == Code.Newobj && instruction.Operand is MethodReference method && method.DeclaringType.FullName == "Ionic.Zlib.ZlibStream" && method.Name == ".ctor" && method.Parameters.Count == 2 && method.Parameters[1].ParameterType.FullName == "Ionic.Zlib.CompressionMode");
+
+            // LoadGameMenu fallback delegate points at the zlib-aware helper in this assembly; no SaveSerializer.Deserialize<SaveGame> ldftn remains.
+            TypeDefinition fallbackHelper = module.GetType("StardewMAPI.Nx.Diagnostics.SaveFallbackReader")!;
+            MethodDefinition helperDeserialize = fallbackHelper.Methods.Single(method => method.Name == "Deserialize");
+            Assert.Contains(helperDeserialize.Body.Instructions, instruction => instruction.OpCode.Code == Code.Newobj && instruction.Operand is MethodReference ctor && ctor.DeclaringType.FullName == "Ionic.Zlib.ZlibStream");
+            Assert.Single(module.GetTypes().SelectMany(type => type.Methods), method => method.HasBody && method.Body.Instructions.Any(instruction => instruction.OpCode.Code == Code.Ldftn && instruction.Operand is MethodReference m && m.DeclaringType.FullName == "StardewMAPI.Nx.Diagnostics.SaveFallbackReader"));
+            Assert.DoesNotContain(module.GetTypes().Where(type => type.FullName.Contains("LoadGameMenu", StringComparison.Ordinal)).SelectMany(type => type.Methods).Where(method => method.HasBody), method => method.Body.Instructions.Any(instruction => instruction.Operand is GenericInstanceMethod generic && generic.ElementMethod.DeclaringType.FullName == "StardewValley.SaveSerialization.SaveSerializer" && generic.ElementMethod.Name == "Deserialize" && generic.GenericArguments[0].FullName == SaveGameType));
         }
 
         // Second apply on the already-patched output: pass skipped, output copied bit-identically.
@@ -197,8 +206,8 @@ public sealed class ZlibSavesRealDllTests
         Assert.Equal(13, report.Passes.Count);
         Assert.All(report.Passes, pass => Assert.Equal(GamePatchStatus.Applied, pass.Status));
         GamePatchResult zlib = TestAssert.Pass(report, PassId);
-        GamePatchChange change = Assert.Single(zlib.Changes);
-        Assert.Equal(MoveNextDisplayName, change.Method);
+        Assert.Equal(2, zlib.Changes.Count);
+        GamePatchChange change = zlib.Changes.Single(candidate => candidate.Method == MoveNextDisplayName);
         Assert.Equal(change.InstructionsBefore + 5, change.InstructionsAfter);
         Assert.True(report.Output!.Verified);
         Assert.Equal(report.Output.Sha256, TestWorkspace.Sha256OfFile(report.Output.AssemblyPath));

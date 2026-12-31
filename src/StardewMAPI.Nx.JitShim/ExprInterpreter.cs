@@ -579,7 +579,27 @@ internal static class ExprInterpreter
             case ExpressionType.Coalesce:
             {
                 object? left = Eval(binary.Left, ctx);
-                return left ?? Eval(binary.Right, ctx);
+                if (left is null)
+                {
+                    object? rightValue = Eval(binary.Right, ctx);
+                    return rightValue is null || binary.Type.IsInstanceOfType(rightValue)
+                        ? rightValue
+                        : ConvertValue(rightValue, binary.Type, checkedContext: false);
+                }
+
+                if (binary.Conversion is not null)
+                {
+                    Func<object?[], object?> conversion = Compile(binary.Conversion);
+                    object? converted = Invoke(() => conversion([left]));
+                    return binary.Type.IsInstanceOfType(converted) || converted is null
+                        ? converted
+                        : ConvertValue(converted, binary.Type, checkedContext: false);
+                }
+
+                // C# coalesce implicitly lifts the left underlying value to the result type (int? ?? long/double).
+                return binary.Type.IsInstanceOfType(left)
+                    ? left
+                    : ConvertValue(left, binary.Type, checkedContext: false);
             }
             case ExpressionType.ArrayIndex:
             {

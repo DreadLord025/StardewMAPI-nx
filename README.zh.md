@@ -269,16 +269,16 @@ chmod +x stardewmapi-nx-macos-arm64
 | 选项 | 含义 |
 | --- | --- |
 | `--game-dir <dir>`（别名 `--game`、`--path`） | Stardew Valley 安装目录。 |
-| `--mods-dir <dir>`（别名 `--mods`，可重复） | 模组根目录；存在时会被烘焙。 |
+| `--mods-dir <dir>`（别名 `--mods`） | Mod root folder; `build`/`plan` accept one root (multiple roots fail with `MULTIPLE_MODS_ROOTS`); baked when present. |
 | `--workdir <dir>` | 各阶段的工作/缓存目录（默认 `~/.cache/stardewmapi-nx`）。 |
-| `--out-dir <dir>`（别名 `--output`、`-o`） | 输出目录：`build-manifest.json`、`nsp-manifest.json`、`.nsp` 或 `sdcard/`。 |
+| `--out-dir <dir>`（别名 `--output`、`-o`） | Output directory for `build-manifest.json`, `nsp-manifest.json`, the `.nsp` or `sdcard/` (default: `STARDEWMAPI_NX_OUT_DIR` or `<workdir>/dist`). |
 | `--nsp` / `--keys <path>` | 运行 NSP 打包阶段；`prod.keys` 路径（只读，永不复制或打印）。 |
 | `--json-saves` | 生成 `SaveSerialization.dll`，并将主存档切换为强类型 JSON（`SJ01` + zlib）。 |
 | `--no-bake` | 即使存在模组也跳过 bake 阶段。 |
 | `--aot-mode fast\|optimized` | AOT 配置：`fast`（默认）或 `optimized`（LLVM AOT + 泛型去重；构建更久，代码更小更快）。 |
 | `--lz4-xnb` | 在 package/NSP 阶段将 XNB 的 LZX 转码为原始 LZ4（默认关闭）。 |
 | `--perf-logging` / `--no-perf-logging` | 强制开启或关闭 stage_patch 性能诊断（`--fps-profile` + `--save-timing`）；CLI 帮助说明直接 CLI 构建默认开启，而 GUI 构建在未勾选 *Performance logging* 时会传入 `--no-perf-logging`。 |
-| `--docker` / `--no-docker` | 强制开启或关闭 aot/link/nsp 阶段的 Docker 包装（非 Linux 宿主默认 auto）。 |
+| `--docker` / `--no-docker` | Force or disable Docker wrapping of the aot/link/nsp stages (default: auto - Docker on Windows/macOS, and on Linux without both devkitPro and mono-nx SDK). |
 | `--fresh` | 从头重跑 prepare（`stage_prepare.sh --clean`）。 |
 | `--json`、`--dry-run`、`--help`、`--version` | JSON 输出、只打印计划不写文件、帮助、版本。 |
 

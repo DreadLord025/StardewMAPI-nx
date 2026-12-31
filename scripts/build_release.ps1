@@ -255,7 +255,7 @@ try {
     $worktreeSmapiRoot = Join-Path $repoRoot 'external\Switch-Smapi'
     $smapiArtifactRoot = $worktreeSmapiRoot
     if (-not (Test-Path -LiteralPath (Join-Path $worktreeSmapiRoot $smapiBuildRelative) -PathType Leaf)) {
-        throw "No-JIT SMAPI build outputs not found under $worktreeSmapiRoot. Build external/Switch-Smapi with -p:SMAPI_NO_JIT=true first (git submodule update --init --recursive)."
+        throw "No-JIT SMAPI build outputs not found under $worktreeSmapiRoot. Build external/Switch-Smapi with -p:SMAPI_NO_JIT=true -p:StardewMapiModContentPath=<repo>\src\StardewMAPI.Nx.ModContent\bin\Release\net6.0\StardewMAPI.Nx.ModContent.dll first (git submodule update --init --recursive)."
     }
     $smapiSourceRoot = $worktreeSmapiRoot
     if (-not ((Test-Path -LiteralPath (Join-Path $worktreeSmapiRoot 'README.md') -PathType Leaf) -and

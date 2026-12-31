@@ -79,20 +79,28 @@ void __libnx_initheap(void)
 	// start newlib 760 MB / managed 1247 MB; farm location creation grew newlib to
 	// 1277 MB and then vmaCreateImage(2496x2496) failed with VK_ERROR_OUT_OF_DEVICE_MEMORY
 	// against the 1320 MB newlib cap while the 1816 MB Mono heap had not failed.
-	// Split 47/53: ~1474 MB newlib (+154 MB for farm textures) / ~1662 MB Mono.
-	size_t newlib_size = (size * 47) / 100;
+	// Split 47/53 for the full-memory (~3.1 GiB) heap: ~1474 MB newlib
+	// (+154 MB for farm textures) / ~1662 MB Mono.
+	// Constrained heaps (<= 2 GiB: applet mode, hbmenu heap override,
+	// emulator) keep the fork's rule of giving newlib/libnx 2/3: Mesa/NVK,
+	// SDL and FAudio device memory allocate from the newlib heap and even
+	// 50/50 OOMs at OpenGL/swapchain creation on those smaller heaps.
+	size_t newlib_size = (size <= 0x80000000ull) ? (size * 2) / 3 : (size * 47) / 100;
 	intptr_t split = (((intptr_t)addr + (intptr_t)newlib_size) + (0x400000 - 1)) & ~(0x400000 - 1);
 	intptr_t end = (intptr_t)addr + (intptr_t)size;
 	const intptr_t min_mono_size = 0x400000; /* 4 MiB */
 
 	// Small heap overrides (or unlucky alignment) can push the aligned split past
-	// the end of the heap: never invert the ranges or let newlib claim memory
-	// that was not allocated to this process.
+	// the end of the heap (or leave less than min_mono_size for Mono): align the
+	// split down to a 4 MiB boundary that still leaves at least min_mono_size for
+	// Mono, and if the heap is too small for that give all memory to newlib with
+	// an empty Mono range (mono_nx_fakemmap_init is not called in that case).
 	if (split > end || end - split < min_mono_size)
 	{
-		intptr_t aligned_end = end & ~(0x400000 - 1);
-		if (aligned_end > (intptr_t)addr && end - aligned_end >= min_mono_size)
-			split = aligned_end;
+		intptr_t max_split = end - min_mono_size;
+		intptr_t aligned = max_split & ~(0x400000 - 1);
+		if (aligned > (intptr_t)addr)
+			split = aligned;
 		else
 			split = end; /* too small for Mono: all memory to newlib, empty Mono range */
 	}
@@ -115,5 +123,8 @@ void __libnx_initheap(void)
     fake_heap_end   = (char*)libnx_heap_end;
 
     // Note that even tho we set the pointers newlib's heap is still not ready cause libnx hasn't called the thread init function yet. We can't use malloc yet.
-	mono_nx_fakemmap_init(mono_heap_start, mono_heap_end);
+	// An empty Mono range (split == end on a tiny heap) must not be passed to
+	// mono_nx_fakemmap_init: it asserts memory_end > memory_start.
+	if (mono_heap_end > mono_heap_start)
+		mono_nx_fakemmap_init(mono_heap_start, mono_heap_end);
 }

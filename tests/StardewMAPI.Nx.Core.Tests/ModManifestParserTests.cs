@@ -464,4 +464,67 @@ public class ModManifestParserTests
         Assert.True(result.Success);
         Assert.Equal("Tests.Async", result.Manifest!.UniqueID);
     }
+
+    [Fact]
+    public async Task ParseFile_ManifestOverSizeLimit_IsRejectedWithoutParsing()
+    {
+        using var temp = new TempDirectory();
+        string manifest = TestData.SourceManifest("Tests.TooBig");
+        var atLimit = temp.CreateFile(
+            "at-limit/manifest.json",
+            manifest + new string(' ', ModManifestParser.MaxManifestBytes - manifest.Length));
+        var overLimit = temp.PathOf("over-limit/manifest.json");
+        temp.CreateDirectory("over-limit");
+        File.WriteAllBytes(overLimit, Enumerable.Repeat((byte)' ', ModManifestParser.MaxManifestBytes + 1).ToArray());
+
+        var syncAtLimit = ModManifestParser.ParseFile(atLimit);
+        Assert.True(syncAtLimit.Success, string.Join("; ", syncAtLimit.Errors));
+
+        var syncOver = ModManifestParser.ParseFile(overLimit);
+        Assert.False(syncOver.Success);
+        Assert.Contains(syncOver.Errors, error => error.Contains("exceeds", StringComparison.Ordinal) && error.Contains("manifest size limit", StringComparison.Ordinal));
+
+        var asyncOver = await ModManifestParser.ParseFileAsync(overLimit);
+        Assert.False(asyncOver.Success);
+        Assert.Contains(asyncOver.Errors, error => error.Contains("exceeds", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task ParseFile_ManifestIsDirectory_ReturnsError()
+    {
+        using var temp = new TempDirectory();
+        var directory = temp.CreateDirectory("manifest.json");
+
+        var sync = ModManifestParser.ParseFile(directory);
+        var asyncResult = await ModManifestParser.ParseFileAsync(directory);
+
+        Assert.False(sync.Success);
+        Assert.False(asyncResult.Success);
+        Assert.Contains(sync.Errors, error => error.Contains("Could not read manifest", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task ParseFile_SymlinkManifest_IsRejectedAsReparsePoint()
+    {
+        using var temp = new TempDirectory();
+        string target = temp.CreateFile("target.json", TestData.SourceManifest("Tests.Target"));
+        string link = temp.PathOf("manifest.json");
+        try
+        {
+            File.CreateSymbolicLink(link, target);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or PlatformNotSupportedException)
+        {
+            // Creating symlinks requires elevated privileges or Developer Mode on Windows.
+            return;
+        }
+
+        var sync = ModManifestParser.ParseFile(link);
+        var asyncResult = await ModManifestParser.ParseFileAsync(link);
+
+        Assert.False(sync.Success);
+        Assert.False(asyncResult.Success);
+        Assert.Contains(sync.Errors, error => error.Contains("symbolic link or reparse point", StringComparison.Ordinal));
+        Assert.Contains(asyncResult.Errors, error => error.Contains("symbolic link or reparse point", StringComparison.Ordinal));
+    }
 }

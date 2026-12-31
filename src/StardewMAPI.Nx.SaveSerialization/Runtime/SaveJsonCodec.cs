@@ -45,6 +45,9 @@ namespace StardewMAPI.Nx.SaveSerialization
             return output;
         }
 
+        private const int MaxDecompressedBytes = 128 * 1024 * 1024;
+        private const int MaxInputBytes = MaxDecompressedBytes;
+
         /// <summary>Deserializes a JSON-save container or a legacy XML save into a SaveGame.</summary>
         public static StardewValley.SaveGame Deserialize(byte[] data)
         {
@@ -53,21 +56,37 @@ namespace StardewMAPI.Nx.SaveSerialization
                 throw new ArgumentNullException(nameof(data));
             }
 
-            if (IsJsonSave(data))
+            return DeserializeCore(data, data.Length);
+        }
+
+        private static StardewValley.SaveGame DeserializeCore(byte[] data, int length)
+        {
+            if (length < 0 || length > data.Length)
+            {
+                throw new ArgumentOutOfRangeException(nameof(length));
+            }
+
+            if (length > MaxInputBytes)
+            {
+                throw new SaveJsonFormatException("Save input exceeds the allowed size.");
+            }
+
+            ReadOnlySpan<byte> head = data.AsSpan(0, length);
+            if (IsJsonSave(head))
             {
                 byte flags = data[4];
-                byte[] payload;
+                JsonIn reader;
                 if ((flags & FlagZlib) != 0)
                 {
-                    payload = DecompressJson(data, 5, data.Length - 5);
+                    byte[] payload = DecompressJson(data, 5, length - 5);
+                    reader = new JsonIn(payload, 0, payload.Length);
                 }
                 else
                 {
-                    payload = new byte[data.Length - 5];
-                    Buffer.BlockCopy(data, 5, payload, 0, payload.Length);
+                    // Read directly from the container buffer (no full-payload copy).
+                    reader = new JsonIn(data, 5, length - 5);
                 }
 
-                var reader = new JsonIn(payload, 0, payload.Length);
                 // Run the game's SerializableDictionary<,> static constructors (SaveSerializer.GetSerializer is not
                 // thread-safe) on this thread before SaveJsonParallel starts its helper threads.
                 Generated.SaveJsonGenerated.WarmupForParallel();
@@ -77,19 +96,19 @@ namespace StardewMAPI.Nx.SaveSerialization
             }
 
             byte[] legacyBytes = data;
-            if (IsZlibHeader(data))
+            int legacyLength = length;
+            if (length >= 2 && IsZlibHeader(data))
             {
                 // Raw zlib-compressed legacy XML save (official Switch format): inflate with the same size bound.
-                legacyBytes = DecompressJson(data, 0, data.Length);
+                legacyBytes = DecompressJson(data, 0, length);
+                legacyLength = legacyBytes.Length;
             }
 
             // Legacy path: plain XML or inflated zlib XML (vanilla reader, unchanged).
-            StardewValley.SaveGame legacy = StardewValley.SaveSerialization.SaveSerializer.Deserialize<StardewValley.SaveGame>(new MemoryStream(legacyBytes, writable: false));
+            StardewValley.SaveGame legacy = StardewValley.SaveSerialization.SaveSerializer.Deserialize<StardewValley.SaveGame>(new MemoryStream(legacyBytes, 0, legacyLength, writable: false));
             ResetCachedDisplayNames(legacy);
             return legacy;
         }
-
-        private const int MaxDecompressedBytes = 128 * 1024 * 1024;
 
         /// <summary>zlib header: CMF/FLG check (deflate, 32K window, no preset dictionary).</summary>
         private static bool IsZlibHeader(byte[] data) =>
@@ -317,7 +336,7 @@ namespace StardewMAPI.Nx.SaveSerialization
             }
         }
 
-        /// <summary>Reads the whole stream and deserializes it (JSON container or legacy XML/zlib).</summary>
+        /// <summary>Reads the whole stream (bounded) and deserializes it (JSON container or legacy XML/zlib).</summary>
         public static StardewValley.SaveGame Deserialize(Stream stream)
         {
             if (stream is null)
@@ -325,9 +344,22 @@ namespace StardewMAPI.Nx.SaveSerialization
                 throw new ArgumentNullException(nameof(stream));
             }
 
-            using var ms = new MemoryStream();
-            stream.CopyTo(ms);
-            return Deserialize(ms.ToArray());
+            // Bounded chunked read: the game may hand us an already-inflated Ionic.Zlib stream (legacy saves), so
+            // the cap must apply here, not only to SJ01 zlib payloads. Avoid CopyTo/ToArray doubling.
+            using var ms = new MemoryStream(1 << 16);
+            byte[] chunk = new byte[64 * 1024];
+            int read;
+            while ((read = stream.Read(chunk, 0, chunk.Length)) > 0)
+            {
+                if (ms.Length + read > MaxInputBytes)
+                {
+                    throw new SaveJsonFormatException("Save input exceeds the allowed size.");
+                }
+
+                ms.Write(chunk, 0, read);
+            }
+
+            return DeserializeCore(ms.GetBuffer(), (int)ms.Length);
         }
 
         /// <summary>Writes a SaveGame to <paramref name="target"/> in the JSON container format.</summary>

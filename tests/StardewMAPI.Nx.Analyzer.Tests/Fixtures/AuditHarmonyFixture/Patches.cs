@@ -51,3 +51,12 @@ public static class TargetMethodPatch
     {
     }
 }
+
+[HarmonyPatch(typeof(Target), nameof(Target.Run), MethodType.Enumerator)]
+public static class EnumeratorPatch
+{
+    [HarmonyPrefix]
+    public static void Prefix()
+    {
+    }
+}

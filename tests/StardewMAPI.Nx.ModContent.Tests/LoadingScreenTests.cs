@@ -3,6 +3,7 @@ using Xunit;
 
 namespace StardewMAPI.Nx.ModContent.Tests;
 
+[Collection("ModContent.OverlayStaticState")]
 public sealed class LoadingScreenTests : IDisposable
 {
     public LoadingScreenTests()
@@ -74,5 +75,29 @@ public sealed class LoadingScreenTests : IDisposable
         LoadingScreen.Tick(new string('x', 200));
         Assert.EndsWith("...", LoadingScreen.LabelForTests);
         Assert.True(LoadingScreen.LabelForTests.Length <= 72);
+    }
+
+    [Fact]
+    public void Hold_KeepsSaveSessionActiveAcrossDrawHideUntilReleased()
+    {
+        LoadingScreen.SetClockForTests(() => 1_000);
+        LoadingScreen.StartSessionForTests("LOADING SAVE");
+        LoadingScreen.Hold();
+
+        // Game1.Draw's Hide() must not end the session while the save loader pump still yields frames.
+        LoadingScreen.Hide();
+        Assert.True(LoadingScreen.IsActive);
+        Assert.Equal("LOADING SAVE", LoadingScreen.TitleForTests);
+
+        LoadingScreen.Release();
+        LoadingScreen.Hide();
+        Assert.False(LoadingScreen.IsActive);
+
+        // Unbalanced extra releases are harmless and the next session starts unheld.
+        LoadingScreen.Release();
+        LoadingScreen.StartSessionForTests("LOADING FARM");
+        LoadingScreen.Hide();
+        Assert.False(LoadingScreen.IsActive);
+        Assert.Equal("LOADING FARM", LoadingScreen.TitleForTests);
     }
 }

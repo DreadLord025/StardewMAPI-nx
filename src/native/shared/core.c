@@ -9,6 +9,7 @@
 #include <pthread.h>
 
 #include <mono/metadata/mono-debug.h>
+#include <mono/utils/mono-error.h>
 
 static PadState pad;
 static bool using_console = false;
@@ -200,25 +201,125 @@ void fatal_error(const char *message)
 
 void on_mono_log(const char *log_domain, const char *log_level, const char *message, mono_bool fatal, void *user_data)
 {
+    (void)user_data;
+    const char *domain = log_domain != NULL ? log_domain : "mono";
+    const char *level = log_level != NULL ? log_level : "";
+    const char *msg = message != NULL ? message : "(no message)";
+
     if (g_config.mono_runtime_logging)
-        io_debugf("%s %s %s", log_domain, log_level, message);
+        io_debugf("%s %s %s", domain, level, msg);
 
     if (fatal)
     {
-        io_debugf("Fatal error in Mono");
-        fatal_error(message);
+        io_debugf("Fatal error in Mono (%s %s)", domain, level);
+        fatal_error(msg);
     }
+}
+
+/* Best-effort description of an exception class without invoking any managed
+ * code (ToString/getters/allocation): used when formatting itself failed. */
+static void mono_exception_class_name(MonoObject *obj, char *out, size_t cap)
+{
+    if (cap == 0)
+        return;
+    out[0] = '\0';
+    if (obj == NULL)
+        return;
+    MonoClass *klass = mono_object_get_class(obj);
+    if (klass == NULL)
+        return;
+    const char *ns = mono_class_get_namespace(klass);
+    const char *name = mono_class_get_name(klass);
+    if (name == NULL)
+        name = "?";
+    if (ns != NULL && ns[0] != '\0')
+        (void)snprintf(out, cap, "%s.%s", ns, name);
+    else
+        (void)snprintf(out, cap, "%s", name);
 }
 
 void Mono_unhandledExceptionHook(MonoObject *exc, void *user_data)
 {
+    (void)user_data;
     io_debugf("--- Unhandled exception ---");
-    MonoString *exc_str = mono_object_to_string(exc, NULL);
-    char *exc_cstr = mono_string_to_utf8(exc_str);    
-    
-    fatal_error(exc_cstr);
-    
-    mono_free(exc_cstr);
+
+    if (exc == NULL)
+    {
+        fatal_error("Unhandled exception (null exception object)");
+        return;
+    }
+
+    char original_name[192];
+    mono_exception_class_name(exc, original_name, sizeof(original_name));
+
+    /* StackOverflowException: calling ToString() would push more frames onto
+     * the exhausted managed stack; format a fixed message from the class name. */
+    if (strstr(original_name, "StackOverflowException") != NULL)
+    {
+        fatal_error("System.StackOverflowException: The requested operation caused a stack overflow.");
+        return;
+    }
+    /* OutOfMemoryException: ToString()/mono_string_to_utf8 may allocate and
+     * re-enter the OOM path; report the class without managed code. */
+    if (strstr(original_name, "OutOfMemoryException") != NULL)
+    {
+        fatal_error("System.OutOfMemoryException: Insufficient memory to continue execution.");
+        return;
+    }
+
+    /* mono_object_to_string(exc, NULL) raises a managed exception (fatally) when
+     * ToString() throws. Passing an out slot makes it a non-throwing try:
+     * it returns NULL and sets nested_exc instead of unwinding into an unhandled
+     * exception handler that may itself fail under OOM/stack pressure. */
+    MonoObject *nested_exc = NULL;
+    MonoString *exc_str = mono_object_to_string(exc, &nested_exc);
+    char *exc_cstr = NULL;
+    if (exc_str != NULL && nested_exc == NULL)
+    {
+        MonoError error;
+        mono_error_init(&error);
+        char *utf8 = mono_string_to_utf8_checked(exc_str, &error);
+        if (mono_error_ok(&error) && utf8 != NULL)
+        {
+            exc_cstr = utf8; /* freed with mono_free() */
+        }
+        else
+        {
+            const char *err_msg = !mono_error_ok(&error) ? mono_error_get_message(&error) : NULL;
+            io_debugf("Mono_unhandledExceptionHook: ToString() text conversion failed (%s)",
+                      err_msg != NULL ? err_msg : "unknown error");
+            if (utf8 != NULL)
+                mono_free(utf8);
+            mono_error_cleanup(&error);
+        }
+    }
+
+    if (exc_cstr != NULL)
+    {
+        fatal_error(exc_cstr);
+        mono_free(exc_cstr);
+        return;
+    }
+
+    {
+        char msg[512];
+        if (nested_exc != NULL)
+        {
+            char nested_name[128];
+            mono_exception_class_name(nested_exc, nested_name, sizeof(nested_name));
+            (void)snprintf(msg, sizeof(msg),
+                "Unhandled exception %s; formatting it threw %s.",
+                original_name[0] != '\0' ? original_name : "(unknown type)",
+                nested_name[0] != '\0' ? nested_name : "(unknown exception)");
+        }
+        else
+        {
+            (void)snprintf(msg, sizeof(msg),
+                "Unhandled exception %s (ToString() returned no usable text).",
+                original_name[0] != '\0' ? original_name : "(unknown type)");
+        }
+        fatal_error(msg);
+    }
 }
 
 static char *inf_dup_unquote(const char *input)
@@ -539,9 +640,16 @@ void application_configure_mono()
     // [mono] env was already exported by application_apply_mono_env() during
     // application_initialize() (before ICU / content index / managed host consumers).
 
+    // Always install the Mono log handler so g_error/g_assert/fatal traces go
+    // through on_mono_log -> fatal_error() (error applet / overlay + flushed
+    // launcher log) even when runtime_logging=false. The default Mono logger
+    // prints only to stdout and calls abort() on G_LOG_LEVEL_ERROR, which
+    // bypasses fatal_error() and loses the buffered RAM log.
+    mono_trace_set_log_handler(on_mono_log, NULL);
     if (g_config.mono_runtime_logging)
     {
-        mono_trace_set_log_handler(on_mono_log, NULL);
+        // Verbose diagnostic tracing (mono_trace_log) is opt-in; fatal messages
+        // are delivered by the handler regardless of mask/level.
         mono_trace_set_mask_string("all");
         mono_trace_set_level_string("debug");
     }
@@ -557,7 +665,12 @@ void application_configure_mono()
 
 void application_terminate()
 {
-    io_debugf("Terminating application");
+    application_terminate_code(0);
+}
+
+void application_terminate_code(int code)
+{
+    io_debugf("Terminating application (exit code %d)", code);
 
     // These symbols are defined in mono and needed to clean up our hacks needed to get it to work on switch.
     extern void mono_nx_jit_force_dispose(void);
@@ -586,7 +699,7 @@ void application_terminate()
 
     if (g_config.exit_process_on_end) 
     {
-        application_force_exit();
+        application_force_exit_code(code);
     }
 }
 

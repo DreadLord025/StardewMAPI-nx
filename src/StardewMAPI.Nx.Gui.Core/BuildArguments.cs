@@ -51,6 +51,13 @@ public sealed record BuildRequest
 
     public string ContentRoot { get; init; } = string.Empty;
 
+    /// <summary>
+    /// True when the selected ModsDir actually contains at least one mod (manifest.json). The GUIs set
+    /// this from <see cref="ModScanner.HasAnyMod"/>; callers that do not probe keep the default so a
+    /// non-empty ModsDir still emits the AOT-inputs flag.
+    /// </summary>
+    public bool ModsPresent { get; init; } = true;
+
     public static BuildRequest FromSettings(GuiSettings settings, string? resolvedRepoRoot = null)
     {
         ArgumentNullException.ThrowIfNull(settings);
@@ -165,7 +172,7 @@ public static class BuildArguments
         var contentRoot = request.ContentRoot.Trim();
         var icon = PathUtil.NormalizeInput(request.IconPath);
         var isNsp = request.OutputKind == OutputKind.Nsp;
-        var hasMods = modsDir.Length > 0;
+        var hasMods = modsDir.Length > 0 && request.ModsPresent;
 
         if (repoRoot.Length > 0)
         {

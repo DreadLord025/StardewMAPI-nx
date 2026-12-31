@@ -129,6 +129,7 @@ TITLE="StardewMAPI-nx"
 AUTHOR="DreadLord025"
 VERSION=""
 ICON=""
+TITLE_ID="${STARDEWMAPI_NX_TITLE_ID:-0100535444570000}"
 DRY_RUN=0
 
 while [[ $# -gt 0 ]]; do
@@ -183,6 +184,11 @@ while [[ $# -gt 0 ]]; do
             VERSION="$2"; shift 2 ;;
         --version=*)
             VERSION="${1#*=}"; shift ;;
+        --title-id)
+            [[ $# -ge 2 ]] || die "--title-id requires a value"
+            TITLE_ID="$2"; shift 2 ;;
+        --title-id=*)
+            TITLE_ID="${1#*=}"; shift ;;
         --icon)
             [[ $# -ge 2 ]] || die "--icon requires a path"
             ICON="$2"; shift 2 ;;
@@ -229,6 +235,21 @@ if [[ -z "$VERSION" && -f "$PREPARE_DIR/prepare.json" ]]; then
 fi
 if [[ -z "$VERSION" ]]; then
     VERSION="1.00"
+fi
+
+TITLE_ID="$(printf '%s' "$TITLE_ID" | tr 'A-F' 'a-f')"
+TITLE_ID="${TITLE_ID#0x}"
+if ! [[ "$TITLE_ID" =~ ^01[0-9a-f]{14}$ ]]; then
+    die "--title-id must be 16 hex digits in 0100000000000000..01ffffffffffffff (got: ${TITLE_ID:-<empty>})"
+fi
+if ! [[ "$VERSION" =~ ^[A-Za-z0-9._+-]+$ ]]; then
+    die "invalid version '$VERSION': use ASCII letters, digits and . _ + - only"
+fi
+if [[ "$TITLE" =~ [[:cntrl:]] || "$TITLE" == *'$'* || "$TITLE" == *'`'* || "$TITLE" == *'"'* || "$TITLE" == *\\* ]]; then
+    die "invalid title '$TITLE': must not contain control characters, quotes, backslashes, '\$' or backticks"
+fi
+if [[ "$AUTHOR" =~ [[:cntrl:]] || "$AUTHOR" == *'$'* || "$AUTHOR" == *'`'* || "$AUTHOR" == *'"'* || "$AUTHOR" == *\\* ]]; then
+    die "invalid author '$AUTHOR': must not contain control characters, quotes, backslashes, '\$' or backticks"
 fi
 
 missing_toolchain() {
@@ -548,6 +569,7 @@ make_args=(
     "APP_TITLE=$TITLE"
     "APP_AUTHOR=$AUTHOR"
     "APP_VERSION=$VERSION"
+    "APP_TITLE_ID=$TITLE_ID"
     "MONO_NX_SDK=$SDK_DIR"
     "MONO_NX_ROOT=$SDK_DIR/dotnet_runtime"
     "MONO_NX_CONFIG=$SDK_CONFIG"
@@ -779,8 +801,19 @@ fi
 # whether the target is a linker veneer symbol (must be 0: the Mono runtime
 # decodes method_addresses entries directly to method code on libnx; only
 # TARGET_APPLE_MOBILE follows linker branch islands in mono_aot_get_plt_entry /
-# method_address_resolve).
-if [[ -f "$ELF_PATH" ]] && command -v python3 >/dev/null 2>&1 && command -v "${CROSS_PREFIX}readelf" >/dev/null 2>&1; then
+# method_address_resolve). Modules without method bodies (method_addresses ==
+# method_addresses_end) are skipped instead of aborting the whole measurement.
+CALL26_MEASURED=0
+if [[ -f "$ELF_PATH" ]]; then
+    if ! command -v python3 >/dev/null 2>&1 || ! command -v "${CROSS_PREFIX}readelf" >/dev/null 2>&1; then
+        if [[ "${CALL26_ALLOW_UNMEASURED:-0}" == "1" ]]; then
+            warn "CALL26 measurement skipped (python3 or ${CROSS_PREFIX}readelf missing; allowed by CALL26_ALLOW_UNMEASURED=1)"
+        else
+            error "CALL26 measurement requires python3 and ${CROSS_PREFIX}readelf in PATH (or set CALL26_ALLOW_UNMEASURED=1 for a diagnostics-only link)"
+            exit 1
+        fi
+    else
+    set +e
     _c26_measure="$(python3 - "$ELF_PATH" "${CROSS_PREFIX}nm" "${CROSS_PREFIX}readelf" <<'PY'
 import re, struct, subprocess, sys
 elf, nm_bin, readelf_bin = sys.argv[1:4]
@@ -802,7 +835,8 @@ for line in nm.splitlines():
         veneers.add(addr)
 starts.sort(); ends.sort()
 if not starts or len(starts) != len(ends):
-    print('NA'); raise SystemExit(0)
+    print('MISSING'); raise SystemExit(0)
+pairs = [(s, e) for s, e in zip(starts, ends) if e > s]
 secs = []
 rx = re.compile(r'^\s*\[\s*\d+\]\s+(\S+)\s+(\S+)\s+([0-9a-fA-F]+)\s+([0-9a-fA-F]+)\s+([0-9a-fA-F]+)\s+\S+\s+(\S*)')
 for line in subprocess.run([readelf_bin, '-W', '-S', elf], capture_output=True, text=True).stdout.splitlines():
@@ -824,9 +858,7 @@ def read_words(start, end):
     return None
 entries = bad = maxd = vt = tbytes = 0
 ok = True
-for s, e in zip(starts, ends):
-    if e <= s:
-        ok = False; break
+for s, e in pairs:
     words = read_words(s, e)
     if words is None:
         ok = False; break
@@ -848,12 +880,25 @@ for s, e in zip(starts, ends):
         if tgt in veneers:
             vt += 1
 if not ok:
-    print('NA'); raise SystemExit(0)
-print('OK %d %d %d %d %d %d %d %d %d' % (len(starts), entries, bad, maxd, vt, starts[0], max(ends), tbytes, len(veneers)))
+    print('MISSING'); raise SystemExit(0)
+# Report total number of method-table modules plus the usable (non-empty) ones:
+# OK <modules> <entries> <bad> <maxdisp> <veneertargets> <tableStart> <tableEnd> <bytes> <veneers>
+table_start = min(s for s, _ in zip(starts, ends))
+table_end = max(ends)
+print('OK %d %d %d %d %d %d %d %d %d' % (len(starts), entries, bad, maxd, vt, table_start, table_end, tbytes, len(veneers)))
 PY
 )"
-    if [[ "$_c26_measure" == OK* ]]; then
+    _c26_rc=$?
+    set -e
+    if (( _c26_rc == 0 )) && [[ "$_c26_measure" == OK* ]]; then
+        CALL26_MEASURED=1
         read -r _c26_tag _c26_modules CALL26_TABLE_ENTRIES _c26_bad CALL26_MAX_DISP CALL26_VENEER_TARGETS _c26_table_start _c26_table_end CALL26_TABLES_BYTES_TOTAL _c26_nveneers <<< "$_c26_measure"
+    elif [[ "${CALL26_ALLOW_UNMEASURED:-0}" == "1" ]]; then
+        warn "CALL26 measurement failed (${_c26_measure:-exit $_c26_rc}); continuing because CALL26_ALLOW_UNMEASURED=1"
+    else
+        error "CALL26 measurement failed (${_c26_measure:-exit $_c26_rc}); refusing to link without CALL26 gating (set CALL26_ALLOW_UNMEASURED=1 only for diagnostics)"
+        exit 1
+    fi
     fi
 fi
 if [[ -n "$CALL26_TEXT_BYTES" ]]; then
@@ -895,6 +940,8 @@ if [[ -n "$CALL26_HEADROOM_BYTES" ]]; then
         else
             error "CALL26 details: legacy layout, method-table entries beyond 128 MiB resolved through ${CALL26_VENEER_TARGETS:-?} linker veneer targets; layout ${CALL26_LAYOUT}"
         fi
+        # Do not leave a packable NRO/ELF behind when the link is rejected.
+        rm -f "$NRO_PATH" "$ELF_PATH"
         exit 1
     fi
     if [[ "$CALL26_STATUS" == "over" ]]; then
@@ -931,6 +978,7 @@ log "Writing $OUT_DIR/link-manifest.json"
     printf '  "title": "%s",\n' "$(json_escape "$TITLE")"
     printf '  "author": "%s",\n' "$(json_escape "$AUTHOR")"
     printf '  "version": "%s",\n' "$(json_escape "$VERSION")"
+    printf '  "titleId": "%s",\n' "$TITLE_ID"
     printf '  "aotManifestSha256": "%s",\n' "$(sha256 "$AOT_DIR/aot-manifest.json")"
     printf '  "aotObjects": %s,\n' "${#aot_objects[@]}"
     if (( AOT_DEDUP_MODULE )); then
@@ -955,9 +1003,8 @@ log "Writing $OUT_DIR/link-manifest.json"
     printf '  "romfsFiles": %s,\n' "$(dir_file_count "$ROMS_STAGE")"
     printf '  "romfsBytes": %s,\n' "$(dir_byte_count "$ROMS_STAGE")"
     printf '  "nroMagicOffset": %s,\n' "$nro_magic_offset"
-    if [[ -n "$CALL26_HEADROOM_BYTES" ]]; then
-        printf '  "call26": {"windowBytes": %s, "layout": "%s", "textBytes": %s, "textAddress": %s, "methodTablesSection": "%s", "methodTablesAddress": %s, "methodTablesBytes": %s, "tablesEnd": %s, "headroomBytes": %s, "tableEntries": %s, "maxDisplacementBytes": %s, "veneerTargets": %s, "veneers": %s, "status": "%s"},\n' "$CALL26_WINDOW_BYTES" "$CALL26_LAYOUT" "$CALL26_TEXT_BYTES" "$CALL26_TEXT_ADDR" "$CALL26_TABLES_SECTION" "$CALL26_TABLES_ADDR" "$CALL26_TABLES_BYTES" "$CALL26_TABLES_END" "$CALL26_HEADROOM_BYTES" "${CALL26_TABLE_ENTRIES:-0}" "${CALL26_MAX_DISP:-0}" "${CALL26_VENEER_TARGETS:-0}" "${CALL26_VENEERS:-0}" "$CALL26_STATUS"
-    fi
+    printf '  "call26": {"windowBytes": %s, "layout": "%s", "textBytes": %s, "textAddress": %s, "methodTablesSection": "%s", "methodTablesAddress": %s, "methodTablesBytes": %s, "tablesEnd": %s, "headroomBytes": %s, "tableEntries": %s, "maxDisplacementBytes": %s, "veneerTargets": %s, "veneers": %s, "status": "%s"},\n' \
+        "$CALL26_WINDOW_BYTES" "${CALL26_LAYOUT:-unknown}" "${CALL26_TEXT_BYTES:-0}" "${CALL26_TEXT_ADDR:-0}" "${CALL26_TABLES_SECTION:-unknown}" "${CALL26_TABLES_ADDR:-0}" "${CALL26_TABLES_BYTES:-0}" "${CALL26_TABLES_END:-0}" "${CALL26_HEADROOM_BYTES:-0}" "${CALL26_TABLE_ENTRIES:-0}" "${CALL26_MAX_DISP:-0}" "${CALL26_VENEER_TARGETS:-0}" "${CALL26_VENEERS:-0}" "$CALL26_STATUS"
     printf '  "nro": {"path": "StardewMAPI-nx.nro", "bytes": %s, "sha256": "%s"},\n' "$(file_size "$NRO_PATH")" "$(sha256 "$NRO_PATH")"
     if [[ -f "$ELF_PATH" ]]; then
         printf '  "elf": {"path": "StardewMAPI-nx.elf", "bytes": %s, "sha256": "%s"},\n' "$(file_size "$ELF_PATH")" "$(sha256 "$ELF_PATH")"

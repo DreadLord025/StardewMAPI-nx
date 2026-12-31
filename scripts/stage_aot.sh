@@ -396,6 +396,7 @@ esac
 DEDUP_CONTAINER_NAME="aot-instances.dll"
 LLVM_AOT_ARG_SET=0
 AOT_DEDUP_ARG_SET=0
+BCL_PATCH_ARG_SET=0
 declare -a EXTRA_DIRS_ARGS=()
 
 while [[ $# -gt 0 ]]; do
@@ -453,15 +454,15 @@ while [[ $# -gt 0 ]]; do
         --gamepatcher-dll=*)
             GAMEPATCHER_DLL_ARG="${1#*=}"; shift ;;
         --bcl-patch)
-            if [[ "${BCL_PATCH_MODE:-}" == "disabled" ]]; then
+            if [[ "$BCL_PATCH_ARG_SET" == "1" && "$BCL_PATCH_MODE" == "disabled" ]]; then
                 die "--bcl-patch and --no-bcl-patch are mutually exclusive"
             fi
-            BCL_PATCH_MODE="required"; shift ;;
+            BCL_PATCH_MODE="required"; BCL_PATCH_ARG_SET=1; shift ;;
         --no-bcl-patch)
-            if [[ "${BCL_PATCH_MODE:-}" == "required" ]]; then
+            if [[ "$BCL_PATCH_ARG_SET" == "1" && "$BCL_PATCH_MODE" == "required" ]]; then
                 die "--bcl-patch and --no-bcl-patch are mutually exclusive"
             fi
-            BCL_PATCH_MODE="disabled"; shift ;;
+            BCL_PATCH_MODE="disabled"; BCL_PATCH_ARG_SET=1; shift ;;
         --aot-dedup)
             if [[ "$AOT_DEDUP_ARG_SET" == "1" && "$AOT_DEDUP_ENABLED" == "0" ]]; then
                 die "--aot-dedup and --no-aot-dedup are mutually exclusive"
@@ -1651,7 +1652,7 @@ declare -A SELECTED_LOWER=()
 for _name in "${SELECTED[@]}"; do
     SELECTED_LOWER["${_name,,}"]="$_name"
 done
-declare -a EXTRA_SELECTED=() SKIP_EXTRA_NONMANAGED=() SKIP_EXTRA_DUPLICATE=()
+declare -a EXTRA_SELECTED=() SKIP_EXTRA_NONMANAGED=() SKIP_EXTRA_DUPLICATE=() SKIP_EXTRA_RUNTIME=()
 declare -A EXTRA_SOURCE_DIR=()
 for _extra_dir in "${EXTRA_DIRS_RESOLVED[@]}"; do
     _extra_scan_out="$(python_pe_scan "$_extra_dir")"
@@ -1662,6 +1663,11 @@ for _extra_dir in "${EXTRA_DIRS_RESOLVED[@]}"; do
             continue
         fi
         _lower="${_name,,}"
+        if is_runtime_name "$_name"; then
+            SKIP_EXTRA_RUNTIME+=("$_name")
+            warn "extra DLL skipped (runtime/BCL assembly, keeping the SDK copy): $_extra_dir/$_name"
+            continue
+        fi
         if [[ -n "${SELECTED_LOWER[$_lower]:-}" ]]; then
             SKIP_EXTRA_DUPLICATE+=("$_name")
             warn "extra DLL skipped (duplicate file name, keeping ${SELECTED_LOWER[$_lower]}): $_extra_dir/$_name"
@@ -1759,7 +1765,7 @@ log "Input source: $SOURCE_DIR (mode: $INPUT_MODE, explicit roots: $( (( FILTER_
 log "Input filter: ${#ALL_DLLS[@]} DLL(s) scanned, ${#SELECTED[@]} selected, skipped non-managed=${#SKIP_NONMANAGED[@]} runtime=${#SKIP_RUNTIME[@]} default-excluded=${#SKIP_DEFAULT[@]} user-excluded=${#SKIP_USER[@]}"
 if (( ${#EXTRA_DIRS_RESOLVED[@]} > 0 )); then
     log "Extra assembly dirs (${#EXTRA_DIRS_RESOLVED[@]}): ${EXTRA_DIRS_RESOLVED[*]}"
-    log "Extra roots: ${#EXTRA_SELECTED[@]} selected, skipped non-managed=${#SKIP_EXTRA_NONMANAGED[@]} duplicate=${#SKIP_EXTRA_DUPLICATE[@]}"
+    log "Extra roots: ${#EXTRA_SELECTED[@]} selected, skipped non-managed=${#SKIP_EXTRA_NONMANAGED[@]} runtime=${#SKIP_EXTRA_RUNTIME[@]} duplicate=${#SKIP_EXTRA_DUPLICATE[@]}"
     if (( EXTRA_LIBRARY_TRIM )); then
         log "Extra library trim: -a roots(${#EXTRA_ROOT_SELECTED[@]})=${EXTRA_ROOT_SELECTED[*]:-none}; reference libraries(${#EXTRA_LIBRARY_SELECTED[@]})=${EXTRA_LIBRARY_SELECTED[*]:-none}"
         log "Extra library trim: descriptor=$EXTRA_LIBRARY_ROOT_DESCRIPTOR substitutions=$EXTRA_LIBRARY_SUBSTITUTIONS"
@@ -1849,25 +1855,37 @@ if (( DRY_RUN )); then
     if [[ "$BCL_PATCH_STATUS" == "skipped" ]]; then
         log "dry-run: BCL patch skipped: $BCL_PATCH_REASON"
     elif [[ -z "$BCL_PATCH_STATUS" ]]; then
-        log "dry-run: BCL patch command: $DOTNET_BIN $BCL_PATCH_CLI patch-bcl --input $BCL_PATCH_TARGET --output $AOT_DIR/bcl/System.Private.Xml.dll; then install the patched DLL over $BCL_PATCH_TARGET (original sha256 $BCL_PATCH_ORIGINAL_SHA, restored on exit)"
+        log "dry-run: BCL patch command: $DOTNET_BIN $BCL_PATCH_CLI patch-bcl --input $BCL_PATCH_TARGET --output $AOT_DIR/bcl/System.Private.Xml.dll; patched DLL is installed into the per-run SDK overlay $AOT_DIR/sdk-overlay (shared SDK is never modified) (sha256 $BCL_PATCH_ORIGINAL_SHA)"
     fi
     if [[ "$BCL_PROCESS_PATCH_STATUS" == "skipped" ]]; then
         log "dry-run: BCL process patch skipped: $BCL_PROCESS_PATCH_REASON"
     elif [[ -z "$BCL_PROCESS_PATCH_STATUS" ]]; then
-        log "dry-run: BCL process patch command: $DOTNET_BIN $BCL_PATCH_CLI patch-bcl --input $BCL_PROCESS_PATCH_TARGET --output $AOT_DIR/bcl/System.Diagnostics.Process.dll; then install the patched DLL over $BCL_PROCESS_PATCH_TARGET (original sha256 $BCL_PROCESS_PATCH_ORIGINAL_SHA, restored on exit)"
+        log "dry-run: BCL process patch command: $DOTNET_BIN $BCL_PATCH_CLI patch-bcl --input $BCL_PROCESS_PATCH_TARGET --output $AOT_DIR/bcl/System.Diagnostics.Process.dll; patched DLL is installed into the per-run SDK overlay $AOT_DIR/sdk-overlay (shared SDK is never modified) (sha256 $BCL_PROCESS_PATCH_ORIGINAL_SHA)"
     fi
     if [[ "$BCL_METADATA_PATCH_STATUS" == "skipped" ]]; then
         log "dry-run: BCL metadata patch skipped: $BCL_METADATA_PATCH_REASON"
     elif [[ -z "$BCL_METADATA_PATCH_STATUS" ]]; then
-        log "dry-run: BCL metadata patch command: $DOTNET_BIN $BCL_PATCH_CLI patch-bcl --input $BCL_METADATA_PATCH_TARGET --output $AOT_DIR/bcl/System.Reflection.Metadata.dll; then install the patched DLL over $BCL_METADATA_PATCH_TARGET (original sha256 $BCL_METADATA_PATCH_ORIGINAL_SHA, restored on exit)"
+        log "dry-run: BCL metadata patch command: $DOTNET_BIN $BCL_PATCH_CLI patch-bcl --input $BCL_METADATA_PATCH_TARGET --output $AOT_DIR/bcl/System.Reflection.Metadata.dll; patched DLL is installed into the per-run SDK overlay $AOT_DIR/sdk-overlay (shared SDK is never modified) (sha256 $BCL_METADATA_PATCH_ORIGINAL_SHA)"
     fi
-    log "dry-run: skipped details would be written to $AOT_LOG_DIR/input-filter.log and aot-manifest.json (skipped non-managed=${#SKIP_NONMANAGED[@]}, runtime=${#SKIP_RUNTIME[@]}, default-excluded=${#SKIP_DEFAULT[@]}, user-excluded=${#SKIP_USER[@]}${EXTRA_DIRS_RESOLVED:+; extra selected=${#EXTRA_SELECTED[@]}, extra non-managed=${#SKIP_EXTRA_NONMANAGED[@]}, extra duplicate=${#SKIP_EXTRA_DUPLICATE[@]}})"
+    log "dry-run: skipped details would be written to $AOT_LOG_DIR/input-filter.log and aot-manifest.json (skipped non-managed=${#SKIP_NONMANAGED[@]}, runtime=${#SKIP_RUNTIME[@]}, default-excluded=${#SKIP_DEFAULT[@]}, user-excluded=${#SKIP_USER[@]}${EXTRA_DIRS_RESOLVED:+; extra selected=${#EXTRA_SELECTED[@]}, extra non-managed=${#SKIP_EXTRA_NONMANAGED[@]}, extra runtime=${#SKIP_EXTRA_RUNTIME[@]}, extra duplicate=${#SKIP_EXTRA_DUPLICATE[@]}})"
     exit 0
 fi
 
 # The AOT stage is always rebuilt to avoid mixing objects from different inputs.
 rm -rf "$AOT_DIR"
 mkdir -p "$INPUT_DIR" "$TRIMMED_DIR" "$AOT_OBJ_DIR" "$ROMFS_DIR" "$AOT_LOG_DIR"
+
+# Never patch the shared mono-nx SDK in place: give this run a private SDK framework
+# overlay copy and point ILLink / mono-aot-cross at it, so SIGKILL/cancel or concurrent
+# builds can never leave the persistent SDK patched or race on its DLLs.
+SDK_RUNTIME_DLL_DIR_ORIG="$RUNTIME_DLL_DIR"
+SDK_OVERLAY_DIR="$AOT_DIR/sdk-overlay"
+mkdir -p "$SDK_OVERLAY_DIR"
+cp -pR "$SDK_RUNTIME_DLL_DIR_ORIG/." "$SDK_OVERLAY_DIR/"
+RUNTIME_DLL_DIR="$SDK_OVERLAY_DIR"
+BCL_PATCH_TARGET="$RUNTIME_DLL_DIR/System.Private.Xml.dll"
+BCL_PROCESS_PATCH_TARGET="$RUNTIME_DLL_DIR/System.Diagnostics.Process.dll"
+BCL_METADATA_PATCH_TARGET="$RUNTIME_DLL_DIR/System.Reflection.Metadata.dll"
 
 # Stage a sanitized copy of the selected managed DLLs so ILLink's -d directory
 # never contains the game's .NET 6 runtime DLLs or native DLLs.
@@ -1902,6 +1920,7 @@ for _name in "${SKIP_RUNTIME[@]}"; do printf '%s\truntime\n' "$_name" >> "$FILTE
 for _name in "${SKIP_DEFAULT[@]}"; do printf '%s\tdefaultExcluded\n' "$_name" >> "$FILTER_TSV"; done
 for _name in "${SKIP_USER[@]}"; do printf '%s\tuserExcluded\n' "$_name" >> "$FILTER_TSV"; done
 for _name in "${SKIP_EXTRA_NONMANAGED[@]}"; do printf '%s\textraNonManaged\n' "$_name" >> "$FILTER_TSV"; done
+for _name in "${SKIP_EXTRA_RUNTIME[@]}"; do printf '%s\textraRuntime\n' "$_name" >> "$FILTER_TSV"; done
 for _name in "${SKIP_EXTRA_DUPLICATE[@]}"; do printf '%s\textraDuplicate\n' "$_name" >> "$FILTER_TSV"; done
 
 FILTER_LOG="$AOT_LOG_DIR/input-filter.log"
@@ -1927,6 +1946,8 @@ FILTER_LOG="$AOT_LOG_DIR/input-filter.log"
         for _name in "${EXTRA_SELECTED[@]}"; do printf '  + %s (%s)\n' "$_name" "${EXTRA_SOURCE_DIR[$_name]}"; done
         printf 'skipped extra non-managed (%d):\n' "${#SKIP_EXTRA_NONMANAGED[@]}"
         for _name in "${SKIP_EXTRA_NONMANAGED[@]}"; do printf '  - %s\n' "$_name"; done
+        printf 'skipped extra runtime/BCL (%d):\n' "${#SKIP_EXTRA_RUNTIME[@]}"
+        for _name in "${SKIP_EXTRA_RUNTIME[@]}"; do printf '  - %s\n' "$_name"; done
         printf 'skipped extra duplicate (%d):\n' "${#SKIP_EXTRA_DUPLICATE[@]}"
         for _name in "${SKIP_EXTRA_DUPLICATE[@]}"; do printf '  - %s\n' "$_name"; done
     fi
@@ -2008,8 +2029,8 @@ if [[ -z "$BCL_PATCH_STATUS" ]]; then
                 error "BCL patch reported Applied but the patched SHA-256 equals the SDK original: $_bcl_patched_sha"
                 exit 1
             fi
-            trap _restore_sdk_bcl EXIT
-            BCL_SDK_INSTALLED=1
+            trap - EXIT
+            BCL_SDK_INSTALLED=0
             cp -p "$BCL_PATCH_OUT" "$BCL_PATCH_TARGET"
             _bcl_installed_sha="$(sha256 "$BCL_PATCH_TARGET")"
             if [[ "$_bcl_installed_sha" != "$_bcl_patched_sha" ]]; then
@@ -2018,7 +2039,7 @@ if [[ -z "$BCL_PATCH_STATUS" ]]; then
             fi
             BCL_PATCH_STATUS="applied"
             BCL_PATCH_PATCHED_SHA="$_bcl_patched_sha"
-            BCL_PATCH_REASON="patched SDK System.Private.Xml.dll before ILLink (writer ShouldSerialize BindingFlags.DeclaredOnly + reader ResolveAddMethod); original restored on exit"
+            BCL_PATCH_REASON="patched per-run SDK overlay System.Private.Xml.dll before ILLink (writer ShouldSerialize BindingFlags.DeclaredOnly + reader ResolveAddMethod); shared SDK untouched"
             log "BCL patch applied: $BCL_PATCH_TARGET ($BCL_PATCH_ORIGINAL_SHA -> $_bcl_patched_sha; backup $BCL_PATCH_BACKUP)"
             ;;
         "Status: AlreadyPatched, verified=True")
@@ -2070,8 +2091,8 @@ if [[ -z "$BCL_PROCESS_PATCH_STATUS" ]]; then
                 error "BCL process patch reported Applied but the patched SHA-256 equals the SDK original: $_bcl_process_patched_sha"
                 exit 1
             fi
-            trap _restore_sdk_bcl EXIT
-            BCL_PROCESS_SDK_INSTALLED=1
+            trap - EXIT
+            BCL_PROCESS_SDK_INSTALLED=0
             cp -p "$BCL_PROCESS_PATCH_OUT" "$BCL_PROCESS_PATCH_TARGET"
             _bcl_process_installed_sha="$(sha256 "$BCL_PROCESS_PATCH_TARGET")"
             if [[ "$_bcl_process_installed_sha" != "$_bcl_process_patched_sha" ]]; then
@@ -2080,7 +2101,7 @@ if [[ -z "$BCL_PROCESS_PATCH_STATUS" ]]; then
             fi
             BCL_PROCESS_PATCH_STATUS="applied"
             BCL_PROCESS_PATCH_PATCHED_SHA="$_bcl_process_patched_sha"
-            BCL_PROCESS_PATCH_REASON="patched SDK System.Diagnostics.Process.dll before ILLink (cached GetCurrentProcess, memory getters via GC, no-op Start/Kill/priority/affinity/ProcessStartInfo); original restored on exit"
+            BCL_PROCESS_PATCH_REASON="patched per-run SDK overlay System.Diagnostics.Process.dll before ILLink (cached GetCurrentProcess, memory getters via GC, no-op Start/Kill/priority/affinity/ProcessStartInfo); shared SDK untouched"
             log "BCL process patch applied: $BCL_PROCESS_PATCH_TARGET ($BCL_PROCESS_PATCH_ORIGINAL_SHA -> $_bcl_process_patched_sha; backup $BCL_PROCESS_PATCH_BACKUP)"
             ;;
         "Status: AlreadyPatched, verified=True")
@@ -2132,8 +2153,8 @@ if [[ -z "$BCL_METADATA_PATCH_STATUS" ]]; then
                 error "BCL metadata patch reported Applied but the patched SHA-256 equals the SDK original: $_bcl_metadata_patched_sha"
                 exit 1
             fi
-            trap _restore_sdk_bcl EXIT
-            BCL_METADATA_SDK_INSTALLED=1
+            trap - EXIT
+            BCL_METADATA_SDK_INSTALLED=0
             cp -p "$BCL_METADATA_PATCH_OUT" "$BCL_METADATA_PATCH_TARGET"
             _bcl_metadata_installed_sha="$(sha256 "$BCL_METADATA_PATCH_TARGET")"
             if [[ "$_bcl_metadata_installed_sha" != "$_bcl_metadata_patched_sha" ]]; then
@@ -2142,7 +2163,7 @@ if [[ -z "$BCL_METADATA_PATCH_STATUS" ]]; then
             fi
             BCL_METADATA_PATCH_STATUS="applied"
             BCL_METADATA_PATCH_PATCHED_SHA="$_bcl_metadata_patched_sha"
-            BCL_METADATA_PATCH_REASON="patched SDK System.Reflection.Metadata.dll before ILLink (disable MemoryMappedFile blocks; stream read path); original restored on exit"
+            BCL_METADATA_PATCH_REASON="patched per-run SDK overlay System.Reflection.Metadata.dll before ILLink (disable MemoryMappedFile blocks; stream read path); shared SDK untouched"
             log "BCL metadata patch applied: $BCL_METADATA_PATCH_TARGET ($BCL_METADATA_PATCH_ORIGINAL_SHA -> $_bcl_metadata_patched_sha; backup $BCL_METADATA_PATCH_BACKUP)"
             ;;
         "Status: AlreadyPatched, verified=True")
@@ -2395,10 +2416,17 @@ if (( LLVM_AOT )); then
     fi
 fi
 
+declare -A SAFE_OWNER=()
 for _base in "${ORDERED_MODULES[@]}"; do
     _dll="$TRIMMED_DIR/$_base"
     _stem="${_base%.dll}"
-    _safe="$(printf '%s' "$_stem" | sed 's/[^A-Za-z0-9_.-]/_/g')"
+    # Canonical sanitization shared with stage_link.sh (Python per-codepoint, same regex).
+    _safe="$(python3 -c 'import re,sys; sys.stdout.write(re.sub(r"[^A-Za-z0-9_.-]", "_", sys.argv[1]))' "$_stem")"
+    if [[ -n "${SAFE_OWNER[$_safe]:-}" && "${SAFE_OWNER[$_safe]}" != "$_base" ]]; then
+        error "AOT object name collision: '$_base' and '${SAFE_OWNER[$_safe]}' both map to obj/${_safe}.o; rename one of the assemblies"
+        exit 1
+    fi
+    SAFE_OWNER["$_safe"]="$_base"
     _obj="$AOT_OBJ_DIR/${_safe}.o"
     _pending="${_obj}.pending"
     _llvm_obj="$AOT_OBJ_DIR/${_safe}-llvm.o"
@@ -3309,7 +3337,7 @@ export M_PATH_ILLINK_DLL="$ILLINK_DLL"
 export M_PATH_ILLINK_DESCRIPTORS="$ILLINK_DESCRIPTORS"
 export M_PATH_ILLINK_LINK_ATTRIBUTES="$ILLINK_LINK_ATTRIBUTES"
 export M_PATH_MONO_DLL_DIR="$MONO_DLL_DIR"
-export M_PATH_RUNTIME_DLL_DIR="$RUNTIME_DLL_DIR"
+export M_PATH_RUNTIME_DLL_DIR="${SDK_RUNTIME_DLL_DIR_ORIG:-$RUNTIME_DLL_DIR}"
 export M_ILLINK_EXIT="$illink_status"
 export M_ILLINK_MS="$ILLINK_MS"
 export M_ILLINK_OUT_COUNT="${#aot_dlls[@]}"
@@ -3574,6 +3602,7 @@ skipped = {
     "defaultExcluded": [],
     "userExcluded": [],
     "extraNonManaged": [],
+    "extraRuntime": [],
     "extraDuplicate": [],
 }
 for name, cat in filter_rows:

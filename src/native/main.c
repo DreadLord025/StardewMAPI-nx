@@ -236,15 +236,14 @@ static void launcher_ensure_sdmc_log_dirs(void)
 #define LAUNCHER_MODS_SD LAUNCHER_SD_ROOT "/Mods"
 #define LAUNCHER_MIRROR_PATH_MAX 512
 #define LAUNCHER_MIRROR_MAX_DEPTH 16
-#define LAUNCHER_MODS_MIRROR_ID LAUNCHER_MODS_SD "/.stardewmapi-mirror-id"
 #define LAUNCHER_TICKS_PER_MS 19200ULL
 
 /*
  * Progress state for mirroring romfs:/Mods to the SD card. The first run copies
  * the whole mod data tree (tens of thousands of small files on a large mod
  * pack), so the overlay shows file/byte progress and the launcher log records
- * it periodically. Subsequent runs skip the mirror when the RomFS tree
- * signature matches the marker written after a complete copy.
+ * it periodically. Every launch verifies the SD tree file-by-file and repairs
+ * missing/changed files (no content-hash marker fast path).
  */
 static bool g_mp_tracking = false;
 static int g_mp_phase = 0; /* 0 = checking existing files, 1 = copying pending files */
@@ -414,6 +413,13 @@ static int launcher_copy_file(const char *src_path, const char *dst_path)
     }
     if (ok && fflush(out) != 0)
         ok = 0;
+    /* Flush temp data to the SD card before the rename becomes visible
+     * (power loss must not commit a 0-byte/partial replacement). */
+    if (ok && fsync(fileno(out)) != 0)
+    {
+        io_debugf("stardewmapi-nx: romfs mirror: fsync %s failed (errno=%d)", tmp_path, errno);
+        ok = 0;
+    }
     if (fclose(out) != 0)
         ok = 0;
     if (fclose(in) != 0)
@@ -425,13 +431,47 @@ static int launcher_copy_file(const char *src_path, const char *dst_path)
     }
     if (rename(tmp_path, dst_path) != 0)
     {
-        /* Some filesystems refuse rename over an existing file: replace it explicitly. */
-        if (remove(dst_path) != 0 || rename(tmp_path, dst_path) != 0)
+        /* Some filesystems refuse rename over an existing file. Preserve the
+         * previous destination as "<dst>.bak", install the new file, and
+         * restore the backup if the replace rename fails; the previous good
+         * copy is never deleted before the new one is in place. */
+        char bak_path[LAUNCHER_MIRROR_PATH_MAX];
+        int bn = snprintf(bak_path, sizeof(bak_path), "%s.bak", dst_path);
+        if (bn < 0 || bn >= (int)sizeof(bak_path))
         {
-            io_debugf("stardewmapi-nx: romfs mirror: rename %s -> %s failed (errno=%d)", tmp_path, dst_path, errno);
+            io_debugf("stardewmapi-nx: romfs mirror: rename %s -> %s failed (errno=%d); backup path too long",
+                      tmp_path, dst_path, errno);
             (void)remove(tmp_path);
             return -1;
         }
+        int had_dst = (access(dst_path, F_OK) == 0);
+        int backed_up = 0;
+        if (had_dst)
+        {
+            (void)remove(bak_path); /* stale backup from an interrupted earlier replace */
+            if (rename(dst_path, bak_path) != 0)
+            {
+                io_debugf("stardewmapi-nx: romfs mirror: cannot preserve existing %s (errno=%d); leaving it untouched",
+                          dst_path, errno);
+                (void)remove(tmp_path);
+                return -1;
+            }
+            backed_up = 1;
+        }
+        if (rename(tmp_path, dst_path) == 0)
+        {
+            if (backed_up)
+                (void)remove(bak_path);
+            return 0;
+        }
+        io_debugf("stardewmapi-nx: romfs mirror: rename %s -> %s failed (errno=%d)", tmp_path, dst_path, errno);
+        if (backed_up && rename(bak_path, dst_path) != 0)
+        {
+            io_debugf("stardewmapi-nx: romfs mirror: restoring %s -> %s failed (errno=%d); previous copy kept at %s",
+                      bak_path, dst_path, errno, bak_path);
+        }
+        (void)remove(tmp_path);
+        return -1;
     }
     return 0;
 }
@@ -717,7 +757,10 @@ static unsigned long long launcher_fnv1a_update(unsigned long long h, const void
     return h;
 }
 
-/* Count files/bytes in src_dir and build an order-independent tree signature (path + size XOR). */
+/* Count files/bytes in src_dir and build an order-independent tree signature (path + size XOR).
+ * Metadata-only: no file contents are read here. The progress-threshold scan runs before the
+ * overlay appears, so opening/hashing every romfs file would only double RomFS boot I/O before
+ * the first frame (launcher_check_tree already verifies SD file contents afterwards). */
 static void launcher_tree_scan(const char *src_dir, const char *rel_dir, launcher_tree_stats *stats, unsigned depth)
 {
     if (depth > LAUNCHER_MIRROR_MAX_DEPTH)
@@ -754,55 +797,12 @@ static void launcher_tree_scan(const char *src_dir, const char *rel_dir, launche
             unsigned long long h = 1469598103934665603ULL;
             h = launcher_fnv1a_update(h, rel_path, strlen(rel_path));
             h = launcher_fnv1a_update(h, &size, sizeof(size));
-            /* Include the file bytes: same-size NSP updates and same-size SD corruption
-               must change the signature, not only path + size. */
-            FILE *f = fopen(src_path, "rb");
-            if (f != NULL)
-            {
-                unsigned char buf[16384];
-                size_t n;
-                while ((n = fread(buf, 1, sizeof(buf), f)) > 0)
-                    h = launcher_fnv1a_update(h, buf, n);
-                (void)fclose(f);
-            }
-            else
-            {
-                h = launcher_fnv1a_update(h, "open-failed", 11);
-            }
             stats->sig ^= h;
             stats->files++;
             stats->bytes += size;
         }
     }
     closedir(dir);
-}
-
-/* Write the mirror marker atomically (temp + rename); "v2" signature includes the
- * content hash of every RomFS Mods file (path + size + bytes). */
-static void launcher_write_mirror_id(unsigned long long sig, unsigned files, unsigned long long bytes)
-{
-    char tmp[LAUNCHER_MIRROR_PATH_MAX];
-    int tn = snprintf(tmp, sizeof(tmp), "%s.tmp", LAUNCHER_MODS_MIRROR_ID);
-    if (tn < 0 || tn >= (int)sizeof(tmp))
-        return;
-    FILE *f = fopen(tmp, "w");
-    if (f == NULL)
-        return;
-    (void)fprintf(f, "v2 %016llx %u %llu\n", sig, files, bytes);
-    int ok = fflush(f) == 0;
-    if (fclose(f) != 0)
-        ok = 0;
-    if (!ok)
-    {
-        (void)remove(tmp);
-        return;
-    }
-    if (rename(tmp, LAUNCHER_MODS_MIRROR_ID) != 0)
-    {
-        (void)remove(LAUNCHER_MODS_MIRROR_ID);
-        if (rename(tmp, LAUNCHER_MODS_MIRROR_ID) != 0)
-            (void)remove(tmp);
-    }
 }
 
 /*
@@ -1130,11 +1130,7 @@ static unsigned launcher_mirror_romfs_mod_data(void)
     g_mp_tracking = false;
     launcher_pending_free(&pending);
     total_failed += counts.failed;
-    if (counts.failed == 0)
-    {
-        launcher_write_mirror_id(stats.sig, stats.files, stats.bytes);
-    }
-    else
+    if (counts.failed > 0)
     {
         char msg[640];
         (void)snprintf(msg, sizeof(msg), "%u of %u mod files could not be copied to the SD card.\n%s",
@@ -1568,14 +1564,23 @@ int main(int argc, char *argv[])
         io_debugf("stardewmapi-nx: managed failure: %s", emsg);
         (void)launcher_show_error_wait("StardewMAPI-nx stopped", emsg,
             "Press + to exit (details in the launcher log)", false, true);
-        mono_jit_cleanup(domain);
+        /* Skip mono_jit_cleanup(): it joins every foreground managed thread
+         * with MONO_INFINITE_WAIT, so one lingering foreground thread hangs the
+         * exit forever after the game has already stopped. application_terminate_code
+         * releases the runtime/fakemmap, flushes and closes the launcher log and
+         * exits with the managed failure code. */
         romfsExit();
-        application_force_exit_code(managed_rc);
+        application_terminate_code(managed_rc);
+        if (!g_config.exit_process_on_end)
+        {
+            io_debugf("stardewmapi-nx: application_terminate_code returned, calling application_force_exit_code(%d)", managed_rc);
+            application_force_exit_code(managed_rc);
+        }
         return managed_rc;
     }
 
-    mono_jit_cleanup(domain);
-
+    /* No mono_jit_cleanup(): see above; application_terminate() releases the
+     * native runtime resources, flushes/closes the log and terminates. */
     romfsExit();
 
     application_terminate();

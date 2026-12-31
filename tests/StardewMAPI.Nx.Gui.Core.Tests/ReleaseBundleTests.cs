@@ -194,7 +194,7 @@ public sealed class ReleaseBundleTests
     }
 
     [Fact]
-    public void EnsureExtracted_CleansStaleTempDirectories_AndKeepsFreshOnes()
+    public void EnsureExtracted_CleansAbandonedTempDirectories_EvenFreshOnes()
     {
         using var temp = new TemporaryDirectory();
         var cache = temp.Combine("runtime");
@@ -202,16 +202,58 @@ public sealed class ReleaseBundleTests
         var target = ExpectedCacheDir(cache, payload);
         var staleTemp = Path.Combine(Path.GetDirectoryName(target)!, Path.GetFileName(target) + ".tmp-stale");
         var freshTemp = Path.Combine(Path.GetDirectoryName(target)!, Path.GetFileName(target) + ".tmp-fresh");
+        var freshStale = Path.Combine(Path.GetDirectoryName(target)!, Path.GetFileName(target) + ".stale-fresh");
         Directory.CreateDirectory(staleTemp);
         Directory.CreateDirectory(freshTemp);
+        Directory.CreateDirectory(freshStale);
         Directory.SetLastWriteTimeUtc(staleTemp, DateTime.UtcNow.AddHours(-2));
 
         var logs = new List<string>();
         EmbeddedRuntime.EnsureExtracted(new MemoryStream(payload), cache, logs.Add);
 
         Assert.False(Directory.Exists(staleTemp));
-        Assert.True(Directory.Exists(freshTemp));
+        Assert.False(Directory.Exists(freshTemp));
+        Assert.False(Directory.Exists(freshStale));
+        Assert.Single(Directory.GetDirectories(cache));
         Assert.Contains(logs, line => line.Contains("stale", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void EnsureExtracted_PrunesAbandonedTemps_WhenReusingValidCache()
+    {
+        using var temp = new TemporaryDirectory();
+        var cache = temp.Combine("runtime");
+        var payload = Zip(("a.txt", "hello"));
+        var extracted = EmbeddedRuntime.EnsureExtracted(new MemoryStream(payload), cache, null);
+        var abandoned = extracted + ".tmp-crashed";
+        Directory.CreateDirectory(abandoned);
+        File.WriteAllText(Path.Combine(abandoned, "partial.bin"), "partial");
+
+        var logs = new List<string>();
+        var reused = EmbeddedRuntime.EnsureExtracted(new MemoryStream(payload), cache, logs.Add);
+
+        Assert.Equal(extracted, reused);
+        Assert.False(Directory.Exists(abandoned));
+        Assert.Contains(logs, line => line.Contains("removed stale", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void EnsureExtracted_LegacyMarkerWithoutFileManifest_IsReExtracted()
+    {
+        using var temp = new TemporaryDirectory();
+        var cache = temp.Combine("runtime");
+        var payload = Zip(("a.txt", "hello"));
+        var target = ExpectedCacheDir(cache, payload);
+        Directory.CreateDirectory(target);
+        File.WriteAllText(Path.Combine(target, EmbeddedRuntime.MarkerFileName),
+            Convert.ToHexStringLower(SHA256.HashData(payload)) + "\n");
+
+        var logs = new List<string>();
+        var extracted = EmbeddedRuntime.EnsureExtracted(new MemoryStream(payload), cache, logs.Add);
+
+        Assert.Equal(target, extracted);
+        Assert.Equal("hello", File.ReadAllText(Path.Combine(target, "a.txt")));
+        Assert.DoesNotContain(logs, line => line.Contains("reusing", StringComparison.OrdinalIgnoreCase));
     }
 
     [Fact]

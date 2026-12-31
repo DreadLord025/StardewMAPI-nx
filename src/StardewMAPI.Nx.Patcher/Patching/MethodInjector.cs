@@ -504,6 +504,9 @@ internal static class MethodInjector
         return false;
     }
 
+    /// <summary>Keys a <c>__state</c> slot by the declaring patch type identity (assembly + full name), matching Harmony's per-Type state.</summary>
+    private static string StateKey(HarmonyPatchInfo info) => info.SourceAssembly + "\u001f" + info.SourceType;
+
     /// <summary>
     /// Resolves one <c>__state</c> local per patch declaring type (Harmony
     /// <c>MethodPatcher.cs:164-172</c>): the first state parameter of each patch class in
@@ -530,7 +533,7 @@ internal static class MethodInjector
                 continue;
             }
 
-            string key = plan.Resolved.Info.SourceType;
+            string key = StateKey(plan.Resolved.Info);
             var elementType = plan.StateElementType!;
             if (!stateTypes.TryGetValue(key, out var canonicalType))
             {
@@ -693,7 +696,7 @@ internal static class MethodInjector
                 continue;
             }
 
-            string key = plan.Resolved.Info.SourceType;
+            string key = StateKey(plan.Resolved.Info);
             if (context.StateLocals.ContainsKey(key) ||
                 !stateResolution.StateTypesByClass.TryGetValue(key, out var stateType))
             {
@@ -994,12 +997,16 @@ internal static class MethodInjector
         // of the finalizer code (after the outer catch), otherwise the nop in front of the postfix epilogue.
         Instruction afterTry = Instruction.Create(OpCodes.Nop);
 
-        // Original handlers that ran to the end of the method (null HandlerEnd) must stop at afterTry so
-        // they do not swallow the epilogue/finalizer code appended later.
+        // Original handlers that ran to the end of the method (null HandlerEnd) must stop where the original
+        // body ends, before any appended epilogue/skip block/finalizer wrapper code. The anchor nop is appended
+        // after the original instructions once prefixes are inserted; materializing it (instead of leaving the
+        // ends null or pointing at afterTry) keeps EH boundaries as real instructions and prevents overlap with
+        // the finalizer wrapper handler.
+        Instruction originalEnd = Instruction.Create(OpCodes.Nop);
         foreach (ExceptionHandler handler in body.ExceptionHandlers)
         {
-            handler.HandlerEnd ??= afterTry;
-            handler.TryEnd ??= afterTry;
+            handler.HandlerEnd ??= originalEnd;
+            handler.TryEnd ??= originalEnd;
         }
 
         Instruction originalFirst = body.Instructions[0];
@@ -1096,6 +1103,11 @@ internal static class MethodInjector
                     Instruction.Create(OpCodes.Brfalse, skipBlockStart),
                 ]);
         }
+
+        // Materialize the end-of-original-body anchor after the original instructions (prefixes were inserted
+        // at method entry, returns rewritten in place). Original null handler ends point here, outside the
+        // appended epilogue/finalizer code.
+        body.Instructions.Add(originalEnd);
 
         // 3. Epilogue / finalizer wrapper.
         bool lastCanFallThrough = body.Instructions.Count > 0 && CanFallThrough(body.Instructions[^1]);
@@ -1644,7 +1656,7 @@ internal static class MethodInjector
                 break;
 
             case InjectionParameterKind.State:
-                if (!context.StateLocals.TryGetValue(plan.Resolved.Info.SourceType, out var stateLocal))
+                if (!context.StateLocals.TryGetValue(StateKey(plan.Resolved.Info), out var stateLocal))
                 {
                     throw new InvalidOperationException("State local was not allocated for __state injection.");
                 }

@@ -67,6 +67,9 @@ public sealed record BakedCatalogGenerationResult
 
     /// <summary>Whether any diagnostic has <see cref="BakingSeverity.Error"/> severity.</summary>
     public bool HasErrors => this.Diagnostics.Any(diagnostic => diagnostic.Severity == BakingSeverity.Error);
+
+    /// <summary>Modified source DLLs whose original bytes must be restored if the bake later fails or cancels.</summary>
+    internal IReadOnlyList<(string Path, byte[] Original)> PublicizedFiles { get; init; } = [];
 }
 
 /// <summary>The result of invoking <c>dotnet build</c> on the emitted project.</summary>
@@ -132,4 +135,7 @@ public sealed record BakingResult
 
     /// <summary>Whether any diagnostic has <see cref="BakingSeverity.Error"/> severity.</summary>
     public bool HasErrors => this.Diagnostics.Any(diagnostic => diagnostic.Severity == BakingSeverity.Error);
+
+    /// <summary>Modified source DLLs whose original bytes must be restored if compilation fails or is cancelled.</summary>
+    internal IReadOnlyList<(string Path, byte[] Original)> PublicizedFiles { get; init; } = [];
 }

@@ -27,11 +27,13 @@
  * Program.GetSavesFolder()).
  *
  * Validation: SaveGameInfo must be well-formed <Farmer> XML and the main save
- * file must be well-formed <SaveGame> XML after optional zlib inflation. A
- * zlib header that fails to inflate, empty files, garbage and truncated XML are
- * rejected (no raw fallback): the staging temp dir is removed, the save counts
- * as failed and saves-import/ is kept. If the final file pair is missing or
- * invalid, the game's backup suffixes are tried in order ("" -> "_old" ->
+ * file must be either well-formed <SaveGame> XML after optional zlib inflation
+ * or the build's own SJ01 JSON container (optionally zlib-compressed, validated
+ * by a full inflate and a non-empty '{' JSON payload). A zlib header that fails
+ * to inflate, empty files, garbage, malformed/truncated XML and truncated SJ01
+ * are rejected (no raw fallback): the staging temp dir is removed, the save
+ * counts as failed and saves-import/ is kept. If the final file pair is missing
+ * or invalid, the game's backup suffixes are tried in order ("" -> "_old" ->
  * "_STARDEWVALLEYSAVETMP") and the valid pair is staged under the canonical
  * names; backup copies (_old / *_STARDEWVALLEYSAVETMP) are copied alongside.
  *
@@ -66,8 +68,11 @@
 #include "staging_cleanup.h"
 #include "switch_saves.h"
 
-/* All runtime data lives under one SD folder: sdmc:/switch/StardewMAPI-nx. */
+/* All runtime data lives under one SD folder: sdmc:/switch/StardewMAPI-nx.
+ * Host tests override SD_ROOT_DIR with a relative fixture directory. */
+#ifndef SD_ROOT_DIR
 #define SD_ROOT_DIR       "sdmc:/switch/StardewMAPI-nx"
+#endif
 #define SD_HOME_DIR       SD_ROOT_DIR "/home"
 #define SD_CONFIG_DIR     SD_HOME_DIR "/.config"
 #define SD_APP_DIR        SD_CONFIG_DIR "/StardewValley"
@@ -87,6 +92,7 @@
 #define SAVE_INFLATE_MAX    (64u * 1024u * 1024u)  /* hard cap on the inflated size */
 #define SAVE_INFLATE_INPUT  16384u                 /* compressed input chunk */
 #define SAVE_XML_MAX        (64u * 1024u * 1024u)  /* cap for plain-XML save files */
+#define SAVE_JSON_MAX       (128u * 1024u * 1024u) /* cap for SJ01 JSON container files */
 
 /*
  * Base application ids of the official Stardew Valley releases. Console save
@@ -109,6 +115,7 @@ static const char *const g_backup_suffixes[] = {
 typedef struct {
     unsigned files;
     unsigned long long bytes;
+    unsigned failed;
 } save_copy_stats;
 
 typedef struct {
@@ -153,10 +160,14 @@ static bool save_is_file(const char *path)
     return stat(path, &st) == 0 && S_ISREG(st.st_mode);
 }
 
-static void save_ensure_dir(const char *path)
+static bool save_ensure_dir(const char *path)
 {
-    if (mkdir(path, 0777) != 0 && errno != EEXIST)
-        io_debugf("switch-saves: mkdir(%s) failed (errno=%d)", path, errno);
+    if (mkdir(path, 0777) == 0)
+        return true;
+    if (errno == EEXIST && save_is_dir(path))
+        return true;
+    io_debugf("switch-saves: mkdir(%s) failed (errno=%d)", path, errno);
+    return false;
 }
 
 static bool save_ends_with(const char *s, const char *suffix)
@@ -184,10 +195,13 @@ static bool save_name_is_safe(const char *name)
 static bool save_copy_file(const char *src, const char *dst, save_copy_stats *stats)
 {
     static unsigned char buffer[SAVE_COPY_BUF];
+    unsigned long long bytes = 0;
     FILE *in = fopen(src, "rb");
     if (in == NULL)
     {
         io_debugf("switch-saves: open %s failed (errno=%d)", src, errno);
+        if (stats != NULL)
+            stats->failed++;
         return false;
     }
     FILE *out = fopen(dst, "wb");
@@ -195,6 +209,8 @@ static bool save_copy_file(const char *src, const char *dst, save_copy_stats *st
     {
         io_debugf("switch-saves: create %s failed (errno=%d)", dst, errno);
         fclose(in);
+        if (stats != NULL)
+            stats->failed++;
         return false;
     }
 
@@ -208,11 +224,21 @@ static bool save_copy_file(const char *src, const char *dst, save_copy_stats *st
             ok = false;
             break;
         }
-        if (stats != NULL)
-            stats->bytes += (unsigned long long)n;
+        bytes += (unsigned long long)n;
     }
     if (ferror(in)) {
         io_debugf("switch-saves: read %s failed (errno=%d)", src, errno);
+        ok = false;
+    }
+    /* Flush the file data to the SD card before callers rename/promote it:
+     * fclose alone only reaches the FS write cache, so power loss can commit
+     * the rename with a 0-byte or partial file. */
+    if (ok && fflush(out) != 0) {
+        io_debugf("switch-saves: flush %s failed (errno=%d)", dst, errno);
+        ok = false;
+    }
+    if (ok && fsync(fileno(out)) != 0) {
+        io_debugf("switch-saves: fsync %s failed (errno=%d)", dst, errno);
         ok = false;
     }
     if (fclose(out) != 0)
@@ -220,10 +246,14 @@ static bool save_copy_file(const char *src, const char *dst, save_copy_stats *st
     fclose(in);
     if (!ok) {
         (void)remove(dst);
+        if (stats != NULL)
+            stats->failed++;
         return false;
     }
-    if (stats != NULL)
+    if (stats != NULL) {
+        stats->bytes += bytes;
         stats->files++;
+    }
     return true;
 }
 
@@ -255,6 +285,12 @@ static bool save_is_zlib_header(const unsigned char *buf, size_t len)
     if ((flg & 0x20u) != 0u)
         return false;
     return (((cmf << 8) | flg) % 31u) == 0u;
+}
+
+/* True when buf starts with the build's SJ01 JSON-save container magic. */
+static bool save_is_sj01_magic(const unsigned char *buf, size_t len)
+{
+    return len >= 5 && memcmp(buf, "SJ01", 4) == 0;
 }
 
 /* Read up to cap leading bytes of a file; returns 0 (after logging) on error. */
@@ -328,9 +364,100 @@ static bool save_read_all(const char *path, unsigned char **out_data, size_t *ou
     return true;
 }
 
-/* Structural XML sanity check: optional BOM/XML declaration/comments, root element
- * <root ...>, and the matching </root> closing tag at the end (ignoring trailing
- * whitespace). Rejects empty, truncated and arbitrary files. */
+static bool save_xml_is_name_start(unsigned char c)
+{
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_' || c == ':' || c >= 0x80;
+}
+
+static bool save_xml_is_name_char(unsigned char c)
+{
+    return save_xml_is_name_start(c) || (c >= '0' && c <= '9') || c == '-' || c == '.';
+}
+
+static bool save_xml_bad_byte(unsigned char c)
+{
+    return (c < 0x20 && c != '\t' && c != '\n' && c != '\r') || c == 0x7F;
+}
+
+static bool save_xml_skip_space(const unsigned char *data, size_t len, size_t *io_i)
+{
+    size_t i = *io_i;
+    while (i < len && (data[i] == ' ' || data[i] == '\t' || data[i] == '\r' || data[i] == '\n'))
+        i++;
+    *io_i = i;
+    return i < len;
+}
+
+/* Validate an XML entity reference starting at data[*io_i] == '&' and advance
+ * past its ';'. Only predefined named entities and decimal/hex character
+ * references are accepted (the save XML has no DTD entities). */
+static bool save_xml_entity_valid(const unsigned char *data, size_t len, size_t *io_i)
+{
+    size_t i = *io_i;
+    if (i >= len || data[i] != '&')
+        return false;
+    size_t max_end = i + 16; /* longest valid reference: &#x10FFFF; */
+    if (max_end > len)
+        max_end = len;
+    size_t j = i + 1;
+    while (j < max_end && data[j] != ';')
+    {
+        unsigned char c = data[j];
+        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '#'))
+            return false;
+        j++;
+    }
+    if (j >= max_end || data[j] != ';' || j == i + 1)
+        return false;
+    size_t n = j - (i + 1);
+    const unsigned char *s = data + i + 1;
+    if (s[0] == '#')
+    {
+        size_t k = 1;
+        bool hex = false;
+        if (n > 1 && (s[1] == 'x' || s[1] == 'X'))
+        {
+            hex = true;
+            k = 2;
+        }
+        if (k >= n)
+            return false;
+        for (; k < n; k++)
+        {
+            unsigned char c = s[k];
+            if (hex)
+            {
+                if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')))
+                    return false;
+            }
+            else if (!(c >= '0' && c <= '9'))
+            {
+                return false;
+            }
+        }
+        *io_i = j + 1;
+        return true;
+    }
+    static const char *const named[] = { "amp", "lt", "gt", "quot", "apos" };
+    for (size_t t = 0; t < sizeof(named) / sizeof(named[0]); t++)
+    {
+        if (strlen(named[t]) == n && memcmp(s, named[t], n) == 0)
+        {
+            *io_i = j + 1;
+            return true;
+        }
+    }
+    return false;
+}
+
+/* Bounded XML well-formedness check for the save files: optional BOM / XML
+ * declaration / comments / DOCTYPE, a single root element named <root ...>
+ * containing at least one nested element, balanced start/end tags (attributes,
+ * quoted values, entities, CDATA, comments and processing instructions are
+ * scanned), and only whitespace after the root end tag. Rejects mismatched or
+ * unclosed tags, a truncated document, garbage outside the root, NUL/control
+ * bytes and entity syntax errors. The tag stack is a fixed 256-entry array on
+ * the launcher stack (no allocation, depth bounded). */
 static bool save_xml_valid(const unsigned char *data, size_t len, const char *root)
 {
     if (data == NULL || len == 0 || root == NULL)
@@ -338,53 +465,263 @@ static bool save_xml_valid(const unsigned char *data, size_t len, const char *ro
     size_t i = 0;
     if (len >= 3 && data[0] == 0xEF && data[1] == 0xBB && data[2] == 0xBF)
         i = 3;
-    for (;;)
+    size_t root_len = strlen(root);
+    if (root_len == 0)
+        return false;
+
+    enum { SAVE_XML_MAX_DEPTH = 256 };
+    size_t stack_off[SAVE_XML_MAX_DEPTH];
+    size_t stack_len[SAVE_XML_MAX_DEPTH];
+    unsigned depth = 0;
+    bool seen_root = false;
+    bool root_closed = false;
+    bool root_has_child = false;
+
+    while (i < len)
     {
-        while (i < len && isspace(data[i]))
+        unsigned char c = data[i];
+        if (c == '<')
+        {
+            if (i + 1 >= len)
+                return false;
+            unsigned char n = data[i + 1];
+            if (n == '?')
+            {
+                i += 2;
+                bool closed = false;
+                while (i + 1 < len)
+                {
+                    if (data[i] == '?' && data[i + 1] == '>')
+                    {
+                        i += 2;
+                        closed = true;
+                        break;
+                    }
+                    if (save_xml_bad_byte(data[i]))
+                        return false;
+                    i++;
+                }
+                if (!closed)
+                    return false;
+                continue;
+            }
+            if (n == '!')
+            {
+                if (i + 4 <= len && memcmp(data + i, "<!--", 4) == 0)
+                {
+                    i += 4;
+                    bool closed = false;
+                    while (i + 2 < len)
+                    {
+                        if (data[i] == '-' && data[i + 1] == '-' && data[i + 2] == '>')
+                        {
+                            i += 3;
+                            closed = true;
+                            break;
+                        }
+                        if (save_xml_bad_byte(data[i]))
+                            return false;
+                        i++;
+                    }
+                    if (!closed)
+                        return false;
+                    continue;
+                }
+                if (i + 9 <= len && memcmp(data + i, "<![CDATA[", 9) == 0)
+                {
+                    if (depth == 0)
+                        return false;
+                    i += 9;
+                    bool closed = false;
+                    while (i + 2 < len)
+                    {
+                        if (data[i] == ']' && data[i + 1] == ']' && data[i + 2] == '>')
+                        {
+                            i += 3;
+                            closed = true;
+                            break;
+                        }
+                        if (save_xml_bad_byte(data[i]))
+                            return false;
+                        i++;
+                    }
+                    if (!closed)
+                        return false;
+                    continue;
+                }
+                if (i + 9 <= len && memcmp(data + i, "<!DOCTYPE", 9) == 0 && depth == 0 && !seen_root)
+                {
+                    i += 9;
+                    int bracket = 0;
+                    int quote = 0;
+                    bool closed = false;
+                    while (i < len)
+                    {
+                        unsigned char d = data[i++];
+                        if (save_xml_bad_byte(d))
+                            return false;
+                        if (quote != 0)
+                        {
+                            if (d == (unsigned char)quote)
+                                quote = 0;
+                            continue;
+                        }
+                        if (d == '"' || d == '\'')
+                        {
+                            quote = d;
+                            continue;
+                        }
+                        if (d == '[')
+                        {
+                            bracket++;
+                            continue;
+                        }
+                        if (d == ']')
+                        {
+                            if (bracket > 0)
+                                bracket--;
+                            continue;
+                        }
+                        if (d == '>' && bracket == 0)
+                        {
+                            closed = true;
+                            break;
+                        }
+                    }
+                    if (!closed)
+                        return false;
+                    continue;
+                }
+                return false;
+            }
+            if (n == '/')
+            {
+                i += 2;
+                if (depth == 0 || i >= len || !save_xml_is_name_start(data[i]))
+                    return false;
+                size_t name_off = i;
+                i++;
+                while (i < len && save_xml_is_name_char(data[i]))
+                    i++;
+                size_t name_len = i - name_off;
+                if (!save_xml_skip_space(data, len, &i) || data[i] != '>')
+                    return false;
+                i++;
+                depth--;
+                if (name_len != stack_len[depth]
+                    || memcmp(data + stack_off[depth], data + name_off, name_len) != 0)
+                    return false;
+                if (depth == 0)
+                    root_closed = true;
+                continue;
+            }
+
+            /* Opening tag. */
+            if (root_closed || !save_xml_is_name_start(n))
+                return false;
+            if (depth == 0 && seen_root)
+                return false;
+            if (depth >= SAVE_XML_MAX_DEPTH)
+                return false;
+            size_t name_off = i + 1;
+            size_t name_end = name_off + 1;
+            while (name_end < len && save_xml_is_name_char(data[name_end]))
+                name_end++;
+            size_t name_len = name_end - name_off;
+            if (depth == 0)
+            {
+                if (name_len != root_len || memcmp(data + name_off, root, root_len) != 0)
+                    return false;
+                seen_root = true;
+            }
+            else if (depth == 1)
+            {
+                root_has_child = true;
+            }
+            i = name_end;
+            bool self_close = false;
+            for (;;)
+            {
+                if (!save_xml_skip_space(data, len, &i))
+                    return false;
+                if (data[i] == '>')
+                {
+                    i++;
+                    break;
+                }
+                if (data[i] == '/')
+                {
+                    if (i + 1 >= len || data[i + 1] != '>')
+                        return false;
+                    i += 2;
+                    self_close = true;
+                    break;
+                }
+                if (!save_xml_is_name_start(data[i]))
+                    return false;
+                i++;
+                while (i < len && save_xml_is_name_char(data[i]))
+                    i++;
+                if (!save_xml_skip_space(data, len, &i) || data[i] != '=')
+                    return false;
+                i++;
+                if (!save_xml_skip_space(data, len, &i) || (data[i] != '"' && data[i] != '\''))
+                    return false;
+                unsigned char quote = data[i++];
+                bool attr_closed = false;
+                while (i < len)
+                {
+                    unsigned char d = data[i];
+                    if (d == quote)
+                    {
+                        i++;
+                        attr_closed = true;
+                        break;
+                    }
+                    if (d == '<' || save_xml_bad_byte(d))
+                        return false;
+                    if (d == '&')
+                    {
+                        if (!save_xml_entity_valid(data, len, &i))
+                            return false;
+                        continue;
+                    }
+                    i++;
+                }
+                if (!attr_closed)
+                    return false;
+            }
+            if (self_close)
+            {
+                if (depth == 0)
+                    root_closed = true; /* rejected below: root has no child element */
+                continue;
+            }
+            stack_off[depth] = name_off;
+            stack_len[depth] = name_len;
+            depth++;
+            continue;
+        }
+
+        if (save_xml_bad_byte(c))
+            return false;
+        if (root_closed || depth == 0)
+        {
+            if (!(c == ' ' || c == '\t' || c == '\r' || c == '\n'))
+                return false;
             i++;
-        if (i + 1 < len && data[i] == '<' && data[i + 1] == '?')
-        {
-            size_t end = i + 2;
-            while (end + 1 < len && !(data[end] == '?' && data[end + 1] == '>'))
-                end++;
-            if (end + 1 >= len)
-                return false;
-            i = end + 2;
             continue;
         }
-        if (i + 3 < len && memcmp(data + i, "<!--", 4) == 0)
+        if (c == '&')
         {
-            size_t end = i + 4;
-            while (end + 2 < len && !(data[end] == '-' && data[end + 1] == '-' && data[end + 2] == '>'))
-                end++;
-            if (end + 2 >= len)
+            if (!save_xml_entity_valid(data, len, &i))
                 return false;
-            i = end + 3;
             continue;
         }
-        break;
+        i++;
     }
 
-    size_t root_len = strlen(root);
-    if (root_len == 0 || i >= len || data[i] != '<' || i + 1 + root_len > len)
-        return false;
-    if (memcmp(data + i + 1, root, root_len) != 0)
-        return false;
-    char after = (i + 1 + root_len < len) ? (char)data[i + 1 + root_len] : '\0';
-    if (!(after == '>' || after == '/' || after == ' ' || after == '\t' || after == '\r' || after == '\n'))
-        return false;
-
-    size_t end = len;
-    while (end > 0 && isspace(data[end - 1]))
-        end--;
-    size_t close_len = root_len + 3; /* "</" + root + ">" */
-    if (end < close_len)
-        return false;
-    if (data[end - close_len] != '<' || data[end - close_len + 1] != '/')
-        return false;
-    if (memcmp(data + end - close_len + 2, root, root_len) != 0 || data[end - 1] != '>')
-        return false;
-    return true;
+    return seen_root && root_closed && depth == 0 && root_has_child;
 }
 
 /* Inflate a zlib stream (RFC 1950) from src_path into a malloc'd buffer that
@@ -491,40 +828,208 @@ static bool save_inflate_file(const char *src_path, unsigned char **out_data, si
     return true;
 }
 
-/* Write an in-memory buffer to dst (wb); removes a partial file on failure. */
+/* Inflate an in-memory zlib stream (RFC 1950) with the same bounded output
+ * rules as save_inflate_file (used for the SJ01 container's compressed JSON
+ * payload). Returns true on success; caller frees *out_data. */
+static bool save_inflate_buffer(const unsigned char *src, size_t src_len, const char *label,
+                                unsigned char **out_data, size_t *out_size)
+{
+    *out_data = NULL;
+    *out_size = 0;
+    if (src == NULL || src_len == 0)
+    {
+        io_debugf("switch-saves: inflate %s failed (empty compressed payload)", label);
+        return false;
+    }
+
+    size_t cap = SAVE_INFLATE_MIN;
+    size_t len = 0;
+    unsigned char *buf = malloc(cap);
+    if (buf == NULL)
+    {
+        io_debugf("switch-saves: inflate out of memory (%u bytes)", (unsigned)cap);
+        return false;
+    }
+
+    z_stream zs;
+    memset(&zs, 0, sizeof(zs));
+    int zr = inflateInit(&zs);
+    if (zr != Z_OK)
+    {
+        io_debugf("switch-saves: inflateInit failed (%d)", zr);
+        free(buf);
+        return false;
+    }
+
+    zs.next_in = (unsigned char *)src;
+    zs.avail_in = (uInt)src_len;
+    bool ok = false;
+    for (;;) {
+        if (len == cap) {
+            if (cap >= SAVE_INFLATE_MAX) {
+                io_debugf("switch-saves: inflated size exceeds %u bytes cap for %s",
+                          (unsigned)SAVE_INFLATE_MAX, label);
+                break;
+            }
+            size_t new_cap = cap * 2u;
+            if (new_cap > SAVE_INFLATE_MAX)
+                new_cap = SAVE_INFLATE_MAX;
+            unsigned char *grown = realloc(buf, new_cap);
+            if (grown == NULL) {
+                io_debugf("switch-saves: inflate out of memory (%u bytes)", (unsigned)new_cap);
+                break;
+            }
+            buf = grown;
+            cap = new_cap;
+        }
+        uInt room = (uInt)(cap - len);
+        zs.next_out = buf + len;
+        zs.avail_out = room;
+        zr = inflate(&zs, Z_NO_FLUSH);
+        len += (size_t)(room - zs.avail_out);
+        if (zr == Z_STREAM_END) {
+            ok = true;
+            break;
+        }
+        if (zr != Z_OK) {
+            if (zr == Z_BUF_ERROR && zs.avail_in == 0 && room > 0)
+                io_debugf("switch-saves: inflate %s is truncated (after %zu bytes)", label, len);
+            else
+                io_debugf("switch-saves: inflate %s failed (%d) after %zu bytes", label, zr, len);
+            break;
+        }
+        if (zs.avail_in == 0 && room > 0 && zs.avail_out > 0) {
+            io_debugf("switch-saves: inflate %s ended without zlib stream end (truncated, %zu bytes)", label, len);
+            break;
+        }
+    }
+    inflateEnd(&zs);
+    if (!ok) {
+        free(buf);
+        return false;
+    }
+    *out_data = buf;
+    *out_size = len;
+    return true;
+}
+
+/* Write an in-memory buffer to dst (wb), flush to storage (fsync) and remove a
+ * partial file on failure. Returns true only after the data reached the SD FS. */
 static bool save_write_buffer(const char *dst, const unsigned char *data, size_t size, save_copy_stats *stats)
 {
     FILE *out = fopen(dst, "wb");
     if (out == NULL)
     {
         io_debugf("switch-saves: create %s failed (errno=%d)", dst, errno);
+        if (stats != NULL)
+            stats->failed++;
         return false;
     }
     bool ok = (size == 0) || (fwrite(data, 1, size, out) == size);
     if (!ok)
         io_debugf("switch-saves: write %s failed (errno=%d)", dst, errno);
+    if (ok && fflush(out) != 0)
+    {
+        io_debugf("switch-saves: flush %s failed (errno=%d)", dst, errno);
+        ok = false;
+    }
+    /* Power-loss safety: flush the file's data to the SD card before the caller
+     * renames the staging directory into Saves/ (fflush only reaches the FS
+     * write cache; first-import-wins would otherwise keep a 0-byte/partial file). */
+    if (ok && fsync(fileno(out)) != 0)
+    {
+        io_debugf("switch-saves: fsync %s failed (errno=%d)", dst, errno);
+        ok = false;
+    }
     if (fclose(out) != 0)
         ok = false;
     if (!ok) {
         (void)remove(dst);
+        if (stats != NULL)
+            stats->failed++;
         return false;
     }
-    stats->bytes += (unsigned long long)size;
-    stats->files++;
+    if (stats != NULL) {
+        stats->bytes += (unsigned long long)size;
+        stats->files++;
+    }
     return true;
 }
 
 /* Import one validated file from a save folder into the staged Saves/.import-<name>/ dir.
- * Only two formats are accepted:
+ * Accepted formats:
  *   - plain XML (optional UTF-8 BOM + "<?xml") that passes save_xml_valid(root)
  *   - zlib header + successful full inflation to XML that passes save_xml_valid(root)
+ *   - the build's own SJ01 JSON-save container for the main <SaveGame> file:
+ *     "SJ01" + flags byte (only bit 0 = zlib-compressed JSON is defined) +
+ *     payload; compressed payloads must fully inflate within the cap, and the
+ *     JSON payload must start with '{'. The validated container is staged
+ *     byte-identically.
  * Anything else (empty file, truncated/garbage, zlib inflate failure, non-XML inflated
- * data, corrupt XML, wrong root) is rejected: no raw fallback, so a corrupt save is never
- * promoted as success and the user's source stays in saves-import/. */
+ * data, corrupt XML, wrong root, truncated/garbage SJ01) is rejected: no raw fallback, so a
+ * corrupt save is never promoted as success and the user's source stays in saves-import/. */
 static bool save_import_file(const char *src, const char *dst, save_copy_stats *stats, const char *root)
 {
     unsigned char magic[8];
     size_t n = save_read_magic(src, magic, sizeof(magic));
+
+    if (save_is_sj01_magic(magic, n))
+    {
+        if (strcmp(root, "SaveGame") != 0)
+        {
+            io_debugf("switch-saves: file %s: SJ01 container is only valid for the main save, not <%s>",
+                      save_basename(src), root);
+            return false;
+        }
+        unsigned char *raw = NULL;
+        size_t raw_size = 0;
+        if (!save_read_all(src, &raw, &raw_size, SAVE_JSON_MAX) || raw_size < 5)
+        {
+            io_debugf("switch-saves: file %s: cannot read SJ01 container; rejecting", save_basename(src));
+            free(raw);
+            return false;
+        }
+        unsigned flags = raw[4];
+        if ((flags & ~0x01u) != 0)
+        {
+            io_debugf("switch-saves: file %s: SJ01 container has unknown flags 0x%02x; rejecting",
+                      save_basename(src), flags);
+            free(raw);
+            return false;
+        }
+        bool shape_ok = false;
+        if ((flags & 0x01u) != 0)
+        {
+            unsigned char *json = NULL;
+            size_t json_size = 0;
+            if (save_inflate_buffer(raw + 5, raw_size - 5, save_basename(src), &json, &json_size))
+            {
+                shape_ok = json_size > 0 && json[0] == '{';
+                free(json);
+            }
+            if (!shape_ok)
+                io_debugf("switch-saves: file %s: SJ01 compressed JSON is truncated or not a JSON object; rejecting",
+                          save_basename(src));
+        }
+        else
+        {
+            shape_ok = raw_size > 5 && raw[5] == '{';
+            if (!shape_ok)
+                io_debugf("switch-saves: file %s: SJ01 plain JSON is empty or not a JSON object; rejecting",
+                          save_basename(src));
+        }
+        if (!shape_ok)
+        {
+            free(raw);
+            return false;
+        }
+        bool ok = save_write_buffer(dst, raw, raw_size, stats);
+        io_debugf("switch-saves: file %s: SJ01 container (%s) validated, %s",
+                  save_basename(src), (flags & 0x01u) != 0 ? "zlib" : "plain",
+                  ok ? "copied" : "WRITE FAILED");
+        free(raw);
+        return ok;
+    }
 
     if (save_is_zlib_header(magic, n))
     {
@@ -578,11 +1083,18 @@ static bool save_import_file(const char *src, const char *dst, save_copy_stats *
 static void save_copy_tree(const char *src, const char *dst, save_copy_stats *stats, unsigned depth)
 {
     if (depth > 16)
+    {
+        io_debugf("switch-saves: mirror tree too deep at %s", src);
+        if (stats != NULL)
+            stats->failed++;
         return;
+    }
     DIR *d = opendir(src);
     if (d == NULL)
     {
         io_debugf("switch-saves: opendir(%s) failed (errno=%d)", src, errno);
+        if (stats != NULL)
+            stats->failed++;
         return;
     }
     struct dirent *ent;
@@ -593,12 +1105,21 @@ static void save_copy_tree(const char *src, const char *dst, save_copy_stats *st
         char dp[SAVE_PATH_MAX];
         if (!save_join_path(sp, sizeof(sp), src, ent->d_name) ||
             !save_join_path(dp, sizeof(dp), dst, ent->d_name))
+        {
+            io_debugf("switch-saves: mirror path too long under %s", src);
+            if (stats != NULL)
+                stats->failed++;
             continue;
+        }
         if (save_is_dir(sp)) {
-            save_ensure_dir(dp);
+            if (!save_ensure_dir(dp)) {
+                if (stats != NULL)
+                    stats->failed++;
+                continue;
+            }
             save_copy_tree(sp, dp, stats, depth + 1);
         } else if (save_is_file(sp)) {
-            (void)save_copy_file(sp, dp, stats);
+            (void)save_copy_file(sp, dp, stats); /* counts files/bytes/failed in stats */
         }
     }
     closedir(d);
@@ -679,6 +1200,17 @@ static bool save_find_main_file(const char *dir, char *out, size_t cap)
     return found;
 }
 
+/* DBI/JKSV export metadata that commonly sits next to save folders. These are
+ * not user save content and must not keep saves-import/ alive forever. */
+static bool save_metadata_ignorable(const char *name)
+{
+    if (name[0] == '.')
+        return true;
+    if (strcmp(name, "startup_preferences") == 0)
+        return true;
+    return false;
+}
+
 static bool save_backup_name_is_imported(const char *name, const char *target)
 {
     /* Backup variants copied next to the imported pair (target = canonical save name). */
@@ -747,7 +1279,7 @@ static save_promote_result save_promote_folder(const char *dir, save_tally *tall
      * ("" -> "_old" -> "_STARDEWVALLEYSAVETMP") so a valid backup is used when
      * the final file is missing or corrupt. */
     const char *used_suffix = NULL;
-    save_copy_stats stats = { 0, 0 };
+    save_copy_stats stats = { 0, 0, 0 };
     for (size_t i = 0; i < sizeof(g_backup_suffixes) / sizeof(g_backup_suffixes[0]); i++)
     {
         const char *suffix = g_backup_suffixes[i];
@@ -771,7 +1303,7 @@ static save_promote_result save_promote_folder(const char *dir, save_tally *tall
             return SAVE_PROMOTE_FAILED;
         }
 
-        save_copy_stats attempt = { 0, 0 };
+        save_copy_stats attempt = { 0, 0, 0 };
         char dst_path[SAVE_PATH_MAX];
         bool ok = false;
         if (save_join_path(dst_path, sizeof(dst_path), tmp_path, "SaveGameInfo"))
@@ -816,17 +1348,23 @@ static save_promote_result save_promote_folder(const char *dir, save_tally *tall
                 continue;
             if (!save_join_path(dst_path, sizeof(dst_path), tmp_path, name_buf))
                 continue;
-            save_copy_stats backup_stats = { 0, 0 };
+            save_copy_stats backup_stats = { 0, 0, 0 };
             if (!save_copy_file(src_path, dst_path, &backup_stats))
             {
                 io_debugf("switch-saves: could not copy backup %s (source kept)", name_buf);
                 if (has_extras != NULL)
                     *has_extras = true;
+                else
+                    tally->failed++; /* console mirror: surface through console_error */
             }
         }
     }
 
-    /* Count any other files/folders that were not consumed: they keep saves-import/. */
+    /* Count any other files/folders that were not consumed: they keep saves-import/.
+     * Only a regular file that was actually copied/imported counts as consumed:
+     * a directory named like a backup (<Farm>_old/, SaveGameInfo_old/) is user
+     * data and always keeps saves-import/. Known DBI/JKSV/macOS metadata files
+     * (.dbi_save_info.ini, .DS_Store, ._*, startup_preferences) are ignored. */
     unsigned skipped = 0;
     DIR *d = opendir(dir);
     if (d != NULL) {
@@ -834,6 +1372,16 @@ static save_promote_result save_promote_folder(const char *dir, save_tally *tall
         while ((ent = readdir(d)) != NULL) {
             if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0)
                 continue;
+            char ent_path[SAVE_PATH_MAX];
+            bool is_regular = save_join_path(ent_path, sizeof(ent_path), dir, ent->d_name)
+                && save_is_file(ent_path);
+            if (is_regular && save_metadata_ignorable(ent->d_name))
+                continue;
+            if (!is_regular)
+            {
+                skipped++;
+                continue;
+            }
             char imported_name[SAVE_NAME_MAX];
             bool consumed = false;
             if (strcmp(ent->d_name, "SaveGameInfo") == 0 || strcmp(ent->d_name, target) == 0)
@@ -874,17 +1422,6 @@ static save_promote_result save_promote_folder(const char *dir, save_tally *tall
               target, stats.files, stats.bytes, dir);
     tally->imported++;
     return SAVE_PROMOTE_IMPORTED;
-}
-
-/* DBI/JKSV export metadata that commonly sits next to save folders. These are
- * not user save content and must not keep saves-import/ alive forever. */
-static bool save_metadata_ignorable(const char *name)
-{
-    if (name[0] == '.')
-        return true;
-    if (strcmp(name, "startup_preferences") == 0)
-        return true;
-    return false;
 }
 
 static bool save_dir_has_info(const char *root)
@@ -989,6 +1526,7 @@ static bool save_mirror_from_console(save_tally *tally, bool *had_error)
     };
     bool mirrored = false;
     bool all_reader_ok = false;
+    bool any_reader_opened = false;
     unsigned total_candidates = 0;
     unsigned mounted = 0;
 
@@ -1001,6 +1539,7 @@ static bool save_mirror_from_console(save_tally *tally, bool *had_error)
         io_debugf("switch-saves: fsOpenSaveDataInfoReader(%d) -> %08X", (int)reader_spaces[s], rc);
         if (R_FAILED(rc))
             continue;
+        any_reader_opened = true;
         if (reader_spaces[s] == FsSaveDataSpaceId_All)
             all_reader_ok = true;
 
@@ -1014,8 +1553,11 @@ static bool save_mirror_from_console(save_tally *tally, bool *had_error)
                 /* Some FS implementations (e.g. NeXium) report end-of-list as
                  * result 1 with count 0 instead of result 0; a console with no
                  * Stardew save must not be reported as a failed save import. */
-                if (rc == 1 && count <= 0)
+                if (rc == 1 && count == 0) {
+                    io_debugf("switch-saves: reader %d returned result 1 with count 0 (emulator end-of-list); stopping enumeration",
+                              (int)reader_spaces[s]);
                     break;
+                }
                 io_debugf("switch-saves: fsSaveDataInfoReaderRead -> %08X", rc);
                 if (had_error != NULL)
                     *had_error = true;
@@ -1060,22 +1602,34 @@ static bool save_mirror_from_console(save_tally *tally, bool *had_error)
                 }
                 mounted++;
 
-                (void)staging_remove_tree(SD_MIRROR_DIR);
-                save_ensure_dir(SD_STAGING_ROOT);
-                save_ensure_dir(SD_MIRROR_DIR);
-                save_copy_stats stats = { 0, 0 };
-                save_copy_tree(SRC_DEVICE ":/", SD_MIRROR_DIR, &stats, 0);
+                bool prep_ok = staging_remove_tree(SD_MIRROR_DIR);
+                if (!save_ensure_dir(SD_STAGING_ROOT) || !save_ensure_dir(SD_MIRROR_DIR))
+                    prep_ok = false;
+                if (!prep_ok && had_error != NULL)
+                    *had_error = true;
+                save_copy_stats stats = { 0, 0, 0 };
+                if (prep_ok)
+                    save_copy_tree(SRC_DEVICE ":/", SD_MIRROR_DIR, &stats, 0);
                 int unmount_rc = fsdevUnmountDevice(SRC_DEVICE);
                 if (unmount_rc != 0) {
                     io_debugf("switch-saves: fsdevUnmountDevice(%s) -> %d", SRC_DEVICE, unmount_rc);
                     if (had_error != NULL)
                         *had_error = true;
                 }
-                io_debugf("switch-saves: mirrored official save data: %u files, %llu bytes",
-                          stats.files, stats.bytes);
+                io_debugf("switch-saves: mirrored official save data: %u files, %llu bytes, %u failed",
+                          stats.files, stats.bytes, stats.failed);
                 if (stats.files > 0) {
                     mirrored = true;
                     save_scan_dir(SD_MIRROR_DIR, 0, tally, NULL);
+                }
+                /* A mounted candidate that produced zero files or lost any
+                 * file/directory/mkdir during the mirror is a real error: do not
+                 * let it look like "no official save on this console". */
+                if (stats.files == 0 || stats.failed > 0) {
+                    io_debugf("switch-saves: console save mirror incomplete or empty (%u files, %u failed)",
+                              stats.files, stats.failed);
+                    if (had_error != NULL)
+                        *had_error = true;
                 }
             }
         }
@@ -1083,6 +1637,11 @@ static bool save_mirror_from_console(save_tally *tally, bool *had_error)
         fsSaveDataInfoReaderClose(&reader);
         io_debugf("switch-saves: reader %d: %u entries, %u official-title candidate(s)",
                   (int)reader_spaces[s], seen, candidates);
+    }
+    if (!any_reader_opened) {
+        io_debugf("switch-saves: no save-data info reader could be opened");
+        if (had_error != NULL)
+            *had_error = true;
     }
     if (total_candidates > 0 && mounted == 0 && had_error != NULL)
         *had_error = true;
@@ -1122,6 +1681,11 @@ switch_saves_status switch_saves_import(void)
         tally.failed += import_tally.failed;
         import_failed = import_tally.failed;
     }
+    /* Any failure during the console-mirror import (or its copy) must reach
+     * status.console_error: mirror_error covers FS/read errors, and failed
+     * save-folder promotions in the mirror are counted in tally.failed above
+     * import_failed. */
+    bool console_failed = mirror_error || (tally.failed > import_failed);
 
     io_debugf("switch-saves: done (console mirror=%s, imported=%u, kept=%u, failed=%u)",
               status.mirrored ? "yes" : "no", tally.imported, tally.kept, tally.failed);
@@ -1141,7 +1705,7 @@ switch_saves_status switch_saves_import(void)
     io_debugf("switch-saves: cleanup: official-save-data=%s, saves-import=%s, tmp=%s",
               staging_status_name(cleanup.mirror), import_status, staging_status_name(cleanup.tmp));
 
-    status.console_error = mirror_error || (tally.failed > import_failed);
+    status.console_error = console_failed;
     status.unimported = import_unimported;
     status.imported = tally.imported;
     status.kept = tally.kept;

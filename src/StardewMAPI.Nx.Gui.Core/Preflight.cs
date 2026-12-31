@@ -136,11 +136,16 @@ public static class PreflightChecker
         ("SaveJson", "StardewMAPI.Nx.SaveSerialization", "stardewmapi-nx-save-json.dll"),
     ];
 
-    public static PreflightReport Check(PreflightRequest request, ISystemProbe probe, string? environmentRepoRoot = null)
+    public static PreflightReport Check(
+        PreflightRequest request,
+        ISystemProbe probe,
+        string? environmentRepoRoot = null,
+        Func<string, string?>? getEnvironmentVariable = null)
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(probe);
 
+        var getEnv = getEnvironmentVariable ?? Environment.GetEnvironmentVariable;
         var checks = new List<PreflightCheck>();
         var repoRoot = RepoLocator.FindRepoRoot(probe, request.RepoRoot, environmentRepoRoot);
         request = NormalizeRequest(request, repoRoot);
@@ -157,11 +162,11 @@ public static class PreflightChecker
         checks.Add(CheckContentRoot(cli.Available, cli.ProbeOk, cli.Capabilities, request.ContentRoot));
         checks.Add(CheckJsonSaves(cli.Available, cli.ProbeOk, cli.Capabilities, request.JsonSaves));
         checks.Add(CheckLz4Xnb(cli.Available, cli.ProbeOk, cli.Capabilities, request.Lz4Xnb));
-        checks.Add(CheckAotMode(cli.Available, cli.ProbeOk, cli.Capabilities, request.AotMode, request.Docker, request.DockerImage));
+        checks.Add(CheckAotMode(cli.Available, cli.ProbeOk, cli.Capabilities, request.AotMode, request.Docker, request.DockerImage, probe, getEnv));
         checks.Add(CheckPerfLogging(cli.Available, cli.ProbeOk, cli.Capabilities, request.PerformanceLogging));
         checks.Add(CheckModAot(request.ModAot, modsPresent));
 
-        checks.Add(CheckDocker(request, probe));
+        checks.Add(CheckDocker(request, probe, getEnv));
         checks.Add(CheckBuildTools(repoRoot, request.GenerateContentReaders, request.JsonSaves, probe));
         checks.Add(CheckCompatMonogame(repoRoot, probe));
         checks.Add(CheckSmapi(repoRoot, modsPresent, probe));
@@ -199,12 +204,15 @@ public static class PreflightChecker
         }, repoRoot);
         var isNsp = request.OutputKind == OutputKind.Nsp;
         var errors = new List<string>();
-        var checks = new[]
+        var modsPresent = ModScanner.HasAnyMod(preflight.ModsDir, probe);
+        var checks = new List<PreflightCheck>
         {
+            CheckRepo(repoRoot, preflight, probe, modsPresent),
             CheckGame(preflight, probe),
             CheckMods(preflight, probe),
             CheckKeys(repoRoot, isNsp, preflight.KeysFile, probe),
             CheckIconAndNpdm(repoRoot, isNsp, preflight.IconPath, probe),
+            CheckInputsDir(preflight.InputsDir, probe),
             CheckOutput(repoRoot, preflight, probe),
         };
         foreach (var check in checks)
@@ -215,7 +223,32 @@ public static class PreflightChecker
             }
         }
 
+        var contentRoot = (request.ContentRoot ?? string.Empty).Trim();
+        if (contentRoot.Length > 0 && ValidateContentRoot(contentRoot) is { } contentRootError)
+        {
+            errors.Add($"Content root (--content-root, optional): {contentRootError}");
+        }
+
         return errors;
+    }
+
+    /// <summary>Mirrors the CLI/stage_patch validation for <c>--content-root</c>; returns an error message or null.</summary>
+    public static string? ValidateContentRoot(string root)
+    {
+        if (string.IsNullOrEmpty(root))
+        {
+            return "--content-root requires a non-empty root (for example romfs:/Content)";
+        }
+
+        foreach (var character in root)
+        {
+            if (char.IsWhiteSpace(character) || char.IsControl(character))
+            {
+                return $"--content-root must not contain whitespace or control characters: {root}";
+            }
+        }
+
+        return root.Length > 255 ? $"--content-root is too long ({root.Length} characters; maximum 255)" : null;
     }
 
     private static PreflightRequest NormalizeRequest(PreflightRequest request, string? repoRoot)
@@ -235,22 +268,11 @@ public static class PreflightChecker
         };
     }
 
-    /// <summary>True when <paramref name="modsDir"/> contains at least one mod (root or direct child with manifest.json), matching the CLI's HasMods.</summary>
-    private static bool HasMods(string modsDir, ISystemProbe probe)
-    {
-        var dir = PathUtil.NormalizeInput(modsDir);
-        if (dir.Length == 0 || !probe.DirectoryExists(dir))
-        {
-            return false;
-        }
-
-        if (probe.FileExists(Path.Combine(dir, "manifest.json")))
-        {
-            return true;
-        }
-
-        return probe.GetDirectories(dir).Any(child => probe.FileExists(Path.Combine(child, "manifest.json")));
-    }
+    /// <summary>
+    /// True when <paramref name="modsDir"/> contains at least one mod: a manifest.json at the root,
+    /// in a direct child, or in a nested/grouped subfolder (same rule as the CLI's mod discovery).
+    /// </summary>
+    private static bool HasMods(string modsDir, ISystemProbe probe) => ModScanner.HasAnyMod(modsDir, probe);
 
     private sealed record CliCheckResult(PreflightCheck Check, string? CliPath, CliCapabilities Capabilities, bool Available, bool ProbeOk);
 
@@ -604,7 +626,15 @@ public static class PreflightChecker
             "Supported by the CLI; stage_package.sh / stage_nsp.sh transcode LZX XNB payloads to raw LZ4 (faster asset decoding on the Switch, larger NSP).");
     }
 
-    private static PreflightCheck CheckAotMode(bool cliAvailable, bool probeOk, CliCapabilities capabilities, AotMode aotMode, DockerMode docker, string dockerImage)
+    private static PreflightCheck CheckAotMode(
+        bool cliAvailable,
+        bool probeOk,
+        CliCapabilities capabilities,
+        AotMode aotMode,
+        DockerMode docker,
+        string dockerImage,
+        ISystemProbe probe,
+        Func<string, string?> getEnv)
     {
         const string title = "AOT mode (Fast vs Optimized)";
         if (aotMode != AotMode.Optimized)
@@ -632,8 +662,9 @@ public static class PreflightChecker
                 "Rebuild/update the CLI (src/StardewMAPI.Nx.Cli), or select 'Fast (standard AOT)'.");
         }
 
+        var usesDocker = docker == DockerMode.Force || (docker == DockerMode.Auto && AutoUsesDocker(probe, getEnv));
         var image = string.IsNullOrWhiteSpace(dockerImage) ? GuiSettings.DefaultDockerImage : dockerImage.Trim();
-        var llvmBundled = docker != DockerMode.Disable && string.Equals(image, GuiSettings.DefaultDockerImage, StringComparison.Ordinal);
+        var llvmBundled = usesDocker && string.Equals(image, GuiSettings.DefaultDockerImage, StringComparison.Ordinal);
         return new PreflightCheck("aot-mode", title, CheckStatus.Ok, llvmBundled
             ? "Optimized (LLVM AOT + generic-instance dedup): stage_aot.sh runs with --llvm --aot-dedup; the default Release toolchain image bundles the LLVM 19 compiler. The AOT stage takes much longer and produces smaller, faster code."
             : "Optimized (LLVM AOT + generic-instance dedup): stage_aot.sh runs with --llvm --aot-dedup. The LLVM compiler must exist in the aot toolchain (bundled in the default Release SDK image; with Docker disabled or a legacy Debug SDK, install it with scripts/fetch_llvm_aot.sh or pass --llvm-aot-dir). The AOT stage takes much longer.");
@@ -666,7 +697,44 @@ public static class PreflightChecker
             "Rebuild/update the CLI (src/StardewMAPI.Nx.Cli) so performance diagnostics can be controlled explicitly.");
     }
 
-    private static PreflightCheck CheckDocker(PreflightRequest request, ISystemProbe probe)
+    public const string ContainerEngineEnvironmentVariable = "DOCKER";
+
+    public const string LegacyContainerEngineEnvironmentVariable = "STARDEWMAPI_NX_ENGINE";
+
+    /// <summary>Container engine executable: <c>DOCKER</c> → <c>STARDEWMAPI_NX_ENGINE</c> → <c>docker</c> (same precedence as the CLI).</summary>
+    public static string ResolveContainerEngine(Func<string, string?>? getEnvironmentVariable = null)
+    {
+        var get = getEnvironmentVariable ?? Environment.GetEnvironmentVariable;
+        foreach (var name in new[] { ContainerEngineEnvironmentVariable, LegacyContainerEngineEnvironmentVariable })
+        {
+            var value = PathUtil.NormalizeInput(get(name));
+            if (value.Length > 0)
+            {
+                return value;
+            }
+        }
+
+        return "docker";
+    }
+
+    private static bool HasCompleteNativeLinuxToolchain(ISystemProbe probe, Func<string, string?> getEnv)
+    {
+        var devkit = !string.IsNullOrWhiteSpace(getEnv("DEVKITPRO")) || probe.DirectoryExists("/opt/devkitpro");
+        var mono = !string.IsNullOrWhiteSpace(getEnv("MONO_NX_SDK")) || probe.DirectoryExists("/opt/mono-nx-sdk");
+        return devkit && mono;
+    }
+
+    /// <summary>
+    /// Mirrors the CLI's Docker Auto policy: Windows/macOS always wrap aot/link/nsp in Docker; Linux
+    /// uses Docker unless BOTH native toolchains (devkitPro and mono-nx SDK) are present.
+    /// </summary>
+    public static bool AutoUsesDocker(ISystemProbe probe, Func<string, string?>? getEnvironmentVariable = null)
+    {
+        ArgumentNullException.ThrowIfNull(probe);
+        return probe.IsWindows || probe.IsMacOS || !HasCompleteNativeLinuxToolchain(probe, getEnvironmentVariable ?? Environment.GetEnvironmentVariable);
+    }
+
+    private static PreflightCheck CheckDocker(PreflightRequest request, ISystemProbe probe, Func<string, string?> getEnv)
     {
         const string title = "Docker + toolchain image";
         if (request.Docker == DockerMode.Disable)
@@ -675,35 +743,36 @@ public static class PreflightChecker
                 "Docker disabled (--no-docker); the host must provide bash and the devkitPro toolchain for the aot/link stages.");
         }
 
-        // CLI 'ShouldUseDocker': Auto wraps stages in Docker on Windows/macOS; on Linux Auto uses the host toolchain.
-        var autoUsesDocker = probe.IsWindows || probe.IsMacOS;
-        if (request.Docker == DockerMode.Auto && !autoUsesDocker)
+        // CLI 'ShouldUseDocker': Auto wraps stages in Docker on Windows/macOS and on Linux unless
+        // both native toolchains (devkitPro + mono-nx SDK) are installed.
+        if (request.Docker == DockerMode.Auto && !AutoUsesDocker(probe, getEnv))
         {
             return new PreflightCheck("docker", title, CheckStatus.Skipped,
-                "Docker is not used by 'build' in Auto mode on Linux; the aot/link stages use the host toolchain (devkitPro) unless Docker is forced.",
+                "Docker is not used by 'build' in Auto mode on Linux because a complete native devkitPro + mono-nx SDK toolchain is present; the aot/link stages use the host toolchain.",
                 "Select 'Force Docker (--docker)' to build the toolchain image and run the container stages, or keep Docker disabled/host toolchain.");
         }
 
-        var version = probe.Run("docker", ["--version"], 5000);
+        var engine = ResolveContainerEngine(getEnv);
+        var version = probe.Run(engine, ["--version"], 5000);
         if (!version.Started)
         {
             return new PreflightCheck("docker", title, CheckStatus.Fail,
-                "Docker CLI was not found on PATH.",
+                $"Container engine '{engine}' was not found on PATH.",
                 probe.IsWindows
                     ? "Install and start Docker Desktop (the aot/link stages run in the toolchain container on Windows), or use a host with devkitPro and set Docker to Disable."
-                    : "Install Docker (the aot/link stages are wrapped in the toolchain container in Force Docker mode), or use the host devkitPro toolchain with Docker Disable.");
+                    : "Install Docker (the aot/link stages are wrapped in the toolchain container in Auto/Force Docker mode), or use the host devkitPro toolchain with Docker Disable.");
         }
 
         if (version.ExitCode != 0)
         {
             return new PreflightCheck("docker", title, CheckStatus.Fail,
-                $"'docker --version' failed: {FirstLine(version.StandardError)}",
+                $"'{engine} --version' failed: {FirstLine(version.StandardError)}",
                 "Start Docker Desktop / the Docker daemon and run preflight again.");
         }
 
         var dockerVersion = FirstLine(version.StandardOutput);
         var image = string.IsNullOrWhiteSpace(request.DockerImage) ? GuiSettings.DefaultDockerImage : request.DockerImage.Trim();
-        var inspect = probe.Run("docker", ["image", "inspect", image, "--format", "{{.Id}}"], 8000);
+        var inspect = probe.Run(engine, ["image", "inspect", image, "--format", "{{.Id}}"], 8000);
         var imageId = inspect.StandardOutput.Trim();
         if (!inspect.Started || inspect.ExitCode != 0 || imageId.Length == 0)
         {
@@ -713,7 +782,7 @@ public static class PreflightChecker
                     ? FirstLine(inspect.StandardError)
                     : "the Docker daemon is not reachable";
                 return new PreflightCheck("docker", title, CheckStatus.Fail,
-                    $"Docker found ({dockerVersion}), but the Docker daemon is not reachable ('docker image inspect' failed: {daemonDetail}).",
+                    $"Docker found ({dockerVersion}), but the Docker daemon is not reachable ('{engine} image inspect' failed: {daemonDetail}).",
                     "Start Docker Desktop / the Docker daemon (docker info) and run preflight again; the toolchain image is only checked after the daemon is up.");
             }
 
@@ -726,7 +795,7 @@ public static class PreflightChecker
         }
 
         var shortId = imageId.Length > 19 ? imageId[..19] : imageId;
-        return new PreflightCheck("docker", title, CheckStatus.Ok, $"{dockerVersion}; image '{image}' present ({shortId}).");
+        return new PreflightCheck("docker", title, CheckStatus.Ok, $"{dockerVersion} ({engine}); image '{image}' present ({shortId}).");
     }
 
     private static bool LooksLikeDaemonFailure(string? stderr)
@@ -895,12 +964,14 @@ public static class PreflightChecker
                 $"Single mod folder selected ('{modsDir}' contains manifest.json); it will be staged under its own folder name.");
         }
 
-        var modCount = probe.GetDirectories(modsDir).Count(dir => probe.FileExists(Path.Combine(dir, "manifest.json")));
+        var modCount = probe.FileExists(Path.Combine(modsDir, "manifest.json"))
+            ? 1
+            : ModScanner.FindModDirectories(modsDir, probe).Count;
         if (modCount == 0)
         {
             return new PreflightCheck("mods", title, CheckStatus.Warn,
-                $"No <mod>/manifest.json found directly under '{modsDir}' (empty folder or mods nested deeper).",
-                "Point the mods folder at the folder whose direct subfolders are the mods, or at a single mod folder itself (with manifest.json).");
+                $"No <mod>/manifest.json found under '{modsDir}' (empty folder).",
+                "Point the mods folder at the folder whose subfolders are the mods, or at a single mod folder itself (with manifest.json).");
         }
 
         return new PreflightCheck("mods", title, CheckStatus.Ok, $"{modCount} mod folder(s) with manifest.json under '{modsDir}'.");
@@ -946,11 +1017,11 @@ public static class PreflightChecker
         {
             return new PreflightCheck("keys", title, CheckStatus.Fail,
                 $"prod.keys is missing required key name(s): {string.Join(", ", inspection.MissingNames)} (values are never displayed).",
-                "Use a full prod.keys dump that contains header_key and key_area_key_application_00 (key generation 1).");
+                "Use a full prod.keys dump that contains header_key (or header_kek_source + header_key_source) and key_area_key_application_00 (or key_area_key_application_source + aes_kek_generation_source + aes_key_generation_source).");
         }
 
         return new PreflightCheck("keys", title, CheckStatus.Ok,
-            "prod.keys found; required key names present (header_key, key_area_key_application_00). Contents are never copied or logged.");
+            $"prod.keys found; required key names present ({string.Join(", ", inspection.PresentNames)}). Contents are never copied or logged.");
     }
 
     private static PreflightCheck CheckIconAndNpdm(string? repoRoot, bool isNsp, string iconPath, ISystemProbe probe)

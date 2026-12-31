@@ -48,7 +48,39 @@ internal static class PlanCommands
 
     public static async Task<int> ExecuteBuildAsync(CommandOptions options, ConsoleUi ui, CancellationToken ct)
     {
-        var computation = await ComputePlanAsync(options, ct, "build").ConfigureAwait(false);
+        var prePaths = CommandSupport.ResolvePaths(options, inspectGame: false);
+        if (!options.DryRun)
+        {
+            // Never leave a previous build's success manifest readable for a cancelled new run.
+            try
+            {
+                var staleManifest = Path.Combine(prePaths.OutputDir, "build-manifest.json");
+                if (File.Exists(staleManifest))
+                {
+                    File.Delete(staleManifest);
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+            }
+        }
+
+        PlanComputation computation;
+        try
+        {
+            computation = await ComputePlanAsync(options, ct, "build").ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            if (!options.DryRun)
+            {
+                var version = string.IsNullOrWhiteSpace(options.Version) ? CliInfo.Version : options.Version.Trim();
+                await BuildOrchestrator.WriteCancelledBuildManifestAsync(prePaths.OutputDir, prePaths.Workdir, version).ConfigureAwait(false);
+            }
+
+            throw;
+        }
+
         var plan = computation.Plan;
 
         if (options.DryRun)

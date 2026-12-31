@@ -7,6 +7,9 @@ public sealed record HarmonyPatchInfo
     public required string PatchMethod { get; init; }
     public string? TargetType { get; init; }
     public string? TargetMethod { get; init; }
+
+    /// <summary>Harmony <c>MethodType</c> (Normal, Getter, Setter, Constructor, StaticConstructor, Enumerator, Async).</summary>
+    public string TargetMethodType { get; init; } = "Normal";
     public HarmonyPatchKind Kind { get; init; }
     public IReadOnlyList<string> ArgumentTypes { get; init; } = [];
 

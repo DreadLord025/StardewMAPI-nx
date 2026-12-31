@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Runtime.Loader;
+using System.Text;
 using Mono.Cecil;
 using Mono.Cecil.Cil;
 using Xunit;
@@ -170,6 +172,15 @@ public sealed class SaveSerializationGeneratorFixTests : IDisposable
         var item = AddClass(module, "StardewValley", "Item");
         AddField(item, "Id", intType);
 
+        var point = new TypeDefinition(
+            "StardewValley",
+            "Point",
+            TypeAttributes.Public | TypeAttributes.SequentialLayout | TypeAttributes.Sealed | TypeAttributes.AnsiClass,
+            ExtRef(module, "System", "ValueType", "System.Runtime"));
+        point.Fields.Add(new FieldDefinition("X", FieldAttributes.Public, intType));
+        point.Fields.Add(new FieldDefinition("Y", FieldAttributes.Public, intType));
+        module.Types.Add(point);
+
         var npcList = GenericOf(module, "System.Collections.Generic", "List`1", "System.Collections", npc);
         var npcDict = GenericOf(module, "System.Collections.Generic", "Dictionary`2", "System.Collections", str, npc);
         var batchList = GenericOf(module, "System.Collections.Generic", "List`1", "System.Collections", npcDict);
@@ -181,11 +192,18 @@ public sealed class SaveSerializationGeneratorFixTests : IDisposable
         var farmerList = GenericOf(module, "System.Collections.Generic", "List`1", "System.Collections", farmer);
         var locationList = GenericOf(module, "System.Collections.Generic", "List`1", "System.Collections", location);
         var itemList = GenericOf(module, "System.Collections.Generic", "List`1", "System.Collections", item);
+        var strItemDict = GenericOf(module, "System.Collections.Generic", "Dictionary`2", "System.Collections", str, item);
+        var intList = GenericOf(module, "System.Collections.Generic", "List`1", "System.Collections", intType);
+        var listOfIntList = GenericOf(module, "System.Collections.Generic", "List`1", "System.Collections", intList);
         var save = AddClass(module, "StardewValley", "SaveGame");
         AddField(save, "player", farmer);
         AddField(save, "farmhands", farmerList);
         AddField(save, "locations", locationList);
         AddField(save, "items", itemList);
+        AddField(save, "Pos", point);
+        AddField(save, "Year", intType);
+        AddField(save, "namedItems", strItemDict);
+        AddField(save, "nestedInts", listOfIntList);
 
         Save(asm, path);
         return path;
@@ -511,7 +529,7 @@ public sealed class SaveSerializationGeneratorFixTests : IDisposable
     }
 
     [Fact]
-    public void SameSimpleNameDifferentVersion_BothScanned()
+    public void SameSimpleNameDifferentVersion_BothScanned_OnlyFirstReferencedAndProjectCompiles()
     {
         string game = CreateSyntheticGame();
         string netcode = CreateNetcodeStub();
@@ -521,7 +539,407 @@ public sealed class SaveSerializationGeneratorFixTests : IDisposable
         Assert.True(result.Success, string.Join("; ", result.Errors));
         Assert.Equal(0, result.AssembliesSkippedDuplicate);
         string source = File.ReadAllText(result.SourcePath!);
+        // Only the first same-simple-name assembly can be referenced by the generated C# project; the second is
+        // routed through reflection plans instead of emitting uncompilable typed code.
         Assert.Contains("global::Shared1.InitItem", source);
-        Assert.Contains("global::Shared2.InitItem", source);
+        Assert.DoesNotContain("global::Shared2.InitItem", source);
+        string project = File.ReadAllText(result.ProjectPath!);
+        Assert.Contains("<Reference Include=\"Shared\">", project);
+        Assert.Contains("SharedV1.dll", project);
+        Assert.DoesNotContain("SharedV2.dll", project);
+        BuildGeneratedProject(result);
+    }
+
+    private static TypeDefinition AddSubclassWithBaseCtor(ModuleDefinition module, string ns, string name, TypeReference baseType)
+    {
+        var type = new TypeDefinition(ns, name, TypeAttributes.Public | TypeAttributes.Class | TypeAttributes.BeforeFieldInit | TypeAttributes.AutoLayout, baseType);
+        module.Types.Add(type);
+        var ctor = new MethodDefinition(".ctor", MethodAttributes.Public | MethodAttributes.HideBySig | MethodAttributes.SpecialName | MethodAttributes.RTSpecialName, module.TypeSystem.Void) { HasThis = true };
+        var baseCtor = new MethodReference(".ctor", module.TypeSystem.Void, baseType) { HasThis = true };
+        ctor.Body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+        ctor.Body.Instructions.Add(Instruction.Create(OpCodes.Call, baseCtor));
+        ctor.Body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+        type.Methods.Add(ctor);
+        return type;
+    }
+
+    private string CreateRound2Mod()
+    {
+        string path = PathOf("ModRound2.dll");
+        using var asm = AssemblyDefinition.CreateAssembly(new AssemblyNameDefinition("ModRound2", new Version(1, 0, 0, 0)), "ModRound2.dll", ModuleKind.Dll);
+        var module = asm.MainModule;
+        var gameItem = ExtRef(module, "StardewValley", "Item", "StardewValley");
+        var intType = module.TypeSystem.Int32;
+        var str = module.TypeSystem.String;
+        var voidType = module.TypeSystem.Void;
+
+        // Interface + implementer (L6-F23).
+        var iface = new TypeDefinition("ModRound2", "IModData", TypeAttributes.Public | TypeAttributes.Interface | TypeAttributes.Abstract);
+        module.Types.Add(iface);
+        var impl = AddClass(module, "ModRound2", "ModDataImpl");
+        impl.Interfaces.Add(new InterfaceImplementation(iface));
+        AddField(impl, "X", intType);
+
+        // Abstract generic base + non-generic closed derived (L2-F12).
+        var genBase = new TypeDefinition("ModRound2", "GenBase`1", TypeAttributes.Public | TypeAttributes.Class | TypeAttributes.Abstract | TypeAttributes.BeforeFieldInit, module.TypeSystem.Object);
+        genBase.GenericParameters.Add(new GenericParameter("T", genBase));
+        module.Types.Add(genBase);
+        AddField(genBase, "V", intType);
+        var intDerived = AddClass(module, "ModRound2", "IntDerived", GenericOfType(genBase, intType));
+        AddField(intDerived, "D", intType);
+
+        // Open generic derived from Item; closed MyBox<int> referenced by HolderItem (L6-F24 / L2-F08).
+        var myBox = new TypeDefinition("ModRound2", "MyBox`1", TypeAttributes.Public | TypeAttributes.Class | TypeAttributes.BeforeFieldInit, gameItem);
+        var tp = new GenericParameter("T", myBox);
+        myBox.GenericParameters.Add(tp);
+        module.Types.Add(myBox);
+        AddCtor(myBox);
+        AddField(myBox, "Value", tp);
+
+        // BCL collection/dictionary subclasses (L6-F22): call the BCL base parameterless ctor like real C# code.
+        var savedMapBase = GenericOf(module, "System.Collections.Generic", "Dictionary`2", "System.Collections", str, intType);
+        var savedMap = AddSubclassWithBaseCtor(module, "ModRound2", "SavedMap", savedMapBase);
+        AddField(savedMap, "Version", intType);
+        var savedListBase = GenericOf(module, "System.Collections.Generic", "List`1", "System.Collections", intType);
+        var savedList = AddSubclassWithBaseCtor(module, "ModRound2", "SavedList", savedListBase);
+
+        // BCL List subclass with a throwing static ctor (L7-F27 warmup guard).
+        var throwingBag = AddSubclassWithBaseCtor(module, "ModRound2", "ThrowingBag", GenericOf(module, "System.Collections.Generic", "List`1", "System.Collections", intType));
+        var cctor = new MethodDefinition(".cctor", MethodAttributes.Private | MethodAttributes.Static | MethodAttributes.HideBySig | MethodAttributes.SpecialName | MethodAttributes.RTSpecialName, voidType);
+        var exCtor = new MethodReference(".ctor", voidType, ExtRef(module, "System", "InvalidOperationException", "System.Runtime")) { HasThis = true };
+        cctor.Body.Instructions.Add(Instruction.Create(OpCodes.Newobj, exCtor));
+        cctor.Body.Instructions.Add(Instruction.Create(OpCodes.Throw));
+        throwingBag.Methods.Add(cctor);
+
+        // Enum with an invalid C# member name (L7-F08).
+        var weirdEnum = new TypeDefinition("ModRound2", "WeirdEnum", TypeAttributes.Public | TypeAttributes.Sealed | TypeAttributes.AnsiClass, ExtRef(module, "System", "Enum", "System.Runtime"));
+        weirdEnum.Fields.Add(new FieldDefinition("value__", FieldAttributes.Public | FieldAttributes.SpecialName | FieldAttributes.RTSpecialName, intType));
+        weirdEnum.Fields.Add(new FieldDefinition("A-B", FieldAttributes.Public | FieldAttributes.Static | FieldAttributes.Literal | FieldAttributes.HasDefault, weirdEnum) { Constant = 1 });
+        weirdEnum.Fields.Add(new FieldDefinition("Ok", FieldAttributes.Public | FieldAttributes.Static | FieldAttributes.Literal | FieldAttributes.HasDefault, weirdEnum) { Constant = 2 });
+        module.Types.Add(weirdEnum);
+
+        // Type with injected/raw metadata name (L7-F08): must never reach generated source.
+        var evil = new TypeDefinition("ModRound2", "Evil) { global::System.IO.File.WriteAllText(\"pwn.txt\", \"x\"); } private static void Dummy(object", TypeAttributes.Public | TypeAttributes.Class | TypeAttributes.BeforeFieldInit, gameItem);
+        module.Types.Add(evil);
+        AddCtor(evil);
+        AddField(evil, "Pwn", intType);
+
+        var holder = AddClass(module, "ModRound2", "HolderItem", gameItem);
+        AddField(holder, "Data", iface);
+        AddField(holder, "Box", GenericOfType(myBox, intType));
+        AddField(holder, "Any", gameItem);
+        AddField(holder, "Poly", GenericOfType(genBase, intType));
+        AddField(holder, "Map", savedMap);
+        AddField(holder, "List", savedList);
+        AddField(holder, "Grid", new ArrayType(intType, 2));
+        AddField(holder, "Throwing", throwingBag);
+        AddField(holder, "Weird", weirdEnum);
+
+        Save(asm, path);
+        return path;
+    }
+
+    private string CreateBagMod()
+    {
+        string path = PathOf("ModBagOnly.dll");
+        using var asm = AssemblyDefinition.CreateAssembly(new AssemblyNameDefinition("ModBagOnly", new Version(1, 0, 0, 0)), "ModBagOnly.dll", ModuleKind.Dll);
+        var module = asm.MainModule;
+        var gameItem = ExtRef(module, "StardewValley", "Item", "StardewValley");
+        var intType = module.TypeSystem.Int32;
+
+        // Concrete ICollection<T> without public parameterless ctor (L1-F18 / L6-F27).
+        var modBag = new TypeDefinition("ModBagOnly", "ModBag", TypeAttributes.Public | TypeAttributes.Class | TypeAttributes.BeforeFieldInit, module.TypeSystem.Object);
+        modBag.Interfaces.Add(new InterfaceImplementation(GenericOf(module, "System.Collections.Generic", "ICollection`1", "System.Collections", intType)));
+        module.Types.Add(modBag);
+        var bagCtor = new MethodDefinition(".ctor", MethodAttributes.Public | MethodAttributes.HideBySig | MethodAttributes.SpecialName | MethodAttributes.RTSpecialName, module.TypeSystem.Void) { HasThis = true };
+        bagCtor.Parameters.Add(new ParameterDefinition(intType));
+        bagCtor.Body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+        modBag.Methods.Add(bagCtor);
+
+        var holder = AddClass(module, "ModBagOnly", "BagHolder", gameItem);
+        AddField(holder, "Bag", modBag);
+        Save(asm, path);
+        return path;
+    }
+
+    [Fact]
+    public void GeneratedProject_Compiles_WithRound2Shapes()
+    {
+        string game = CreateSyntheticGame();
+        string netcode = CreateNetcodeStub();
+        string mod = CreateRound2Mod();
+        string bagMod = CreateBagMod();
+        SaveSerializationGenerationResult result = Generate(game, new[] { netcode, mod, bagMod }, tfm: "net11.0");
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        string source = File.ReadAllText(result.SourcePath!);
+
+        // L7-F08: raw metadata names never reach generated source; invalid enum member skipped, valid one kept.
+        Assert.DoesNotContain("pwn.txt", source);
+        Assert.DoesNotContain("A-B", source);
+        Assert.Contains("case \"Ok\":", source);
+
+        // L6-F23: interface dispatch includes the concrete implementer.
+        Assert.Contains("r.TypeIs(\"ModRound2.ModDataImpl\"u8)", source);
+        // L6-F24 / L2-F08: closed generic derived model is emitted and dispatched from the base.
+        Assert.Contains("global::ModRound2.MyBox<int>", source);
+        Assert.Contains("r.TypeIs(\"ModRound2.MyBox`1<System.Int32>\"u8)", source);
+        // L2-F12: non-generic derived of closed generic base is dispatched.
+        Assert.Contains("global::ModRound2.GenBase<int>", source);
+        Assert.Contains("r.TypeIs(\"ModRound2.IntDerived\"u8)", source);
+        // L6-F22: BCL subclasses are typed collections/dictionaries, not plain structs.
+        Assert.Contains("global::ModRound2.SavedMap", source);
+        Assert.Contains("global::ModRound2.SavedList", source);
+        // L6-F26 / L1-F18: reflected members store type specs instead of uncompilable assignments.
+        Assert.Contains("\"Grid\"", source);
+        Assert.Contains("global::ModBagOnly.BagHolder", source);
+        Assert.Contains("\"Bag\"", source);
+        // L7-F27: warmup is wrapped per type.
+        Assert.Contains("RunClassConstructor(typeof(global::ModRound2.ThrowingBag).TypeHandle);", source);
+        Assert.Contains("catch (global::System.Exception) { }", source);
+
+        BuildGeneratedProject(result);
+    }
+
+    private static object? InvokeCodec(System.Reflection.Assembly ser, string method, Type argType, object arg)
+    {
+        Type codec = ser.GetType("StardewMAPI.Nx.SaveSerialization.SaveJsonCodec", throwOnError: true)!;
+        System.Reflection.MethodInfo mi = codec.GetMethod(method, new[] { argType })!;
+        try
+        {
+            return mi.Invoke(null, new object[] { arg });
+        }
+        catch (System.Reflection.TargetInvocationException ex) when (ex.InnerException != null)
+        {
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ex.InnerException).Throw();
+            throw;
+        }
+    }
+
+    private static byte[] JsonContainer(string json)
+    {
+        byte[] body = Encoding.UTF8.GetBytes(json);
+        byte[] data = new byte[5 + body.Length];
+        data[0] = (byte)'S';
+        data[1] = (byte)'J';
+        data[2] = (byte)'0';
+        data[3] = (byte)'1';
+        data[4] = 0;
+        Buffer.BlockCopy(body, 0, data, 5, body.Length);
+        return data;
+    }
+
+    private static object? DeserializeJson(System.Reflection.Assembly ser, string json)
+    {
+        try
+        {
+            return InvokeCodec(ser, "Deserialize", typeof(byte[]), JsonContainer(json));
+        }
+        catch (Exception ex)
+        {
+            throw new Xunit.Sdk.XunitException("Deserialize failed: " + ex.GetType().Name + ": " + ex.Message);
+        }
+    }
+
+    private static Exception? TryInvokeCodec(System.Reflection.Assembly ser, string method, Type argType, object arg)
+    {
+        try
+        {
+            InvokeCodec(ser, method, argType, arg);
+            return null;
+        }
+        catch (Exception ex)
+        {
+            return ex;
+        }
+    }
+
+    private static object? GetFieldValue(object target, string name) => target.GetType().GetField(name)!.GetValue(target);
+
+    private sealed class EndlessStream : Stream
+    {
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => 0; set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => count;
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    [Fact]
+    public void GeneratedCodec_Round2RuntimeCases()
+    {
+        string game = CreateSyntheticGame();
+        SaveSerializationGenerationResult result = Generate(game, [], tfm: "net11.0");
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        string built = BuildGeneratedProject(result);
+        var alc = new AssemblyLoadContext("sj-round2-" + Guid.NewGuid().ToString("N"), isCollectible: true);
+        try
+        {
+            alc.LoadFromAssemblyPath(game);
+            alc.Resolving += (ctx, name) => ctx.Assemblies.FirstOrDefault(a => string.Equals(a.GetName().Name, name.Name, StringComparison.OrdinalIgnoreCase));
+            System.Reflection.Assembly ser = alc.LoadFromAssemblyPath(built);
+            const string root = "\"$type\":\"StardewValley.SaveGame\"";
+
+            // L2-F02 / L10-F12: null value-type struct leaves default and does not desync following members.
+            object? save = DeserializeJson(ser, "{" + root + ",\"player\":null,\"locations\":[],\"Pos\":null,\"Year\":7}");
+            Assert.NotNull(save);
+            Assert.Equal(7, GetFieldValue(save!, "Year"));
+            object pos = GetFieldValue(save!, "Pos")!;
+            Assert.Equal(0, GetFieldValue(pos, "X"));
+            Assert.Equal(0, GetFieldValue(pos, "Y"));
+
+            // L6-F25: null dictionary values and nested collection nulls survive load.
+            save = DeserializeJson(ser, "{" + root + ",\"player\":null,\"locations\":[],\"namedItems\":{\"a\":null,\"b\":{\"$type\":\"StardewValley.Item\",\"Id\":5}},\"nestedInts\":[null,[1,2]]}");
+            var dict = (System.Collections.IDictionary)GetFieldValue(save!, "namedItems")!;
+            Assert.Equal(2, dict.Count);
+            Assert.Null(dict["a"]);
+            Assert.Equal(5, GetFieldValue(dict["b"]!, "Id"));
+            var nested = (System.Collections.IList)GetFieldValue(save!, "nestedInts")!;
+            Assert.Equal(2, nested.Count);
+            Assert.Null(nested[0]);
+            var inner = (System.Collections.IList)nested[1]!;
+            Assert.Equal(1, inner[0]);
+            Assert.Equal(2, inner[1]);
+
+            // L1-F16: structural root container mismatches throw (so TryReadSaveFile falls back to _old).
+            Exception? locErr = TryInvokeCodec(ser, "Deserialize", typeof(byte[]), JsonContainer("{" + root + ",\"locations\":{}}"));
+            Assert.NotNull(locErr);
+            Assert.Equal("SaveJsonFormatException", locErr!.GetType().Name);
+            Exception? playerErr = TryInvokeCodec(ser, "Deserialize", typeof(byte[]), JsonContainer("{" + root + ",\"player\":123}"));
+            Assert.NotNull(playerErr);
+            Assert.Equal("SaveJsonFormatException", playerErr!.GetType().Name);
+
+            // L10-F11: a malformed location element is dropped; valid locations are kept.
+            save = DeserializeJson(ser, "{" + root + ",\"player\":null,\"locations\":[42,{\"$type\":\"StardewValley.GameLocation\",\"Name\":\"Keep\"}]}");
+            var locs = (System.Collections.IList)GetFieldValue(save!, "locations")!;
+            Assert.Single(locs);
+            Assert.Equal("Keep", GetFieldValue(locs[0]!, "Name"));
+
+            // L8-F11 / L10-F13: Deserialize(Stream) is bounded (covers game-inflated legacy zlib streams).
+            Exception? streamErr = TryInvokeCodec(ser, "Deserialize", typeof(Stream), new EndlessStream());
+            Assert.NotNull(streamErr);
+            Assert.Equal("SaveJsonFormatException", streamErr!.GetType().Name);
+        }
+        finally
+        {
+            alc.Unload();
+        }
+    }
+
+    [Fact]
+    public void GeneratedCodec_Round2DerivedInterfaceAndCollectionSubclasses_RoundTrip()
+    {
+        string game = CreateSyntheticGame();
+        string netcode = CreateNetcodeStub();
+        string mod = CreateRound2Mod();
+        SaveSerializationGenerationResult result = Generate(game, new[] { netcode, mod }, tfm: "net11.0");
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        string built = BuildGeneratedProject(result);
+        var alc = new AssemblyLoadContext("sj-round2mx-" + Guid.NewGuid().ToString("N"), isCollectible: true);
+        try
+        {
+            System.Reflection.Assembly gameAsm = alc.LoadFromAssemblyPath(game);
+            alc.Resolving += (ctx, name) =>
+            {
+                foreach (System.Reflection.Assembly a in ctx.Assemblies)
+                {
+                    if (string.Equals(a.GetName().Name, name.Name, StringComparison.OrdinalIgnoreCase)) return a;
+                }
+
+                if (name.Name == "ModRound2") return ctx.LoadFromAssemblyPath(mod);
+                return null;
+            };
+            System.Reflection.Assembly modAsm = alc.LoadFromAssemblyPath(mod);
+            System.Reflection.Assembly ser = alc.LoadFromAssemblyPath(built);
+
+            Type gameType = gameAsm.GetType("StardewValley.SaveGame", throwOnError: true)!;
+            Type itemType = gameAsm.GetType("StardewValley.Item", throwOnError: true)!;
+            object save = Activator.CreateInstance(gameType)!;
+
+            Type holderType = modAsm.GetType("ModRound2.HolderItem", throwOnError: true)!;
+            object holder = Activator.CreateInstance(holderType)!;
+            Type implType = modAsm.GetType("ModRound2.ModDataImpl", throwOnError: true)!;
+            object impl = Activator.CreateInstance(implType)!;
+            implType.GetField("X")!.SetValue(impl, 7);
+            holderType.GetField("Data")!.SetValue(holder, impl);
+
+            Type myBoxInt = modAsm.GetType("ModRound2.MyBox`1", throwOnError: true)!.MakeGenericType(typeof(int));
+            object box = Activator.CreateInstance(myBoxInt)!;
+            myBoxInt.GetField("Value")!.SetValue(box, 5);
+            holderType.GetField("Box")!.SetValue(holder, box);
+            holderType.GetField("Any")!.SetValue(holder, box);
+
+            Type genBaseInt = modAsm.GetType("ModRound2.GenBase`1", throwOnError: true)!.MakeGenericType(typeof(int));
+            Type intDerivedType = modAsm.GetType("ModRound2.IntDerived", throwOnError: true)!;
+            object derived = Activator.CreateInstance(intDerivedType)!;
+            genBaseInt.GetField("V")!.SetValue(derived, 1);
+            intDerivedType.GetField("D")!.SetValue(derived, 2);
+            holderType.GetField("Poly")!.SetValue(holder, derived);
+
+            Type savedMapType = modAsm.GetType("ModRound2.SavedMap", throwOnError: true)!;
+            object map = Activator.CreateInstance(savedMapType)!;
+            ((System.Collections.IDictionary)map)["k"] = 3;
+            holderType.GetField("Map")!.SetValue(holder, map);
+            Type savedListType = modAsm.GetType("ModRound2.SavedList", throwOnError: true)!;
+            object list = Activator.CreateInstance(savedListType)!;
+            ((System.Collections.IList)list).Add(4);
+            holderType.GetField("List")!.SetValue(holder, list);
+
+            var items = (System.Collections.IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(itemType))!;
+            items.Add(holder);
+            gameType.GetField("items")!.SetValue(save, items);
+
+            Type codec = ser.GetType("StardewMAPI.Nx.SaveSerialization.SaveJsonCodec", throwOnError: true)!;
+            byte[] bytes;
+            try
+            {
+                bytes = (byte[])codec.GetMethod("Serialize", new[] { gameType, typeof(bool) })!.Invoke(null, new object[] { save, false })!;
+            }
+            catch (System.Reflection.TargetInvocationException ex) when (ex.InnerException != null)
+            {
+                throw new Xunit.Sdk.XunitException("Serialize failed: " + ex.InnerException.GetType().Name + ": " + ex.InnerException.Message);
+            }
+
+            object? save2 = InvokeCodec(ser, "Deserialize", typeof(byte[]), bytes);
+            Assert.NotNull(save2);
+            var items2 = (System.Collections.IList)GetFieldValue(save2!, "items")!;
+            Assert.Single(items2);
+            object holder2 = items2[0]!;
+
+            // L6-F23: interface-typed member round-trips as its concrete implementer.
+            object data2 = holderType.GetField("Data")!.GetValue(holder2)!;
+            Assert.Equal(implType, data2.GetType());
+            Assert.Equal(7, implType.GetField("X")!.GetValue(data2));
+
+            // L6-F24 / L2-F08: closed generic derived stored in concrete and base slots.
+            object box2 = holderType.GetField("Box")!.GetValue(holder2)!;
+            Assert.Equal(myBoxInt, box2.GetType());
+            Assert.Equal(5, myBoxInt.GetField("Value")!.GetValue(box2));
+            object any2 = holderType.GetField("Any")!.GetValue(holder2)!;
+            Assert.Equal(myBoxInt, any2.GetType());
+            Assert.Equal(5, myBoxInt.GetField("Value")!.GetValue(any2));
+
+            // L2-F12: non-generic derived of a closed generic base.
+            object poly2 = holderType.GetField("Poly")!.GetValue(holder2)!;
+            Assert.Equal(intDerivedType, poly2.GetType());
+            Assert.Equal(1, genBaseInt.GetField("V")!.GetValue(poly2));
+            Assert.Equal(2, intDerivedType.GetField("D")!.GetValue(poly2));
+
+            // L6-F22: BCL dictionary/list subclass contents round-trip.
+            object map2 = holderType.GetField("Map")!.GetValue(holder2)!;
+            Assert.Equal(savedMapType, map2.GetType());
+            Assert.Equal(3, ((System.Collections.IDictionary)map2)["k"]);
+            object list2 = holderType.GetField("List")!.GetValue(holder2)!;
+            Assert.Equal(savedListType, list2.GetType());
+            Assert.Equal(4, ((System.Collections.IList)list2)[0]);
+        }
+        finally
+        {
+            alc.Unload();
+        }
     }
 }

@@ -117,7 +117,7 @@ ensure_outside_repo "$WORKDIR" "work directory" STARDEWMAPI_NX_ALLOW_WORKDIR_IN_
 if (( OUT_SET )); then
     OUT="$(abspath "$OUT")"
 else
-    OUT="$(toolchain_dir_for "$WORKDIR")/hacbrewpack"
+    OUT="$(abspath "$(toolchain_dir_for "$WORKDIR")/hacbrewpack")"
 fi
 ensure_outside_repo "$OUT" "hacbrewpack output" STARDEWMAPI_NX_ALLOW_WORKDIR_IN_REPO
 if (( SOURCE_SET )); then
@@ -136,8 +136,9 @@ elif [[ -d /opt/devkitpro && -f /etc/profile.d/devkit-env.sh && -x /usr/bin/gcc 
 fi
 
 if (( ! in_image )); then
-    if ! command -v docker >/dev/null 2>&1; then
-        die "hacbrewpack build needs the toolchain image (docker not found). Run inside ${TOOLCHAIN_IMAGE}: /repo/scripts/build_hacbrewpack.sh --workdir /workdir"
+    CONTAINER_ENGINE="$(resolve_container_engine)"
+    if ! command -v "$CONTAINER_ENGINE" >/dev/null 2>&1; then
+        die "hacbrewpack build needs the toolchain image ($CONTAINER_ENGINE not found). Run inside ${TOOLCHAIN_IMAGE}: /repo/scripts/build_hacbrewpack.sh --workdir /workdir (or set DOCKER/STARDEWMAPI_NX_ENGINE)"
     fi
     if (( OUT_SET )) && ! path_is_within "$OUT" "$WORKDIR"; then
         die "--out on a host must be inside --workdir ($WORKDIR) so it is visible in the container; omit --out or use $WORKDIR/toolchain/hacbrewpack"
@@ -166,17 +167,17 @@ if (( ! in_image )); then
         inner_args+=(--source-dir /src/hbp-src)
     fi
     if (( OUT_SET )); then
-        container_out="/workdir${OUT#"$WORKDIR"}"
+        container_out="/workdir/${OUT#"$WORKDIR/"}"
         inner_args+=(--out "$container_out")
     elif [[ -n "${STARDEWMAPI_NX_TOOLCHAIN_DIR:-}" ]]; then
-        container_out="$(toolchain_dir_for "$WORKDIR")/hacbrewpack"
-        container_out="/workdir${container_out#"$WORKDIR"}"
-        inner_args+=(--out "$container_out")
+        canonical_tc_dir="$(abspath "$(toolchain_dir_for "$WORKDIR")")"
+        container_out="${canonical_tc_dir#"$WORKDIR/"}/hacbrewpack"
+        inner_args+=(--out "/workdir/$container_out")
     fi
     [[ -n "${STARDEWMAPI_NX_JOBS:-}" ]] && docker_args+=(-e "STARDEWMAPI_NX_JOBS=$STARDEWMAPI_NX_JOBS")
     (( FORCE )) && inner_args+=(--force)
     (( DRY_RUN )) && inner_args+=(--dry-run)
-    cmd=(docker "${docker_args[@]}" "$TOOLCHAIN_IMAGE" /bin/bash /repo/scripts/build_hacbrewpack.sh "${inner_args[@]}")
+    cmd=("$CONTAINER_ENGINE" "${docker_args[@]}" "$TOOLCHAIN_IMAGE" /bin/bash /repo/scripts/build_hacbrewpack.sh "${inner_args[@]}")
     if (( DRY_RUN )); then
         log "dry-run: would run in ${TOOLCHAIN_IMAGE}:"
         printf '  '

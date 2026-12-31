@@ -237,5 +237,94 @@ public sealed class ExprShimTests
         Assert.Equal("boom", ex.Message);
     }
 
+    [Fact]
+    public void ShimDynamicMethod_BrtrueTreatsEmptyStringAsNonNull()
+    {
+        var method = new ShimDynamicMethod("NullCheck", typeof(string), [typeof(string)]);
+        ShimILGenerator il = method.GetILGenerator();
+        ShimLabel use = il.DefineLabel();
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Dup);
+        il.Emit(OpCodes.Brtrue_S, use);
+        il.Emit(OpCodes.Pop);
+        il.Emit(OpCodes.Ldstr, "default");
+        il.MarkLabel(use);
+        il.Emit(OpCodes.Ret);
+
+        var func = (Func<string?, string>)method.CreateDelegate(typeof(Func<string?, string>));
+        Assert.Equal(string.Empty, func(string.Empty));
+        Assert.Equal("x", func("x"));
+        Assert.Equal("default", func(null));
+    }
+
+    [Fact]
+    public void ShimDynamicMethod_CeqAndBeqCompareReferencesByIdentity()
+    {
+        var ceqMethod = new ShimDynamicMethod("Ceq", typeof(bool), [typeof(string), typeof(string)]);
+        ShimILGenerator ceil = ceqMethod.GetILGenerator();
+        ceil.Emit(OpCodes.Ldarg_0);
+        ceil.Emit(OpCodes.Ldarg_1);
+        ceil.Emit(OpCodes.Ceq);
+        ceil.Emit(OpCodes.Ret);
+        var ceq = (Func<string, string, bool>)ceqMethod.CreateDelegate(typeof(Func<string, string, bool>));
+
+        string first = new('a', 1);
+        string second = new('a', 1);
+        Assert.Equal(first, second);
+        Assert.False(ceq(first, second));
+        Assert.True(ceq(first, first));
+
+        var versionA = new Version(1, 0);
+        var versionB = new Version(1, 0);
+        var ceqVersionMethod = new ShimDynamicMethod("CeqObj", typeof(bool), [typeof(object), typeof(object)]);
+        ShimILGenerator oil = ceqVersionMethod.GetILGenerator();
+        oil.Emit(OpCodes.Ldarg_0);
+        oil.Emit(OpCodes.Ldarg_1);
+        oil.Emit(OpCodes.Ceq);
+        oil.Emit(OpCodes.Ret);
+        var ceqObject = (Func<object, object, bool>)ceqVersionMethod.CreateDelegate(typeof(Func<object, object, bool>));
+        Assert.False(ceqObject(versionA, versionB));
+        Assert.True(ceqObject(versionA, versionA));
+
+        var beqMethod = new ShimDynamicMethod("Beq", typeof(bool), [typeof(string), typeof(string)]);
+        ShimILGenerator bil = beqMethod.GetILGenerator();
+        ShimLabel trueLabel = bil.DefineLabel();
+        bil.Emit(OpCodes.Ldarg_0);
+        bil.Emit(OpCodes.Ldarg_1);
+        bil.Emit(OpCodes.Beq_S, trueLabel);
+        bil.Emit(OpCodes.Ldc_I4_0);
+        bil.Emit(OpCodes.Ret);
+        bil.MarkLabel(trueLabel);
+        bil.Emit(OpCodes.Ldc_I4_1);
+        bil.Emit(OpCodes.Ret);
+        var beq = (Func<string, string, bool>)beqMethod.CreateDelegate(typeof(Func<string, string, bool>));
+        Assert.False(beq(first, second));
+        Assert.True(beq(first, first));
+    }
+
+    [Fact]
+    public void Coalesce_AppliesImplicitNumericAndExplicitConversions()
+    {
+        Expression<Func<int?, long, long>> coalesceLong = (x, y) => x ?? y;
+        Func<int?, long, long> longFunc = ExprShim.CompileFunc<int?, long, long>(coalesceLong);
+        Assert.Equal(5L, longFunc(5, 99L));
+        Assert.Equal(99L, longFunc(null, 99L));
+
+        Expression<Func<int?, double>> coalesceDouble = x => x ?? 0.0;
+        Func<int?, double> doubleFunc = ExprShim.CompileFunc<int?, double>(coalesceDouble);
+        Assert.Equal(5.0, doubleFunc(5));
+        Assert.Equal(0.0, doubleFunc(null));
+
+        ParameterExpression nullable = Expression.Parameter(typeof(int?), "x");
+        ParameterExpression value = Expression.Parameter(typeof(int), "v");
+        LambdaExpression conversion = Expression.Lambda<Func<int, long>>(Expression.Convert(value, typeof(long)), value);
+        var explicitCoalesce = Expression.Lambda<Func<int?, long>>(
+            Expression.Coalesce(nullable, Expression.Constant(10L), conversion),
+            nullable);
+        Func<int?, long> explicitFunc = ExprShim.CompileFunc<int?, long>(explicitCoalesce);
+        Assert.Equal(7L, explicitFunc(7));
+        Assert.Equal(10L, explicitFunc(null));
+    }
+
     public static int FortyTwo() => 42;
 }

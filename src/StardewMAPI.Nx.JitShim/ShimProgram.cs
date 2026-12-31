@@ -960,17 +960,25 @@ internal sealed class ShimProgram
             return b;
         }
 
-        if (value is string s)
-        {
-            return s.Length != 0;
-        }
-
         if (value is ShimSlot slot)
         {
             return IsTrue(slot.Get());
         }
 
-        return ConvertToInt64(value) != 0;
+        // IL brtrue/brfalse test non-null for object references (an empty string is still non-null/true)
+        // and non-zero for numeric values/pointers.
+        if (value is not (sbyte or byte or short or ushort or int or uint or long or ulong or float or double or decimal or char))
+        {
+            return true;
+        }
+
+        return value switch
+        {
+            double d => d != 0 || double.IsNaN(d),
+            float f => f != 0 || float.IsNaN(f),
+            decimal m => m != 0,
+            _ => ConvertToInt64(value) != 0,
+        };
     }
 
     private static bool AreEqual(object? a, object? b)
@@ -992,7 +1000,20 @@ internal sealed class ShimProgram
             return ToDecimalExact(a) == ToDecimalExact(b);
         }
 
-        return a.Equals(b);
+        // IL ceq/beq/bne.un compare object references by identity (never Equals); boxed value types
+        // compare by value semantics. Strings and records overriding Equals must still compare by reference.
+        if (ReferenceEquals(a, b))
+        {
+            return true;
+        }
+
+        Type typeA = a.GetType();
+        if (typeA != b.GetType())
+        {
+            return false;
+        }
+
+        return typeA.IsValueType && !(a is string) && a.Equals(b);
     }
 
     private static int CompareValues(object? a, object? b, bool unsigned = false)

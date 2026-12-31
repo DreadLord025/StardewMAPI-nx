@@ -55,6 +55,43 @@ public sealed class DiscoveryTests
     }
 
     [Fact]
+    public void Discover_OversizedManifest_IsRejectedWithDiagnostic()
+    {
+        using var temp = new TempDirectory("discovery-oversized-manifest");
+        temp.CopyFile("mods/Huge/ConsumerMod.dll", ProxyTestData.ConsumerModPath);
+        string manifest = temp.PathOf("mods/Huge/manifest.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(manifest)!);
+        File.WriteAllBytes(manifest, Enumerable.Repeat((byte)' ', 1024 * 1024 + 1).ToArray());
+
+        ModAssemblyDiscoveryResult result = ModAssemblyDiscovery.Discover([temp.PathOf("mods")]);
+
+        Assert.Contains(result.Diagnostics, diagnostic => diagnostic.Code == "MANIFEST_INVALID" && diagnostic.Message.Contains("exceeds", StringComparison.Ordinal));
+        Assert.Empty(result.AssemblyPaths);
+    }
+
+    [Fact]
+    public void Discover_SymlinkManifest_IsRejectedWithDiagnostic()
+    {
+        using var temp = new TempDirectory("discovery-symlink-manifest");
+        temp.CopyFile("mods/Linked/ConsumerMod.dll", ProxyTestData.ConsumerModPath);
+        string target = temp.CreateFile("real-manifest.json", """{ "UniqueID": "fixture.consumer", "EntryDll": "ConsumerMod.dll" }""");
+        string link = temp.PathOf("mods/Linked/manifest.json");
+        try
+        {
+            File.CreateSymbolicLink(link, target);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or PlatformNotSupportedException)
+        {
+            return;
+        }
+
+        ModAssemblyDiscoveryResult result = ModAssemblyDiscovery.Discover([temp.PathOf("mods")]);
+
+        Assert.Contains(result.Diagnostics, diagnostic => diagnostic.Code == "MANIFEST_INVALID" && diagnostic.Message.Contains("symbolic link", StringComparison.OrdinalIgnoreCase));
+        Assert.Empty(result.AssemblyPaths);
+    }
+
+    [Fact]
     public void Discover_NoManifests_FallsBackToTopLevelDlls()
     {
         using var temp = new TempDirectory("discovery-fallback");

@@ -235,14 +235,14 @@ SDL_PREFIX="$BUILD/sdl2-install"
 # Stamp the staged trees with the patch hashes so that editing a patch in
 # patches/ re-stages (and rebuilds the affected library) even without
 # MGRUNTIME_CLEAN_SRC=1.
-MG_PATCH_HASH="$(cat "$PATCHES/monogame-switch.patch" "$PATCHES/monogame-buffer-sync.patch" "$PATCHES/monogame-vma-errors.patch" "$PATCHES/monogame-faudio-xact.patch" "$PATCHES/monogame-rumble.patch" "$PATCHES/monogame-salty-fps.patch" "$PATCHES/monogame-hotpath-perf.patch" "$PATCHES/monogame-vorbis-and-depth-clear.patch" "$PATCHES/monogame-profile-pacing.patch" "$PATCHES/monogame-profile-guard.patch" "$PATCHES/monogame-audit-fixes.patch" | sha256sum | awk '{print $1}')"
+MG_PATCH_HASH="$(cat "$PATCHES/monogame-switch.patch" "$PATCHES/monogame-buffer-sync.patch" "$PATCHES/monogame-vma-errors.patch" "$PATCHES/monogame-faudio-xact.patch" "$PATCHES/monogame-rumble.patch" "$PATCHES/monogame-salty-fps.patch" "$PATCHES/monogame-hotpath-perf.patch" "$PATCHES/monogame-vorbis-and-depth-clear.patch" "$PATCHES/monogame-profile-pacing.patch" "$PATCHES/monogame-profile-guard.patch" "$PATCHES/monogame-audit-fixes.patch" "$PATCHES/monogame-audit-fixes-round2.patch" | sha256sum | awk '{print $1}')"
 SDL_PATCH_HASH="$(cat "$PATCHES/sdl2-vulkan.patch" "$PATCHES/sdl2-audio.patch" "$PATCHES/sdl2-rumble.patch" "$PATCHES/sdl2-audit-fixes.patch" | sha256sum | awk '{print $1}')"
 if [ "${MGRUNTIME_CLEAN_SRC:-0}" = "1" ] || [ ! -f "$STAGE_MG/native/monogame/premake5.lua" ] \
     || [ "$(cat "$STAGE_MG/.mgruntime-patch" 2>/dev/null || true)" != "$MG_PATCH_HASH" ]; then
     rm -rf "$STAGE_MG"
     mkdir -p "$BUILD/src"
     cp -a "$SRC/MonoGame-$MONOGAME_VERSION" "$STAGE_MG"
-    echo "[mgruntime] patching MonoGame (patches/monogame-switch.patch, patches/monogame-buffer-sync.patch, patches/monogame-vma-errors.patch, patches/monogame-faudio-xact.patch, patches/monogame-rumble.patch, patches/monogame-salty-fps.patch, patches/monogame-hotpath-perf.patch, patches/monogame-vorbis-and-depth-clear.patch, patches/monogame-profile-pacing.patch, patches/monogame-profile-guard.patch, patches/monogame-audit-fixes.patch)"
+    echo "[mgruntime] patching MonoGame (patches/monogame-switch.patch, patches/monogame-buffer-sync.patch, patches/monogame-vma-errors.patch, patches/monogame-faudio-xact.patch, patches/monogame-rumble.patch, patches/monogame-salty-fps.patch, patches/monogame-hotpath-perf.patch, patches/monogame-vorbis-and-depth-clear.patch, patches/monogame-profile-pacing.patch, patches/monogame-profile-guard.patch, patches/monogame-audit-fixes.patch, patches/monogame-audit-fixes-round2.patch)"
     ( cd "$STAGE_MG" && patch -p1 --no-backup-if-mismatch < "$PATCHES/monogame-switch.patch" )
     ( cd "$STAGE_MG" && patch -p1 --no-backup-if-mismatch < "$PATCHES/monogame-buffer-sync.patch" )
     ( cd "$STAGE_MG" && patch -p1 --no-backup-if-mismatch < "$PATCHES/monogame-vma-errors.patch" )
@@ -254,6 +254,7 @@ if [ "${MGRUNTIME_CLEAN_SRC:-0}" = "1" ] || [ ! -f "$STAGE_MG/native/monogame/pr
     ( cd "$STAGE_MG" && patch -p1 --no-backup-if-mismatch < "$PATCHES/monogame-profile-pacing.patch" )
     ( cd "$STAGE_MG" && patch -p1 --no-backup-if-mismatch < "$PATCHES/monogame-profile-guard.patch" )
     ( cd "$STAGE_MG" && patch -p1 --no-backup-if-mismatch < "$PATCHES/monogame-audit-fixes.patch" )
+    ( cd "$STAGE_MG" && patch -p1 --no-backup-if-mismatch < "$PATCHES/monogame-audit-fixes-round2.patch" )
     printf '%s\n' "$MG_PATCH_HASH" > "$STAGE_MG/.mgruntime-patch"
 fi
 if [ "${MGRUNTIME_CLEAN_SRC:-0}" = "1" ] || [ ! -f "$STAGE_SDL/src/video/switch/SDL_switchvulkan.c" ] \

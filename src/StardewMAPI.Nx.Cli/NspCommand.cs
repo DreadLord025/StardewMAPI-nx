@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Text.Json;
 
 namespace StardewMAPI.Nx.Cli;
 
@@ -15,7 +16,10 @@ internal static class NspCommand
         var repositoryRoot = RepoLocator.FindRepositoryRoot();
         var workdir = CommandSupport.ResolveWorkdir(options.Workdir);
         var outputDir = NspSupport.ResolveOutputDir(options.OutputDir, workdir);
-        var version = string.IsNullOrWhiteSpace(options.Version) ? CliInfo.Version : options.Version.Trim();
+        var layout = BuildLayout.Resolve(workdir);
+        var version = string.IsNullOrWhiteSpace(options.Version)
+            ? ResolveLinkManifestVersion(layout.LinkDir) ?? CliInfo.Version
+            : options.Version.Trim();
         var scriptsDir = CommandSupport.ResolveOptionalPath(options.ScriptsDir)
             ?? (repositoryRoot is null ? null : Path.Combine(repositoryRoot, "scripts"));
         var useDocker = BuildOrchestrator.ShouldUseDocker(options, "nsp", repositoryRoot, scriptsDir);
@@ -41,7 +45,16 @@ internal static class NspCommand
             }
         }
 
-        var layout = BuildLayout.Resolve(workdir);
+        if (!BuildOrchestrator.IsSafeVersionString(version))
+        {
+            AddError("NSP_VERSION_INVALID", $"Version '{version}' contains unsupported characters; use ASCII letters, digits and . _ + - only.", 1);
+        }
+
+        if (!string.IsNullOrWhiteSpace(options.Title) && !BuildOrchestrator.IsSafeMetadataString(options.Title.Trim()))
+        {
+            AddError("NSP_TITLE_INVALID", "Title must not contain control characters, quotes, backslashes, '$' or backticks.", 1);
+        }
+
         var scriptPath = scriptsDir is null ? "scripts/stage_nsp.sh" : Path.Combine(scriptsDir, "stage_nsp.sh");
         var spec = NspSupport.BuildStage(
             options,
@@ -110,12 +123,13 @@ internal static class NspCommand
         var environment = new Dictionary<string, string>(StringComparer.Ordinal);
         if (useDocker)
         {
-            environment["STARDEWMAPI_NX_WORKDIR"] = "/workdir";
+            BuildOrchestrator.PopulateDockerEnvironment(environment, workdir, inputsDir: null, repositoryRoot);
         }
 
         var stage = new OrchestratedStage("nsp", 1, "scripts/stage_nsp.sh", scriptPath, spec.Arguments, environment, useDocker, null)
         {
             DockerMounts = spec.Mounts,
+            DockerContainerName = useDocker ? $"stardewmapi-nsp-{Guid.NewGuid():N}" : null,
         };
         var argv = BuildOrchestrator.BuildCommandLine(state, stage);
 
@@ -287,6 +301,32 @@ internal static class NspCommand
             DurationMs = stopwatch.ElapsedMilliseconds,
         };
         return Emit(options, ui, document, () => PrintSuccess(ui, document, spec, nspPath, workdir, outputDir, logPath), 0);
+    }
+
+    private static string? ResolveLinkManifestVersion(string linkDir)
+    {
+        var manifestPath = Path.Combine(linkDir, "link-manifest.json");
+        try
+        {
+            if (!File.Exists(manifestPath))
+            {
+                return null;
+            }
+
+            using var document = JsonDocument.Parse(File.ReadAllText(manifestPath));
+            if (document.RootElement.ValueKind == JsonValueKind.Object &&
+                document.RootElement.TryGetProperty("version", out var versionElement) &&
+                versionElement.ValueKind == JsonValueKind.String &&
+                !string.IsNullOrWhiteSpace(versionElement.GetString()))
+            {
+                return versionElement.GetString()!.Trim();
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+        }
+
+        return null;
     }
 
     private static string FormatError(BuildError error) => $"[{error.Code}] {error.Message}";

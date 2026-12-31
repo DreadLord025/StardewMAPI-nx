@@ -155,7 +155,9 @@ internal static class CSharpText
                     builder.Append("\\0");
                     break;
                 default:
-                    if (char.IsControl(ch))
+                    // char.IsControl excludes U+2028/U+2029, but C# treats both as line terminators inside
+                    // string literals (CS1010), so escape them explicitly along with all control characters.
+                    if (char.IsControl(ch) || ch is '\u2028' or '\u2029')
                         builder.Append("\\u").Append(((int)ch).ToString("x4", System.Globalization.CultureInfo.InvariantCulture));
                     else
                         builder.Append(ch);
@@ -171,7 +173,10 @@ internal static class CSharpText
     public static string VerbatimLiteral(string value)
     {
         ArgumentNullException.ThrowIfNull(value);
-        return "@\"" + value.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"";
+        return "@\"" + value
+            .Replace("\u2028", "\\u2028", StringComparison.Ordinal)
+            .Replace("\u2029", "\\u2029", StringComparison.Ordinal)
+            .Replace("\"", "\"\"", StringComparison.Ordinal) + "\"";
     }
 
     /// <summary>Normalize a host (SD card) path to forward slashes without trailing slashes.</summary>

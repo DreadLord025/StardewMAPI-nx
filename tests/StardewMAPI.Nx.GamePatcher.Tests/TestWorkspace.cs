@@ -1,4 +1,6 @@
 using System.Security.Cryptography;
+using Mono.Cecil;
+using Mono.Cecil.Cil;
 
 namespace StardewMAPI.Nx.GamePatcher.Tests;
 
@@ -128,6 +130,68 @@ internal sealed class TestWorkspace : IDisposable
     }
 
     public static string Sha256OfFile(string path) => Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path)));
+
+    /// <summary>Writes a synthetic SaveSerialization helper DLL with the codec type/signatures inspected by json-saves.</summary>
+    public static string CreateSaveSerializationHelper(
+        string path,
+        Version? version = null,
+        string assemblyName = GamePatchCatalog.SaveSerializationAssemblyName,
+        bool validSignatures = true)
+    {
+        string? directory = Path.GetDirectoryName(path);
+        if (!string.IsNullOrEmpty(directory))
+        {
+            Directory.CreateDirectory(directory);
+        }
+
+        using AssemblyDefinition assembly = AssemblyDefinition.CreateAssembly(
+            new AssemblyNameDefinition(assemblyName, version ?? new Version(0, 1, 0, 0)),
+            Path.GetFileNameWithoutExtension(path),
+            ModuleKind.Dll);
+        ModuleDefinition module = assembly.MainModule;
+        var saveGame = new TypeReference("StardewValley", "SaveGame", module, module.TypeSystem.CoreLibrary);
+        var stream = new TypeReference("System.IO", "Stream", module, module.TypeSystem.CoreLibrary);
+        var codec = new TypeDefinition(
+            "StardewMAPI.Nx.SaveSerialization",
+            "SaveJsonCodec",
+            TypeAttributes.Public | TypeAttributes.Abstract | TypeAttributes.Sealed | TypeAttributes.BeforeFieldInit,
+            module.TypeSystem.Object);
+        module.Types.Add(codec);
+
+        if (validSignatures)
+        {
+            var write = new MethodDefinition("Write", MethodAttributes.Public | MethodAttributes.Static | MethodAttributes.HideBySig, module.TypeSystem.Void);
+            write.Parameters.Add(new ParameterDefinition("stream", ParameterAttributes.None, stream));
+            write.Parameters.Add(new ParameterDefinition("save", ParameterAttributes.None, saveGame));
+            CreateIl(write).Emit(OpCodes.Ret);
+            codec.Methods.Add(write);
+
+            var deserialize = new MethodDefinition("Deserialize", MethodAttributes.Public | MethodAttributes.Static | MethodAttributes.HideBySig, saveGame);
+            deserialize.Parameters.Add(new ParameterDefinition("stream", ParameterAttributes.None, stream));
+            Mono.Cecil.Cil.ILProcessor il = CreateIl(deserialize);
+            il.Emit(OpCodes.Ldnull);
+            il.Emit(OpCodes.Ret);
+            codec.Methods.Add(deserialize);
+        }
+        else
+        {
+            var deserialize = new MethodDefinition("Deserialize", MethodAttributes.Public | MethodAttributes.Static | MethodAttributes.HideBySig, saveGame);
+            deserialize.Parameters.Add(new ParameterDefinition("stream", ParameterAttributes.None, stream));
+            Mono.Cecil.Cil.ILProcessor il = CreateIl(deserialize);
+            il.Emit(OpCodes.Ldnull);
+            il.Emit(OpCodes.Ret);
+            codec.Methods.Add(deserialize);
+        }
+
+        assembly.Write(path);
+        return path;
+
+        static Mono.Cecil.Cil.ILProcessor CreateIl(MethodDefinition method)
+        {
+            method.Body = new Mono.Cecil.Cil.MethodBody(method) { MaxStackSize = 1 };
+            return method.Body.GetILProcessor();
+        }
+    }
 
     public void Dispose()
     {

@@ -8,8 +8,8 @@ namespace StardewMAPI.Nx.Analyzer.Tests;
 public sealed class AuditRegressionTests
 {
     [Theory]
-    [InlineData(".NETCoreApp,Version=v10.0")]
     [InlineData(".NETCoreApp,Version=v11.0")]
+    [InlineData(".NETCoreApp,Version=v12.0")]
     public void Analyze_TargetFrameworkNewerThanRuntime_IsBlockedAndFlaggedOnFrameworkGate(string framework)
     {
         using var temp = new TemporaryDirectory();
@@ -31,6 +31,56 @@ public sealed class AuditRegressionTests
     {
         var report = new ModAnalyzer().Analyze(TestSupport.CleanFixturePath);
         Assert.Equal(CompatibilityLevel.Green, report.CompatibilityLevel);
+    }
+
+    [Fact]
+    public void Analyze_Net10Target_RemainsGreen()
+    {
+        using var temp = new TemporaryDirectory();
+        string path = TestSupport.MutateCopy(temp, TestSupport.CleanFixturePath, "net10", assembly =>
+            TestSupport.SetTargetFramework(assembly, ".NETCoreApp,Version=v10.0"));
+
+        var report = new ModAnalyzer().Analyze(path);
+
+        Assert.Equal(CompatibilityLevel.Green, report.CompatibilityLevel);
+        Assert.DoesNotContain(report.Issues, issue => issue.Code == "TARGET_FRAMEWORK_NEWER_UNSUPPORTED");
+    }
+
+    [Fact]
+    public void Analyze_HarmonyEnumeratorMethodType_IsReportedAsHarmonyError()
+    {
+        string path = typeof(AuditHarmonyFixture.EnumeratorPatch).Assembly.Location;
+        var report = new ModAnalyzer().Analyze(path);
+
+        var patch = report.HarmonyPatches.Single(candidate => candidate.PatchType == "AuditHarmonyFixture.EnumeratorPatch");
+        Assert.Equal("Enumerator", patch.TargetMethodType);
+        Assert.Contains(report.Issues, issue => issue.Code == "HARMONY_METHOD_TYPE_UNSUPPORTED"
+            && issue.Severity == IssueSeverity.Error
+            && issue.Gate == AnalysisGates.Harmony);
+        Assert.NotEqual(CompatibilityLevel.Green, report.CompatibilityLevel);
+    }
+
+    [Fact]
+    public void Analyze_OpenGenericGetApiWithoutClosedInstantiation_IsDeferredNotUnresolvedError()
+    {
+        using var temp = new TemporaryDirectory();
+        string path = TestSupport.MutateCopy(temp, TestSupport.GenericApiFixturePath, "open-generic", assembly =>
+        {
+            ModuleDefinition module = assembly.MainModule;
+            TypeDefinition external = module.GetType("GenericApiFixture.ExternalIntegration")!;
+            module.Types.Remove(external);
+            MethodDefinition entry = module.GetType("GenericApiFixture.ModEntry")!.Methods.Single(method => method.Name == "Entry");
+            entry.Body.Instructions.Clear();
+            entry.Body.Variables.Clear();
+            ILProcessor il = entry.Body.GetILProcessor();
+            il.Emit(OpCodes.Ret);
+        });
+
+        var report = new ModAnalyzer().Analyze(path);
+
+        Assert.DoesNotContain(report.Issues, issue => issue.Code == "API_PROXY_INTERFACE_UNRESOLVED" && issue.Severity == IssueSeverity.Error);
+        Assert.DoesNotContain(report.ApiProxyRequests, request => request.Interface == "TApi");
+        Assert.NotEqual(CompatibilityLevel.Red, report.CompatibilityLevel);
     }
 
     [Fact]
@@ -113,8 +163,12 @@ public sealed class AuditRegressionTests
             var reference = new AssemblyNameReference("System.Drawing.Primitives", new Version(9, 0, 0, 0));
             module.AssemblyReferences.Add(reference);
             var rectangleType = new TypeReference("System.Drawing", "Rectangle", module, reference);
+            var translatorType = new TypeReference("System.Drawing", "ColorTranslator", module, reference);
+            var systemColorsType = new TypeReference("System.Drawing", "SystemColors", module, reference);
             TypeDefinition type = module.GetType("CleanModFixture.CleanModEntry")!;
             type.Fields.Add(new FieldDefinition("Bounds", FieldAttributes.Private | FieldAttributes.Static, rectangleType));
+            type.Fields.Add(new FieldDefinition("Translator", FieldAttributes.Private | FieldAttributes.Static, translatorType));
+            type.Fields.Add(new FieldDefinition("Colors", FieldAttributes.Private | FieldAttributes.Static, systemColorsType));
         });
 
         var report = new ModAnalyzer().Analyze(path);

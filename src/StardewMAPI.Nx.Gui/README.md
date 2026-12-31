@@ -128,7 +128,7 @@ extracted from the PC game (`Assets/chicken.ico`, also the window/exe icon via
   instead of false "flag unsupported" errors), NSP support, NSP title-ID validity (`nsp-title`), content-root
   support, `--json-saves` support when checked, `--lz4-xnb` support when checked, performance logging (`perf-logging`: warns when an older CLI cannot disable it), AOT mode support + LLVM notes when `Optimized`
   is selected, mod AOT inputs (`mod-aot`: always OK — Full or Minimal; without mods it
-  notes that no flag is passed), Docker + toolchain image (`docker image inspect` only; daemon-unreachable is distinguished from a missing image; Auto on Linux uses the host toolchain, Force always fails when Docker/daemon is missing; the fix
+  notes that no flag is passed), Docker + toolchain image (`docker image inspect` only; daemon-unreachable is distinguished from a missing image; the engine is resolved from `DOCKER` → `STARDEWMAPI_NX_ENGINE` → `docker`; Auto uses Docker on Windows/macOS and on Linux unless a complete native devkitPro + mono-nx toolchain is present, Force always fails when the engine/daemon is missing; the fix
   hint points at `scripts/docker/build_release_sdk_image.sh` for the default image), built
   patch/bake tool CLIs (the SaveSerialization generator is only required when JSON saves are
   enabled, the ContentReaders tool only when generation is enabled), compat

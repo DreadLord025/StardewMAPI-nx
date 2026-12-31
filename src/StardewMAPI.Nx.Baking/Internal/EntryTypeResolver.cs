@@ -73,6 +73,14 @@ internal static class EntryTypeResolver
     {
         originalBytes = null;
         string fullPath = Path.GetFullPath(dllPath);
+        if (IsReparsePoint(fullPath))
+        {
+            return new EntryTypeResolution(
+                null,
+                null,
+                Error("ENTRY_TYPE_PUBLICIZE_FAILED", $"Entry DLL '{Path.GetFileName(fullPath)}' is a symbolic link or reparse point and cannot be rewritten.", modId));
+        }
+
         AssemblyDefinition assembly;
         try
         {
@@ -83,106 +91,136 @@ internal static class EntryTypeResolver
             return Resolve(fullPath, explicitEntryType, smapiAssemblyPath, modId, extraSearchDirs);
         }
 
-        string tempPath = fullPath + ".publicize.tmp";
-        using (assembly)
+        string? tempPath = null;
+        try
         {
-            string assemblyName = assembly.Name.Name;
-            TypeDefinition? found = FindEntryType(assembly, explicitEntryType, assemblyName, modId, fullPath, out EntryTypeResolution? failure);
-            if (failure is not null || found is null)
-                return failure ?? Validate(found!, assemblyName, modId, fullPath);
-
-            // Only a public parameterless constructor is required at runtime; Validate() reports other shapes.
-            if (found.HasGenericParameters || ToCSharpFullName(found) is null || !HasPublicDefaultConstructor(found))
-                return Validate(found, assemblyName, modId, fullPath);
-
-            bool changed = false;
-            if (!IsEffectivelyPublic(found))
+            using (assembly)
             {
-                for (TypeDefinition? type = found; type is not null; type = type.DeclaringType)
-                {
-                    if (type.DeclaringType is null)
-                        type.Attributes = (type.Attributes & ~TypeAttributes.VisibilityMask) | TypeAttributes.Public;
-                    else if (!type.IsNestedPublic)
-                        type.Attributes = (type.Attributes & ~TypeAttributes.VisibilityMask) | TypeAttributes.NestedPublic;
-                }
-                changed = true;
-            }
+                string assemblyName = assembly.Name.Name;
+                TypeDefinition? found = FindEntryType(assembly, explicitEntryType, assemblyName, modId, fullPath, out EntryTypeResolution? failure);
+                if (failure is not null || found is null)
+                    return failure ?? Validate(found!, assemblyName, modId, fullPath);
 
-            // Injected Harmony patch calls (e.g. SpaceCore's SaveGamePatcher.Before_GetSerializer
-            // called from the generated SaveSerializer) must also be public across assemblies.
-            if (publicPatchMethods is not null && publicPatchMethods.Count > 0)
-            {
-                foreach ((string typeName, string methodName) in publicPatchMethods)
+                // Only a public parameterless constructor is required at runtime; Validate() reports other shapes.
+                if (found.HasGenericParameters || ToCSharpFullName(found) is null || !HasPublicDefaultConstructor(found))
+                    return Validate(found, assemblyName, modId, fullPath);
+
+                bool changed = false;
+                if (!IsEffectivelyPublic(found))
                 {
-                    string normalized = NormalizeTypeName(typeName);
-                    foreach (TypeDefinition type in EnumerateTypes(assembly.MainModule))
+                    for (TypeDefinition? type = found; type is not null; type = type.DeclaringType)
                     {
-                        if (!string.Equals(NormalizeTypeName(type.FullName), normalized, StringComparison.Ordinal))
-                            continue;
-                        for (TypeDefinition? outer = type; outer is not null; outer = outer.DeclaringType)
+                        if (type.DeclaringType is null)
+                            type.Attributes = (type.Attributes & ~TypeAttributes.VisibilityMask) | TypeAttributes.Public;
+                        else if (!type.IsNestedPublic)
+                            type.Attributes = (type.Attributes & ~TypeAttributes.VisibilityMask) | TypeAttributes.NestedPublic;
+                    }
+                    changed = true;
+                }
+
+                // Injected Harmony patch calls (e.g. SpaceCore's SaveGamePatcher.Before_GetSerializer
+                // called from the generated SaveSerializer) must also be public across assemblies.
+                if (publicPatchMethods is not null && publicPatchMethods.Count > 0)
+                {
+                    foreach ((string typeName, string methodName) in publicPatchMethods)
+                    {
+                        string normalized = NormalizeTypeName(typeName);
+                        foreach (TypeDefinition type in EnumerateTypes(assembly.MainModule))
                         {
-                            if (outer.DeclaringType is null)
+                            if (!string.Equals(NormalizeTypeName(type.FullName), normalized, StringComparison.Ordinal))
+                                continue;
+                            for (TypeDefinition? outer = type; outer is not null; outer = outer.DeclaringType)
                             {
-                                if ((outer.Attributes & TypeAttributes.VisibilityMask) != TypeAttributes.Public)
+                                if (outer.DeclaringType is null)
                                 {
-                                    outer.Attributes = (outer.Attributes & ~TypeAttributes.VisibilityMask) | TypeAttributes.Public;
+                                    if ((outer.Attributes & TypeAttributes.VisibilityMask) != TypeAttributes.Public)
+                                    {
+                                        outer.Attributes = (outer.Attributes & ~TypeAttributes.VisibilityMask) | TypeAttributes.Public;
+                                        changed = true;
+                                    }
+                                }
+                                else if (!outer.IsNestedPublic)
+                                {
+                                    outer.Attributes = (outer.Attributes & ~TypeAttributes.VisibilityMask) | TypeAttributes.NestedPublic;
                                     changed = true;
                                 }
                             }
-                            else if (!outer.IsNestedPublic)
+                            foreach (MethodDefinition method in type.Methods)
                             {
-                                outer.Attributes = (outer.Attributes & ~TypeAttributes.VisibilityMask) | TypeAttributes.NestedPublic;
-                                changed = true;
-                            }
-                        }
-                        foreach (MethodDefinition method in type.Methods)
-                        {
-                            if (!string.Equals(method.Name, methodName, StringComparison.Ordinal))
-                                continue;
-                            if ((method.Attributes & MethodAttributes.MemberAccessMask) != MethodAttributes.Public)
-                            {
-                                method.Attributes = (method.Attributes & ~MethodAttributes.MemberAccessMask) | MethodAttributes.Public;
-                                changed = true;
+                                if (!string.Equals(method.Name, methodName, StringComparison.Ordinal))
+                                    continue;
+                                if ((method.Attributes & MethodAttributes.MemberAccessMask) != MethodAttributes.Public)
+                                {
+                                    method.Attributes = (method.Attributes & ~MethodAttributes.MemberAccessMask) | MethodAttributes.Public;
+                                    changed = true;
+                                }
                             }
                         }
                     }
                 }
+
+                if (!changed)
+                    return Validate(found, assemblyName, modId, fullPath);
+
+                // Write the publicized copy to a fresh, unpredictable sibling file with CreateNew (same volume
+                // so File.Move stays atomic) so a pre-planted Entry.dll.publicize.tmp symlink in the mod folder
+                // cannot redirect the write to an arbitrary file.
+                string parentDirectory = Path.GetDirectoryName(fullPath) ?? Path.GetTempPath();
+                tempPath = Path.Combine(parentDirectory, ".stardewmapi-publicize-" + Guid.NewGuid().ToString("N") + ".tmp");
+                try
+                {
+                    using (var stream = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                        assembly.Write(stream);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException)
+                {
+                    return new EntryTypeResolution(
+                        null,
+                        assemblyName,
+                        Error("ENTRY_TYPE_PUBLICIZE_FAILED", $"Could not rewrite '{Path.GetFileName(fullPath)}' to publicize entry type '{found.FullName}': {ex.Message}", modId));
+                }
             }
 
-            if (!changed)
-                return Validate(found, assemblyName, modId, fullPath);
-
+            byte[] backup;
             try
             {
-                assembly.Write(tempPath);
+                backup = File.ReadAllBytes(fullPath);
+                File.Move(tempPath, fullPath, overwrite: true);
+                tempPath = null;
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                try { File.Delete(tempPath); } catch { /* best effort */ }
                 return new EntryTypeResolution(
                     null,
-                    assemblyName,
-                    Error("ENTRY_TYPE_PUBLICIZE_FAILED", $"Could not rewrite '{Path.GetFileName(fullPath)}' to publicize entry type '{found.FullName}': {ex.Message}", modId));
+                    null,
+                    Error("ENTRY_TYPE_PUBLICIZE_FAILED", $"Could not replace '{fullPath}' with the publicized copy: {ex.Message}", modId));
+            }
+
+            originalBytes = backup;
+            return Resolve(fullPath, explicitEntryType, smapiAssemblyPath, modId, extraSearchDirs);
+        }
+        finally
+        {
+            if (tempPath is not null)
+            {
+                try { File.Delete(tempPath); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException) { /* best effort */ }
             }
         }
+    }
 
-        byte[] backup;
+    private static bool IsReparsePoint(string path)
+    {
         try
         {
-            backup = File.ReadAllBytes(fullPath);
-            File.Move(tempPath, fullPath, overwrite: true);
+            if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+                return true;
+            return new FileInfo(path).LinkTarget is not null;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
-            try { File.Delete(tempPath); } catch { /* best effort */ }
-            return new EntryTypeResolution(
-                null,
-                null,
-                Error("ENTRY_TYPE_PUBLICIZE_FAILED", $"Could not replace '{fullPath}' with the publicized copy: {ex.Message}", modId));
+            return true;
         }
-
-        originalBytes = backup;
-        return Resolve(fullPath, explicitEntryType, smapiAssemblyPath, modId, extraSearchDirs);
     }
 
     private static AssemblyDefinition ReadAssembly(string dllPath, string? smapiAssemblyPath, IReadOnlyList<string>? extraSearchDirs)

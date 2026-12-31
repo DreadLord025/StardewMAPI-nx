@@ -1,0 +1,1534 @@
+diff --git a/native/monogame/common/MGM.cpp b/native/monogame/common/MGM.cpp
+--- a/native/monogame/common/MGM.cpp
++++ b/native/monogame/common/MGM.cpp
+@@ -15,6 +15,7 @@
+ 
+ #include <atomic>
+ #include <chrono>
++#include <condition_variable>
+ #include <mutex>
+ #include <new>
+ #include <queue>
+@@ -196,7 +197,7 @@
+ 
+ struct MGM_AudioDecoder_Mp3 : MGM_AudioDecoder
+ {
+-	mp3dec_ex_t* _mp3d;
++	mp3dec_ex_t* _mp3d = nullptr;
+ 	int16_t* _buffer = nullptr;
+ 	int _sizeInSamples = 0;
+ 
+@@ -212,17 +213,27 @@
+ MGM_AudioDecoder_Mp3::~MGM_AudioDecoder_Mp3()
+ {
+ 	if (_mp3d)
++	{
++		// mp3dec_ex_open mallocs the whole MP3 file copy plus the frame index;
++		// mp3dec_ex_close releases them (plain delete only calls the trivial
++		// destructor and leaks both per destroyed decoder).
++		mp3dec_ex_close(_mp3d);
+ 		delete _mp3d;
++		_mp3d = nullptr;
++	}
+ 
+ 	if (_buffer)
++	{
+ 		delete[] _buffer;
++		_buffer = nullptr;
++	}
+ }
+ 
+ void MGM_AudioDecoder_Mp3::Initialize(const char* filepath, MGM_AudioDecoderInfo& info)
+ {
+-	_mp3d = new mp3dec_ex_t();
+-
+-	if (mp3dec_ex_open(_mp3d, filepath, MP3D_SEEK_TO_SAMPLE))
++	_mp3d = new (std::nothrow) mp3dec_ex_t();
++
++	if (_mp3d == nullptr || mp3dec_ex_open(_mp3d, filepath, MP3D_SEEK_TO_SAMPLE))
+ 	{
+ 		_finished = true;
+ 		return;
+@@ -230,11 +241,24 @@
+ 
+ 	info.samplerate = _mp3d->info.hz;
+ 	info.channels = _mp3d->info.channels;
++	if (info.samplerate <= 0 || info.channels <= 0)
++	{
++		_finished = true;
++		return;
++	}
+ 	info.duration = ((_mp3d->samples / info.channels) / (float)info.samplerate) * 1000ull;
+ 
+ 	// Decode 250ms of audio per decode step.
+ 	_sizeInSamples = ((info.samplerate / 4) * info.channels);
+-	_buffer = new int16_t[_sizeInSamples];
++	if (_sizeInSamples <= 0)
++		_sizeInSamples = info.channels;
++	_buffer = new (std::nothrow) int16_t[_sizeInSamples];
++	if (_buffer == nullptr)
++	{
++		_sizeInSamples = 0;
++		_finished = true;
++		return;
++	}
+ 
+ 	_finished = false;
+ }
+@@ -357,6 +381,23 @@
+ 	std::thread decoderThread;
+ 	std::mutex eventsMutex;
+ 	std::queue<MGM_SongEvent> events;
++
++	// Wait/notify (instead of polling sleeps) so Stop() joins the decoder thread
++	// immediately instead of blocking the game thread for up to 100 ms.
++	std::mutex waitMutex;
++	std::condition_variable waitCondition;
++
++	// Pause/Resume gate shared with the decoder thread: Pause() can arrive before
++	// the thread's first MGA_Voice_Play, so the decoder checks this (under
++	// controlMutex) instead of letting MGA_Voice_Play override the paused voice.
++	std::mutex controlMutex;
++	bool paused = false;
++	bool voiceStarted = false;
++
++	// Position baseline: FAudio's SamplesPlayed is cumulative across Stop/seek,
++	// so Song position = startPositionMs + (voiceClockNow - voiceClockAtPlay).
++	std::atomic<mgulong> positionBaseMs{ 0 };
++	std::atomic<mgulong> startPositionMs{ 0 };
+ };
+ 
+ static void MGM_Song_EnqueueEvent(MGM_Song* song, MGSongEventType type, mgulong generation)
+@@ -367,8 +408,6 @@
+ 
+ static void MGM_Song_DecodeStream(MGM_Song* song, mgulong generation)
+ {
+-	bool startVoice = true;
+-
+ 	while (true)
+ 	{
+ 		// Do we need to stop?
+@@ -377,9 +416,9 @@
+ 
+ 		if (MGA_Voice_GetBufferCount(song->voice) > 2)
+ 		{
+-			// TODO: This sucks... add OnBufferEnd type of callback
+-			// into the voice API so we don't have useless sleeps.
+-			std::this_thread::sleep_for(std::chrono::milliseconds(100));
++			// Wait for space in the voice queue; Stop() notifies immediately.
++			std::unique_lock<std::mutex> lock(song->waitMutex);
++			song->waitCondition.wait_for(lock, std::chrono::milliseconds(100));
+ 			continue;
+ 		}
+ 
+@@ -391,15 +430,26 @@
+ 		{
+ 			MGA_Voice_AppendBuffer(song->voice, buffer, size);
+ 
+-			if (startVoice)
++			std::lock_guard<std::mutex> controlLock(song->controlMutex);
++			if (!song->voiceStarted && !song->paused)
+ 			{
+ 				MGA_Voice_Play(song->voice, 0);
+-				startVoice = false;
++				song->voiceStarted = true;
+ 			}
+ 		}
+ 
+ 		if (finished)
+ 		{
++			// Let the already-queued decoded tail drain before reporting Completed:
++			// MediaPlayer stops + flushes the voice on completion, which would
++			// truncate the last ~0.25-0.5 s of every song otherwise.
++			while (!song->stopped.load())
++			{
++				if (MGA_Voice_GetBufferCount(song->voice) == 0)
++					break;
++				std::unique_lock<std::mutex> lock(song->waitMutex);
++				song->waitCondition.wait_for(lock, std::chrono::milliseconds(50));
++			}
+ 			if (!song->stopped.load())
+ 			{
+ 				// Queue completion for the framework thread.
+@@ -416,11 +466,21 @@
+ static void MGM_Song_StopInternal(MGM_Song* song, mgbyte immediate)
+ {
+ 	song->stopped.store(true);
++	{
++		std::lock_guard<std::mutex> lock(song->waitMutex);
++	}
++	song->waitCondition.notify_all();
+ 
+ 	if (song->decoderThread.joinable())
+ 		song->decoderThread.join();
+ 
+ 	MGA_Voice_Stop(song->voice, immediate);
++
++	{
++		std::lock_guard<std::mutex> controlLock(song->controlMutex);
++		song->paused = false;
++		song->voiceStarted = false;
++	}
+ 
+ 	std::lock_guard<std::mutex> lock(song->eventsMutex);
+ 	std::queue<MGM_SongEvent>().swap(song->events);
+@@ -475,8 +535,11 @@
+ 	// Stop the current playback, which cleans up the worker and voice state.
+ 	MGM_Song_StopInternal(song, 1);
+ 
+-	// Move the decoder to the new position.
++	// Move the decoder to the new position and record the playback baseline
++	// (cumulative voice clock at Play + requested seek offset).
+ 	MGM_AudioDecoder_SetPosition(song->decoder, positionMS);
++	song->startPositionMs.store(positionMS);
++	song->positionBaseMs.store(MGA_Voice_GetPosition(song->voice));
+ 
+ 	// The native worker does the rest.
+ 	song->stopped.store(false);
+@@ -486,14 +549,36 @@
+ 
+ void MGM_Song_Pause(MGM_Song* song)
+ {
+-	if (song != nullptr)
+-		MGA_Voice_Pause(song->voice);
++	if (song == nullptr)
++		return;
++	std::lock_guard<std::mutex> controlLock(song->controlMutex);
++	song->paused = true;
++	MGA_Voice_Pause(song->voice);
+ }
+ 
+ void MGM_Song_Resume(MGM_Song* song)
+ {
+-	if (song != nullptr)
+-		MGA_Voice_Resume(song->voice);
++	if (song == nullptr)
++		return;
++	{
++		std::lock_guard<std::mutex> controlLock(song->controlMutex);
++		song->paused = false;
++		if (song->voiceStarted)
++		{
++			MGA_Voice_Resume(song->voice);
++		}
++		else if (MGA_Voice_GetBufferCount(song->voice) > 0)
++		{
++			// Paused before the decoder thread's first Play: start now.
++			MGA_Voice_Play(song->voice, 0);
++			song->voiceStarted = true;
++		}
++	}
++	// Wake the decoder if it was waiting for queue space while paused.
++	{
++		std::lock_guard<std::mutex> lock(song->waitMutex);
++	}
++	song->waitCondition.notify_all();
+ }
+ 
+ void MGM_Song_Stop(MGM_Song* song)
+@@ -513,7 +598,12 @@
+ 	if (song == nullptr)
+ 		return 0;
+ 
+-	mgulong position = MGA_Voice_GetPosition(song->voice);
++	// MGA_Voice_GetPosition is the cumulative FAudio SamplesPlayed clock and is
++	// not reset by Stop/Flush; subtract the baseline captured in MGM_Song_Play.
++	const mgulong now = MGA_Voice_GetPosition(song->voice);
++	const mgulong base = song->positionBaseMs.load();
++	const mgulong elapsed = now >= base ? now - base : 0;
++	const mgulong position = song->startPositionMs.load() + elapsed;
+ 	return song->duration > 0 ? position % song->duration : position;
+ }
+ 
+diff --git a/native/monogame/common/mg_audio.cpp b/native/monogame/common/mg_audio.cpp
+--- a/native/monogame/common/mg_audio.cpp
++++ b/native/monogame/common/mg_audio.cpp
+@@ -7,7 +7,7 @@
+ 	if (srcChannels == 1)
+ 	{
+ 		matrix[0] = (pan >= 0 ? (1.f - pan) : 1.f) * scale; // Left
+-		matrix[1] = (pan <= 0 ? (-pan - 1.f) : 1.f) * scale; // Right
++		matrix[1] = (pan <= 0 ? (pan + 1.f) : 1.f) * scale; // Right
+ 	}
+ 	else if (srcChannels == 2)
+ 	{
+diff --git a/native/monogame/faudio/MGA_faudio.cpp b/native/monogame/faudio/MGA_faudio.cpp
+--- a/native/monogame/faudio/MGA_faudio.cpp
++++ b/native/monogame/faudio/MGA_faudio.cpp
+@@ -49,6 +49,10 @@
+ 
+ 	std::mutex lock;
+ 	std::vector<MGA_RawBuffer*> freeRawBuffers;
++	// Every MGA_RawBuffer ever allocated: lets MGA_Voice_Destroy reclaim buffers
++	// that were queued/flushed when the voice was destroyed (FAudio frees those
++	// list entries without invoking OnBufferEnd).
++	std::vector<MGA_RawBuffer*> allRawBuffers;
+ };
+ 
+ struct MGA_Buffer
+@@ -66,7 +70,8 @@
+ 	MGA_System* system = nullptr;
+ 
+ 	FAudioSourceVoice* voice = nullptr;
+-	MGSoundState state = MGSoundState::Stopped;
++	std::atomic<MGSoundState> state{ MGSoundState::Stopped };
++	std::recursive_mutex stateMutex;
+ 	MGA_Buffer* buffer = nullptr;
+ 	FAudioWaveFormatEx format;
+ 
+@@ -104,9 +109,12 @@
+ 
+ 		auto callbacks = (MGA_VoiceCallbacks*)callback;
+ 
+-		++raw->voice->finishedBuffers;
++		MGA_Voice* owner = raw->voice;
++		if (owner != nullptr)
++			++owner->finishedBuffers;
+ 
+ 		std::lock_guard guard(callbacks->_system->lock);
++		raw->voice = nullptr;
+ 		callbacks->_system->freeRawBuffers.push_back(raw);
+ 	}
+ };
+@@ -220,12 +228,17 @@
+ 	// TODO: Should we be stopping any playing sounds here first?
+ 
+ 
+-	// Destroy system resources.
+-	for (auto raw : system->freeRawBuffers)
+-	{
++	// Destroy system resources. allRawBuffers owns every raw streaming buffer
++	// (free-list entries are a subset), so freeing it covers both lists.
++	for (auto raw : system->allRawBuffers)
++	{
++		if (raw == nullptr)
++			continue;
+ 		free(raw->data);
+ 		delete raw;
+ 	}
++	system->allRawBuffers.clear();
++	system->freeRawBuffers.clear();
+ 	if (system->reverbVoice)
+ 		FAudioVoice_DestroyVoice(system->reverbVoice);
+ 	if (system->reverbEffect)
+@@ -308,11 +321,13 @@
+ 	delete buffer;
+ }
+ 
+-void MGA_Buffer_InitializeFormat(MGA_Buffer* buffer, mgbyte* waveHeader, mgbyte* waveData, mgint length, mgint loopStart, mgint loopLength)
++void MGA_Buffer_InitializeFormatEx(MGA_Buffer* buffer, mgbyte* waveHeader, mgint waveHeaderBytes, mgbyte* waveData, mgint length, mgint loopStart, mgint loopLength)
+ {
+ 	// Validate at runtime (asserts are compiled out with NDEBUG): malformed WAV
+ 	// headers from mods must not crash or throw across the P/Invoke boundary.
+-	if (buffer == nullptr || waveHeader == nullptr || waveData == nullptr || length <= 0)
++	// waveHeaderBytes is required so a short XNB SoundEffect header cannot be
++	// over-read by the 16-byte WAVEFORMATEX prefix copy below.
++	if (buffer == nullptr || waveHeader == nullptr || waveData == nullptr || length <= 0 || waveHeaderBytes < 16)
+ 		return;
+ 
+ 	// Copy only the classic WAVEFORMATEX prefix (16 bytes: through wBitsPerSample);
+@@ -475,6 +490,14 @@
+ 	// throwing a C++ exception through the extern "C" P/Invoke boundary.
+ }
+ 
++void MGA_Buffer_InitializeFormat(MGA_Buffer* buffer, mgbyte* waveHeader, mgbyte* waveData, mgint length, mgint loopStart, mgint loopLength)
++{
++	// Legacy ABI entry point (no header length): existing callers that can only
++	// pass a full WAVEFORMATEX header. New callers should use
++	// MGA_Buffer_InitializeFormatEx with the real header byte count.
++	MGA_Buffer_InitializeFormatEx(buffer, waveHeader, 16, waveData, length, loopStart, loopLength);
++}
++
+ void MGA_Buffer_InitializePCM(MGA_Buffer* buffer, mgbyte* waveData, mgint offset, mgint length, mgint sampleBits, mgint sampleRate, mgint channels, mgint loopStart, mgint loopLength)
+ {
+ 	if (buffer == nullptr || offset < 0 || length <= 0 || sampleBits <= 0 || sampleRate <= 0 || channels <= 0)
+@@ -614,7 +637,8 @@
+ // StardewMAPI-nx: Ogg Vorbis -> PCM buffer initialization.
+ // Decodes an in-memory Ogg Vorbis stream to 16-bit signed PCM at the stream's
+ // native sample rate/channels and hands the decoded buffer to FAudio. Returns
+-// 1 on success, 0 on failure (buffer stays uninitialized).
++// the decoded PCM byte count (> 0) on success, 0 on failure (buffer stays
++// uninitialized) or when the decoded PCM would exceed the 48 MiB hard cap.
+ // ---------------------------------------------------------------------------
+ namespace
+ {
+@@ -680,7 +704,9 @@
+ 	callbacks.close_func = MGA_OggMemClose;
+ 	callbacks.tell_func = MGA_OggMemTell;
+ 
+-	auto vf = new OggVorbis_File();
++	auto vf = new (std::nothrow) OggVorbis_File();
++	if (vf == nullptr)
++		return 0;
+ 	if (ov_open_callbacks(&src, vf, nullptr, 0, callbacks) != 0)
+ 	{
+ 		delete vf;
+@@ -694,14 +720,30 @@
+ 		delete vf;
+ 		return 0;
+ 	}
++
++	// Hard cap on decoded PCM bytes (48 MiB, matching the managed OggSoundEffect
++	// eviction budget). The Ogg granulepos is attacker-controlled, so never size
++	// the allocation from it beyond a small initial reserve and fail once the
++	// decoded stream would exceed the cap. On success the decoded byte count is
++	// returned (non-zero) so callers can account the real PCM size.
++	const size_t kMaxPcmBytes = 48u * 1024u * 1024u;
++	const size_t kInitialReserveCap = 256u * 1024u;
+ 
+ 	const mgint channels = (mgint)info->channels;
+ 	const mgint sampleRate = (mgint)info->rate;
+ 	const size_t frameBytes = 2 * (size_t)channels;
+ 	const ogg_int64_t totalFrames = ov_pcm_total(vf, -1);
+-	size_t capacity = totalFrames > 0 ? (size_t)totalFrames * frameBytes : 0;
+-	if (capacity < frameBytes * 1024)
+-		capacity = frameBytes * 1024;
++	size_t capacity = frameBytes * 1024;
++	if (totalFrames > 0)
++	{
++		const uint64_t totalBytes = (uint64_t)totalFrames * (uint64_t)frameBytes;
++		if (totalBytes > (uint64_t)capacity && totalBytes <= (uint64_t)kMaxPcmBytes)
++			capacity = (size_t)totalBytes;
++	}
++	if (capacity > kInitialReserveCap)
++		capacity = kInitialReserveCap;
++	if (capacity > kMaxPcmBytes)
++		capacity = kMaxPcmBytes;
+ 
+ 	uint8_t* pcm = (uint8_t*)malloc(capacity);
+ 	if (pcm == nullptr)
+@@ -711,40 +753,61 @@
+ 		return 0;
+ 	}
+ 
++	auto fail = [&]() -> mgint
++	{
++		free(pcm);
++		ov_clear(vf);
++		delete vf;
++		return 0;
++	};
++
+ 	size_t decoded = 0;
+ 	int bitstream = 0;
+ 	for (;;)
+ 	{
+-		if (capacity - decoded < 4096)
++		if (capacity - decoded < 4096 && capacity < kMaxPcmBytes)
+ 		{
+ 			size_t nextCapacity = capacity + capacity / 2;
++			if (nextCapacity <= capacity || nextCapacity > kMaxPcmBytes)
++				nextCapacity = kMaxPcmBytes;
+ 			uint8_t* grown = (uint8_t*)realloc(pcm, nextCapacity);
+ 			if (grown == nullptr)
+-			{
+-				free(pcm);
+-				ov_clear(vf);
+-				delete vf;
+-				return 0;
+-			}
++				return fail();
+ 			pcm = grown;
+ 			capacity = nextCapacity;
+ 		}
+ 
+-		int readBytes = (int)ov_read(vf, (char*)(pcm + decoded), (int)(capacity - decoded), 0, 2, 1, &bitstream);
++		if (capacity - decoded < frameBytes)
++		{
++			if (capacity < kMaxPcmBytes)
++				continue;
++			// Cap reached: read one frame into a scratch probe to distinguish a
++			// clean EOF exactly at the cap from a stream that exceeds it.
++			char probe[8];
++			const int probeLen = (int)(frameBytes < sizeof(probe) ? frameBytes : sizeof(probe));
++			int extra = (int)ov_read(vf, probe, probeLen, 0, 2, 1, &bitstream);
++			if (extra > 0)
++				return fail();
++			if (extra < 0)
++				return fail();
++			break;
++		}
++
++		size_t room = capacity - decoded;
++		int chunk = (int)(room > (size_t)0x7fffffff ? 0x7fffffff : room);
++		int readBytes = (int)ov_read(vf, (char*)(pcm + decoded), chunk, 0, 2, 1, &bitstream);
+ 		if (readBytes < 0)
+-		{
+-			free(pcm);
+-			ov_clear(vf);
+-			delete vf;
+-			return 0;
+-		}
++			return fail();
+ 		if (readBytes == 0)
+ 			break;
++		if ((size_t)readBytes > kMaxPcmBytes - decoded)
++			return fail();
+ 		decoded += (size_t)readBytes;
+ 	}
+ 
+ 	ov_clear(vf);
+ 	delete vf;
++	vf = nullptr;
+ 
+ 	if (decoded == 0)
+ 	{
+@@ -763,6 +826,11 @@
+ 	const mgint blockAlign = channels * 2;
+ 
+ 	buffer->format = (FAudioWaveFormatEx*)malloc(sizeof(FAudioWaveFormatEx));
++	if (buffer->format == nullptr)
++	{
++		free(pcm);
++		return 0;
++	}
+ 	memset(buffer->format, 0, sizeof(FAudioWaveFormatEx));
+ 	buffer->format->wFormatTag = FAUDIO_FORMAT_PCM;
+ 	buffer->format->nChannels = channels;
+@@ -786,7 +854,7 @@
+ 	buffer->buffer.Flags = 0;
+ 	buffer->buffer.pContext = nullptr;
+ 
+-	return 1;
++	return (mgint)decoded;
+ }
+ 
+ MGA_Voice* MGA_Voice_Create(MGA_System* system, mgint sampleRate, mgint channels)
+@@ -824,12 +892,36 @@
+ 	return voice;
+ }
+ 
++// FAudioVoice_DestroyVoice frees queued/flushed buffer entries without invoking
++// OnBufferEnd, so streaming raw buffers still owned by this voice are reclaimed
++// here and returned to the system free list (reused or freed on system destroy).
++static void MGA_Voice_RecycleRawBuffers(MGA_Voice* voice)
++{
++	if (voice == nullptr || voice->system == nullptr)
++		return;
++	MGA_System* system = voice->system;
++	std::lock_guard guard(system->lock);
++	for (auto raw : system->allRawBuffers)
++	{
++		if (raw != nullptr && raw->voice == voice)
++		{
++			raw->voice = nullptr;
++			system->freeRawBuffers.push_back(raw);
++		}
++	}
++}
++
+ void MGA_Voice_Destroy(MGA_Voice* voice)
+ {
+-	assert(voice != nullptr);
++	if (voice == nullptr)
++		return;
+ 
+ 	if (voice->voice)
++	{
+ 		FAudioVoice_DestroyVoice(voice->voice);
++		voice->voice = nullptr;
++	}
++	MGA_Voice_RecycleRawBuffers(voice);
+ 
+ 	delete voice;
+ }
+@@ -875,6 +967,7 @@
+ 	{
+ 		FAudioVoice_DestroyVoice(voice->voice);
+ 		voice->voice = nullptr;
++		MGA_Voice_RecycleRawBuffers(voice);
+ 	}
+ 
+ 	// Stop and remove any pending buffers first.
+@@ -908,6 +1001,7 @@
+ 	}
+ 
+ 	voice->buffer = buffer;
++	voice->state.store(MGSoundState::Stopped);
+ }
+ 
+ void MGA_Voice_AppendBuffer(MGA_Voice* voice, mgbyte* buffer, mguint size)
+@@ -950,6 +1044,10 @@
+ 			return;
+ 		}
+ 		raw->length = size;
++		{
++			std::lock_guard guard(voice->system->lock);
++			voice->system->allRawBuffers.push_back(raw);
++		}
+ 	}
+ 
+ 	raw->voice = voice;
+@@ -971,6 +1069,10 @@
+ void MGA_Voice_Play(MGA_Voice* voice, mgbyte looped)
+ {
+ 	assert(voice != nullptr);
++	if (voice == nullptr)
++		return;
++
++	std::lock_guard<std::recursive_mutex> stateLock(voice->stateMutex);
+ 
+ 	if (voice->voice == nullptr)
+ 		return;
+@@ -1017,64 +1119,78 @@
+ 	}
+ 
+ 	voice->finishedBuffers = 0;
+-	voice->state = MGSoundState::Playing;
++	voice->state.store(MGSoundState::Playing);
+ 	FAudioSourceVoice_Start(voice->voice, 0, FAUDIO_COMMIT_NOW);
+ }
+ 
+ void MGA_Voice_Pause(MGA_Voice* voice)
+ {
+ 	assert(voice != nullptr);
++	if (voice == nullptr)
++		return;
++
++	std::lock_guard<std::recursive_mutex> stateLock(voice->stateMutex);
+ 
+ 	if (voice->voice == nullptr)
+ 		return;
+-		
+-	if (voice->state == MGSoundState::Paused)
+-		return;
+-
+-	FAudioVoiceState state;
+-	FAudioSourceVoice_GetState(voice->voice, &state, FAUDIO_VOICE_NOSAMPLESPLAYED);
+-	if (state.BuffersQueued == 0)
+-		return;
+-
++
++	if (voice->state.load() == MGSoundState::Paused)
++		return;
++
++	// Stop even when nothing is queued yet so a buffer submitted later stays
++	// paused until Resume()/Play(), and record the pause for GetState()/Resume().
+ 	FAudioSourceVoice_Stop(voice->voice, 0, FAUDIO_COMMIT_NOW);
+-	voice->state = MGSoundState::Paused;
++	voice->state.store(MGSoundState::Paused);
+ }
+ 
+ void MGA_Voice_Resume(MGA_Voice* voice)
+ {
+ 	assert(voice != nullptr);
+-
+-	if (voice->state != MGSoundState::Paused)
++	if (voice == nullptr)
++		return;
++
++	std::lock_guard<std::recursive_mutex> stateLock(voice->stateMutex);
++
++	if (voice->voice == nullptr)
++		return;
++
++	if (voice->state.load() != MGSoundState::Paused)
+ 	{
+ 		MGA_Voice_Play(voice, voice->looped);
+ 		return;
+ 	}
+-	
++
+ 	FAudioSourceVoice_Start(voice->voice, 0, FAUDIO_COMMIT_NOW);
+-	voice->state = MGSoundState::Playing;
++	voice->state.store(MGSoundState::Playing);
+ }
+ 
+ void MGA_Voice_Stop(MGA_Voice* voice, mgbyte immediate)
+ {
+ 	assert(voice != nullptr);
++	if (voice == nullptr)
++		return;
++
++	std::lock_guard<std::recursive_mutex> stateLock(voice->stateMutex);
+ 
+ 	if (voice->voice == nullptr)
+ 		return;
+-		
++
+ 	FAudioSourceVoice_Stop(voice->voice, immediate ? FAUDIO_PLAY_TAILS : 0, FAUDIO_COMMIT_NOW);
+ 	FAudioSourceVoice_FlushSourceBuffers(voice->voice);
+-	voice->state = MGSoundState::Stopped;
++	voice->state.store(MGSoundState::Stopped);
+ 	voice->finishedBuffers = 0;
+ }
+ 
+ MGSoundState MGA_Voice_GetState(MGA_Voice* voice)
+ {
+ 	assert(voice != nullptr);
++	if (voice == nullptr)
++		return MGSoundState::Stopped;
+ 
+ 	if (voice->voice == nullptr)
+ 		return MGSoundState::Stopped;
+-				
+-	if (voice->state == MGSoundState::Paused)
++
++	if (voice->state.load() == MGSoundState::Paused)
+ 		return MGSoundState::Paused;
+ 
+ 	FAudioVoiceState state;
+diff --git a/native/monogame/include/api_MGA.h b/native/monogame/include/api_MGA.h
+--- a/native/monogame/include/api_MGA.h
++++ b/native/monogame/include/api_MGA.h
+@@ -23,6 +23,7 @@
+ MG_EXPORT MGA_Buffer* MGA_Buffer_Create(MGA_System* system);
+ MG_EXPORT void MGA_Buffer_Destroy(MGA_Buffer* buffer);
+ MG_EXPORT void MGA_Buffer_InitializeFormat(MGA_Buffer* buffer, mgbyte* waveHeader, mgbyte* waveData, mgint length, mgint loopStart, mgint loopLength);
++MG_EXPORT void MGA_Buffer_InitializeFormatEx(MGA_Buffer* buffer, mgbyte* waveHeader, mgint waveHeaderBytes, mgbyte* waveData, mgint length, mgint loopStart, mgint loopLength);
+ MG_EXPORT void MGA_Buffer_InitializePCM(MGA_Buffer* buffer, mgbyte* waveData, mgint offset, mgint length, mgint sampleBits, mgint sampleRate, mgint channels, mgint loopStart, mgint loopLength);
+ MG_EXPORT void MGA_Buffer_InitializeXact(MGA_Buffer* buffer, mguint codec, mgbyte* waveData, mgint length, mgint sampleRate, mgint blockAlignment, mgint channels, mgint loopStart, mgint loopLength);
+ MG_EXPORT mgulong MGA_Buffer_GetDuration(MGA_Buffer* buffer);
+diff --git a/native/monogame/vulkan/MGG_Vulkan.cpp b/native/monogame/vulkan/MGG_Vulkan.cpp
+--- a/native/monogame/vulkan/MGG_Vulkan.cpp
++++ b/native/monogame/vulkan/MGG_Vulkan.cpp
+@@ -10,6 +10,7 @@
+ #include <time.h>
+ #include <chrono>
+ #include <new>
++#include <algorithm>
+ 
+ #include "AlphaTestEffect.vk.mgfxo.h"
+ #include "BasicEffect.vk.mgfxo.h"
+@@ -216,6 +217,9 @@
+ {
+ 	bool is_recording = false;
+ 	bool is_rendering = false;
++	// True while the imageAcquiredSemaphore signal from the last successful
++	// vkAcquireNextImageKHR has not yet been consumed by a queue submit.
++	bool acquirePending = false;
+ 	uint32_t image_index = -1;
+ 	uint32_t uniformOffset = 0;
+ 	MGG_Buffer* uniforms = nullptr;
+@@ -301,6 +305,10 @@
+ 	FrameCounter frameIndex = 0;
+ 	FrameCounter freeFrames = 0;
+ 	FrameCounter swapchainCount = 0;
++	// Set when MGVK_RecreateSwapChain observed a different image count and
++	// reallocated frames/fences/semaphores: the freshly created fences were
++	// never submitted, so Present must not mark the frame in-flight.
++	bool swapchainFramesRecreated = false;
+ 
+ 	std::vector<MGVK_Frame> frames;
+ 	std::vector<MGVK_Swapchain> swapchains;
+@@ -1341,6 +1349,8 @@
+     VK_SET_OBJECT_NAME(device->device, texture->image, VK_OBJECT_TYPE_IMAGE, "CreateDepthTexture::texture.image");
+ 
+ 	{
++		// Canonical lock order: queueMutex before transferMutex.
++		std::lock_guard queueLock(device->queueMutex);
+ 		std::lock_guard lock(device->transferMutex);
+ 
+ 		VkCommandBuffer cmd = MGVK_BeginNewCommandBuffer(device, device->transferPool);
+@@ -1700,32 +1710,42 @@
+ 		fflush(stdout);
+ 		return;
+ 	}
+-	bool ok = fwrite(&header, 1, sizeof(header), file) == sizeof(header)
++	bool writeOk = fwrite(&header, 1, sizeof(header), file) == sizeof(header)
+ 		&& fwrite(blob.data(), 1, size, file) == size
+ 		&& fflush(file) == 0;
+-	ok = (fclose(file) == 0) && ok;
+-	if (ok)
++	writeOk = (fclose(file) == 0) && writeOk;
++	bool ok = false;
++	if (!writeOk)
++	{
++		// Failed/short temp write (e.g. SD card full): keep the last good cache
++		// intact, drop the partial temp and leave pipelineCacheDirty set so a
++		// later attempt can retry once the I/O error clears.
++		remove(tempPath.c_str());
++	}
++	else
++	{
+ 		ok = rename(tempPath.c_str(), device->pipelineCachePath.c_str()) == 0;
+-	if (!ok)
+-	{
+-		// Some FAT/devoptab implementations refuse to rename over an existing file:
+-		// replace it explicitly, then fall back to a direct overwrite as last resort.
+-		remove(device->pipelineCachePath.c_str());
+-		if (rename(tempPath.c_str(), device->pipelineCachePath.c_str()) != 0)
+-		{
+-			remove(tempPath.c_str());
+-			FILE* direct = fopen(device->pipelineCachePath.c_str(), "wb");
+-			if (direct != nullptr)
++		if (!ok)
++		{
++			// Some FAT/devoptab implementations refuse to rename over an existing file:
++			// replace it explicitly, then fall back to a direct overwrite as last resort.
++			remove(device->pipelineCachePath.c_str());
++			if (rename(tempPath.c_str(), device->pipelineCachePath.c_str()) != 0)
+ 			{
+-				ok = fwrite(&header, 1, sizeof(header), direct) == sizeof(header)
+-					&& fwrite(blob.data(), 1, size, direct) == size
+-					&& fflush(direct) == 0;
+-				ok = (fclose(direct) == 0) && ok;
++				remove(tempPath.c_str());
++				FILE* direct = fopen(device->pipelineCachePath.c_str(), "wb");
++				if (direct != nullptr)
++				{
++					ok = fwrite(&header, 1, sizeof(header), direct) == sizeof(header)
++						&& fwrite(blob.data(), 1, size, direct) == size
++						&& fflush(direct) == 0;
++					ok = (fclose(direct) == 0) && ok;
++				}
+ 			}
+-		}
+-		else
+-		{
+-			ok = true;
++			else
++			{
++				ok = true;
++			}
+ 		}
+ 	}
+ 
+@@ -2232,7 +2252,8 @@
+ 	VkFormat vkColor,
+ 	VkFormat vkDepth,
+ 	mgint multiSampleCount,
+-	mgint syncInterval)
++	mgint syncInterval,
++	bool forceNewSurface = false)
+ {
+ 	assert(device != nullptr);
+ 	assert(nativeWindowHandle != nullptr);
+@@ -2242,13 +2263,16 @@
+ 	std::lock_guard lock(device->queueMutex);
+ 
+ 	VkResult res;
+-
+-	// Create the surface.
++	device->swapchainFramesRecreated = false;
++
++	// Create the surface. A lost surface (VK_ERROR_SURFACE_LOST_KHR) always needs
++	// a fresh VkSurfaceKHR even though the SDL window pointer is unchanged.
+ #if defined(MG_SDL2)
+ 	auto sdl_window = (SDL_Window*)nativeWindowHandle;
+ 	const bool windowChanged = (sdl_window != device->window);
++	const bool recreateSurface = windowChanged || forceNewSurface;
+ 	VkSurfaceKHR newSurface = device->surface;
+-	if (windowChanged)
++	if (recreateSurface)
+ 	{
+ 		// Create the candidate surface first; the previous surface/swapchain stay
+ 		// intact if surface creation or validation fails below.
+@@ -2273,7 +2297,7 @@
+ 		printf("vkGetPhysicalDeviceSurfaceCapabilitiesKHR failed: %s\n", MGVK_ResultName(res));
+ 		fflush(stdout);
+ #if defined(MG_SDL2)
+-		if (windowChanged)
++		if (recreateSurface)
+ 			vkDestroySurfaceKHR(device->instance, newSurface, nullptr);
+ #endif
+ 		return;
+@@ -2283,7 +2307,7 @@
+ 	if (surface_capabilities.maxImageExtent.width == 0 || surface_capabilities.maxImageExtent.height == 0)
+ 	{
+ #if defined(MG_SDL2)
+-		if (windowChanged)
++		if (recreateSurface)
+ 			vkDestroySurfaceKHR(device->instance, newSurface, nullptr);
+ #endif
+ 		return;
+@@ -2317,12 +2341,10 @@
+ 		multiSampleCount = std::clamp(multiSampleCount, 1, maxMultisampleCount);
+ 	}
+ 
+-	// We store the requested/intended logical size as canonical swapchain dimensions on the device.
+-	device->swapchainWidth = width;
+-	device->swapchainHeight = height;
+-	device->swapchainOutputWidth = device->outputWidth;
+-	device->swapchainOutputHeight = device->outputHeight;
+-
++	// Validate into locals first: the device fields describing the live swapchain
++	// are only committed after vkCreateSwapchainKHR succeeds, so a failed recreate
++	// neither suppresses a later retry with the same parameters nor desyncs
++	// GetSwapchainOutputScale() from the still-alive old swapchain.
+ 	// StardewMAPI-nx: the swapchain can be created at a smaller physical output resolution than
+ 	// the logical (MonoGame) backbuffer size. Rendering stays logical; the viewport/scissor are
+ 	// scaled when drawing to the swapchain target so full-screen quads fill the output.
+@@ -2333,14 +2355,9 @@
+ 	// We apply the extent range to the entire swapchain size to avoid surface scaling and errors.
+ 	uint32_t clampedWidth = std::clamp(outputWidth, surface_capabilities.minImageExtent.width, surface_capabilities.maxImageExtent.width);
+ 	uint32_t clampedHeight = std::clamp(outputHeight, surface_capabilities.minImageExtent.height, surface_capabilities.maxImageExtent.height);
+-	device->swapchainExtentWidth = clampedWidth;
+-	device->swapchainExtentHeight = clampedHeight;
+ 	printf("mg-display: native swapchain extent=%ux%u logical=%ux%u output_req=%ux%u\n",
+ 		clampedWidth, clampedHeight, (unsigned)width, (unsigned)height, outputWidth, outputHeight);
+ 	fflush(stdout);
+-	device->colorFormat = vkColor;
+-	device->depthFormat = vkDepth;
+-	device->multiSampleCount = multiSampleCount;
+ 
+ 	// Check if the requested color format is supported, and fall back to another one otherwise.
+ 	VkFormat surface_format = VK_FORMAT_UNDEFINED;
+@@ -2353,7 +2370,7 @@
+ 			printf("vkGetPhysicalDeviceSurfaceFormatsKHR failed: %s\n", MGVK_ResultName(res));
+ 			fflush(stdout);
+ #if defined(MG_SDL2)
+-			if (windowChanged)
++			if (recreateSurface)
+ 				vkDestroySurfaceKHR(device->instance, newSurface, nullptr);
+ #endif
+ 			return;
+@@ -2368,7 +2385,7 @@
+ 				printf("vkGetPhysicalDeviceSurfaceFormatsKHR failed: %s\n", MGVK_ResultName(res));
+ 				fflush(stdout);
+ #if defined(MG_SDL2)
+-				if (windowChanged)
++				if (recreateSurface)
+ 					vkDestroySurfaceKHR(device->instance, newSurface, nullptr);
+ #endif
+ 				return;
+@@ -2417,7 +2434,7 @@
+ 			printf("Requested swapchain format was unsupported!\n");
+ 			fflush(stdout);
+ #if defined(MG_SDL2)
+-			if (windowChanged)
++			if (recreateSurface)
+ 				vkDestroySurfaceKHR(device->instance, newSurface, nullptr);
+ #endif
+ 			return;
+@@ -2430,12 +2447,11 @@
+ 			printf("Requested swapchain format was unsupported!\n");
+ 			fflush(stdout);
+ #if defined(MG_SDL2)
+-			if (windowChanged)
++			if (recreateSurface)
+ 				vkDestroySurfaceKHR(device->instance, newSurface, nullptr);
+ #endif
+ 			return;
+ 		}
+-		device->colorFormat = vkColor;
+ 	}
+ 
+ 	// Requested swapchain extent will be clamped based on the surface's min/max extent.
+@@ -2460,7 +2476,7 @@
+ 		printf("vkGetPhysicalDeviceSurfacePresentModesKHR failed: %s\n", MGVK_ResultName(res));
+ 		fflush(stdout);
+ #if defined(MG_SDL2)
+-		if (windowChanged)
++		if (recreateSurface)
+ 			vkDestroySurfaceKHR(device->instance, newSurface, nullptr);
+ #endif
+ 		return;
+@@ -2475,7 +2491,7 @@
+ 			printf("vkGetPhysicalDeviceSurfacePresentModesKHR failed: %s\n", MGVK_ResultName(res));
+ 			fflush(stdout);
+ #if defined(MG_SDL2)
+-			if (windowChanged)
++			if (recreateSurface)
+ 				vkDestroySurfaceKHR(device->instance, newSurface, nullptr);
+ #endif
+ 			return;
+@@ -2483,7 +2499,7 @@
+ 	}
+ 
+ 	// Prefer MAILBOX -> IMMEDIATE -> FIFO (FIFO is always supported)
+-	device->syncInterval = syncInterval; // 0 is IMMEDIATE, 1 is either MAILBOX or FIFO, 2 is half-Vsync and we currently don't support that on Vulkan.
++	// 0 is IMMEDIATE, 1 is either MAILBOX or FIFO, 2 is half-Vsync (unsupported on Vulkan).
+ 	VkPresentModeKHR selectedPresentMode = VK_PRESENT_MODE_FIFO_KHR; // Default, guaranteed to be supported by Vulkan specs.
+ 	bool hasImmediate = false;
+ 	bool hasMailbox = false;
+@@ -2498,7 +2514,7 @@
+ 		if (presentMode == VK_PRESENT_MODE_IMMEDIATE_KHR)
+ 		{
+ 			hasImmediate = true;
+-			if (device->syncInterval == 0)
++			if (syncInterval == 0)
+ 				selectedPresentMode = VK_PRESENT_MODE_IMMEDIATE_KHR;
+ 		}
+ 		else if (presentMode == VK_PRESENT_MODE_MAILBOX_KHR)
+@@ -2575,19 +2591,15 @@
+ 	// All validation passed: now it is safe to tear down the old swapchain and
+ 	// swap the surface/window handle (if it changed).
+ #if defined(MG_SDL2)
+-	if (windowChanged)
+-	{
+-		MGVK_CleanupSwapChain(device);
++	MGVK_CleanupSwapChain(device);
++	if (recreateSurface)
++	{
+ 		if (device->surface != VK_NULL_HANDLE)
+ 			vkDestroySurfaceKHR(device->instance, device->surface, nullptr);
+ 		device->surface = newSurface;
+ 		device->window = sdl_window;
+ 		VK_SET_OBJECT_NAME(device->device, (uint64_t)device->surface, VK_OBJECT_TYPE_SURFACE_KHR, "MGG_GraphicsDevice.surface");
+ 	}
+-	else
+-	{
+-		MGVK_CleanupSwapChain(device);
+-	}
+ #endif
+ 
+ 	res = vkCreateSwapchainKHR(device->device, &create_info, nullptr, &device->swapchain);
+@@ -2600,6 +2612,19 @@
+ 	}
+ 	VK_SET_OBJECT_NAME(device->device, device->swapchain, VK_OBJECT_TYPE_SWAPCHAIN_KHR, "MGG_GraphicsDevice.swapchain");
+ 
++	// Commit the new swapchain state only after creation succeeded; a failed
++	// recreate above leaves the device fields describing the previous swapchain.
++	device->swapchainWidth = width;
++	device->swapchainHeight = height;
++	device->swapchainOutputWidth = device->outputWidth;
++	device->swapchainOutputHeight = device->outputHeight;
++	device->swapchainExtentWidth = clampedWidth;
++	device->swapchainExtentHeight = clampedHeight;
++	device->colorFormat = surface_format;
++	device->depthFormat = vkDepth;
++	device->multiSampleCount = multiSampleCount;
++	device->syncInterval = syncInterval;
++
+ 	uint32_t swapchainCount = 0;
+ 	res = vkGetSwapchainImagesKHR(device->device, device->swapchain, &swapchainCount, NULL);
+ 	VK_CHECK_RESULT(res);
+@@ -2607,7 +2632,7 @@
+ 	printf("mg-display: native swapchain presentMode=%s(%d) requested=%s supported=%s images=%u minImageCount=%u syncInterval=%d\n",
+ 		MGVK_PresentModeName(selectedPresentMode), (int)selectedPresentMode,
+ 		presentModeSource, supportedModes[0] ? supportedModes : "none",
+-		swapchainCount, create_info.minImageCount, device->syncInterval);
++		swapchainCount, create_info.minImageCount, syncInterval);
+ 	fflush(stdout);
+ 	MGG_Profile_SetSwapchainImages((int)swapchainCount);
+ 
+@@ -2615,6 +2640,7 @@
+ 	// including display changes and refresh rates.
+ 	if (swapchainCount != device->swapchainCount)
+ 	{
++		device->swapchainFramesRecreated = true;
+ 		// Free any existing swapchain frame info and recreate it.
+ 		if (device->swapchains.size() > 0)
+ 		{
+@@ -2763,6 +2789,7 @@
+ 	{
+ 		auto& frame = device->frames[i];
+ 		frame.image_index = -1;
++		frame.acquirePending = false;
+ 		vkDestroySemaphore(device->device, frame.imageAcquiredSemaphore, nullptr);
+ 		VkSemaphoreCreateInfo semaphore_create_info = { VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
+ 		res = vkCreateSemaphore(device->device, &semaphore_create_info, NULL, &frame.imageAcquiredSemaphore);
+@@ -2771,7 +2798,7 @@
+ 	}
+ }
+ 
+-void MGVK_RecreateSwapChain(MGG_GraphicsDevice* device)
++static void MGVK_RecreateSwapChainForRecovery(MGG_GraphicsDevice* device, bool surfaceLost)
+ {
+ 	if (device->window == nullptr)
+ 	{
+@@ -2786,7 +2813,9 @@
+ 	SDL_PumpEvents();
+ #endif
+ 
+-	// Preserve the developer's intended backbuffer dimensions.
++	// Preserve the developer's intended backbuffer dimensions. A lost surface
++	// (VK_ERROR_SURFACE_LOST_KHR) needs a fresh VkSurfaceKHR even though the SDL
++	// window pointer did not change.
+ 	MGVK_RecreateSwapChain(
+ 		device,
+ 		device->window,
+@@ -2795,9 +2824,15 @@
+ 		device->colorFormat,
+ 		device->depthFormat,
+ 		device->multiSampleCount,
+-		device->syncInterval);
++		device->syncInterval,
++		surfaceLost);
+ 
+     MGG_GraphicsDevice_SetRenderTargets(device, nullptr, nullptr, 0);
++}
++
++void MGVK_RecreateSwapChain(MGG_GraphicsDevice* device)
++{
++	MGVK_RecreateSwapChainForRecovery(device, false);
+ }
+ 
+ mgbyte MGG_GraphicsDevice_ResizeSwapchain(
+@@ -2987,7 +3022,8 @@
+ 			printf("mg-display: native acquire failed with %s, recreating swapchain...\n", MGVK_ResultName(res));
+ 			fflush(stdout);
+ 			device->frames[device->frameIndex].image_index = -1;
+-			MGVK_RecreateSwapChain(device);
++			device->frames[device->frameIndex].acquirePending = false;
++			MGVK_RecreateSwapChainForRecovery(device, res == VK_ERROR_SURFACE_LOST_KHR);
+ 
+ 			if (device->frames.empty() || device->frameIndex >= device->frames.size())
+ 				return;
+@@ -2995,6 +3031,7 @@
+ 			auto& frame = device->frames[device->frameIndex];
+ 			frame.image_index = -1;
+ 			frame.is_rendering = false;
++			frame.acquirePending = false;
+ 
+ 			if (device->swapchain != VK_NULL_HANDLE)
+ 			{
+@@ -3005,16 +3042,25 @@
+ 				if (res == VK_ERROR_OUT_OF_DATE_KHR || res == VK_ERROR_SURFACE_LOST_KHR)
+ 				{
+ 					frame.image_index = -1;
++					frame.acquirePending = false;
+ 				}
+ 				else if (res != VK_SUCCESS && res != VK_SUBOPTIMAL_KHR)
+ 				{
+ 					VK_CHECK_RESULT(res);
+ 				}
++				else
++				{
++					frame.acquirePending = true;
++				}
+ 			}
+ 		}
+ 		else if (res != VK_SUCCESS && res != VK_SUBOPTIMAL_KHR)
+ 		{
+ 			VK_CHECK_RESULT(res);
++		}
++		else
++		{
++			device->frames[device->frameIndex].acquirePending = true;
+ 		}
+ 	}
+ 
+@@ -3062,6 +3108,12 @@
+ 	}
+ 
+ 	MGVK_BeginCommandBuffer(frame.commandBuffer);
++
++	// A freshly reset command buffer has no active render pass; software state
++	// must follow it even if the previous recording was abandoned (early-return
++	// Present) or ended by a mid-frame flush.
++	device->inRenderPass = false;
++	device->renderTargetDirty = true;
+ 
+ 	// StardewMAPI-nx (hot-path perf): a freshly recorded command buffer has no
+ 	// bindings, so the per-command-buffer binding caches start over.
+@@ -3092,6 +3144,8 @@
+ void MGG_GraphicsDevice_Clear(MGG_GraphicsDevice* device, MGClearOptions options, Vector4& color, mgfloat depth, mgint stencil)
+ {
+ 	assert(device != nullptr);
++	if (device == nullptr || device->frames.empty() || device->frameIndex >= device->frames.size())
++		return;
+ 
+ 	// Make sure something was set to be cleared.
+ 	if ((mgint)options == 0)
+@@ -3414,6 +3468,51 @@
+ 	}
+ }
+ 
++// Abandon the current frame without submitting it (no presentable swapchain or
++// failed image acquire): close any open render pass, flush deferred buffer
++// writes, rotate the dynamic-buffer drop lists, advance frame bookkeeping and
++// prepare the next frame. Running the flush + rotation on every Present path
++// prevents vmaFlushAllocation() on freed allocations after recovery and stops
++// mapped dynamic buffers from piling up while no frame is presentable.
++static void MGVK_AdvanceWithoutPresent(MGG_GraphicsDevice* device)
++{
++	if (!device->frames.empty() && device->frameIndex < device->frames.size())
++	{
++		auto& frame = device->frames[device->frameIndex];
++		if (frame.is_recording)
++		{
++			MGVK_EndRenderPass(device, frame.commandBuffer);
++			frame.is_recording = false;
++		}
++		frame.image_index = -1;
++		frame.acquirePending = false;
++	}
++
++	{
++		std::lock_guard lock(device->queueMutex);
++		MGVK_FlushPendingBufferWrites(device);
++	}
++
++	// Move the pending buffers to the free list for reuse on the next frame.
++	if (device->pending != nullptr)
++	{
++		auto last = device->pending;
++		while (last->next != nullptr)
++			last = last->next;
++		last->next = device->free;
++		device->free = device->pending;
++		device->pending = nullptr;
++	}
++
++	// Buffers discarded this frame move into the pending list for a future frame.
++	device->pending = device->discarded;
++	device->discarded = nullptr;
++
++	++device->frame;
++	device->frameIndex = device->swapchainCount > 0 ? (device->frame % device->swapchainCount) : 0;
++	MGVK_PrepareFrame(device);
++}
++
+ void MGG_GraphicsDevice_Present(MGG_GraphicsDevice* device, mgint currentFrame, mgint syncInterval)
+ {
+ 	assert(device != nullptr);
+@@ -3432,9 +3531,7 @@
+ 	{
+ 		// No presentable swapchain (minimized window or failed recreate): skip the
+ 		// GPU submit/present and keep frame bookkeeping moving safely.
+-		++device->frame;
+-		device->frameIndex = device->swapchainCount > 0 ? (device->frame % device->swapchainCount) : 0;
+-		MGVK_PrepareFrame(device);
++		MGVK_AdvanceWithoutPresent(device);
+ 		MGG_Profile_Present(profEndCbNs, profFlushNs, profSubmitNs, profPresentNs, MGP_PROF_NOW() - profPresentStart);
+ 		MGVK_SavePipelineCache(device, false);
+ 		return;
+@@ -3451,9 +3548,7 @@
+ 		|| device->swapchains[frame.image_index].texture == nullptr)
+ 	{
+ 		// Acquire failed/out of date without a valid image: do not index swapchains[-1].
+-		++device->frame;
+-		device->frameIndex = device->frame % device->swapchainCount;
+-		MGVK_PrepareFrame(device);
++		MGVK_AdvanceWithoutPresent(device);
+ 		return;
+ 	}
+ 	auto& swap = device->swapchains[frame.image_index];
+@@ -3482,15 +3577,18 @@
+ 
+ 		VkSubmitInfo submitInfo = { VK_STRUCTURE_TYPE_SUBMIT_INFO };
+ 		submitInfo.pNext = nullptr;
+-		submitInfo.waitSemaphoreCount = 1;
+-		submitInfo.pWaitSemaphores = waits;
+-		submitInfo.pWaitDstStageMask = waitFlags;
++		// The acquire semaphore signal is consumed only once; a mid-frame
++		// GetBackBufferData() flush may already have waited on it.
++		submitInfo.waitSemaphoreCount = frame.acquirePending ? 1 : 0;
++		submitInfo.pWaitSemaphores = frame.acquirePending ? waits : nullptr;
++		submitInfo.pWaitDstStageMask = frame.acquirePending ? waitFlags : nullptr;
+ 		submitInfo.commandBufferCount = 1;
+ 		submitInfo.pCommandBuffers = &frame.commandBuffer;
+ 		submitInfo.signalSemaphoreCount = 1;
+ 		submitInfo.pSignalSemaphores = &swap.renderCompleteSemaphore;
+ 		unsigned long long profSubmitStart = MGP_PROF_NOW();
+ 		res = vkQueueSubmit(device->queue, 1, &submitInfo, frame.completedFence);
++		frame.acquirePending = false;
+ 		profSubmitNs = MGP_PROF_NOW() - profSubmitStart;
+ 
+ 		VkPresentInfoKHR presentInfo = { VK_STRUCTURE_TYPE_PRESENT_INFO_KHR };
+@@ -3537,7 +3635,7 @@
+ 
+ 		// MGVK_RecreateSwapChain may destroy/reallocate device->frames and
+ 		// device->swapchains: the `frame`/`swap` references above are invalid from here.
+-		MGVK_RecreateSwapChain(device);
++		MGVK_RecreateSwapChainForRecovery(device, res == VK_ERROR_SURFACE_LOST_KHR);
+ 
+ 		if (device->swapchain == VK_NULL_HANDLE)
+ 			printf("Couldn't recreate swapchain!\n");
+@@ -3558,7 +3656,11 @@
+ 	{
+ 		auto& current = device->frames[device->frameIndex];
+ 		current.image_index = -1;
+-		current.is_rendering = true;
++		current.acquirePending = false;
++		// A count-changing recreate reallocated frames with fresh, never-submitted
++		// fences; marking those in-flight would make MGVK_TryAcquireSwap() wait on
++		// a fence that can never be signalled.
++		current.is_rendering = !device->swapchainFramesRecreated;
+ 	}
+ 
+ 	// Move the pending buffers to the free list
+@@ -3736,6 +3838,9 @@
+ 	viewport.height = height;
+ 	viewport.minDepth = minDepth;
+ 	viewport.maxDepth = maxDepth;
++
++	if (device->frames.empty() || device->frameIndex >= device->frames.size())
++		return;
+ 
+ 	auto& frame = device->frames[device->frameIndex];
+ 	assert(frame.is_recording);
+@@ -3943,8 +4048,10 @@
+ void MGG_GraphicsDevice_SetShader(MGG_GraphicsDevice* device, MGShaderStage stage, MGG_Shader* shader)
+ {
+ 	assert(device != nullptr);
+-	assert(shader != nullptr);
+-	assert(shader->stage == stage);
++	// MGG_Shader_Create returns nullptr for rejected bytecode; draws must stay a
++	// safe no-op (or keep the previous shader) instead of dereferencing null.
++	if (device == nullptr || shader == nullptr || shader->stage != stage)
++		return;
+ 
+ 	device->shaders[(mgint)stage] = shader;
+ 	device->shaderDirty = true;
+@@ -4511,6 +4618,11 @@
+ 
+ static void MGVK_UpdateDescriptors(MGG_GraphicsDevice* device, FrameCounter currentFrame, MGG_Shader* shader, VkDescriptorSet* current, uint32_t* dynamicOffset)
+ {
++	if (device == nullptr || shader == nullptr || current == nullptr || dynamicOffset == nullptr)
++		return;
++	if (device->frames.empty() || device->frameIndex >= device->frames.size())
++		return;
++
+ 	// If nothing is dirty then skip the update.
+ 	if ((device->uniformsDirty & shader->uniformSlots) == 0 &&
+ 		(device->textureSamplerDirty & shader->textureSlots) == 0 &&
+@@ -4709,8 +4821,8 @@
+ static MGVK_Program* MGVK_ProgramGetOrCreate(MGG_GraphicsDevice* device, MGG_Shader* vertexShaderData, MGG_Shader* pixelShaderData)
+ {
+ 	assert(device);
+-	assert(vertexShaderData);
+-	assert(pixelShaderData);
++	if (device == nullptr || vertexShaderData == nullptr || pixelShaderData == nullptr)
++		return nullptr;
+ 
+ 	uint64_t programId = ((uint64_t)vertexShaderData->id) | (((uint64_t)pixelShaderData->id) << 32);
+ 	MGVK_Program* program = device->shader_programs[programId];
+@@ -4879,24 +4991,33 @@
+ 	return pipeline.cache;
+ }
+ 
+-static void MGVK_UpdatePipeline(MGG_GraphicsDevice* device, VkCommandBuffer commandBuffer, FrameCounter currentFrame)
++static bool MGVK_UpdatePipeline(MGG_GraphicsDevice* device, VkCommandBuffer commandBuffer, FrameCounter currentFrame)
+ {
+ 	assert(device);
++	if (device == nullptr)
++		return false;
++
++	auto& pstate = device->pipelineState;
++	if (pstate.blendState == nullptr || pstate.depthStencilState == nullptr
++		|| pstate.rasterizerState == nullptr)
++		return false;
+ 
+ 	// Make sure we know when we last used these states.
+-	device->pipelineState.blendState->frame = currentFrame;
+-	device->pipelineState.depthStencilState->frame = currentFrame;
+-	device->pipelineState.rasterizerState->frame = currentFrame;
++	pstate.blendState->frame = currentFrame;
++	pstate.depthStencilState->frame = currentFrame;
++	pstate.rasterizerState->frame = currentFrame;
+ 
+ 	// Update the shader program.
+ 	if (device->shaderDirty)
+ 	{
+ 		auto vertexShader = device->shaders[(mgint)MGShaderStage::Vertex];
+ 		auto pixelShader = device->shaders[(mgint)MGShaderStage::Pixel];
+-		assert(vertexShader != nullptr);
+-		assert(pixelShader != nullptr);
++		if (vertexShader == nullptr || pixelShader == nullptr)
++			return false;
+ 
+ 		auto program = MGVK_ProgramGetOrCreate(device, vertexShader, pixelShader);
++		if (program == nullptr)
++			return false;
+ 
+ 		if (program != device->pipelineState.program)
+ 		{
+@@ -4910,9 +5031,13 @@
+ 	// First update the pipeline if we need to.
+ 	if (device->pipelineStateDirty)
+ 	{
++		if (pstate.program == nullptr || pstate.layout == nullptr || pstate.targets == nullptr)
++			return false;
+ 		device->pipelineStateDirty = false;
+ 
+ 		auto pipeline = MGVK_CreatePipeline(device);
++		if (pipeline == VK_NULL_HANDLE)
++			return false;
+ 		vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+ 		MGP_PROF_ADD(MGP_CTR_BIND_PIPE, 1);
+ 
+@@ -4990,6 +5115,8 @@
+ 	{
+ 		MGP_PROF_ADD(MGP_CTR_DESC_DIRTY, 1);
+ 		auto program = device->pipelineState.program;
++		if (program == nullptr)
++			return false;
+ 
+ 		// Update the shader bindings.
+ 		int setCount = 0;
+@@ -5069,6 +5196,8 @@
+ 
+ 		device->vertexBuffersDirty = 0;
+ 	}
++
++	return true;
+ }
+ 
+ // Record which frame last referenced the vertex/index buffers of a draw.
+@@ -5113,6 +5242,8 @@
+ 
+ 	if (vertexCount <= 0)
+ 		return;
++	if (device->frames.empty() || device->frameIndex >= device->frames.size())
++		return;
+ 
+ 	auto& frame = device->frames[device->frameIndex];
+ 	assert(frame.is_recording);
+@@ -5127,7 +5258,8 @@
+ 		device->pipelineState.topology = topology;
+ 	}
+ 
+-	MGVK_UpdatePipeline(device, frame.commandBuffer, device->frame);
++	if (!MGVK_UpdatePipeline(device, frame.commandBuffer, device->frame))
++		return;
+ 	MGVK_TouchDrawBuffers(device);
+ 
+ 	vkCmdDraw(frame.commandBuffer, vertexCount, 1, vertexStart, 0);
+@@ -5143,6 +5275,8 @@
+ 
+ 	if (primitiveCount <= 0)
+ 		return;
++	if (device->frames.empty() || device->frameIndex >= device->frames.size())
++		return;
+ 
+ 	auto& frame = device->frames[device->frameIndex];
+ 	assert(frame.is_recording);
+@@ -5157,7 +5291,8 @@
+ 		device->pipelineState.topology = topology;
+ 	}
+ 
+-	MGVK_UpdatePipeline(device, frame.commandBuffer, device->frame);
++	if (!MGVK_UpdatePipeline(device, frame.commandBuffer, device->frame))
++		return;
+ 	MGVK_TouchDrawBuffers(device);
+ 
+ 	auto indexBuffer = device->indexBuffer;
+@@ -5194,6 +5329,8 @@
+ 
+     if (primitiveCount <= 0 || instanceCount <= 0)
+         return;
++	if (device->frames.empty() || device->frameIndex >= device->frames.size())
++		return;
+ 
+ 	auto& frame = device->frames[device->frameIndex];
+ 	assert(frame.is_recording);
+@@ -5208,7 +5345,8 @@
+ 		device->pipelineState.topology = topology;
+ 	}
+ 
+-	MGVK_UpdatePipeline(device, frame.commandBuffer, device->frame);
++	if (!MGVK_UpdatePipeline(device, frame.commandBuffer, device->frame))
++		return;
+ 	MGVK_TouchDrawBuffers(device);
+ 
+ 	auto indexBuffer = device->indexBuffer;
+@@ -5306,6 +5444,8 @@
+     auto psoTargets = device->pipelineState.targets;
+     if (!psoTargets)
+         return;
++	if (device->frames.empty() || device->frameIndex >= device->frames.size())
++		return;
+ 
+ 	// We resolve MSAA and mips to the active command buffer.
+ 	auto& frame = device->frames[device->frameIndex];
+@@ -5474,16 +5614,20 @@
+ 
+ 	VK_CHECK_RESULT(vkEndCommandBuffer(frame.commandBuffer));
+ 
++	// The intermediate readback flush must not signal renderCompleteSemaphore
++	// (Present owns the single present signal), and must wait on the frame's
++	// acquire semaphore only while its acquire signal is still unconsumed;
++	// otherwise Present later waits on a semaphore this submit already consumed.
+ 	VkPipelineStageFlags waitStages[] = { VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT };
+ 
+ 	VkSubmitInfo flushSubmitInfo = { VK_STRUCTURE_TYPE_SUBMIT_INFO };
+-	flushSubmitInfo.waitSemaphoreCount = 1;
+-	flushSubmitInfo.pWaitSemaphores = &frame.imageAcquiredSemaphore;
++	flushSubmitInfo.waitSemaphoreCount = frame.acquirePending ? 1 : 0;
++	flushSubmitInfo.pWaitSemaphores = frame.acquirePending ? &frame.imageAcquiredSemaphore : nullptr;
+ 	flushSubmitInfo.commandBufferCount = 1;
+ 	flushSubmitInfo.pCommandBuffers = &frame.commandBuffer;
+-	flushSubmitInfo.pWaitDstStageMask = waitStages;
+-	flushSubmitInfo.signalSemaphoreCount = 1;
+-	flushSubmitInfo.pSignalSemaphores = &device->swapchains[frame.image_index].renderCompleteSemaphore;
++	flushSubmitInfo.pWaitDstStageMask = frame.acquirePending ? waitStages : nullptr;
++	flushSubmitInfo.signalSemaphoreCount = 0;
++	flushSubmitInfo.pSignalSemaphores = nullptr;
+ 
+ 	VkFence flushFence;
+ 	VkFenceCreateInfo fenceInfo = { VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
+@@ -5494,6 +5638,7 @@
+ 		std::lock_guard lock(device->queueMutex);
+ 		MGVK_FlushPendingBufferWrites(device);
+ 		vkQueueSubmit(device->queue, 1, &flushSubmitInfo, flushFence);
++		frame.acquirePending = false;
+ 	}
+ 	vkWaitForFences(device->device, 1, &flushFence, VK_TRUE, UINT64_MAX);
+ 	vkDestroyFence(device->device, flushFence, nullptr);
+@@ -6333,6 +6478,21 @@
+ 
+ 	mg_remove(device->all_buffers, buffer);
+ 
++	// Drop any deferred mapped-write flush for this allocation: the buffer can
++	// be destroyed (VMA allocation freed) before the next MGVK_FlushPendingBufferWrites
++	// which would otherwise call vmaFlushAllocation() on a freed allocation.
++	if (buffer->allocation != VK_NULL_HANDLE)
++	{
++		const VmaAllocation allocation = buffer->allocation;
++		device->pendingFlushes.erase(
++			std::remove_if(device->pendingFlushes.begin(), device->pendingFlushes.end(),
++				[allocation](const MGG_GraphicsDevice::MGVK_PendingFlush& pending)
++				{
++					return pending.allocation == allocation;
++				}),
++			device->pendingFlushes.end());
++	}
++
+ 	// Push buffers can be freed immediately.
+ 	if (buffer->push)
+ 	{
+@@ -6538,6 +6698,8 @@
+ 
+ 	VkCommandBuffer cmd;
+ 	{
++		// Canonical lock order: queueMutex before transferMutex.
++		std::lock_guard queueLock(device->queueMutex);
+ 		std::lock_guard lock(device->transferMutex);
+ 
+ 		cmd = MGVK_BeginNewCommandBuffer(device, device->transferPool);
+@@ -6646,6 +6808,8 @@
+ 		VK_SET_OBJECT_NAME(device->device, texture->target_view, VK_OBJECT_TYPE_IMAGE_VIEW, "MGG_Texture.target_view (RenderTarget id: %llu)", texture->id);
+ 
+ 		{
++			// Canonical lock order: queueMutex before transferMutex.
++			std::lock_guard queueLock(device->queueMutex);
+ 			std::lock_guard lock(device->transferMutex);
+ 
+ 			VkCommandBuffer cmd = MGVK_BeginNewCommandBuffer(device, device->transferPool);
+@@ -6970,6 +7134,10 @@
+ 	MGVK_Transfer transfer;
+ 	VkCommandBuffer cmd;
+ 	{
++		// Canonical lock order: queueMutex before transferMutex (MGVK_RecreateSwapChain
++		// and Present hold queueMutex while ->transferMutex; never take queueMutex
++		// while holding transferMutex).
++		std::lock_guard queueLock(device->queueMutex);
+ 		std::lock_guard lock(device->transferMutex);
+ 		cmd = MGVK_BeginNewCommandBuffer(device, device->transferPool);
+ 
+@@ -6991,7 +7159,6 @@
+ 
+ 		vkEndCommandBuffer(cmd);
+ 
+-		std::lock_guard lock2(device->queueMutex);
+ 		VkSubmitInfo submit = {};
+ 		submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+ 		submit.pNext = nullptr;
+@@ -7016,11 +7183,13 @@
+ 
+ 	bool restart_frame = false;
+ 
++	// Canonical lock order: queueMutex before transferMutex.
++	std::lock_guard queueLock(device->queueMutex);
+ 	std::lock_guard lock(device->transferMutex);
+ 	MGVK_WaitPendingTransfers(device, texture);
+ 
+-	std::lock_guard lock2(device->queueMutex);
+-
++	if (device->frames.empty() || device->frameIndex >= device->frames.size())
++		return;
+ 	auto& frame = device->frames[device->frameIndex];
+ 
+ 	if (texture->isTarget)
+@@ -7458,6 +7627,8 @@
+ 	assert(device != nullptr);
+ 	assert(query != nullptr);
+ 	assert(query->inBeginEndBlock);
++	if (device->frames.empty() || device->frameIndex >= device->frames.size())
++		return;
+ 
+ 	auto& frame = device->frames[device->frameIndex];
+ 	assert(frame.is_recording);

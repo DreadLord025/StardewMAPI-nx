@@ -22,7 +22,7 @@ runtime tree:
 | `native/monogame-compat/out/MonoGame.Framework.dll` | gitignored build output (`native/monogame-compat/build.sh`) | `BuildOrchestrator.ResolveMonogameDll`, `stage_patch.sh`, GUI preflight |
 | `native/monogame-compat/effects/**` | repo (optional) | `stage_package.sh` / `stage_nsp.sh` effect overlay |
 | `external/Switch-Smapi/**` | tracked source snapshot of the submodule (README, `upstream/README.md`, `upstream/SMAPI` sources, `src/`), plus built `upstream/SMAPI/src/SMAPI/bin/Release/**` (no-JIT `StardewModdingAPI.dll` + dependencies + `i18n`), `upstream/SMAPI/src/0Harmony/bin/Release/**`, `upstream/SMAPI/build/0Harmony.dll`, and optional `sdk/` or `src/{managed,compat}/**/bin/Release/netstandard2.0` when they exist | `BuildOrchestrator.ResolveSmapi`, `stage_bake.sh` (SMAPI dir, i18n, Harmony facade), `stage_patch.sh` (SMAPI probe), switch-smapi plugin validation (`build`/`plan`) |
-| `inputs/**` | `-InputsDir` (default: dev-machine `build-final\inputs`, else `<repo>\inputs`) | `stage_link.sh` via `MGRUNTIME_LIB_DIR`, `MGRUNTIME_INCLUDE_DIR`, `VULKAN_LIB_DIR`, `VULKAN_HEADERS_DIR`, `EXTRA_SOURCES`; also `stage_aot.sh` (mgruntime headers) |
+| `inputs/**` | `-InputsDir` (default: `<repo>\inputs`; required: mgruntime, turbo/lib, vulkan-headers) | `stage_link.sh` via `MGRUNTIME_LIB_DIR`, `MGRUNTIME_INCLUDE_DIR`, `VULKAN_LIB_DIR`, `VULKAN_HEADERS_DIR`, `EXTRA_SOURCES`; also `stage_aot.sh` (mgruntime headers) |
 | `assets/**` | repo `assets/` when present | `stage_prepare.sh` default overlay (`assets/switch`) |
 
 `inputs/` is also the fallback for the CLI `build` option: when `--inputs-dir` is empty and
@@ -42,9 +42,8 @@ The script (PowerShell 5.1 compatible, ASCII only):
    (`IL3000` is suppressed because the Patcher library reads `Assembly.Location` with
    empty-string fallbacks; the pipeline itself runs the Patcher/Baking DLLs through `dotnet`.)
 3. Assembles the payload in a temp directory from the worktree. SMAPI no-JIT build outputs and
-   the Switch-Smapi source snapshot are taken from `external/Switch-Smapi` when present; on this
-   dev machine they fall back to `C:\Users\DreadLord\Downloads\Nintendo\StardewMAPI-nx\external\Switch-Smapi`
-   with a warning (smoke-test path only).
+   the Switch-Smapi source snapshot must exist under `external/Switch-Smapi` in this worktree;
+   the script stops with a clear error otherwise (no personal absolute-path fallback).
 4. Zips the payload (`System.IO.Compression.ZipFile`, optimal).
 5. Publishes the GUI with the zip embedded as `StardewMAPI.Nx.release-payload.zip` (conditional
    `EmbeddedResource` in `StardewMAPI.Nx.Gui.csproj` via `-p:StardewMapiEmbeddedPayload=<zip>`),
@@ -53,7 +52,7 @@ The script (PowerShell 5.1 compatible, ASCII only):
    exit 0 and produce a cache dir with `.extracted` and `bin\stardewmapi-nx.exe`.
 7. Prints the exe path, size and SHA-256.
 
-Measured on 2026-12-25 (dev machine, inputs from `build-final\inputs`):
+Measured on 2026-12-25 (dev machine, inputs passed via `-InputsDir`):
 
 | Item | Value |
 | --- | --- |
@@ -213,12 +212,11 @@ The exe bundles the GUI, the CLI and the managed/pipeline inputs, not the build 
   stage scripts, NSP files, Docker/image and .NET, but `Switch-Smapi source files` fails (the
   tracked snapshot is included, yet doctor's list also expects generated/build files and the
   native test NROs / `mtp-tool` stay skipped). `build` does not use `doctor`.
-- **CI workflow template.** `.github/workflows/release.yml` checks out submodules, installs
-  .NET 11, runs `scripts/build_release.ps1` and uploads the exe (attaching it to the release
-  for `v*` tags). A stock hosted runner has neither the no-JIT SMAPI build outputs nor the
-  `inputs/` payload, so the script stops with a clear error unless those are provided on the
-  runner (self-hosted runner or preparatory steps); the dev-machine fallback paths only exist
-  on the author's machine.
+- **CI workflow template.** `.github/workflows/release.yml` is manual-only (`workflow_dispatch`):
+  a stock hosted runner has neither the no-JIT SMAPI build outputs nor the `inputs/` payload,
+  so the script stops with a clear error there. Run it from a prepared/self-hosted Windows
+  runner; pushing a `v*` tag no longer auto-triggers a guaranteed-failing build. Dispatching the
+  workflow on a `v*` tag ref publishes the artifacts to that GitHub release.
 - **No code signing.** The exe is unsigned; Windows SmartScreen may warn on first download.
 - **First start cost.** The extract-all .NET 11 single-file host unpacks the WPF runtime on
   first launch and the GUI extracts the ~120 MB payload zip into

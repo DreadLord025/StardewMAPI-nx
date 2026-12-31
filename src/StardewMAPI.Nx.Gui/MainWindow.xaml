@@ -184,12 +184,12 @@
 
                             <TextBlock Style="{StaticResource FieldLabel}" Text="Docker (aot / link / nsp stages)"/>
                             <ComboBox x:Name="DockerBox" SelectionChanged="Options_Changed" AutomationProperties.AutomationId="DockerBox" AutomationProperties.Name="Docker mode"
-                                      ToolTip="Auto uses Docker on Windows/macOS; Force adds --docker; Disable adds --no-docker and uses the host bash + devkitPro toolchain.">
-                                <ComboBoxItem Content="Auto (Docker on Windows/macOS)"/>
+                                      ToolTip="Auto uses Docker on Windows/macOS and on Linux unless both devkitPro and the mono-nx SDK are installed; Force adds --docker; Disable adds --no-docker and uses the host bash + devkitPro toolchain.">
+                                <ComboBoxItem Content="Auto (Docker unless Linux has devkitPro + mono-nx)"/>
                                 <ComboBoxItem Content="Force Docker (--docker)"/>
                                 <ComboBoxItem Content="Disable Docker (--no-docker)"/>
                             </ComboBox>
-                            <TextBlock Style="{StaticResource Hint}" Text="Auto = Docker on Windows/macOS. Disable needs host bash + devkitPro (and an LLVM-enabled SDK for Optimized AOT)."/>
+                            <TextBlock Style="{StaticResource Hint}" Text="Auto = Docker on Windows/macOS and on Linux without a complete native devkitPro + mono-nx toolchain. Disable needs host bash + devkitPro (and an LLVM-enabled SDK for Optimized AOT)."/>
 
                             <TextBlock Style="{StaticResource FieldLabel}" Text="Content root (optional, e.g. romfs:/Content)"/>
                             <TextBox x:Name="ContentRootBox" TextChanged="Options_TextChanged" AutomationProperties.AutomationId="ContentRootBox" AutomationProperties.Name="Content root"
@@ -298,7 +298,7 @@
                                 <RowDefinition Height="Auto"/>
                                 <RowDefinition Height="Auto"/>
                             </Grid.RowDefinitions>
-                            <Button x:Name="BtnCancel" Grid.Row="0" Grid.Column="0" Style="{StaticResource MiniButton}" Content="Cancel build" IsEnabled="False" Click="BtnCancel_Click" AutomationProperties.AutomationId="BtnCancel" AutomationProperties.Name="Cancel build" ToolTip="Stop the build and kill its whole process tree."/>
+                            <Button x:Name="BtnCancel" Grid.Row="0" Grid.Column="0" Style="{StaticResource MiniButton}" Content="Cancel build" IsEnabled="False" Click="BtnCancel_Click" AutomationProperties.AutomationId="BtnCancel" AutomationProperties.Name="Cancel build" ToolTip="Stop the build, remove its containers and kill its whole process tree."/>
                             <Button x:Name="BtnOpenOutput" Grid.Row="0" Grid.Column="2" Style="{StaticResource MiniButton}" Content="Open output folder" IsEnabled="False" Click="BtnOpenOutput_Click" AutomationProperties.AutomationId="BtnOpenOutput" AutomationProperties.Name="Open output folder" ToolTip="Open the output folder in File Explorer."/>
                             <Button x:Name="BtnOpenLogs" Grid.Row="1" Grid.Column="0" Style="{StaticResource MiniButton}" Content="Open stage logs" Click="BtnOpenLogs_Click" Margin="0,6,0,0" AutomationProperties.AutomationId="BtnOpenLogs" AutomationProperties.Name="Open stage logs" ToolTip="Open &lt;work folder&gt;\logs with the per-stage build logs."/>
                             <Button x:Name="BtnCopyOutput" Grid.Row="1" Grid.Column="2" Style="{StaticResource MiniButton}" Content="Copy output path" Click="BtnCopyOutput_Click" Margin="0,6,0,0" AutomationProperties.AutomationId="BtnCopyOutput" AutomationProperties.Name="Copy output path" ToolTip="Copy the output folder path to the clipboard."/>

@@ -127,4 +127,56 @@ public sealed class ProcessRunnerTests
         Assert.NotNull(result.Error);
         Assert.False(string.IsNullOrWhiteSpace(result.Error));
     }
+
+    [Fact]
+    public async Task RunAsync_Cancellation_RemovesTrackedDockerContainerWithResolvedEngine()
+    {
+        using var temp = new TemporaryDirectory();
+        var marker = temp.Combine("removed.txt");
+        string engine;
+        string fileName;
+        IReadOnlyList<string> arguments;
+        if (OperatingSystem.IsWindows())
+        {
+            engine = temp.Combine("fake-docker.cmd");
+            File.WriteAllText(engine,
+                "@echo off\r\nif \"%1\"==\"rm\" (echo %* > \"" + marker + "\")\r\nexit /b 0\r\n");
+            fileName = "cmd.exe";
+            arguments = ["/d", "/c", "echo info: stage 'aot': docker run --rm --name stardewmapi-aot-test123 --platform linux/amd64 image & ping -n 30 127.0.0.1 > nul"];
+        }
+        else
+        {
+            engine = temp.Combine("fake-docker");
+            File.WriteAllText(engine, "#!/bin/sh\nif [ \"$1\" = \"rm\" ]; then printf '%s' \"$*\" > \"" + marker + "\"; fi\nexit 0\n");
+            File.SetUnixFileMode(engine, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            fileName = "/bin/sh";
+            arguments = ["-c", "echo \"info: stage 'aot': docker run --rm --name stardewmapi-aot-test123 --platform linux/amd64 image\"; sleep 30"];
+        }
+
+        using var cts = new CancellationTokenSource();
+        var lines = new List<OutputLine>();
+        var runTask = new BuildProcessRunner().RunAsync(
+            fileName,
+            arguments,
+            workingDirectory: null,
+            environment: new Dictionary<string, string> { ["DOCKER"] = engine },
+            onLine: line =>
+            {
+                lock (lines)
+                {
+                    lines.Add(line);
+                }
+            },
+            cts.Token);
+
+        await Task.Delay(700);
+        cts.Cancel();
+        var result = await runTask;
+
+        Assert.True(result.Started);
+        Assert.True(result.Cancelled);
+        Assert.True(File.Exists(marker), "fake engine was not invoked for container cleanup; lines: " + string.Join(" | ", lines.Select(line => line.Text)));
+        Assert.Contains("stardewmapi-aot-test123", File.ReadAllText(marker));
+        Assert.Contains(lines, line => line.Text.Contains("removed container", StringComparison.OrdinalIgnoreCase));
+    }
 }

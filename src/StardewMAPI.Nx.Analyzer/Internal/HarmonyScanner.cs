@@ -17,14 +17,15 @@ internal enum HarmonyAttributeRole
 
 internal readonly record struct HarmonyAttributeClassification(HarmonyAttributeRole Role, bool IsHarmonyAttribute);
 
-internal sealed record HarmonyTargetInfo(string? TargetType, string? TargetMethod, IReadOnlyList<string> ArgumentTypes)
+internal sealed record HarmonyTargetInfo(string? TargetType, string? TargetMethod, IReadOnlyList<string> ArgumentTypes, string? MethodType = null)
 {
-    public static HarmonyTargetInfo Empty { get; } = new(null, null, []);
+    public static HarmonyTargetInfo Empty { get; } = new(null, null, [], null);
 
     public static HarmonyTargetInfo Merge(HarmonyTargetInfo preferred, HarmonyTargetInfo fallback) => new(
         preferred.TargetType ?? fallback.TargetType,
         preferred.TargetMethod ?? fallback.TargetMethod,
-        preferred.ArgumentTypes.Count > 0 ? preferred.ArgumentTypes : fallback.ArgumentTypes);
+        preferred.ArgumentTypes.Count > 0 ? preferred.ArgumentTypes : fallback.ArgumentTypes,
+        preferred.MethodType ?? fallback.MethodType);
 }
 
 internal static class HarmonyScanner
@@ -148,6 +149,7 @@ internal static class HarmonyScanner
                             PatchMethod = method.Name,
                             TargetType = target.TargetType,
                             TargetMethod = target.TargetMethod,
+                            TargetMethodType = target.MethodType ?? "Normal",
                             ArgumentTypes = target.ArgumentTypes,
                             Kind = kind,
                             IsStatic = method.IsStatic,
@@ -331,7 +333,7 @@ internal static class HarmonyScanner
         var typeName = CecilHelpers.GetTypeFullName(type);
         if (!string.IsNullOrWhiteSpace(typeName) && !string.IsNullOrWhiteSpace(methodName))
         {
-            results.Add(new HarmonyTargetInfo(typeName, methodName, []));
+            results.Add(new HarmonyTargetInfo(typeName, methodName, [], null));
         }
     }
 
@@ -339,6 +341,7 @@ internal static class HarmonyScanner
     {
         string? targetType = null;
         string? targetMethod = null;
+        string? methodType = null;
         var argumentTypes = new List<string>();
         var arguments = attribute.ConstructorArguments;
         var parameters = attribute.Constructor?.Parameters;
@@ -371,6 +374,34 @@ internal static class HarmonyScanner
                 }
 
                 index++;
+                continue;
+            }
+
+            if (typeName == "HarmonyLib.MethodType" || argument.Type.FullName == "HarmonyLib.MethodType")
+            {
+                if (argument.Value is not null)
+                {
+                    try
+                    {
+                        int raw = Convert.ToInt32(argument.Value, System.Globalization.CultureInfo.InvariantCulture);
+                        methodType = raw switch
+                        {
+                            0 => "Normal",
+                            1 => "Getter",
+                            2 => "Setter",
+                            3 => "Constructor",
+                            4 => "StaticConstructor",
+                            5 => "Enumerator",
+                            6 => "Async",
+                            _ => raw.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                        };
+                    }
+                    catch (Exception ex) when (ex is InvalidCastException or FormatException or OverflowException)
+                    {
+                        methodType = argument.Value.ToString();
+                    }
+                }
+
                 continue;
             }
 
@@ -407,7 +438,7 @@ internal static class HarmonyScanner
             }
         }
 
-        return new HarmonyTargetInfo(targetType, targetMethod, argumentTypes);
+        return new HarmonyTargetInfo(targetType, targetMethod, argumentTypes, methodType);
     }
 
     private static void AddTypeArray(object? value, List<string> argumentTypes)

@@ -13,7 +13,7 @@ internal static class HelpText
 
         Commands:
           doctor                     Check .NET, Docker, WSL, the Switch-Smapi submodule, NeXium/scripts/NROs and an optional game path
-          provision                  Linux/macOS: detect, download and configure missing portable host tools (.NET SDK, Python, container engine/image)
+          provision                  Detect, download and configure missing host tools (.NET SDK, Python, container engine/image) on Linux, macOS and Windows
           game inspect               Validate a Stardew Valley install and scan mod manifests
           inspect                    Alias for 'game inspect'
           mods inspect               Scan mod directories for manifest.json files and counts
@@ -29,9 +29,9 @@ internal static class HelpText
 
         Common options:
           --game <dir>, --path <dir>   Reference Stardew Valley install directory (alias: --game-dir)
-          --mods <dir>                 Mod root directory (repeatable; alias: --mods-dir)
+          --mods <dir>                 Mod root directory (repeatable for inspect/validate/analyze; build/plan accept one root; alias: --mods-dir)
           --assembly <path>            Direct mod DLL path for 'analyze' (repeatable)
-          --output <dir>, -o <dir>     Workspace/output directory (default: stardewmapi-workspace; alias: --out-dir)
+          --output <dir>, -o <dir>     Output directory (default: STARDEWMAPI_NX_OUT_DIR or <workdir>/dist; alias: --out-dir)
           --workdir <dir>              Build work/cache directory for stage scripts (default: ~/.cache/stardewmapi-nx)
           --overlay <dir>              Switch assets overlay passed to scripts/stage_prepare.sh
           --allow-missing-overlay      Continue prepare without an overlay (forwarded to scripts/stage_prepare.sh)
@@ -75,7 +75,7 @@ internal static class HelpText
           --lz4-xnb                    Opt-in: transcode XNB payloads LZX -> raw LZ4 at package/NSP time (faster asset decoding
                                        on the Switch, larger NSP; default off; forwarded to stage_package.sh and stage_nsp.sh)
           --lz4-xnb-categories <list>  With --lz4-xnb: comma-separated top-level Content folders to transcode (default: all)
-          --docker / --no-docker       Force or disable Docker wrapping of aot/link/nsp (default: auto on non-Linux hosts)
+          --docker / --no-docker       Force or disable Docker wrapping of aot/link/nsp (default: auto - Docker on Windows/macOS, and on Linux when the native devkitPro + mono-nx SDK toolchain is incomplete)
           --docker-image <image>       Toolchain image for Docker-wrapped aot/link/nsp (default: stardewmapi-nx-toolchain:20260219-rel3-sdk-net10)
           --scripts-dir <dir>          Override the canonical scripts directory (default: <repo>/scripts)
           --emulator <path>            NeXium emulator executable checked by 'doctor'
@@ -97,13 +97,13 @@ internal static class HelpText
           STARDEWMAPI_NX_REPO_ROOT       Repository root used by stage scripts and wrappers
           STARDEWMAPI_NX_DOTNET          dotnet executable used for host stages (set automatically by provisioning)
           STARDEWMAPI_NX_PYTHON          python3 executable configured by provisioning (also added to PATH)
-          STARDEWMAPI_NX_ENGINE          container engine executable configured by Linux provisioning
+          STARDEWMAPI_NX_ENGINE          container engine executable (DOCKER takes precedence; default: docker)
           STARDEWMAPI_NX_NO_PROVISION    Set to 1 to skip automatic tool provisioning
           STARDEWMAPI_NX_PROVISION       Set to 1 to run automatic provisioning before doctor/build outside release binaries
           XDG_DATA_HOME                  Linux data root for the extracted runtime and tools (default: ~/.local/share)
           STARDEWMAPI_NX_BASH            bash executable used for host stages (default: resolved from PATH / Git for Windows)
           STARDEWMAPI_NX_PROD_KEYS       prod.keys path for NSP packaging (fallback: STARDEWMAPI_NX_KEYS, ~/.switch/prod.keys)
-          STARDEWMAPI_NX_OUT_DIR         Default NSP output directory (fallback: <workdir>/dist)
+          STARDEWMAPI_NX_OUT_DIR         Default build/plan/NSP output directory (fallback: <workdir>/dist)
           STARDEWMAPI_NX_HACBREWPACK     hacbrewpack binary for stage_nsp.sh
           STARDEWMAPI_NX_HACTOOL         hactool binary for stage_nsp.sh NCA verification
           STARDEWMAPI_SWITCH_SMAPI_ROOT  Override Switch-Smapi root discovery
@@ -320,7 +320,7 @@ internal static class HelpText
           --plugin <id>, --id <id>      Plugin id to probe (default: all plugins)
           --game <dir>, --path <dir>    Game directory for context
           --mods <dir>                  Mod root directory for context (repeatable)
-          --output <dir>, -o <dir>      Output directory for context (default: stardewmapi-workspace)
+          --output <dir>, -o <dir>      Output directory used in the plan (default: STARDEWMAPI_NX_OUT_DIR or <workdir>/dist)
           --renderer <vulkan|gl>        Renderer backend (default: vulkan)
           --switch-smapi-root <dir>     Override external/Switch-Smapi location
           --switch-smapi-bin <dir>      Directory with prebuilt Switch-SMAPI assemblies
@@ -342,8 +342,8 @@ internal static class HelpText
 
         Options:
           --game <dir>, --path <dir>    Stardew Valley directory to validate
-          --mods <dir>                  Mod root directory (repeatable)
-          --output <dir>, -o <dir>      Target workspace directory used in the plan (default: stardewmapi-workspace)
+          --mods <dir>                  Mod root directory (single root)
+          --output <dir>, -o <dir>      Target output directory used in the plan (default: STARDEWMAPI_NX_OUT_DIR or <workdir>/dist)
           --workdir <dir>               Build work/cache directory for stage scripts (default: ~/.cache/stardewmapi-nx)
           --overlay <dir>               Switch assets overlay forwarded to scripts/stage_prepare.sh
           --allow-missing-overlay       Continue prepare without an overlay (forwarded to scripts/stage_prepare.sh)
@@ -365,7 +365,7 @@ internal static class HelpText
 
     private const string Build =
         $"""
-        {CliInfo.Name} build [--game-dir <dir>] [--mods-dir <dir> ...] [--workdir <dir>] [--output <dir>] [options]
+        {CliInfo.Name} build [--game-dir <dir>] [--mods-dir <dir>] [--workdir <dir>] [--output <dir>] [options]
 
         Probes plugins, runs game/mod validation and analysis, then executes the canonical
         offline pipeline scripts in order through bash:
@@ -392,7 +392,8 @@ internal static class HelpText
         durations, logs and key artifact SHA-256 hashes is written to <output>/build-manifest.json
         (build-plan.json is kept next to it). With --dry-run nothing is written or executed;
         the planned stage commands are printed and included in the JSON result.
-        On Windows/macOS the aot, link and nsp stages run in Docker by default (use --no-docker to
+        On Windows/macOS and on Linux without a complete native devkitPro + mono-nx SDK
+        toolchain, the aot, link and nsp stages run in Docker by default (use --no-docker to
         run them on the host; --docker-image overrides stardewmapi-nx-toolchain:20260219-rel3-sdk-net10).
         --aot-mode selects the AOT profile: fast (default) = standard Mono AOT; optimized = LLVM
         AOT + Mono generic-instance dedup (stage_aot.sh --llvm --aot-dedup): much slower to
@@ -405,12 +406,13 @@ internal static class HelpText
         --content-root romfs:/Content to stage_patch.sh by default (GamePatcher nsp-content-root
         pass; recorded in patch.json contentRoot). Plain NRO/SD builds omit it; override the root
         with --content-root ROOT or disable it with --no-content-root. When patch.json contentRoot.mode
-        is not 'romfs' for an NSP with Content, build warns (stage_nsp.sh warns too).
+        is not 'romfs' for an NSP with Content, build warns early and stage_nsp.sh fails at the
+        final gate unless STARDEWMAPI_NX_ALLOW_CONTENT_ROOT_MISMATCH=1 is set (diagnostics only).
 
         Options:
           --game-dir <dir>, --game <dir>, --path <dir>
                                         Stardew Valley install directory
-          --mods-dir <dir>, --mods <dir> Mod root directory (repeatable; baked when present)
+          --mods-dir <dir>, --mods <dir> Mod root directory (single root; baked when present)
           --workdir <dir>               Work/cache directory for stage scripts (default: ~/.cache/stardewmapi-nx)
           --output <dir>, --out-dir <dir>, -o <dir>
                                         Output directory for build-manifest.json, package manifest and sdcard/
@@ -441,7 +443,7 @@ internal static class HelpText
                                         generic-instance dedup (stage_aot.sh --llvm --aot-dedup; slower AOT compile,
                                         smaller and faster code; the Release SDK toolchain image bundles LLVM 19)
           --version <value>             Version string recorded in stage manifests and the package (default: 1.00)
-          --nsp                         Run scripts/stage_nsp.sh after package (NSP stage; Docker-wrapped on non-Linux hosts)
+          --nsp                         Run scripts/stage_nsp.sh after package (NSP stage; Docker-wrapped on Windows/macOS and on Linux without native toolchain)
           --keys <path>                 prod.keys for the NSP stage (default: STARDEWMAPI_NX_PROD_KEYS / STARDEWMAPI_NX_KEYS / ~/.switch/prod.keys; never copied or printed)
           --content-dir <dir>           Content/ directory embedded in the NSP (default: <workdir>/build/prepare/game/Content)
           --no-content                  Build a structure-only NSP without embedded Content (smoke/debug)
@@ -460,7 +462,7 @@ internal static class HelpText
                                         Switch, larger NSP; default off; forwarded as stage_nsp.sh --lz4-xnb)
           --lz4-xnb-categories <list>   With --lz4-xnb: comma-separated top-level Content folders to transcode (default: all)
           --inputs-dir <dir>            Link inputs directory mounted as /inputs (mgruntime, turbo, vulkan-headers, stubs)
-          --docker / --no-docker        Force or disable Docker wrapping of the aot/link/nsp stages (default: auto on non-Linux hosts)
+          --docker / --no-docker        Force or disable Docker wrapping of the aot/link/nsp stages (default: auto - Docker on Windows/macOS, and on Linux without both devkitPro and mono-nx SDK)
           --docker-image <image>        Toolchain image for Docker-wrapped stages
           --scripts-dir <dir>           Override the scripts directory (host mode only; default: <repo>/scripts)
           --patcher-dll, --gamepatcher-dll, --nativestubs-dll, --baking-dll <dll>
@@ -507,14 +509,14 @@ internal static class HelpText
                                         Read-only; never copied into the repo/workdir; values are never printed; must be outside the repo
           --title-id <hex>              16 hex digit title id (default: 0100535444570000)
           --title <name>                NACP title override (author is always DreadLord025)
-          --version <value>             Package version in the NSP file name (default: 1.00)
+          --version <value>             Package version in the NSP file name (default: link-manifest.json version, else 1.00; must match the link manifest)
           --icon <path>                 256x256 JPEG icon (default: <repo>/scripts/nsp/icon-256.jpg)
           --key-generation <n>          key_area_key_application generation 1..32 (default: 1)
           --hacbrewpack <path>          hacbrewpack binary (default: STARDEWMAPI_NX_HACBREWPACK, PATH, <workdir>/toolchain/hacbrewpack, /opt/devkitpro/tools/bin/hacbrewpack)
           --hactool <path>              hactool binary for NCA verification (default: STARDEWMAPI_NX_HACTOOL, PATH, /opt/devkitpro/tools/bin/hactool)
           --no-mod-data                 Do not embed <bake>/smapi-internal and <prepare>/mods data in the RomFS
           --scripts-dir <dir>           Override the scripts directory (host mode only; default: <repo>/scripts)
-          --docker / --no-docker        Force or disable Docker wrapping (default: auto on non-Linux hosts with repo scripts)
+          --docker / --no-docker        Force or disable Docker wrapping (default: auto - Docker on Windows/macOS, and on Linux without both devkitPro and mono-nx SDK)
           --docker-image <image>        Toolchain image (default: stardewmapi-nx-toolchain:20260219-rel3-sdk-net10)
           --dry-run                     Print the planned command and inputs without writing or executing anything
           --json [<file>]               Emit a JSON result to stdout ('-' or no value) or write it to <file>
@@ -528,20 +530,25 @@ internal static class HelpText
           same codes (missing prod.keys/Content/icon: 1, missing script/Docker repo: 3).
           When Content is embedded, <workdir>/build/patch/patch.json is checked for
           contentRoot.mode == 'romfs' (GamePatcher nsp-content-root pass applied by
-          `build --nsp` / stage_patch.sh --content-root romfs:/Content) and a warning is
-          reported when the pass is missing or not recorded.
+          `build --nsp` / stage_patch.sh --content-root romfs:/Content) and stage_nsp.sh
+          fails unless it is 'romfs' (override: STARDEWMAPI_NX_ALLOW_CONTENT_ROOT_MISMATCH=1).
+          Missing romfs/icudt77l.dat fails unless STARDEWMAPI_NX_ALLOW_MISSING_ICU=1; a CALL26
+          layout of over/veneered fails unless CALL26_ALLOW_OVER=1 (diagnostics only). Title,
+          author, version and title id must match link-manifest.json.
 
         Environment:
           STARDEWMAPI_NX_PROD_KEYS, STARDEWMAPI_NX_KEYS, STARDEWMAPI_NX_OUT_DIR,
-          STARDEWMAPI_NX_HACBREWPACK, STARDEWMAPI_NX_HACTOOL, STARDEWMAPI_NX_WORKDIR, STARDEWMAPI_NX_BASH
+          STARDEWMAPI_NX_HACBREWPACK, STARDEWMAPI_NX_HACTOOL, STARDEWMAPI_NX_WORKDIR, STARDEWMAPI_NX_BASH,
+          STARDEWMAPI_NX_ALLOW_CONTENT_ROOT_MISMATCH=1, STARDEWMAPI_NX_ALLOW_MISSING_ICU=1,
+          CALL26_ALLOW_OVER=1, DOCKER, STARDEWMAPI_NX_ENGINE
         """;
 
     private const string Provision =
         $"""
         {CliInfo.Name} provision [options]     (alias: setup)
 
-        Linux and macOS: detects missing host tools and provisions them automatically into the
-        portable per-user data dir before doctor/build runs in release binaries (and when invoked
+        Linux, macOS and Windows: detects missing host tools and provisions them automatically into
+        the portable per-user data dir before doctor/build runs in release binaries (and when invoked
         directly). Nothing is installed system-wide and no sudo is needed:
           - .NET SDK 11.0.101   -> <data>/tools/dotnet/11.0.101 (official tarball, SHA-512 verified)
           - Python 3.12.16      -> <data>/tools/python/3.12.16 (python-build-standalone, SHA-256 verified)
@@ -549,7 +556,11 @@ internal static class HelpText
                                    -> <data>/tools/podman/6.2.1 (SHA-256 verified)
           - macOS container     -> existing docker/podman/colima, else Homebrew docker + colima,
                                    else Docker Desktop instructions (no automatic admin install)
+          - Windows tools       -> portable .NET SDK / Python into %LOCALAPPDATA%\StardewMAPI-nx\tools,
+                                   Docker Desktop silent install when elevated (Authenticode-verified)
           - toolchain image     -> built with scripts/docker/build_release_sdk_image.sh when missing
+        DOCKER / STARDEWMAPI_NX_ENGINE select the container engine for build, doctor and provisioning
+        (DOCKER wins; default: docker).
         <data> is $XDG_DATA_HOME/StardewMAPI-nx or ~/.local/share/StardewMAPI-nx on Linux, and
         ~/Library/Application Support/StardewMAPI-nx on macOS
         (macOS tools: ~/Library/Application Support/StardewMAPI-nx/tools).

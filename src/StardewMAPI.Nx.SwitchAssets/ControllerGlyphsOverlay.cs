@@ -205,6 +205,11 @@ public static class ControllerGlyphsOverlay
         string outputRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(options.OutputDirectory));
         string reportPath = Path.GetFullPath(options.ReportPath ?? DefaultReportPath(outputRoot));
 
+        if (IsUnsafeOutputRoot(outputRoot))
+        {
+            throw new InvalidOperationException($"Refusing to use '{outputRoot}' as the overlay output directory: filesystem roots, volume roots and home/user-profile directories are not allowed.");
+        }
+
         if (IsSameOrUnder(outputRoot, contentRoot) || IsSameOrUnder(contentRoot, outputRoot))
         {
             throw new InvalidOperationException($"Output directory '{outputRoot}' must not overlap the desktop Content directory '{contentRoot}'.");
@@ -327,26 +332,98 @@ public static class ControllerGlyphsOverlay
                 }));
         }
 
-        byte[] hashesBytes = SerializeContentHashes(hashes);
-        if (Directory.Exists(outputRoot) && Directory.EnumerateFileSystemEntries(outputRoot).Any())
+        if (Directory.Exists(outputRoot) && Directory.EnumerateFileSystemEntries(outputRoot).Any() && !options.Force)
         {
-            if (!options.Force)
+            throw new InvalidOperationException($"Output directory '{outputRoot}' is not empty; pass --force to replace it.");
+        }
+
+        // Build the overlay in a sibling staging directory, then publish it atomically. If the
+        // existing directory is not a previously generated overlay (no report + overlay layout), it
+        // is moved aside to a sibling backup instead of being recursively deleted.
+        byte[] hashesBytes = SerializeContentHashes(hashes);
+        string staging = outputRoot + ".staging-" + Guid.NewGuid().ToString("N");
+        string? backup = null;
+        string? preservedBackup = null;
+        try
+        {
+            Directory.CreateDirectory(staging);
+            foreach (PendingFile file in pending)
             {
-                throw new InvalidOperationException($"Output directory '{outputRoot}' is not empty; pass --force to replace it.");
+                string destination = Path.Combine(staging, file.RelativePath.Replace('/', Path.DirectorySeparatorChar));
+                Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+                File.WriteAllBytes(destination, file.Bytes);
             }
 
-            Directory.Delete(outputRoot, recursive: true);
-        }
+            File.WriteAllBytes(Path.Combine(staging, ContentHashesFileName), hashesBytes);
 
-        Directory.CreateDirectory(outputRoot);
-        foreach (PendingFile file in pending)
+            if (Directory.Exists(outputRoot))
+            {
+                if (Directory.EnumerateFileSystemEntries(outputRoot).Any())
+                {
+                    if (LooksLikeGeneratedOverlay(outputRoot))
+                    {
+                        Directory.Delete(outputRoot, recursive: true);
+                    }
+                    else
+                    {
+                        backup = outputRoot + ".replaced-" + Guid.NewGuid().ToString("N");
+                        Directory.Move(outputRoot, backup);
+                        preservedBackup = backup;
+                    }
+                }
+                else
+                {
+                    Directory.Delete(outputRoot, recursive: false);
+                }
+            }
+
+            try
+            {
+                Directory.Move(staging, outputRoot);
+            }
+            catch
+            {
+                if (backup is not null && !Directory.Exists(outputRoot) && Directory.Exists(backup))
+                {
+                    try
+                    {
+                        Directory.Move(backup, outputRoot);
+                        preservedBackup = null;
+                    }
+                    catch (IOException)
+                    {
+                    }
+                    catch (UnauthorizedAccessException)
+                    {
+                    }
+                }
+
+                throw;
+            }
+        }
+        catch
         {
-            string destination = Path.Combine(outputRoot, file.RelativePath.Replace('/', Path.DirectorySeparatorChar));
-            Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
-            File.WriteAllBytes(destination, file.Bytes);
+            if (Directory.Exists(staging))
+            {
+                try
+                {
+                    Directory.Delete(staging, recursive: true);
+                }
+                catch (IOException)
+                {
+                }
+                catch (UnauthorizedAccessException)
+                {
+                }
+            }
+
+            throw;
         }
 
-        File.WriteAllBytes(Path.Combine(outputRoot, ContentHashesFileName), hashesBytes);
+        if (preservedBackup is not null)
+        {
+            warnings.Add($"Existing non-overlay output directory was preserved at '{preservedBackup}' (it was not generated by ControllerGlyphsOverlay).");
+        }
 
         var report = new ControllerGlyphsReport
         {
@@ -391,6 +468,79 @@ public static class ControllerGlyphsOverlay
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(outputDirectory);
         return Path.TrimEndingDirectorySeparator(Path.GetFullPath(outputDirectory)) + ".controller-glyphs.json";
+    }
+
+    private static bool IsUnsafeOutputRoot(string outputRoot)
+    {
+        var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(outputRoot));
+        var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.GetPathRoot(full) ?? full));
+        if (string.Equals(full, root, StringComparison.OrdinalIgnoreCase) || full.Length == 0)
+        {
+            return true;
+        }
+
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (!string.IsNullOrWhiteSpace(home))
+        {
+            var homeFull = Path.TrimEndingDirectorySeparator(Path.GetFullPath(home));
+            if (string.Equals(full, homeFull, StringComparison.OrdinalIgnoreCase) || IsSameOrUnder(homeFull, full))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool LooksLikeGeneratedOverlay(string outputRoot)
+    {
+        try
+        {
+            // A previous ControllerGlyphsOverlay run leaves the sibling report + ContentHashes.json
+            // and only LooseSprites/ControllerMaps*.xnb files.
+            if (!File.Exists(DefaultReportPath(outputRoot)))
+            {
+                return false;
+            }
+
+            if (!File.Exists(Path.Combine(outputRoot, ContentHashesFileName)))
+            {
+                return false;
+            }
+
+            foreach (var entry in Directory.EnumerateFileSystemEntries(outputRoot))
+            {
+                var name = Path.GetFileName(entry);
+                if (File.Exists(entry))
+                {
+                    if (!string.Equals(name, ContentHashesFileName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return false;
+                    }
+                }
+                else if (Directory.Exists(entry))
+                {
+                    if (!string.Equals(name, SheetRelativeDir.TrimEnd('/'), StringComparison.OrdinalIgnoreCase))
+                    {
+                        return false;
+                    }
+
+                    foreach (var sheet in Directory.EnumerateFileSystemEntries(entry))
+                    {
+                        if (!File.Exists(sheet) || !IsControllerMapsFileName(Path.GetFileName(sheet)))
+                        {
+                            return false;
+                        }
+                    }
+                }
+            }
+
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
     }
 
     /// <summary>Builds the overlay pixels: band 0 = Switch band with A/B logical slots swapped; band 2 = Switch band.</summary>

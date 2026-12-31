@@ -37,12 +37,13 @@ public sealed class JsonSavesPassTests
         Assert.Empty(with.Errors);
         GamePatchResult pass = TestAssert.Pass(with, PassId);
         Assert.Equal(GamePatchStatus.Available, pass.Status);
-        Assert.Equal(2, pass.Changes.Count);
+        Assert.Equal(3, pass.Changes.Count);
         GamePatchChange save = pass.Changes.Single(change => change.Method == MoveNextDisplayName);
         Assert.True(save.InstructionsAfter < save.InstructionsBefore);
         Assert.True(save.InstructionsBefore - save.InstructionsAfter >= 20);
         Assert.Contains("SaveJsonCodec.Write", save.Edit, StringComparison.Ordinal);
         Assert.Contains(pass.Details, detail => detail.Contains("SaveJsonCodec.Deserialize", StringComparison.Ordinal));
+        Assert.Contains(pass.Changes, change => change.Method.Contains("LoadGameMenu", StringComparison.Ordinal) && change.Edit.Contains("Deserialize", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -56,9 +57,11 @@ public sealed class JsonSavesPassTests
 
         using var workspace = new TestWorkspace();
         string input = CopyRealGameToWorkspace(realPath, workspace);
+        string helperPath = TestWorkspace.CreateSaveSerializationHelper(workspace.PathOf("game/SaveSerialization.dll"), new Version(0, 2, 5, 0));
+        var applyOptions = new GamePatcherApplyOptions { PassIds = [PassId], SaveSerializationPath = helperPath };
         string inputHash = TestWorkspace.Sha256OfFile(input);
 
-        GamePatchReport report = GamePatcher.Apply(input, workspace.PathOf("out"), new GamePatcherApplyOptions { PassIds = [PassId] });
+        GamePatchReport report = GamePatcher.Apply(input, workspace.PathOf("out"), applyOptions);
 
         Assert.Empty(report.Errors);
         Assert.Empty(report.Warnings);
@@ -94,12 +97,21 @@ public sealed class JsonSavesPassTests
             MethodDefinition tryRead = patched.MainModule.GetType(SaveGameType)!.Methods.Single(method => method.Name == "TryReadSaveFile" && method.Parameters.Count == 3);
             Assert.Contains(tryRead.Body.Instructions, instruction => instruction.OpCode.Code == Code.Call && instruction.Operand is MethodReference m && m.FullName.Contains("SaveJsonCodec::Deserialize", StringComparison.Ordinal));
             Assert.DoesNotContain(tryRead.Body.Instructions, instruction => instruction.Operand is GenericInstanceMethod generic && generic.ElementMethod.DeclaringType.FullName == "StardewValley.SaveSerialization.SaveSerializer" && generic.GenericArguments[0].FullName == SaveGameType);
-            Assert.Contains(patched.MainModule.AssemblyReferences, reference => reference.Name == GamePatchCatalog.SaveSerializationAssemblyName && reference.Version.ToString() == GamePatchCatalog.SaveSerializationAssemblyVersion);
+            // 0-byte-safe first-byte peek: ReadByte result is checked (< 0) before conv.u1/set_Position.
+            Assert.Contains(tryRead.Body.Instructions, instruction => instruction.OpCode.Code is Code.Blt or Code.Blt_S);
+            // Fallback reader delegate in LoadGameMenu uses the same codec; no SaveSerializer.Deserialize<SaveGame> ldftn remains anywhere.
+            Assert.Single(patched.MainModule.GetTypes().SelectMany(type => type.Methods), method => method.HasBody && method.Body.Instructions.Any(instruction => instruction.OpCode.Code == Code.Ldftn && instruction.Operand is MethodReference m && m.DeclaringType.FullName == "StardewMAPI.Nx.SaveSerialization.SaveJsonCodec" && m.Name == "Deserialize"));
+            Assert.DoesNotContain(patched.MainModule.GetTypes().SelectMany(type => type.Methods).Where(method => method.HasBody), method => method.Body.Instructions.Any(instruction => instruction.Operand is GenericInstanceMethod generic && generic.ElementMethod.DeclaringType.FullName == "StardewValley.SaveSerialization.SaveSerializer" && generic.ElementMethod.Name == "Deserialize" && generic.GenericArguments[0].FullName == SaveGameType));
+            // Legacy _old backup rotation is redirected to the helper so an existing legacy _old survives JSON saves.
+            Assert.Contains(body, instruction => instruction.Operand is MethodReference m && m.DeclaringType.FullName == "StardewMAPI.Nx.Diagnostics.SaveBackupRotation" && m.Name == "MoveToBackup");
+            TypeDefinition backupHelper = patched.MainModule.GetType("StardewMAPI.Nx.Diagnostics.SaveBackupRotation")!;
+            Assert.Contains(backupHelper.Methods, method => method.Name == "IsSj01" && method.HasBody);
+            Assert.Contains(patched.MainModule.AssemblyReferences, reference => reference.Name == GamePatchCatalog.SaveSerializationAssemblyName && reference.Version.ToString() == "0.2.5.0");
         }
 
         // Second apply: the json-saves pass reports Skipped (already patched); output is copied bit-identically.
         string outputHash = TestWorkspace.Sha256OfFile(outputPath);
-        GamePatchReport second = GamePatcher.Apply(outputPath, workspace.PathOf("out2"), new GamePatcherApplyOptions { PassIds = [PassId] });
+        GamePatchReport second = GamePatcher.Apply(outputPath, workspace.PathOf("out2"), applyOptions);
         Assert.Empty(second.Errors);
         GamePatchResult secondPass = TestAssert.Pass(second, PassId);
         Assert.Equal(GamePatchStatus.Skipped, secondPass.Status);
@@ -125,6 +137,67 @@ public sealed class JsonSavesPassTests
 
         GamePatchReport passes = GamePatcher.Scan(input, new GamePatcherApplyOptions { PassIds = [PassId, GamePatchCatalog.CompressSavesZlibId] });
         Assert.Contains(passes.Errors, error => error.Contains("mutually exclusive", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void Apply_RealGameAssembly_MissingHelper_ReportsUnsupported_AndCliFailsRequiredGate()
+    {
+        string? realPath = FindRealGameAssembly();
+        if (realPath is null)
+        {
+            return;
+        }
+
+        using var workspace = new TestWorkspace();
+        string input = CopyRealGameToWorkspace(realPath, workspace);
+        string gameDir = Path.GetDirectoryName(input)!;
+
+        GamePatchReport report = GamePatcher.Apply(input, workspace.PathOf("out"), new GamePatcherApplyOptions { PassIds = [PassId] });
+        Assert.Empty(report.Errors);
+        GamePatchResult pass = Assert.Single(report.Passes);
+        Assert.Equal(GamePatchStatus.Unsupported, pass.Status);
+        Assert.Contains("SaveSerialization", pass.Reason, StringComparison.Ordinal);
+        Assert.Empty(pass.Changes);
+
+        (int exit, string _, string stderr) = RunCli(
+            "apply", "--game-dir", input, "--output-dir", workspace.PathOf("out-cli"), "--pass", PassId, "--json", workspace.PathOf("report.json"));
+        Assert.Equal(1, exit);
+        Assert.Contains("required pass 'json-saves' did not apply", stderr, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Apply_RealGameAssembly_WrongHelperSignatures_ReportsUnsupported()
+    {
+        string? realPath = FindRealGameAssembly();
+        if (realPath is null)
+        {
+            return;
+        }
+
+        using var workspace = new TestWorkspace();
+        string input = CopyRealGameToWorkspace(realPath, workspace);
+        string helperPath = TestWorkspace.CreateSaveSerializationHelper(workspace.PathOf("game/SaveSerialization.dll"), validSignatures: false);
+
+        GamePatchReport report = GamePatcher.Apply(input, workspace.PathOf("out"), new GamePatcherApplyOptions { PassIds = [PassId], SaveSerializationPath = helperPath });
+        Assert.Empty(report.Errors);
+        GamePatchResult pass = Assert.Single(report.Passes);
+        Assert.Equal(GamePatchStatus.Unsupported, pass.Status);
+        Assert.Contains("Write", pass.Reason, StringComparison.Ordinal);
+        Assert.Empty(pass.Changes);
+    }
+
+    [Fact]
+    public void Cli_OptInPassSelectedExplicitly_FailuresExitNonZero()
+    {
+        using var workspace = new TestWorkspace();
+        string input = workspace.CopyFixtureToGameDirectory("Stardew Valley.dll");
+        string gameDir = Path.GetDirectoryName(input)!;
+
+        (int exit, string _, string stderr) = RunCli(
+            "apply", "--game-dir", gameDir, "--output-dir", workspace.PathOf("out"), "--pass", PassId, "--json", workspace.PathOf("report.json"));
+
+        Assert.Equal(1, exit);
+        Assert.Contains("required pass 'json-saves' did not apply", stderr, StringComparison.Ordinal);
     }
 
     [Fact]

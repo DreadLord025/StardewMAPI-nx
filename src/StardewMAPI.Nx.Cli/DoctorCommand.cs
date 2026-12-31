@@ -70,7 +70,8 @@ internal static class DoctorCommand
         var probeContext = CommandSupport.CreateProbeContext(options, paths, paths.OutputDir, logs);
 
         var dotnetTask = CheckDotNetSdkAsync(ct);
-        var dockerVersionTask = ProcessRunner.RunAsync("docker", ["--version"], TimeSpan.FromSeconds(4), ct);
+        var containerEngine = BuildOrchestrator.ResolveContainerEngine();
+        var dockerVersionTask = ProcessRunner.RunAsync(containerEngine, ["--version"], TimeSpan.FromSeconds(4), ct);
         var dockerTask = CheckDockerAsync(dockerVersionTask);
         var dockerImagesTask = CheckDockerImagesAsync(dockerVersionTask, ct);
         var wslTask = CheckWslAsync(ct);
@@ -293,9 +294,10 @@ internal static class DoctorCommand
             return Make("docker-images", Title, "skipped", "Docker is not ready; image presence was not checked.");
         }
 
+        var containerEngine = BuildOrchestrator.ResolveContainerEngine();
         var inspectTasks = ToolchainImages
             .Select(image => ProcessRunner.RunAsync(
-                "docker",
+                containerEngine,
                 ["image", "inspect", "--format", "{{.Id}}", image],
                 TimeSpan.FromSeconds(5),
                 ct))
@@ -645,7 +647,7 @@ internal static class DoctorCommand
         if (dockerAvailable)
         {
             var inspect = await ProcessRunner.RunAsync(
-                "docker",
+                BuildOrchestrator.ResolveContainerEngine(),
                 ["image", "inspect", "--format", "{{.Id}}", BuildOrchestrator.DefaultDockerImage],
                 TimeSpan.FromSeconds(5),
                 ct).ConfigureAwait(false);

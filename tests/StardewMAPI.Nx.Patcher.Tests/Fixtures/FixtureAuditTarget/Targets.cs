@@ -39,4 +39,31 @@ public class VoidFinalizerTarget
     public int Thrower() => throw new InvalidOperationException("boom");
 }
 
+public class MultiCtor
+{
+    public MultiCtor()
+    {
+    }
+
+    public MultiCtor(int x)
+    {
+        _ = x;
+    }
+}
+
+public class OneParamCtor
+{
+    public OneParamCtor(int x)
+    {
+        _ = x;
+    }
+}
+
+public class Overloaded
+{
+    public int Bar() => 1;
+
+    public int Bar(int x) => x + 1;
+}
+
 

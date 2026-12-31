@@ -58,6 +58,9 @@ public sealed partial class MainWindow : Window
     private bool _loadingControls;
     private bool _closingAfterSaveFailure;
     private string _lastOutputDir = string.Empty;
+    private string _resolvedRepoRoot = string.Empty;
+    private string? _settingsSaveError;
+    private Task<BuildProcessResult>? _activeRunTask;
     private int _modScanVersion;
 
     public MainWindow(GuiSettings settings, string? loadError, IReadOnlyList<string> startupLog)
@@ -98,20 +101,25 @@ public sealed partial class MainWindow : Window
         try
         {
             // Clamp to the available work area (like the WPF Builder) so the action dock and
-            // status bar stay reachable on small/high-DPI displays.
+            // status bar stay reachable on small/high-DPI displays, and reposition the clamped
+            // window inside the work area (CenterScreen only centered the pre-clamp size).
             var screen = Screens.Primary;
             if (screen is not null)
             {
                 var scaling = screen.Scaling > 0 ? screen.Scaling : 1.0;
-                var workWidth = screen.WorkingArea.Width / scaling;
-                var workHeight = screen.WorkingArea.Height / scaling;
-                MinWidth = Math.Min(MinWidth, Math.Max(640, workWidth - 24));
-                MinHeight = Math.Min(MinHeight, Math.Max(420, workHeight - 24));
-                Width = Math.Min(Width, Math.Max(MinWidth, workWidth - 24));
-                Height = Math.Min(Height, Math.Max(MinHeight, workHeight - 24));
+                var work = screen.WorkingArea;
+                var fit = WindowSizing.Fit(Width, Height, MinWidth, MinHeight, 0, 0, work.Width / scaling, work.Height / scaling);
+                MinWidth = fit.MinWidth;
+                MinHeight = fit.MinHeight;
+                Width = fit.Width;
+                Height = fit.Height;
+                Position = new PixelPoint(
+                    work.X + Math.Max(0, (int)Math.Round(fit.Left * scaling)),
+                    work.Y + Math.Max(0, (int)Math.Round(fit.Top * scaling)));
             }
 
             _loaded = true;
+            _resolvedRepoRoot = RepoLocator.FindRepoRoot(new SystemProbe(), _settings.RepoRoot, Environment.GetEnvironmentVariable(RepoLocator.RootEnvironmentVariable)) ?? string.Empty;
             LoadControlsFromSettings(_settings);
             _stageParser = new StageProgressParser(nspMode: _outputKindBox.SelectedIndex == 0);
             RebuildStageRows();
@@ -175,6 +183,16 @@ public sealed partial class MainWindow : Window
             _operationCts?.Cancel();
         }
         catch (ObjectDisposedException)
+        {
+        }
+
+        // Let the cancelled runner finish killing its process tree and removing any Docker/Podman
+        // container before the app exits (the run task completes without the UI dispatcher).
+        try
+        {
+            _activeRunTask?.Wait(TimeSpan.FromSeconds(6));
+        }
+        catch (Exception ex) when (ex is AggregateException or OperationCanceledException or ObjectDisposedException)
         {
         }
     }
@@ -369,10 +387,11 @@ public sealed partial class MainWindow : Window
             {
                 var probe = new SystemProbe();
                 var repoRoot = RepoLocator.FindRepoRoot(probe, repoRootOverride, Environment.GetEnvironmentVariable(RepoLocator.RootEnvironmentVariable));
+                var resolvedModsDir = PathUtil.ResolveAgainstRoot(modsDir, repoRoot);
                 var location = CliLocator.FindCliDll(probe, repoRoot, cliDllOverride);
                 return location.Path is null
-                    ? ModScanner.Scan(modsDir, probe, cts.Token)
-                    : ModScanner.ScanWithCli(modsDir, location.Path, probe, cancellationToken: cts.Token);
+                    ? ModScanner.Scan(resolvedModsDir, probe, cts.Token)
+                    : ModScanner.ScanWithCli(resolvedModsDir, location.Path, probe, cancellationToken: cts.Token);
             }, cts.Token);
         }
         catch (OperationCanceledException)
@@ -676,13 +695,26 @@ public sealed partial class MainWindow : Window
 
             AppendLog("> " + invocation.FileName + " " + BuildArguments.FormatForDisplay(args));
             AppendLog("provision: checking host tools; missing tools are downloaded and configured automatically (set STARDEWMAPI_NX_NO_PROVISION=1 to skip).");
-            var result = await _runner.RunAsync(
+            var runTask = _runner.RunAsync(
                 invocation.FileName,
                 args,
                 repoRoot,
                 environment,
                 line => Dispatcher.UIThread.Post(() => AppendLog(line.Text)),
                 cts.Token);
+            _activeRunTask = runTask;
+            BuildProcessResult result;
+            try
+            {
+                result = await runTask;
+            }
+            finally
+            {
+                if (ReferenceEquals(_activeRunTask, runTask))
+                {
+                    _activeRunTask = null;
+                }
+            }
 
             if (result.Cancelled)
             {
@@ -724,6 +756,11 @@ public sealed partial class MainWindow : Window
     {
         _capabilities = report.Capabilities;
         _capabilitiesKnown = true;
+        if (report.RepoRoot is not null)
+        {
+            _resolvedRepoRoot = report.RepoRoot;
+        }
+
         RebuildPreflightRows(report);
 
         var okCount = report.Checks.Count(static check => check.Status == CheckStatus.Ok);
@@ -731,9 +768,10 @@ public sealed partial class MainWindow : Window
         _lastPreflightSummary = $"{okCount} ok, {report.WarningCount} warning(s), {report.FailureCount} failure(s), {skippedCount} skipped";
         _preflightSummaryText.Text = _lastPreflightSummary;
         UpdateOptionStates();
+        var settingsSaved = true;
         if (persist)
         {
-            SaveSettingsQuietly();
+            settingsSaved = SaveSettingsQuietly();
         }
 
         _lastAppliedPreflightRequest = request;
@@ -759,6 +797,11 @@ public sealed partial class MainWindow : Window
         if (updateStatus)
         {
             SetStatus(_lastPreflightStatus);
+            if (!settingsSaved)
+            {
+                // Keep the settings-save failure visible instead of hiding it behind the preflight status.
+                SetStatus(_settingsSaveError ?? "Settings could not be saved.");
+            }
         }
     }
 
@@ -1089,6 +1132,11 @@ public sealed partial class MainWindow : Window
 
         _capabilities = capabilities;
         _capabilitiesKnown = true;
+        if (repoRoot is not null)
+        {
+            _resolvedRepoRoot = repoRoot;
+        }
+
         UpdateOptionStates();
         if (capabilityError is not null)
         {
@@ -1106,6 +1154,14 @@ public sealed partial class MainWindow : Window
         }
 
         var request = BuildRequest.FromSettings(settings, repoRoot);
+        var modsPresent = await Task.Run(() => ModScanner.HasAnyMod(request.ModsDir, new SystemProbe()));
+        if (cts.IsCancellationRequested)
+        {
+            SetStatus("Build cancelled.");
+            return;
+        }
+
+        request = request with { ModsPresent = modsPresent };
         var built = BuildArguments.Build(request, capabilities);
         if (!built.IsValid)
         {
@@ -1185,13 +1241,26 @@ public sealed partial class MainWindow : Window
 
         SetStatus("Building...");
 
-        var result = await _runner.RunAsync(
+        var runTask = _runner.RunAsync(
             invocation.FileName,
             fullArgs,
             repoRoot,
             environment,
             line => Dispatcher.UIThread.Post(() => HandleOutputLine(line)),
             cts.Token);
+        _activeRunTask = runTask;
+        BuildProcessResult result;
+        try
+        {
+            result = await runTask;
+        }
+        finally
+        {
+            if (ReferenceEquals(_activeRunTask, runTask))
+            {
+                _activeRunTask = null;
+            }
+        }
 
         _statusTimer.Stop();
         _buildStopwatch.Stop();
@@ -1249,7 +1318,7 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        AppendLog("cancelling... killing the process tree.");
+        AppendLog("cancelling... stopping the build and removing its containers.");
         SetStatus("Cancelling...");
         _btnCancel.IsEnabled = false;
         _btnCancel.Content = "Cancelling...";
@@ -1359,7 +1428,10 @@ public sealed partial class MainWindow : Window
 
     // ---- Output / log tools ----
 
-    private string CurrentOutputPath() => _lastOutputDir.Length > 0 ? _lastOutputDir : (_outputDirBox.Text ?? string.Empty).Trim();
+    private string ResolveAgainstRepoRoot(string path) =>
+        PathUtil.ResolveAgainstRoot(path, _resolvedRepoRoot.Length > 0 ? _resolvedRepoRoot : null);
+
+    private string CurrentOutputPath() => _lastOutputDir.Length > 0 ? _lastOutputDir : ResolveAgainstRepoRoot(_outputDirBox.Text ?? string.Empty);
 
     private bool OutputDirectoryExists()
     {
@@ -1370,7 +1442,7 @@ public sealed partial class MainWindow : Window
     private string GetLogsDirectory()
     {
         var work = string.IsNullOrWhiteSpace(_workDirBox.Text) ? GuiSettings.DefaultWorkDir() : _workDirBox.Text!.Trim();
-        return Path.Combine(work, "logs");
+        return Path.Combine(ResolveAgainstRepoRoot(work), "logs");
     }
 
     private void OpenDirectory(string directory, string what)
@@ -1716,12 +1788,14 @@ public sealed partial class MainWindow : Window
         try
         {
             SettingsStore.Save(SettingsStore.DefaultPath, _settings);
+            _settingsSaveError = null;
             return true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
+            _settingsSaveError = "Settings could not be saved to " + SettingsStore.DefaultPath + ": " + ex.Message;
             AppendLog("warning: could not save settings: " + ex.Message);
-            SetStatus("Settings could not be saved to " + SettingsStore.DefaultPath + ": " + ex.Message);
+            SetStatus(_settingsSaveError);
             return false;
         }
     }

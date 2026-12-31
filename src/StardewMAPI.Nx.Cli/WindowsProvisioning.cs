@@ -128,6 +128,14 @@ internal static partial class ToolProvisioner
         if (needContainer)
         {
             EngineProbe? engine = null;
+            var configuredEngine = ResolveConfiguredEngine();
+            if (configuredEngine is not null)
+            {
+                var configured = configuredEngine.Value;
+                engine = await ProbeEngineAsync(configured.Kind, configured.Executable, ct).ConfigureAwait(false);
+            }
+            else
+            {
             var docker = FindWindowsDockerExecutable();
             if (docker is not null)
             {
@@ -145,6 +153,7 @@ internal static partial class ToolProvisioner
                         engine = podmanProbe;
                     }
                 }
+            }
             }
 
             if (engine is not null)
@@ -218,6 +227,20 @@ internal static partial class ToolProvisioner
         var engineReady = !string.IsNullOrWhiteSpace(probe.EngineKind) && probe.EngineDaemonReady && !string.IsNullOrWhiteSpace(probe.EngineExecutable);
         var engineKind = engineReady ? probe.EngineKind! : "docker";
         var dockerExecutable = engineReady ? probe.EngineExecutable : FindWindowsDockerExecutable();
+
+        // Podman-only Windows hosts: hand the configured engine to the following CLI stages
+        // (BuildOrchestrator.ResolveContainerEngine reads DOCKER / STARDEWMAPI_NX_ENGINE).
+        if (engineReady && !string.IsNullOrWhiteSpace(dockerExecutable) &&
+            string.Equals(engineKind, "podman", StringComparison.OrdinalIgnoreCase))
+        {
+            Environment.SetEnvironmentVariable("DOCKER", dockerExecutable);
+            Environment.SetEnvironmentVariable(EngineEnvironmentVariable, dockerExecutable);
+            var podmanDirectory = Path.GetDirectoryName(dockerExecutable);
+            if (!string.IsNullOrWhiteSpace(podmanDirectory))
+            {
+                PrependPath(podmanDirectory);
+            }
+        }
 
         foreach (var step in plan.Steps)
         {
@@ -503,16 +526,25 @@ internal static partial class ToolProvisioner
         {
             await process.WaitForExitAsync(timeoutCts.Token).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        catch (OperationCanceledException)
         {
-            timedOut = true;
             try
             {
-                process.Kill(entireProcessTree: true);
+                if (!process.HasExited)
+                {
+                    process.Kill(entireProcessTree: true);
+                }
             }
             catch (Exception ex) when (ex is InvalidOperationException or Win32Exception or NotSupportedException)
             {
             }
+
+            if (ct.IsCancellationRequested)
+            {
+                ct.ThrowIfCancellationRequested();
+            }
+
+            timedOut = true;
         }
 
         if (ct.IsCancellationRequested)

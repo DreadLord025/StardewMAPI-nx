@@ -30,7 +30,7 @@ payload under `bin/`:
 | `native/monogame-compat/out/MonoGame.Framework.dll` (+ `.sha256`) | gitignored build output | `BuildOrchestrator.ResolveMonogameDll`, `stage_patch.sh` |
 | `native/monogame-compat/effects/**` | repo (optional) | `stage_package.sh` / `stage_nsp.sh` effect overlay |
 | `external/Switch-Smapi/**` | tracked source snapshot of the submodule + no-JIT SMAPI build outputs (`upstream/SMAPI/src/SMAPI/bin/Release`, `upstream/SMAPI/src/0Harmony/bin/Release`, `upstream/SMAPI/build/0Harmony.dll|.xml`), plus `sdk/` or `src/{managed,compat}/**/bin/Release/netstandard2.0` when present | `BuildOrchestrator.ResolveSmapi`, `stage_bake.sh`, `stage_patch.sh`, switch-smapi plugin validation |
-| `inputs/**` | `--inputs-dir` / `$INPUTS_DIR`, else `<repo>/inputs`, else `<repo>/../build-final/inputs` | `stage_link.sh` hooks, `stage_aot.sh`; also CLI `build` fallback (`<repoRoot>/inputs`) |
+| `inputs/**` | `--inputs-dir` / `$INPUTS_DIR`, else `<repo>/inputs` (required) | `stage_link.sh` hooks, `stage_aot.sh`; also CLI `build` fallback (`<repoRoot>/inputs`) |
 | `assets/**` | repo `assets/` when present | `stage_prepare.sh` default overlay (`assets/switch`) |
 
 Each RID gets its own payload zip because `bin/stardewmapi-nx` is a native apphost for that RID
@@ -54,8 +54,8 @@ The script (bash, ASCII only, executable) is portable between Linux and Git Bash
      `--switch-smapi-dir`/`SWITCH_SMAPI_DIR` and `--switch-smapi-artifact-dir`/`SWITCH_SMAPI_ARTIFACT_DIR`;
      there is **no** machine-specific fallback path. When the checkout is not its own git repo
      (e.g. a copied tree) the working tree is copied without `.git`/`obj`.
-   - Link inputs: `--inputs-dir`, `$INPUTS_DIR`, `<repo>/inputs`, else the sibling
-     `<repo>/../build-final/inputs` (resolved relative to the repository root).
+   - Link inputs: `--inputs-dir`, `$INPUTS_DIR`, else `<repo>/inputs`; a missing directory
+     aborts the script (mgruntime, turbo/lib and vulkan-headers are required).
 3. Per RID, publishes the plain self-contained CLI
    (`dotnet publish src/StardewMAPI.Nx.Cli/StardewMAPI.Nx.Cli.csproj -c Release -r <rid>
    --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true
@@ -88,7 +88,7 @@ The script (bash, ASCII only, executable) is portable between Linux and Git Bash
 6. Prints path, size and SHA-256 per RID.
 
 Measured on 2026-12-25 (Git Bash on Windows host, `--rids linux-x64`, Avalonia GUI build, inputs
-from `../build-final/inputs`, copied local `external/Switch-Smapi` + MonoGame compat DLL):
+via `--inputs-dir`, copied local `external/Switch-Smapi` + MonoGame compat DLL):
 
 | Item | Value |
 | --- | --- |

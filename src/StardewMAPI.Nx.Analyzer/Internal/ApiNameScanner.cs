@@ -445,6 +445,7 @@ internal static class ApiNameScanner
     {
         "System.Drawing.Color",
         "System.Drawing.ColorConverter",
+        "System.Drawing.ColorTranslator",
         "System.Drawing.KnownColor",
         "System.Drawing.Point",
         "System.Drawing.PointF",
@@ -452,6 +453,7 @@ internal static class ApiNameScanner
         "System.Drawing.RectangleF",
         "System.Drawing.Size",
         "System.Drawing.SizeF",
+        "System.Drawing.SystemColors",
     };
 
     public static string? ClassifyNativeLibrary(string moduleName)

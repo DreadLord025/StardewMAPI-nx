@@ -257,6 +257,12 @@ else
     log "No mods directory supplied; staged mods/ is empty"
 fi
 mod_manifest_count="$(find "$STAGE_DIR/mods" -type f -iname manifest.json 2>/dev/null | wc -l | tr -d ' ')"
+mods_fingerprint="none"
+if [[ -n "$MODS_SOURCE" && -d "$MODS_SOURCE" ]]; then
+    mods_fingerprint="$(tree_fingerprint "$MODS_SOURCE")"
+fi
+game_content_fingerprint="$(tree_fingerprint "$CONTENT_DIR")"
+game_assemblies_fingerprint="$(tree_fingerprint "$ASSEMBLIES_DIR" top)"
 
 if (( OVERLAY_PRESENT )); then
     log "Copying Switch assets overlay from $OVERLAY_DIR..."
@@ -265,6 +271,10 @@ else
     warn "No Switch assets overlay was staged"
 fi
 overlay_files="$(dir_file_count "$STAGE_DIR/overlay")"
+overlay_fingerprint="none"
+if (( OVERLAY_PRESENT )); then
+    overlay_fingerprint="$(tree_fingerprint "$OVERLAY_DIR")"
+fi
 
 log "Writing $STAGE_DIR/prepare.json"
 PREPARE_TMP="$STAGE_DIR/prepare.json.tmp-$$"
@@ -283,7 +293,8 @@ trap 'rm -f "$PREPARE_TMP"' EXIT
     printf '      "source": "%s",\n' "$(json_escape "$CONTENT_DIR")"
     printf '      "path": "game/Content",\n'
     printf '      "files": %s,\n' "$content_files"
-    printf '      "bytes": %s\n' "$content_bytes"
+    printf '      "bytes": %s,\n' "$content_bytes"
+    printf '      "fingerprint": "%s"\n' "$(json_escape "$game_content_fingerprint")"
     printf '    },\n'
     printf '    "assemblies": {\n'
     printf '      "source": "%s",\n' "$(json_escape "$ASSEMBLIES_DIR")"
@@ -298,7 +309,8 @@ trap 'rm -f "$PREPARE_TMP"' EXIT
         printf '        {"name": "%s", "path": "game/managed/%s", "bytes": %s, "sha256": "%s"}%s\n' \
             "$(json_escape "$_name")" "$(json_escape "$_name")" "$(file_size "$_path")" "$(sha256 "$_path")" "$_comma"
     done
-    printf '      ]\n'
+    printf '      ],\n'
+    printf '      "fingerprint": "%s"\n' "$(json_escape "$game_assemblies_fingerprint")"
     printf '    }\n'
     printf '  },\n'
     printf '  "mods": {\n'
@@ -310,7 +322,8 @@ trap 'rm -f "$PREPARE_TMP"' EXIT
         printf '    "source": null,\n'
     fi
     printf '    "path": "mods",\n'
-    printf '    "manifestCount": %s\n' "$mod_manifest_count"
+    printf '    "manifestCount": %s,\n' "$mod_manifest_count"
+    printf '    "fingerprint": "%s"\n' "$(json_escape "$mods_fingerprint")"
     printf '  },\n'
     printf '  "overlay": {\n'
     if (( OVERLAY_PRESENT )); then
@@ -321,7 +334,8 @@ trap 'rm -f "$PREPARE_TMP"' EXIT
         printf '    "source": null,\n'
     fi
     printf '    "path": "overlay",\n'
-    printf '    "files": %s\n' "$overlay_files"
+    printf '    "files": %s,\n' "$overlay_files"
+    printf '    "fingerprint": "%s"\n' "$(json_escape "$overlay_fingerprint")"
     printf '  }\n'
     printf '}\n'
 } > "$PREPARE_TMP"

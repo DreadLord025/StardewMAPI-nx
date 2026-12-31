@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -10,6 +11,9 @@ namespace StardewMAPI.Nx.Core;
 /// </summary>
 public static class ModManifestParser
 {
+    /// <summary>Maximum accepted manifest file size; larger files are rejected before parsing.</summary>
+    public const int MaxManifestBytes = 1024 * 1024;
+
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         PropertyNameCaseInsensitive = true,
@@ -70,7 +74,7 @@ public static class ModManifestParser
 
         try
         {
-            var json = File.ReadAllText(path);
+            var json = ReadManifestText(path);
             return Parse(json, path);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
@@ -86,15 +90,109 @@ public static class ModManifestParser
             return ManifestParseResult.Failed("Manifest path is required.");
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
+
         try
         {
-            var json = await File.ReadAllTextAsync(path, cancellationToken).ConfigureAwait(false);
+            var json = await ReadManifestTextAsync(path, cancellationToken).ConfigureAwait(false);
             return Parse(json, path);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
             return ManifestParseResult.Failed($"Could not read manifest '{path}': {ex.Message}");
         }
+    }
+
+    private static long EnsureRegularManifestFile(string path)
+    {
+        FileAttributes attributes = File.GetAttributes(path);
+        if ((attributes & FileAttributes.ReparsePoint) != 0 || new FileInfo(path).LinkTarget is not null)
+        {
+            throw new IOException($"Manifest '{path}' is a symbolic link or reparse point and cannot be read.");
+        }
+
+        if ((attributes & FileAttributes.Directory) != 0)
+        {
+            throw new IOException($"Manifest '{path}' is a directory, not a regular file.");
+        }
+
+        long length = new FileInfo(path).Length;
+        if (length > MaxManifestBytes)
+        {
+            throw new IOException($"Manifest '{path}' is {length} bytes, which exceeds the {MaxManifestBytes}-byte manifest size limit.");
+        }
+
+        return length;
+    }
+
+    private static string ReadManifestText(string path)
+    {
+        long length = EnsureRegularManifestFile(path);
+        if (length == 0)
+        {
+            // Also avoids blocking on zero-length special files (e.g. FIFOs) on Unix.
+            return string.Empty;
+        }
+
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, FileOptions.SequentialScan);
+        if (stream.Length > MaxManifestBytes)
+        {
+            throw new IOException($"Manifest '{path}' is {stream.Length} bytes, which exceeds the {MaxManifestBytes}-byte manifest size limit.");
+        }
+
+        using var buffer = new MemoryStream(4096);
+        byte[] chunk = new byte[8192];
+        long total = 0;
+        int read;
+        while ((read = stream.Read(chunk, 0, chunk.Length)) > 0)
+        {
+            total += read;
+            if (total > MaxManifestBytes)
+            {
+                throw new IOException($"Manifest '{path}' exceeds the {MaxManifestBytes}-byte manifest size limit.");
+            }
+
+            buffer.Write(chunk, 0, read);
+        }
+
+        buffer.Position = 0;
+        using var reader = new StreamReader(buffer, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+        return reader.ReadToEnd();
+    }
+
+    private static async Task<string> ReadManifestTextAsync(string path, CancellationToken cancellationToken)
+    {
+        long length = EnsureRegularManifestFile(path);
+        if (length == 0)
+        {
+            // Also avoids blocking on zero-length special files (e.g. FIFOs) on Unix.
+            return string.Empty;
+        }
+
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, FileOptions.Asynchronous | FileOptions.SequentialScan);
+        if (stream.Length > MaxManifestBytes)
+        {
+            throw new IOException($"Manifest '{path}' is {stream.Length} bytes, which exceeds the {MaxManifestBytes}-byte manifest size limit.");
+        }
+
+        using var buffer = new MemoryStream(4096);
+        byte[] chunk = new byte[8192];
+        long total = 0;
+        int read;
+        while ((read = await stream.ReadAsync(chunk, cancellationToken).ConfigureAwait(false)) > 0)
+        {
+            total += read;
+            if (total > MaxManifestBytes)
+            {
+                throw new IOException($"Manifest '{path}' exceeds the {MaxManifestBytes}-byte manifest size limit.");
+            }
+
+            buffer.Write(chunk, 0, read);
+        }
+
+        buffer.Position = 0;
+        using var reader = new StreamReader(buffer, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+        return reader.ReadToEnd();
     }
 
     private static ManifestParseResult Validate(ManifestDto dto)

@@ -1,4 +1,4 @@
-using System.Security.Cryptography;
+﻿using System.Security.Cryptography;
 using Mono.Cecil;
 using Mono.Cecil.Cil;
 
@@ -48,7 +48,7 @@ public static class SystemDiagnosticsProcessBclPatch
         ArgumentException.ThrowIfNullOrWhiteSpace(outputAssembly);
         string inputPath = Path.GetFullPath(inputAssembly);
         string outputPath = Path.GetFullPath(outputAssembly);
-        if (string.Equals(inputPath, outputPath, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+        if (BclAtomicOutput.PathsReferToSameLocation(inputPath, outputPath))
         {
             return Failed(inputPath, $"Output path must differ from the input path; the input assembly is never modified: '{inputPath}'.");
         }
@@ -101,7 +101,7 @@ public static class SystemDiagnosticsProcessBclPatch
                     outputPath,
                     temp => File.WriteAllBytes(temp, inputBytes),
                     Verify,
-                    out byte[]? alreadyBytes);
+                    out byte[]? alreadyBytes, inputPath);
                 if (alreadyErrors.Count > 0)
                 {
                     return Failed(inputPath, [.. alreadyErrors]);
@@ -243,7 +243,7 @@ public static class SystemDiagnosticsProcessBclPatch
                     outputPath,
                     temp => File.WriteAllBytes(temp, inputBytes),
                     Verify,
-                    out byte[]? noChangeBytes);
+                    out byte[]? noChangeBytes, inputPath);
                 if (noChangeErrors.Count > 0)
                 {
                     return Failed(inputPath, [.. noChangeErrors]);
@@ -268,7 +268,7 @@ public static class SystemDiagnosticsProcessBclPatch
                     assembly.Write(stream, new WriterParameters { WriteSymbols = false });
                 },
                 Verify,
-                out byte[]? outputBytes);
+                out byte[]? outputBytes, inputPath);
             if (verificationErrors.Count > 0)
             {
                 return Failed(inputPath, [.. verificationErrors]);

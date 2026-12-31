@@ -326,4 +326,87 @@ public sealed class ModScanTests
         Assert.ThrowsAny<OperationCanceledException>(() => ModScanner.ScanWithCli(mods, null, probe, cancellationToken: cts.Token));
         Assert.ThrowsAny<OperationCanceledException>(() => ModScanner.Scan(mods, probe, cts.Token));
     }
+
+    [Fact]
+    public void HasAnyMod_DetectsRootDirectAndNestedManifests_AndIgnoresEmptyFolders()
+    {
+        using var temp = new TemporaryDirectory();
+        var probe = new FakeProbe();
+
+        Assert.False(ModScanner.HasAnyMod(temp.Combine("missing"), probe));
+
+        var mods = temp.Combine("Mods");
+        probe.AddDirectory(mods);
+        probe.AddDirectory(Path.Combine(mods, "Disabled"));
+        Assert.False(ModScanner.HasAnyMod(mods, probe));
+
+        probe.AddDirectory(Path.Combine(mods, "Group"));
+        probe.AddDirectory(Path.Combine(mods, "Group", "Nested"));
+        probe.AddFile(Path.Combine(mods, "Group", "Nested", "manifest.json"), "{}");
+        Assert.True(ModScanner.HasAnyMod(mods, probe));
+
+        var rootManifest = temp.Combine("SingleMod");
+        probe.AddDirectory(rootManifest);
+        probe.AddFile(Path.Combine(rootManifest, "manifest.json"), "{}");
+        Assert.True(ModScanner.HasAnyMod(rootManifest, probe));
+    }
+
+    [Fact]
+    public void Scan_SymlinkOrJunctionLoop_IsSkippedAndTerminates()
+    {
+        using var temp = new TemporaryDirectory();
+        var mods = temp.Combine("Mods");
+        Directory.CreateDirectory(mods);
+        WriteMod(mods, "RealMod",
+            """{ "Name": "Real Mod", "Author": "Alice", "Version": "1.0.0", "UniqueID": "Alice.Real", "EntryDll": "Real.dll" }""",
+            dll: "Real.dll");
+        var loop = Path.Combine(mods, "Loop");
+        var created = false;
+        try
+        {
+            if (OperatingSystem.IsWindows())
+            {
+                var startInfo = new System.Diagnostics.ProcessStartInfo
+                {
+                    FileName = "cmd.exe",
+                    UseShellExecute = false,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    CreateNoWindow = true,
+                };
+                startInfo.ArgumentList.Add("/d");
+                startInfo.ArgumentList.Add("/c");
+                startInfo.ArgumentList.Add($"mklink /J \"{loop}\" \"{mods}\"");
+                using var process = System.Diagnostics.Process.Start(startInfo);
+                if (process is not null)
+                {
+                    process.WaitForExit(5000);
+                    created = process.HasExited && process.ExitCode == 0 && Directory.Exists(loop);
+                }
+            }
+            else
+            {
+                Directory.CreateSymbolicLink(loop, mods);
+                created = Directory.Exists(loop);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or PlatformNotSupportedException or System.ComponentModel.Win32Exception)
+        {
+            created = false;
+        }
+
+        if (!created)
+        {
+            return; // environment cannot create links/junctions (no privilege); nothing to verify here
+        }
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+        var result = ModScanner.Scan(mods, new SystemProbe(), cts.Token);
+
+        Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(3), $"scan took {stopwatch.Elapsed}");
+        var mod = Assert.Single(result.Mods);
+        Assert.Equal("Real Mod", mod.Name);
+        Assert.DoesNotContain(result.Mods, entry => entry.Name == "Loop");
+    }
 }

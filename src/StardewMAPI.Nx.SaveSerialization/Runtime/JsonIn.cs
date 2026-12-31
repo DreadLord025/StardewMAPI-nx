@@ -3,6 +3,7 @@
 using System;
 using System.Buffers.Text;
 using System.Collections.Generic;
+using System.Reflection;
 using System.Text;
 
 namespace StardewMAPI.Nx.SaveSerialization
@@ -42,7 +43,8 @@ namespace StardewMAPI.Nx.SaveSerialization
         /// </summary>
         public static bool IsRecoverableValueError(Exception ex) =>
             ex is SaveJsonFormatException or FormatException or OverflowException or InvalidCastException
-                or ArgumentException or IndexOutOfRangeException or NullReferenceException or InvalidOperationException;
+                or ArgumentException or IndexOutOfRangeException or NullReferenceException or InvalidOperationException
+                or MemberAccessException or TargetInvocationException or TypeInitializationException;
 
         /// <summary>Snapshot of the reader position/container state, used to rewind after a failed member read.</summary>
         public readonly struct Mark
@@ -126,8 +128,10 @@ namespace StardewMAPI.Nx.SaveSerialization
 
         private int _keyStart;
         private int _keyLen;
+        private byte[]? _keyDecoded;
         private int _typeStart;
         private int _typeLen;
+        private byte[]? _typeDecoded;
         private int _typedObjStart;
 
         private static int Fnv1a(byte[] buf, int start, int len)
@@ -185,6 +189,7 @@ namespace StardewMAPI.Nx.SaveSerialization
         {
             SkipWs();
             _typeLen = 0;
+            _typeDecoded = null;
             if (Peek() == (byte)'n')
             {
                 ConsumeNull();
@@ -227,9 +232,22 @@ namespace StardewMAPI.Nx.SaveSerialization
                     i++;
                 }
 
+                if (i < _len && _buf[i] == (byte)'\\')
+                {
+                    // Escaped $type (valid JSON escape sequences): decode via the normal string reader.
+                    _pos = start - 1;
+                    string decoded = ReadStringValue() ?? string.Empty;
+                    byte[] bytes = Encoding.UTF8.GetBytes(decoded);
+                    _typeDecoded = bytes;
+                    _typeLen = bytes.Length;
+                    _depth++;
+                    _first = false;
+                    return Fnv1a(bytes, 0, bytes.Length);
+                }
+
                 if (i >= _len || _buf[i] != (byte)'"')
                 {
-                    throw new SaveJsonFormatException("Unterminated or escaped $type value at byte " + i + ".");
+                    throw new SaveJsonFormatException("Unterminated $type value at byte " + i + ".");
                 }
 
                 _typeStart = start;
@@ -339,7 +357,21 @@ namespace StardewMAPI.Nx.SaveSerialization
 
                 if (c == (byte)'\\')
                 {
-                    throw new SaveJsonFormatException("Escaped object key is not supported at byte " + i + ".");
+                    // Escaped object key: decode through the normal string reader, then hash the decoded UTF-8.
+                    _pos = start - 1;
+                    string decodedKey = ReadStringValue() ?? throw new SaveJsonFormatException("Null object key.");
+                    byte[] kb = Encoding.UTF8.GetBytes(decodedKey);
+                    _keyDecoded = kb;
+                    _keyStart = 0;
+                    _keyLen = kb.Length;
+                    SkipWs();
+                    if (_pos >= _len || _buf[_pos] != (byte)':')
+                    {
+                        throw new SaveJsonFormatException("Expected ':' at byte " + _pos + ".");
+                    }
+
+                    _pos++;
+                    return Fnv1a(kb, 0, kb.Length);
                 }
 
                 i++;
@@ -350,6 +382,7 @@ namespace StardewMAPI.Nx.SaveSerialization
                 throw new SaveJsonFormatException("Unterminated object key.");
             }
 
+            _keyDecoded = null;
             _keyStart = start;
             _keyLen = i - start;
             _pos = i + 1;
@@ -371,7 +404,8 @@ namespace StardewMAPI.Nx.SaveSerialization
                 return false;
             }
 
-            return _buf.AsSpan(_keyStart, _keyLen).SequenceEqual(name);
+            ReadOnlySpan<byte> key = _keyDecoded is not null ? _keyDecoded.AsSpan(0, _keyLen) : _buf.AsSpan(_keyStart, _keyLen);
+            return key.SequenceEqual(name);
         }
 
         /// <summary>Returns the decoded <c>$type</c> value read by the last <see cref="BeginTypedObj"/>, or null when absent.</summary>
@@ -382,7 +416,7 @@ namespace StardewMAPI.Nx.SaveSerialization
                 return null;
             }
 
-            return Encoding.UTF8.GetString(_buf, _typeStart, _typeLen);
+            return _typeDecoded is not null ? Encoding.UTF8.GetString(_typeDecoded, 0, _typeLen) : Encoding.UTF8.GetString(_buf, _typeStart, _typeLen);
         }
 
         /// <summary>
@@ -407,7 +441,8 @@ namespace StardewMAPI.Nx.SaveSerialization
                 return false;
             }
 
-            return _buf.AsSpan(_typeStart, _typeLen).SequenceEqual(name);
+            ReadOnlySpan<byte> type = _typeDecoded is not null ? _typeDecoded.AsSpan(0, _typeLen) : _buf.AsSpan(_typeStart, _typeLen);
+            return type.SequenceEqual(name);
         }
 
         /// <summary>Enters an array and positions the reader at its first item (returns false for an empty array and consumes ']').</summary>
@@ -604,7 +639,14 @@ namespace StardewMAPI.Nx.SaveSerialization
 
             if (b != (byte)'"')
             {
-                // Non-string scalar: return its literal text (used for lenient numeric-as-string reads).
+                // Non-string scalar: lenient numeric/boolean-as-string reads only. Containers are a wrong-kind value:
+                // throw so the caller's mark/restore/skip path rewinds and skips the whole value intact.
+                bool scalarStart = (b >= (byte)'0' && b <= (byte)'9') || b == (byte)'-' || b == (byte)'+' || b == (byte)'t' || b == (byte)'f';
+                if (!scalarStart)
+                {
+                    throw new SaveJsonFormatException("Expected string value at byte " + _pos + ".");
+                }
+
                 int start = _pos;
                 while (_pos < _len)
                 {
@@ -614,10 +656,20 @@ namespace StardewMAPI.Nx.SaveSerialization
                         break;
                     }
 
+                    if (c == (byte)'{' || c == (byte)'[' || c == (byte)'"' || c == (byte)':')
+                    {
+                        throw new SaveJsonFormatException("Expected string value at byte " + _pos + ".");
+                    }
+
                     _pos++;
                 }
 
-                return Encoding.UTF8.GetString(_buf, start, _pos - start);
+                if (_pos == start)
+                {
+                    throw new SaveJsonFormatException("Expected string value at byte " + _pos + ".");
+                }
+
+                return DecodeString(start, _pos - start);
             }
 
             _pos++;

@@ -62,18 +62,24 @@ internal sealed class LoadingScreenPass : IGamePatchPass
             return execution.Unsupported($"Expected '{Game1TypeName}::{LoadContentMethodName}()' with an IL body was not found; refusing to patch.");
         }
 
+        if (loadForNewGame is null || !loadForNewGame.HasBody)
+        {
+            return execution.Unsupported($"Expected '{Game1TypeName}::{LoadForNewGameMethodName}(System.Boolean)' with an IL body was not found; refusing to patch.");
+        }
+
+        if (draw is null || !draw.HasBody)
+        {
+            return execution.Unsupported($"Expected '{Game1TypeName}::{DrawMethodName}({GameTimeTypeName})' with an IL body was not found; refusing to patch.");
+        }
+
         var targets = new List<(MethodDefinition Method, string Title, string Subtitle)>
         {
             (loadContent, LoadContentTitle, LoadContentSubtitle),
+            (loadForNewGame, NewGameTitle, NewGameSubtitle),
         };
-        if (loadForNewGame is not null && loadForNewGame.HasBody)
-        {
-            targets.Add((loadForNewGame, NewGameTitle, NewGameSubtitle));
-        }
 
-        bool hasDraw = draw is not null && draw.HasBody;
-        bool patchDrawHide = hasDraw && !HasHelperCall(draw!, HelperHideMethodName);
-        bool patchDrawOverlay = hasDraw && !HasHelperCall(draw!, HelperOverlayMethodName);
+        bool patchDrawHide = !HasHelperCall(draw, HelperHideMethodName);
+        bool patchDrawOverlay = !HasHelperCall(draw, HelperOverlayMethodName);
 
         List<(MethodDefinition Method, string Title, string Subtitle)> pending = [.. targets
             .Where(t => !HasHelperCall(t.Method, HelperMethodName))];
@@ -202,9 +208,25 @@ internal sealed class LoadingScreenPass : IGamePatchPass
                         insertAt = live.Count;
                     }
 
-                    live.Insert(insertAt, Instruction.Create(OpCodes.Ldsfld, graphicsField));
-                    live.Insert(insertAt + 1, Instruction.Create(OpCodes.Callvirt, getGraphicsDevice));
-                    live.Insert(insertAt + 2, Instruction.Create(OpCodes.Call, drawOverlay));
+                    Instruction[] inserted =
+                    [
+                        Instruction.Create(OpCodes.Ldsfld, graphicsField),
+                        Instruction.Create(OpCodes.Callvirt, getGraphicsDevice),
+                        Instruction.Create(OpCodes.Call, drawOverlay),
+                    ];
+
+                    // Branches/EH boundaries that targeted the return must now enter the inserted overlay
+                    // sequence first, otherwise an early shared return would skip the overlay (or break IL flow).
+                    if (insertAt < live.Count)
+                    {
+                        RetargetAnchor(editor.Method, live[insertAt], inserted[0]);
+                    }
+
+                    for (int i = 0; i < inserted.Length; i++)
+                    {
+                        live.Insert(insertAt + i, inserted[i]);
+                    }
+
                     if (editor.Method.Body.MaxStackSize < 1)
                     {
                         editor.Method.Body.MaxStackSize = 1;
@@ -284,6 +306,42 @@ internal sealed class LoadingScreenPass : IGamePatchPass
         }
 
         return false;
+    }
+
+    /// <summary>Redirect every branch operand and exception-handler boundary that referenced <paramref name="anchor"/> to <paramref name="replacement"/>.</summary>
+    private static void RetargetAnchor(MethodDefinition method, Instruction anchor, Instruction replacement)
+    {
+        foreach (Instruction instruction in method.Body.Instructions)
+        {
+            if (ReferenceEquals(instruction.Operand, anchor))
+            {
+                instruction.Operand = replacement;
+            }
+            else if (instruction.Operand is Instruction[] targets)
+            {
+                for (int t = 0; t < targets.Length; t++)
+                {
+                    if (ReferenceEquals(targets[t], anchor))
+                    {
+                        targets[t] = replacement;
+                    }
+                }
+            }
+        }
+
+        foreach (ExceptionHandler handler in method.Body.ExceptionHandlers)
+        {
+            if (ReferenceEquals(handler.TryStart, anchor))
+                handler.TryStart = replacement;
+            if (ReferenceEquals(handler.TryEnd, anchor))
+                handler.TryEnd = replacement;
+            if (ReferenceEquals(handler.HandlerStart, anchor))
+                handler.HandlerStart = replacement;
+            if (ReferenceEquals(handler.HandlerEnd, anchor))
+                handler.HandlerEnd = replacement;
+            if (ReferenceEquals(handler.FilterStart, anchor))
+                handler.FilterStart = replacement;
+        }
     }
 
     private static AssemblyNameReference FindOrAddAssemblyReference(ModuleDefinition module, string name, Version version)

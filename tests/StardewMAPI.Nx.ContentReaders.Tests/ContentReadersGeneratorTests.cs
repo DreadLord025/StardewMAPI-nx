@@ -409,6 +409,26 @@ public sealed class ContentReadersGeneratorTests
     }
 
     [Fact]
+    public void Generate_BakedTextureReader_BoundsDecodedAllocationBeforeReadingLevels()
+    {
+        using var workspace = new TestWorkspace();
+        ContentReadersGenerationResult result = ContentReadersGenerator.Generate(
+            CreateOptions(workspace, [Texture2DReader]));
+
+        Assert.True(result.Success);
+        string source = result.Source!;
+        Assert.Contains("MaxDimension = 4096", source, StringComparison.Ordinal);
+        Assert.Contains("MaxDecodedBytes = 64L * 1024 * 1024", source, StringComparison.Ordinal);
+        Assert.Contains("BakedTexture2DReader decoded texture size", source, StringComparison.Ordinal);
+        Assert.Contains("AllocateDecodedBuffer(width, height)", source, StringComparison.Ordinal);
+        Assert.DoesNotContain("new byte[width * height * 4]", source, StringComparison.Ordinal);
+        int decodedLimitCheck = source.IndexOf("BakedTexture2DReader decoded texture size", StringComparison.Ordinal);
+        int levelDataAllocation = source.IndexOf("byte[] levelData = new byte[levelDataSizeInBytes]", StringComparison.Ordinal);
+        Assert.True(decodedLimitCheck >= 0 && levelDataAllocation > decodedLimitCheck,
+            "The decoded texture budget must be enforced before any per-level payload is allocated or read.");
+    }
+
+    [Fact]
     public void Generate_DoesNotThrowOnMalformedReaderStrings()
     {
         using var workspace = new TestWorkspace();

@@ -55,6 +55,31 @@ internal static class SafeTarExtractor
 
         var relative = name.Replace('/', Path.DirectorySeparatorChar);
         var destination = ResolveInside(root, rootWithSeparator, comparison, relative, entry.Name);
+        // Also refuse to traverse an existing symlink that resolves outside the extraction root.
+        var realRoot = Path.GetFullPath(root);
+        var realParent = Path.GetDirectoryName(destination);
+        while (!string.IsNullOrEmpty(realParent) && realParent.Length >= realRoot.Length)
+        {
+            try
+            {
+                var linkTarget = new DirectoryInfo(realParent).ResolveLinkTarget(returnFinalTarget: true);
+                if (linkTarget is not null && !linkTarget.FullName.StartsWith(rootWithSeparator, comparison) &&
+                    !string.Equals(linkTarget.FullName.TrimEnd(Path.DirectorySeparatorChar), realRoot, comparison))
+                {
+                    throw new InvalidDataException($"Unsafe tar entry path (traverses a symlink outside the destination): '{entry.Name}'.");
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+            }
+
+            if (string.Equals(realParent.TrimEnd(Path.DirectorySeparatorChar), realRoot.TrimEnd(Path.DirectorySeparatorChar), comparison))
+            {
+                break;
+            }
+
+            realParent = Path.GetDirectoryName(realParent);
+        }
 
         switch (entry.EntryType)
         {
@@ -82,6 +107,13 @@ internal static class SafeTarExtractor
                 if (Path.IsPathRooted(linkName))
                 {
                     throw new InvalidDataException($"Unsafe tar symlink target (absolute): '{entry.Name}' -> '{linkName}'.");
+                }
+
+                // Reject any '..' component in a symlink target: chained links such as
+                // s -> . followed by a -> s/.. pass lexical checks but resolve outside the root.
+                if (linkName.Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries).Any(static segment => segment == ".."))
+                {
+                    throw new InvalidDataException($"Unsafe tar symlink target ('..' component): '{entry.Name}' -> '{linkName}'.");
                 }
 
                 // The link target is relative to the link's own directory and must stay inside the root.

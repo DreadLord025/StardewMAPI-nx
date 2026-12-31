@@ -374,6 +374,14 @@ internal sealed class TranspilerHostClient
                 return new TranspilerHostResult { Success = false, Result = result, Error = message, HostPath = hostPath, DurationMs = stopwatch.ElapsedMilliseconds };
             }
 
+            if (process.ExitCode != 0)
+            {
+                string detail = CombineOutput(standardOutput, standardError);
+                string message = $"transpiler host exited with code {process.ExitCode} after reporting success" +
+                                 (detail.Length == 0 ? "" : $": {detail}");
+                return new TranspilerHostResult { Success = false, Result = result, Error = message, HostPath = hostPath, DurationMs = stopwatch.ElapsedMilliseconds };
+            }
+
             return new TranspilerHostResult { Success = true, Result = result, HostPath = hostPath, DurationMs = stopwatch.ElapsedMilliseconds };
         }
         finally

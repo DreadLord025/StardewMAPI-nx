@@ -1,6 +1,8 @@
-using System.Reflection;
+﻿using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
+using Mono.Cecil;
 using StardewMAPI.Nx.Proxies;
 
 namespace StardewMAPI.Nx.Baking.Internal;
@@ -227,36 +229,7 @@ internal static class ApiProxyIntegration
             },
             cancellationToken);
 
-        ApiProxyGenerationResult generation = ApiProxyGenerator.Generate(scan, allowPartial: lenient);
-        foreach (ProxyDiagnostic proxyDiagnostic in generation.Diagnostics)
-            diagnostics.Add(MapDiagnostic(proxyDiagnostic, resolvedMods, lenient));
-
-        if (!generation.Success || generation.Source is null)
-            return new ApiProxyStepResult { Failed = true, Generation = generation };
-
-        if (scan.Plan.Interfaces.Count == 0)
-            return new ApiProxyStepResult { Generation = generation };
-
-        string registryTypeName = scan.Plan.Namespace + "." + scan.Plan.RegistryClassName;
-        if (string.Equals(CSharpText.CanonicalNamespace(scan.Plan.Namespace), CSharpText.CanonicalNamespace(renderedNamespace), StringComparison.Ordinal)
-            && string.Equals(CSharpText.CanonicalIdentifier(scan.Plan.RegistryClassName), CSharpText.CanonicalIdentifier(renderedCatalogClassName), StringComparison.Ordinal))
-        {
-            if (lenient)
-            {
-                diagnostics.Add(Warning(
-                    "API_PROXY_CLASS_NAME_CONFLICT",
-                    $"The generated proxy registry class '{registryTypeName}' collides with the generated catalog class name '{renderedCatalogClassName}'; API proxies were skipped."));
-                return new ApiProxyStepResult { Generation = generation };
-            }
-
-            diagnostics.Add(Error(
-                "API_PROXY_CLASS_NAME_CONFLICT",
-                $"The generated proxy registry class '{registryTypeName}' collides with the generated catalog class name '{renderedCatalogClassName}'. Use a different Namespace/CatalogClassName."));
-            return new ApiProxyStepResult { Failed = true, Generation = generation };
-        }
-
-        // 3. Resolve game assembly references (all known game DLLs present are referenced; missing ones are only
-        //    an error when the generated source actually mentions their types).
+        // 3. Resolve available game assembly references.
         var references = new List<string>();
         var seenPaths = new HashSet<string>(PathComparer);
         var availableGameAssemblies = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -296,27 +269,7 @@ internal static class ApiProxyIntegration
             }
         }
 
-        string planTypeText = CollectPlanTypeText(scan.Plan);
-        List<string> missingGameAssemblies = FindMissingGameAssemblies(planTypeText, availableGameAssemblies);
-        if (missingGameAssemblies.Count > 0)
-        {
-            string names = string.Join(", ", missingGameAssemblies);
-            const string hint = "Provide GameDirectory / --game-dir <dir> (with the Stardew Valley assemblies) and/or MonoGameAssemblyPath / --monogame-dll <path>.";
-            if (options.Compile && !lenient)
-            {
-                diagnostics.Add(Error(
-                    "API_PROXY_GAME_REFERENCES_MISSING",
-                    $"The generated API proxies reference game assemblies that were not found: {names}. {hint}"));
-                return new ApiProxyStepResult { Failed = true, Generation = generation };
-            }
-
-            diagnostics.Add(Warning(
-                "API_PROXY_GAME_REFERENCES_MISSING",
-                $"The generated API proxies reference game assemblies that were not found: {names}; API proxies were skipped. {hint}"));
-            return new ApiProxyStepResult { Generation = generation };
-        }
-
-        // 4. Resolve assemblies declaring proxied interfaces that are not already referenced.
+        // 4. Resolve assemblies declaring proxied interfaces and member types that are not already referenced.
         var knownIncludes = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
             Path.GetFileNameWithoutExtension(smapiAssemblyPath),
@@ -363,35 +316,148 @@ internal static class ApiProxyIntegration
         foreach (string rawDirectory in options.ProxySearchDirectories)
             AddCandidateDirectory(rawDirectory);
 
+        var scannedAssemblyPaths = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (ApiScannedAssembly scannedAssembly in scan.Report.Assemblies)
+        {
+            if (!string.IsNullOrWhiteSpace(scannedAssembly.AssemblyName) && !string.IsNullOrWhiteSpace(scannedAssembly.Path) && File.Exists(scannedAssembly.Path))
+                scannedAssemblyPaths[scannedAssembly.AssemblyName] = Path.GetFullPath(scannedAssembly.Path);
+        }
+
+        var aliasToAssembly = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (ApiAssemblyAliasPlan aliasPlan in scan.Plan.AssemblyAliases)
+            aliasToAssembly[aliasPlan.Alias] = aliasPlan.Assembly;
+
+        var extraTypePaths = new List<string>();
+        foreach (string rawReference in options.AdditionalReferences)
+        {
+            string? fullReference = TryGetFullPath(rawReference);
+            if (fullReference is not null && File.Exists(fullReference))
+                extraTypePaths.Add(fullReference);
+        }
+
+        foreach (string rawDirectory in options.ProxySearchDirectories)
+        {
+            string? fullSearchDirectory = TryGetFullPath(rawDirectory);
+            if (fullSearchDirectory is null || !Directory.Exists(fullSearchDirectory))
+                continue;
+            try
+            {
+                extraTypePaths.AddRange(Directory.GetFiles(fullSearchDirectory, "*.dll", SearchOption.TopDirectoryOnly));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Ignore unreadable search directories; reference resolution reports missing assemblies.
+            }
+        }
+
+        Dictionary<string, string> typeToAssembly = BuildTypeAssemblyMap(scan.Report.Assemblies, extraTypePaths);
+
+        var keptEntries = new List<ApiProxyPlanEntry>();
         foreach (ApiProxyPlanEntry entry in scan.Plan.Interfaces)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            string declaringAssembly = entry.DeclaringAssembly;
-            if (string.IsNullOrWhiteSpace(declaringAssembly) || knownIncludes.Contains(declaringAssembly))
-                continue;
+            string entryTypeText = CollectPlanEntryTypeText(entry);
 
-            string? assemblyPath = FindAssemblyPath(declaringAssembly, candidateDirectories, options.AdditionalReferences);
-            if (assemblyPath is null)
+            List<string> missingGameAssemblies = FindMissingGameAssemblies(entryTypeText, availableGameAssemblies);
+            if (missingGameAssemblies.Count > 0)
             {
-                if (lenient)
+                string names = string.Join(", ", missingGameAssemblies);
+                const string hint = "Provide GameDirectory / --game-dir <dir> (with the Stardew Valley assemblies) and/or MonoGameAssemblyPath / --monogame-dll <path>.";
+                if (!lenient)
                 {
-                    diagnostics.Add(Warning(
-                        "API_PROXY_REFERENCE_NOT_FOUND",
-                        $"Couldn't locate the assembly '{declaringAssembly}' that declares proxied interface '{entry.InterfaceFullName}'; API proxies were skipped. Add its directory with --search-dir / ProxySearchDirectories so the emitted project can reference it."));
-                    return new ApiProxyStepResult { Generation = generation };
+                    diagnostics.Add(Error(
+                        "API_PROXY_GAME_REFERENCES_MISSING",
+                        $"The generated API proxies reference game assemblies that were not found: {names}. {hint}"));
+                    return new ApiProxyStepResult { Failed = true };
                 }
 
-                diagnostics.Add(Error(
-                    "API_PROXY_REFERENCE_NOT_FOUND",
-                    $"Couldn't locate the assembly '{declaringAssembly}' that declares proxied interface '{entry.InterfaceFullName}'. Add its directory with --search-dir / ProxySearchDirectories so the emitted project can reference it."));
-                return new ApiProxyStepResult { Failed = true, Generation = generation };
+                diagnostics.Add(Warning(
+                    "API_PROXY_GAME_REFERENCES_MISSING",
+                    $"The generated API proxy for '{entry.InterfaceFullName}' references game assemblies that were not found: {names}; that interface was skipped. {hint}"));
+                continue;
             }
 
-            knownIncludes.Add(declaringAssembly);
-            AddReferencePath(assemblyPath);
+            var requiredAssemblies = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (!string.IsNullOrWhiteSpace(entry.DeclaringAssembly))
+                requiredAssemblies.Add(entry.DeclaringAssembly);
+            foreach (string assemblyName in CollectReferencedAssemblies(entryTypeText, aliasToAssembly, typeToAssembly))
+                requiredAssemblies.Add(assemblyName);
+
+            var pendingReferences = new List<string>();
+            string? missingAssembly = null;
+            foreach (string assemblyName in requiredAssemblies)
+            {
+                if (knownIncludes.Contains(assemblyName))
+                    continue;
+
+                string? assemblyPath = scannedAssemblyPaths.TryGetValue(assemblyName, out string? scannedPath) ? scannedPath : null;
+                if (assemblyPath is null || !File.Exists(assemblyPath))
+                    assemblyPath = FindAssemblyPath(assemblyName, candidateDirectories, options.AdditionalReferences);
+                if (assemblyPath is null)
+                {
+                    missingAssembly = assemblyName;
+                    break;
+                }
+
+                pendingReferences.Add(assemblyPath);
+                knownIncludes.Add(assemblyName);
+            }
+
+            if (missingAssembly is not null)
+            {
+                const string hint = "Add its directory with --search-dir / ProxySearchDirectories so the emitted project can reference it.";
+                if (!lenient)
+                {
+                    diagnostics.Add(Error(
+                        "API_PROXY_REFERENCE_NOT_FOUND",
+                        $"Couldn't locate the assembly '{missingAssembly}' that declares proxied interface '{entry.InterfaceFullName}' or one of its member types. {hint}"));
+                    return new ApiProxyStepResult { Failed = true };
+                }
+
+                diagnostics.Add(Warning(
+                    "API_PROXY_REFERENCE_NOT_FOUND",
+                    $"Couldn't locate the assembly '{missingAssembly}' used by proxied interface '{entry.InterfaceFullName}'; that interface was skipped. {hint}"));
+                continue;
+            }
+
+            foreach (string referencePath in pendingReferences)
+                AddReferencePath(referencePath);
+            keptEntries.Add(entry);
         }
 
         cancellationToken.ThrowIfCancellationRequested();
+
+        ApiProxyPlan effectivePlan = FilterPlan(scan.Plan, keptEntries);
+        ApiScanResult effectiveScan = keptEntries.Count == scan.Plan.Interfaces.Count
+            ? scan
+            : scan with { Plan = effectivePlan };
+        ApiProxyGenerationResult generation = ApiProxyGenerator.Generate(effectiveScan, allowPartial: lenient);
+        foreach (ProxyDiagnostic proxyDiagnostic in generation.Diagnostics)
+            diagnostics.Add(MapDiagnostic(proxyDiagnostic, resolvedMods, lenient));
+
+        if (!generation.Success || generation.Source is null)
+            return new ApiProxyStepResult { Failed = true, Generation = generation };
+
+        if (effectivePlan.Interfaces.Count == 0)
+            return new ApiProxyStepResult { Generation = generation };
+
+        string registryTypeName = scan.Plan.Namespace + "." + scan.Plan.RegistryClassName;
+        if (string.Equals(CSharpText.CanonicalNamespace(scan.Plan.Namespace), CSharpText.CanonicalNamespace(renderedNamespace), StringComparison.Ordinal)
+            && string.Equals(CSharpText.CanonicalIdentifier(scan.Plan.RegistryClassName), CSharpText.CanonicalIdentifier(renderedCatalogClassName), StringComparison.Ordinal))
+        {
+            if (lenient)
+            {
+                diagnostics.Add(Warning(
+                    "API_PROXY_CLASS_NAME_CONFLICT",
+                    $"The generated proxy registry class '{registryTypeName}' collides with the generated catalog class name '{renderedCatalogClassName}'; API proxies were skipped."));
+                return new ApiProxyStepResult { Generation = generation };
+            }
+
+            diagnostics.Add(Error(
+                "API_PROXY_CLASS_NAME_CONFLICT",
+                $"The generated proxy registry class '{registryTypeName}' collides with the generated catalog class name '{renderedCatalogClassName}'. Use a different Namespace/CatalogClassName."));
+            return new ApiProxyStepResult { Failed = true, Generation = generation };
+        }
 
         // 5. Build the manifest summary with a deterministic hash of the generated proxy source.
         string sourceHash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(generation.Source)));
@@ -403,7 +469,7 @@ internal static class ApiProxyIntegration
             RegistryClass = scan.Plan.RegistryClassName,
             RequestCount = scan.Report.Requests.Count,
             SourceHash = sourceHash,
-            Interfaces = scan.Plan.Interfaces
+            Interfaces = effectivePlan.Interfaces
                 .Select(entry => new BakedCatalogApiProxyRecord
                 {
                     Interface = entry.InterfaceFullName,
@@ -431,18 +497,171 @@ internal static class ApiProxyIntegration
     {
         var builder = new StringBuilder();
         foreach (ApiProxyPlanEntry entry in plan.Interfaces)
+            AppendPlanEntryTypeText(builder, entry);
+        return builder.ToString();
+    }
+
+    private static string CollectPlanEntryTypeText(ApiProxyPlanEntry entry)
+    {
+        var builder = new StringBuilder();
+        AppendPlanEntryTypeText(builder, entry);
+        return builder.ToString();
+    }
+
+    private static void AppendPlanEntryTypeText(StringBuilder builder, ApiProxyPlanEntry entry)
+    {
+        builder.Append(entry.InterfaceType).Append('\n');
+        foreach (ApiMemberPlan member in entry.Members)
         {
-            builder.Append(entry.InterfaceType).Append('\n');
-            foreach (ApiMemberPlan member in entry.Members)
+            builder.Append(member.DeclaringInterface).Append('\n');
+            builder.Append(member.ReturnType).Append('\n');
+            if (member.AdapterType is not null)
+                builder.Append(member.AdapterType).Append('\n');
+            foreach (ApiParameterPlan parameter in member.Parameters)
             {
-                builder.Append(member.DeclaringInterface).Append('\n');
-                builder.Append(member.ReturnType).Append('\n');
-                foreach (ApiParameterPlan parameter in member.Parameters)
-                    builder.Append(parameter.Type).Append('\n');
+                builder.Append(parameter.Type).Append('\n');
+                if (parameter.AdapterType is not null)
+                    builder.Append(parameter.AdapterType).Append('\n');
+            }
+
+            foreach (ApiTypeParameterPlan typeParameter in member.TypeParameters)
+            {
+                foreach (string constraint in typeParameter.Constraints)
+                    builder.Append(constraint).Append('\n');
+            }
+        }
+    }
+
+    private static ApiProxyPlan FilterPlan(ApiProxyPlan plan, List<ApiProxyPlanEntry> entries)
+    {
+        if (entries.Count == plan.Interfaces.Count)
+            return plan;
+
+        ApiProxyPlan filtered = plan with { Interfaces = entries };
+        string usedText = CollectPlanTypeText(filtered);
+        ApiAssemblyAliasPlan[] aliases = plan.AssemblyAliases
+            .Where(pair => usedText.Contains(pair.Alias + "::", StringComparison.Ordinal))
+            .ToArray();
+        return filtered with { AssemblyAliases = aliases };
+    }
+
+    private static readonly Regex TypeTokenRegex = new(
+        @"(?:(?<global>global::)|(?<alias>[A-Za-z_][A-Za-z0-9_]*)::)(?<name>@?[A-Za-z_][A-Za-z0-9_]*(?:\.@?[A-Za-z_][A-Za-z0-9_]*)*)",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    private static Dictionary<string, string> BuildTypeAssemblyMap(
+        IReadOnlyList<ApiScannedAssembly> assemblies,
+        IReadOnlyList<string>? extraAssemblyPaths = null)
+    {
+        var map = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (ApiScannedAssembly scanned in assemblies)
+        {
+            if (string.IsNullOrWhiteSpace(scanned.Path) || !File.Exists(scanned.Path))
+                continue;
+            AddAssemblyTypes(map, scanned.Path, scanned.AssemblyName);
+        }
+
+        if (extraAssemblyPaths is not null)
+        {
+            foreach (string path in extraAssemblyPaths)
+            {
+                if (File.Exists(path))
+                    AddAssemblyTypes(map, path, assemblyName: null);
             }
         }
 
-        return builder.ToString();
+        return map;
+    }
+
+    private static void AddAssemblyTypes(Dictionary<string, string> map, string path, string? assemblyName)
+    {
+        try
+        {
+            using AssemblyDefinition assembly = AssemblyDefinition.ReadAssembly(
+                path,
+                new ReaderParameters { ReadingMode = ReadingMode.Deferred, ReadSymbols = false, InMemory = true });
+            string resolvedName = string.IsNullOrWhiteSpace(assemblyName)
+                ? assembly.Name.Name
+                : assemblyName;
+            foreach (TypeDefinition type in EnumerateAllTypes(assembly.MainModule))
+            {
+                string? fullName = GetCSharpTypeLookupName(type);
+                if (fullName is not null)
+                    map.TryAdd(fullName, resolvedName);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or BadImageFormatException or ArgumentException or NotSupportedException)
+        {
+            // Unreadable assembly: any types it declares will surface as an unresolved reference if used.
+        }
+    }
+
+    private static IEnumerable<TypeDefinition> EnumerateAllTypes(ModuleDefinition module)
+    {
+        foreach (TypeDefinition type in module.Types)
+        {
+            foreach (TypeDefinition item in EnumerateType(type))
+                yield return item;
+        }
+
+        static IEnumerable<TypeDefinition> EnumerateType(TypeDefinition type)
+        {
+            if (string.Equals(type.Name, "<Module>", StringComparison.Ordinal))
+                yield break;
+            yield return type;
+            foreach (TypeDefinition nested in type.NestedTypes)
+            {
+                foreach (TypeDefinition item in EnumerateType(nested))
+                    yield return item;
+            }
+        }
+    }
+
+    private static string? GetCSharpTypeLookupName(TypeDefinition type)
+    {
+        var names = new List<string>();
+        TypeDefinition current = type;
+        while (current.DeclaringType is not null)
+        {
+            names.Insert(0, StripArity(current.Name));
+            current = current.DeclaringType;
+        }
+
+        names.Insert(0, StripArity(current.Name));
+        string fullName = string.IsNullOrEmpty(current.Namespace)
+            ? string.Join(".", names)
+            : current.Namespace + "." + string.Join(".", names);
+        return fullName.Replace("@", string.Empty, StringComparison.Ordinal);
+
+        static string StripArity(string name)
+        {
+            int index = name.IndexOf('`', StringComparison.Ordinal);
+            return index >= 0 ? name[..index] : name;
+        }
+    }
+
+    private static IEnumerable<string> CollectReferencedAssemblies(
+        string typeText,
+        Dictionary<string, string> aliasToAssembly,
+        Dictionary<string, string> typeToAssembly)
+    {
+        var result = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (Match match in TypeTokenRegex.Matches(typeText))
+        {
+            if (match.Groups["alias"].Success)
+            {
+                string alias = match.Groups["alias"].Value;
+                if (aliasToAssembly.TryGetValue(alias, out string? assembly))
+                    result.Add(assembly);
+                continue;
+            }
+
+            string name = match.Groups["name"].Value.Replace("@", string.Empty, StringComparison.Ordinal);
+            if (typeToAssembly.TryGetValue(name, out string? owner))
+                result.Add(owner);
+        }
+
+        return result;
     }
 
     private static List<string> FindMissingGameAssemblies(string planTypeText, Dictionary<string, string> available)

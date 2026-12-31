@@ -436,6 +436,46 @@ public sealed class PngDecoderTests
     }
 
     [Fact]
+    public void DecodePng_HugeIdatForTinyImage_IsRejectedWithBoundedAllocation()
+    {
+        // 1x1 image with a 1 MiB IDAT (far above the ~64 KiB compressed limit for a 1x1 image).
+        byte[] largeIdat = new byte[1024 * 1024];
+        Array.Fill(largeIdat, (byte)0xAA);
+        byte[] png = PngTestEncoder.BuildCustom(1, 1, 8, 6, 0, null, null, largeIdat);
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        InvalidDataException ex = Assert.Throws<InvalidDataException>(() => ModContentImages.DecodePng(png, out _, out _));
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Contains("limit", ex.Message, StringComparison.Ordinal);
+        Assert.True(allocated < 256 * 1024, $"rejecting a huge-IDAT PNG allocated {allocated} bytes");
+    }
+
+    [Fact]
+    public void LoadRawImageData_OversizedFile_IsRejectedBeforeReading()
+    {
+        string path = Path.Combine(Path.GetTempPath(), "stmapi-oversized-" + Guid.NewGuid().ToString("N") + ".png");
+        try
+        {
+            using (FileStream file = File.Create(path))
+            {
+                file.SetLength(PngDecoder.MaxInputBytes + 1L);
+            }
+
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            InvalidDataException ex = Assert.Throws<InvalidDataException>(() => ModContentImages.LoadRawImageData(new FileInfo(path), out _, out _));
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+            Assert.Contains("valid PNG image", ex.Message, StringComparison.Ordinal);
+            Assert.True(allocated < 256 * 1024, $"rejecting an oversized PNG file allocated {allocated} bytes");
+        }
+        finally
+        {
+            try { File.Delete(path); } catch { }
+        }
+    }
+
+    [Fact]
     public void ColorTypeMatrix_CoversAllFamiliesUniquely()
     {
         Assert.Equal(Families.Length, Families.Select(f => f.Name).Distinct(StringComparer.Ordinal).Count());

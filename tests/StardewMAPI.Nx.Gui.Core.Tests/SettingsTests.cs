@@ -345,6 +345,28 @@ public sealed class SettingsTests
     }
 
     [Fact]
+    public void WindowSizing_FitsSmallAndHighDpiWorkAreas_AndKeepsWindowReachable()
+    {
+        var standard = WindowSizing.Fit(1320, 880, 1060, 680, 0, 0, 1920, 1040);
+        Assert.Equal(1320, standard.Width);
+        Assert.Equal(880, standard.Height);
+        Assert.True(standard.Left >= 0 && standard.Top >= 0);
+
+        foreach (var (workWidth, workHeight) in new[] { (1093.0, 614.0), (1280.0, 672.0), (900.0, 500.0) })
+        {
+            var fit = WindowSizing.Fit(1320, 880, 1060, 680, 0, 0, workWidth, workHeight);
+            Assert.True(fit.Width <= workWidth, $"width {fit.Width} > {workWidth}");
+            Assert.True(fit.Height <= workHeight, $"height {fit.Height} > {workHeight}");
+            Assert.True(fit.MinWidth <= fit.Width);
+            Assert.True(fit.MinHeight <= fit.Height);
+            Assert.True(fit.MinHeight <= workHeight);
+            Assert.True(fit.Left >= 0 && fit.Top >= 0);
+            Assert.True(fit.Left + fit.Width <= workWidth + 0.001);
+            Assert.True(fit.Top + fit.Height <= workHeight + 0.001);
+        }
+    }
+
+    [Fact]
     public void Clone_CopiesValuesIndependently()
     {
         var settings = GuiSettings.CreateDefault();

@@ -540,32 +540,88 @@ if [[ -z "$(find "$LINK_ROMFS" -type f -print -quit 2>/dev/null)" ]]; then
     die "link RomFS directory is empty: $LINK_ROMFS"
 fi
 
-# Title / author / version defaults (link-manifest if present).
+# Title / author / version / title-id defaults from link-manifest.json (required, fail-closed).
 link_manifest="$LINK_DIR/link-manifest.json"
-link_manifest_version=""
-link_manifest_title=""
-if [[ -f "$link_manifest" ]]; then
-    link_manifest_version="$(sed -n 's/^  "version": "\(.*\)",$/\1/p' "$link_manifest" | head -n 1)"
-    if [[ -z "$TITLE" ]]; then
-        TITLE="$(sed -n 's/^  "title": "\(.*\)",$/\1/p' "$link_manifest" | head -n 1)"
-        link_manifest_title="$TITLE"
-    fi
+if [[ ! -f "$link_manifest" ]]; then
+    die "link-manifest.json not found: $link_manifest (re-run scripts/stage_link.sh)"
+fi
+if ! command -v python3 >/dev/null 2>&1; then
+    die "python3 is required to validate $link_manifest"
+fi
+_lm_out="$(python3 - "$link_manifest" <<'PY'
+import json
+import sys
+
+try:
+    with open(sys.argv[1], encoding="utf-8") as handle:
+        data = json.load(handle)
+    if not isinstance(data, dict):
+        raise ValueError("not a JSON object")
+except Exception as exc:  # noqa: BLE001
+    sys.exit(f"invalid link-manifest.json: {exc}")
+
+
+def require_field(name):
+    value = data.get(name)
+    if not isinstance(value, str) or not value.strip():
+        sys.exit(f"link-manifest.json is missing required string field {name!r}")
+    return value.strip()
+
+
+print("\t".join([require_field("version"), require_field("title"), require_field("author"), require_field("titleId")]))
+PY
+)" || die "link-manifest.json is missing or invalid ($link_manifest); re-run scripts/stage_link.sh"
+IFS=$'\t' read -r link_manifest_version link_manifest_title link_manifest_author link_manifest_title_id <<< "$_lm_out"
+
+if [[ -z "$TITLE" ]]; then
+    TITLE="$link_manifest_title"
 fi
 [[ -n "$TITLE" ]] || TITLE="StardewMAPI-nx"
+AUTHOR="${AUTHOR:-$link_manifest_author}"
 [[ -n "$AUTHOR" ]] || AUTHOR="DreadLord025"
 if [[ -z "$VERSION" ]]; then
     VERSION="${STARDEWMAPI_NX_VERSION:-}"
+fi
+if [[ -z "$VERSION" ]]; then
+    VERSION="$link_manifest_version"
 fi
 if [[ -z "$VERSION" && -f "$PREPARE_DIR/prepare.json" ]]; then
     VERSION="$(sed -n 's/^  "version": "\(.*\)",$/\1/p' "$PREPARE_DIR/prepare.json" | head -n 1)"
 fi
 if [[ -z "$VERSION" ]]; then
-    VERSION="$link_manifest_version"
-fi
-if [[ -z "$VERSION" ]]; then
     VERSION="1.00"
 fi
 SAFE_VERSION="$(safe_version "$VERSION")"
+
+# Metadata validation (must stay inert when passed to nacptool / shell / make).
+if ! [[ "$VERSION" =~ ^[A-Za-z0-9._+-]+$ ]]; then
+    die "invalid version '$VERSION': use ASCII letters, digits and . _ + - only"
+fi
+if [[ "$TITLE" =~ [[:cntrl:]] || "$TITLE" == *'$'* || "$TITLE" == *'`'* || "$TITLE" == *'"'* || "$TITLE" == *\\* ]]; then
+    die "invalid title '$TITLE': must not contain control characters, quotes, backslashes, '\$' or backticks"
+fi
+if [[ "$AUTHOR" =~ [[:cntrl:]] || "$AUTHOR" == *'$'* || "$AUTHOR" == *'`'* || "$AUTHOR" == *'"'* || "$AUTHOR" == *\\* ]]; then
+    die "invalid author '$AUTHOR': must not contain control characters, quotes, backslashes, '\$' or backticks"
+fi
+
+# Control NACP metadata must match the linked NRO/link-manifest metadata.
+_norm_title_id() {
+    local _v="${1,,}"
+    _v="${_v#0x}"
+    printf '%s' "$_v"
+}
+if [[ "$VERSION" != "$link_manifest_version" ]]; then
+    die "version '$VERSION' does not match link-manifest.json version '$link_manifest_version'; rebuild stage_link.sh with --version '$VERSION' (or omit --version)"
+fi
+if [[ "$TITLE" != "$link_manifest_title" ]]; then
+    die "title '$TITLE' does not match link-manifest.json title '$link_manifest_title'; rebuild stage_link.sh with --title '$TITLE' (or omit --title)"
+fi
+if [[ "$AUTHOR" != "$link_manifest_author" ]]; then
+    die "author '$AUTHOR' does not match link-manifest.json author '$link_manifest_author'; rebuild stage_link.sh with --author '$AUTHOR'"
+fi
+if [[ "$(_norm_title_id "$TITLE_ID")" != "$(_norm_title_id "$link_manifest_title_id")" ]]; then
+    die "title id '$(_norm_title_id "$TITLE_ID")' does not match link-manifest.json titleId '$(_norm_title_id "$link_manifest_title_id")'; rebuild stage_link.sh with --title-id '$(_norm_title_id "$TITLE_ID")'"
+fi
 
 # Content source and overlays.
 if (( NO_CONTENT )); then
@@ -607,7 +663,7 @@ if (( MOD_DATA )); then
     if (( SMAPI_INTERNAL_SET )); then
         SMAPI_INTERNAL_SRC="$(abspath "$SMAPI_INTERNAL_DIR")"
         require_dir "$SMAPI_INTERNAL_SRC" "smapi-internal directory not found"
-    elif [[ -d "$BAKE_DIR/smapi-internal" ]]; then
+    elif [[ -f "$BAKE_DIR/bake.json" && -d "$BAKE_DIR/smapi-internal" ]]; then
         SMAPI_INTERNAL_SRC="$BAKE_DIR/smapi-internal"
     fi
     MODS_SRC=""
@@ -792,14 +848,9 @@ if [[ -n "$NACPTool" ]]; then
     "$NACPTool" --create "$TITLE" "$AUTHOR" "$VERSION" "$NSP_ROOT/control/control.nacp" --titleid="$TITLE_ID" \
         || die "nacptool failed"
 else
-    # nacptool absent: the link NACP can only be reused when it matches the requested metadata.
-    if [[ -n "$link_manifest_version" && "$VERSION" != "$link_manifest_version" ]]; then
-        die "nacptool not found, so the link NACP ($LINK_NACP, version $link_manifest_version) would be published as version '$VERSION'; rebuild stage_link.sh with --version '$VERSION' or provide nacptool"
-    fi
-    if [[ -n "$link_manifest_title" && "$TITLE" != "$link_manifest_title" ]]; then
-        die "nacptool not found, so the link NACP (title '$link_manifest_title') cannot be published as title '$TITLE'; rebuild stage_link.sh with --title '$TITLE' or provide nacptool"
-    fi
-    warn "nacptool not found; copying link NACP $LINK_NACP (title/author/version match the requested metadata)"
+    # nacptool absent: the link NACP is reused only because the metadata checks above proved
+    # title/author/version/title-id match the link-manifest.json and requested metadata.
+    warn "nacptool not found; copying link NACP $LINK_NACP (title/author/version/title-id match the requested metadata and link-manifest.json)"
     cp "$LINK_NACP" "$NSP_ROOT/control/control.nacp"
 fi
 require_file "$NSP_ROOT/control/control.nacp" "control.nacp was not produced"
@@ -1054,20 +1105,30 @@ if [[ -f "$BAKE_DIR/bake.json" ]]; then bake_manifest_sha="$(sha256 "$BAKE_DIR/b
 # stages have no contentRoot block). An NSP with embedded Content needs the linked
 # ELF to carry the GamePatcher nsp-content-root pass (stage_patch.sh --content-root).
 # Refuse to package an NSP when the link stage reported a CALL26 layout the Mono runtime
-# cannot execute (over/veneered), unless explicitly allowed for diagnostics.
-if [[ -f "$link_manifest" ]] && command -v python3 >/dev/null 2>&1; then
-    _link_c26="$(python3 - "$link_manifest" <<'PY' 2>/dev/null || true
-import json, sys
+# cannot execute (over/veneered), unless explicitly allowed for diagnostics. Fail closed when
+# link-manifest.json is unreadable or lacks the call26 block.
+_link_c26="$(python3 - "$link_manifest" <<'PY'
+import json
+import sys
+
 try:
-    data = json.load(open(sys.argv[1], encoding="utf-8"))
-    print((data.get("call26") or {}).get("status") or "")
-except Exception:
-    pass
+    with open(sys.argv[1], encoding="utf-8") as handle:
+        data = json.load(handle)
+except Exception as exc:  # noqa: BLE001
+    sys.exit(f"invalid link-manifest.json: {exc}")
+if not isinstance(data, dict):
+    sys.exit("link-manifest.json is not a JSON object")
+call26 = data.get("call26")
+if not isinstance(call26, dict):
+    sys.exit("link-manifest.json has no call26 block")
+status = call26.get("status")
+if not isinstance(status, str) or not status:
+    sys.exit("link-manifest.json call26.status is missing")
+print(status)
 PY
-)"
-    if [[ "$_link_c26" == "over" || "$_link_c26" == "veneered" ]] && [[ "${CALL26_ALLOW_OVER:-0}" != "1" ]]; then
-        die "link-manifest call26.status is '${_link_c26}': refusing to package an ELF whose method tables exceed the CALL26 window or use linker veneers (set CALL26_ALLOW_OVER=1 only for diagnostics; see docs/research/call26-mitigation.md)"
-    fi
+)" || die "link-manifest.json is missing a valid call26 block ($link_manifest); re-run scripts/stage_link.sh"
+if [[ "$_link_c26" == "over" || "$_link_c26" == "veneered" ]] && [[ "${CALL26_ALLOW_OVER:-0}" != "1" ]]; then
+    die "link-manifest call26.status is '${_link_c26}': refusing to package an ELF whose method tables exceed the CALL26 window or use linker veneers (set CALL26_ALLOW_OVER=1 only for diagnostics; see docs/research/call26-mitigation.md)"
 fi
 
 patch_content_root_mode=""
@@ -1262,10 +1323,22 @@ os.replace(manifest_path + ".tmp", manifest_path)
 PY
 PUBLISH_NSP_TMP="$OUT_DIR/.$NSP_NAME.tmp-$$"
 PUBLISH_MANIFEST_TMP="$OUT_DIR/nsp-manifest.json.tmp-$$"
+# Prune stale publish temporaries left behind by a hard-killed previous run.
+for _stale_tmp in "$OUT_DIR"/."$NSP_NAME".tmp-* "$OUT_DIR"/nsp-manifest.json.tmp-*; do
+    [[ -e "$_stale_tmp" ]] || continue
+    _stale_pid="${_stale_tmp##*-}"
+    if [[ "$_stale_pid" =~ ^[0-9]+$ ]] && kill -0 "$_stale_pid" 2>/dev/null; then
+        continue
+    fi
+    rm -f "$_stale_tmp"
+done
 cleanup_publish_tmp() {
     rm -f "$PUBLISH_NSP_TMP" "$PUBLISH_MANIFEST_TMP" "$MANIFEST_NSP.tmp"
 }
 trap cleanup_publish_tmp EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
 cp -f "$MANIFEST_NSP" "$PUBLISH_MANIFEST_TMP"
 python3 -c 'import json,sys; json.load(open(sys.argv[1], encoding="utf-8"))' "$PUBLISH_MANIFEST_TMP" \
     || die "manifest JSON validation failed: $PUBLISH_MANIFEST_TMP"

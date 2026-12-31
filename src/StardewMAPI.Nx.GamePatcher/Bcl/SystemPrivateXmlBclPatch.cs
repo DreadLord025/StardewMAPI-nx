@@ -99,7 +99,7 @@ public static partial class SystemPrivateXmlBclPatch
         ArgumentException.ThrowIfNullOrWhiteSpace(outputAssembly);
         string inputPath = Path.GetFullPath(inputAssembly);
         string outputPath = Path.GetFullPath(outputAssembly);
-        if (string.Equals(inputPath, outputPath, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+        if (BclAtomicOutput.PathsReferToSameLocation(inputPath, outputPath))
         {
             return Failed(inputPath, $"Output path must differ from the input path; the input assembly is never modified: '{inputPath}'.");
         }
@@ -164,7 +164,7 @@ public static partial class SystemPrivateXmlBclPatch
                     outputPath,
                     temp => File.WriteAllBytes(temp, inputBytes),
                     temp => VerifyOutput(temp, expectWriterPatched: true, expectReaderPatched: true),
-                    out byte[]? noChangeBytes);
+                    out byte[]? noChangeBytes, inputPath);
                 if (noChangeErrors.Count > 0)
                 {
                     return Failed(inputPath, [.. noChangeErrors]);
@@ -189,7 +189,7 @@ public static partial class SystemPrivateXmlBclPatch
                     assembly.Write(stream, new WriterParameters { WriteSymbols = false });
                 },
                 temp => VerifyOutput(temp, expectWriterPatched: true, expectReaderPatched: true),
-                out byte[]? outputBytes);
+                out byte[]? outputBytes, inputPath);
             if (verificationErrors.Count > 0)
             {
                 return Failed(inputPath, [.. verificationErrors]);

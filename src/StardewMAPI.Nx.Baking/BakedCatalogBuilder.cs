@@ -51,6 +51,8 @@ public static class BakedCatalogBuilder
         string outputDirectory = Path.TrimEndingDirectorySeparator(SafeFullPath(options.OutputDirectory) ?? options.OutputDirectory.Trim());
         string parentDirectory = Path.GetDirectoryName(outputDirectory) ?? ".";
         string stagingDirectory = outputDirectory + ".staging-" + Guid.NewGuid().ToString("N");
+        string? backupDirectory = null;
+        bool committed = false;
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -110,31 +112,53 @@ public static class BakedCatalogBuilder
 
             // Commit the staging directory by swapping it into place, so a successful bake contains exactly the
             // files listed in generatedFiles (stale proxy/bootstrap/patch-plan/bin artifacts are removed) and a
-            // failed write leaves the previous output untouched.
-            string? backupDirectory = null;
-            if (Directory.Exists(outputDirectory))
+            // failed write leaves the previous output untouched. The per-output lock serializes concurrent
+            // in-process commits so two bakes cannot race on the same output directory.
+            lock (GetCommitLock(outputDirectory))
             {
-                backupDirectory = outputDirectory + ".old-" + Guid.NewGuid().ToString("N");
-                Directory.Move(outputDirectory, backupDirectory);
-            }
-
-            try
-            {
-                Directory.Move(stagingDirectory, outputDirectory);
-            }
-            catch
-            {
-                if (backupDirectory is not null && !Directory.Exists(outputDirectory))
+                cancellationToken.ThrowIfCancellationRequested();
+                if (Directory.Exists(outputDirectory))
                 {
-                    try { Directory.Move(backupDirectory, outputDirectory); } catch { /* best effort restore */ }
+                    backupDirectory = outputDirectory + ".old-" + Guid.NewGuid().ToString("N");
+                    Directory.Move(outputDirectory, backupDirectory);
                 }
 
-                throw;
-            }
+                try
+                {
+                    Directory.Move(stagingDirectory, outputDirectory);
+                    committed = true;
+                }
+                catch
+                {
+                    if (backupDirectory is not null)
+                    {
+                        if (!Directory.Exists(outputDirectory))
+                        {
+                            try
+                            {
+                                Directory.Move(backupDirectory, outputDirectory);
+                                backupDirectory = null;
+                            }
+                            catch
+                            {
+                                // Best effort restore; the .old directory is cleaned up in finally below.
+                            }
+                        }
+                        else
+                        {
+                            try { Directory.Delete(backupDirectory, recursive: true); } catch { /* best effort cleanup */ }
+                            backupDirectory = null;
+                        }
+                    }
 
-            if (backupDirectory is not null)
-            {
-                try { Directory.Delete(backupDirectory, recursive: true); } catch { /* best effort cleanup */ }
+                    throw;
+                }
+
+                if (backupDirectory is not null)
+                {
+                    try { Directory.Delete(backupDirectory, recursive: true); } catch { /* best effort cleanup */ }
+                    backupDirectory = null;
+                }
             }
 
             var filesWritten = stagedRelativeFiles.Select(name => Path.Combine(outputDirectory, name)).ToList();
@@ -177,6 +201,7 @@ public static class BakedCatalogBuilder
                 ApiProxyReportPath = apiProxyReportPath,
                 BootstrapSourcePath = bootstrapSourcePath,
                 HostSourcePaths = hostSourcePaths,
+                PublicizedFiles = generation.PublicizedFiles,
             };
 
             void WriteStaged(string fileName, string content)
@@ -188,17 +213,16 @@ public static class BakedCatalogBuilder
                 File.WriteAllText(path, content, Utf8NoBom);
             }
         }
+        catch (OperationCanceledException)
+        {
+            CleanupStaging();
+            BakedModCatalogGenerator.RestorePublicized(generation.PublicizedFiles);
+            throw;
+        }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException)
         {
-            try
-            {
-                if (Directory.Exists(stagingDirectory))
-                    Directory.Delete(stagingDirectory, recursive: true);
-            }
-            catch (Exception cleanupEx) when (cleanupEx is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException)
-            {
-                // Best-effort staging cleanup.
-            }
+            CleanupStaging();
+            BakedModCatalogGenerator.RestorePublicized(generation.PublicizedFiles);
 
             var diagnostics = generation.Diagnostics.ToList();
             diagnostics.Add(new BakingDiagnostic
@@ -215,7 +239,30 @@ public static class BakedCatalogBuilder
                 Diagnostics = diagnostics,
             };
         }
+        finally
+        {
+            if (!committed)
+                CleanupStaging();
+        }
+
+        void CleanupStaging()
+        {
+            try
+            {
+                if (Directory.Exists(stagingDirectory))
+                    Directory.Delete(stagingDirectory, recursive: true);
+            }
+            catch (Exception cleanupEx) when (cleanupEx is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException)
+            {
+                // Best-effort staging cleanup.
+            }
+        }
     }
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, object> CommitLocks =
+        new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+
+    private static object GetCommitLock(string outputDirectory) => CommitLocks.GetOrAdd(outputDirectory, static _ => new object());
 
     /// <summary>
     /// Generate and write the baking output, then invoke <c>dotnet build</c> on the emitted project when
@@ -232,17 +279,28 @@ public static class BakedCatalogBuilder
         if (!result.Success || !options.Compile || result.ProjectPath is null)
             return result;
 
-        cancellationToken.ThrowIfCancellationRequested();
-        BakedCatalogCompileResult compile = await BakedCatalogProjectBuilder.CompileAsync(
-            result.ProjectPath,
-            options.TargetFramework,
-            options.ProjectName,
-            options.Configuration,
-            cancellationToken).ConfigureAwait(false);
+        BakedCatalogCompileResult compile;
+        try
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            compile = await BakedCatalogProjectBuilder.CompileAsync(
+                result.ProjectPath,
+                options.TargetFramework,
+                options.ProjectName,
+                options.Configuration,
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            BakedModCatalogGenerator.RestorePublicized(result.PublicizedFiles);
+            throw;
+        }
 
         var diagnostics = result.Diagnostics.ToList();
         if (!compile.Success)
         {
+            // A failed build must not leave the source mod DLLs publicized in place.
+            BakedModCatalogGenerator.RestorePublicized(result.PublicizedFiles);
             string message = compile.ExitCode == 0
                 ? "dotnet build reported success but the expected catalog assembly was not found."
                 : $"dotnet build failed with exit code {compile.ExitCode}. See Compile.Output for details.";

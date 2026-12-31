@@ -9,8 +9,11 @@ public sealed record KeysInspection(IReadOnlyList<string> PresentNames, IReadOnl
 /// <summary>Checks only the key NAMES present in prod.keys (values are never surfaced).</summary>
 public static class KeysFileInspector
 {
-    /// <summary>Names needed by stage_nsp.sh with its defaults (key generation 1).</summary>
+    /// <summary>Literal key names used by stage_nsp.sh defaults (key generation 1); each also has a derivation alternative.</summary>
     public static readonly IReadOnlyList<string> RequiredNames = ["header_key", "key_area_key_application_00"];
+
+    private static readonly string[] HeaderDerivation = ["header_kek_source", "header_key_source"];
+    private static readonly string[] KeyAreaDerivation = ["key_area_key_application_source", "aes_kek_generation_source", "aes_key_generation_source"];
 
     public static KeysInspection Inspect(string? content)
     {
@@ -20,22 +23,55 @@ public static class KeysFileInspector
             foreach (var rawLine in content.Split('\n'))
             {
                 var line = rawLine.Trim();
-                if (line.Length == 0 || line.StartsWith('#') || line.StartsWith(';'))
+                if (line.Length == 0)
                 {
                     continue;
                 }
 
+                // Mirror stage_nsp.sh: only `name = value` lines count; comments and bare names without '=' are ignored.
                 var separator = line.IndexOf('=');
-                var name = (separator >= 0 ? line[..separator] : line).Trim().ToLowerInvariant();
-                if (name.Length > 0)
+                if (separator <= 0)
+                {
+                    continue;
+                }
+
+                var name = line[..separator].Trim().ToLowerInvariant();
+                if (name.Length > 0 && name.All(static c => char.IsAsciiLetterOrDigit(c) || c == '_'))
                 {
                     names.Add(name);
                 }
             }
         }
 
-        var present = RequiredNames.Where(names.Contains).ToArray();
-        var missing = RequiredNames.Where(name => !names.Contains(name)).ToArray();
+        var present = new List<string>();
+        var missing = new List<string>();
+
+        if (names.Contains("header_key"))
+        {
+            present.Add("header_key");
+        }
+        else if (HeaderDerivation.All(names.Contains))
+        {
+            present.AddRange(HeaderDerivation);
+        }
+        else
+        {
+            missing.Add("header_key");
+        }
+
+        if (names.Contains("key_area_key_application_00"))
+        {
+            present.Add("key_area_key_application_00");
+        }
+        else if (KeyAreaDerivation.All(names.Contains))
+        {
+            present.AddRange(KeyAreaDerivation);
+        }
+        else
+        {
+            missing.Add("key_area_key_application_00");
+        }
+
         return new KeysInspection(present, missing);
     }
 }

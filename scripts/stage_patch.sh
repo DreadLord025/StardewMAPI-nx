@@ -830,14 +830,29 @@ fi
 # scanned as mod code (the real 0Harmony carries Harmony.Patch/Unpatch calls).
 mod_dlls=()
 if [[ -d "$PREPARE_DIR/mods" ]]; then
+    MOD_SCAN_TMP="$(mktemp "${TMPDIR:-/tmp}/stardewmapi-modscan.XXXXXX")" || die "mod scan: cannot create temporary file"
+    if ! python3 "$STARDEWMAPI_NX_COMMON_DIR/mod_scan.py" "$PREPARE_DIR/mods" > "$MOD_SCAN_TMP"; then
+        rm -f "$MOD_SCAN_TMP"
+        die "mod_scan.py failed for $PREPARE_DIR/mods; refusing to build without mod patches (fix the mods tree, e.g. symlink loops or unreadable directories)"
+    fi
     while IFS= read -r -d '' _mod_dll; do
         _mod_dll_name="$(basename "$_mod_dll" | tr '[:upper:]' '[:lower:]')"
         if [[ "$_mod_dll_name" =~ ^(0harmony|stardewmoddingapi|smapi\.toolkit|smapi\.toolkit\.coreinterfaces|newtonsoft\.json|newtonsoft\.json\.bson|mono\.cecil|mono\.cecil\.pdb|mono\.cecil\.mdb|mono\.cecil\.rocks|monomod\.(runtimedetour|utils|ilhelpers|backports|common)|skiasharp|bakedmods|netstandard|mscorlib|tmxtile|pathoschild\.http\.client|markdig|system\.net\.http\.formatting|htmlagilitypack|pintail|vdfconverter)\.dll$ ]]; then
             log "Skipping bundled framework DLL: $_mod_dll"
             continue
         fi
+        case "$_mod_dll_name" in
+            api-ms-win-*|ext-ms-win-*|msvcp*|vcruntime*|concrt*|hostfxr.dll|hostpolicy.dll|coreclr.dll|clrjit.dll|clretwrc.dll|mscordaccore*|mscordbi*|mscorrc.dll|msquic.dll|dbgshim.dll|windowsbase.dll|presentationcore.dll|presentationframework.dll|windowsformsintegration.dll|microsoft.csharp.dll|microsoft.visualbasic*|microsoft.win32.*|microsoft.diasymreader.native.*)
+                log "Skipping bundled runtime/BCL DLL: $_mod_dll"
+                continue ;;
+            system.data.hashfunction.*|microsoft.extensions.*) ;;
+            system.*|microsoft.*)
+                log "Skipping bundled runtime/BCL DLL: $_mod_dll"
+                continue ;;
+        esac
         mod_dlls+=("$_mod_dll")
-    done < <(python3 "$STARDEWMAPI_NX_COMMON_DIR/mod_scan.py" "$PREPARE_DIR/mods")
+    done < "$MOD_SCAN_TMP"
+    rm -f "$MOD_SCAN_TMP"
 fi
 
 PATCHED_MANAGED="$OUTPUT_DIR/game/managed"
@@ -1285,6 +1300,45 @@ if [[ "$patch_mode" == "patcher-cli" ]]; then
             log "Mod patcher emitted no modified target assemblies (no patches applied)"
         fi
     fi
+    # Forwarder-bearing modified mod assemblies written to <patcher-output>/mods are pipeline
+    # outputs for bake/AOT/package; stage them under <patch>/patched-mods.
+    rm -rf "$OUTPUT_DIR/patched-mods"
+    patched_mod_copies=0
+    if [[ -d "$PATCHER_RAW/mods" ]]; then
+        shopt -s nullglob
+        _patched_mod_dlls=("$PATCHER_RAW/mods"/*.dll)
+        shopt -u nullglob
+        if (( ${#_patched_mod_dlls[@]} > 0 )); then
+            mkdir -p "$OUTPUT_DIR/patched-mods"
+            for _pm_dll in "${_patched_mod_dlls[@]}"; do
+                cp -a "$_pm_dll" "$OUTPUT_DIR/patched-mods/$(basename "$_pm_dll")"
+                patched_mod_copies=$((patched_mod_copies + 1))
+            done
+            log "Staged $patched_mod_copies patched mod copy(ies): $PATCHER_RAW/mods -> $OUTPUT_DIR/patched-mods"
+        fi
+    fi
+    if [[ -f "$REPORT_PATH" ]]; then
+        _report_mod_copies="$(python3 - "$REPORT_PATH" <<'PY'
+import json
+import sys
+try:
+    data = json.load(open(sys.argv[1], encoding="utf-8-sig"))
+    for item in data.get("modAssembliesWritten") or []:
+        if isinstance(item, str) and item:
+            print(item)
+except Exception:
+    pass
+PY
+)"
+        if [[ -n "$_report_mod_copies" ]]; then
+            while IFS= read -r _written_mod; do
+                [[ -n "$_written_mod" ]] || continue
+                if [[ ! -f "$OUTPUT_DIR/patched-mods/$(basename "$_written_mod")" ]]; then
+                    die "Patcher wrote patched mod copy '$_written_mod' but it was not staged under $OUTPUT_DIR/patched-mods; patched targets would reference missing forwarders"
+                fi
+            done <<< "$_report_mod_copies"
+        fi
+    fi
 fi
 
 # Best-effort [HarmonyTranspiler] outcome counts from the patcher report.
@@ -1378,14 +1432,20 @@ for _ns_deps in "$PATCHED_MANAGED"/*.deps.json; do
 done
 _native_stubs_scan_mod_dlls=0
 if [[ -d "$PREPARE_DIR/mods" ]]; then
+    _ns_scan_tmp="$(mktemp "${TMPDIR:-/tmp}/stardewmapi-modscan.XXXXXX")" || die "native-stubs mod scan: cannot create temporary file"
+    if ! python3 "$STARDEWMAPI_NX_COMMON_DIR/mod_scan.py" "$PREPARE_DIR/mods" > "$_ns_scan_tmp"; then
+        rm -f "$_ns_scan_tmp"
+        die "mod_scan.py failed for $PREPARE_DIR/mods while collecting native-stubs scan inputs"
+    fi
     while IFS= read -r -d '' _ns_dll; do
         _native_stubs_scan_mod_dlls=$(( _native_stubs_scan_mod_dlls + 1 ))
         _ns_name="$(basename "$_ns_dll")"
         if [[ -e "$NATIVE_STUBS_SCAN_DIR/$_ns_name" ]]; then
             _ns_name="mod${_native_stubs_scan_mod_dlls}_${_ns_name}"
         fi
-        cp -a "$_ns_dll" "$NATIVE_STUBS_SCAN_DIR/$_ns_name"
-    done < <(python3 "$STARDEWMAPI_NX_COMMON_DIR/mod_scan.py" "$PREPARE_DIR/mods")
+        cp -a "$_ns_dll" "$NATIVE_STUBS_SCAN_DIR/$_ns_name" || { rm -f "$_ns_scan_tmp"; die "native-stubs scan: failed to stage $_ns_dll"; }
+    done < "$_ns_scan_tmp"
+    rm -f "$_ns_scan_tmp"
 fi
 log "Native stubs scan set: $(find "$NATIVE_STUBS_SCAN_DIR" -maxdepth 1 -type f -name '*.dll' | wc -l | tr -d ' ') DLL(s) (patched game managed + $_native_stubs_scan_mod_dlls mod DLL(s))"
 log "Running native stubs generator over the final patched managed set (policy: $native_stubs_policy_source)..."

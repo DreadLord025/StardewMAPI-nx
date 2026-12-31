@@ -96,6 +96,23 @@ ICON ?=
 DEFAULT_ASSEMBLY ?=
 LAUNCHER_LOG ?=
 
+# Metadata and hook values come from stage_link.sh/CLI command-line variables.
+# Do not export them into recipe environments: GNU make expands recursive
+# command-line variables while building the child environment, so an
+# APP_VERSION='1$(shell ...)' value would execute before any recipe runs.
+unexport APP_TITLE APP_AUTHOR APP_VERSION ICON DEFAULT_ASSEMBLY LAUNCHER_LOG
+
+# Validate APP_TITLE/APP_AUTHOR/APP_VERSION without expanding them first
+# ($(value ...) returns the raw recursive value, so $(shell ...) inside a
+# crafted value cannot run during validation). Only letters, digits, space and
+# harmless punctuation are accepted; $, quotes, backticks, backslashes and
+# control characters are rejected before BUILD_INFO_CFLAGS or nacptool can
+# expand them.
+NATIVE_META_BAD = $(filter bad,$(shell v='$(subst ','\'',$(value $(1)))'; if [ -z "$$v" ] || [ "$$(printf '%s' "$$v" | wc -l)" -ne 0 ] || ! printf '%s' "$$v" | grep -Eq '^[ A-Za-z0-9._+~:@,&-]+$$'; then echo bad; else echo ok; fi))
+$(if $(call NATIVE_META_BAD,APP_TITLE),$(error APP_TITLE has forbidden characters; use letters, digits, spaces and ._+~:@,&-))
+$(if $(call NATIVE_META_BAD,APP_AUTHOR),$(error APP_AUTHOR has forbidden characters; use letters, digits, spaces and ._+~:@,&-))
+$(if $(call NATIVE_META_BAD,APP_VERSION),$(error APP_VERSION has forbidden characters; use letters, digits, spaces and ._+~:@,&-))
+
 # Optional link hooks (see header).
 EXTRA_SOURCES ?=
 EXTRA_CFLAGS ?=
@@ -409,27 +426,49 @@ check-romfs:
 install-romfs-config:
 	@mkdir -p "$(ROMFS_DIR)"; \
 	stamp="$(BUILD_DIR)/aot_config.stamp"; \
-	src="$(NATIVE_DIR)/aot_config.ini"; \
-	if [ -n "$(strip $(NATIVE_OVERLAY_DIR))" ] && [ -f "$(NATIVE_OVERLAY_DIR)/aot_config.ini" ]; then \
-		src="$(NATIVE_OVERLAY_DIR)/aot_config.ini"; \
-	fi; \
-	da="$(DEFAULT_ASSEMBLY)"; log="$(LAUNCHER_LOG)"; \
+	dest="$(ROMFS_DIR)/aot_config.ini"; \
+	da='$(subst ','\'',$(value DEFAULT_ASSEMBLY))'; \
+	log='$(subst ','\'',$(value LAUNCHER_LOG))'; \
+	overlay_dir='$(subst ','\'',$(value NATIVE_OVERLAY_DIR))'; \
 	case "$$da$$log" in *$$'\n'*|*$$'\r'*) \
 		echo "ERROR: DEFAULT_ASSEMBLY/LAUNCHER_LOG must not contain CR/LF" >&2; exit 1;; \
 	esac; \
-	dest="$(ROMFS_DIR)/aot_config.ini"; \
-	if [ -f "$$dest" ] && [ ! -f "$$stamp" ]; then \
-		if [ -z "$$da" ] && [ -z "$$log" ]; then \
-			effective="$$(awk -F' = ' '/^default_assembly = / { print $$2; exit }' "$$dest")"; \
-			if [ -f "$(ROMFS_DIR)/BakedMods.dll" ] && [ "$$effective" != "/BakedMods.dll" ] \
-				&& [ -z "$(strip $(ALLOW_DEFAULT_ASSEMBLY_OVERRIDE))" ]; then \
-				echo "ERROR: $(ROMFS_DIR)/BakedMods.dll is staged but default_assembly is '$$effective' (not /BakedMods.dll); fix the config or set ALLOW_DEFAULT_ASSEMBLY_OVERRIDE=1" >&2; \
-				exit 1; \
+	overlay_cfg=""; \
+	if [ -n "$$overlay_dir" ] && [ -f "$$overlay_dir/aot_config.ini" ]; then \
+		overlay_cfg="$$overlay_dir/aot_config.ini"; \
+	fi; \
+	stamp_kind=""; stamp_key=""; \
+	if [ -f "$$stamp" ]; then \
+		stamp_kind="$$(sed -n '1p' "$$stamp")"; \
+		case "$$stamp_kind" in \
+			staged|generated) stamp_key="$$(tail -n +2 "$$stamp")";; \
+			*) stamp_kind="staged"; stamp_key="$$(cat "$$stamp")";; \
+		esac; \
+	fi; \
+	kind="generated"; \
+	if [ -f "$$dest" ]; then \
+		if [ ! -f "$$stamp" ]; then \
+			if [ -z "$$da" ] && [ -z "$$log" ]; then \
+				effective="$$(awk -F' = ' '/^default_assembly = / { print $$2; exit }' "$$dest")"; \
+				if [ -f "$(ROMFS_DIR)/BakedMods.dll" ] && [ "$$effective" != "/BakedMods.dll" ] \
+					&& [ -z "$(strip $(ALLOW_DEFAULT_ASSEMBLY_OVERRIDE))" ]; then \
+					echo "ERROR: $(ROMFS_DIR)/BakedMods.dll is staged but default_assembly is '$$effective' (not /BakedMods.dll); fix the config or set ALLOW_DEFAULT_ASSEMBLY_OVERRIDE=1" >&2; \
+					exit 1; \
+				fi; \
+				echo "[native] romfs: keeping staged aot_config.ini"; \
+				exit 0; \
 			fi; \
-			echo "[native] romfs: keeping staged aot_config.ini"; \
-			exit 0; \
+			kind="staged"; \
+		else \
+			kind="$$stamp_kind"; \
 		fi; \
+	fi; \
+	if [ "$$kind" = "staged" ] && [ -f "$$dest" ]; then \
 		src="$$dest"; \
+	elif [ -n "$$overlay_cfg" ]; then \
+		src="$$overlay_cfg"; \
+	else \
+		src="$(NATIVE_DIR)/aot_config.ini"; \
 	fi; \
 	if [ ! -f "$$src" ]; then \
 		echo "ERROR: aot_config.ini template missing: $$src" >&2; exit 1; \
@@ -444,7 +483,7 @@ install-romfs-config:
 		exit 1; \
 	fi; \
 	key="$$(cat "$$src"; printf '\n-- DEFAULT_ASSEMBLY --\n%s\n-- LAUNCHER_LOG --\n%s\n' "$$da" "$$log")"; \
-	if [ -f "$$dest" ] && [ -f "$$stamp" ] && [ "$$(cat "$$stamp")" = "$$key" ]; then \
+	if [ -f "$$dest" ] && [ -f "$$stamp" ] && [ "$$stamp_kind" = "$$kind" ] && [ "$$stamp_key" = "$$key" ]; then \
 		echo "[native] romfs: aot_config.ini up to date"; \
 		exit 0; \
 	fi; \
@@ -460,7 +499,10 @@ install-romfs-config:
 			if (logv != "" && n_log != 1) { print "ERROR: expected exactly one file_io_redirect line in config" > "/dev/stderr"; exit 1 } \
 		}' "$$src" > "$$tmp" || { rm -f "$$tmp"; exit 1; }; \
 	mv "$$tmp" "$$dest"; \
-	printf '%s' "$$key" > "$$stamp.tmp" && mv "$$stamp.tmp" "$$stamp"
+	if [ "$$kind" = "staged" ]; then \
+		key="$$(cat "$$dest"; printf '\n-- DEFAULT_ASSEMBLY --\n%s\n-- LAUNCHER_LOG --\n%s\n' "$$da" "$$log")"; \
+	fi; \
+	printf '%s\n%s' "$$kind" "$$key" > "$$stamp.tmp" && mv "$$stamp.tmp" "$$stamp"
 
 $(LAUNCHER_OBJS): $(BUILD_DIR)/obj/%.o: $(NATIVE_DIR)/%.c
 	@mkdir -p $(dir $@)
@@ -521,16 +563,28 @@ romfs-changed:
 	@:
 
 $(NRO): $(ELF) romfs-changed | $(BUILD_DIR) check-sdk install-romfs-config
-	@if [ -n "$(strip $(ICON))" ] && [ ! -f "$(ICON)" ]; then \
-		echo "ERROR: icon file not found: $(ICON)" >&2; exit 1; \
-	fi
-	@if [ ! -f "$(ROMFS_DIR)/aot_config.ini" ]; then \
+	@icon='$(subst ','\'',$(value ICON))'; \
+	title='$(subst ','\'',$(value APP_TITLE))'; \
+	author='$(subst ','\'',$(value APP_AUTHOR))'; \
+	version='$(subst ','\'',$(value APP_VERSION))'; \
+	if [ -n "$$icon" ] && [ ! -f "$$icon" ]; then \
+		echo "ERROR: icon file not found: $$icon" >&2; exit 1; \
+	fi; \
+	if [ ! -f "$(ROMFS_DIR)/aot_config.ini" ]; then \
 		echo "WARN: $(ROMFS_DIR)/aot_config.ini is missing; the launcher will fail to load its config" >&2; \
-	fi
-	$(if $(strip $(ICON)),@echo "[native] nacptool $(APP_TITLE) / $(APP_AUTHOR) / $(APP_VERSION) (icon: $(ICON))",@echo "[native] nacptool $(APP_TITLE) / $(APP_AUTHOR) / $(APP_VERSION)")
-	@nacptool --create "$(APP_TITLE)" "$(APP_AUTHOR)" "$(APP_VERSION)" "$(NACP)"
-	@elf2nro "$(ELF)" "$(NRO)" --nacp="$(NACP)" --romfsdir="$(ROMFS_DIR)" $(if $(strip $(ICON)),--icon="$(ICON)")
-	@echo "[native] built $(NRO) ($$(wc -c < "$(NRO)" | tr -d '[:space:]') bytes)"
+	fi; \
+	if [ -n "$$icon" ]; then \
+		printf '[native] nacptool %s / %s / %s (icon: %s)\n' "$$title" "$$author" "$$version" "$$icon"; \
+	else \
+		printf '[native] nacptool %s / %s / %s\n' "$$title" "$$author" "$$version"; \
+	fi; \
+	nacptool --create "$$title" "$$author" "$$version" "$(NACP)" || exit 1; \
+	if [ -n "$$icon" ]; then \
+		elf2nro "$(ELF)" "$(NRO)" --nacp="$(NACP)" --romfsdir="$(ROMFS_DIR)" --icon="$$icon" || exit 1; \
+	else \
+		elf2nro "$(ELF)" "$(NRO)" --nacp="$(NACP)" --romfsdir="$(ROMFS_DIR)" || exit 1; \
+	fi; \
+	echo "[native] built $(NRO) ($$(wc -c < "$(NRO)" | tr -d '[:space:]') bytes)"
 
 clean:
 	rm -rf "$(BUILD_DIR)" "$(OUT_DIR)"

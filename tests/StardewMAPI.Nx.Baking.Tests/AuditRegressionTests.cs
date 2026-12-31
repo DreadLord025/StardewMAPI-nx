@@ -535,4 +535,251 @@ public sealed class AuditRegressionTests
         Assert.True(with.Success, string.Join("\n", with.Diagnostics));
         Assert.Equal("FixtureModProtectedInternal.Outer.ModEntry", Assert.Single(with.Manifest!.Mods).EntryType);
     }
+
+    [Fact]
+    public void Generate_Lenient_PrunesRequiredDependentsOfPostResolutionSkippedMods()
+    {
+        using var temp = new TempDirectory("lenient-dependent");
+        CopyFixture(temp, "mods/DepB", "FixtureModZulu.dll");
+        temp.CreateFile(
+            "mods/DepB/manifest.json",
+            BakingTestData.SourceManifest("dep.b", entryDll: "FixtureModZulu.dll", minimumApiVersion: "999.0.0"));
+        CopyFixture(temp, "mods/DepA", "FixtureModAlpha.dll");
+        temp.CreateFile(
+            "mods/DepA/manifest.json",
+            BakingTestData.SourceManifest(
+                "dep.a",
+                entryDll: "FixtureModAlpha.dll",
+                dependenciesJson: "[{ \"UniqueID\": \"dep.b\", \"IsRequired\": true }]"));
+
+        var strict = BakedModCatalogGenerator.Generate(new BakingOptions
+        {
+            ModRoots = [temp.PathOf("mods")],
+            SmapiAssemblyPath = BakingTestData.StubSmapiPath,
+        });
+        Assert.False(strict.Success);
+
+        BakedCatalogGenerationResult lenient = BakedModCatalogGenerator.Generate(new BakingOptions
+        {
+            ModRoots = [temp.PathOf("mods")],
+            SmapiAssemblyPath = BakingTestData.StubSmapiPath,
+            SkipInvalidMods = true,
+        });
+
+        Assert.True(lenient.Success, string.Join("\n", lenient.Diagnostics));
+        Assert.Empty(lenient.Manifest!.Mods);
+        BakingDiagnostic diagnostic = Assert.Single(lenient.Diagnostics, d => d.Code == "MOD_DEPENDENCY_SKIPPED");
+        Assert.Equal("dep.a", diagnostic.ModId);
+        Assert.Contains("dep.b", diagnostic.Message);
+    }
+
+    [Fact]
+    public async Task Generate_ProxyMemberTypeFromSecondaryDll_IsReferencedAndCompiles()
+    {
+        using var temp = new TempDirectory("secondary-proxy-ref");
+        CopyFixture(temp, "mods/Secondary", "FixtureModSecondaryConsumer.dll");
+        string sharedDirectory = temp.CreateDirectory("mods/Secondary/lib");
+        string sharedPath = Path.Combine(sharedDirectory, "FixtureModSecondaryShared.dll");
+        File.Copy(BakingTestData.FixtureAssemblyPath("FixtureModSecondaryShared.dll"), sharedPath, overwrite: true);
+        temp.CreateFile("mods/Secondary/manifest.json", BakingTestData.SourceManifest("fixture.secondary", entryDll: "FixtureModSecondaryConsumer.dll"));
+
+        BakingResult result = await BakedCatalogBuilder.BuildAsync(new BakingOptions
+        {
+            ModRoots = [temp.PathOf("mods")],
+            OutputDirectory = temp.PathOf("out"),
+            SmapiAssemblyPath = BakingTestData.StubSmapiPath,
+            EnableApiProxies = true,
+            EnableBootstrap = false,
+            Compile = true,
+            Configuration = "Release",
+            TargetFramework = "net8.0",
+            ProjectName = "BakedModsSecondaryProxyCompile",
+        });
+
+        Assert.True(result.Success, string.Join("\n", result.Diagnostics) + "\n" + result.Compile?.Output);
+        string projectXml = File.ReadAllText(result.ProjectPath!);
+        Assert.Contains("<Reference Include=\"FixtureModSecondaryShared\">", projectXml);
+        Assert.Contains($"<HintPath>{sharedPath}</HintPath>", projectXml);
+        Assert.NotNull(result.Manifest!.ApiProxies);
+        Assert.Contains(result.Manifest.ApiProxies!.Interfaces, item => item.Interface == "FixtureSecondaryConsumer.ISecondaryApi");
+    }
+
+    [Fact]
+    public void Generate_Publicize_TempSymlinkCannotOverwriteVictim()
+    {
+        using var temp = new TempDirectory("publicize-symlink");
+        CopyFixture(temp, "Mod", "FixtureModZulu.dll");
+        string dll = temp.PathOf("Mod/FixtureModZulu.dll");
+        MakeEntryInternal(dll);
+        string victim = temp.CreateFile("victim.bin", "original-victim-bytes");
+        byte[] victimBytes = File.ReadAllBytes(victim);
+        string link = dll + ".publicize.tmp";
+        try
+        {
+            File.CreateSymbolicLink(link, victim);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or PlatformNotSupportedException)
+        {
+            return;
+        }
+
+        BakedCatalogGenerationResult result = BakedModCatalogGenerator.Generate(new BakingOptions
+        {
+            Mods =
+            [
+                new BakedModSpec
+                {
+                    UniqueID = "z.core",
+                    Name = "Zulu",
+                    Version = "1.0.0",
+                    Directory = temp.PathOf("Mod"),
+                    EntryDll = "FixtureModZulu.dll",
+                },
+            ],
+            SmapiAssemblyPath = BakingTestData.StubSmapiPath,
+            PublicizeEntryTypes = true,
+        });
+
+        Assert.True(result.Success, string.Join("\n", result.Diagnostics));
+        Assert.Equal(victimBytes, File.ReadAllBytes(victim));
+        Assert.Equal(Sha256(dll), Assert.Single(result.Manifest!.Mods).Hash);
+    }
+
+    [Fact]
+    public void Generate_Publicize_RestoresOnOutputWriteFailure_AndCleansStaging()
+    {
+        using var temp = new TempDirectory("publicize-output-fail");
+        CopyFixture(temp, "Mod", "FixtureModZulu.dll");
+        string dll = temp.PathOf("Mod/FixtureModZulu.dll");
+        MakeEntryInternal(dll);
+        byte[] originalBytes = File.ReadAllBytes(dll);
+        string blockedOutput = temp.CreateFile("blocked-out", "not a directory");
+
+        BakingResult result = BakedCatalogBuilder.Generate(new BakingOptions
+        {
+            Mods =
+            [
+                new BakedModSpec
+                {
+                    UniqueID = "z.core",
+                    Name = "Zulu",
+                    Version = "1.0.0",
+                    Directory = temp.PathOf("Mod"),
+                    EntryDll = "FixtureModZulu.dll",
+                },
+            ],
+            OutputDirectory = blockedOutput,
+            SmapiAssemblyPath = BakingTestData.StubSmapiPath,
+            PublicizeEntryTypes = true,
+        });
+
+        Assert.False(result.Success);
+        Assert.Contains(result.Diagnostics, d => d.Code == "OUTPUT_WRITE_FAILED");
+        Assert.Equal(originalBytes, File.ReadAllBytes(dll));
+        Assert.Empty(Directory.GetDirectories(temp.Root, "*.staging-*"));
+    }
+
+    [Fact]
+    public async Task BuildAsync_Publicize_RestoresOnCompileFailure()
+    {
+        using var temp = new TempDirectory("publicize-compile-fail");
+        CopyFixture(temp, "Mod", "FixtureModZulu.dll");
+        string dll = temp.PathOf("Mod/FixtureModZulu.dll");
+        MakeEntryInternal(dll);
+        byte[] originalBytes = File.ReadAllBytes(dll);
+        temp.CreateFile("not-an-assembly.txt", "definitely not a managed dll");
+
+        BakingResult result = await BakedCatalogBuilder.BuildAsync(new BakingOptions
+        {
+            Mods =
+            [
+                new BakedModSpec
+                {
+                    UniqueID = "z.core",
+                    Name = "Zulu",
+                    Version = "1.0.0",
+                    Directory = temp.PathOf("Mod"),
+                    EntryDll = "FixtureModZulu.dll",
+                },
+            ],
+            OutputDirectory = temp.PathOf("out"),
+            SmapiAssemblyPath = BakingTestData.StubSmapiPath,
+            PublicizeEntryTypes = true,
+            EnableBootstrap = false,
+            Compile = true,
+            Configuration = "Release",
+            TargetFramework = "net99.0",
+            ProjectName = "BakedModsCompileFailRestore",
+        });
+
+        Assert.False(result.Success);
+        Assert.Contains(result.Diagnostics, d => d.Code == "COMPILE_FAILED");
+        Assert.Equal(originalBytes, File.ReadAllBytes(dll));
+    }
+
+    [Fact]
+    public async Task Generate_ConcurrentBakesSameOutput_LeaveCoherentOutputWithoutStagingOrOldDirs()
+    {
+        using var temp = new TempDirectory("concurrent-bake");
+        string modsRoot = BakingTestData.CreateSingleModRoot(temp, "fixture.alpha", "FixtureModAlpha.dll");
+        string output = temp.PathOf("out");
+        BakingOptions options = new()
+        {
+            ModRoots = [modsRoot],
+            OutputDirectory = output,
+            SmapiAssemblyPath = BakingTestData.StubSmapiPath,
+            EnableBootstrap = false,
+        };
+
+        BakingResult[] results = await Task.WhenAll(
+            Task.Run(() => BakedCatalogBuilder.Generate(options)),
+            Task.Run(() => BakedCatalogBuilder.Generate(options)));
+
+        Assert.All(results, result => Assert.True(result.Success, string.Join("\n", result.Diagnostics)));
+        Assert.True(File.Exists(Path.Combine(output, "BakedModCatalog.g.cs")));
+        Assert.True(File.Exists(Path.Combine(output, "baked-catalog.json")));
+        Assert.Empty(Directory.GetDirectories(temp.Root, "out.staging-*"));
+        Assert.Empty(Directory.GetDirectories(temp.Root, "out.old-*"));
+    }
+
+    [Fact]
+    public async Task BuildAsync_ManifestSpecialCharsAndHugeExtraNumber_ProduceCompilableCSharp()
+    {
+        using var temp = new TempDirectory("manifest-unicode-number");
+        string modsRoot = temp.CreateDirectory("mods");
+        CopyFixture(temp, "mods/Weird", "FixtureModAlpha.dll");
+        temp.CreateFile(
+            "mods/Weird/manifest.json",
+            "{\n"
+            + "  \"Name\": \"A\u2028B\u2029C\",\n"
+            + "  \"Author\": \"Tester\",\n"
+            + "  \"Version\": \"1.0.0\",\n"
+            + "  \"UniqueID\": \"weird.manifest\",\n"
+            + "  \"EntryDll\": \"FixtureModAlpha.dll\",\n"
+            + "  \"SmallNumber\": 1e-1000,\n"
+            + "  \"HugeNumber\": 1e1000,\n"
+            + "  \"NegativeHugeNumber\": -1e1000\n"
+            + "}\n");
+
+        BakingResult result = await BakedCatalogBuilder.BuildAsync(new BakingOptions
+        {
+            ModRoots = [modsRoot],
+            OutputDirectory = temp.PathOf("out"),
+            SmapiAssemblyPath = BakingTestData.StubSmapiPath,
+            EnableBootstrap = false,
+            Compile = true,
+            Configuration = "Release",
+            TargetFramework = "net8.0",
+            ProjectName = "BakedModsWeirdManifest",
+        });
+
+        Assert.True(result.Success, string.Join("\n", result.Diagnostics) + "\n" + result.Compile?.Output);
+        string source = File.ReadAllText(result.CatalogSourcePath!);
+        Assert.DoesNotContain('\u2028', source);
+        Assert.DoesNotContain('\u2029', source);
+        Assert.Contains("\\u2028", source);
+        Assert.Contains("\\u2029", source);
+        Assert.Contains("double.PositiveInfinity", source);
+        Assert.Contains("double.NegativeInfinity", source);
+    }
 }

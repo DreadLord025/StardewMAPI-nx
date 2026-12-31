@@ -7,13 +7,32 @@ namespace StardewMAPI.Nx.GamePatcher.Bcl;
 /// </summary>
 internal static class BclAtomicOutput
 {
+    /// <summary>
+    /// Gets whether two paths resolve to the same file/directory after resolving junctions, symlinks and
+    /// Windows 8.3 short names per component.
+    /// </summary>
+    public static bool PathsReferToSameLocation(string left, string right)
+    {
+        StringComparison comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        return string.Equals(
+            GamePatcher.CanonicalizeDirectoryPath(Path.GetFullPath(left)),
+            GamePatcher.CanonicalizeDirectoryPath(Path.GetFullPath(right)),
+            comparison);
+    }
+
     public static IReadOnlyList<string> WriteVerifiedAtomically(
         string outputPath,
         Action<string> writeTemp,
         Func<string, IReadOnlyList<string>> verifyTemp,
-        out byte[]? outputBytes)
+        out byte[]? outputBytes,
+        string? inputPath = null)
     {
         outputBytes = null;
+        if (inputPath is not null && PathsReferToSameLocation(inputPath, outputPath))
+        {
+            return [$"Output path must differ from the input path; the input assembly is never modified: '{outputPath}' resolves to the input '{inputPath}'."];
+        }
+
         string? directory = Path.GetDirectoryName(outputPath);
         if (!string.IsNullOrEmpty(directory))
         {

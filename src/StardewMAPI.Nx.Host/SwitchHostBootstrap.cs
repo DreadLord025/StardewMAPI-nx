@@ -67,7 +67,28 @@ public static class SwitchHostBootstrap
 
         var exitState = new HostExitState();
         SwitchPlatformHost host = SwitchPlatformHost.CreateDefault(exitState.RequestExit);
-        return Run(catalog, host, exitState, args);
+        int exitCode = Run(catalog, host, exitState, args);
+
+        // On the embedded Switch runtime, returning from Main hands control back to mono_jit_exec() and the native
+        // launcher calls mono_jit_cleanup(domain), which waits forever for every non-background managed thread
+        // (a mod-created foreground thread hangs shutdown). Take the runtime's forced-exit path instead.
+        // Gate on the SD host directory existing so desktop tests/custom launchers (including the explicit-host
+        // overload above) still receive the return code and never terminate the test process.
+        if (Path.DirectorySeparatorChar == '/' && Directory.Exists(SwitchHostPaths.GamePath))
+        {
+            try
+            {
+                Console.Error.Flush();
+            }
+            catch
+            {
+                // best-effort flush before forced exit
+            }
+
+            Environment.Exit(exitCode);
+        }
+
+        return exitCode;
     }
 
     /// <summary>Run SMAPI with an explicit host and exit tracker (for tests and custom launchers).</summary>

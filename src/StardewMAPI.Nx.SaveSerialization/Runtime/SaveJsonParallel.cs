@@ -63,12 +63,18 @@ namespace StardewMAPI.Nx.SaveSerialization
                 return null;
             }
 
+            const int MaxLocations = 4096;
             var starts = new List<int>();
             var ends = new List<int>();
             if (r.BeginArr())
             {
                 do
                 {
+                    if (starts.Count >= MaxLocations)
+                    {
+                        throw new SaveJsonFormatException("Too many entries in 'locations' (limit " + MaxLocations + ").");
+                    }
+
                     int start = r.Position;
                     r.SkipValue();
                     starts.Add(start);
@@ -92,7 +98,15 @@ namespace StardewMAPI.Nx.SaveSerialization
                 for (int i = 0; i < count; i++)
                 {
                     var slice = new JsonIn(buffer, starts[i], ends[i] - starts[i]);
-                    results[i] = readOne(slice);
+                    try
+                    {
+                        results[i] = readOne(slice);
+                    }
+                    catch (SaveJsonFormatException)
+                    {
+                        // A single malformed/mismatched location element is dropped; valid elements stay.
+                        results[i] = null;
+                    }
                 }
             }
             else
@@ -177,7 +191,14 @@ namespace StardewMAPI.Nx.SaveSerialization
                                     }
 
                                     var slice = new JsonIn(buffer, starts[idx], ends[idx] - starts[idx]);
-                                    results[idx] = readOne(slice);
+                                    try
+                                    {
+                                        results[idx] = readOne(slice);
+                                    }
+                                    catch (SaveJsonFormatException)
+                                    {
+                                        results[idx] = null;
+                                    }
                                 }
                             }
                             catch (Exception ex)
@@ -195,7 +216,14 @@ namespace StardewMAPI.Nx.SaveSerialization
                     for (int idx = heads[0]; idx != -1; idx = next[idx])
                     {
                         var slice = new JsonIn(buffer, starts[idx], ends[idx] - starts[idx]);
-                        results[idx] = readOne(slice);
+                        try
+                        {
+                            results[idx] = readOne(slice);
+                        }
+                        catch (SaveJsonFormatException)
+                        {
+                            results[idx] = null;
+                        }
                     }
                 }
                 catch (Exception ex)
